@@ -69,7 +69,7 @@ fn event(live: &Arc<Mutex<LiveState>>, busy: bool, event: ListenEvent) {
 }
 
 thread_local! {
-    static IDS: Arc<Mutex<HashMap<u64, u64>>> = Arc::default();
+    static IDS: Arc<Mutex<HashMap<u64, HeardUtterance>>> = Arc::default();
 }
 
 fn say(live: &Arc<Mutex<LiveState>>, busy: bool, id: u64, text: &str) {
@@ -359,6 +359,109 @@ fn speech_during_a_turn_steers_it_instead_of_waiting_and_nothing_is_aborted() {
             "and skip the slow tests"
         ]
     );
+}
+
+#[test]
+fn addressed_speech_waits_for_its_own_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    live_state(&live).listen_params = listen_params(&json!({"resolve_voice_identity":true}));
+    let steering = running_turn(&live, None);
+
+    say(&live, true, 1, "Use the shorter test");
+    say(&live, true, 2, "HEY, Atlas, review the logs.");
+    say(&live, true, 3, "Then summarize them.");
+    assert_eq!(live_state(&steering).spoken, ["Use the shorter test"]);
+    assert_eq!(
+        queued(&live),
+        ["HEY, Atlas, review the logs.", "Then summarize them."]
+    );
+    let first = next_utterance(&live, &sender()).unwrap();
+    assert_eq!(first["_heard"], "HEY, Atlas, review the logs.");
+    assert_eq!(first["params"]["resolve_voice_identity"], true);
+}
+
+#[test]
+fn standby_only_queues_authorized_speech_and_never_steers_from_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    let steering = running_turn(&live, None);
+    {
+        let mut state = live_state(&live);
+        state.wake_word = Some(WakeWord::default());
+        state.listen_params =
+            listen_params(&json!({"identity_context":{"id":"atlas","name":"Atlas"}}));
+    }
+
+    say(&live, true, 1, "I said hey dial at breakfast");
+    say(&live, true, 2, "Hey Mira, get the logs");
+    assert!(queued(&live).is_empty());
+    assert!(live_state(&steering).spoken.is_empty());
+    say(&live, true, 3, "HEY, Atlas—review the logs.");
+    say(&live, true, 4, "Hey Dial!");
+    assert!(live_state(&live).wake_word.as_ref().unwrap().active);
+    say(&live, true, 5, "Then summarize them.");
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active);
+    say(&live, true, 6, "But this is background speech again");
+    assert_eq!(queued(&live), ["review the logs.", "Then summarize them."]);
+    assert_eq!(
+        next_utterance(&live, &out).unwrap()["params"]["identity_context"]["name"],
+        "Atlas"
+    );
+}
+
+#[test]
+fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    live_state(&live).wake_word = Some(WakeWord::default());
+    say(&live, false, 1, "Hey Dial");
+    let (playback, _) = begin_playback(&live, |event| {
+        out.emit(event);
+    });
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active);
+    say(&live, false, 2, "Hey Dial echo during playback");
+    playback.end();
+    say(&live, false, 3, "Hey Dial echo in the tail");
+    // Real playback is protected before and during recognition; a new fixture clears the tail
+    // without sleeping for a real audio route or modifying the clock.
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active);
+    assert!(queued(&live).is_empty());
+
+    let live = live_session(dir.path(), true);
+    live_state(&live).wake_word = Some(WakeWord::default());
+    say(&live, false, 1, "Hey Dial");
+    {
+        let mut state = live_state(&live);
+        let wake = state.wake_word.as_mut().unwrap();
+        let past = Instant::now() - Duration::from_secs(1);
+        wake.pending = Some(past);
+        wake.observe(&out, Instant::now());
+        assert!(!wake.active);
+    }
+    say(&live, false, 2, "too late");
+    say(&live, false, 3, "Hey Dial");
+    {
+        let mut state = live_state(&live);
+        state.wake_word.as_mut().unwrap().reset(&out);
+        state.listen_params =
+            listen_params(&json!({"identity_context":{"id":"mira","name":"Mira"}}));
+    }
+    say(&live, false, 4, "before the Identity switch");
+    say(&live, false, 5, "Hey Mira");
+    assert!(live_state(&live).wake_word.as_ref().unwrap().active);
+    {
+        let mut state = live_state(&live);
+        state.mic_closed = true;
+        close_mic(&mut state, &out, "muted");
+        assert!(!state.wake_word.as_ref().unwrap().active);
+    }
+    say(&live, false, 6, "hey Dial, mic is off");
+    live_state(&live).mic_closed = false;
+    say(&live, false, 7, "this does not resume the old request");
+    assert!(queued(&live).is_empty());
 }
 
 #[test]

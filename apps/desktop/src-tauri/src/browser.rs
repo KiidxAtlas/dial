@@ -689,6 +689,56 @@ pub async fn browser_hide(app: AppHandle) -> Result<(), String> {
     present(&app).map(|_| ())
 }
 
+/// The size a tab's webview gets before the panel has ever reported its place.
+const UNPLACED: Bounds = Bounds {
+    x: 0.0,
+    y: 0.0,
+    width: 1024.0,
+    height: 768.0,
+};
+
+/// Open `url` in the active tab without showing the browser: the agent's pages load while the
+/// user stays in whatever view they chose, and the panel shows the page when it next opens.
+#[tauri::command]
+pub async fn browser_load(app: AppHandle, url: String) -> Result<BrowserState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let browser = app.state::<Browser>();
+        let url = normalize_url_with(&url, browser.search().as_deref())?;
+        let (id, bounds) = {
+            let mut tabs = browser.tabs();
+            tabs.ensure();
+            let id = tabs.active;
+            if let Some(tab) = tabs.get_mut(id) {
+                tab.url = url.clone();
+            }
+            let place = tabs.bounds.unwrap_or(UNPLACED);
+            // A webview starts visible: keep a hidden one off-screen so it never flashes over the
+            // conversation before it is hidden. Showing it later moves it into the panel.
+            let bounds = if tabs.shown && tabs.bounds.is_some() {
+                place
+            } else {
+                Bounds {
+                    x: -place.width - 10_000.0,
+                    y: 0.0,
+                    ..place
+                }
+            };
+            (id, bounds)
+        };
+        match app.get_webview(&tab_label(id)) {
+            Some(view) => navigate_to(&view, &url)?,
+            None => create(&app, id, &url, bounds)?,
+        }
+        // Shown only if the panel is already showing it; otherwise created hidden.
+        present(&app)?;
+        let state = browser.current();
+        publish(&app, &state);
+        Ok(state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn navigate_to<R: Runtime>(view: &Webview<R>, url: &str) -> Result<(), String> {
     let url = Url::parse(url).map_err(|e| e.to_string())?;
     view.navigate(url).map_err(|e| e.to_string())

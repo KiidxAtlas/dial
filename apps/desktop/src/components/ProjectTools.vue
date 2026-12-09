@@ -48,7 +48,7 @@ const statsError = ref("");
 const TITLES: Record<ProjectTab, [string, string]> = {
   usage: ["Usage & stats", "Plan limits for signed-in providers, this session's tokens, and your recorded usage."],
   memory: ["Memory", "Manage remembered facts and inspect what Dial has learned about this codebase."],
-  skills: ["Skills", "Reusable procedures Dial can load for bigger tasks. Turn them on or off for the model."],
+  skills: ["Skills", "Browse and install reusable procedures, or choose which skills Dial can use."],
   extensions: ["Extensions", "MCP servers and other add-ons the engine knows about."],
   checks: ["Checks", "Commands Dial runs after it edits files, so mistakes surface right away."],
   folders: ["Extra folders", "Folders outside this project that Dial may read and write."],
@@ -269,11 +269,49 @@ const shownSkills = computed(() => {
 });
 const busy = ref("");
 const installSpec = ref("");
+interface SkillCatalogRow { id: string; title: string; summary: string; tags: string[] }
+interface SkillCatalog { rows: SkillCatalogRow[]; message?: string; error?: string | null }
+const skillCatalogOpen = ref(false);
+const skillCatalog = ref<SkillCatalog | null>(null);
+const skillCatalogLoading = ref(false);
+const skillCatalogError = ref("");
+const skillCatalogFilter = ref("");
+const shownCatalogSkills = computed(() => {
+  const q = skillCatalogFilter.value.trim().toLowerCase();
+  return (skillCatalog.value?.rows ?? []).filter(row =>
+    [row.title, row.summary, ...row.tags].some(text => text.toLowerCase().includes(q)));
+});
+let skillCatalogRequest = 0;
+watch(() => props.snap.workspace.root, () => {
+  ++skillCatalogRequest;
+  skillCatalogOpen.value = skillCatalogLoading.value = false;
+  skillCatalog.value = null;
+  skillCatalogError.value = skillCatalogFilter.value = "";
+});
+async function browseSkills() {
+  skillCatalogOpen.value = true;
+  skillCatalogLoading.value = true;
+  skillCatalogError.value = "";
+  const root = props.snap.workspace.root;
+  const request = ++skillCatalogRequest;
+  const current = () => request === skillCatalogRequest && root === props.snap.workspace.root;
+  try {
+    const { catalog } = await engineCall<{ catalog?: SkillCatalog }>("extension_action", {
+      intent: { op: "catalog_browse", tab: "Skills", query: "", page: 1 },
+    }, root);
+    if (!catalog || catalog.error) throw new Error(catalog?.error || "The engine did not return a skill catalog.");
+    if (current()) skillCatalog.value = catalog;
+  } catch (e) {
+    if (current()) skillCatalogError.value = readable(e);
+  } finally {
+    if (current()) skillCatalogLoading.value = false;
+  }
+}
 type SkillAction = "install" | "import" | "update" | "remove" | "enable" | "disable";
-async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage) {
+async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage, listing?: SkillCatalogRow) {
   if (busy.value || loading.value) return;
   const root = props.snap.workspace.root;
-  busy.value = action;
+  busy.value = listing ? `skill:${listing.id}` : action;
   try {
     if (action === "import") {
       const path = await openDialog({ directory: true, multiple: false, title: "Choose a folder of skills to import" });
@@ -283,18 +321,23 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage)
     if (!target) return;
     const label = action[0].toUpperCase() + action.slice(1);
     const summary = action === "import" ? `Import skills from ${target} into ${root}?`
-      : action === "install" ? `Install the skill package ${target} in ${root}?`
+      : action === "install" ? listing
+        ? `Install “${listing.title}” from ${listing.tags[0]} for this project?\n\nSource: ${target}\nProject: ${root}\n\nInstall scripts are not run.`
+        : `Install the skill package ${target} in ${root}?`
       : action === "remove" ? `Remove the ${pkg?.scopes.has("project") ? "project" : "user"}-scope package “${target}”? Its bundled skills will no longer be loaded from this copy.`
       : action === "update" ? `Download updates for “${target}” in ${[...(pkg?.scopes ?? [])].join(" and ")} scope?`
       : "";
     if (summary && !(await ask(summary, { title: `${label} skills`, kind: "warning", okLabel: label }))) return;
+    if (unmounted || props.snap.workspace.root !== root) return;
     const params = action === "import" ? { path: target, scope: "project" } : action === "install" ? { spec: target, scope: "project" } : { name: target };
     const done = await engineCall<{ text: string }>("skill_action", { ...params, action, confirm: true }, root);
-    if (action === "install") installSpec.value = "";
+    if (action === "install" && !listing) installSpec.value = "";
     showToast(done.text);
-    if (props.snap.workspace.root === root) {
-      await applySaved().catch(e => showToast(`Skill change saved, but could not reload the running session: ${readable(e)}`));
+    if (!unmounted && props.snap.workspace.root === root) {
+      await applySaved(root).catch(e => showToast(`Skill change saved, but could not reload the running session: ${readable(e)}`));
+      if (unmounted || props.snap.workspace.root !== root) return;
       await Promise.all([load(), loadEngineCommands(true)]);
+      if (!unmounted && skillCatalogOpen.value && props.snap.workspace.root === root && ["install", "import", "remove"].includes(action)) await browseSkills();
     }
   } catch (e) { showToast(`Could not ${action} skills: ${readable(e)}`); }
   finally { busy.value = ""; }
@@ -800,6 +843,29 @@ onBeforeUnmount(() => {
 
       <!-- Skills -->
       <template v-else-if="which === 'skills'">
+        <SGroup title="Browse skills">
+          <div v-if="!skillCatalogOpen" class="s-row">
+            <p class="s-desc grow">Find skills from Anthropic, OpenAI, Vercel, and your configured registries.</p>
+            <button class="btn btn-secondary" :disabled="!!busy" @click="browseSkills">Browse catalog</button>
+          </div>
+          <template v-else>
+            <div class="s-row">
+              <input v-model="skillCatalogFilter" class="s-input grow" aria-label="Search the skill catalog" placeholder="Search by skill, publisher, or task" />
+              <button class="btn btn-secondary" :disabled="skillCatalogLoading || !!busy" @click="browseSkills">{{ skillCatalogError ? 'Retry' : 'Refresh catalog' }}</button>
+            </div>
+            <p v-if="skillCatalogLoading" class="s-empty" role="status">Loading skill catalog…</p>
+            <p v-if="skillCatalogError" class="s-empty bad" role="alert">{{ skillCatalogError }}</p>
+            <p v-if="skillCatalog?.message" class="s-card-pad s-desc">{{ skillCatalog.message }}</p>
+            <p v-if="skillCatalog && !shownCatalogSkills.length && !skillCatalogLoading" class="s-empty">No matching skills.</p>
+            <div v-for="row in shownCatalogSkills" :key="row.id + ':' + row.title" class="s-row">
+              <div class="s-row-text">
+                <div class="s-label"><b>{{ row.title }}</b><span class="s-tag">{{ row.tags[0] }}</span></div>
+                <p class="s-desc">{{ row.summary }}</p>
+              </div>
+              <button class="btn btn-secondary" :aria-label="`Install ${row.title}`" :disabled="!!busy || loading || skillCatalogLoading || !!skillCatalogError" @click="changeSkill('install', row.id, undefined, row)">{{ busy === `skill:${row.id}` ? 'Installing…' : 'Install' }}</button>
+            </div>
+          </template>
+        </SGroup>
         <SGroup title="Add skills">
           <form class="s-row" @submit.prevent="changeSkill('install', installSpec.trim())">
             <input v-model="installSpec" class="s-input grow" :disabled="!!busy" aria-label="Skill package to install" placeholder="Install from a git URL or registry/skill" />
@@ -820,7 +886,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </SGroup>
-        <SGroup title="Available skills">
+        <SGroup title="Skills in this project">
           <template #aside><input v-model="skillFilter" class="s-input filter" aria-label="Filter skills" placeholder="Filter skills" /></template>
           <div v-if="!shownSkills.length" class="s-empty">No skills.</div>
           <div v-for="s in shownSkills" :key="s.name" class="s-row">
@@ -1033,7 +1099,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* Layout inside the shared s-* cards and rows (settings.css); controls come from there too. */
-.memory-switcher { margin-bottom: 16px; }
+.memory-switcher { margin-bottom: var(--space-lg); }
 .cap :deep(.s-group-head h3) { text-transform: capitalize; }
 .small { font-size: var(--text-sm); }
 .bad { color: var(--danger); }
@@ -1041,25 +1107,25 @@ onBeforeUnmount(() => {
 .text { font-size: var(--text-ui); color: var(--text); user-select: text; -webkit-user-select: text; }
 .mono { font-family: var(--font-mono); }
 .dim { opacity: 0.55; }
-.inline { display: flex; align-items: center; gap: 8px; }
+.inline { display: flex; align-items: center; gap: var(--space-sm); }
 .narrow { flex: 0 1 180px; }
 .filter { width: 200px; }
 .opt { display: inline-flex; flex: none; align-items: center; gap: 7px; font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; cursor: pointer; }
-.form-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--text-muted); }
+.form-field { display: flex; flex-direction: column; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
 .prompt { height: auto; padding-block: 7px; resize: vertical; }
-.meter { height: 6px; margin-top: 6px; border-radius: 999px; background: var(--hover); overflow: hidden; }
+.meter { height: 6px; margin-top: var(--space-xs-sm); border-radius: 999px; background: var(--hover); overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .meter i.hot { background: var(--warning); }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-bottom: 14px; }
-.card { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--space-sm); margin-bottom: var(--space-md-lg); }
+.card { display: flex; flex-direction: column; gap: var(--space-xxs); padding: var(--space-sm-md) var(--space-md); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); }
 .card b { font-size: var(--text-lg); font-weight: 600; }
-.chart { display: flex; align-items: flex-end; gap: 2px; height: 64px; margin-bottom: 14px; }
+.chart { display: flex; align-items: flex-end; gap: var(--space-xxs); height: 64px; margin-bottom: var(--space-md-lg); }
 .chart .bar { flex: 1; min-height: 2px; background: color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 2px 2px 0 0; }
-.table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: var(--text-sm); }
-.table th { text-align: left; font-weight: 500; color: var(--text-faint); padding: 4px 8px 6px 0; border-bottom: 1px solid var(--border); }
+.table { width: 100%; border-collapse: collapse; margin-bottom: var(--space-md-lg); font-size: var(--text-sm); }
+.table th { text-align: left; font-weight: 500; color: var(--text-faint); padding: var(--space-xs) var(--space-sm) var(--space-xs-sm) 0; border-bottom: 1px solid var(--border); }
 .table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); }
 .dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
 .dot.on { background: var(--success); }
 .dot.warn { background: var(--warning); }
-.log { max-height: 220px; overflow: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log { max-height: 220px; overflow: auto; margin: 0; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

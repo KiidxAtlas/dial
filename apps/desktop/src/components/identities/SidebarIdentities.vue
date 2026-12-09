@@ -8,11 +8,13 @@ import {
   deleteIdentity,
   duplicateIdentity,
   identities,
+  identitiesForProject,
   identityApi,
   openIdentityEditor,
   refreshIdentities,
   refreshIdentityPreferences,
   setAgentIdentityLock,
+  setIdentityProject,
   setActiveIdentity,
   type IdentitySummary,
 } from "../../identities";
@@ -27,6 +29,17 @@ function toggle() {
 
 const activeId = computed(() => activeIdentityId());
 const hasWorkspace = computed(() => !!snapshot.value?.workspace);
+const projectRoot = computed(() => snapshot.value?.workspace?.root ?? null);
+const listed = computed(() => identitiesForProject(projectRoot.value));
+
+async function scopeToProject(item: IdentitySummary, root: string) {
+  try {
+    await setIdentityProject(item.id, root);
+    showToast(root ? `${item.name} now shows only in this project` : `${item.name} now shows in all projects`);
+  } catch (error) {
+    showToast(String(error));
+  }
+}
 
 const naming = ref<{ id: string | null; before: string } | null>(null);
 const field = ref<HTMLInputElement | null>(null);
@@ -45,8 +58,12 @@ async function toggleAgentLock() {
   }
 }
 
+/** What had focus before the name field took it. */
+let opener: HTMLElement | null = null;
+
 async function startNaming(id: string | null = null, before = "") {
   open.value = true;
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   naming.value = { id, before };
   await nextTick();
   field.value?.focus();
@@ -86,6 +103,11 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     cancelNaming();
+    // Esc removes the focused field; put the focus back instead of leaving it nowhere.
+    const back = opener;
+    void nextTick(() => {
+      if (document.activeElement === document.body && back?.isConnected) back.focus();
+    });
   }
 }
 
@@ -139,6 +161,11 @@ function menu(event: MouseEvent, item: IdentitySummary) {
       icon: "duplicate",
       run: () => void duplicateIdentity(item.id).then((copy) => showToast(`Created ${copy.def.name}`)).catch((e) => showToast(String(e))),
     },
+    ...(item.project
+      ? [{ label: "Show in all projects", icon: "globe" as const, run: () => void scopeToProject(item, "") }]
+      : projectRoot.value
+        ? [{ label: "Show only in this project", icon: "folder" as const, run: () => void scopeToProject(item, projectRoot.value!) }]
+        : []),
     { divider: true },
     { label: "Delete", icon: "trash", danger: true, run: () => void remove(item) },
   ]);
@@ -156,10 +183,14 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         type="button"
         class="agent-lock"
         :aria-pressed="identities.agentLocked"
+        :aria-label="identities.preferencesError ? 'Retry lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked'"
         :disabled="locking || (!identities.preferencesLoaded && !identities.preferencesError)"
         :title="identities.preferencesError || (identities.agentLocked ? 'Agents cannot edit or switch Identities. Click to unlock.' : 'Agents can request Identity changes. Click to lock.')"
         @click="toggleAgentLock"
-      >{{ identities.preferencesError ? 'Retry lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked' }}</button>
+      >
+        <Icon class="lock-icon" name="shield" :size="12" />
+        <span class="lock-label">{{ identities.preferencesError ? 'Retry lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked' }}</span>
+      </button>
       <button class="add" title="New Identity" aria-label="New Identity" @click="startNaming()">
         <Icon name="plus" :size="13" />
       </button>
@@ -180,7 +211,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         />
       </div>
       <button
-        v-else-if="identities.loaded && !identities.list.length"
+        v-else-if="identities.loaded && !listed.length"
         class="row hint"
         title="Create an agent Identity with AGENTS.md, PDFs, reference links, and stack docs"
         @click="startNaming()"
@@ -188,7 +219,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         <span class="glyph">✦</span>
         <span class="truncate">New Identity…</span>
       </button>
-      <template v-for="item in identities.list" :key="item.id">
+      <template v-for="item in listed" :key="item.id">
         <div v-if="naming?.id === item.id" class="row naming">
           <span class="glyph" :style="{ color: item.accent || 'var(--accent)' }">{{ item.icon || "✦" }}</span>
           <input
@@ -240,31 +271,46 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 /* The rule ends the session list: these headings look like its date groups otherwise. */
 .identities {
   flex: none;
+  /* The heading adapts to the sidebar's width rather than spilling past it. */
+  container-type: inline-size;
 }
 .head {
   display: flex;
   align-items: center;
   height: 24px;
   /* Same inset as the Types heading below, so the two + buttons share a column. */
-  padding: 0 4px 0 10px;
+  padding: 0 var(--space-xs) 0 var(--space-sm-md);
 }
 .fold {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 4px 0 0;
+  padding: 0 var(--space-xs) 0 0;
   border-radius: 6px;
-  transition: color 120ms var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
 .fold:hover { color: var(--text-muted); }
 .agent-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
   margin-left: auto;
-  padding: 4px 6px;
+  padding: var(--space-xs) var(--space-xs-sm);
   border-radius: 6px;
   color: var(--text-muted);
-  font: var(--text-xs) / 1 var(--font-label);
+  /* The UI face, not the mono label face: "Agents unlocked" has to fit beside the heading. */
+  font: var(--text-xs) / 1 var(--font-ui);
   white-space: nowrap;
+}
+.lock-icon { display: none; flex: none; }
+.lock-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A narrow sidebar has no room for the words; the shield keeps the control and its state. */
+@container (max-width: 230px) {
+  .lock-icon { display: block; }
+  .lock-label { display: none; }
 }
 .agent-lock[aria-pressed="false"] { color: var(--text); background: var(--hover); }
 .agent-lock:hover { background: var(--hover); color: var(--text); }
@@ -278,7 +324,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   height: 24px;
   border-radius: 6px;
   color: var(--text-faint);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .add:hover { background: var(--hover); color: var(--text); }
 
@@ -288,17 +334,17 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   gap: 1px;
   max-height: 180px;
   overflow-y: auto;
-  padding: 2px 0;
+  padding: var(--space-xxs) 0;
 }
 .row-wrap {
   position: relative;
   display: flex;
   align-items: center;
-  margin: 2px 0;
+  margin: var(--space-xxs) 0;
   border-radius: var(--radius-md);
   /* Each Identity reads as a card, as in the editor; on and editing deepen it. */
   background: var(--hover);
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .row-wrap:hover {
   background: var(--active);
@@ -316,22 +362,23 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   height: 42px;
   min-height: 24px;
-  padding: 0 8px 0 12px;
+  padding: 0 var(--space-sm) 0 var(--space-md);
   border-radius: var(--radius-md);
-  font-size: calc(var(--text-ui) + 2px);
+  font-size: var(--text-ui);
   font-weight: 500;
   color: var(--text-muted);
   text-align: left;
-  transition: color 120ms var(--ease), background 120ms var(--ease);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .row:hover { color: var(--text); }
 .row-wrap.active .row { color: var(--text); font-weight: 500; }
 .row.hint { color: var(--text-faint); }
 .row.hint:hover { background: var(--hover); color: var(--text-muted); }
-.row.naming { padding: 0 8px 0 10px; background: var(--hover); }
+.row.naming { padding: 0 var(--space-sm) 0 var(--space-sm-md); background: var(--hover); }
+.row.naming:focus-within { box-shadow: inset 0 0 0 1px var(--focus-border); }
 
 .glyph {
   flex: none;
@@ -362,10 +409,10 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   place-items: center;
   width: 24px;
   height: 24px;
-  margin-right: 4px;
+  margin-right: var(--space-xs);
   border-radius: 6px;
   color: var(--text-faint);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .edit-btn:hover {
   background: var(--hover);
@@ -375,7 +422,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   flex: 1;
   min-width: 0;
   height: 24px;
-  padding: 0 4px;
+  padding: 0 var(--space-xs);
   border: 0;
   outline: 0;
   background: transparent;

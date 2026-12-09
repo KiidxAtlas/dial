@@ -227,6 +227,13 @@ pub fn native_read(
     emit: &(dyn Fn(ToolEvent) + Sync),
     cancel: &AtomicBool,
 ) -> Option<ToolOutput> {
+    // `native_read` has no approval callback. Do not launch an opaque shell here even if
+    // a controller queued it using stale scheduling metadata.
+    if name == "bash" && context.workspace.shell_policy() != super::shell::ShellPolicy::Bash {
+        return Some(ToolOutput::err("This shell cannot run in a read-only execution path; submit the call for approval.")
+            .with_status(ToolStatus::Blocked)
+            .with_effects(Effects::None));
+    }
     let panic_effects = if name == "bash" {
         Effects::Unknown
     } else {

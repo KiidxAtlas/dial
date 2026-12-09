@@ -67,9 +67,11 @@ pub use journal::{JournalSnapshot, LiveTitle};
 pub use lifecycle::Resumed;
 pub use listing::{SessionInfo, latest_conversation};
 use listing::{TITLE_CHARS, artifact_root, file_id, session_files, valid_id};
-pub use message::{STRUCTURED_TEXT_KEY, TURN_DRAFT_KEY, TYPE_KEY, typed_text};
+pub use message::{
+    COMPANION_NOTICE_KEY, STRUCTURED_TEXT_KEY, TURN_DRAFT_KEY, TYPE_KEY, typed_text,
+};
 use message::{
-    apply_control_entry, collect_strings, content_text, control_entry_field,
+    apply_control_entry, collect_strings, content_text, control_entry_field, is_companion_notice,
     is_conversation_message, is_original_record, role_of, set_string, truncate_chars,
     turn_file_changes,
 };
@@ -702,10 +704,12 @@ impl Session {
                         self.active.client_messages.push(i);
                     }
                 }
-                Kind::Message(_) => {
+                Kind::Message(message) => {
                     self.active.messages.push(i);
                     self.active.archived.push(i);
-                    self.active.client_messages.push(i);
+                    if !is_companion_notice(message) {
+                        self.active.client_messages.push(i);
+                    }
                 }
                 Kind::Compaction { .. } | Kind::ContextReset { .. } => self.rebuild_view(),
                 _ => {}
@@ -733,9 +737,10 @@ impl Session {
         }
         self.flush_runtime()?;
         if role_of(&message) == "user"
+            && !is_companion_notice(&message)
             && !self.entries.iter().any(|e| {
                 matches!(&e.kind, Kind::Title(title) if !title.is_empty())
-                    || matches!(&e.kind, Kind::Message(m) if role_of(m) == "user")
+                    || matches!(&e.kind, Kind::Message(m) if role_of(m) == "user" && !is_companion_notice(m))
             })
         {
             let title = truncate_chars(

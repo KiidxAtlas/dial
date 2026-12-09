@@ -1099,7 +1099,13 @@ impl<'a> ChildTurn<'a> {
         let mut authorize = |call: &llm::ToolCall| {
             observer
                 .borrow_mut()
-                .authorize_with_cancel(call, &summarize(call), false, env.interrupt)
+                .authorize_from(
+                    call,
+                    &summarize(call),
+                    (false, env.workspace.shell_policy()),
+                    approval::CallProvenance::Structured,
+                    env.interrupt,
+                )
                 .is_ok()
         };
         let mut authorized = streamed
@@ -2093,7 +2099,13 @@ impl<'a> ChildTurn<'a> {
                         continue;
                     };
                     if approver
-                        .authorize_with_cancel(later, &summarize(later), false, env.interrupt)
+                        .authorize_from(
+                            later,
+                            &summarize(later),
+                            (false, env.workspace.shell_policy()),
+                            approval::CallProvenance::Structured,
+                            env.interrupt,
+                        )
                         .is_ok()
                     {
                         env.workspace.speculation.start_named(
@@ -2221,7 +2233,13 @@ impl<'a> ChildTurn<'a> {
                                     env.workspace.speculation.pending(&key, &call.arguments)
                                 })
                             && approver
-                                .authorize_with_cancel(call, &summarize(call), false, env.interrupt)
+                                .authorize_from(
+                                    call,
+                                    &summarize(call),
+                                    (false, env.workspace.shell_policy()),
+                                    approval::CallProvenance::Structured,
+                                    env.interrupt,
+                                )
                                 .is_ok()
                             && engine.rejection_at(env.workspace, call).is_none()
                     })
@@ -2548,7 +2566,7 @@ impl<'a> ChildTurn<'a> {
                             .authorize_from(
                                 &read,
                                 "Show source for the command failure",
-                                false,
+                                (false, env.workspace.shell_policy()),
                                 crate::agent::safety::approval::CallProvenance::AuxiliaryRead,
                                 env.interrupt,
                             )
@@ -2606,29 +2624,40 @@ impl<'a> ChildTurn<'a> {
             if let Some(image) = image {
                 message["dial_images"] = json!([image]);
             }
-            let attach = match call.name.as_str() {
-                "read" => call.arguments["path"].as_str(),
-                crate::tools::net::image_gen::TOOL => call.arguments["output"].as_str(),
-                _ => None,
+            let attach: Vec<String> = match call.name.as_str() {
+                "read" => llm::images::read_receipt_images(&call.arguments, &output.text),
+                crate::tools::net::image_gen::TOOL => call.arguments["output"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
             };
-            if !output.is_error
-                && let Some(path) = attach.filter(|path| llm::images::is_image(Path::new(path)))
-            {
-                let attachment = env
-                    .workspace
-                    .resolve(path)
-                    .map_err(anyhow::Error::msg)
-                    .and_then(|absolute| {
-                        let relative = absolute
-                            .strip_prefix(env.workspace.root())
-                            .context("image resolves outside the project")?;
-                        llm::images::attachment(env.workspace.root(), relative)
-                    });
-                match attachment {
-                    Ok(image) => message["dial_images"] = json!([image]),
-                    Err(error) => {
-                        approver.notice(&format!("Image attachment unavailable: {error:#}"))
+            if !output.is_error {
+                let mut attached = Vec::new();
+                for path in attach
+                    .iter()
+                    .filter(|path| llm::images::is_image(Path::new(path)))
+                {
+                    let attachment = env
+                        .workspace
+                        .resolve(path)
+                        .map_err(anyhow::Error::msg)
+                        .and_then(|absolute| {
+                            let relative = absolute
+                                .strip_prefix(env.workspace.root())
+                                .context("image resolves outside the project")?;
+                            llm::images::attachment(env.workspace.root(), relative)
+                        });
+                    match attachment {
+                        Ok(image) => attached.push(image),
+                        Err(error) => {
+                            approver.notice(&format!("Image attachment unavailable: {error:#}"))
+                        }
                     }
+                }
+                if !attached.is_empty() {
+                    message["dial_images"] = json!(attached);
                 }
             }
             if call.name == "ask"

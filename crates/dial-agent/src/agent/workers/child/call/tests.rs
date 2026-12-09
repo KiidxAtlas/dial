@@ -318,7 +318,7 @@ fn worker_ranked_memory_uses_the_delegated_offer_and_owner_policy() {
             &mut self,
             call: &ToolCall,
             summary: &str,
-            needs: bool,
+            (needs, shell): (bool, approval::ShellPolicy),
             provenance: approval::CallProvenance,
             cancel: &Arc<AtomicBool>,
         ) -> Result<(), approval::Denial> {
@@ -334,6 +334,7 @@ fn worker_ranked_memory_uses_the_delegated_offer_and_owner_policy() {
                     rules: &mut self.0,
                     root: std::path::Path::new("."),
                     read_only: false,
+                    shell,
                     cancel: Some(cancel),
                     interrupt: None,
                 },

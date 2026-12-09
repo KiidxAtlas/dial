@@ -1,0 +1,39 @@
+/* What the App panel's cards share: notices, hints, action rows and "Technical details".
+   AppPane.vue and its cards include this file as scoped styles. */
+.hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+}
+.hint.caution {
+  color: var(--warning);
+}
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs-sm);
+  font-size: var(--text-sm);
+  padding: var(--space-sm) var(--space-sm-md);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+.notice p {
+  margin: 0;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs-sm);
+}
+.tech summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.tech[open] summary {
+  margin-bottom: var(--space-xs);
+}
+.tech .hint + .hint {
+  margin-top: var(--space-xs);
+}

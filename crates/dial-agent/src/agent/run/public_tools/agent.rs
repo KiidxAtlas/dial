@@ -119,17 +119,55 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
         );
     }
     let fields = fields.as_object_mut().expect("task properties");
-    if route.action == "start" {
-        fields.remove("solution_space");
-        // Refine the shared task properties inside each alternative. Copying the full
-        // tasks schema into the start branch would duplicate it on every provider request.
-        parameters["oneOf"] = serde_json::json!([
-            {"required":["role","task","scope","deliverable"],"properties":{"role":{"pattern":"\\S"},"task":{"pattern":"\\S"},"tasks":false}},
-            {"required":["tasks"],"properties":{"tasks":{"minItems":1},"role":false,"task":false,"scope":false,"deliverable":false,"contract":false,"inputs":false}}
-        ]);
-    } else {
-        fields.remove("scope");
-        fields.remove("deliverable");
+    match route.action {
+        "start" => {
+            fields.remove("solution_space");
+            fields.remove("question");
+            fields.remove("id");
+            fields.remove("message");
+            fields.remove("timeout");
+            fields.remove("concurrency");
+            // Refine the shared task properties inside each alternative. Copying the full
+            // tasks schema into the start branch would duplicate it on every provider request.
+            parameters["oneOf"] = serde_json::json!([
+                {"required":["role","task","scope","deliverable"],"properties":{"role":{"pattern":"\\S"},"task":{"pattern":"\\S"},"tasks":false}},
+                {"required":["tasks"],"properties":{"tasks":{"minItems":1},"role":false,"task":false,"scope":false,"deliverable":false,"contract":false,"inputs":false}}
+            ]);
+        }
+        "status" | "cancel" | "verify" => {
+            fields.retain(|key, _| key == "id");
+        }
+        "wait" => {
+            fields.retain(|key, _| matches!(key.as_str(), "id" | "timeout"));
+        }
+        "resume" => {
+            fields.retain(|key, _| matches!(key.as_str(), "id" | "message"));
+            parameters["required"] = serde_json::json!(["id", "message"]);
+        }
+        "peek" | "close" => {
+            fields.retain(|key, _| key == "id");
+            parameters["required"] = serde_json::json!(["id"]);
+        }
+        "question" => {
+            fields.retain(|key, _| matches!(key.as_str(), "question" | "model"));
+            parameters["required"] = serde_json::json!(["question"]);
+        }
+        "question_status" => {
+            fields.retain(|key, _| key == "id");
+        }
+        "question_wait" => {
+            fields.retain(|key, _| matches!(key.as_str(), "id" | "timeout"));
+            parameters["required"] = serde_json::json!(["id"]);
+        }
+        "question_cancel" => {
+            fields.retain(|key, _| key == "id");
+            parameters["required"] = serde_json::json!(["id"]);
+        }
+        _ => {
+            fields.remove("scope");
+            fields.remove("deliverable");
+            fields.remove("question");
+        }
     }
 }
 

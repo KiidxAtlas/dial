@@ -50,11 +50,11 @@ const checks = computed(() => {
 </template>
 
 <style scoped>
-.activity-outcome { padding: 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
-header, dl div { display: flex; justify-content: space-between; gap: 8px; }
+.activity-outcome { padding: var(--space-md); border-bottom: 1px solid var(--border); font-size: 12px; }
+header, dl div { display: flex; justify-content: space-between; gap: var(--space-sm); }
 header strong { font-size: 13px; }
 header span, dt, p { color: var(--muted); }
 p, dl { margin: 5px 0 0; }
-dl div + div { margin-top: 4px; }
+dl div + div { margin-top: var(--space-xs); }
 dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
 </style>

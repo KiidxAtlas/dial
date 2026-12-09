@@ -261,8 +261,8 @@ onMounted(() => { void load(); void loadLink(); });
 .capability-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px 16px;
+  gap: var(--space-sm);
+  padding: var(--space-md) var(--space-lg);
 }
 .capability-row {
   flex-wrap: wrap;
@@ -275,7 +275,7 @@ onMounted(() => { void load(); void loadLink(); });
 }
 .path {
   display: block;
-  margin-top: 4px;
+  margin-top: var(--space-xs);
   overflow: hidden;
   font: var(--text-xs) / 1.5 var(--font-mono);
   color: var(--text-faint);
@@ -288,15 +288,15 @@ onMounted(() => { void load(); void loadLink(); });
 .plan {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 8px 0 16px;
-  padding: 12px;
+  gap: var(--space-sm);
+  margin: var(--space-sm) 0 var(--space-lg);
+  padding: var(--space-md);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
 pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: var(--space-sm-md) var(--space-md);
   max-height: 220px;
   overflow: auto;
   border: 1px solid var(--border);
@@ -317,7 +317,7 @@ pre {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
   flex-wrap: wrap;
 }
 .pre {
@@ -326,7 +326,7 @@ pre {
 .health-summary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   margin: 0 0 var(--space-md);
   font-size: var(--text-ui);
   color: var(--text-muted);

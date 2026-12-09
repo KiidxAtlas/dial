@@ -951,6 +951,9 @@ fn describe(config: &Config, row: Row, current: bool) -> Value {
         value["pricing"] = json!(bundled.pricing);
     }
     if let Some(metadata) = &row.local {
+        if let Some(created_at) = metadata.created_at {
+            value["created_at"] = json!(created_at);
+        }
         if provider == "mlx" && row.sources.iter().any(|source| source == "local") {
             if let Some(format) = metadata.format {
                 use crate::llm::local_runtime::LocalEngine;

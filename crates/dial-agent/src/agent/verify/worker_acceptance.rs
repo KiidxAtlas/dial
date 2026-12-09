@@ -172,8 +172,13 @@ pub(in crate::agent) fn evaluate(
                 return ToolOutput::err("worker acceptance check refused in plan mode")
                     .with_status(crate::tools::ToolStatus::Blocked);
             }
-            if let Err(denial) = approver.authorize_with_cancel(&call, &title, true, env.interrupt)
-            {
+            if let Err(denial) = approver.authorize_from(
+                &call,
+                &title,
+                (true, env.workspace.shell_policy()),
+                crate::agent::safety::approval::CallProvenance::Structured,
+                env.interrupt,
+            ) {
                 return crate::agent::safety::approval::denied_check_output(&check.name, &denial);
             }
             approver.notice(&title);

@@ -33,7 +33,7 @@ impl Session {
         }
         let (_, visible) = self.view();
         let users: Vec<usize> = (0..visible.len())
-            .filter(|&n| matches!(&self.entries[visible[n]].kind, Kind::Message(m) if role_of(m) == "user"))
+            .filter(|&n| matches!(&self.entries[visible[n]].kind, Kind::Message(m) if role_of(m) == "user" && !is_companion_notice(m)))
             .collect();
         let &n = users.iter().rev().nth(user_turns - 1).or(users.first())?;
         Some((visible[n], visible.len() - n))

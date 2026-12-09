@@ -1,5 +1,5 @@
 //! One authorization boundary for synchronous and live delegated tool calls.
-use super::{Denial, PermissionRule, PolicyReason};
+use super::{Denial, Effect, PermissionRule, PolicyReason, ShellPolicy};
 use crate::{agent::Ui, config::types::Approval, llm::ToolCall};
 use std::{
     path::Path,
@@ -44,15 +44,21 @@ pub(in crate::agent) fn authorize_recovered_call(
         super::explain(ui, call, PolicyReason::Cancelled);
         return Err(Denial::User);
     }
-    if super::denied_by_rule(policy.rules, call, policy.root) {
-        super::explain_rule(ui, call, policy.root, policy.rules, super::Effect::Deny);
+    if let Some(rule) =
+        super::matching_shell_rule(policy.rules, call, policy.root, policy.shell, Effect::Deny)
+    {
+        super::explain_matching_rule(ui, call, rule);
         return Err(Denial::Rule);
     }
     if policy.approval == Approval::Readonly {
         super::explain(ui, call, PolicyReason::ReadOnly);
         return Err(Denial::ReadOnly);
     }
-    if policy.approval == Approval::Yolo && !super::starts_watch(call) {
+    if policy.approval == Approval::Yolo
+        && !super::starts_watch(call)
+        && super::matching_shell_rule(policy.rules, call, policy.root, policy.shell, Effect::Ask)
+            .is_none()
+    {
         super::explain(ui, call, PolicyReason::AutomaticMode);
         return Ok(());
     }
@@ -86,6 +92,7 @@ pub(in crate::agent) struct WorkerPolicy<'a> {
     pub rules: &'a mut Vec<PermissionRule>,
     pub root: &'a Path,
     pub read_only: bool,
+    pub shell: ShellPolicy,
     pub cancel: Option<&'a AtomicBool>,
     pub interrupt: Option<&'a AtomicBool>,
 }
@@ -108,9 +115,13 @@ pub(in crate::agent) fn authorize_worker_call(
         super::explain(ui, call, PolicyReason::Cancelled);
         return Err(Denial::User);
     }
+    let needs_approval =
+        needs_approval || (call.name == "bash" && policy.shell == ShellPolicy::Opaque);
     let prior_rules = policy.rules.len();
-    let result = if super::denied_by_rule(policy.rules, call, policy.root) {
-        super::explain_rule(ui, call, policy.root, policy.rules, super::Effect::Deny);
+    let result = if let Some(rule) =
+        super::matching_shell_rule(policy.rules, call, policy.root, policy.shell, Effect::Deny)
+    {
+        super::explain_matching_rule(ui, call, rule);
         Err(Denial::Rule)
     } else if needs_approval && policy.read_only {
         super::explain(ui, call, PolicyReason::ReadOnly);
@@ -129,7 +140,7 @@ pub(in crate::agent) fn authorize_worker_call(
         super::authorize_inner(
             policy.approval,
             policy.rules,
-            policy.root,
+            (policy.root, policy.shell),
             call,
             summary,
             ui,

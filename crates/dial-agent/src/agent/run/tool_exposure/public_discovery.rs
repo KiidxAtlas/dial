@@ -62,7 +62,8 @@ impl Entry {
     }
 
     /// A persisted native pin may represent one public action only when that owner has no
-    /// sibling routes, even if today's configuration hides all the siblings.
+    /// sibling routes, even if today's configuration hides all the siblings. Used for `unload`
+    /// so unloading a single dotted operation never silently drops sibling actions.
     pub fn selection_owner(&self, selector: &str) -> Result<String, String> {
         if self.operation.is_some()
             && public_tools::routes()
@@ -71,11 +72,20 @@ impl Entry {
                 > 1
         {
             return Err(format!(
-                "Cannot change {selector} alone: it shares a persisted tool owner. To load all its eligible operations, use tools action:load names:[\"{}\"]; no selection changed",
-                self.owner
+                "Cannot unload {selector} alone: it shares persisted tool owner `{}`. To unload all its operations, use tools action=unload names:[\"{}\"]; no selection changed",
+                self.owner, self.owner
             ));
         }
         Ok(self.owner.clone())
+    }
+
+    /// True when loading this dotted operation enables sibling operations on the same owner.
+    pub fn shares_owner(&self) -> bool {
+        self.operation.is_some()
+            && public_tools::routes()
+                .filter(|route| route.owner == self.owner)
+                .count()
+                > 1
     }
 }
 
@@ -149,6 +159,35 @@ impl Agent<'_> {
             .collect();
         entries.retain(|name, entry| entry.operation.is_some() || !grouped.contains(name.as_str()));
         entries
+    }
+
+    /// Resolve load targets: any eligible dotted label or native owner resolves to its owner.
+    /// Loading grants no permission; sibling operations on a shared owner are reported in the receipt.
+    pub(in crate::agent::run) fn load_owners(
+        &self,
+        names: &[String],
+    ) -> Result<Vec<String>, String> {
+        let entries = names
+            .iter()
+            .any(|name| public_tools::is_qualified_selector(name))
+            .then(|| self.public_discovery(false));
+        names
+            .iter()
+            .map(|name| {
+                if !public_tools::is_qualified_selector(name) {
+                    return Ok(super::controller_name(name).to_owned());
+                }
+                entries
+                    .as_ref()
+                    .and_then(|entries| entries.get(&name.to_ascii_lowercase()))
+                    .map(|entry| entry.owner.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "Operation {name} is unavailable under the current mode, registration or tool allowlist; no selection changed"
+                        )
+                    })
+            })
+            .collect()
     }
 
     /// A qualified model selector is translated back to precisely its eligible owner. Native

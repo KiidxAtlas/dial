@@ -345,6 +345,8 @@ pub struct ModelOption {
     pub provider: String,
     pub model_id: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
     pub context_window: Option<u64>,
     pub reasoning: bool,
     #[serde(serialize_with = "serialize_supported")]
@@ -443,6 +445,7 @@ impl ModelOption {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(model_id),
             ),
+            created_at: value["created_at"].as_u64().filter(|date| *date > 0),
             context_window: value["context_window"].as_u64(),
             reasoning: value["reasoning"].as_bool().unwrap_or_default(),
             vision: value["vision"].as_bool(),
@@ -563,6 +566,8 @@ pub struct Model {
     pub spoken_replies_supported: bool,
     pub live_images_supported: bool,
     pub live_identity_supported: bool,
+    pub live_identity_address_supported: bool,
+    pub live_wake_word_supported: bool,
     /// Image IDs acknowledged by accepted voice transcripts, including after a late stop.
     pub accepted_voice_images: Vec<String>,
     /// Automatic speech is opt-in and bound to this model's current chat, not to the mic.
@@ -769,8 +774,16 @@ impl Model {
 
     /// The Desktop composer starts the microphone silently unless this chat opted in.
     pub fn start_chat_voice(&mut self, spoken_replies: bool) -> Result<Option<Command>, String> {
+        self.start_companion_chat_voice(spoken_replies, false)
+    }
+
+    pub fn start_companion_chat_voice(
+        &mut self,
+        spoken_replies: bool,
+        wake_word: bool,
+    ) -> Result<Option<Command>, String> {
         let muted = !spoken_replies;
-        let mut command = self.start_voice_with_output(Some(muted))?;
+        let mut command = self.start_voice_with_output(Some(muted), wake_word)?;
         if let Some(Command::LiveStart { muted: initial, .. }) = &mut command {
             *initial = Some(muted);
             self.voice.mute(muted);
@@ -780,13 +793,25 @@ impl Model {
 
     /// Start voice mode, or talk again while it waits. Replies are asked to suit speech unless
     /// the user set their own `voice.live.instructions`.
+    #[cfg(test)]
     pub fn start_voice(&mut self) -> Result<Option<Command>, String> {
-        self.start_voice_with_output(None)
+        self.start_companion_voice(false)
     }
 
-    fn start_voice_with_output(&mut self, muted: Option<bool>) -> Result<Option<Command>, String> {
+    pub fn start_companion_voice(&mut self, wake_word: bool) -> Result<Option<Command>, String> {
+        self.start_voice_with_output(None, wake_word)
+    }
+
+    fn start_voice_with_output(
+        &mut self,
+        muted: Option<bool>,
+        wake_word: bool,
+    ) -> Result<Option<Command>, String> {
         if !matches!(self.connection(), Connection::Live { .. }) {
             return Err("Dial is not connected".into());
+        }
+        if wake_word && !self.live_wake_word_supported {
+            return Err("Update the Dial engine to use Companion's wake word".into());
         }
         // The session microphone is independent of the running turn; unlike one-shot
         // live_listen, starting it does not submit a turn.
@@ -797,7 +822,7 @@ impl Model {
             .and_then(|s| s.value.as_str())
             .is_some_and(|text| !text.trim().is_empty());
         let instructions = (!custom && muted != Some(true)).then(|| voice::SPOKEN_STYLE.to_owned());
-        Ok(self.voice.start(instructions))
+        Ok(self.voice.start_with_wake_word(instructions, wake_word))
     }
 
     /// The voice panel's main control: stop what is being read aloud, or reopen the microphone.
@@ -980,7 +1005,7 @@ impl Model {
                     _ => None,
                 })
             })
-            .unwrap_or_else(|| "New session".to_owned())
+            .unwrap_or_else(|| "New chat".to_owned())
     }
 
     /// Paths changed by settled tool calls, first change first, with a per-file revision.
@@ -1334,6 +1359,9 @@ impl Model {
             ready.raw["features"]["client_context"].as_bool() == Some(true);
         self.identity_context_supported =
             ready.raw["features"]["identity_context"].as_bool() == Some(true);
+        self.live_identity_address_supported =
+            ready.raw["features"]["live_identity_address"] == true;
+        self.live_wake_word_supported = ready.raw["features"]["live_wake_word"] == true;
         self.companion_notice_supported = ready.raw["features"]["companion_notice"] == true;
         self.companion_ack_supported = ready.raw["features"]["companion_ack"] == true;
         self.spoken_replies_supported = ready.raw["features"]["spoken_replies"] == true;
@@ -2110,6 +2138,7 @@ impl Model {
                     event.body["reason"].as_str(),
                     event.body["message"].as_str(),
                 ),
+                "live_wake" => self.voice.wake_changed(event.body["active"] == true),
                 "live_utterance" => {
                     if let Some(utterance) = event.body["utterance_id"].as_u64() {
                         self.voice.utterance(

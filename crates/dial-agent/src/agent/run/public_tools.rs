@@ -338,11 +338,39 @@ fn action_source(
     };
     // The offered facade determines action availability. Use its raw owner's contract for
     // parameters, rather than letting sibling forge/watch fields widen a selected action.
-    (owner != route.owner
+    let mut schema = (owner != route.owner
         || execution::uses_raw_schema(route)
         || (route.public, route.action) == ("read", "evidence"))
         .then(|| ext?.owner(owner).map(|tool| tool.schema()))
-        .flatten()
+        .flatten()?;
+    if owner == "monitor" {
+        crate::tools::surface::facade::rename_action_scopes(
+            &mut schema,
+            &[
+                ("start", "watch"),
+                ("list", "watches"),
+                ("stop", "unwatch"),
+                ("saved", "saved"),
+                ("restore", "restore"),
+                ("forget", "forget"),
+            ],
+        );
+    }
+    // Preserve `bare_schemas` policy: when the offered source had descriptions stripped
+    // (or shortened), keep the raw member schema aligned instead of silently re-inflating it.
+    let source_described = source["function"]["parameters"]["properties"]
+        .as_object()
+        .is_some_and(|props| {
+            props
+                .values()
+                .any(|prop| prop.get("description").and_then(Value::as_str).is_some())
+        });
+    if !source_described {
+        if let Some(params) = schema.pointer_mut("/function/parameters") {
+            crate::runtime::arguments::strip_property_descriptions(params);
+        }
+    }
+    Some(schema)
 }
 
 pub(in crate::agent) fn is_qualified_selector(name: &str) -> bool {
@@ -470,9 +498,10 @@ pub(in crate::agent) fn project_with(
             }
         }
     }
-    // A group is callable only with its presently callable actions. Deferred definitions cannot
-    // grant a second action simply because a sibling is core. Groups without callable actions
-    // remain discoverable through the native catalog, not through a misleading deferred schema.
+    // Emit callable grouped actions, and preserve all-deferred specialist families (marked
+    // `deferred: true`) so Anthropic `defer_loading` keeps `tools` byte-stable across loads.
+    // Groups that mix core callable actions with deferred siblings keep only their callable
+    // actions so deferred schemas never widen a core group's offered actions.
     let mut emitted = BTreeSet::new();
     let sources = old.iter().flat_map(|schema| {
         let owner = name(schema);
@@ -499,14 +528,29 @@ pub(in crate::agent) fn project_with(
         let Some(actions) = groups.get(public) else {
             continue;
         };
+        let all_deferred = !actions.is_empty()
+            && actions
+                .values()
+                .all(|(_, schema)| tool_offer::mark_of(schema).deferred);
         let callable: Vec<_> = actions
             .values()
             .filter(|(_, schema)| tool_offer::mark_of(schema).callable)
             .copied()
             .collect();
-        if callable.is_empty() {
+        let (selected_routes, group_mark) = if all_deferred {
+            let all_routes: Vec<_> = actions.values().copied().collect();
+            (
+                all_routes,
+                Some(tool_offer::Mark {
+                    callable: !callable.is_empty(),
+                    deferred: true,
+                }),
+            )
+        } else if !callable.is_empty() {
+            (callable, None)
+        } else {
             continue;
-        }
+        };
         let mut branches: Vec<(Value, Vec<&str>)> = Vec::new();
         let mut describe = Vec::new();
         let mut seen_owners = BTreeSet::new();
@@ -532,7 +576,7 @@ pub(in crate::agent) fn project_with(
         };
         let mut owner_actions: std::collections::HashMap<&'static str, Vec<&'static str>> =
             std::collections::HashMap::new();
-        for (route, _) in &callable {
+        for (route, _) in &selected_routes {
             if custom_desc(route).is_none() && route.public != "search" {
                 owner_actions
                     .entry(desc_owner(route))
@@ -540,7 +584,7 @@ pub(in crate::agent) fn project_with(
                     .push(route.action);
             }
         }
-        for (route, source) in callable {
+        for (route, source) in selected_routes {
             let narrow = action_source(route, source, ext);
             let params = branch(narrow.as_ref().unwrap_or(source), route);
             if let Some((_, actions)) = branches.iter_mut().find(|(p, _)| *p == params) {
@@ -568,9 +612,14 @@ pub(in crate::agent) fn project_with(
             if route.owner == public {
                 compatible.insert(route.owner);
             }
-            allowed.insert(route.action.to_owned(), json!(route.owner));
+            if !all_deferred || tool_offer::mark_of(source).callable {
+                allowed.insert(route.action.to_owned(), json!(route.owner));
+            }
         }
-        let selected: Vec<_> = allowed.keys().collect();
+        let selected: Vec<_> = actions
+            .keys()
+            .filter(|k| all_deferred || allowed.contains_key(**k))
+            .collect();
         let mut params = if branches.len() == 1 {
             let (mut params, actions) = branches.pop().expect("callable branch");
             install_action(&mut params, &actions);
@@ -587,8 +636,93 @@ pub(in crate::agent) fn project_with(
             json!({"type":"object","properties":properties,"required":["action"],"oneOf":shapes})
         };
         params["properties"]["action"] = json!({"type":"string", "enum":selected});
-        tools.push(json!({"type":"function","function":{"name":public,"description":format!("Select a listed action. {}", describe.join("\n")),"parameters":params}, ROUTES: allowed, LEGACY: compatible}));
+        let mut tool = json!({"type":"function","function":{"name":public,"description":format!("Select a listed action. {}", describe.join("\n")),"parameters":params}, ROUTES: allowed, LEGACY: compatible});
+        if let Some(mark) = group_mark {
+            tool_offer::mark(&mut tool, mark);
+        }
+        tools.push(tool);
     }
+}
+
+fn widen_branch_property(key: &str, shapes: &[Value]) -> Value {
+    let candidates: Vec<&Value> = shapes
+        .iter()
+        .filter_map(|shape| shape["properties"].get(key))
+        .filter(|prop| prop.as_object().is_some_and(|obj| !obj.is_empty()))
+        .collect();
+    if candidates.is_empty() {
+        return json!({});
+    }
+    widen_values(&candidates)
+}
+
+fn widen_values(candidates: &[&Value]) -> Value {
+    let mut out = Map::new();
+    let first_type = candidates.first().and_then(|c| c.get("type"));
+    let same_type = first_type.is_some() && candidates.iter().all(|c| c.get("type") == first_type);
+    if same_type && let Some(kind) = first_type {
+        if kind == "array" {
+            let item_candidates: Vec<&Value> =
+                candidates.iter().filter_map(|c| c.get("items")).collect();
+            if item_candidates.len() == candidates.len() {
+                let widened_items = widen_values(&item_candidates);
+                if widened_items
+                    .as_object()
+                    .is_some_and(|obj| obj.contains_key("type") || obj.contains_key("enum"))
+                {
+                    out.insert("type".into(), kind.clone());
+                    out.insert("items".into(), widened_items);
+                }
+            }
+        } else {
+            out.insert("type".into(), kind.clone());
+        }
+    }
+    if candidates
+        .iter()
+        .all(|c| c.get("enum").and_then(Value::as_array).is_some())
+    {
+        let mut united = Vec::new();
+        for c in candidates {
+            if let Some(items) = c.get("enum").and_then(Value::as_array) {
+                for item in items {
+                    if !united.contains(item) {
+                        united.push(item.clone());
+                    }
+                }
+            }
+        }
+        if !united.is_empty() {
+            out.insert("enum".into(), Value::Array(united));
+        }
+    }
+    let mut descs: Vec<&str> = Vec::new();
+    for c in candidates {
+        if let Some(desc) = c
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !descs
+                .iter()
+                .any(|existing| *existing == desc || existing.contains(desc))
+        {
+            descs.push(desc);
+        }
+    }
+    if !descs.is_empty() {
+        let mut combined = String::new();
+        for desc in descs {
+            if combined.is_empty() {
+                combined.push_str(desc);
+            } else if combined.len() + 3 + desc.len() <= 220 {
+                combined.push_str(" | ");
+                combined.push_str(desc);
+            }
+        }
+        out.insert("description".into(), Value::String(combined));
+    }
+    Value::Object(out)
 }
 
 fn factor_properties(shapes: &mut [Value]) -> Map<String, Value> {
@@ -600,42 +734,80 @@ fn factor_properties(shapes: &mut [Value]) -> Map<String, Value> {
                 .or_insert_with(|| value.clone());
         }
     }
-    // Hoist identical definitions only when every branch either declares them or forbids
-    // their keys. Closed branches keep stubs for the keys they accept.
+    // Hoist identical definitions when every branch either declares them or forbids extra keys.
+    // For differing definitions (or open siblings), emit a strictly valid widened supertype at
+    // top level so providers that strip root `oneOf` (e.g. Anthropic Messages) keep types, enums,
+    // and descriptions instead of empty `{}` stubs, while each branch keeps its exact constraints.
     for (key, common) in &mut properties {
-        if key == "action"
-            || !shapes.iter().all(|shape| {
-                shape["properties"].get(key).map_or_else(
-                    || {
-                        shape["additionalProperties"] == false
-                            && shape.get("patternProperties").is_none()
-                    },
-                    |value| value == common,
-                )
-            })
-        {
+        if key == "action" {
             *common = json!({});
-        } else {
+        } else if shapes.iter().all(|shape| {
+            shape["properties"].get(key).map_or_else(
+                || {
+                    shape["additionalProperties"] == false
+                        && shape.get("patternProperties").is_none()
+                },
+                |value| value == common,
+            )
+        }) {
             for shape in shapes.iter_mut() {
                 if let Some(property) = shape["properties"].get_mut(key) {
                     *property = json!({});
                 }
             }
+        } else {
+            *common = widen_branch_property(key, shapes);
         }
     }
     properties
 }
 
-/// Drop stale native deferred references when an action group replaced their definitions.
+/// Remap native deferred references to their projected deferred public names when an action
+/// group replaced them, or drop references whose target is not sent deferred on the wire.
 /// The original text of the tool result is preserved.
 pub(in crate::agent) fn retain_references(messages: &mut [Value], tools: &[Value]) {
+    let is_deferred = |target: &str| {
+        tools
+            .iter()
+            .any(|schema| name(schema) == Some(target) && tool_offer::mark_of(schema).deferred)
+    };
     for message in messages {
-        if tool_offer::references(message).iter().any(|reference| {
-            !tools.iter().any(|schema| {
-                name(schema) == Some(reference) && tool_offer::mark_of(schema).deferred
-            })
-        }) && let Some(message) = message.as_object_mut()
-        {
+        let refs = tool_offer::references(message);
+        if refs.is_empty() {
+            continue;
+        }
+        let mut mapped: Vec<String> = Vec::new();
+        let mut all_valid = true;
+        for reference in refs {
+            if is_deferred(reference) {
+                if !mapped.iter().any(|item| item == reference) {
+                    mapped.push(reference.to_owned());
+                }
+                continue;
+            }
+            let public_targets: Vec<&str> = routes()
+                .filter(|route| route.owner == reference)
+                .map(|route| route.public)
+                .collect();
+            let mut deferred_targets: Vec<&str> = public_targets
+                .into_iter()
+                .filter(|public| is_deferred(public))
+                .collect();
+            deferred_targets.sort_unstable();
+            deferred_targets.dedup();
+            if deferred_targets.is_empty() {
+                all_valid = false;
+                break;
+            }
+            for target in deferred_targets {
+                if !mapped.iter().any(|item| item == target) {
+                    mapped.push(target.to_owned());
+                }
+            }
+        }
+        if all_valid && !mapped.is_empty() {
+            message[tool_offer::REFERENCES] = json!(mapped);
+        } else if let Some(message) = message.as_object_mut() {
             message.remove(tool_offer::REFERENCES);
         }
     }
@@ -792,19 +964,42 @@ fn decode_inner(
         {
             return Ok(());
         }
+        (None, None) if public == "shell" && grouped[ROUTES]["run"].as_str() == Some("bash") => {
+            Some("run")
+        }
         _ => None,
     };
     let selection = selection
         .ok_or_else(|| format!("{public} requires a string action from the offered schema"))?;
     let owner = grouped[ROUTES][selection].as_str().ok_or_else(|| {
         let mut error = format!("{public}.{selection} is not offered in this request");
-        if public == "git"
-            && matches!(selection, "diff" | "log" | "status")
-            && grouped[ROUTES]["native"].as_str() == Some("git")
-        {
-            error.push_str(&format!(
-                r#"; call git with {{"action":"native","operation":"{selection}"}}"#
-            ));
+        if public == "git" && grouped[ROUTES]["native"].as_str() == Some("git") {
+            let native_op = parameters(grouped)
+                .pointer("/properties/operation/enum")
+                .and_then(Value::as_array)
+                .is_some_and(|ops| ops.iter().any(|op| op == selection))
+                || matches!(
+                    selection,
+                    "status"
+                        | "diff"
+                        | "log"
+                        | "show"
+                        | "blame"
+                        | "branch"
+                        | "branches"
+                        | "add"
+                        | "commit"
+                        | "push"
+                        | "pull"
+                        | "checkout"
+                        | "stash"
+                        | "reflog"
+                );
+            if native_op {
+                error.push_str(&format!(
+                    r#"; call git with {{"action":"native","operation":"{selection}"}}"#
+                ));
+            }
         }
         error
     })?;
@@ -861,6 +1056,15 @@ fn decode_inner(
     crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
     if had_null_sha {
         arguments["expected_sha256"] = Value::Null;
+    }
+    if let Some((key, _)) = route.owner_action
+        && let Some(object) = arguments.as_object()
+        && ((key != "action" && object.contains_key(key))
+            || (key == "action" && object.contains_key("operation")))
+    {
+        return Err(format!(
+            "{public}.{selection}: cannot override the owner's selector"
+        ));
     }
     crate::runtime::arguments::validate(action_params, &arguments).map_err(|error| {
         let mut message = format!("{public}.{selection}: {error}");

@@ -166,14 +166,14 @@ watch(
       </div>
       <div class="spacer" />
       <template v-if="mode === 'shell'">
-        <button class="icon-btn" :title="`Find in terminal (${isMac ? '⌘F' : 'Ctrl+Shift+F'})`" @click="shellViews.get(currentShell)?.openFind()">
+        <button class="icon-btn" :title="`Find in terminal (${isMac ? '⌘F' : 'Ctrl+Shift+F'})`" aria-label="Find in terminal" @click="shellViews.get(currentShell)?.openFind()">
           <Icon name="search" :size="14" />
         </button>
-        <button class="icon-btn" title="Give the selection (or the screen) to Dial" @click="shellViews.get(currentShell)?.shareShell()">
+        <button class="icon-btn" title="Give the selection (or the screen) to Dial" aria-label="Give the selection or the screen to Dial" @click="shellViews.get(currentShell)?.shareShell()">
           <Icon name="send" :size="14" />
         </button>
       </template>
-      <button class="icon-btn" title="New shell (keeps the others running)" @click="newShell">
+      <button class="icon-btn" title="New shell (keeps the others running)" aria-label="New shell" @click="newShell">
         <Icon name="plus" :size="14" />
       </button>
       <button
@@ -221,10 +221,10 @@ watch(
           <button class="icon-btn" title="Type it at your shell's prompt (doesn't press Enter)" aria-label="Run in my shell" @click="runInShell(tool)">
             <Icon name="terminal" :size="13" />
           </button>
-          <button class="icon-btn" title="Copy command" @click="copyCommand(tool)">
+          <button class="icon-btn" title="Copy command" aria-label="Copy command" @click="copyCommand(tool)">
             <Icon name="copy" :size="13" />
           </button>
-          <button class="icon-btn" title="Ask Dial about this command" @click="shareCommand(tool)">
+          <button class="icon-btn" title="Ask Dial about this command" aria-label="Ask Dial about this command" @click="shareCommand(tool)">
             <Icon name="chat" :size="13" />
           </button>
         </div>
@@ -245,8 +245,8 @@ watch(
 .head {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding-bottom: 8px;
+  gap: var(--space-xs);
+  padding-bottom: var(--space-sm);
   container-type: inline-size;
 }
 .head > .icon-btn,
@@ -259,8 +259,8 @@ watch(
 /* Terminals scroll sideways rather than wrapping their names onto several lines. */
 .seg {
   display: flex;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--space-xxs);
+  padding: var(--space-xxs);
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -297,14 +297,14 @@ watch(
   color: var(--text);
 }
 .seg .shell-tab:has(.close) > button[role="tab"] {
-  padding-right: 2px;
+  padding-right: var(--space-xxs);
 }
 .seg .close {
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
-  margin-right: 4px;
+  margin-right: var(--space-xs);
   padding: 0;
   border-radius: 4px;
   color: var(--text-faint);
@@ -314,7 +314,7 @@ watch(
   color: var(--text);
 }
 .count {
-  margin-left: 4px;
+  margin-left: var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
@@ -324,7 +324,7 @@ watch(
   overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm-md);
 }
 .cmd {
   border: 1px solid var(--border);
@@ -334,8 +334,8 @@ watch(
 .cmd-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 4px 4px 10px;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-sm-md);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
 }
@@ -345,7 +345,7 @@ watch(
 }
 .out {
   margin: 0;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   max-height: 280px;
   overflow: auto;
   font-family: var(--font-mono);
@@ -358,7 +358,7 @@ watch(
   -webkit-user-select: text;
 }
 .fact {
-  padding: 0 10px 6px;
+  padding: 0 var(--space-sm-md) var(--space-xs-sm);
   font-size: var(--text-xs);
   color: var(--warning);
 }
@@ -383,7 +383,7 @@ watch(
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   margin-top: var(--space-xl);
   text-align: center;
 }

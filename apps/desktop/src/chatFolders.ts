@@ -86,6 +86,6 @@ export function toggleChatFolder(root: string, id: string) {
   update(root, list => list.map(f => f.id === id ? { ...f, collapsed: !f.collapsed } : f));
 }
 
-export function deleteChatFolder(root: string, id: string) {
-  update(root, list => list.filter(f => f.id !== id));
+export function deleteChatFolders(root: string, ids: string[]) {
+  update(root, list => list.filter(f => !ids.includes(f.id)));
 }

@@ -720,7 +720,17 @@ fn start_with_owner(
 ) -> Result<ToolOutput> {
     ensure!(!cancel.load(Ordering::Acquire), "cancelled before launch");
     let name = name(args)?;
-    for field in ["pty", "stdin", "ready", "until", "all", "rows", "cols"] {
+    for field in [
+        "pty",
+        "stdin",
+        "ready",
+        "until",
+        "until_exit",
+        "call",
+        "all",
+        "rows",
+        "cols",
+    ] {
         ensure!(!present(args, field), "{}", durable_start_refusal(field));
     }
     let lifetime = opt_u64(args, "lifetime")

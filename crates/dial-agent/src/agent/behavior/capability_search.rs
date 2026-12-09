@@ -44,6 +44,7 @@ impl crate::agent::Agent<'_> {
         let loadable_tools = !self.hermetic
             && self.lean_recovery_route()
             && self.stop_boundary().is_none()
+            && offered.iter().any(|name| name == "tool_search")
             && self
                 .catalog()
                 .iter()

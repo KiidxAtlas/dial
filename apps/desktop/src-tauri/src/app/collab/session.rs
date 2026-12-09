@@ -197,6 +197,7 @@ pub(super) struct Voice {
     requested: bool,
     owns_voice: bool,
     pub(super) speak_replies: bool,
+    pub(super) wake_word: bool,
     shown: Option<VoiceView>,
     pending_images: Vec<crate::engine::LiveImage>,
 }
@@ -257,22 +258,23 @@ impl Voice {
         self.stop_inner(tab, false);
     }
 
+    pub(super) fn stop_listening(&mut self, tab: Option<&mut Tab>) {
+        self.stop_inner(tab, true);
+    }
+
     fn stop_inner(&mut self, tab: Option<&mut Tab>, keep_playback: bool) {
         self.requested = false;
         self.pending_images.clear();
         let owned = std::mem::take(&mut self.owns_voice);
         self.shown = None;
         if owned && let Some(tab) = tab {
-            let reading = tab.model.voice.reading;
-            for command in tab.model.voice.stop() {
-                let _ = tab.enqueue(if keep_playback {
-                    Command::LiveStopListening
-                } else {
-                    command
-                });
-            }
-            if keep_playback {
-                tab.model.voice.reading = reading;
+            let commands = if keep_playback {
+                tab.model.voice.stop_listening()
+            } else {
+                tab.model.voice.stop()
+            };
+            for command in commands {
+                let _ = tab.enqueue(command);
             }
         }
     }
@@ -286,7 +288,7 @@ impl Voice {
             return Err("Wait for the Companion chat to finish first".into());
         }
         super::super::stage_voice_images(tab, std::mem::take(&mut self.pending_images))?;
-        match tab.model.start_voice()? {
+        match tab.model.start_companion_voice(self.wake_word)? {
             Some(mut command) => {
                 let muted = !self.speak_replies;
                 tab.model.voice.mute(muted);
@@ -319,12 +321,21 @@ impl Voice {
         let mut problem = None;
         if self.requested && allow_work {
             match tab.as_deref_mut() {
+                Some(tab)
+                    if self.wake_word && tab.model.voice.wake_word && tab.model.voice.active() =>
+                {
+                    // The main composer opened the same wake session while the request waited.
+                    self.requested = false;
+                    self.pending_images.clear();
+                }
                 // A resumed engine can be connected while still applying saved settings.
                 // Keep the mic armed until the tab can actually accept the first listen.
                 Some(tab)
                     if ready
                         && matches!(tab.model.connection(), Connection::Live { .. })
-                        && (tab.protects_work() || !tab.model.can_send()) => {}
+                        && (tab.protects_work()
+                            || !tab.model.can_send()
+                            || tab.model.voice.stopping()) => {}
                 Some(tab) if ready => {
                     self.requested = false;
                     problem = self.start(tab, prepare).err();
@@ -344,11 +355,16 @@ impl Voice {
             self.owns_voice = voice.is_some_and(|voice| voice.active());
         }
         let label = if self.requested {
-            Some("Opening Companion chat")
+            if self.wake_word {
+                Some("Waiting to arm wake word…")
+            } else {
+                Some("Opening Companion chat")
+            }
         } else {
             voice.and_then(|voice| match voice.phase {
                 Phase::Off => None,
                 Phase::Starting => Some("Starting voice mode"),
+                Phase::Listening if voice.wake_word => Some(wake_status(voice)),
                 Phase::Listening => Some("Microphone listening"),
                 Phase::Thinking => Some("Processing voice message"),
                 Phase::Speaking => Some("Speaking reply"),
@@ -365,6 +381,15 @@ impl Voice {
             problem: view.problem.clone(),
         });
         Some(view)
+    }
+}
+
+// Project the engine's wake gate, not ordinary audio activity in the room.
+fn wake_status(voice: &crate::voice::Voice) -> &'static str {
+    if voice.wake_standby() {
+        "Wake word standby · say “Hey Dial”"
+    } else {
+        "Listening for your request…"
     }
 }
 
@@ -541,6 +566,8 @@ pub(in crate::app) struct Live {
     pub working: bool,
     /// Audio can be stopped even when no microphone session is active.
     pub reading: bool,
+    /// A wake-word microphone can remain armed while typing in the widget.
+    pub wake_word: bool,
     /// One line: the tool running, "Thinking…", "Writing…".
     pub activity: Option<String>,
     /// The answer text streamed so far in this turn.
@@ -716,6 +743,7 @@ impl Live {
             .map(|text| tail(text, PARTIAL_LIMIT));
         if !working {
             return Self {
+                wake_word: model.voice.wake_word,
                 image,
                 transcript,
                 accepted_voice_images: model.accepted_voice_images.clone(),
@@ -751,10 +779,14 @@ impl Live {
             Some("Waiting for your approval".to_owned())
         } else if question.is_some() {
             Some("Waiting for your answer".to_owned())
-        } else if model.voice.phase == Phase::Listening && model.voice.hearing {
-            Some("Hearing you…".to_owned())
         } else if model.voice.phase == Phase::Listening {
-            Some("Microphone listening".to_owned())
+            Some(if model.voice.wake_word {
+                wake_status(&model.voice).to_owned()
+            } else if model.voice.hearing {
+                "Hearing you…".to_owned()
+            } else {
+                "Microphone listening".to_owned()
+            })
         } else if let Some(tool) = running_tool {
             let label = tool
                 .card
@@ -783,6 +815,7 @@ impl Live {
             partial,
             transcript,
             accepted_voice_images: model.accepted_voice_images.clone(),
+            wake_word: model.voice.wake_word,
             approval,
             question,
             image,

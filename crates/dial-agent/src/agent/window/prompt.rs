@@ -178,7 +178,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     // Workflow sentences that name a tool appear only when it is offered.
     let mut rules = String::from(RULES);
     if has("github") {
-        rules.push_str("\n- When a task depends on GitHub Actions, follow the relevant commit or run with `run_watch` by default instead of waiting for the user to report failures or repeatedly checking status. Surface failures as they arrive; a separate idle watch still requires approval.");
+        rules.push_str("\n- When a task depends on GitHub Actions, follow the relevant commit or run with `git` action=github operation=run_watch by default instead of waiting for the user to report failures or repeatedly checking status. Surface failures as they arrive; a separate idle watch still requires approval.");
     }
     if has("finish") {
         rules.push_str("\n- For a necessary user decision, call `plan` with action=finish and outcome=needs_input rather than ending with a question.");
@@ -413,8 +413,10 @@ fn environment_prompt(
     out.push_str("- Tools: supplied schemas define the callable set.\n");
     out.push_str("- When a tool groups operations, call the group name with its `action` argument, not the dotted label.\n");
     out.push_str(&i.runtimes);
-    out.push_str(crate::agent::window::file_handles::GUIDANCE);
-    out.push('\n');
+    if !i.lean {
+        out.push_str(crate::agent::window::file_handles::GUIDANCE);
+        out.push('\n');
+    }
     let offered = |name: &str| i.tools.iter().any(|tool| tool == name);
     // Use the eligible tool inventory, not third-party MCP instructions or server configuration.
     const PANEL_OPEN: &str = "mcp__dial_desktop__browser_open";
@@ -448,7 +450,7 @@ fn environment_prompt(
     }
     if !i.discoverable.is_empty() {
         if offered("tool_search") {
-            out.push_str("- Loadable tools and operations, not in the schema yet: use `tools` action=load with names:[exact name] (including dotted labels) for the next request. To remove a pin use action=unload. Loading grants no permission.\n");
+            out.push_str("- Loadable tools and operations, not in the schema yet: use `tools` action=load with names:[exact name] (including dotted labels; loading a grouped operation loads its shared tool) for the next request. To remove a pin use action=unload with the tool owner name. Loading grants no permission.\n");
             if !i.loadable_signatures.is_empty() && !i.context_overflow {
                 out.push_str("  Key loadable tools (load first, then call):\n");
                 for line in i.loadable_signatures {

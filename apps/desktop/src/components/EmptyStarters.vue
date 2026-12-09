@@ -36,25 +36,34 @@ watch(
   { immediate: true },
 );
 const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice(0, resume.value ? 3 : 4) : []));
+/** The chips in rows: four split two and two, so the last never sits alone on its own line. */
+const rows = computed(() => {
+  const chips = [...(resume.value ? [{ resume: resume.value }] : []), ...recipes.value.map((recipe) => ({ recipe }))];
+  const first = chips.length > 3 ? Math.ceil(chips.length / 2) : chips.length;
+  return [chips.slice(0, first), chips.slice(first)].filter((row) => row.length);
+});
 </script>
 
 <template>
   <div class="starters">
     <div class="chips">
-      <button v-if="resume" class="chip resume" :title="`Open ${resume.title}`" @click="goToSession(resume)">
-        <Icon name="chat" :size="12" /> <span class="truncate">Continue: {{ resume.title }}</span>
-      </button>
-      <button
-        v-for="(s, i) in recipes"
-        :key="s.id"
-        class="chip"
-        :style="{ animationDelay: `${i * 35}ms` }"
-        :disabled="!enabled"
-        :title="s.detail"
-        @click="insertTaskRecipe(s.prompt)"
-      >
-        {{ s.title }}
-      </button>
+      <div v-for="(row, r) in rows" :key="r" class="chip-row">
+        <template v-for="(chip, i) in row" :key="'resume' in chip ? 'resume' : chip.recipe.id">
+          <button v-if="'resume' in chip" class="chip resume" :title="`Open ${chip.resume.title}`" @click="goToSession(chip.resume)">
+            <Icon name="chat" :size="12" /> <span class="truncate">Continue: {{ chip.resume.title }}</span>
+          </button>
+          <button
+            v-else
+            class="chip"
+            :style="{ animationDelay: `${(r * rows[0].length + i) * 35}ms` }"
+            :disabled="!enabled"
+            :title="chip.recipe.detail"
+            @click="insertTaskRecipe(chip.recipe.prompt)"
+          >
+            {{ chip.recipe.title }}
+          </button>
+        </template>
+      </div>
     </div>
     <nav v-if="showRecent" class="recent" aria-label="Recent sessions">
       <span class="recent-label">Pick up where you left off</span>
@@ -79,26 +88,32 @@ const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice
   flex-direction: column;
   align-items: center;
   gap: 18px;
-  padding: 4px var(--space-xl) var(--space-xl);
+  padding: var(--space-xs) var(--space-xl) var(--space-xl);
 }
 @media (max-height: 520px) {
   .starters {
-    padding-bottom: 8px;
+    padding-bottom: var(--space-sm);
   }
 }
 .chips {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-sm);
   max-width: var(--content);
   /* Holds its line while the project is read, so nothing below it jumps. */
   min-height: 32px;
 }
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-sm);
+}
 .chip {
   height: 32px;
-  padding: 0 14px;
-  border-radius: 999px;
+  padding: 0 var(--space-md-lg);
+  border-radius: var(--radius-sm);
   background: var(--glass-soft);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
@@ -107,15 +122,15 @@ const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice
   color: var(--text-muted);
   animation: rise 360ms var(--ease) both;
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease),
-    box-shadow 120ms var(--ease),
-    transform 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 .chip.resume {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: 260px;
   color: var(--text);
 }
@@ -135,9 +150,9 @@ const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
   width: min(420px, 100%);
-  padding: 8px;
+  padding: var(--space-sm);
   border-radius: var(--radius-md);
   background: var(--glass-soft);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -146,7 +161,7 @@ const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice
   animation: rise 360ms 160ms var(--ease) both;
 }
 .recent-label {
-  padding: 2px 8px 4px;
+  padding: var(--space-xxs) var(--space-sm) var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
@@ -155,7 +170,7 @@ const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice
   align-items: center;
   gap: 9px;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
   color: var(--text-muted);

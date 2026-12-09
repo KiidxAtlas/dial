@@ -102,21 +102,21 @@ function add() {
 .entry {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   min-width: 0;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   border-bottom: 1px solid var(--border);
 }
 .entry.nested {
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .key {
   display: flex;
   flex: 0 0 150px;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   min-width: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -154,7 +154,7 @@ function add() {
 }
 .empty {
   margin: 0;
-  padding: 10px;
+  padding: var(--space-sm-md);
   font-size: 12px;
   color: var(--text-faint);
 }
@@ -162,8 +162,8 @@ function add() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-sm-md);
 }
 .add .s-input {
   flex: 1;

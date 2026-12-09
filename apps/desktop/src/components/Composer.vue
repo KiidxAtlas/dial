@@ -493,7 +493,7 @@ function decide(decision: Decision) {
   // The card goes away with its buttons; keep the keyboard in the composer.
   if (answeredByKey && props.snap.approvals.length <= 1) focus();
 }
-/** Allow every waiting request once (none "always"): the list above names them. */
+/** Allow every waiting request once (none "always"): the list above the buttons names each one. */
 function allowAll() {
   const answeredByKey = !!allowButton.value?.closest(".approval")?.contains(document.activeElement);
   const snap = props.snap;
@@ -595,15 +595,15 @@ onMounted(focus);
           <pre v-if="approvalSummary" class="summary">{{ approvalSummary }}</pre>
           <p v-if="!oneTime && grantScope" class="once-note">Remembering applies to: {{ grantScope }}</p>
           <p v-else-if="approval.preview?.unavailableReason" class="once-note">{{ approval.preview.unavailableReason }}</p>
-          <!-- One counter for the rest of the queue; opening it lists them. -->
-          <details v-if="snap.approvals.length > 1" class="waiting">
-            <summary>{{ snap.approvals.length - 1 }} more waiting</summary>
-            <ol>
+          <!-- The rest of the queue stays in view: "Allow all" answers these too, so none is hidden. -->
+          <div v-if="snap.approvals.length > 1" class="waiting">
+            <p class="waiting-head">{{ snap.approvals.length - 1 }} more waiting</p>
+            <ol :aria-label="`${snap.approvals.length - 1} more waiting`">
               <li v-for="other in snap.approvals.slice(1)" :key="other.approvalId" :title="other.summary">
                 <strong>{{ other.tool }}</strong> <span class="truncate">{{ firstLine(other.summary) }}</span>
               </li>
             </ol>
-          </details>
+          </div>
           <div class="actions">
             <button ref="allowButton" class="btn btn-primary" title="Allow this request (Enter while the button has focus)" @click="decide('allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
             <button v-if="snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" @click="allowAll">
@@ -838,7 +838,7 @@ onMounted(focus);
 .dock {
   position: relative;
   flex: none;
-  padding: 0 var(--space-xl) 16px;
+  padding: 0 var(--space-xl) var(--space-lg);
   scrollbar-gutter: stable both-edges;
 }
 .column {
@@ -849,7 +849,7 @@ onMounted(focus);
   gap: var(--space-sm);
 }
 .card {
-  padding: 12px 14px;
+  padding: var(--space-md) var(--space-md-lg);
   border-radius: var(--radius-md);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -876,7 +876,7 @@ onMounted(focus);
   border-top-color: var(--border);
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-  padding-top: 10px;
+  padding-top: var(--space-sm-md);
 }
 .card.approval + .composer {
   border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
@@ -899,7 +899,7 @@ onMounted(focus);
 .card-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   font-size: var(--text-md);
   color: var(--text-muted);
 }
@@ -909,8 +909,8 @@ onMounted(focus);
 }
 .once-note { align-self: center; font-size: var(--text-sm); color: var(--text-faint); }
 .actions .key {
-  margin-left: 6px;
-  padding: 0 4px;
+  margin-left: var(--space-xs-sm);
+  padding: 0 var(--space-xs);
   border: 0;
   background: color-mix(in srgb, currentColor 14%, transparent);
   color: inherit;
@@ -920,10 +920,10 @@ onMounted(focus);
 .sending-to {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   max-width: 220px;
-  margin-left: 4px;
-  padding: 2px 8px;
+  margin-left: var(--space-xs);
+  padding: var(--space-xxs) var(--space-sm);
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   color: var(--text-muted);
@@ -931,17 +931,16 @@ onMounted(focus);
   white-space: nowrap;
 }
 .sending-to strong { min-width: 0; color: var(--accent); font-weight: 600; }
-.waiting { margin-top: 8px; font-size: var(--text-sm); color: var(--text-muted); }
-.waiting summary { cursor: pointer; color: var(--text-faint); line-height: 24px; }
-.waiting summary:hover { color: var(--text); }
-.waiting ol { margin: 6px 0 0; padding: 0; list-style: none; max-height: 120px; overflow-y: auto; }
-.waiting li { display: flex; gap: 6px; min-width: 0; }
+.waiting { margin-top: var(--space-sm); font-size: var(--text-sm); color: var(--text-muted); }
+.waiting-head { margin: 0; color: var(--text-faint); line-height: 24px; }
+.waiting ol { margin: 0; padding: 0; list-style: none; max-height: 120px; overflow-y: auto; }
+.waiting li { display: flex; gap: var(--space-xs-sm); min-width: 0; }
 .waiting li strong { flex: none; font-weight: 600; color: var(--text); }
 .card-head .mono { font-family: var(--font-mono); font-weight: 500; overflow-wrap: anywhere; }
-.card-head .tool-id { margin-left: 4px; font-size: var(--text-xs); color: var(--text-faint); }
+.card-head .tool-id { margin-left: var(--space-xs); font-size: var(--text-xs); color: var(--text-faint); }
 .summary {
-  margin: 8px 0 0;
-  padding: 8px 12px;
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-sm);
   background: var(--bubble);
   font: var(--text-mono) / 1.55 var(--font-mono);
@@ -955,8 +954,8 @@ onMounted(focus);
 }
 .actions {
   display: flex;
-  gap: 6px;
-  margin-top: 10px;
+  gap: var(--space-xs-sm);
+  margin-top: var(--space-sm-md);
   flex-wrap: wrap;
 }
 .scope-options .btn { flex-wrap: wrap; text-align: left; }
@@ -976,8 +975,8 @@ onMounted(focus);
   border: var(--edge) solid var(--ink);
   cursor: text;
   transition:
-    border-color 140ms var(--ease),
-    opacity 160ms var(--ease);
+    border-color var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease);
 }
 .composer.offline {
   opacity: 0.6;
@@ -994,7 +993,7 @@ onMounted(focus);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-sm);
   border-radius: inherit;
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   color: var(--accent);
@@ -1004,8 +1003,8 @@ onMounted(focus);
 .thumbs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm-md);
   cursor: default;
 }
 .thumb {
@@ -1016,15 +1015,15 @@ onMounted(focus);
   border: 1px solid var(--border);
   background: var(--bg);
 }
-.file-chip { display: inline-flex; align-items: center; align-self: center; gap: 6px; width: auto; max-width: min(100%, 220px); height: auto; padding: 7px 12px; font-size: var(--text-sm); }
+.file-chip { display: inline-flex; align-items: center; align-self: center; gap: var(--space-xs-sm); width: auto; max-width: min(100%, 220px); height: auto; padding: 7px 12px; font-size: var(--text-sm); }
 .file-chip svg { flex: none; }
 .preview-thumb { display: block; width: 100%; height: 100%; padding: 0; border-radius: inherit; cursor: zoom-in; }
 .media-missing {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  padding: 0 2px 6px;
+  gap: var(--space-xs-sm) var(--space-sm-md);
+  padding: 0 var(--space-xxs) var(--space-xs-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
@@ -1038,7 +1037,7 @@ onMounted(focus);
 }
 .media-missing button:hover:not(:disabled) { background: var(--hover); }
 .media-missing button:disabled { opacity: 0.6; }
-.media-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); }
+.media-toggle { display: inline-flex; align-items: center; gap: var(--space-xs-sm); cursor: pointer; color: var(--text); }
 .media-toggle input { margin: 0; accent-color: var(--accent); }
 .thumb img {
   width: 100%;
@@ -1059,7 +1058,7 @@ onMounted(focus);
   border: 1px solid var(--border-strong);
   color: var(--text-muted);
   opacity: 0.75;
-  transition: opacity 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .thumb:hover .remove,
 .remove:focus-visible {
@@ -1076,8 +1075,8 @@ onMounted(focus);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .attach:hover:not(:disabled) {
   background: var(--hover);
@@ -1086,11 +1085,9 @@ onMounted(focus);
 .attach:disabled {
   opacity: 0.4;
 }
+/* Voice and read-aloud match the other toolbar controls (28px, square); only Send is round. */
 .mic, .speech-toggle {
-  width: 32px;
-  height: 32px;
-  margin-right: 4px;
-  border-radius: 50%;
+  margin-right: var(--space-xs);
 }
 .mic[aria-pressed="true"], .speech-toggle[aria-pressed="true"] {
   color: var(--accent);
@@ -1102,13 +1099,13 @@ onMounted(focus);
   right: 8px;
   bottom: calc(100% + var(--pop-gap));
   z-index: 20;
-  padding: 6px;
+  padding: var(--space-xs-sm);
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
 .slash-head {
-  padding: 4px 10px 6px;
+  padding: var(--space-xs) var(--space-sm-md) var(--space-xs-sm);
   font-size: var(--text-xs);
   font-weight: 500;
   color: var(--text-faint);
@@ -1116,18 +1113,18 @@ onMounted(focus);
 .slash-foot {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 4px;
-  padding: 6px 10px 2px;
+  gap: var(--space-xs);
+  margin-top: var(--space-xs);
+  padding: var(--space-xs-sm) var(--space-sm-md) var(--space-xxs);
   border-top: 1px solid var(--border);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
-.slash-foot kbd { margin-left: 4px; }
+.slash-foot kbd { margin-left: var(--space-xs); }
 .slash-foot kbd:first-child { margin-left: 0; }
 .file-row {
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   color: var(--text-muted);
 }
 .file-row .mono { color: var(--text); font-size: var(--text-mono); }
@@ -1149,9 +1146,9 @@ onMounted(focus);
 .keyhint {
   display: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   height: 32px;
-  margin-right: 8px;
+  margin-right: var(--space-sm);
   font-size: var(--text-xs);
   color: var(--text-faint);
   white-space: nowrap;
@@ -1170,12 +1167,12 @@ onMounted(focus);
 .composer:focus-within .keyhint:not(.status), .keyhint.always { display: inline-flex; }
 .slash, .queue { max-height: 30vh; overflow-y: auto; }
 .queue-recovery { margin: 3px 0 6px; }
-.queue-row { display: flex; align-items: center; gap: 6px; }
+.queue-row { display: flex; align-items: center; gap: var(--space-xs-sm); }
 .queue-row span { flex: 1; }
 .slash-row {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  gap: var(--space-md);
   width: 100%;
   padding: 7px 10px;
   border-radius: var(--radius-sm);
@@ -1207,7 +1204,7 @@ onMounted(focus);
 .slash-row .kind {
   flex: none;
   align-self: center;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border-radius: 999px;
   font-size: 10.5px;
   line-height: 17px;
@@ -1225,7 +1222,7 @@ textarea {
   display: block;
   width: 100%;
   max-height: max(220px, 40vh);
-  padding: 0 6px 0 0;
+  padding: 0 var(--space-xs-sm) 0 0;
   border: none;
   outline: none;
   resize: none;
@@ -1239,7 +1236,7 @@ textarea::placeholder {
 .bar {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   /* Pulls the first 28px button out so its icon, not its hover box, lines up with the text. */
   margin: 8px 0 0 -6px;
   cursor: default;
@@ -1259,11 +1256,11 @@ textarea::placeholder {
   background: var(--accent);
   color: var(--on-accent);
   transition:
-    background 120ms var(--ease),
-    opacity 120ms var(--ease),
+    background var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
     transform 90ms var(--ease);
 }
-.send.labeled { width: auto; padding: 0 10px; font-size: var(--text-sm); }
+.send.labeled { width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); }
 .split { display: inline-flex; gap: 1px; }
 .split .send.labeled { border-radius: var(--radius-md) 0 0 var(--radius-md); }
 .split .send.caret { width: 22px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
@@ -1291,12 +1288,12 @@ textarea::placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   min-width: 0;
   max-width: 100%;
   width: fit-content;
   margin-inline: auto;
-  padding: 2px 10px;
+  padding: var(--space-xxs) var(--space-sm-md);
   border-radius: 999px;
   background: var(--glass-soft);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -1315,8 +1312,8 @@ textarea::placeholder {
 .pop-enter-active,
 .pop-leave-active {
   transition:
-    opacity 180ms var(--ease),
-    transform 180ms var(--ease);
+    opacity var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--ease);
 }
 .pop-enter-from,
 .pop-leave-to {

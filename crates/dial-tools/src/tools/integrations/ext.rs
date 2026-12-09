@@ -161,6 +161,11 @@ pub trait Tool: Send + Sync {
     fn read_only_hint(&self) -> bool {
         false
     }
+    /// Whether a registered host tool stays deferred (discoverable via `tools`) instead of being
+    /// eagerly added to the offered set on registration.
+    fn defer_loading(&self) -> bool {
+        false
+    }
     /// Whether this operation may change workspace files outside `Workspace`'s write observer.
     /// The default is conservative for approval-requiring tools; integrations backed only by
     /// external state should return false.
@@ -420,11 +425,22 @@ pub struct Registry {
     /// Raw owners of consolidated tools (`surface::facade::GROUPS`): every member and its native
     /// successor. The successor's slot in `tools` holds their facade; members are not listed.
     folded: BTreeMap<String, Arc<dyn Tool>>,
+    /// Session shell configuration for admission and scheduling; never sourced from tool args.
+    shell_backend: crate::config::types::ShellBackend,
 }
 
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_shell_backend(mut self, backend: crate::config::types::ShellBackend) -> Self {
+        self.shell_backend = backend;
+        self
+    }
+
+    pub fn shell_policy(&self) -> crate::tools::exec::shell::ShellPolicy {
+        crate::tools::exec::shell::ShellPolicy::for_backend(self.shell_backend)
     }
 
     pub fn outcome(&self, name: &str, args: &Value, output: &ToolOutput) -> crate::runtime::Phase {
@@ -528,6 +544,7 @@ impl Registry {
             mcp_source: self.mcp_source.clone(),
             mcp_adopted: self.mcp_adopted,
             folded: fork(&self.folded),
+            shell_backend: self.shell_backend,
         };
         for group in crate::tools::surface::facade::GROUPS {
             forked.refold(group);
@@ -658,7 +675,7 @@ impl Registry {
     /// adds a notice. Servers a startup prefetch is still connecting are not waited for here: see
     /// [`Registry::adopt_mcp`].
     pub fn standard(config: &Config, native: Vec<Arc<dyn Tool>>) -> Self {
-        let mut registry = Self::new();
+        let mut registry = Self::new().with_shell_backend(config.shell.backend);
         let groups = [
             crate::tools::exec::background::tools(config),
             crate::tools::net::web::tools(config),

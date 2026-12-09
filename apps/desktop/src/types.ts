@@ -191,6 +191,8 @@ export interface ModelOption {
   provider: string;
   modelId: string;
   label: string;
+  /** Creation time reported by the provider, in Unix seconds. */
+  createdAt?: number;
   contextWindow: number | null;
   reasoning: boolean;
   vision: boolean;
@@ -342,6 +344,13 @@ export interface CollabMind {
   stepsLeft: number;
 }
 
+export type CompanionChats = { selected: string; chats: { id: string; title: string }[] };
+export type CompanionChatChange = { expected: string } & (
+  | { action: 'create' }
+  | { action: 'select'; chatId: string }
+  | { action: 'rename'; chatId: string; title: string }
+);
+
 export interface Snapshot {
   platform: string;
   appleSilicon: boolean;
@@ -358,6 +367,7 @@ export interface Snapshot {
   localLoadFailure?: { sessionId: string; provider: string; modelId: string; error: string } | null;
   sessionId: string | null;
   collabSessionId?: string | null;
+  collabChats?: CompanionChats;
   /** Sessions Companion ran for itself (research, delegated work, earlier Companion chats). */
   collabSessions?: string[];
   /** Populated only when the active session on screen is the project's Companion chat. */
@@ -472,6 +482,9 @@ export interface VoiceView {
   reading: boolean;
   /** The session microphone is open: speech is heard at any time, including during a turn or a reply. */
   listening: boolean;
+  /** Local wake-word mode is armed; wakeActive means the follow-up window is open. */
+  wakeWord?: boolean;
+  wakeActive?: boolean;
   /** What the user said that waits, in order, to be sent once Dial is free. */
   queued: string[];
 }

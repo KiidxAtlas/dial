@@ -19,9 +19,9 @@
 .companion-pills button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   height: 26px;
-  padding: 0 4px 0 10px;
+  padding: 0 var(--space-xs) 0 var(--space-sm-md);
   border-radius: 999px;
   color: var(--text-muted);
   font-size: var(--text-sm);
@@ -70,7 +70,7 @@
 .companion-panel-head { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
 .companion-panel-head h2 { font-size: var(--text-md); font-weight: 600; }
 .companion-panel-head .companion-push { margin-inline-start: auto; }
-.companion-hint { margin-top: 2px; color: var(--text-muted); font-size: var(--text-sm); }
+.companion-hint { margin-top: var(--space-xxs); color: var(--text-muted); font-size: var(--text-sm); }
 .companion-toolbar { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; margin-top: var(--space-md); }
 .companion-toolbar > :is(input) { flex: 1 1 12rem; min-width: 0; }
 
@@ -97,13 +97,13 @@
 }
 .companion-row {
   display: grid;
-  gap: 2px;
+  gap: var(--space-xxs);
   min-width: 0;
   padding: var(--space-sm) var(--space-md);
 }
 .companion-row + .companion-row { border-top: 1px solid var(--border); }
 .companion-row.needs-you { box-shadow: inset 3px 0 0 var(--warning); }
-.companion-row-head { display: flex; align-items: center; gap: 2px var(--space-sm); flex-wrap: wrap; min-width: 0; }
+.companion-row-head { display: flex; align-items: center; gap: var(--space-xxs) var(--space-sm); flex-wrap: wrap; min-width: 0; }
 .companion-title {
   flex: 1 1 12rem;
   min-width: 0;
@@ -123,7 +123,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.companion-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px var(--space-sm); flex: none; max-width: 100%; margin-inline-start: auto; }
+.companion-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-xxs) var(--space-sm); flex: none; max-width: 100%; margin-inline-start: auto; }
 .companion-meta time, .companion-time { color: var(--text-faint); font-size: var(--text-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .companion-detail {
   overflow: hidden;

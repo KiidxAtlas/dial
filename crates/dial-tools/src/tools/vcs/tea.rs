@@ -39,7 +39,7 @@ const MISSING_TEA: &str = "Gitea CLI (tea) is not installed or not on PATH; inst
 /// Columns requested from `tea pulls list`; JSON output keys are these names.
 const LIST_FIELDS: &str = "index,state,title,author,head,base,url";
 
-const DESCRIPTION: &str = "Gitea and Forgejo pull requests through the tea CLI. Ops: pr_list, pr_view (read-only); pr_create, pr_comment, pr_approve, pr_merge (need approval). `repo` is `owner/repo` on the server of tea's login for this checkout; omit it to use the current checkout. `pr` is a pull request number.";
+const DESCRIPTION: &str = "Gitea and Forgejo pull requests through the tea CLI. Operations: pr_list, pr_view (read-only); pr_create, pr_comment, pr_approve, pr_merge (need approval). `repo` is `owner/repo` on the server of tea's login for this checkout; omit it to use the current checkout. `pr` is a pull request number.";
 
 pub struct GiteaPr;
 

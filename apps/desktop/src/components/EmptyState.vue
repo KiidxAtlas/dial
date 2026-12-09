@@ -74,23 +74,23 @@ function providers() {
 /* A short window: less air, so the title, the setup card and the prompt box still fit. */
 @media (max-height: 520px) {
   .empty {
-    gap: 12px;
-    padding-top: 8px;
-    padding-bottom: 14px;
+    gap: var(--space-md);
+    padding-top: var(--space-sm);
+    padding-bottom: var(--space-md-lg);
   }
 }
 .hero {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   text-align: center;
   animation: rise 360ms var(--ease) both;
 }
 h2 {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--space-md-lg);
   margin: 0;
   font: 500 32px/1.2 var(--font-ui);
   letter-spacing: -0.02em;
@@ -117,9 +117,9 @@ p {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 16px;
+  gap: var(--space-md) var(--space-lg);
   max-width: 560px;
-  padding: 12px 14px;
+  padding: var(--space-md) var(--space-md-lg);
   border-radius: var(--radius-md);
   background: var(--glass-soft);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -131,7 +131,7 @@ p {
   display: flex;
   flex: 1 1 240px;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
   font-size: var(--text-sm);
   line-height: 1.45;
   color: var(--text-muted);
@@ -143,7 +143,7 @@ p {
 .setup-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .dismiss {
   display: grid;
@@ -162,8 +162,8 @@ p {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 6px 14px;
+  gap: var(--space-sm-md);
+  padding: var(--space-xs-sm) var(--space-md-lg);
   border-radius: var(--radius-md);
   font-size: 17px;
   color: var(--text-muted);

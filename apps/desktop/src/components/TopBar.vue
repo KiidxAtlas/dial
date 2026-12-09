@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { OpenSnapshot } from "../types";
+import type { CompanionChatChange, OpenSnapshot } from '../types';
 import { openMenu, ui } from "../ui";
 import { finishRename, openSession, sessionItems } from "../sessionActions";
 import { conversationFindOpen } from "../commands";
 import { closeType, types } from "../savedTypes";
 import { activeIdentitySummary, openIdentityEditor } from "../identities";
-import { showPanel, showSidebar, sidebarShown } from "../workspace";
+import { showPanel, showSidebar, sidebarShown, workspace } from "../workspace";
 import Icon from "./Icon.vue";
 import GoalPill from "./GoalPill.vue";
 import { CompanionSwitch } from "../features/companion";
+import CompanionChatControls from '../features/companion/CompanionChatControls.vue';
+import { collabApi, showToast } from '../bridge';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 
@@ -23,6 +25,11 @@ const needsYou = computed(() => props.snap.approvals.length > 0 || !!props.snap.
 const planDone = computed(() => props.snap.plan.filter((t) => t.status === "completed").length);
 /** The session's Identity, kept in sight on the bar while it is on. */
 const identity = computed(() => activeIdentitySummary(props.snap.workspace.root, props.snap.sessionId));
+
+async function changeCompanionChat(change: CompanionChatChange) {
+  try { await collabApi.changeChat(props.snap.workspace.root, change); }
+  catch (error) { showToast(`Could not update Companion chats: ${error}`); }
+}
 
 const input = ref<HTMLInputElement | null>(null);
 watch(editing, async (now) => {
@@ -62,6 +69,13 @@ function more(event: MouseEvent) {
       <Icon name="panelLeft" :size="16" />
     </button>
     <h1 v-if="type" class="truncate type-name" data-tauri-drag-region><span class="type-icon">{{ type.icon }}</span>{{ type.name }}</h1>
+    <CompanionChatControls
+      v-else-if="snap.collabChats"
+      :key="snap.workspace.root"
+      :chats="snap.collabChats"
+      :change="changeCompanionChat"
+      :opening="snap.historyLoading"
+    />
     <input
       v-else-if="editing && session"
       ref="input"
@@ -130,9 +144,9 @@ function more(event: MouseEvent) {
     </button>
     <button
       class="icon-btn"
-      :class="{ on: ui.inspectorOpen }"
-      :title="ui.inspectorOpen ? 'Hide plan and changes (⌥⌘I)' : 'Show plan and changes (⌥⌘I)'"
-      aria-label="Plan and changes"
+      :class="{ on: ui.inspectorOpen, 'agent-used': workspace.agentBrowserUnseen }"
+      :title="workspace.agentBrowserUnseen ? 'Dial used the browser: open it in the panel' : ui.inspectorOpen ? 'Hide plan and changes (⌥⌘I)' : 'Show plan and changes (⌥⌘I)'"
+      :aria-label="workspace.agentBrowserUnseen ? 'Plan and changes, Dial used the browser' : 'Plan and changes'"
       :aria-pressed="ui.inspectorOpen"
       @click="ui.inspectorOpen = !ui.inspectorOpen"
     >
@@ -151,8 +165,8 @@ function more(event: MouseEvent) {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px 0 14px;
+  gap: var(--space-sm);
+  padding: 0 var(--space-sm-md) 0 var(--space-md-lg);
   /* The page's top edge: a firm tan rule under the title, as on a notebook. */
   border-bottom: var(--edge) solid var(--border);
   container: topbar / inline-size;
@@ -182,23 +196,23 @@ h1,
 }
 .title .title-icon { opacity: 1; color: var(--text-muted); }
 h1 {
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
 }
 .title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   height: 30px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .title svg {
   color: var(--text-faint);
   opacity: 0.6;
-  transition: opacity 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .title:hover {
   background: var(--hover);
@@ -210,7 +224,7 @@ h1 {
 .rename {
   width: min(420px, 50%);
   height: 30px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   outline: none;
@@ -224,15 +238,19 @@ h1 {
   flex: 1;
   align-self: stretch;
 }
+/* Status pills in the bar stand as tall as the chips beside them (24px; 20px elsewhere). */
+.pill {
+  height: 24px;
+}
 .plan-chip {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   height: 24px;
-  margin-left: 6px;
-  padding: 0 8px;
-  border-radius: 999px;
+  margin-left: var(--space-xs-sm);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
@@ -246,24 +264,40 @@ h1 {
   max-width: 180px;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
+  height: 24px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
   font: 700 var(--text-xs) / 1 var(--font-label);
   color: var(--text);
   background: color-mix(in srgb, var(--id-accent) 24%, transparent);
-  animation: rise 260ms var(--ease) both;
+  animation: rise var(--dur-slow) var(--ease) both;
 }
 .identity-chip:hover { background: color-mix(in srgb, var(--id-accent) 26%, transparent); }
 .identity-chip .glyph { flex: none; color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); }
-/* Title-bar buttons match the 30px title; the shared look is `.icon-btn` in styles.css. */
+/* Title-bar buttons match the 30px title; chips in the bar are 24px. The shared button look is
+   `.icon-btn` in styles.css. */
 .icon-btn {
   width: 30px;
   height: 30px;
 }
+/* Dial used the browser out of sight: the panel's button turns the theme's accent, with one
+   soft pulse as it changes, until the Browser panel is opened. */
+.icon-btn.agent-used {
+  color: var(--accent);
+  animation: agent-used 900ms var(--ease) 1;
+}
+.icon-btn.agent-used:hover { color: var(--accent-hover); }
+@keyframes agent-used {
+  0% { color: inherit; box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  60% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent); }
+  100% { color: var(--accent); box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn.agent-used { animation: none; }
+}
 /* Status colours: neutral while working, amber when Dial needs you; red is kept for failures. */
 .working {
-  gap: 6px;
+  gap: var(--space-xs-sm);
   color: var(--text-muted);
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -288,7 +322,7 @@ h1 {
 .type-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   color: var(--text);
 }
 .type-icon {
@@ -300,27 +334,27 @@ h1 {
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 2px;
+  gap: var(--space-xxs);
   padding: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 .switch button {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: 200px;
-  height: 26px;
-  padding: 0 14px;
-  border-radius: 999px;
+  height: 24px;
+  padding: 0 var(--space-md-lg);
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .switch button:hover {
   color: var(--text);

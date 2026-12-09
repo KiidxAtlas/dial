@@ -62,7 +62,7 @@ impl Tool for EvidenceTool {
         changes_budget(args)
     }
     fn read_only_hint(&self) -> bool {
-        true
+        false
     }
     fn may_modify_workspace(&self, _: &Value) -> bool {
         false
@@ -152,6 +152,96 @@ const EVIDENCE_CONTRACTS: &[crate::tools::surface::action_contract::ActionContra
         required: &["alignment"],
         optional: &[],
         note: "alignment: {from, to, offset_ms, uncertainty_ms, basis}",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "search",
+        required: &["query"],
+        optional: &["references", "limit", "ranking"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "audit",
+        required: &["reference"],
+        optional: &["depth"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "lineage",
+        required: &["reference"],
+        optional: &["depth"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "correct",
+        required: &["reference", "correction"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "diff",
+        required: &["reference", "other"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "interpret",
+        required: &["reference", "summary"],
+        optional: &["hypotheses"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "plan",
+        required: &["question"],
+        optional: &["references", "hypotheses"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "result",
+        required: &["hypothesis", "observation"],
+        optional: &["references", "assessment"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "check",
+        required: &["claim", "expected"],
+        optional: &["reference", "selector", "operator"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "assess",
+        required: &["reference", "assessment"],
+        optional: &["expectation", "expectation_quote"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "timeline",
+        required: &["sources"],
+        optional: &["events", "alignments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "budget_open",
+        required: &["limits"],
+        optional: &["reason"],
+        note: "requires approval",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "budget_step",
+        required: &["tool", "request"],
+        optional: &["reason"],
+        note: "requires approval",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "budget_status",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "budget_close",
+        required: &[],
+        optional: &["reason"],
+        note: "requires approval",
     },
 ];
 

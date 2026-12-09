@@ -973,14 +973,15 @@ fn sessions_cli_renames_exports_and_lists_across_projects() {
     let id = session.id().to_owned();
     // The CLI refuses to rename or resume a session another writer still owns; release ours first.
     drop(session);
-    let run = |args: &[&str]| {
+    let run_at = |project: &std::path::Path, args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dial"))
             .env("DIAL_HOME", e.home.path())
-            .current_dir(e.project.path())
+            .current_dir(project)
             .args(args)
             .output()
             .unwrap()
     };
+    let run = |args: &[&str]| run_at(e.project.path(), args);
     let renamed = run(&["sessions", "rename", &id, "Chosen title"]);
     assert!(
         renamed.status.success(),
@@ -1024,6 +1025,48 @@ fn sessions_cli_renames_exports_and_lists_across_projects() {
     assert!(!String::from_utf8_lossy(&local.stdout).contains("Other project"));
     let all = run(&["sessions", "--all"]);
     assert!(String::from_utf8_lossy(&all.stdout).contains("Other project"));
+
+    for (args, name, expected_id_count) in [
+        (
+            vec!["sessions", "pack", &id, "-o", "portable.dialpack"],
+            "portable.dialpack".to_owned(),
+            0,
+        ),
+        (
+            vec!["sessions", "pack", &id],
+            format!("session-{id}.dialpack"),
+            1,
+        ),
+    ] {
+        let packed = run(&args);
+        assert!(
+            packed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&packed.stderr)
+        );
+        let receipt = String::from_utf8_lossy(&packed.stdout);
+        assert!(e.project.path().join(&name).is_file());
+        assert!(receipt.trim_end().ends_with(&name), "{receipt}");
+        assert_eq!(receipt.matches(&id).count(), expected_id_count, "{receipt}");
+    }
+    let archive = e.project.path().join("portable.dialpack");
+    let unpacked = run_at(
+        other.path(),
+        &["sessions", "unpack", &archive.to_string_lossy()],
+    );
+    assert!(
+        unpacked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unpacked.stderr)
+    );
+    let receipt = String::from_utf8_lossy(&unpacked.stdout);
+    assert!(
+        receipt.contains("Unpacked session") && !receipt.contains(&id),
+        "{receipt}"
+    );
+    let installed = Session::find_prefix(&elsewhere, &id).unwrap();
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].title, "Chosen title");
 }
 
 #[cfg(unix)]

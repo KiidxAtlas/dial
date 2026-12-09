@@ -47,8 +47,8 @@ function onKey(event: KeyboardEvent) {
 <style scoped>
 .tabs {
   display: flex;
-  gap: 2px;
-  margin: 8px 16px 0;
+  gap: var(--space-xxs);
+  margin: var(--space-sm) var(--space-lg) 0;
   padding: 3px;
   overflow-x: auto;
   border-radius: var(--radius-md);
@@ -57,14 +57,14 @@ function onKey(event: KeyboardEvent) {
 }
 .tabs button {
   flex: 1 0 auto;
-  padding: 6px 12px;
+  padding: var(--space-xs-sm) var(--space-md);
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
   font-weight: 500;
   line-height: 1.3;
   color: var(--text-muted);
   white-space: nowrap;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
 }
 .tabs button:hover { color: var(--text); }
 .tabs button.on {
@@ -72,8 +72,8 @@ function onKey(event: KeyboardEvent) {
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--border-strong), inset 0 -2px 0 var(--accent);
 }
-.panel { padding: 12px 16px 14px; }
-.swap-enter-active, .swap-leave-active { transition: opacity 0.14s var(--ease); }
+.panel { padding: var(--space-md) var(--space-lg) var(--space-md-lg); }
+.swap-enter-active, .swap-leave-active { transition: opacity var(--dur-base) var(--ease); }
 .swap-enter-from, .swap-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .tabs button, .swap-enter-active, .swap-leave-active { transition: none; } }
 </style>

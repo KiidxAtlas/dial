@@ -163,14 +163,14 @@ async function send() {
 </template>
 <style scoped>
 .watch { font-size: var(--text-sm); overflow-wrap: anywhere; }
-header, .row, .back { display: flex; align-items: center; gap: 6px; }
-header { justify-content: space-between; margin-bottom: 6px; }
+header, .row, .back { display: flex; align-items: center; gap: var(--space-xs-sm); }
+header { justify-content: space-between; margin-bottom: var(--space-xs-sm); }
 header .icon-btn { width: 24px; height: 24px; }
-.count { margin-left: 6px; font: inherit; color: var(--text-muted); }
+.count { margin-left: var(--space-xs-sm); font: inherit; color: var(--text-muted); }
 h3, label, small { color: var(--text-faint); font-size: var(--text-xs); font-weight: 500; }
 h3 { margin: 9px 0 3px; }
-p { margin: 4px 0; color: var(--text-muted); }
-.row { width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border-radius: var(--radius-sm); text-align: left; color: var(--text-muted); transition: background 120ms var(--ease); }
+p { margin: var(--space-xs) 0; color: var(--text-muted); }
+.row { width: calc(100% + 16px); margin: 0 -8px; padding: var(--space-xs-sm) var(--space-sm); border-radius: var(--radius-sm); text-align: left; color: var(--text-muted); transition: background var(--dur-fast) var(--ease); }
 .row:hover:not(:disabled), .back:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .row-label { flex: 1; min-width: 0; } .row-label b, .row-label small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-label b, .detail > b { color: var(--text); font-weight: 500; } .pill { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
@@ -181,11 +181,11 @@ p { margin: 4px 0; color: var(--text-muted); }
 @keyframes working-pulse {
   50% { opacity: .65; }
 }
-.back { color: var(--text-muted); font-size: var(--text-xs); border-radius: var(--radius-sm); padding: 4px; margin-bottom: 6px; }
-.detail > b, .detail > small { display: block; } .detail form { display: grid; gap: 5px; margin: 10px 0; }
-textarea { width: 100%; min-width: 0; resize: vertical; min-height: 44px; max-height: 220px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); padding: 6px 8px; font: inherit; }
+.back { color: var(--text-muted); font-size: var(--text-xs); border-radius: var(--radius-sm); padding: var(--space-xs); margin-bottom: var(--space-xs-sm); }
+.detail > b, .detail > small { display: block; } .detail form { display: grid; gap: 5px; margin: var(--space-sm-md) 0; }
+textarea { width: 100%; min-width: 0; resize: vertical; min-height: 44px; max-height: 220px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); padding: var(--space-xs-sm) var(--space-sm); font: inherit; }
 form .btn { justify-self: start; } form .btn, .cli-peers { font-size: var(--text-sm); } .error { color: var(--danger); }
 .block { white-space: pre-wrap; } details { margin: 5px 0; } summary { cursor: pointer; color: var(--text-muted); }
 .detail > div > .block, details .block { max-height: 10rem; overflow: auto; }
-.thread { max-height: 240px; overflow-y: auto; } .letter { padding: 4px 0; border-top: 1px solid var(--border); }
+.thread { max-height: 240px; overflow-y: auto; } .letter { padding: var(--space-xs) 0; border-top: 1px solid var(--border); }
 </style>

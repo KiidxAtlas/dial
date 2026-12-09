@@ -17,11 +17,27 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Security: require one-time approval in Ask and Write modes when the shell can run PowerShell, restrict the local mistral.rs server to loopback, harden Windows credential-file ACL checks, and reduce private identifiers in local signing and session archive diagnostics.
+
+- The skill catalog bundles a starter selection from Anthropic, OpenAI, and Vercel and is browsable in Desktop under **Settings → Skills**. [Extensions](docs/extensibility.md#skill-catalog)
+- Desktop’s model picker can sort newest first using provider-reported dates. [Sessions](apps/desktop/docs/sessions.md#choosing-a-model)
+- Antigravity CLI (`agy`) chats show `agy`’s own reads, edits, searches and commands as ordinary tool rows with their results, instead of `[agy] ▸/✓` notice pills, and the rows come back when the chat is reopened. They are display only: Dial never runs or replays them.
+- Address a Desktop Identity for one request with `@name` in chat or “Hey name” in live voice, without changing the chat’s selection. [Identities](apps/desktop/docs/identities.md)
+- Companion uses delegated job reports and quick read-only verification to answer status questions and give automatic updates without guessing. [Voice](docs/voice.md)
+- Create, switch, and rename Companion chats from the chat header without adding sidebar rows. [Sessions](apps/desktop/docs/sessions.md)
+- Companion can wait for “Hey Dial” or the active Identity’s name using opt-in, on-device recognition. [Voice](docs/voice.md)
+
+## [0.4.7] - 2026-12-08
+
 - Desktop chats use the selected Identity as their persona without changing Dial’s approval rules. Switching Identities applies to the next turn, even while live voice is listening. Companion keeps its workflow, and transcript replies show the Identity that handled the turn. [Identities](apps/desktop/docs/identities.md)
+- The Desktop Identity editor has a labeled **Identity name** field for renaming an Identity.
 - The Desktop model picker has a Voice tab for switching speech programs and choosing a Piper voice. [Voice](docs/voice.md)
 - The Companion widget uses the chat composer’s searchable model picker, including provider and on-device filters.
 - Turn-summary file pills open their checkpoint diffs in the Changes sidebar, including files that Git doesn’t track.
 - Dial defaults to Desktop’s built-in Browser panel for browsing and local previews when its tools are available, even when they have to be loaded first. [Browser panel](apps/desktop/docs/browser-agent.md)
+- Companion chat shows a spoken acknowledgment once, without hiding distinct spoken updates. [Voice](docs/voice.md)
+- Companion recognizes delegated activity before the first send reply, and keeps tracking late starts instead of reporting an unconfirmed start as failed. [Voice](docs/voice.md)
+- Companion’s automatic status prompts stay out of chat history. The reply still appears and is read aloud when spoken replies are enabled. [Voice](docs/voice.md)
 
 ## [0.4.6] - 2026-12-07
 
@@ -3628,7 +3644,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.7...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3691,3 +3707,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.4]: https://github.com/KiidxAtlas/dial/tree/v0.4.4
 [0.4.5]: https://github.com/KiidxAtlas/dial/tree/v0.4.5
 [0.4.6]: https://github.com/KiidxAtlas/dial/tree/v0.4.6
+[0.4.7]: https://github.com/KiidxAtlas/dial/tree/v0.4.7

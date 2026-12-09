@@ -41,7 +41,10 @@ pub(super) fn prepare(
         return Err("trace needs Linux with strace; nothing was run. On this host use read sys://procs/PID for a running process or the program's own verbose flags".into());
     }
     let super::Runner::Bash(bash) = super::runner_for(ws)? else {
-        return Err("trace needs the system bash backend; nothing was run".into());
+        return Err(
+            "trace needs the system bash backend (`shell.backend = \"system\"`); nothing was run"
+                .into(),
+        );
     };
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     let strace = crate::tools::fs::system::find_on_path("strace", &path_var).ok_or(

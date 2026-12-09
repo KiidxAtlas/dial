@@ -377,6 +377,44 @@ pub struct Reply {
     /// Provider classifier category of a declined turn (`finish_reason == "refusal"`), e.g.
     /// Anthropic `stop_details.category`. A bounded label only, never provider explanation text.
     pub refusal_category: Option<String>,
+    /// Tools the provider's own agent harness ran during this reply (`agy`), for display and
+    /// history only. Dial never dispatches them and never replays them to a model.
+    pub provider_tools: Vec<ProviderTool>,
+}
+
+/// One tool a provider-side agent harness ran itself. Unlike [`ToolCall`], it is already done.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProviderTool {
+    pub id: String,
+    /// Display name; chosen so the transcript classifies it like Dial's own tool of that kind.
+    pub name: String,
+    pub summary: String,
+    pub arguments: Value,
+    /// `None` while it runs.
+    pub result: Option<ProviderToolResult>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProviderToolResult {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl ProviderTool {
+    /// The persisted record (`dial_provider_tools` entry on the assistant message).
+    pub fn record(&self) -> Value {
+        let mut record = json!({
+            "id": self.id,
+            "name": self.name,
+            "summary": self.summary,
+            "arguments": self.arguments,
+        });
+        if let Some(result) = &self.result {
+            record["text"] = json!(result.text);
+            record["is_error"] = json!(result.is_error);
+        }
+        record
+    }
 }
 
 /// A provider stop that is neither a finished answer nor a truncation. See [`Reply::provider_stop`].
@@ -506,6 +544,8 @@ pub enum StreamEvent {
     ReasoningEnded,
     /// Displayable provider workflow activity, not generated answer or thought text.
     ProviderStatus(String),
+    /// A tool the provider's own harness started (`result: None`) or finished. Display only.
+    ProviderTool(ProviderTool),
     /// Generated text withheld from the visible callback while tool syntax is being collected.
     /// Counts as output and liveness, but is neither prose nor an executable tool call.
     HiddenText(String),
@@ -1867,6 +1907,15 @@ pub fn assistant_message(reply: &Reply) -> Value {
                 })
             })
             .collect();
+    }
+    if !reply.provider_tools.is_empty() {
+        message["dial_provider_tools"] = Value::Array(
+            reply
+                .provider_tools
+                .iter()
+                .map(ProviderTool::record)
+                .collect(),
+        );
     }
     message
 }

@@ -148,6 +148,17 @@ Private, loopback and link-local addresses are refused. The result is untrusted 
         )
     }
 
+    fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
+        match network_disabled(&config.sandbox) {
+            Some(reason) => crate::tools::surface::catalog::Readiness::MissingPrerequisite {
+                reason: format!("network access is disabled ({reason})"),
+            },
+            None => crate::tools::surface::catalog::Readiness::ApprovalRequired {
+                reason: "network egress requires approval".into(),
+            },
+        }
+    }
+
     /// Network egress: always asks.
     fn needs_approval(&self, _args: &Value) -> bool {
         true
@@ -558,6 +569,17 @@ impl Tool for WebSearch {
                 crate::tools::surface::contracts::identities(&[schema], &registry).get("web_search")
                     == Some(recorded)
             })
+    }
+
+    fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
+        match network_disabled(&config.sandbox) {
+            Some(reason) => crate::tools::surface::catalog::Readiness::MissingPrerequisite {
+                reason: format!("network access is disabled ({reason})"),
+            },
+            None => crate::tools::surface::catalog::Readiness::ApprovalRequired {
+                reason: "network egress requires approval".into(),
+            },
+        }
     }
 
     /// Network egress: always asks.

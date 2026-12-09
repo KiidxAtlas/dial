@@ -120,45 +120,45 @@ function askRecipe(r: Recipe) {
 </template>
 
 <style scoped>
-.pins { display: grid; gap: 10px; min-width: 0; }
-h4, p { margin: 0; } h4 { font-size: var(--text-base); margin-top: 4px; }
+.pins { display: grid; gap: var(--space-sm-md); min-width: 0; }
+h4, p { margin: 0; } h4 { font-size: var(--text-base); margin-top: var(--space-xs); }
 p, small { color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 button { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; } .primary { background: var(--active); }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: var(--text-xs); color: var(--text-muted); }
-.legend span { display: inline-flex; align-items: center; gap: 4px; } .legend i { width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
+.legend { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm-md); font-size: var(--text-xs); color: var(--text-muted); }
+.legend span { display: inline-flex; align-items: center; gap: var(--space-xs); } .legend i { width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
 .power { --k: var(--danger); } .ground { --k: var(--text-faint); } .io { --k: var(--teal); } .caution { --k: var(--warning); } .reserved { --k: var(--border-strong); }
-.pin { display: grid; justify-items: center; gap: 0; padding: 4px 2px; min-width: 0; border-color: var(--border); border-bottom: 3px solid var(--k); font-family: var(--font-mono, monospace); }
+.pin { display: grid; justify-items: center; gap: 0; padding: var(--space-xs) var(--space-xxs); min-width: 0; border-color: var(--border); border-bottom: 3px solid var(--k); font-family: var(--font-mono, monospace); }
 .pin strong { font-size: 11.5px; font-weight: 600; } .pin small { font-size: 10px; line-height: 1.1; color: var(--text-faint); }
 .pin.reserved strong { color: var(--text-faint); }
 .pin.on { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pin.used { background: color-mix(in srgb, var(--k) 22%, var(--surface)); border-color: var(--k); }
-.header-row { list-style: none; margin: 0; padding: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; background: var(--bubble); border-radius: 8px; }
+.header-row { list-style: none; margin: 0; padding: var(--space-xs-sm); display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: var(--space-xs); background: var(--bubble); border-radius: 8px; }
 .header-row .pin { width: 100%; }
-.group { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 4px; }
+.group { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: var(--space-xs); }
 .dual { display: grid; grid-template-columns: 20px minmax(0, 1fr) 26px minmax(0, 1fr) 20px; gap: 3px 4px; align-items: center; }
 .dual .usb { grid-column: 1 / -1; justify-self: center; font-size: 10px; color: var(--text-faint); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: 4px 4px 0 0; padding: 1px 10px; }
 .dual .pcb { align-self: stretch; background: var(--bubble); margin: -2px 0; }
 .dual .num { font-size: 10px; text-align: center; color: var(--text-faint); }
-.pin.wide { display: flex; justify-content: space-between; gap: 6px; padding: 3px 7px; min-height: 24px; align-items: center; }
+.pin.wide { display: flex; justify-content: space-between; gap: var(--space-xs-sm); padding: 3px 7px; min-height: 24px; align-items: center; }
 .pin.wide em { font: 10px/1.2 var(--font-ui); font-style: normal; color: var(--text); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); }
-.detail header { display: flex; justify-content: space-between; align-items: center; gap: 8px; } .detail strong { font-size: var(--text-base); }
+.detail { display: grid; gap: 7px; padding: var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); }
+.detail header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-sm); } .detail strong { font-size: var(--text-base); }
 .tag { font-size: var(--text-xs); color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; } .tag::before { content: ''; width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-xs); list-style: none; margin: 0; padding: 0; }
 .chips li { font-size: var(--text-xs); padding: 2px 7px; border-radius: 999px; background: var(--bubble); color: var(--text-muted); }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .hint { font-style: italic; }
-.recipes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.recipes { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs-sm); }
 .recipes > li { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; } .recipes > li.open { border-color: var(--border-strong); }
-.recipe { display: grid; gap: 1px; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 8px 10px; background: transparent; }
+.recipe { display: grid; gap: 1px; width: 100%; text-align: left; border: 0; border-radius: 0; padding: var(--space-sm) var(--space-sm-md); background: transparent; }
 .recipe strong { font-size: var(--text-sm); } .recipe:hover { background: var(--hover); }
-.steps { display: grid; gap: 8px; padding: 0 10px 10px; }
+.steps { display: grid; gap: var(--space-sm); padding: 0 var(--space-sm-md) var(--space-sm-md); }
 table { border-collapse: collapse; font-size: 12px; width: 100%; }
-th { text-align: left; font-weight: 500; color: var(--text-faint); font-size: var(--text-xs); padding: 2px 0; }
+th { text-align: left; font-weight: 500; color: var(--text-faint); font-size: var(--text-xs); padding: var(--space-xxs) 0; }
 td { padding: 3px 6px 3px 0; border-top: 1px solid var(--border); vertical-align: middle; overflow-wrap: anywhere; }
 .pin.inline { display: inline-block; padding: 1px 6px; font-size: var(--text-xs); }
 ol { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); display: grid; gap: 3px; line-height: 1.45; }
-.reply { display: grid; gap: 4px; } .reply code { font-family: var(--font-mono, monospace); }
-.reply pre { margin: 0; padding: 8px; border-radius: 6px; background: var(--bubble); font: 11.5px/1.45 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
+.reply { display: grid; gap: var(--space-xs); } .reply code { font-family: var(--font-mono, monospace); }
+.reply pre { margin: 0; padding: var(--space-sm); border-radius: 6px; background: var(--bubble); font: 11.5px/1.45 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
 </style>

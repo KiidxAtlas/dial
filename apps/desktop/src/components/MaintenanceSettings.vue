@@ -234,7 +234,7 @@ onMounted(loadAll);
 <style scoped>
 .path {
   display: block;
-  margin-top: 4px;
+  margin-top: var(--space-xs);
   overflow: hidden;
   font: var(--text-xs) / 1.5 var(--font-mono);
   color: var(--text-faint);
@@ -242,7 +242,7 @@ onMounted(loadAll);
   white-space: nowrap;
 }
 .logs {
-  margin-top: 8px;
+  margin-top: var(--space-sm);
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
@@ -251,7 +251,7 @@ onMounted(loadAll);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 4px 4px 12px;
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-md);
   border-bottom: 1px solid var(--border);
   font-size: var(--text-xs);
   color: var(--text-muted);
@@ -260,7 +260,7 @@ onMounted(loadAll);
   margin: 0;
   max-height: 320px;
   overflow: auto;
-  padding: 10px 12px;
+  padding: var(--space-sm-md) var(--space-md);
   font: var(--text-xs) / 1.5 var(--font-mono);
   white-space: pre-wrap;
   word-break: break-word;

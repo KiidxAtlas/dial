@@ -106,8 +106,8 @@ const planTitle = computed(() => plans.value.length === 1 ? `Install ${plans.val
   </SGroup>
 </template>
 <style scoped>
-.ru-plan { margin: 6px 0; padding: 8px; max-height: 240px; overflow: auto; white-space: pre-wrap; user-select: text; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
-.ru-actions { display: flex; gap: 8px; }
+.ru-plan { margin: var(--space-xs-sm) 0; padding: var(--space-sm); max-height: 240px; overflow: auto; white-space: pre-wrap; user-select: text; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.ru-actions { display: flex; gap: var(--space-sm); }
 /* One line per runtime that failed in a batch. */
 .ru-lines { white-space: pre-line; }
 </style>

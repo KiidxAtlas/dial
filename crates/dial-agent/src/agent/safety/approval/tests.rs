@@ -16,16 +16,19 @@ fn actual_notebook_actions_keep_their_approval_contract() {
         };
         assert_eq!(needs_approval(&registry, &call), action != "read");
         assert!(
-            !workspace_write(&call),
+            !workspace_write(&call, ShellPolicy::Bash),
             "notebook must retain its explicit mutation approval"
         );
     }
-    assert!(!workspace_write(&ToolCall {
-        id: String::new(),
-        name: "notebook_edit".into(),
-        arguments: json!({}),
-        malformed_arguments: false
-    }));
+    assert!(!workspace_write(
+        &ToolCall {
+            id: String::new(),
+            name: "notebook_edit".into(),
+            arguments: json!({}),
+            malformed_arguments: false
+        },
+        ShellPolicy::Bash
+    ));
 }
 
 #[test]
@@ -265,7 +268,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
         authorize(
             Approval::Ask,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo test --lib"),
             "",
             &mut ui
@@ -276,7 +279,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
         authorize(
             Approval::Ask,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo test --test agent"),
             "",
             &mut ui
@@ -288,7 +291,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
         authorize(
             Approval::Ask,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo build"),
             "",
             &mut ui
@@ -300,7 +303,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
         authorize(
             Approval::Ask,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo test; rm x"),
             "",
             &mut ui
@@ -323,7 +326,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
         authorize(
             Approval::Auto,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo test"),
             "",
             &mut ui
@@ -334,7 +337,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
         authorize(
             Approval::Readonly,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo build"),
             "",
             &mut ui
@@ -378,7 +381,14 @@ fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants()
             };
             for _ in 0..2 {
                 assert!(matches!(
-                    authorize(mode, &mut rules, Path::new("/p"), &call, "", &mut ui),
+                    authorize(
+                        mode,
+                        &mut rules,
+                        (Path::new("/p"), ShellPolicy::Bash),
+                        &call,
+                        "",
+                        &mut ui
+                    ),
                     Ok(false)
                 ));
             }
@@ -390,7 +400,14 @@ fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants()
             );
             ui.decision = Decision::Deny;
             assert!(matches!(
-                authorize(mode, &mut rules, Path::new("/p"), &call, "", &mut ui),
+                authorize(
+                    mode,
+                    &mut rules,
+                    (Path::new("/p"), ShellPolicy::Bash),
+                    &call,
+                    "",
+                    &mut ui
+                ),
                 Err(Denial::User)
             ));
         }
@@ -403,7 +420,7 @@ fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants()
             authorize(
                 Approval::Auto,
                 &mut rules,
-                Path::new("/p"),
+                (Path::new("/p"), ShellPolicy::Bash),
                 &call,
                 "",
                 &mut ui
@@ -415,7 +432,7 @@ fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants()
             authorize(
                 Approval::Readonly,
                 &mut rules,
-                Path::new("/p"),
+                (Path::new("/p"), ShellPolicy::Bash),
                 &call,
                 "",
                 &mut ui
@@ -435,7 +452,10 @@ fn consolidated_permissions_preserve_member_scope() {
     assert!(rule(Effect::Deny, "git", &[]).matches(&call, root));
     assert!(!rule(Effect::Allow, "git", &[]).matches(&call, root));
     assert!(!rule(Effect::Allow, "glab_mr", &[]).matches(&call, root));
-    assert_eq!(approval_grant(&call).rule.unwrap().tool, "github");
+    assert_eq!(
+        approval_grant(&call, ShellPolicy::Bash).rule.unwrap().tool,
+        "github"
+    );
 }
 
 #[test]
@@ -691,7 +711,14 @@ fn policy_explanations_follow_winning_precedence_without_grants() {
             }
             let mut ui = Observe::default();
             assert!(matches!(
-                authorize(mode, &mut rules, root, &call, "", &mut ui),
+                authorize(
+                    mode,
+                    &mut rules,
+                    (root, ShellPolicy::Bash),
+                    &call,
+                    "",
+                    &mut ui
+                ),
                 Err(Denial::Rule)
             ));
             assert_eq!(ui.0.len(), 1);
@@ -710,7 +737,15 @@ fn policy_explanations_follow_winning_precedence_without_grants() {
         let mut ui = Observe::default();
         let mut rules = vec![];
         assert_eq!(
-            authorize(mode, &mut rules, root, &call, "", &mut ui).is_ok(),
+            authorize(
+                mode,
+                &mut rules,
+                (root, ShellPolicy::Bash),
+                &call,
+                "",
+                &mut ui
+            )
+            .is_ok(),
             allowed
         );
         assert_eq!(ui.0.last().unwrap().reason, reason);
@@ -723,7 +758,7 @@ fn policy_explanations_follow_winning_precedence_without_grants() {
         authorize_with_cancel(
             Approval::Auto,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &call,
             "",
             &mut ui,
@@ -758,7 +793,7 @@ fn policy_prompt_and_cancelled_reusable_response_do_not_create_grants() {
         authorize_with_cancel(
             Approval::Ask,
             &mut rules,
-            Path::new("/p"),
+            (Path::new("/p"), ShellPolicy::Bash),
             &bash("cargo test"),
             "",
             &mut ui,

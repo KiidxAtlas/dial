@@ -1,6 +1,5 @@
-// Picking several sidebar sessions, as in Finder: ⌘/Ctrl-click toggles one row, Shift-click takes
-// the range from the anchor (the last row clicked) to the clicked row, a plain click opens a
-// session and drops the pick.
+// Picking sidebar rows: ⌘/Ctrl-click toggles one row, Shift-click takes the range from the anchor
+// to the clicked row, and a plain click drops the pick and uses the row's normal action.
 
 export interface PickState {
   picked: Set<string>;

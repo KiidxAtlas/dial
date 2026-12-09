@@ -34,6 +34,7 @@ pub(in crate::app) struct View {
     /// The project folder's name, for the badge.
     project: Option<String>,
     speak_replies: bool,
+    chats: Option<super::chats::Catalog>,
     /// Whether this platform supports one-click region screenshot attachment.
     can_capture: bool,
     /// Companion's own agenda and leads.
@@ -315,6 +316,7 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     let prefs = super::load_prefs(home_of(&shared));
     let speak_replies = prefs.speak_replies;
     let (greeting, voice_active) = super::opening_greeting(&shared, root);
+    let catalog = shared.lock().collab_chats.get(root).map(|chats| chats.catalog().clone());
     let state = app.state::<Widget>();
     let mut widget = state.lock();
     if widget.root.as_deref() == Some(root) {
@@ -329,6 +331,7 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     #[cfg(not(target_os = "macos"))]
     window.show().map_err(|err| err.to_string())?;
     widget.open(root, &greeting, prefs);
+    widget.view.chats = catalog;
     let revision = widget.view.revision;
     widget.publish();
     drop(widget);
@@ -385,7 +388,11 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
         return;
     };
     let mut widget = state.lock();
-    if widget.root.as_deref() != Some(root) {
+    if widget.root.as_deref() != Some(root)
+        || update.chat_id.as_deref().is_some_and(|id| {
+            !widget.view.chats.as_ref().is_some_and(|chats| chats.selected_id() == id)
+        })
+    {
         return;
     }
     let revision = widget.bump();
@@ -454,6 +461,7 @@ pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
         || matches!(
             command,
             "collab_widget_subscribe"
+                | "collab_widget_chat_change"
                 | "collab_widget_image"
                 | "collab_widget_send"
                 | "collab_widget_expand"
@@ -508,6 +516,39 @@ pub(in crate::app) fn collab_widget_subscribe(
         .map_err(|err| err.to_string())?;
     widget.updates = Some(updates);
     Ok(())
+}
+
+pub(super) fn chat_catalog(app: &AppHandle, root: &str, chats: &super::chats::Catalog, switched: bool) {
+    let Some(state) = app.try_state::<Widget>() else { return; };
+    let mut widget = state.lock();
+    if widget.root.as_deref() != Some(root) {
+        return;
+    }
+    if switched {
+        let expanded = widget.view.expanded;
+        let speak = widget.view.speak_replies;
+        widget.reset(Some(root));
+        widget.view.expanded = expanded;
+        widget.view.speak_replies = speak;
+    } else {
+        widget.bump();
+    }
+    widget.view.chats = Some(chats.clone());
+    widget.publish();
+}
+
+#[tauri::command]
+pub(in crate::app) fn collab_widget_chat_change(
+    webview: Webview,
+    app: AppHandle,
+    generation: u32,
+    expected: String,
+    action: super::chats::Action,
+    chat_id: Option<String>,
+    title: Option<String>,
+) -> Result<(), String> {
+    let root = owner(&webview, &app, generation)?;
+    super::change_chat(&app, &app.state::<Shared>(), &root, Some(generation), &expected, action, chat_id.as_deref(), title.as_deref())
 }
 
 #[tauri::command]
@@ -938,6 +979,7 @@ mod tests {
         super::super::Prefs {
             speak_replies,
             collapsed: false,
+            ..super::super::Prefs::default()
         }
     }
 

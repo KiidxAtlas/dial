@@ -112,15 +112,19 @@ pub fn operation_readiness(
     name: &str,
     config: &crate::config::types::Config,
 ) -> BTreeMap<String, Readiness> {
-    if name != "computer" {
+    if !matches!(name, "computer" | "browser") {
         return BTreeMap::new();
     }
     let locate = if crate::tools::vision::grounding::configured(config) {
         Readiness::Unknown // Assignment is not proof that the model is loaded or reachable.
     } else {
+        let reason = if name == "browser" {
+            "Only the `locate` operation needs a grounding model (run /setup grounding or set vision.grounding); navigation, DOM snapshots, selectors, screenshots and every other browser operation work without it"
+        } else {
+            "Only the `locate` operation needs a grounding model (run /setup grounding or set vision.grounding); screenshots, windows, input and every other computer operation work without it"
+        };
         Readiness::MissingPrerequisite {
-            reason: "Only the `locate` operation needs a grounding model (run /setup grounding or set vision.grounding); screenshots, windows, input and every other computer operation work without it"
-                .into(),
+            reason: reason.into(),
         }
     };
     BTreeMap::from([("locate".into(), locate)])
@@ -351,6 +355,18 @@ pub fn validate_tool_arguments(
             .is_some()
         {
             crate::config::types::EditMode::Replace
+        } else if schema
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .is_some_and(|desc| desc.contains("*** Begin Patch"))
+        {
+            crate::config::types::EditMode::ApplyPatch
+        } else if schema
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .is_some_and(|desc| desc.contains("*** Edit File:"))
+        {
+            crate::config::types::EditMode::Sloppy
         } else {
             crate::config::types::EditMode::default()
         };

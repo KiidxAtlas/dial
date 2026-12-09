@@ -146,16 +146,16 @@ async function applyImport() {
 </template>
 
 <style scoped>
-.also { display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--text-muted); }
-.import { display: flex; flex-direction: column; gap: 10px; width: 100%; }
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.also { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-sm); color: var(--text-muted); }
+.import { display: flex; flex-direction: column; gap: var(--space-sm-md); width: 100%; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .plan { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.plan li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 7px 10px; font-size: var(--text-sm); border-top: 1px solid var(--border); }
+.plan li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-xxs) var(--space-sm-md); padding: 7px 10px; font-size: var(--text-sm); border-top: 1px solid var(--border); }
 .plan li:first-child { border-top: none; }
 .plan .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .plan .kind { color: var(--text-faint); }
 .plan .values { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 .plan li.same, .plan li.secret { opacity: 0.6; }
 .plan code { font-family: var(--font-mono); font-size: var(--text-xs); }
-.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.actions { display: flex; justify-content: flex-end; gap: var(--space-sm); }
 </style>

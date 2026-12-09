@@ -123,7 +123,7 @@ export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollaps
     { name: "Pinned", sessions: matching.filter((s) => !filed.has(s.id) && s.pinned && !s.running && !s.waiting) },
     ...folderGroups,
     ...aged,
-    { name: "New session", sessions: blank ? [blank] : [] },
+    { name: "New chat", sessions: blank ? [blank] : [] },
   ].filter((g) => 'folder' in g || g.sessions.length);
 }
 
@@ -347,13 +347,16 @@ export function changeChatFolders(action: () => void) {
   try { action(); } catch (error) { showToast(readable(error)); }
 }
 
-export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: string[] = []): MenuItem {
+export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: string[] = [], onSaved?: () => void): MenuItem {
   return {
     label: folder ? 'Rename folder…' : 'New chat folder…', icon: 'folder',
     prompt: {
       label: 'Folder name', placeholder: folder?.name ?? 'For example: Research', maxLength: 80,
       confirm: folder ? 'Rename' : 'Create',
-      submit: name => changeChatFolders(() => nameChatFolder(root, name, folder?.id, ids)),
+      submit: name => changeChatFolders(() => {
+        nameChatFolder(root, name, folder?.id, ids);
+        onSaved?.();
+      }),
     },
   };
 }

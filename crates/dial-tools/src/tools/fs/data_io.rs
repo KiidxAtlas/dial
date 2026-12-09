@@ -309,6 +309,15 @@ pub(in crate::tools) fn write(
         .write_all(&bytes)
         .map_err(|error| error.to_string())?;
     staged.publish(ctx.workspace, cancel)?;
+    #[cfg(unix)]
+    if args.get("executable").and_then(Value::as_bool) == Some(true) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o111);
+            let _ = std::fs::set_permissions(&path, perms);
+        }
+    }
     let hash = format!("{:x}", Sha256::digest(&bytes));
     Ok(ToolOutput::structured(json!({"path":input,"bytes":bytes.len(),"sha256":hash,"created":true,
         "files":[{"path":input,"bytes":bytes.len(),"sha256":hash,"outcome":"created","changed":true}],

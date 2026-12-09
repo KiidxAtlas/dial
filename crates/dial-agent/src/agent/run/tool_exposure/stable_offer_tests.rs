@@ -631,7 +631,7 @@ fn core_tools_keep_short_parameter_descriptions_and_specialists_stay_bare() {
         };
         assert_eq!(
             property(0, "timeout").as_deref(),
-            Some("Seconds to wait before the command is killed")
+            Some("Seconds before kill (default 300)")
         );
         assert_eq!(
             property(1, "limit").as_deref(),

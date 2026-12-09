@@ -168,15 +168,15 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
-  padding: 4px 10px 4px 8px;
+  padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-ui);
   color: var(--text-muted);
   text-align: left;
-  transition: background 140ms var(--ease), color 140ms var(--ease);
+  transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
 }
 .line:hover { background: var(--hover); color: var(--text); }
 .line:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
@@ -189,7 +189,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   border-radius: 50%;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 14%, transparent);
-  transition: background 200ms var(--ease), color 200ms var(--ease);
+  transition: background var(--dur-slow) var(--ease), color var(--dur-slow) var(--ease);
 }
 .status .spinner { width: 10px; height: 10px; }
 .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
@@ -223,17 +223,17 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   height: 5px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--success) 75%, transparent);
-  animation: pop 260ms var(--ease) both;
+  animation: pop var(--dur-slow) var(--ease) both;
 }
 .pip.failed { background: var(--danger); }
 .pip.unknown { background: none; box-shadow: inset 0 0 0 1px var(--text-faint); }
-.pip.running { background: var(--text-muted); animation: pop 260ms var(--ease) both, pulse 1s ease-in-out infinite; }
+.pip.running { background: var(--text-muted); animation: pop var(--dur-slow) var(--ease) both, pulse 1s ease-in-out infinite; }
 .more { font-size: var(--text-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 @keyframes pop { from { transform: scale(0); opacity: 0; } }
 .outcomes { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
 .badge {
   flex: none;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border-radius: 999px;
   font-size: var(--text-xs);
   line-height: 17px;
@@ -282,7 +282,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   flex: none;
   color: var(--text-faint);
   opacity: 0.45;
-  transition: opacity 140ms var(--ease), transform 200ms var(--ease);
+  transition: opacity var(--dur-base) var(--ease), transform var(--dur-slow) var(--ease);
 }
 .line:hover .chevron, .line:focus-visible .chevron, .run.open > .line .chevron { opacity: 1; }
 .run.open > .line .chevron { transform: rotate(90deg); }
@@ -290,11 +290,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .previews {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 6px 0 2px 16px;
-  animation: rise 220ms var(--ease) both;
+  gap: var(--space-sm);
+  margin: var(--space-xs-sm) 0 var(--space-xxs) var(--space-lg);
+  animation: rise var(--dur-slow) var(--ease) both;
 }
-.thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.thumbs { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
 
 .body {
   display: grid;
@@ -305,9 +305,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   margin: 4px 0 0 7px;
-  padding: 4px 0 2px 14px;
+  padding: var(--space-xs) 0 var(--space-xxs) var(--space-md-lg);
   border-left: 1px solid var(--border-strong);
 }
 /* A batch: one solid green line through the dots of calls requested together. The dot sits
@@ -330,7 +330,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 }
 .note {
   margin: 0;
-  padding: 2px 0;
+  padding: var(--space-xxs) 0;
   font-size: var(--text-sm);
   color: var(--text-faint);
   overflow-wrap: anywhere;
@@ -339,7 +339,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 }
 /* Reasoning-only disclosure between calls. */
 .work-note {
-  padding: 2px 0 4px;
+  padding: var(--space-xxs) 0 var(--space-xs);
   color: var(--text-muted);
   font-size: var(--text-sm);
   user-select: text;
@@ -354,7 +354,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .expand-enter-active, .expand-leave-active {
-  transition: grid-template-rows 240ms var(--ease), opacity 200ms var(--ease);
+  transition: grid-template-rows var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
 }
 .expand-enter-from, .expand-leave-to { grid-template-rows: 0fr; opacity: 0; }
 @media (prefers-reduced-motion: reduce) {

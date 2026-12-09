@@ -788,6 +788,34 @@ impl Conversation {
         self.speculative_tools.retain(|&draft| draft != index);
     }
 
+    /// A persisted `dial_provider_tools` record: a settled, display-only tool row. A record the
+    /// provider never finished keeps an unknown outcome rather than showing as still running.
+    fn push_provider_tool(&mut self, record: &Value) {
+        let arguments = match &record["arguments"] {
+            Value::Null => String::new(),
+            Value::Object(map) if map.is_empty() => String::new(),
+            other => other.to_string(),
+        };
+        let result = match record["is_error"].as_bool() {
+            Some(is_error) => ToolOutcome {
+                text: record["text"].as_str().unwrap_or_default().to_owned(),
+                is_error,
+                outcome_known: true,
+                status: Some(if is_error { "error" } else { "ok" }.into()),
+                ..ToolOutcome::default()
+            },
+            None => ToolOutcome::default(),
+        };
+        let index = self.push_tool(ToolEntry {
+            call_id: record["id"].as_str().unwrap_or_default().to_owned(),
+            name: record["name"].as_str().unwrap_or_default().to_owned(),
+            summary: record["summary"].as_str().unwrap_or_default().to_owned(),
+            arguments,
+            ..ToolEntry::default()
+        });
+        self.settle_tool(index, result);
+    }
+
     /// A provider retry discarded the attempt streamed so far. Its streaming row is kept, marked
     /// abandoned, and the next attempt's text opens a fresh row. Nothing the abandoned attempt
     /// streamed may stand in for the turn's answer, so the turn's text flag is reset.
@@ -982,6 +1010,13 @@ impl Conversation {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
+                // Tools a provider's own harness ran (agy) came before its answer, as one batch.
+                if let Some(tools) = message["dial_provider_tools"].as_array() {
+                    self.end_batch();
+                    for tool in tools {
+                        self.push_provider_tool(tool);
+                    }
+                }
                 if !text.is_empty() || !reasoning.is_empty() {
                     self.entries.push(Entry::Assistant(AssistantEntry {
                         text,
@@ -1104,6 +1139,7 @@ const HARNESS_MARKERS: &[(&str, Option<&str>)] = &[
     ("dial_worker_result", Some("subagent")),
     ("dial_side_result", Some("subagent")),
     ("dial_reminder", Some("recovery")),
+    ("dial_companion_notice", None),
     ("dial_transient", None),
     ("dial_portable_rules", None),
     ("dial_context_notes", None),

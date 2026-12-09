@@ -34,9 +34,9 @@ const otherOptions = computed(() => prompt.value?.options.filter(option => !isPi
 </template>
 
 <style scoped>
-.voice-setup { flex: none; max-height: 150px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--raised); font-size: 12px; }
-p { margin: 0 0 4px; overflow-wrap: anywhere; }
-.voice-setup-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.voice-setup-models { margin-bottom: 6px; }
-small { display: block; margin-top: 4px; }
+.voice-setup { flex: none; max-height: 150px; overflow: auto; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: 10px; background: var(--raised); font-size: 12px; }
+p { margin: 0 0 var(--space-xs); overflow-wrap: anywhere; }
+.voice-setup-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
+.voice-setup-models { margin-bottom: var(--space-xs-sm); }
+small { display: block; margin-top: var(--space-xs); }
 </style>

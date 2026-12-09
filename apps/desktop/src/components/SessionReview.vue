@@ -105,8 +105,8 @@ async function nudge(category: Category) {
 </template>
 
 <style scoped>
-.session-review { padding: 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
-header, .metric-label { display: flex; justify-content: space-between; gap: 8px; }
+.session-review { padding: var(--space-md); border-bottom: 1px solid var(--border); font-size: 12px; }
+header, .metric-label { display: flex; justify-content: space-between; gap: var(--space-sm); }
 header strong { font-size: 13px; }
 p, dd, small { color: var(--muted); }
 p { margin: 5px 0 10px; }
@@ -117,10 +117,10 @@ p { margin: 5px 0 10px; }
 .nudge { margin-left: auto; border: 1px solid var(--border); border-radius: 5px; padding: 3px 7px; }
 .metric-score + .nudge { margin-left: 0; }
 .nudge:disabled { opacity: .5; }
-.threshold { display: grid; grid-template-columns: auto minmax(0, 1fr) 72px; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted); }
+.threshold { display: grid; grid-template-columns: auto minmax(0, 1fr) 72px; align-items: center; gap: var(--space-xs-sm); margin-top: 5px; color: var(--muted); }
 .threshold input { width: 100%; margin: 0; accent-color: var(--accent); }
 .threshold-value { text-align: right; font-variant-numeric: tabular-nums; }
-.track { height: 5px; margin-top: 4px; border-radius: 4px; background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
+.track { height: 5px; margin-top: var(--space-xs); border-radius: 4px; background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
 .fill { height: 100%; border-radius: inherit; background: var(--accent, currentColor); }
 .unavailable { opacity: .5; }
 .review-status { font-size: 11px; }

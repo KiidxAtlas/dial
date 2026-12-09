@@ -823,7 +823,15 @@ fn external_runtime_command_builders_and_model_id_discovery() {
     );
     assert_eq!(
         to_strings(mistralrs_args("/models/qwen", None, 8083).unwrap()),
-        ["--port", "8083", "plain", "-m", "/models/qwen"]
+        [
+            "--serve-ip",
+            "127.0.0.1",
+            "--port",
+            "8083",
+            "plain",
+            "-m",
+            "/models/qwen"
+        ]
     );
     assert_eq!(
         to_strings(
@@ -835,6 +843,8 @@ fn external_runtime_command_builders_and_model_id_discovery() {
             .unwrap()
         ),
         [
+            "--serve-ip",
+            "127.0.0.1",
             "--port",
             "8084",
             "gguf",

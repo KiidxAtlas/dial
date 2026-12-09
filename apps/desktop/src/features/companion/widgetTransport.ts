@@ -1,4 +1,4 @@
-import type { CollabFinding, ModelOption } from "../../types";
+import type { CollabFinding, CompanionChatChange, CompanionChats, ModelOption } from "../../types";
 
 export type Approval = { id: string; tool: string; summary: string };
 /** A question Companion asked. `answerable` ones are answered right in the companion. */
@@ -35,6 +35,7 @@ export type Mind = {
 export type Live = {
   working: boolean;
   reading?: boolean;
+  wakeWord?: boolean;
   activity: string | null;
   partial: string | null;
   transcript?: string | null;
@@ -57,6 +58,7 @@ export type View = {
   speakReplies?: boolean;
   canCapture?: boolean;
   mind?: Mind | null;
+  chats?: CompanionChats;
 };
 
 export type ImageResult = { url: string; name?: string; path?: string };
@@ -67,6 +69,7 @@ export type ModelMenu = { choices: ModelOption[]; current: [string, string] | nu
 
 export type Transport = {
   subscribe: (update: (view: View) => void) => Promise<() => void>;
+  changeChat: (generation: number, change: CompanionChatChange) => Promise<void>;
   /** `images` are supported raster image bytes in base64 without a data: prefix. */
   send: (generation: number, text: string, images?: string[]) => Promise<void>;
   /** `remember` saves the folded state for the next time the widget opens. */

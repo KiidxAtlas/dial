@@ -160,8 +160,11 @@ impl Tool for DapTool {
         )
     }
 
-    fn needs_approval(&self, _args: &Value) -> bool {
-        true
+    fn needs_approval(&self, args: &Value) -> bool {
+        !matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("sessions" | "status" | "output")
+        )
     }
 
     fn fork_session(&self) -> Option<Arc<dyn Tool>> {
@@ -252,9 +255,9 @@ const DAP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "exceptionInfo",
-        required: &["threadId"],
-        optional: &[],
-        note: "",
+        required: &[],
+        optional: &["threadId"],
+        note: "defaults to the stopped thread",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "configurationDone",
@@ -349,8 +352,8 @@ const DAP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
     crate::tools::surface::action_contract::ActionContract {
         action: "restart",
         required: &[],
-        optional: &["arguments"],
-        note: "",
+        optional: &[],
+        note: "restarts the active session with its original launch arguments",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "status",
@@ -693,7 +696,7 @@ fn canonical_inside(workspace: &Workspace, path: &Path, label: &str) -> Result<P
     let resolved = path
         .canonicalize()
         .map_err(|error| format!("cannot resolve launch {label}: {error}"))?;
-    if !resolved.starts_with(workspace.root()) {
+    if !workspace.roots().any(|root| resolved.starts_with(root)) {
         return Err(format!("launch {label} resolves outside the workspace"));
     }
     if label == "cwd" && !resolved.is_dir() {
@@ -710,21 +713,21 @@ fn action_arguments(args: &Value) -> Result<Value, String> {
         .get("arguments")
         .filter(|value| !value.is_null())
         .cloned()
-        .unwrap_or_else(|| {
-            let mut object = serde_json::Map::new();
-            for key in ["threadId", "frameId", "variablesReference", "expression"] {
-                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
-                    object.insert(key.into(), value.clone());
-                }
-            }
-            Value::Object(object)
-        });
+        .unwrap_or_else(|| json!({}));
     if !value.is_object() {
         return Err("arguments must be an object".into());
     }
     // Null optional fields are absent: presence checks downstream must not see them.
     if let Some(object) = value.as_object_mut() {
         object.retain(|_, field| !field.is_null());
+        // Merge top-level convenience fields when not already supplied inside `arguments`.
+        for key in ["threadId", "frameId", "variablesReference", "expression"] {
+            if !object.contains_key(key)
+                && let Some(field) = args.get(key).filter(|field| !field.is_null())
+            {
+                object.insert(key.into(), field.clone());
+            }
+        }
     }
     for key in ["threadId", "frameId", "variablesReference"] {
         if let Some(id) = value.get(key)
@@ -790,7 +793,7 @@ fn remove_breakpoint_arguments(args: &Value) -> Result<Value, String> {
         .and_then(Value::as_i64)
         .ok_or("removeBreakpoint requires an integer line")?;
     let object = value.as_object_mut().expect("validated object");
-    object.insert("source".into(), source.clone());
+    object.insert("source".into(), without_null_fields(source));
     object.insert("line".into(), json!(line));
     Ok(value)
 }

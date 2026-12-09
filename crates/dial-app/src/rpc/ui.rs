@@ -218,7 +218,9 @@ impl Ui for RpcUi {
             .emit(json!({"event":"run_started", "run_id":run_id}));
     }
     fn completion(&mut self, summary: &Value) {
-        if summary["file_changes"].is_object() {
+        if summary["file_changes"].is_object()
+            && summary[crate::storage::session::COMPANION_NOTICE_KEY] != true
+        {
             let mut event = json!({"event":"turn_files", "file_changes":summary["file_changes"], "changeset":summary["changeset"]});
             if let Some(run_id) = summary["run_id"].as_str()
                 && let Some(terminal) = crate::storage::session::RunTerminal::from_summary(summary)

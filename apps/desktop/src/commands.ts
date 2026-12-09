@@ -70,13 +70,13 @@ export async function openCollabChat(root: string) {
   }
 }
 
-/** Archive the current Companion chat as an ordinary session; the next Companion message starts fresh. */
+/** Permanently erase the project's Companion history without switching away from the current view. */
 export async function startFreshCollab(root: string) {
-  const ok = await ask("Keep the current Companion chat in Sessions as an ordinary chat and start a fresh Companion chat with the next message? Nothing is deleted.", { title: "Start fresh Companion chat", kind: "warning", okLabel: "Start fresh", cancelLabel: "Cancel" }).catch(() => false);
+  const ok = await ask("Permanently delete this project's Companion transcript, saved memory, research, and delegated chat history? Other chats and project files are not affected.", { title: "Start fresh Companion chat", kind: "warning", okLabel: "Start fresh", cancelLabel: "Cancel" }).catch(() => false);
   if (!ok) return;
   try {
-    await collabApi.reset(root);
-    showToast("The next Companion message starts a fresh chat.");
+    await collabApi.reset(root, "all");
+    showToast("Companion history cleared.");
   } catch (error) { showToast(`Could not start a fresh Companion chat: ${error}`); }
 }
 
@@ -92,9 +92,9 @@ export function commands(snap: OpenSnapshot): Command[] {
   const list: Command[] = [];
   const add = (command: Command, when = true) => when && list.push(command);
 
-  add({ id: "new", group: "Session", label: "New session", icon: "plus", hint: "⌘N", run: () => startNewSession(snap) }, live);
+  add({ id: "new", group: "Session", label: "New chat", icon: "plus", hint: "⌘N", keywords: "session", run: () => startNewSession(snap) }, live);
   add({ id: "collab-open", group: "Session", label: "Open Companion chat", icon: "chat", keywords: "collab companion widget", run: () => void openCollabChat(snap.workspace.root) }, live);
-  add({ id: "collab-reset", group: "Session", label: "Start fresh Companion chat…", icon: "refresh", keywords: "collab companion reset archive new", run: () => void startFreshCollab(snap.workspace.root) }, live && !!snap.collabSessionId);
+  add({ id: "collab-reset", group: "Session", label: "Start fresh Companion chat…", icon: "refresh", keywords: "collab companion reset delete memory research", run: () => void startFreshCollab(snap.workspace.root) }, live);
   add(
     snap.voice.phase === "off"
       ? { id: "voice", group: "Session", label: "Talk to Dial (voice mode)", icon: "mic", hint: "⇧⌘V", keywords: "voice speak talk microphone", run: () => void engine.voiceStart() }
@@ -389,7 +389,7 @@ export const SHORTCUTS: { group: string; keys: [keys: string, what: string, deta
     keys: [
       ["⌘K", "Command palette"],
       ["⌘P", "Open a project file"],
-      ["⌘N", "New session"],
+      ["⌘N", "New chat"],
       ["⌘,", "Settings"],
       ["⌘/", "Keyboard shortcuts"],
       ["⌘B", "Sidebar"],

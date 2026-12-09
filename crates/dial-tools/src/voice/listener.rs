@@ -133,6 +133,16 @@ impl Playback {
         })
     }
 
+    /// Whether our playback or its echo tail is currently audible.
+    pub fn audible(&self) -> bool {
+        let state = self.lock();
+        state.playing > 0
+            || state
+                .current
+                .as_ref()
+                .is_some_and(|clip| clip.audible_at(Instant::now()))
+    }
+
     fn playing(&self) -> bool {
         self.lock().playing > 0
     }
@@ -168,6 +178,7 @@ pub(super) struct Pipeline {
     hearing: bool,
     samples: usize,
     limit: usize,
+    standby: bool,
 }
 
 impl Pipeline {
@@ -192,6 +203,7 @@ impl Pipeline {
             hearing: false,
             samples: 0,
             limit: limit_ms as usize * wav::SAMPLE_RATE as usize / 1000,
+            standby: false,
         }
     }
 
@@ -208,6 +220,13 @@ impl Pipeline {
             let frame_at = at.checked_sub(age).unwrap_or(at);
             let references = playback.echo(frame_at);
             if references.iter().all(Option::is_none) {
+                steps.extend(self.push(frame, Gate::Open));
+                continue;
+            }
+            if self.standby {
+                // No talk-over in standby. Never give the recognizer playback or echo audio,
+                // even when the waveform reference would allow estimation of near-end speech.
+                frame.fill(0.0);
                 steps.extend(self.push(frame, Gate::Open));
                 continue;
             }
@@ -325,6 +344,29 @@ impl Listener {
             "speech recognition is disabled (set voice.stt.enabled = true)"
         );
         let backend = stt::resolve_backend(env)?;
+        Self::spawn(env, backend, playback, events, false)
+    }
+
+    pub(super) fn start_standby(
+        env: &VoiceEnv,
+        backend: SttBackend,
+        playback: Arc<Playback>,
+        events: EventSink,
+    ) -> Result<Self> {
+        ensure!(
+            !matches!(backend, SttBackend::OpenAi),
+            "standby recognition must be local"
+        );
+        Self::spawn(env, backend, playback, events, true)
+    }
+
+    fn spawn(
+        env: &VoiceEnv,
+        backend: SttBackend,
+        playback: Arc<Playback>,
+        events: EventSink,
+        standby: bool,
+    ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let abort = Arc::new(AtomicBool::new(false));
         let env = env.clone();
@@ -332,7 +374,7 @@ impl Listener {
             let (stop, abort) = (stop.clone(), abort.clone());
             thread::Builder::new()
                 .name("dial-voice-listener".into())
-                .spawn(move || run(&env, backend, &playback, &events, &stop, &abort))?
+                .spawn(move || run(&env, backend, &playback, &events, &stop, &abort, standby))?
         };
         Ok(Self {
             stop,
@@ -393,6 +435,7 @@ fn run(
     events: &EventSink,
     stop: &Arc<AtomicBool>,
     abort: &Arc<AtomicBool>,
+    standby: bool,
 ) {
     let (config, pause_for_playback) = input(&env.voice.stt);
     let (jobs, queue) = mpsc::channel::<(u64, Vec<Vec<f32>>)>();
@@ -412,6 +455,7 @@ fn run(
         })
     };
     let mut pipeline = Pipeline::new(&config);
+    pipeline.standby = standby;
     let mut next_id = 0u64;
     let mut current = None;
     let mut deliver = |steps: Vec<Step>, current: &mut Option<u64>| {
@@ -450,7 +494,7 @@ fn run(
         if !opened {
             events(ListenEvent::Opened {
                 source: capture.source().to_owned(),
-                talk_over: !pause_for_playback,
+                talk_over: !pause_for_playback && !standby,
             });
             opened = true;
         }

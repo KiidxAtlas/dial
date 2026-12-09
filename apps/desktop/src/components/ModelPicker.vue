@@ -171,6 +171,7 @@ const groups = computed(() =>
   buildPickerGroups(cleanedModels.value, {
     query: query.value,
     filter: filter.value,
+    sort: ui.modelPickerSort,
     expandedProviders: expandedProviders.value,
     isCurrent,
   }),
@@ -178,10 +179,17 @@ const groups = computed(() =>
 const flat = computed(() => [...(props.role ? [null] : []), ...groups.value.flatMap((g) => g.rows)]);
 const levels = computed(() => props.role ? props.role.selected?.row?.thinking_levels ?? [] : (current.value?.thinkingSettable ? current.value.levels : []));
 const selectedThinking = computed(() => props.role ? props.role.thinking : current.value?.thinking);
+/** The reasoning level beside the model name. Short, so the name keeps its room; the tooltip says
+ *  whether it is the model's default. */
 const thinkingLabel = computed(() => {
   const m = current.value;
   if (!m?.thinkingSettable) return null;
-  return m.thinking ?? (m.defaultThinking ? `${m.defaultThinking} (default)` : "default");
+  return m.thinking ?? m.defaultThinking ?? "default";
+});
+const thinkingHint = computed(() => {
+  const m = current.value;
+  if (!m?.thinkingSettable) return "";
+  return `\nReasoning: ${m.thinking ?? (m.defaultThinking ? `${m.defaultThinking} (the model's default)` : "the model's default")}.`;
 });
 
 function context(m: ModelOption) {
@@ -333,11 +341,15 @@ watch(dialog, (panel) => {
   }
   panel.showModal();
   if (!props.role && !props.widget) void engine.discoverModels();
-  active.value = Math.max(0, (query.value ? flat.value.findIndex(Boolean) : flat.value.findIndex(m => !!m && isCurrent(m))));
+  active.value = Math.max(0, (query.value || ui.modelPickerSort === 'newest'
+    ? flat.value.findIndex(Boolean) : flat.value.findIndex(m => !!m && isCurrent(m))));
   search.value?.focus({ preventScroll: true });
   scrollActive();
 }, { flush: 'post' });
-watch([query, filter], () => (active.value = props.role && query.value && flat.value.length > 1 ? 1 : 0));
+watch([query, filter, () => ui.modelPickerSort], () => {
+  active.value = props.role && (query.value || ui.modelPickerSort === 'newest') && flat.value.length > 1 ? 1 : 0;
+  if (dialog.value) scrollActive();
+});
 </script>
 
 <template>
@@ -351,7 +363,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
       class="trigger"
       aria-haspopup="dialog"
       :disabled="!usable"
-      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}.` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
+      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}.${thinkingHint}` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
       @click.stop="ui.modelPickerOpen ? close() : open()"
     >
       <Icon name="chip" :size="14" />
@@ -409,7 +421,11 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
         <div class="search">
           <Icon name="search" :size="15" />
           <input ref="search" v-model="query" aria-label="Search models" placeholder="Search models" spellcheck="false" @keydown="onKey" />
-          <button class="refresh" title="Reload the model list" :disabled="widget?.loading" @click="refreshModels">
+          <select v-model="ui.modelPickerSort" class="sort" aria-label="Sort models" title="Newest uses dates reported by providers">
+            <option value="grouped">Grouped</option>
+            <option value="newest">Newest</option>
+          </select>
+          <button class="refresh" title="Reload the model list" aria-label="Reload the model list" :disabled="widget?.loading" @click="refreshModels">
             <Icon name="refresh" :size="13" />
           </button>
         </div>
@@ -544,11 +560,11 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .role-trigger { width: 240px; max-width: 100%; text-align: left; }
 .role-trigger .truncate { display: block; }
 .engine-select { max-width: 9em; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 3px; font-size: var(--text-xs); }
-.resident-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
-.resident-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.resident-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs-sm) var(--space-sm-md); border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
+.resident-status { display: inline-flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; }
 .resident-status .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--border-strong); flex: none; }
 .resident-status .dot.on { background: var(--success, #2ea043); }
-.unload-btn { padding: 2px 8px; font-size: var(--text-xs); height: 22px; }
+.unload-btn { padding: var(--space-xxs) var(--space-sm); font-size: var(--text-xs); height: 22px; }
 .tag.fit.fits { color: var(--success, #2ea043); }
 .tag.fit.tight { color: var(--warning); }
 .tag.fit.wont { color: var(--danger); }
@@ -561,17 +577,17 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: min(320px, 100%);
   overflow: hidden;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .trigger:hover:not(:disabled) {
   background: var(--hover);
@@ -588,14 +604,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   min-width: 0;
   flex-shrink: 3;
 }
-/* In a narrow composer the level goes first, so the model name keeps its room rather than both clipping. */
-@container composer-bar (max-width: 500px) {
+/* The level shows whole or not at all: below the width where the bar's other controls leave it
+   room, it goes first, so the model name keeps its room rather than both clipping. The tooltip
+   still names it. */
+@container composer-bar (max-width: 640px) {
   .level { display: none; }
 }
 .mode-chip {
   height: 22px;
-  margin-left: 2px;
-  padding: 0 8px;
+  margin-left: var(--space-xxs);
+  padding: 0 var(--space-sm);
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
@@ -629,21 +647,21 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   overflow: auto;
   overscroll-behavior: contain;
 }
-.menu::backdrop { background: rgb(0 0 0 / 28%); }
+.menu::backdrop { background: var(--scrim, rgb(14 20 17 / 40%)); }
 .menu > * { flex: none; }
 .menu > .modes-list { flex: 0 1 auto; }
-.voice-page { padding: 12px; }
-.picker-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 8px; }
+.voice-page { padding: var(--space-md); }
+.picker-head { display: flex; align-items: center; gap: var(--space-sm-md); padding: var(--space-md-lg) var(--space-lg) var(--space-sm); }
 .picker-head h2 { margin: 0; font-size: 16px; line-height: 1.3; }
-.picker-head p { margin: 2px 0 0; font-size: var(--text-sm); color: var(--text-muted); }
+.picker-head p { margin: var(--space-xxs) 0 0; font-size: var(--text-sm); color: var(--text-muted); }
 .picker-glyph { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .dismiss { margin-left: auto; }
 .search {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px 12px 4px;
-  padding: 4px 8px;
+  gap: var(--space-sm);
+  margin: var(--space-sm) var(--space-md) var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -660,6 +678,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   font: inherit;
   font-size: var(--text-ui);
 }
+.sort {
+  max-width: 42%;
+  padding: var(--space-xxs) var(--space-xs);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--text-sm);
+}
 .refresh {
   display: grid;
   place-items: center;
@@ -673,12 +701,12 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 .filters {
   display: flex;
-  gap: 4px;
-  padding: 6px 8px;
+  gap: var(--space-xs);
+  padding: var(--space-xs-sm) var(--space-sm);
   border-bottom: 1px solid var(--border);
 }
 .filters button {
-  padding: 4px 8px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-faint);
@@ -690,7 +718,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 /* Model / Session modes: one segmented switch, the only navigation in the menu. */
 .filters.tabs {
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
 }
 .filters.tabs button {
   flex: 1;
@@ -702,7 +730,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 .providers {
   display: flex;
-  gap: 4px;
+  gap: var(--space-xs);
   padding: 6px 12px 9px;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
@@ -713,9 +741,9 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   font-size: var(--text-xs);
   color: var(--text-muted);
@@ -727,12 +755,13 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   background: var(--hover);
   border-color: var(--border-strong);
 }
-.providers button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+/* Chosen filter: the same grey fill as the chosen tab, model row and reasoning level. */
+.providers button[aria-pressed="true"] { background: var(--active); }
 .providers .count { color: var(--text-faint); }
 .expand-row {
   display: block;
   width: 100%;
-  padding: 6px 8px;
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
   font-size: var(--text-sm);
@@ -742,20 +771,20 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   background: var(--hover);
   color: var(--text);
 }
-.model-line { display: flex; align-items: center; gap: 4px; }
+.model-line { display: flex; align-items: center; gap: var(--space-xs); }
 .model-line .row { flex: 1; min-width: 0; }
-.model-details { border-top: 1px solid var(--border); padding: 8px 12px; font-size: var(--text-sm); overflow-wrap: anywhere; }
-.model-details p { margin: 4px 0; color: var(--text-faint); }
+.model-details { border-top: 1px solid var(--border); padding: var(--space-sm) var(--space-md); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.model-details p { margin: var(--space-xs) 0; color: var(--text-faint); }
 .list {
   flex: 0 1 auto;
   min-height: min(96px, 20dvh);
   overscroll-behavior: contain;
   max-height: 340px;
   overflow-y: auto;
-  padding: 4px 6px 6px;
+  padding: var(--space-xs) var(--space-xs-sm) var(--space-xs-sm);
 }
 .empty {
-  margin: 14px 8px;
+  margin: var(--space-md-lg) var(--space-sm);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -763,21 +792,21 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: var(--space-sm-md);
   line-height: 1.5;
 }
 .more-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 4px;
-  padding: 6px 8px;
+  gap: var(--space-xxs) var(--space-xs);
+  padding: var(--space-xs-sm) var(--space-sm);
   border-top: 1px solid var(--border);
 }
 .more-links .link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  gap: var(--space-xs-sm);
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -788,7 +817,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 /* Section labels read like the command palette's: small, faint, sentence case. */
 .group {
-  padding: 10px 8px 4px;
+  padding: var(--space-sm-md) var(--space-sm) var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
@@ -797,16 +826,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 18px;
   grid-template-rows: auto auto;
-  column-gap: 10px;
+  column-gap: var(--space-sm-md);
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   text-align: left;
 }
 .row.active {
   background: var(--hover);
 }
-.row.current { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.row.current { background: var(--active); }
 .name {
   font-size: var(--text-ui);
 }
@@ -824,13 +853,13 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   grid-column: 2;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .tag {
   display: inline-flex;
   align-items: center;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border-radius: 999px;
   background: var(--surface);
   font-size: var(--text-xs);
@@ -845,35 +874,34 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .thinking {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--space-sm-md);
+  padding: var(--space-sm-md) var(--space-md);
   border-top: 1px solid var(--border);
 }
 /* Reasoning: a segmented control, like every other one-of-several choice. */
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--space-xxs);
+  padding: var(--space-xxs);
   border-radius: var(--radius-sm);
   background: var(--active);
 }
 .chip {
   height: 24px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: 6px;
   font-size: var(--text-sm);
   color: var(--text-muted);
   text-transform: capitalize;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .chip:hover {
   color: var(--text);
 }
 .chip.on {
-  background: var(--raised);
+  background: var(--active);
   color: var(--text);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
 }
 .faint {
   color: var(--text-faint);
@@ -882,7 +910,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .foot {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   padding: 7px 12px;
   border-top: 1px solid var(--border);
   font-size: var(--text-xs);
@@ -910,7 +938,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   margin-left: auto;
 }
 .foot kbd {
-  padding: 0 4px;
+  padding: 0 var(--space-xs);
   border-radius: 4px;
   background: var(--hover);
   font: inherit;

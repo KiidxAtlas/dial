@@ -2783,6 +2783,7 @@ const HARNESS_MARKERS: &[(&str, Option<crate::agent::ui::ui_event::EventKind>)] 
         ("dial_worker_result", Some(Subagent)),
         ("dial_side_result", Some(Subagent)),
         ("dial_reminder", Some(Recovery)),
+        (crate::storage::session::COMPANION_NOTICE_KEY, None),
         ("dial_transient", None),
         ("dial_portable_rules", None),
         ("dial_context_notes", None),

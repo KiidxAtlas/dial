@@ -264,6 +264,35 @@ fn speech_mixed_with_louder_playback_still_barges_in_once() {
     );
 }
 
+#[test]
+fn standby_discards_speech_during_playback_and_its_echo_tail() {
+    let (mut pipeline, playback, start, mut mic) = fake_speaker();
+    pipeline.standby = true;
+    for sample in &mut mic[6_400..19_200] {
+        *sample += 0.2; // A signal even more prominent than the playback reference.
+    }
+    let mut end = 0;
+    let steps: Vec<_> = mic
+        .chunks_mut(960)
+        .flat_map(|chunk| {
+            end += chunk.len();
+            let at = start + Duration::from_secs_f64(end as f64 / 16_000.0);
+            pipeline.capture(chunk, at, &playback)
+        })
+        .collect();
+    assert!(steps.is_empty());
+    assert!(mic[8_000..27_900].iter().all(|&sample| sample == 0.0));
+
+    let mut mic = silence(600);
+    mic.extend(voiced(16_000, 0.12));
+    mic.extend(silence(2_000));
+    let steps = pipeline.capture(&mut mic, start + Duration::from_secs(6), &playback);
+    assert!(matches!(
+        steps.as_slice(),
+        [Step::Hearing(None), Step::Utterance(_)]
+    ));
+}
+
 fn fake_speaker() -> (Pipeline, Playback, Instant, Vec<f32>) {
     // 24 kHz playback into a 16 kHz microphone, with a non-frame-aligned 113 ms delay.
     let source: Vec<_> = (0..36_000)

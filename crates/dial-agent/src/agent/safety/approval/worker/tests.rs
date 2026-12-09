@@ -95,6 +95,7 @@ fn worker_policy_checks_cancellation_deny_rules_and_readonly_before_safe_shortcu
                 rules: &mut rules,
                 root: Path::new("/project"),
                 read_only: readonly,
+                shell: ShellPolicy::Bash,
                 cancel: Some(&cancel),
                 interrupt: None,
             },
@@ -141,6 +142,7 @@ fn cancelled_prompt_cannot_leave_a_session_grant() {
                 rules: &mut rules,
                 root: Path::new("/project"),
                 read_only: false,
+                shell: ShellPolicy::Bash,
                 cancel: Some(&cancel),
                 interrupt: None,
             },
@@ -202,6 +204,7 @@ fn recovered_text_uses_explicit_yolo_or_one_time_consent_but_never_a_grant() {
                     rules: &mut rules,
                     root: Path::new("/project"),
                     read_only: true,
+                    shell: ShellPolicy::Bash,
                     cancel: None,
                     interrupt: None,
                 },
@@ -248,6 +251,7 @@ fn yolo_cannot_arm_a_recovered_application_watch_without_consent() {
             rules: &mut rules,
             root: Path::new("/project"),
             read_only: false,
+            shell: ShellPolicy::Bash,
             cancel: None,
             interrupt: None,
         },
@@ -292,6 +296,7 @@ fn worker_preview_only_offers_scopes_it_can_remember() {
                 rules: &mut rules,
                 root: Path::new("/project"),
                 read_only: false,
+                shell: ShellPolicy::Bash,
                 cancel: None,
                 interrupt: None,
             },
@@ -313,5 +318,37 @@ fn worker_preview_only_offers_scopes_it_can_remember() {
         assert!(preview.project.is_none());
         assert_eq!(preview.unavailable_reason.is_none(), reusable);
         assert_eq!(rules.len(), usize::from(reusable));
+    }
+}
+
+#[test]
+fn read_only_worker_cannot_execute_an_opaque_shell_even_if_flagged_safe() {
+    let call = ToolCall {
+        id: "worker-inspect".into(),
+        name: "bash".into(),
+        arguments: json!({"command":"ls"}),
+        malformed_arguments: false,
+    };
+    for shell in [ShellPolicy::Bash, ShellPolicy::Opaque] {
+        let result = authorize_worker_call(
+            WorkerPolicy {
+                approval: Approval::Ask,
+                rules: &mut Vec::new(),
+                root: Path::new("/project"),
+                read_only: true,
+                shell,
+                cancel: None,
+                interrupt: None,
+            },
+            &call,
+            "Inspect the folder",
+            false,
+            CallProvenance::Structured,
+            &mut NeverPrompt,
+        );
+        match shell {
+            ShellPolicy::Bash => assert!(result.is_ok()),
+            ShellPolicy::Opaque => assert!(matches!(result, Err(Denial::ReadOnly))),
+        }
     }
 }

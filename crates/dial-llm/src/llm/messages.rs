@@ -19,6 +19,7 @@ pub fn canonicalize(message: &mut Value) {
         object.remove("dial_file_handles");
         object.remove("dial_transient");
         object.remove("dial_generated_user");
+        object.remove("dial_companion_notice");
         // Durable undo links stay in the session journal, not inference or training messages.
         object.remove("dial_checkpoint");
         object.remove("dial_identity_name");

@@ -29,9 +29,12 @@ pub(crate) fn append_contract(
     if error.contains("\nContract for ") || error.contains("\nContract:") {
         return error;
     }
-    let schema_actions = schema_action_enum(schema);
+    let (selector_key, schema_actions) = schema_selector_enum(schema);
     let action = args
-        .get("action")
+        .get(selector_key)
+        .or_else(|| args.get("action"))
+        .or_else(|| args.get("operation"))
+        .or_else(|| args.get("op"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -40,7 +43,10 @@ pub(crate) fn append_contract(
         if looks_like_argument_error(&error) {
             let valid = all_actions(contracts, &schema_actions);
             if !valid.is_empty() {
-                error.push_str(&format!("\nValid {tool} actions: {}", valid.join(", ")));
+                error.push_str(&format!(
+                    "\nValid {tool} {selector_key}s: {}",
+                    valid.join(", ")
+                ));
             }
         }
         return error;
@@ -48,7 +54,7 @@ pub(crate) fn append_contract(
 
     if let Some(contract) = contracts.iter().find(|c| c.action == action) {
         if looks_like_argument_error(&error) {
-            error.push_str(&format_contract(tool, contract));
+            error.push_str(&format_contract(tool, selector_key, contract));
         }
         return error;
     }
@@ -58,7 +64,7 @@ pub(crate) fn append_contract(
             let inferred = infer_schema_fields(schema, action);
             if !inferred.is_empty() {
                 error.push_str(&format!(
-                    "\nContract for {tool}(action={action:?}): relevant fields: {}",
+                    "\nContract for {tool}({selector_key}={action:?}): relevant fields: {}",
                     inferred.join(", ")
                 ));
             }
@@ -73,21 +79,21 @@ pub(crate) fn append_contract(
             suggestion = format!(" Did you mean `{closest}`?");
         }
         error.push_str(&format!(
-            "\nUnknown {tool} action {action:?}.{suggestion} Valid actions: {}",
+            "\nUnknown {tool} {selector_key} {action:?}.{suggestion} Valid {selector_key}s: {}",
             valid.join(", ")
         ));
     }
     error
 }
 
-fn format_contract(tool: &str, c: &ActionContract) -> String {
+fn format_contract(tool: &str, selector_key: &str, c: &ActionContract) -> String {
     let req = if c.required.is_empty() {
         "(none)".to_string()
     } else {
         c.required.join(", ")
     };
     let mut out = format!(
-        "\nContract for {tool}(action={:?}): required: {req}",
+        "\nContract for {tool}({selector_key}={:?}): required: {req}",
         c.action
     );
     if !c.optional.is_empty() {
@@ -99,16 +105,20 @@ fn format_contract(tool: &str, c: &ActionContract) -> String {
     out
 }
 
-fn schema_action_enum(schema: &Value) -> Vec<String> {
-    schema["function"]["parameters"]["properties"]["action"]["enum"]
-        .as_array()
-        .map(|items| {
-            items
+fn schema_selector_enum(schema: &Value) -> (&'static str, Vec<String>) {
+    for key in ["action", "operation", "op"] {
+        if let Some(items) = schema["function"]["parameters"]["properties"][key]["enum"].as_array()
+        {
+            let values: Vec<String> = items
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+                .collect();
+            if !values.is_empty() {
+                return (key, values);
+            }
+        }
+    }
+    ("action", Vec::new())
 }
 
 fn all_actions<'a>(contracts: &'a [ActionContract], schema_actions: &'a [String]) -> Vec<&'a str> {

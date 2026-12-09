@@ -393,10 +393,10 @@ onMounted(load);
 </template>
 
 <style scoped>
-.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px 12px; width: 100%; }
-.grid label { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--text-muted); }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-sm-md) var(--space-md); width: 100%; }
+.grid label { display: flex; flex-direction: column; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
 .grid .wide { grid-column: 1 / -1; }
-.grid .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.grid .actions { display: flex; justify-content: flex-end; gap: var(--space-sm); }
 .grid .s-input, .grid .s-select { width: 100%; max-width: 100%; }
 .mono { font-family: var(--font-mono); }
 .cmd {

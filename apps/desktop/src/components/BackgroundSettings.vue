@@ -124,7 +124,7 @@ const PLACEMENTS = [
 .slider {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }

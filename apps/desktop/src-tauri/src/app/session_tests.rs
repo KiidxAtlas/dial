@@ -108,10 +108,22 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     let (wake, events) = mpsc::channel();
     *shared.wake.lock().unwrap() = wake;
     shared.open(&project).unwrap();
+    let identities = crate::identities::Store::new(Some(fixture.join("identities")));
+    let atlas = identities
+        .create(
+            "Atlas Smith",
+            Some("Addressed identity fixture"),
+            None,
+            None,
+        )
+        .unwrap()
+        .def
+        .id;
+    let usual = identities.create("Usual", None, None, None).unwrap().def.id;
     let app = test::mock_builder()
         .manage(shared)
         .manage(crate::types::Store::new(None))
-        .manage(crate::identities::Store::new(None))
+        .manage(identities)
         .manage(crate::browser::Browser::default())
         .invoke_handler(tauri::generate_handler![send_prompt])
         .build(test::mock_context(test::noop_assets()))
@@ -181,8 +193,12 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
         .session()
         .unwrap()
         .to_owned();
+    let identities = app.state::<crate::identities::Store>();
+    identities
+        .select(root, &first, Some(usual.clone()), false)
+        .unwrap();
     let engine_id = shared.lock().sessions.tabs().active().id;
-    let displayed: Option<String> = test::get_ipc_response(
+    let receipt: PromptReceipt = test::get_ipc_response(
         &webview,
         InvokeRequest {
             cmd: "send_prompt".into(),
@@ -198,7 +214,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
             body: InvokeBody::Json(json!({
                 "workspaceRoot": root,
                 "expectSession": {"sessionId": first, "engineId": engine_id},
-                "text": "First chat prompt",
+                "text": "@{atlas smith} First chat prompt",
                 "images": [], "inlineImages": [],
                 "documents": [{"name": "demo.mp4", "data": encoded_video, "prepare": "native"}],
             })),
@@ -209,8 +225,13 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     .unwrap()
     .deserialize()
     .unwrap();
-    let displayed = displayed.unwrap();
-    assert!(displayed.starts_with("First chat prompt\n\nAttached files"));
+    assert_eq!(receipt.identity_id.as_deref(), Some(atlas.as_str()));
+    assert_eq!(
+        identities.selected_identity(root, &first).unwrap(),
+        Some(Some(usual))
+    );
+    let displayed = receipt.displayed.unwrap();
+    assert!(displayed.starts_with("@{atlas smith} First chat prompt\n\nAttached files"));
     assert!(displayed.contains("Sent to the model as video input: original recording."));
     let saved_video = displayed
         .lines()
@@ -218,6 +239,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
         .unwrap();
     assert_eq!(fs::read(project.join(saved_video)).unwrap(), video);
     let request = requests.recv_timeout(WAIT).unwrap();
+    assert!(request.to_string().contains("Addressed identity fixture"));
     let parts = request["messages"]
         .as_array()
         .unwrap()

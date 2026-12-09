@@ -98,7 +98,7 @@ impl TurnState<'_> {
             // Turn-wide: steering or a resumed round cannot reopen the reminder budget.
             exploration_reminders: _,
             review_stalled_round,
-            review_restarted: _,
+            review_restarts: _,
             review_restart_evidence,
             coach_turn,
             automatic_coach_pending,

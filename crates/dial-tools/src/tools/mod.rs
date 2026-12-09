@@ -1537,14 +1537,7 @@ impl Workspace {
     }
 }
 
-const HASHLINE_READ_DESC: &str = "read: inspect files and directories without changes; prefer to shell viewers or custom parsing. \
-Decodes text, documents, data, read-only databases, archives, media and executables; other binaries use hex. \
-Shows structure and integrity when supported. Suffixes: `:50-100`, \
-`:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline`, `:bytes=O+N`, `:raw` (non-editable); \
-format parts `:member`, `:table`, `:sheet=N`. `paths` reads up to 16 targets. Also `ssh://host/path`, `http(s)://`, \
-`pr://N`, `issue://N`, `conflict://`, `artifact://H`. Output: a `[PATH#TAG]` header, then `LINE:TEXT` rows; edit needs \
-that TAG and may touch only shown lines. Stops at 48 KiB; the footer names the next range. Large files: `grep`, \
-`:outline` or `:sym=` first, never page through. Rows still visible are not resent; a changed file returns its changed lines.";
+const HASHLINE_READ_DESC: &str = "read: first choice to inspect any file/dir without changes, even of unknown format; prefer it over shell viewers or custom parsing. Decodes text, docs, data, read-only DBs, archives, media, binaries (else hex); shows structure/integrity. Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. `paths` <=16; `offset`/`limit` paginate files/dirs. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. `[PATH#TAG]` + `LINE:TEXT`; edit uses TAG on shown lines. Caps 48 KiB. Large files: `:outline`/`:sym=` or `search` first. Unchanged rows omit; changed files return diffs.";
 
 const HASHLINE_WRITE_DESC: &str = "write: create files or near-total replacements; use edit for local changes. Read existing files in full first. Supply path plus content OR source (artifact://SHA256 and matching sha256), or files. Max 1 MiB/file, 8 MiB/batch; creates parents. Notebooks need literal JSON. Inline read prefixes stripped; incomplete projections refused. Artifact bytes stay exact. Returns fresh [PATH#TAG] headers and receipts. SSH accepts only path/content.";
 
@@ -1562,13 +1555,7 @@ Move code: `CUT 3.=5 @tmp` then `PUT >9 @tmp` (across files too; `PUT N.=M @tmp`
 Example: `[src/main.rs#3FA9]` then `PUT 4.=4:` and `+    let total = a + b;` on separate lines.
 One section per file. Success returns a fresh header and changed lines. Unchanged witnessed lines survive version changes; conflicting anchors return current context. Read only missing target ranges, then retry with their header; complete numbered rows in the diagnostic already count."#;
 
-const REPLACE_READ_DESC: &str = "read: inspect files and directories without changes; prefer to shell viewers or custom parsing. \
-Decodes text, documents, data, read-only databases, archives, media and executables; other binaries use hex. \
-Shows structure and integrity when supported. Suffixes: `:50-100`, \
-`:50+150`, `:80~10` (context), `:sym=NAME`, `:bytes=O+N`, `:outline` (file or dir); format parts `:member`, `:table`, \
-`:sheet=N`. `paths` reads up to 16 targets. Also `artifact://H`. Lines are numbered. Stops at 48 KiB; the footer \
-names the next range. Large or unfamiliar files: `grep`, `:outline` or `:sym=` first, then read only the needed \
-ranges, never page through.";
+const REPLACE_READ_DESC: &str = "read: first choice to inspect any file/dir without changes, even of unknown format; prefer it over shell viewers or custom parsing. Decodes text, docs, data, read-only DBs, archives, media, binaries (else hex); shows structure/integrity. Suffixes: `:50-100`, `:50+150`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. `paths` <=16; `offset`/`limit` paginate files/dirs. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. Numbered lines; caps 48 KiB with next range. Large files: `:outline`/`:sym=` or `search` first; never page through.";
 
 fn schema(name: &str, mode: EditMode) -> Option<Value> {
     let hashline = mode == EditMode::Hashline;
@@ -1655,16 +1642,16 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "bash" => tool_schema(
             "bash",
             if cfg!(windows) {
-                "Run a shell command (default embedded Bash; bundled utilities first). Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
+                "Run programs and test candidate solutions (default embedded Bash; bundled utilities first). When a small, reversible command can settle a question, run it before refining the candidate. Make a failed check exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
             } else {
-                "Run a shell command (default embedded Bash; bundled utilities first). Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
+                "Run programs and test candidate solutions (default embedded Bash; bundled utilities first). When a small, reversible command can settle a question, run it before refining the candidate. Make a failed check exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
-                "command": {"type": "string"},
+                "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute."},
                 "check": {"type":"boolean", "description":"Record foreground acceptance; preserve failures and assert expected results."},
                 "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Limit passing check credit to these files."},
-                "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these raw exits for foreground inspection only (default [0]). Not with check, background, pty or trace."},
-                "output": {"type":"object", "description":"Select head, tail or pattern from the retained log, preserving status. Requires exit 0 and a complete raw artifact up to 4 MiB. Foreground only; not with check, background, pty or trace.", "additionalProperties":false, "properties":{
+                "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these foreground raw exits (default [0]; not with check/background/pty/trace)."},
+                "output": {"type":"object", "description":"Select exactly one of head, tail or pattern from retained log (exit 0, foreground only; not with check/background/pty/trace).", "additionalProperties":false, "properties":{
                     "head":{"type":"integer","minimum":1,"maximum":200,"description":"First N lines."},
                     "tail":{"type":"integer","minimum":1,"maximum":200,"description":"Last N lines."},
                     "pattern":{"type":"string","minLength":1,"maxLength":512,"description":"Rust regex matched against individual lines."},
@@ -1673,11 +1660,11 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 }},
                 "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
                 "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
-                "pty": {"type": "boolean", "description": "Start a terminal job; not with session or timeout."},
-                "timeout": {"type": "integer", "minimum": 1, "description": "Seconds to wait before the command is killed (or moved to `bg` when `shell.auto_background_secs` is enabled and shorter)."},
-                "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds; not with background, pty or session."},
+                "pty": {"type": "boolean", "description": "Start a terminal job; not with session, timeout, idle_timeout, check, expected_exit_codes, output or trace."},
+                "timeout": {"type": "integer", "minimum": 1, "description": "Seconds before kill (default 300). If shell.auto_background_secs is enabled and <= timeout, moves to `jobs` at max(timeout, auto_background_secs)."},
+                "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds (must be <= timeout); not with background, pty or session."},
                 "background": {"type": "boolean", "description": "Start a managed job immediately."},
-                "trace": {"type": "boolean", "description": "Linux foreground strace: summarize programs, failed exits, paths, denials, network and writes."},
+                "trace": {"type": "boolean", "description": "Linux foreground strace (requires shell.backend = \"system\"; not with background/pty/session/expected_exit_codes/output)."},
             }),
             &["command"],
         ),
@@ -2061,11 +2048,14 @@ pub fn write_with_context(
     {
         if [
             "source",
+            "files",
             "if_absent",
             "expected_sha256",
             "idempotent",
+            "executable",
             "receipt",
             "verify",
+            "acceptance",
             "allow_syntax_errors",
         ]
         .iter()

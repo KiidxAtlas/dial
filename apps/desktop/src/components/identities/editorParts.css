@@ -1,0 +1,285 @@
+/* What the Identity editor's cards, panes and forms are built from. Each section of the editor
+   (AGENTS.md, files, links, docs, actions) includes this file as scoped styles. */
+.card {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: 14px 15px;
+  border-radius: 3px;
+  border: var(--edge) solid var(--ink);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color var(--dur-slow) var(--ease);
+}
+/* The card being filled takes the Identity's colour. No shadow or lift. */
+.card:focus-within,
+.card.live {
+  border-color: var(--id-accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .card { transition: none; }
+  .card:focus-within, .card.live { border-color: var(--id-accent); }
+}
+.card-hint {
+  margin-left: auto;
+  font: var(--text-xs) / 1 var(--font-label);
+  color: var(--text-muted);
+}
+
+.card-items {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs-sm);
+  overflow-y: auto;
+}
+.card-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.card-item:hover .card-x,
+.card-x:focus-visible { opacity: 1; }
+.card-x:hover { background: var(--hover); color: var(--danger); }
+
+.card-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-label);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.card-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-add {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 2px;
+  border: 1.5px dashed var(--ink);
+  color: var(--text);
+  font-family: var(--font-label);
+  font-size: 11.5px;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.card-foot > .card-add { margin-left: auto; }
+.card-add:hover:not(:disabled) { border-color: var(--id-accent); background: color-mix(in srgb, var(--id-accent) 8%, transparent); }
+.card-add:disabled { opacity: 0.5; }
+
+.pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: 16px 20px 18px;
+  overflow-y: auto;
+}
+.pane-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-md);
+  flex: none;
+}
+.pane-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pane-copy strong { font-size: 13.5px; font-weight: 600; }
+.pane-copy span { font-size: 12px; color: var(--text-faint); }
+.pane-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex: none;
+}
+
+.empty-box {
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs-sm);
+  padding: var(--space-xl);
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  color: var(--text-muted);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.empty-box:hover {
+  border-color: var(--id-accent);
+  background: color-mix(in srgb, var(--id-accent) 5%, transparent);
+}
+.empty-box.muted { cursor: default; }
+.empty-box.muted:hover { border-color: var(--border-strong); background: transparent; }
+.empty-box strong { font-size: 13.5px; color: var(--text); }
+.empty-box span { font-size: 12px; color: var(--text-faint); max-width: 440px; }
+
+.add-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface, var(--bg-2));
+  flex: none;
+}
+.form-row {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: center;
+}
+.flex-1 { flex: 1; min-width: 0; }
+.flex-2 { flex: 2; min-width: 0; }
+
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.item-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-sm-md) var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface, var(--bg-2));
+}
+.item-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+.item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.item-meta {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.expand-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-top: var(--space-xs-sm);
+  border-top: 1px solid var(--border);
+}
+.icon-btn.danger:hover {
+  color: #ef4444;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs-sm);
+  flex: none;
+  color: var(--text);
+}
+.card-head > svg { color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); }
+.card-title {
+  font-family: var(--font-label);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.card-open {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--text-faint);
+}
+.card-open:hover { background: var(--hover); color: var(--text); }
+.card-item {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 2px;
+  border: var(--edge) solid var(--ink);
+  background: var(--bg);
+  animation: rise var(--dur-slow) var(--ease) both;
+}
+.card-item.off { opacity: 0.6; }
+.card-item-top {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.card-item-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+}
+.card-item-col strong { font-size: var(--text-md); font-weight: 600; color: var(--text); }
+.card-item-col .mono { font-size: 11px; color: var(--text-faint); }
+.card-item-col:hover strong { text-decoration: underline; }
+.field-input {
+  height: 32px;
+  padding: 0 var(--space-sm-md);
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.field-input:focus { border-color: var(--id-accent); }
+.mini-area {
+  width: 100%;
+  resize: vertical;
+  padding: var(--space-sm) var(--space-sm-md);
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+}
+.mini-area:focus { border-color: var(--id-accent); }
+.expand-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+}
+.btn-xs {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}

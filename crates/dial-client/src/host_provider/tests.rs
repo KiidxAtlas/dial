@@ -13,6 +13,9 @@ impl HostToolProvider for EchoPack {
                 description: "Read active Desktop Browser panel URL".into(),
                 parameters: json!({"type": "object", "properties": {}}),
                 timeout_ms: Some(10_000),
+                read_only: false,
+                defer_loading: false,
+                may_modify_workspace: None,
             }],
         }
     }

@@ -6,6 +6,48 @@
 use dial_agent::agent::{IdentityContext, IdentityDocRef, IdentityFileRef, IdentityLinkRef};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// Recognize the lead-in before trying to resolve the name on Desktop. Only called on user STT.
+pub(super) fn voice_address(heard: &str) -> Option<&str> {
+    let (hey, rest) = heard.trim_start().split_at_checked(3)?;
+    if !hey.eq_ignore_ascii_case("hey")
+        || !rest.starts_with(|c: char| c.is_whitespace() || c == ',')
+    {
+        return None;
+    }
+    let address = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    (!address.is_empty()).then_some(address)
+}
+
+/// The voice turn is already admitted. Ask the host for its current Identity definition and
+/// validate the reply like any other Identity context. No answer means keep the turn's default.
+pub(super) fn resolve_voice(
+    heard: &str,
+    bridge: &super::host_tools::HostBridge,
+    interrupt: &AtomicBool,
+    out: &super::Sender,
+) -> Option<IdentityContext> {
+    let address = voice_address(heard)?;
+    let output = super::host_tools::run_call(
+        bridge,
+        interrupt,
+        "live Identity address",
+        Duration::from_secs(2),
+        |id| {
+            out.emit(
+                serde_json::json!({"event":"live_identity_address","call_id":id,"address":address}),
+            )
+        },
+        || out.unavailable(),
+    );
+    if output.is_error {
+        return None;
+    }
+    let params = serde_json::from_str(&output.text).ok()?;
+    parse(&params).ok().flatten()
+}
 
 const MAX_ID_BYTES: usize = 64;
 const MAX_NAME_BYTES: usize = 120;

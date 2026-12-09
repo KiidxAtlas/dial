@@ -300,8 +300,9 @@ impl Agent<'_> {
         ui.notice(&hit.notice(trigger));
     }
 
-    /// The malformed tool-call form that justifies the turn's one constrained retry, when
-    /// `eligible`, the session is not hermetic and the live route enforces structured output.
+    /// The malformed tool-call form (and optional validation detail) that justifies the turn's
+    /// one constrained retry, when `eligible`, the session is not hermetic and the live route
+    /// enforces structured output.
     fn constrained_repair_kind(
         &self,
         turn: &TurnState<'_>,
@@ -310,9 +311,9 @@ impl Agent<'_> {
         offer: &[Value],
         profile: Option<&crate::llm::profiles::ModelProfile>,
         backend: &Backend,
-    ) -> Option<&'static str> {
+    ) -> Option<(&'static str, Option<String>)> {
         let model = self.auth_config.selection();
-        turn.repair.trigger(
+        turn.repair.trigger_detail(
             eligible
                 && !self.hermetic
                 && crate::agent::model::constrained_repair::enabled(
@@ -337,6 +338,7 @@ impl Agent<'_> {
         engine: &mut crate::agent::run::engine::Engine,
         step: u32,
         kind: &'static str,
+        reason: Option<String>,
         pending: Pending,
         ui: &mut dyn Ui,
     ) -> Result<crate::agent::run::engine::Tick<TurnReport>> {
@@ -355,7 +357,7 @@ impl Agent<'_> {
             .recover("the previous tool call was malformed");
         let failed = turn.pending.get_or_insert(pending);
         failed.kinds.push(kind.into());
-        turn.repair.request();
+        turn.repair.request(reason);
         turn.refund_unusable(ui);
         Ok(crate::agent::run::engine::Tick::Again)
     }

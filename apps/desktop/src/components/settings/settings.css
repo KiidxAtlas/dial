@@ -10,19 +10,19 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-lg);
   margin-bottom: 22px;
 }
 .s-head h2 {
   margin: 0;
-  font-family: ui-serif, Georgia, "Times New Roman", serif;
+  font-family: var(--font-display);
   font-size: var(--text-title);
   font-weight: 400;
   letter-spacing: -0.01em;
   color: var(--text);
 }
 .s-head p {
-  margin: 6px 0 0;
+  margin: var(--space-xs-sm) 0 0;
   max-width: 58ch;
   font-size: var(--text-sm);
   line-height: 1.55;
@@ -32,8 +32,8 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  padding-top: 4px;
+  gap: var(--space-sm);
+  padding-top: var(--space-xs);
 }
 
 .s-group {
@@ -47,8 +47,8 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  margin: 0 4px 8px;
+  gap: var(--space-md);
+  margin: 0 var(--space-xs) var(--space-sm);
 }
 .s-group-head h3 {
   margin: 0;
@@ -57,7 +57,7 @@
   color: var(--text);
 }
 .s-group-head p {
-  margin: 2px 0 0;
+  margin: var(--space-xxs) 0 0;
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -79,7 +79,7 @@
   border-top: 1px solid var(--border);
 }
 .s-card-pad {
-  padding: 14px 16px;
+  padding: var(--space-md-lg) var(--space-lg);
 }
 .s-empty {
   padding: 18px 16px;
@@ -99,7 +99,7 @@
 .s-row.stacked {
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: var(--space-sm-md);
 }
 .s-row-text {
   flex: 1;
@@ -113,7 +113,7 @@
   color: var(--text);
 }
 .s-desc {
-  margin: 2px 0 0;
+  margin: var(--space-xxs) 0 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-faint);
@@ -125,7 +125,7 @@
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--space-sm);
   max-width: 52%;
 }
 .s-row.stacked .s-control {
@@ -136,7 +136,7 @@
    they drop under it instead of running over it. */
 .s-row:not(.stacked):has(> .s-control > .s-seg) {
   flex-wrap: wrap;
-  row-gap: 8px;
+  row-gap: var(--space-sm);
 }
 .s-row:not(.stacked):has(> .s-control > .s-seg) > .s-row-text {
   flex-basis: 160px;
@@ -144,15 +144,17 @@
 .s-row:not(.stacked):has(> .s-control > .s-seg) > .s-control {
   max-width: 100%;
 }
+/* Changed from the default. A hollow neutral ring: a filled accent dot means "needs you"
+   elsewhere in the app. */
 .s-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--text-muted);
   border-radius: 50%;
-  background: var(--accent);
 }
 .s-tag {
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   font-size: 10.5px;
@@ -176,9 +178,9 @@
 .s-banner {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   margin: 0 0 18px;
-  padding: 10px 14px;
+  padding: var(--space-sm-md) var(--space-md-lg);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
@@ -199,7 +201,7 @@
   color: var(--text-faint);
 }
 .s-note {
-  margin: 8px 4px 0;
+  margin: var(--space-sm) var(--space-xs) 0;
   font-size: var(--text-sm);
   line-height: 1.5;
   color: var(--text-faint);
@@ -214,7 +216,7 @@
 .s-select {
   height: var(--control-height);
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg);
@@ -222,7 +224,7 @@
   font: inherit;
   font-size: var(--text-base);
   outline: none;
-  transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .s-input:focus,
 .s-select:focus,
@@ -254,7 +256,7 @@
   height: 21px;
   border-radius: 999px;
   background: var(--border-strong);
-  transition: background 160ms var(--ease);
+  transition: background var(--dur-base) var(--ease);
 }
 .s-switch i {
   position: absolute;
@@ -265,7 +267,7 @@
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
-  transition: transform 160ms var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 .s-switch.on {
   background: var(--accent);
@@ -284,7 +286,7 @@
 .s-seg {
   display: inline-flex;
   flex: none;
-  padding: 2px;
+  padding: var(--space-xxs);
   border-radius: var(--radius-sm);
   background: var(--active);
 }
@@ -295,7 +297,7 @@
   font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .s-seg button:hover {
   color: var(--text);
@@ -322,8 +324,8 @@
 .s-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  gap: 14px;
-  padding: 16px;
+  gap: var(--space-md-lg);
+  padding: var(--space-lg);
 }
 .s-tile {
   display: flex;
@@ -344,7 +346,7 @@
   box-shadow: 0 0 0 1px var(--border-strong);
   overflow: hidden;
   object-fit: cover;
-  transition: box-shadow 140ms var(--ease);
+  transition: box-shadow var(--dur-base) var(--ease);
 }
 .s-tile:hover .art {
   box-shadow: 0 0 0 1px var(--text-faint);

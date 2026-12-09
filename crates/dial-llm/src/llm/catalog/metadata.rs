@@ -135,6 +135,9 @@ pub struct ModelMetadata {
     pub declared_context_window: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert: Option<bool>,
+    /// Provider-reported model creation time, in Unix seconds. Not a local install time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,6 +438,18 @@ pub(super) fn documented_image_generation(
         _ => None,
     }
 }
+fn model_created_at(row: &Value) -> Option<u64> {
+    // OpenAI-compatible catalogs (including OpenRouter) use Unix seconds; Anthropic uses RFC 3339.
+    let seconds = row["created"].as_i64().or_else(|| {
+        let date = row["created_at"].as_str()?;
+        time::OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339)
+            .ok()
+            .map(time::OffsetDateTime::unix_timestamp)
+    })?;
+    time::OffsetDateTime::from_unix_timestamp(seconds).ok()?;
+    u64::try_from(seconds).ok().filter(|seconds| *seconds > 0)
+}
+
 pub(super) fn metadata(row: &Value) -> ModelMetadata {
     let modalities = row
         .pointer("/architecture/input_modalities")
@@ -519,6 +534,7 @@ pub(super) fn metadata(row: &Value) -> ModelMetadata {
             cache_write: price("/pricing/input_cache_write"),
         });
     ModelMetadata {
+        created_at: model_created_at(row),
         vision,
         audio,
         video,

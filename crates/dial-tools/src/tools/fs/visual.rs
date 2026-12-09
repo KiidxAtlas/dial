@@ -67,7 +67,7 @@ impl Tool for Visual {
         )
     }
     fn needs_approval(&self, args: &Value) -> bool {
-        args["action"] == "ocr" || args.get("pages").is_some()
+        args["action"] == "ocr" || crate::tools::present(args, "pages")
     }
     fn may_modify_workspace(&self, _: &Value) -> bool {
         false

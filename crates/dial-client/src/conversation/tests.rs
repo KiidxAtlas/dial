@@ -276,6 +276,57 @@ fn history_loads_messages_with_images_reasoning_and_tool_results() {
 }
 
 #[test]
+fn history_shows_provider_run_tools_as_settled_rows_before_the_answer() {
+    let mut view = Conversation::new();
+    view.load_history(
+        Some("s1"),
+        &[
+            json!({"role":"user","content":"fix it"}),
+            json!({"role":"assistant","content":"done","reasoning_content":"think",
+                "dial_provider_tools":[
+                    {"id":"a","name":"read","summary":"File a.rs","arguments":{"paths":["/w/a.rs"]},"text":"","is_error":false},
+                    {"id":"b","name":"bash","summary":"cargo test","arguments":{},"text":"1 failed","is_error":true},
+                    {"id":"c","name":"edit","summary":"File b.rs","arguments":{}},
+                ]}),
+        ],
+    );
+    let entries = view.entries();
+    assert_eq!(entries.len(), 5, "{entries:?}");
+    let tools: Vec<&ToolEntry> = entries[1..4]
+        .iter()
+        .map(|entry| match entry {
+            Entry::Tool(tool) => tool.as_ref(),
+            other => panic!("tool row expected: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|t| (t.name.as_str(), t.summary.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("read", "File a.rs"),
+            ("bash", "cargo test"),
+            ("edit", "File b.rs")
+        ]
+    );
+    assert_eq!(tools[0].arguments, "{\"paths\":[\"/w/a.rs\"]}");
+    assert!(tools.iter().all(|t| t.batch == tools[0].batch));
+    assert_eq!(tools[0].result.as_ref().unwrap().succeeded(), Some(true));
+    let failed = tools[1].result.as_ref().unwrap();
+    assert_eq!(
+        (failed.succeeded(), failed.text.as_str()),
+        (Some(false), "1 failed")
+    );
+    // Never finished by the provider: settled with an unknown outcome, not left running.
+    assert_eq!(tools[2].result.as_ref().unwrap().succeeded(), None);
+    assert!(view.running_tools.is_empty());
+    assert!(
+        matches!(&entries[4], Entry::Assistant(a) if a.text == "done" && a.reasoning == "think")
+    );
+}
+
+#[test]
 fn a_session_switch_replays_the_new_history() {
     let mut view = Conversation::new();
     feed(
@@ -1082,10 +1133,14 @@ fn harness_written_user_records_never_show_as_the_users_words() {
     let files =
         json!({"role":"user","dial_compaction_files":true,"content":"Current content of files"});
     let hidden = json!({"role":"user","dial_portable_rules":true,"content":"rules"});
+    let companion =
+        json!({"role":"user","dial_companion_notice":true,"content":"Internal delegation prompt"});
     let reminder = json!({"role":"user","dial_reminder":true,
         "content":"<dial-notice kind=\"x\">Check the build</dial-notice>"});
     let typed = json!({"role":"user","content":"Your tool call was unreadable: my example", "dial_structured_text":true});
-    let messages = [summary, legacy, carry, files, hidden, reminder, typed];
+    let messages = [
+        summary, legacy, carry, files, hidden, companion, reminder, typed,
+    ];
     view.load_history(None, &messages);
     let users: Vec<&str> = view
         .entries()
@@ -1111,7 +1166,7 @@ fn harness_written_user_records_never_show_as_the_users_words() {
     );
     assert_eq!(notices[4], ("Check the build", Some("context")));
     let harness: Vec<bool> = messages.iter().map(is_harness_message).collect();
-    assert_eq!(harness, [true, true, true, true, true, true, false]);
+    assert_eq!(harness, [true, true, true, true, true, true, true, false]);
 }
 
 #[test]

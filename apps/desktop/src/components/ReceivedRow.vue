@@ -40,13 +40,13 @@ const open = computed(() => props.highlighted || !!props.occurrence || ui.expand
 .head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
-  padding: 4px 10px 4px 8px;
+  padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
-  transition: background 140ms var(--ease);
+  transition: background var(--dur-base) var(--ease);
 }
 .head:hover { background: var(--hover); }
 .head:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
@@ -73,20 +73,20 @@ const open = computed(() => props.highlighted || !!props.occurrence || ui.expand
   flex: none;
   color: var(--text-faint);
   opacity: 0.45;
-  transition: opacity 140ms var(--ease), transform 200ms var(--ease);
+  transition: opacity var(--dur-base) var(--ease), transform var(--dur-slow) var(--ease);
 }
 .head:hover .chevron,
 .head:focus-visible .chevron,
 .received.open > .head .chevron { opacity: 1; }
 .received.open > .head .chevron { transform: rotate(90deg); }
 .received-detail {
-  margin: 6px 0 6px 16px;
-  padding-left: 12px;
+  margin: var(--space-xs-sm) 0 var(--space-xs-sm) var(--space-lg);
+  padding-left: var(--space-md);
   border-left: 1px solid var(--border);
   font-size: var(--text-sm);
-  animation: rise 200ms var(--ease) both;
+  animation: rise var(--dur-slow) var(--ease) both;
 }
-.received-detail small { display: block; margin-bottom: 6px; color: var(--text-muted); }
+.received-detail small { display: block; margin-bottom: var(--space-xs-sm); color: var(--text-muted); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .act {
   display: grid;
@@ -96,7 +96,7 @@ const open = computed(() => props.highlighted || !!props.occurrence || ui.expand
   margin: 4px 0 0 -6px;
   border-radius: var(--radius-sm);
   color: var(--text-faint);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .act:hover { background: var(--hover); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {

@@ -48,6 +48,50 @@ pub fn is_image(path: &Path) -> bool {
     })
 }
 
+const RECEIPT_END: &str = "; attached to the next model request when vision is available)";
+
+/// Project images a successful `read` reported viewing, once each and in output order. Only an
+/// exact per-entry receipt for one of the call's own targets counts, so a failed, omitted or
+/// remote entry, or receipt-like text inside file contents, attaches nothing.
+pub fn read_receipt_images(arguments: &Value, text: &str) -> Vec<String> {
+    let targets: Vec<&str> = arguments["path"]
+        .as_str()
+        .into_iter()
+        .chain(
+            arguments["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .collect();
+    let mut images: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some((path, size)) = line
+            .strip_prefix("Image: ")
+            .and_then(|line| line.strip_suffix(RECEIPT_END))
+            .and_then(|line| line.rsplit_once(" ("))
+        else {
+            continue;
+        };
+        let digits = size.bytes().take_while(u8::is_ascii_digit).count();
+        let unit = &size[digits..];
+        if digits == 0
+            || !matches!(
+                unit,
+                " bytes" | " original bytes; explicitly supplied by the user"
+            )
+            || !is_image(Path::new(path))
+            || !targets.contains(&path)
+            || images.iter().any(|seen| seen == path)
+        {
+            continue;
+        }
+        images.push(path.to_owned());
+    }
+    images
+}
+
 fn bytes(root: &Path, path: &Path) -> Result<(Vec<u8>, &'static str)> {
     ensure!(
         !path.is_absolute()

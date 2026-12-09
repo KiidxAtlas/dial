@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findOccurrences, transcriptCandidates } from "./chatFind.ts";
-import { rememberScroll, savedScroll, scrollKey } from "./chatScroll.ts";
+import { scrollKey } from "./chatScroll.ts";
 import { entryKey, parseLayout } from "./ui.ts";
 
 const tool = (over) => ({ kind: "tool", key: "t", label: "bash", target: "npm test", input: null, output: null, ...over });
@@ -33,34 +33,10 @@ test('find reveals received text and sender; only journaled mail can be a saved 
   assert.deepEqual(transcriptCandidates(rows, { role: 'user', preview: text }), [0]);
 });
 
-test("scroll positions are kept per session, and not for a reader at the end", () => {
-  const a = scrollKey("/p", "a");
-  const b = scrollKey("/p", "b");
+test("transcript keys distinguish sessions and workspaces", () => {
+  assert.notEqual(scrollKey("/p", "a"), scrollKey("/p", "b"));
+  assert.notEqual(scrollKey("/p", "a"), scrollKey("/q", "a"));
   assert.equal(scrollKey("/p", null), null);
-  rememberScroll(a, 420, false);
-  rememberScroll(b, 90, true);
-  assert.equal(savedScroll(a), 420);
-  assert.equal(savedScroll(b), null);
-  rememberScroll(a, 10, true);
-  assert.equal(savedScroll(a), null);
-  assert.equal(savedScroll(null), null);
-});
-
-test('a fresh session restores its numeric anchor; malformed stored positions are ignored', async (t) => {
-  const storage = new Map();
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v),
-  } });
-  t.after(() => descriptor ? Object.defineProperty(globalThis, 'localStorage', descriptor) : delete globalThis.localStorage);
-  const first = await import('./chatScroll.ts?writer');
-  first.rememberScroll('room', 480, false, { entry: 11, offset: -12 });
-  const next = await import('./chatScroll.ts?restart');
-  assert.equal(next.savedScroll('room'), 480);
-  assert.deepEqual(next.savedAnchor('room'), { entry: 11, offset: -12 });
-  for (const key of storage.keys()) storage.set(key, '[null,["room",{"top":"bad"}]]');
-  const damaged = await import('./chatScroll.ts?damaged');
-  assert.equal(damaged.savedScroll('room'), null);
 });
 
 test("expanded keys differ between sessions", () => {

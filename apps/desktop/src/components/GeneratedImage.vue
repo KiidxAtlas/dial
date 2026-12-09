@@ -118,7 +118,7 @@ img {
   object-fit: contain;
   -webkit-user-drag: none;
   pointer-events: none;
-  animation: fade-in 240ms var(--ease) both;
+  animation: fade-in var(--dur-slow) var(--ease) both;
 }
 @keyframes fade-in { from { opacity: 0; } }
 .loading {
@@ -133,11 +133,11 @@ img {
 .compact {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   width: 64px;
 }
 .compact .frame {
-  transition: transform 160ms var(--ease), box-shadow 160ms var(--ease);
+  transition: transform var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .compact .frame:hover {
   transform: translateY(-1px);
@@ -161,7 +161,7 @@ img {
   display: grid;
   place-items: center;
   margin: 0;
-  padding: 6px;
+  padding: var(--space-xs-sm);
   border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: var(--text-xs);
@@ -171,20 +171,20 @@ img {
   img, .loading { animation: none; }
 }
 .missing {
-  margin-top: 4px;
+  margin-top: var(--space-xs);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
 figcaption {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   max-width: 100%;
-  margin-top: 4px;
+  margin-top: var(--space-xs);
 }
 .name {
   min-width: 0;
-  padding: 2px 4px;
+  padding: var(--space-xxs) var(--space-xs);
   margin-left: -4px;
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);

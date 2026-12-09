@@ -8,6 +8,25 @@ fn absent_or_null_returns_none() {
 }
 
 #[test]
+fn only_a_leading_hey_word_starts_a_voice_address() {
+    assert_eq!(
+        voice_address("  HeY, Émile, read this"),
+        Some("Émile, read this")
+    );
+    assert_eq!(voice_address("hey Atlas Smith"), Some("Atlas Smith"));
+    for heard in [
+        "",
+        "hey",
+        "hey, ",
+        "heyday Atlas",
+        "after hey Atlas",
+        "👋 Atlas",
+    ] {
+        assert_eq!(voice_address(heard), None, "{heard}");
+    }
+}
+
+#[test]
 fn parses_full_identity_payload() {
     let params = json!({
         "identity_context": {

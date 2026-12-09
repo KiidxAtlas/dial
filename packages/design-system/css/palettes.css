@@ -4,7 +4,8 @@
    The ids match PALETTES in appearancePrefs.ts; status colours (success, danger…) are shared.
    Like Graphite, every theme keeps its surfaces close to neutral grey with only a faint tint and
    lets one accent carry its character: tinted backgrounds and coloured borders tire the eye over
-   a day of use. Body, muted and faint text keep at least 4.5:1 contrast on the page and panels. */
+   a day of use. Body, muted and faint text keep at least 4.5:1 contrast on the page and panels.
+   Light accents are also small text, so they keep 4.5:1 there and on a selected row. */
 
 /* Studio */
 :root[data-palette="studio"],
@@ -47,8 +48,8 @@
   --text-muted: #464c48;
   --text-faint: #5b615d;
   --text-strong: #000000;
-  --accent: #2a7152;
-  --accent-hover: #215e44;
+  --accent: #27684c;
+  --accent-hover: #215740;
   --accent-soft: #cfe3d7;
   --on-accent: #fbfbf9;
   --code-inline: #222823;
@@ -98,8 +99,8 @@
   --text-muted: #4d4643;
   --text-faint: #625a56;
   --text-strong: #000000;
-  --accent: #a64a25;
-  --accent-hover: #8e3f1f;
+  --accent: #954321;
+  --accent-hover: #7d381c;
   --accent-soft: #f0d6c8;
   --on-accent: #fcfbfa;
   --code-inline: #2a2320;
@@ -149,8 +150,8 @@
   --text-muted: #464b57;
   --text-faint: #5a5f6b;
   --text-strong: #000000;
-  --accent: #3460c8;
-  --accent-hover: #2a50ad;
+  --accent: #2f57b6;
+  --accent-hover: #274999;
   --accent-soft: #d3ddf5;
   --on-accent: #fbfcfd;
   --code-inline: #1f2430;
@@ -200,8 +201,8 @@
   --text-muted: #4c454f;
   --text-faint: #615a64;
   --text-strong: #000000;
-  --accent: #844aa3;
-  --accent-hover: #6f3c8b;
+  --accent: #7a4597;
+  --accent-hover: #663a7f;
   --accent-soft: #e6d6ee;
   --on-accent: #fcfbfc;
   --code-inline: #2a222d;

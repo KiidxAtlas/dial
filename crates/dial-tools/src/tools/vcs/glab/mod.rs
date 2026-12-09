@@ -36,7 +36,7 @@ const STATES: &[&str] = &["opened", "closed", "merged", "all"];
 const DEFAULT_LIMIT: u64 = 30;
 const MAX_LIMIT: u64 = 100;
 
-const DESCRIPTION: &str = "GitLab merge requests through the glab CLI. Ops: mr_list, mr_view, mr_diff (read-only); mr_create, mr_checkout (creates a detached worktree; the primary checkout is untouched), mr_comment, mr_approve, mr_merge (need approval). `repo` is `group/project` or `host/group/project`; omit it to use the current checkout. `mr` is a merge request number or an https URL.";
+const DESCRIPTION: &str = "GitLab merge requests through the glab CLI. Operations: mr_list, mr_view, mr_diff (read-only); mr_create, mr_checkout (creates a detached worktree; the primary checkout is untouched), mr_comment, mr_approve, mr_merge (need approval). `repo` is `group/project` or `host/group/project`; omit it to use the current checkout. `mr` is a merge request number or an https URL.";
 
 pub struct GlabMr;
 
