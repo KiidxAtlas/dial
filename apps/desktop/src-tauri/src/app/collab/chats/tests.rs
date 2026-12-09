@@ -3,10 +3,10 @@ use crate::app::collab::{read_binding, write_binding};
 
 #[test]
 fn catalog_migrates_legacy_binding_and_persists_new_empty_chat_rename_and_selection() {
-    let home = tempfile::tempdir().unwrap();
-    let home = Some(home.path());
+    let dir = tempfile::tempdir().unwrap();
+    let home = Some(dir.path());
     let root = "/project";
-    let path = binding_path(home.unwrap(), root);
+    let path = binding_path(dir.path(), root);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_binding(&path, "original-session").unwrap();
     let mut chats = Chats::load_at(home, root, Some(path.clone()));
@@ -74,7 +74,7 @@ fn catalog_migrates_legacy_binding_and_persists_new_empty_chat_rename_and_select
     assert!(chats.by_id_mut("2").unwrap().defer_notices);
     assert_eq!(chats.session.as_deref(), Some("original-session"));
     assert_eq!(Chats::load_at(home, root, Some(path)).selected_id(), "1");
-    let other = binding_path(home.unwrap(), "/other");
+    let other = binding_path(dir.path(), "/other");
     assert_eq!(
         Chats::load_at(home, "/other", Some(other))
             .catalog()
@@ -86,10 +86,10 @@ fn catalog_migrates_legacy_binding_and_persists_new_empty_chat_rename_and_select
 
 #[test]
 fn reserved_journals_belong_to_distinct_chats_and_stale_writers_cannot_clobber_catalog() {
-    let home = tempfile::tempdir().unwrap();
-    let home = Some(home.path());
+    let dir = tempfile::tempdir().unwrap();
+    let home = Some(dir.path());
     let root = "/project";
-    let path = binding_path(home.unwrap(), root);
+    let path = binding_path(dir.path(), root);
     let mut chats = Chats::load_at(home, root, Some(path.clone()));
     let mut stale = Chats::load_at(home, root, Some(path.clone()));
     chats.reserve(home, root).unwrap();
