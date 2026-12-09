@@ -28,6 +28,8 @@ pub(in crate::agent) enum ChatEvent {
         arguments: String,
     },
     Notice(String),
+    /// A tool the provider's own harness ran; shown as an ordinary (display-only) tool row.
+    ProviderTool(Box<llm::ProviderTool>),
     Finished(Box<Result<llm::Reply>>),
 }
 
@@ -494,6 +496,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                             let _ = tx.send(ChatEvent::Activity);
                             let _ = tx.send(ChatEvent::Notice(text.trim().to_owned()));
                         }
+                        llm::StreamEvent::ProviderTool(tool) => {
+                            let _ = tx.send(ChatEvent::Activity);
+                            let _ = tx.send(ChatEvent::ProviderTool(Box::new(tool.clone())));
+                        }
                         llm::StreamEvent::HiddenText(text) => {
                             let _ = tx.send(ChatEvent::HiddenText(text.clone()));
                         }
@@ -590,6 +596,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         let mut streamed_output = false;
         // Once any answer or tool output starts, don't discard it for a later reasoning span.
         let mut reasoning_only = true;
+        // Provider-run tools (agy) that already have a row; later updates only settle it.
+        let mut provider_rows = std::collections::HashSet::new();
         let result = loop {
             // Cancellation is checked for every delivery, not only the timed heartbeat:
             // fast providers can leave many late text/reasoning/tool events queued.
@@ -808,6 +816,28 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 }
                 Ok(ChatEvent::Notice(notice)) => {
                     ui.notice(&notice);
+                }
+                Ok(ChatEvent::ProviderTool(tool)) => {
+                    ui.request_content();
+                    reasoning_only = false;
+                    streamed_output = true;
+                    if provider_rows.insert(tool.id.clone()) {
+                        ui.tool_call_with_args(
+                            &tool.id,
+                            &tool.name,
+                            &tool.summary,
+                            &tool.arguments,
+                        );
+                    }
+                    if let Some(result) = &tool.result {
+                        let output = ToolOutput {
+                            execution: Default::default(),
+                            data: None,
+                            text: result.text.clone(),
+                            is_error: result.is_error,
+                        };
+                        ui.tool_result_with_id(&tool.id, &tool.name, &output);
+                    }
                 }
                 Ok(ChatEvent::Reasoning(text)) => {
                     ui.request_content();

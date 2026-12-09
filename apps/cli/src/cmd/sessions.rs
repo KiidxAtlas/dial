@@ -150,8 +150,7 @@ fn pack(layout: &Layout, cwd: &Path, info: &SessionInfo, output: Option<&Path>) 
     let path = resolve_in(cwd, output.unwrap_or(&default));
     let report = pack::pack_session(layout, &info.path, &path)?;
     println!(
-        "Packed {} ({} member(s), {} artifact(s), {} subagent transcript(s), {} bytes) to {}",
-        report.session_id,
+        "Packed session ({} member(s), {} artifact(s), {} subagent transcript(s), {} bytes) to {}",
         report.members,
         report.artifacts,
         report.subagents,
@@ -165,11 +164,8 @@ fn pack(layout: &Layout, cwd: &Path, info: &SessionInfo, output: Option<&Path>) 
 fn unpack(layout: &Layout, file: &Path) -> Result<()> {
     let report = pack::unpack_session(layout, file)?;
     println!(
-        "Unpacked {} to {} ({} artifact(s), {} subagent transcript(s))",
-        report.session_id,
-        report.session_path.display(),
-        report.artifacts,
-        report.subagents
+        "Unpacked session into this project ({} artifact(s), {} subagent transcript(s))",
+        report.artifacts, report.subagents
     );
     Ok(())
 }

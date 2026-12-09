@@ -47,7 +47,7 @@ function unavailable() {
 </template>
 
 <style scoped>
-.transcript-media { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+.transcript-media { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin: var(--space-xs) 0; }
 .caption, .error { font-size: var(--text-sm); color: var(--text-muted); }
 .preview { display: block; flex-basis: 100%; min-width: 0; }
 video, img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; border-radius: var(--radius-md); }

@@ -29,7 +29,7 @@ const LONG = 150;
     <div class="s-row-text">
       <div class="s-label" :title="hint">
         <span>{{ label }}</span>
-        <i v-if="modified" class="s-dot" title="Changed from the default" />
+        <i v-if="modified" class="s-dot" role="img" aria-label="Changed from the default" title="Changed from the default" />
         <span v-if="restart" class="s-tag" title="Takes effect the next time Dial starts">Restart</span>
         <span v-if="badge" class="s-tag scope" :title="badge.title">{{ badge.label }}</span>
         <span v-if="status" class="s-tag" :class="status.kind" role="status">{{ status.text }}</span>
@@ -67,7 +67,7 @@ const LONG = 150;
   border-radius: 5px;
   color: var(--text-faint);
   opacity: 0;
-  transition: opacity 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .s-row:hover .reset,
 .reset:focus-visible {

@@ -43,17 +43,17 @@ function tone(message: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   pointer-events: none;
-  z-index: 80;
+  z-index: var(--z-toast);
 }
 .toast {
   --tone: var(--info);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   max-width: min(520px, calc(100vw - 32px));
-  padding: 8px 8px 8px 14px;
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md-lg);
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop), inset 3px 0 0 var(--tone);
@@ -100,7 +100,7 @@ function tone(message: string) {
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   opacity: 0.6;
-  transition: opacity 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .toast:hover .close,
 .close:focus-visible {
@@ -113,11 +113,11 @@ function tone(message: string) {
 .toast-enter-active,
 .toast-leave-active {
   transition:
-    opacity 200ms var(--ease),
-    transform 200ms var(--ease);
+    opacity var(--dur-slow) var(--ease),
+    transform var(--dur-slow) var(--ease);
 }
 .toast-move {
-  transition: transform 200ms var(--ease);
+  transition: transform var(--dur-slow) var(--ease);
 }
 .toast-enter-from,
 .toast-leave-to {

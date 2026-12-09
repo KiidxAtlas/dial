@@ -15,27 +15,26 @@ fn capability_prose_names_only_tools_that_are_offered_or_loadable() {
     let all = capability_prose(&names(&["tool_search", "web_search", "web_fetch"]), &[]);
     // Discovery is stated once in the environment section, not repeated here.
     assert!(!all.contains("tool_search"), "{all}");
-    for expected in ["use web_search and web_fetch", "cite source URLs"] {
+    // `web_fetch` is folded into `read` (http(s):// paths), so it is never named.
+    for expected in ["use web_search;", "cite source URLs"] {
         assert!(all.contains(expected), "{expected}: {all}");
     }
+    assert!(!all.contains("web_fetch"), "{all}");
     assert!(!all.contains("load web"), "{all}");
-    let loadable = vec![("web_fetch".to_owned(), String::new())];
+    let loadable = vec![("web_search".to_owned(), String::new())];
     let prose = capability_prose(&[], &loadable);
-    assert!(prose.contains("load web_fetch first"), "{prose}");
-    for absent in ["tool_search", "web_search"] {
-        assert!(!prose.contains(absent), "{absent}: {prose}");
-    }
+    assert!(prose.contains("load web_search first"), "{prose}");
+    assert!(!prose.contains("tool_search"), "{prose}");
+    let fetch_only = vec![("web_fetch".to_owned(), String::new())];
+    assert_eq!(capability_prose(&[], &fetch_only), "");
 }
 
 #[test]
 fn capability_prose_only_asks_to_load_web_tools_that_are_not_offered() {
     let loadable = vec![("web_fetch".to_owned(), String::new())];
     let prose = capability_prose(&names(&["web_search"]), &loadable);
-    assert!(
-        prose.contains("use web_search; load web_fetch first;"),
-        "{prose}"
-    );
-    assert!(!prose.contains("load web_search"), "{prose}");
+    assert!(prose.contains("use web_search;"), "{prose}");
+    assert!(!prose.contains("load "), "{prose}");
     assert!(!prose.contains("mcp_servers"), "{prose}");
 }
 

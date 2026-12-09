@@ -28,7 +28,7 @@ impl<'a> Agent<'a> {
     /// `git` up front. Raised from 27 KiB to 30 KiB so auto-offered repository `git` fits alongside
     /// `task`+`message` without crowding them out, then to 31 KiB for the `acceptance` check on
     /// `edit` and `write` (about 245 bytes each).
-    const HOSTED_CORE_SCHEMA_BYTES: usize = 31 * 1024;
+    const HOSTED_CORE_SCHEMA_BYTES: usize = 36 * 1024;
     /// The stable first-request offer, in priority order: each tool joins while it fits the route's
     /// budget. `bg` is the only way to wait for or stop a command that became a background job.
     /// Basic workspace operations precede questions, which precede optional execution helpers.
@@ -678,7 +678,6 @@ impl<'a> Agent<'a> {
                 None,
                 "current information from the web (releases, versions, prices, news)",
             ),
-            ("web_fetch", None, "read the content of one URL"),
             (
                 "jobs",
                 // Job control only: the watch operations share the public name but not this purpose.
@@ -878,7 +877,7 @@ impl<'a> Agent<'a> {
         let pinned = self.config.harness.tools != config::tools::default_tools();
         if !pinned && !self.hermetic && !self.lean_tools {
             let catalog = self.catalog();
-            for tool in ["lsp", "git", "ast_search", "history", "dep_source"] {
+            for tool in ["lsp", "git", "history", "dep_source"] {
                 if catalog.iter().any(|name| name == tool) && !out.iter().any(|name| name == tool) {
                     out.push(tool.into());
                 }
@@ -1283,6 +1282,15 @@ impl<'a> Agent<'a> {
             });
         }
         core.extend(recovery);
+        // Vibe mode forbids `tool_search` while permitting read-only `skill` and `session_search`;
+        // offer eligible vibe tools directly so they are not stranded behind a forbidden loader.
+        if self.modes.vibe {
+            for tool in ["skill", "session_search"] {
+                if catalog.iter().any(|name| name == tool) && self.tool_eligible(tool) {
+                    core.push(tool.to_owned());
+                }
+            }
+        }
         // Speech is a session opt-in like the plan exit: it never reserves the core budget,
         // which would evict other tools and churn the offer when the speaker is turned off.
         if self.can_offer_live_speech() {
@@ -1355,6 +1363,7 @@ impl<'a> Agent<'a> {
             self.config,
             &self.ext,
             self.compact_search_schema_parameters(),
+            Some(&self.enabled_tools),
         );
         Ok(schemas)
     }
@@ -1370,6 +1379,7 @@ impl<'a> Agent<'a> {
             self.config,
             &self.ext,
             self.compact_search_schema_parameters(),
+            None,
         );
         // Hosted admission counts what the model receives so retired prompt text cannot
         // crowd out delegation. Keep the existing compact-route reservations.
@@ -1623,6 +1633,18 @@ impl<'a> Agent<'a> {
                             .filter(|a| !a.mutates)
                             .map(|a| a.name)
                             .chain(self.config.subagents.keys().map(String::as_str))
+                            .chain(
+                                self.config
+                                    .agents
+                                    .iter()
+                                    .filter(|(_, a)| {
+                                        crate::config::subagents::AGENTS
+                                            .iter()
+                                            .find(|b| b.name == a.base)
+                                            .is_some_and(|b| !b.mutates)
+                                    })
+                                    .map(|(name, _)| name.as_str()),
+                            )
                             .collect();
                         properties["agent"]["enum"] = json!(agents);
                         properties["tasks"]["items"]["properties"]["agent"]["enum"] = json!(agents);
@@ -1951,28 +1973,29 @@ fn foreign_tool(
 /// Core and multi-action tools whose top-level parameters keep a short explanation: their units,
 /// defaults, maxima and per-action meaning are otherwise visible only after a failed call.
 const DESCRIBED_PARAMETER_TOOLS: &[&str] = &[
-    "read", "edit", "bash", "grep", "glob", "todo", "verify", "bg", "lsp",
+    "read", "write", "edit", "bash", "grep", "glob", "todo", "verify", "bg", "lsp", "git", "task",
+    "message",
 ];
 /// Under the smaller stable local budget and in unattended runs, omit per-parameter explanations
-/// on read/search tools (`read`, `grep`, `glob`), while keeping `bash` and `edit` described.
-/// Full explanations still return on argument errors (`parameter_help`).
+/// on read/search/write tools so routine search (`grep`, `glob`, `find`) stays inside the 12 KiB
+/// local budget; full explanations still return on argument errors (`parameter_help`).
 const COMPACT_SEARCH_DESCRIBED_PARAMETER_TOOLS: &[&str] =
     &["edit", "bash", "todo", "verify", "bg", "lsp"];
 /// Longest parameter explanation kept in an offered schema, in words.
 const PARAMETER_DESCRIPTION_WORDS: usize = 15;
 
 /// Offer Dial-owned schemas lean: every parameter keeps its name, type, enum, bounds and required
-/// status; only [`DESCRIBED_PARAMETER_TOOLS`] keep a short explanation of each top-level parameter
-/// ([`short_parameter_description`]). An option's compatibility rules therefore belong in the
-/// first sentence of its source description. Shared by the parent loop and subagents; the complete
-/// explanations return in argument errors ([`parameter_help`]). Contract identities ignore
-/// descriptions, so recorded sessions are unaffected.
+/// status; [`DESCRIBED_PARAMETER_TOOLS`] and explicitly loaded specialists keep a short explanation
+/// of each top-level parameter ([`short_parameter_description`]). An option's compatibility rules
+/// therefore belong in the first sentence of its source description. Shared by the parent loop and
+/// subagents; the complete explanations return in argument errors ([`parameter_help`]). Contract
+/// identities ignore descriptions, so recorded sessions are unaffected.
 pub(in crate::agent) fn bare_schemas(
     schemas: &mut [Value],
     config: &config::types::Config,
     ext: &crate::tools::integrations::ext::Registry,
 ) {
-    bare_schemas_for(schemas, config, ext, false);
+    bare_schemas_for(schemas, config, ext, false, None);
 }
 
 fn bare_schemas_for(
@@ -1980,6 +2003,7 @@ fn bare_schemas_for(
     config: &config::types::Config,
     ext: &crate::tools::integrations::ext::Registry,
     compact_search: bool,
+    loaded: Option<&std::collections::HashSet<String>>,
 ) {
     let described = if compact_search {
         COMPACT_SEARCH_DESCRIBED_PARAMETER_TOOLS
@@ -1997,7 +2021,9 @@ fn bare_schemas_for(
         let Some(parameters) = schema.pointer_mut("/function/parameters") else {
             continue;
         };
-        let kept: Vec<(String, String)> = if described.contains(&name.as_str()) {
+        let keep_descriptions =
+            described.contains(&name.as_str()) || loaded.is_some_and(|pins| pins.contains(&name));
+        let kept: Vec<(String, String)> = if keep_descriptions {
             parameters["properties"]
                 .as_object()
                 .into_iter()
@@ -2024,12 +2050,15 @@ fn bare_schemas_for(
     }
 }
 
-/// The first sentence of a parameter explanation when it has at most
-/// [`PARAMETER_DESCRIPTION_WORDS`] words, otherwise its leading clause (before a parenthesis,
-/// semicolon or colon) when that is short enough; `None` drops the explanation.
+/// The first sentence of a parameter explanation when it fits within
+/// [`PARAMETER_DESCRIPTION_WORDS`], otherwise its leading clause or a word-bounded prefix so
+/// critical parameter descriptions are never silently dropped to empty.
 fn short_parameter_description(text: &str) -> Option<String> {
     let words = |text: &str| text.split_whitespace().count();
     let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
     let sentence = text
         .find(". ")
         .map_or(text, |end| &text[..end])
@@ -2037,12 +2066,19 @@ fn short_parameter_description(text: &str) -> Option<String> {
     if (1..=PARAMETER_DESCRIPTION_WORDS).contains(&words(sentence)) {
         return Some(sentence.to_owned());
     }
-    [" (", "; ", ": "].iter().find_map(|separator| {
+    if let Some(clause) = [" (", "; ", ": "].iter().find_map(|separator| {
         let clause = sentence[..sentence.find(separator)?].trim_end_matches([',', '.']);
         (2..=PARAMETER_DESCRIPTION_WORDS)
             .contains(&words(clause))
             .then(|| clause.to_owned())
-    })
+    }) {
+        return Some(clause);
+    }
+    let truncated: Vec<&str> = sentence
+        .split_whitespace()
+        .take(PARAMETER_DESCRIPTION_WORDS)
+        .collect();
+    (!truncated.is_empty()).then(|| format!("{}…", truncated.join(" ")))
 }
 
 /// Compact list of a schema's top-level parameters for search results: `name*` marks a required

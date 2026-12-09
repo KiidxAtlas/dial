@@ -46,15 +46,15 @@ const OPS: &[&str] = &[
     "pr_diff",
 ];
 
-const DESCRIPTION: &str = "`gh` op wrapper: repos/files, PRs, search, checkout, push, Actions watch. Read PR diffs with `read pr://<N>`. Use `search_issues` for issues. PR diffs: `pr://<N>/diff` (files); `pr://<N>/diff/<i>` (file slice, 1-indexed); `pr://<N>/diff/all` (full).
+const DESCRIPTION: &str = "`gh` wrapper: repos/files, PRs, search, checkout, push, Actions watch. Read PR diffs with `read pr://<N>`. Use `search_issues` for issues. PR diffs: `pr://<N>/diff` (files); `pr://<N>/diff/<i>` (file slice, 1-indexed); `pr://<N>/diff/all` (full).
 
-Select via `op`.
+Select via `operation`.
 - `repo`: `owner/repo`; omit to use the current checkout.
 - `repo_view`: omit `repo` → current checkout.
 - `file_read`: read `path` from `repo`; omit `repo` → current checkout, `branch` → default branch.
 - `pr_create`: `head` defaults current branch.
 - `pr_checkout`: PR(s) → dedicated git worktrees, never working tree; array `pr` batches multiple in one call.
-- `pr_push`: requires prior `op: pr_checkout`.
+- `pr_push`: requires prior `pr_checkout`.
 - `search_issues`/`search_prs`/`search_commits`/`search_repos`: `query` optional with `since`/`until`; omit for date-only filter. `search_code`: `query` required; rejects `since`/`until`.
 - `search_*`: `repo` defaults current checkout's `owner/repo`; search elsewhere with `repo:`/`org:`/`user:` in `query`. `search_repos`: ignores `repo`; scope via `org:`/`language:` in `query`.
 - Boolean `AND`/`OR`/`NOT` combine text terms, not qualifiers; never place them between qualifiers.

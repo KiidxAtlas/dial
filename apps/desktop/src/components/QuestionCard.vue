@@ -218,19 +218,22 @@ function onKey(event: KeyboardEvent) {
       </div>
     </div>
 
+    <!-- Same order as a permission request (Composer.vue): the answer first with its Enter key,
+         the way out (Skip) at the far end. -->
     <div v-if="answerable" class="actions">
-      <button v-if="canPresent && presentation === 'failed'" class="btn btn-secondary" @click="present">Retry showing question</button>
-      <span v-else class="hint">{{ presentation === "pending" ? "Waiting for Dial…" : last ? "Enter sends" : "Enter continues" }}</span>
-      <span class="grow" />
-      <button class="btn btn-secondary" :disabled="!readyToAnswer" title="Let Dial continue without an answer" @click="skip">
-        Skip
-      </button>
-      <button v-if="step > 0" class="btn btn-secondary" :disabled="sent" @click="step--">Back</button>
       <button v-if="!last" class="btn btn-primary" :disabled="sent || !item || !done(item)" @click="next">
         Next <Icon name="chevronRight" :size="13" />
       </button>
       <button v-else class="btn btn-primary" :disabled="!canSubmit" @click="submit">
         <Icon name="check" :size="14" /> {{ sent ? "Sent" : "Answer" }}
+      </button>
+      <button v-if="step > 0" class="btn btn-secondary" :disabled="sent" @click="step--">Back</button>
+      <button v-if="canPresent && presentation === 'failed'" class="btn btn-secondary" @click="present">Retry showing question</button>
+      <span v-else-if="presentation === 'pending'" class="hint">Waiting for Dial…</span>
+      <span v-else class="hint"><kbd aria-hidden="true">↩</kbd> {{ last ? "Enter sends" : "Enter continues" }}</span>
+      <span class="grow" />
+      <button class="btn btn-secondary" :disabled="!readyToAnswer" title="Let Dial continue without an answer" @click="skip">
+        Skip
       </button>
     </div>
     <p v-else class="hint">This question can't be answered from the desktop app.</p>
@@ -242,7 +245,7 @@ function onKey(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   max-height: 55vh;
-  padding: 14px 16px;
+  padding: var(--space-md-lg) var(--space-lg);
   border-radius: var(--radius-lg);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -254,7 +257,7 @@ function onKey(event: KeyboardEvent) {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .card-head strong {
   font-weight: 600;
@@ -270,19 +273,19 @@ function onKey(event: KeyboardEvent) {
   min-height: 0;
   overflow: auto;
   margin-right: -6px;
-  padding-right: 6px;
+  padding-right: var(--space-xs-sm);
 }
 .item {
-  margin-top: 12px;
+  margin-top: var(--space-md);
 }
 .item > .hint {
   display: block;
-  margin: 4px 0 0;
+  margin: var(--space-xs) 0 0;
 }
 .ask {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .ask p {
   margin: 0;
@@ -297,21 +300,21 @@ function onKey(event: KeyboardEvent) {
 .options {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
+  gap: var(--space-xs);
+  margin-top: var(--space-sm);
 }
 .option {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: var(--space-sm-md);
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   text-align: left;
   transition:
-    background 120ms var(--ease),
-    border-color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 .option:hover:not(:disabled) {
   background: var(--hover);
@@ -326,7 +329,7 @@ function onKey(event: KeyboardEvent) {
   place-items: center;
   width: 16px;
   height: 16px;
-  margin-top: 2px;
+  margin-top: var(--space-xxs);
   border: 1.5px solid var(--border-strong);
   color: var(--bg);
 }
@@ -343,14 +346,14 @@ function onKey(event: KeyboardEvent) {
 .body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
   min-width: 0;
 }
 .label {
   font-weight: 500;
 }
 .suggested {
-  margin-left: 6px;
+  margin-left: var(--space-xs-sm);
   font-size: var(--text-sm);
   font-weight: 400;
   color: var(--accent);
@@ -364,8 +367,8 @@ function onKey(event: KeyboardEvent) {
   color: var(--text-muted);
 }
 .preview {
-  margin: 4px 0 0;
-  padding: 6px 8px;
+  margin: var(--space-xs) 0 0;
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: var(--radius-sm);
   background: var(--bg);
   font: var(--text-mono) / 1.5 var(--font-mono);
@@ -376,8 +379,8 @@ function onKey(event: KeyboardEvent) {
 }
 .custom-row {
   display: flex;
-  gap: 6px;
-  margin-top: 8px;
+  gap: var(--space-xs-sm);
+  margin-top: var(--space-sm);
 }
 .custom {
   display: block;
@@ -397,8 +400,8 @@ function onKey(event: KeyboardEvent) {
 .thumbs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
+  gap: var(--space-xs-sm);
+  margin-top: var(--space-xs-sm);
 }
 .thumb {
   position: relative;
@@ -435,18 +438,21 @@ function onKey(event: KeyboardEvent) {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 14px;
+  gap: var(--space-sm);
+  margin-top: var(--space-md-lg);
 }
 .grow {
   flex: 1;
 }
 .hint {
-  margin: 8px 0 0;
+  margin: var(--space-sm) 0 0;
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
 .actions .hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs-sm);
   margin: 0;
 }
 .sent {

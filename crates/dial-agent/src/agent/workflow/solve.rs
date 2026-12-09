@@ -284,7 +284,7 @@ fn search(
         approval::authorize(
             parent.approval,
             parent.always,
-            env.workspace.root(),
+            (env.workspace.root(), env.workspace.shell_policy()),
             &call,
             &format!(
                 "Candidate verifier, isolated and network-disabled: {}",

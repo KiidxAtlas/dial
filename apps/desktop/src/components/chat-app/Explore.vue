@@ -138,7 +138,7 @@ function step(by: number) {
 
 <style scoped>
 .canvas {
-  margin-top: 8px;
+  margin-top: var(--space-sm);
   border-block: 1px solid var(--border);
 }
 /* Readable size first: a big diagram scrolls inside the card (both ways, edges fading) instead of
@@ -147,7 +147,7 @@ function step(by: number) {
   max-height: min(62vh, 560px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 14px 12px;
+  padding: var(--space-md-lg) var(--space-md);
   background: radial-gradient(circle, var(--border-strong) 1px, transparent 1.4px) center / 18px 18px;
 }
 /* Shrink-wraps the diagram, so the hotspots' percentages match it as it scales or scrolls. */
@@ -165,29 +165,29 @@ function step(by: number) {
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
   cursor: pointer;
   animation: beckon 2.4s var(--ease) 0.8s 2;
-  transition: box-shadow 0.15s var(--ease), background 0.15s var(--ease);
+  transition: box-shadow var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
 }
 .hotspot:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: 0 0 0 2px var(--accent); }
 .hotspot.on { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent); animation: none; }
 .hotspot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @keyframes beckon { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent); } }
-.detail { min-height: 64px; padding: 12px 16px 14px; }
-h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 1em; font-weight: 600; }
+.detail { min-height: 64px; padding: var(--space-md) var(--space-lg) var(--space-md-lg); }
+h4 { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(--space-xs-sm); font-size: 1em; font-weight: 600; }
 .dot { font-size: var(--text-xs); color: var(--accent); }
 .text { color: var(--text-muted); }
 .hint { margin: 0; font-size: var(--text-sm); line-height: 1.4; color: var(--text-faint); }
-.intro .text + .hint { margin-top: 8px; }
-.failed { margin: 8px 16px; color: var(--text-faint); font-size: var(--text-sm); }
-.ask { margin-top: 10px; padding: 4px 10px; border-radius: 999px; font-size: var(--text-sm); color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.intro .text + .hint { margin-top: var(--space-sm); }
+.failed { margin: var(--space-sm) var(--space-lg); color: var(--text-faint); font-size: var(--text-sm); }
+.ask { margin-top: var(--space-sm-md); padding: var(--space-xs) var(--space-sm-md); border-radius: 999px; font-size: var(--text-sm); color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .ask span { color: var(--accent); }
 .ask:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-.nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.nav { display: flex; flex-wrap: wrap; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-top: 1px solid var(--border); }
 .nav .play { margin-inline: auto; }
 .walkthrough .hotspot { animation: none; }
 .nav .btn { height: 28px; }
 .nav .btn.next { margin-left: auto; }
 .nav .btn.next > :last-child { color: var(--accent); }
-.swap-enter-active, .swap-leave-active { transition: opacity 0.14s var(--ease), transform 0.14s var(--ease); }
+.swap-enter-active, .swap-leave-active { transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease); }
 .swap-enter-from { opacity: 0; transform: translateY(4px); }
 .swap-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {

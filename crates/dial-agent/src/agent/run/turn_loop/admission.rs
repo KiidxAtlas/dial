@@ -194,7 +194,7 @@ impl Agent<'_> {
             .as_ref()
             .map(|checkpoints| {
                 checkpoints.begin_conversation_turn(
-                    &crate::agent::window::prompt::truncate_chars(typed_text, 60),
+                    &super::history_label(origin, typed_text, 60),
                     self.session.id(),
                 )
             })

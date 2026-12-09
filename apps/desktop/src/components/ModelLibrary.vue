@@ -1169,16 +1169,16 @@ p,
 small {
   color: var(--text-muted);
   line-height: 1.5;
-  margin: 4px 0;
+  margin: var(--space-xs) 0;
 }
 .filters,
 article {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
 }
 .filters {
-  margin: 16px 0;
+  margin: var(--space-lg) 0;
   flex-wrap: wrap;
 }
 input,
@@ -1194,7 +1194,7 @@ input {
   flex: 1;
 }
 article {
-  padding: 16px 0;
+  padding: var(--space-lg) 0;
   border-bottom: 1px solid var(--border);
   justify-content: space-between;
 }
@@ -1207,7 +1207,7 @@ article button {
   flex: none;
 }
 aside {
-  padding: 10px;
+  padding: var(--space-sm-md);
   background: var(--raised);
   border-radius: var(--radius-sm);
 .embedding-result {
@@ -1226,13 +1226,13 @@ aside {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
 }
 .files {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 0 0 12px;
+  gap: var(--space-xs-sm);
+  padding: var(--space-xs) 0 0 var(--space-md);
   border-left: 2px solid var(--border);
 }
 .file span {
@@ -1252,12 +1252,12 @@ aside {
 }
 .library h2 {
   margin: 0;
-  font-family: ui-serif, Georgia, "Times New Roman", serif;
-  font-size: 24px;
+  font-family: var(--font-display);
+  font-size: var(--text-title);
   font-weight: 400;
 }
 .library .note {
-  margin: 10px 0 4px;
+  margin: var(--space-sm-md) 0 var(--space-xs);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -1265,9 +1265,9 @@ aside {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
   margin: 28px 0 4px;
-  padding-bottom: 8px;
+  padding-bottom: var(--space-sm);
   border-bottom: 1px solid var(--border-strong);
   font-size: var(--text-xs);
   font-weight: 600;
@@ -1284,7 +1284,7 @@ aside {
 }
 .head-tools {
   display: inline-flex;
-  gap: 12px;
+  gap: var(--space-md);
   align-items: baseline;
   font-weight: 400;
   letter-spacing: 0;
@@ -1293,7 +1293,7 @@ aside {
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   flex: none;
 }
 .row-actions .guide {
@@ -1309,7 +1309,7 @@ aside {
   color: var(--text-muted);
 }
 details .file {
-  margin-top: 8px;
+  margin-top: var(--space-sm);
 }
 progress {
   width: 100%;
@@ -1327,7 +1327,7 @@ progress {
   overflow: hidden;
 }
 .segmented button {
-  padding: 6px 12px;
+  padding: var(--space-xs-sm) var(--space-md);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
@@ -1340,18 +1340,18 @@ progress {
   font-variant-numeric: tabular-nums;
 }
 .size-line .fit-pill {
-  margin-left: 6px;
+  margin-left: var(--space-xs-sm);
 }
 .file.best > span:first-child {
   color: var(--text);
   font-weight: 500;
 }
 .library-sections {
-  margin-top: 12px;
+  margin-top: var(--space-md);
 }
 .fit-pill {
   display: inline-block;
-  margin-left: 6px;
+  margin-left: var(--space-xs-sm);
   padding: 1px 6px;
   border-radius: 999px;
   font-size: var(--text-xs);

@@ -1854,9 +1854,11 @@ pub(in crate::agent) fn run(
             );
         }
     };
+    let ext = env.ext.clone().with_shell_backend(pinned.shell.backend);
     let env = Env {
         config: &pinned,
         workspace: &workspace,
+        ext: &ext,
         ..env
     };
     let children = match ChildBackends::new(

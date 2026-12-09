@@ -51,7 +51,7 @@ test('preview session actions reject replaced workers and only act on the origin
   assert.equal(await invoke('plugin:dialog|save', { options: { title: 'Export session as Markdown', defaultPath: path } }), path);
   assert.equal(state.snap.canSend, true);
   await assert.rejects(invoke('steer', { ...scope, ...commands.steer }), /not running/i);
-  assert.equal(await invoke('send_prompt', { ...scope, ...commands.send_prompt }), null);
+  assert.deepEqual(await invoke('send_prompt', { ...scope, ...commands.send_prompt }), { displayed: null, identityId: null });
   assert.equal(state.snap.turnRunning, true);
   assert.equal(state.snap.canSend, false);
   assert.deepEqual(state.snap.entries, [{ kind: 'user', text: 'Hello', images: 0 }]);

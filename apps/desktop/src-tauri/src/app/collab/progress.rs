@@ -36,6 +36,9 @@ pub(super) struct JournalProgress {
     files: VecDeque<String>,
     files_total: usize,
     last_text: Option<String>,
+    user_turns: u64,
+    report: Option<String>,
+    outcome: Option<(String, String)>,
 }
 
 /// The facts one look at a journal yields, before live state from the engine is added.
@@ -44,6 +47,8 @@ pub(super) struct Snapshot {
     /// The running tool with a short argument summary, or the latest other step.
     pub step: Option<String>,
     pub progress: Progress,
+    pub user_turns: u64,
+    pub outcome: Option<(String, String)>,
 }
 
 impl JournalProgress {
@@ -54,7 +59,8 @@ impl JournalProgress {
         };
         let relevant = text.contains("\"runtime\"")
             || text.contains("\"type\":\"session\"")
-            || text.contains("\"role\":\"user\"");
+            || text.contains("\"role\":\"user\"")
+            || text.contains("\"role\":\"assistant\"");
         if !relevant {
             return;
         }
@@ -69,8 +75,19 @@ impl JournalProgress {
                 }
             }
             Some("message") if record["message"]["role"] == "user" => {
+                self.user_turns += 1;
+                self.report = None;
+                self.outcome = None;
                 self.turn_end = None;
                 self.activity = None;
+            }
+            Some("message") if self.user_turns != 0 && record["message"]["role"] == "assistant" => {
+                if let Some(text) = record["message"]["content"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                {
+                    self.report = Some(clip(text, 4000));
+                }
             }
             Some("runtime") => self.runtime(&record["node"]),
             _ => {}
@@ -89,6 +106,9 @@ impl JournalProgress {
                 self.activity_step(running, "writing a reply");
                 if let Some(text) = result["text"].as_str().filter(|t| !t.trim().is_empty()) {
                     self.last_text = Some(clip(text, KEPT_TEXT));
+                    if self.user_turns != 0 {
+                        self.report = Some(clip(text, 4000));
+                    }
                 }
             }
             Some("completion") => {
@@ -106,6 +126,15 @@ impl JournalProgress {
                 if let Some(error) = data["error"].as_str().filter(|e| !e.trim().is_empty()) {
                     end.push_str(": ");
                     end.push_str(&clip(error, 160));
+                }
+                if self.user_turns != 0 && self.outcome.is_none() {
+                    self.outcome = super::delegation_outcome(
+                        outcome,
+                        data["error"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .or(self.report.as_deref()),
+                    );
                 }
                 self.turn_end = Some((end, self.seq));
                 self.activity = None;
@@ -247,6 +276,8 @@ impl JournalProgress {
             .collect();
         Snapshot {
             step,
+            user_turns: self.user_turns,
+            outcome: self.outcome.clone(),
             progress: Progress {
                 recent_tools,
                 verdict: self.verdict.clone(),

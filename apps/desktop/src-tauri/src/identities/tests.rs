@@ -46,6 +46,24 @@ fn create_update_duplicate_and_delete_identity() {
 }
 
 #[test]
+fn project_scope_round_trips_and_rejects_relative_paths() {
+    let (_tmp, store) = test_store();
+    store.create("Scoped", None, None, None).unwrap();
+    let scope = |project: &str| MetaPatch {
+        project: Some(project.into()),
+        ..MetaPatch::default()
+    };
+    assert_eq!(store.list().unwrap()[0].project, "");
+    let updated = store.update_meta("scoped", scope(" /work/app ")).unwrap();
+    assert_eq!(updated.def.project, "/work/app");
+    assert_eq!(store.list().unwrap()[0].project, "/work/app");
+    assert!(store.update_meta("scoped", scope("work/app")).is_err());
+    assert_eq!(store.list().unwrap()[0].project, "/work/app");
+    store.update_meta("scoped", scope("")).unwrap();
+    assert_eq!(store.list().unwrap()[0].project, "");
+}
+
+#[test]
 fn files_links_docs_and_rpc_context_round_trip() {
     let (tmp, store) = test_store();
     let created = store.create("Stack Expert", None, None, None).unwrap();

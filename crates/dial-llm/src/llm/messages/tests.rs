@@ -8,6 +8,7 @@ fn removes_only_bookkeeping_and_preserves_evidence_text() {
         "dial_transient":true,"unknown":"reject me","dial_turn_draft":{"original":"typed"},
         "dial_type":{"id":"board"},"dial_structured_text":true,
         "dial_checkpoint":{"session":"session-id","turn":3},
+        "dial_identity_name":"Atlas",
         "dial_execution":{"changed_paths":[],"effects":"known","status":null},
         "dial_result_origin":{"kind":"duplicate","call_id":"1"},
         "dial_model_content":"compact","dial_model_tool_calls":[],"dial_file_handles":{"root":"/private","paths":["long/path"]},
@@ -21,6 +22,7 @@ fn removes_only_bookkeeping_and_preserves_evidence_text() {
     assert!(projected.get("dial_type").is_none());
     assert!(projected.get("dial_structured_text").is_none());
     assert!(projected.get("dial_checkpoint").is_none());
+    assert!(projected.get("dial_identity_name").is_none());
     assert!(projected.get("dial_execution").is_none());
     assert!(projected.get("dial_result_origin").is_none());
     assert!(projected.get("dial_model_content").is_none());

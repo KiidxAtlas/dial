@@ -468,24 +468,24 @@ async function installMissingRuntime() {
 </template>
 
 <style scoped>
-.step { padding: 15px 17px; display: grid; gap: 10px; min-width: 0; }
+.step { padding: 15px 17px; display: grid; gap: var(--space-sm-md); min-width: 0; }
 .step label, .step strong { font-size: var(--text-ui); font-weight: 600; color: var(--text); }
 .step p, .formats p, .banner { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.55; overflow-wrap: anywhere; }
-.step .line, .facts, .badges { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.step .line, .facts, .badges { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm) var(--space-md); }
 .step select { flex: 1 1 180px; max-width: 100%; }
 .step select.compact { flex: 0 0 auto; width: auto; min-width: 96px; }
-.badges { gap: 6px 8px; }
+.badges { gap: var(--space-xs-sm) var(--space-sm); }
 .badge { font-size: var(--text-xs, 12px); color: var(--text-muted); background: var(--hover); padding: 3px 8px; border-radius: var(--radius-sm); }
 .badge b { color: var(--text); font-weight: 600; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 14px; }
-.field { display: grid; gap: 4px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: var(--space-sm-md) var(--space-md-lg); }
+.field { display: grid; gap: var(--space-xs); }
 .field > span { font-size: var(--text-xs, 12px); font-weight: 500; color: var(--text-muted); }
-.s-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface, transparent); color: var(--text); font-size: var(--text-sm); }
-.toggle { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; cursor: pointer; font-size: var(--text-sm); color: var(--text); }
+.s-input { width: 100%; box-sizing: border-box; padding: var(--space-xs-sm) var(--space-sm); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface, transparent); color: var(--text); font-size: var(--text-sm); }
+.toggle { display: inline-flex; align-items: center; gap: var(--space-xs-sm); font-weight: 500; cursor: pointer; font-size: var(--text-sm); color: var(--text); }
 .metric { font-size: var(--text-xs, 12px); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.export-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; padding-top: 10px; border-top: 1px solid var(--border); }
+.export-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-sm-md) var(--space-lg); padding-top: var(--space-sm-md); border-top: 1px solid var(--border); }
 .export-row:first-of-type { padding-top: 0; border-top: 0; }
-.export-row > div:first-child { flex: 1 1 260px; min-width: 0; display: grid; gap: 2px; }
+.export-row > div:first-child { flex: 1 1 260px; min-width: 0; display: grid; gap: var(--space-xxs); }
 .facts { font-size: var(--text-sm); color: var(--text-muted); }
 .prepare { justify-self: start; }
 .facts b { font-variant-numeric: tabular-nums; color: var(--text); }
@@ -493,8 +493,8 @@ async function installMissingRuntime() {
 .link { text-decoration: underline; text-underline-offset: 3px; }
 .link:hover, summary:hover { color: var(--text); }
 .banner { background: var(--hover); padding: 10px 13px; border-radius: var(--radius-sm); }
-.s-group + .banner, .formats { margin-top: 16px; }
+.s-group + .banner, .formats { margin-top: var(--space-lg); }
 .problem { color: var(--danger, var(--text)); white-space: pre-wrap; user-select: text; }
-.formats p { margin-top: 8px; }
+.formats p { margin-top: var(--space-sm); }
 progress { accent-color: var(--accent); }
 </style>

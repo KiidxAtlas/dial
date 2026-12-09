@@ -213,7 +213,10 @@ impl Page<'_> {
             );
             if self.rows.len() + label.len() + text.len() + 1 > MAX_READ_OUTPUT - 4096 {
                 if self.shown == 0 {
-                    return Err("one JSON result exceeds the 16 KiB page budget; select a smaller field (results are never silently truncated)".into());
+                    let budget_kib = (MAX_READ_OUTPUT - 4096) / 1024;
+                    return Err(format!(
+                        "one JSON result exceeds the {budget_kib} KiB page budget; select a smaller field (results are never silently truncated)"
+                    ));
                 }
                 self.clipped = true;
             } else {

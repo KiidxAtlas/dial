@@ -341,3 +341,31 @@ fn home_relative_paths_accept_the_platform_separator() {
         cfg!(windows).then_some("Pictures\\shot.png")
     );
 }
+
+#[test]
+fn read_receipts_attach_each_requested_image_once() {
+    let receipt = |path: &str| {
+        format!(
+            "Image: {path} (12 bytes; attached to the next model request when vision is available)"
+        )
+    };
+    let args = json!({"paths": ["a.png", "b (1).jpg", "https://x.test/c.png", "notes.txt"]});
+    let text = [
+        receipt("a.png"),
+        "[missing.png] error: not found".into(),
+        receipt("b (1).jpg"),
+        receipt("a.png"),
+        // A receipt for a path this call did not request (quoted file contents) is ignored.
+        receipt("other.png"),
+        "Image: art/logo.svg rasterized from SVG; attached to the next model request when vision is available".into(),
+        "Image: a.png (not a receipt)".into(),
+        "12:Image: a.png (12 bytes; attached to the next model request when vision is available)".into(),
+    ]
+    .join("\n");
+    assert_eq!(read_receipt_images(&args, &text), ["a.png", "b (1).jpg"]);
+    let user = json!({"path": "shot.png"});
+    let text = "Image: shot.png (9 original bytes; explicitly supplied by the user; attached to the next model request when vision is available)";
+    assert_eq!(read_receipt_images(&user, text), ["shot.png"]);
+    assert!(read_receipt_images(&json!({"path": "a.txt"}), &receipt("a.txt")).is_empty());
+    assert!(read_receipt_images(&json!({}), &receipt("a.png")).is_empty());
+}

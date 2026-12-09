@@ -14,6 +14,99 @@ use crate::voice::{
 use dial_protocol::companion_envelope::{envelope_body, strip_envelope, visible_partial};
 use std::collections::HashMap;
 
+mod wake_word;
+
+const WAKE_FOLLOW_UP: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(in crate::rpc) struct WakeWord {
+    revision: u64,
+    pending: Option<Instant>,
+    active: bool,
+}
+
+impl WakeWord {
+    fn show(&mut self, emit: impl FnOnce(Value), active: bool) {
+        if self.active != active {
+            self.active = active;
+            emit(json!({"event":"live_wake","active":active}));
+        }
+    }
+
+    fn observe(&mut self, out: &Sender, now: Instant) {
+        if self.pending.is_some_and(|deadline| now > deadline) {
+            // A follow-up that started in time can still finish transcription.
+            self.show(
+                |event| {
+                    out.emit(event);
+                },
+                false,
+            );
+        }
+    }
+
+    pub(in crate::rpc) fn reset(&mut self, out: &Sender) {
+        self.reset_with(|event| {
+            out.emit(event);
+        });
+    }
+
+    fn reset_with(&mut self, emit: impl FnOnce(Value)) {
+        self.revision += 1;
+        self.pending = None;
+        self.show(emit, false);
+    }
+
+    fn admit<'a>(
+        &mut self,
+        out: &Sender,
+        now: Instant,
+        onset: WakeOnset,
+        text: &'a str,
+        name: Option<&str>,
+    ) -> Option<&'a str> {
+        if onset.revision != self.revision || !text.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        match wake_word::request(text, name) {
+            Some("") => {
+                self.pending = Some(now + WAKE_FOLLOW_UP);
+                self.show(
+                    |event| {
+                        out.emit(event);
+                    },
+                    true,
+                );
+                None
+            }
+            request => {
+                let followed = self
+                    .pending
+                    .take()
+                    .is_some_and(|deadline| onset.at <= deadline);
+                self.show(
+                    |event| {
+                        out.emit(event);
+                    },
+                    false,
+                );
+                request.or_else(|| followed.then(|| text.trim()))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WakeOnset {
+    at: Instant,
+    revision: u64,
+}
+
+struct HeardUtterance {
+    id: u64,
+    wake: Option<WakeOnset>,
+}
+
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 /// A side reply later than this is no longer a reply to what was just said.
 const SIDE_REPLY_DEADLINE: Duration = Duration::from_secs(10);
@@ -383,7 +476,7 @@ pub(in crate::rpc) fn open_mic(
     state.mic_seq += 1;
     let (mic, generation) = (state.mic_seq, state.session_seq);
     let (weak, out, busy) = (Arc::downgrade(live), out.clone(), busy.clone());
-    let ids = Mutex::new(HashMap::<u64, u64>::new());
+    let ids = Mutex::new(HashMap::new());
     let listener = session.listen(
         state.playback.clone(),
         Arc::new(move |event| {
@@ -398,8 +491,15 @@ pub(in crate::rpc) fn open_mic(
 
 /// Close the session microphone (mute, stop, session end). Reported once with `reason`.
 pub(in crate::rpc) fn close_mic(state: &mut LiveState, out: &Sender, reason: &str) {
+    if let Some(wake) = &mut state.wake_word {
+        wake.reset(out);
+    }
     if let Some(mic) = state.mic.take() {
-        drop(mic.listener);
+        if state.wake_word.is_some() {
+            mic.listener.cancel();
+        } else {
+            drop(mic.listener);
+        }
         out.emit(json!({"event":"live_listening","listening":false,"reason":reason}));
     }
 }
@@ -434,15 +534,15 @@ fn round(value: f32) -> f64 {
     (f64::from(value) * 1000.0).round() / 1000.0
 }
 
-/// One event from the session microphone. Speech over playback stops the audio and nothing
-/// else; every transcript steers the running turn or joins the queue in order, never refused.
+/// One event from the session microphone. Ordinary continuous listening steers or queues each
+/// transcript; standby admits only a local wake request and never talks over playback.
 fn heard(
     live: &Arc<Mutex<LiveState>>,
     out: &Sender,
     busy: &AtomicBool,
     mic: u64,
     generation: u64,
-    ids: &Mutex<HashMap<u64, u64>>,
+    ids: &Mutex<HashMap<u64, HeardUtterance>>,
     event: ListenEvent,
 ) {
     let mut state = live_state(live);
@@ -450,6 +550,19 @@ fn heard(
         return;
     }
     let current = state.mic.as_ref().is_some_and(|open| open.id == mic);
+    let now = Instant::now();
+    let wake_playback = if state.wake_word.is_some() {
+        let audible = state.playback.audible();
+        if state.mic_closed || state.mic_seq != mic {
+            return;
+        }
+        if let Some(wake) = &mut state.wake_word {
+            wake.observe(out, now);
+        }
+        Some(audible)
+    } else {
+        None
+    };
     match event {
         ListenEvent::Opened { source, talk_over } if current => {
             out.emit(
@@ -458,12 +571,37 @@ fn heard(
             );
         }
         ListenEvent::Level(level) if current => {
-            out.emit(json!({"event":"live_level","level":round(level.rms),"speech":level.speech}));
+            out.emit(json!({"event":"live_level","level":round(level.rms),
+                "speech":wake_playback.is_none() && level.speech}));
         }
         ListenEvent::Hearing { id, over_playback } => {
             state.utterance_seq += 1;
             let utterance = state.utterance_seq;
-            live_state(ids).insert(id, utterance);
+            if let Some(audible) = wake_playback {
+                if !audible
+                    && over_playback.is_none()
+                    && let Some(wake) = &state.wake_word
+                {
+                    live_state(ids).insert(
+                        id,
+                        HeardUtterance {
+                            id: utterance,
+                            wake: Some(WakeOnset {
+                                at: now,
+                                revision: wake.revision,
+                            }),
+                        },
+                    );
+                }
+                return;
+            }
+            live_state(ids).insert(
+                id,
+                HeardUtterance {
+                    id: utterance,
+                    wake: None,
+                },
+            );
             let mut event = json!({"event":"live_hearing","utterance_id":utterance,"hearing":true});
             if let Some(trigger) = over_playback {
                 event["over_playback"] = json!(true);
@@ -479,19 +617,51 @@ fn heard(
             out.emit(event);
         }
         ListenEvent::Heard { id } => {
-            if let Some(&utterance) = live_state(ids).get(&id) {
-                out.emit(json!({"event":"live_hearing","utterance_id":utterance,"hearing":false}));
+            if wake_playback.is_none()
+                && let Some(utterance) = live_state(ids).get(&id)
+            {
+                out.emit(
+                    json!({"event":"live_hearing","utterance_id":utterance.id,"hearing":false}),
+                );
             }
         }
         ListenEvent::Transcript { id, text } => {
-            let Some(utterance) = live_state(ids).remove(&id) else {
+            let Some(HeardUtterance {
+                id: utterance,
+                wake,
+            }) = live_state(ids).remove(&id)
+            else {
                 return;
+            };
+            let text = match (wake_playback, wake, text) {
+                (None, _, text) => text,
+                (Some(false), Some(onset), Ok(text)) => {
+                    let name = state.listen_params["identity_context"]["name"]
+                        .as_str()
+                        .map(str::to_owned);
+                    let Some(request) = state
+                        .wake_word
+                        .as_mut()
+                        .and_then(|wake| wake.admit(out, now, onset, &text, name.as_deref()))
+                    else {
+                        return;
+                    };
+                    Ok(request.to_owned())
+                }
+                // Wake standby reports only accepted speech, not background transcripts.
+                _ => return,
             };
             match text {
                 Ok(text) if !text.trim().is_empty() => {
-                    // A running turn takes it as steering, unless earlier speech still waits:
-                    // the order things were said in is kept.
+                    // A possible Identity address must be resolved before a new turn, never as
+                    // steering for the Identity that is already answering.
+                    let addressed = state.listen_params["resolve_voice_identity"] == true
+                        && super::super::identity_context::voice_address(&text).is_some();
+                    // Otherwise, steer the running turn unless earlier speech is already queued.
+                    // Wake requests always take their own turn with the active Identity.
                     if busy.load(Ordering::SeqCst)
+                        && !addressed
+                        && wake_playback.is_none()
                         && state.utterances.is_empty()
                         && steer(live, &mut state, out, utterance, &text)
                     {
@@ -521,6 +691,9 @@ fn heard(
         }
         ListenEvent::Closed { error } if current => {
             state.mic = None;
+            if let Some(wake) = &mut state.wake_word {
+                wake.reset(out);
+            }
             let mut event = json!({"event":"live_listening","listening":false,
                 "reason":if error.is_some() { "error" } else { "stopped" }});
             if let Some(error) = error {
@@ -551,10 +724,14 @@ pub(in crate::rpc) fn next_utterance(live: &Mutex<LiveState>, out: &Sender) -> O
 /// The `live_listen` options a recording keeps for the turn it becomes.
 pub(in crate::rpc) fn listen_params(params: &Value) -> Value {
     Value::Object(
-        ["client_context", "identity_context"]
-            .into_iter()
-            .filter_map(|key| params.get(key).map(|value| (key.to_owned(), value.clone())))
-            .collect(),
+        [
+            "client_context",
+            "identity_context",
+            "resolve_voice_identity",
+        ]
+        .into_iter()
+        .filter_map(|key| params.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect(),
     )
 }
 
@@ -575,6 +752,9 @@ pub(in crate::rpc) fn emit_turn_done(out: &Sender, id: u64, result: Result<Value
 pub(in crate::rpc) fn end_session_audio(live: &Mutex<LiveState>, out: &Sender) {
     let mut state = live_state(live);
     stop_speech(&mut state);
+    if let Some(wake) = &mut state.wake_word {
+        wake.reset(out);
+    }
     if state.reply_surface.speaker_toggle() {
         set_spoken_replies(&mut state, false);
     }
@@ -625,6 +805,19 @@ fn not_played(reason: &str) -> Value {
     playback_event(reason, &PlaybackEnvelope::default(), None, None)
 }
 
+fn begin_playback(
+    live: &Mutex<LiveState>,
+    emit: impl FnOnce(Value),
+) -> (Arc<crate::voice::live::Playback>, Arc<PlaybackEnvelope>) {
+    let mut state = live_state(live);
+    if let Some(wake) = &mut state.wake_word {
+        wake.reset_with(emit);
+    }
+    let playback = state.playback.clone();
+    let envelope = playback.begin();
+    (playback, envelope)
+}
+
 fn play(
     live: &Mutex<LiveState>,
     control: &Control,
@@ -634,8 +827,7 @@ fn play(
     emit: &(impl Fn(Value) + Sync),
 ) -> Result<()> {
     // The session microphone hears this clip; its envelope is the echo reference.
-    let playback = live_state(live).playback.clone();
-    let envelope = playback.begin();
+    let (playback, envelope) = begin_playback(live, emit);
     audio.seed_playback_envelope(&envelope);
     let started = Instant::now();
     let result = session.play(audio, cancel, Some(&envelope));

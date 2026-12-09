@@ -29,6 +29,7 @@ dial rpc (engine) ──stdio MCP──▶ dial-desktop --browser-mcp (bridge)
   `initialize`, `ping`, `tools/list`, `tools/call`. It holds no browser. Each call goes to the
   running app. With no app running it lists no tools, so Dial sessions in a terminal see nothing.
 - **Tabs** (the UI's `browser_tab` command and the agent's `browser_tab` tool): each tab is its own webview labelled `browser-<id>`. Only the active tab is shown; the others keep their pages loaded. A link that opens a new window becomes a new tab. Each tab keeps its own local-file server (**Open file…**), stopped when that tab leaves its page. The `browser` event carries `{url, title, loading, activeTab, tabs: [{id, url, title}]}`; top-level fields describe the active tab.
+- **Out of sight** (`followAgentBrowser` in `src/workspace.ts`): the agent never opens the panel. With the Browser on screen, its pages open there as before. Otherwise `browser_open` loads the page into the active tab's hidden webview (`browser_load`; created off-screen if new), and the top-bar panel button and the Browser icon take the theme's `--accent` until the user opens the Browser.
 - **The app side** (`agent_browser.rs`) listens on a random loopback port and writes
   `{port, token, pid}` to `browser-endpoints/<pid>.json` in the app's folder
   (`~/Library/Application Support/dev.dial.desktop/` on macOS), mode `0600`. Each request carries

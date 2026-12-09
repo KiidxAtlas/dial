@@ -89,6 +89,35 @@ fn private_beneath_creation_installs_acl_on_created_handle() {
     std::fs::remove_dir(base).unwrap();
 }
 
+#[test]
+fn credential_requires_one_allow_ace_for_the_current_user() {
+    let base = tempfile::tempdir().unwrap();
+    let root = open_dir_nofollow_write(base.path()).unwrap();
+    let sid = current_user_sid_string().unwrap();
+    let allow_user = format!("(A;;FA;;;{sid})");
+
+    for (name, aces, owner_only, credential) in [
+        ("exact", allow_user.clone(), true, true),
+        ("deny", format!("(D;;FA;;;AN){allow_user}"), true, false),
+        ("shared", format!("{allow_user}(A;;FR;;;WD)"), false, false),
+    ] {
+        let path = Path::new(name);
+        let descriptor = parse_security_descriptor(&format!("O:{sid}D:P{aces}")).unwrap();
+        let file = create_file_beneath(&root, path, Some(&descriptor), false).unwrap();
+        assert_eq!(is_owner_only(&file).unwrap(), owner_only, "{name}");
+        let result = open_private_credential_beneath(&root, path, false);
+        if credential {
+            assert!(result.is_ok(), "{name}: {result:?}");
+        } else {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "{name}"
+            );
+        }
+    }
+}
+
 fn scratch_dir(label: &str) -> std::path::PathBuf {
     let base = std::env::temp_dir().join(format!(
         "dial-windows-{label}-{}-{}",

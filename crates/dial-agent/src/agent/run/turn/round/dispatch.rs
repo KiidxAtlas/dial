@@ -579,9 +579,11 @@ impl Agent<'_> {
         };
         let (seconds, executed, reused) = dispatch_facts.unwrap_or((0.0, false, false));
         // Only argument names the offered schema declares may enter the trace (see tool_trace.rs).
+        // Executed deferred calls use their resolved catalog schema so they are not mislabeled unoffered.
         let (offered, known_keys) = match schemas
             .iter()
             .find(|schema| schema["function"]["name"] == call.name.as_str())
+            .or_else(|| deferred_calls.get(&index))
         {
             Some(schema) => {
                 let mut keys: Vec<String> = schema

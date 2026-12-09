@@ -17,6 +17,14 @@ pub const TYPE_KEY: &str = "dial_type";
 /// clients must read back as framing. Like every `dial_*` key it never reaches a provider.
 pub const STRUCTURED_TEXT_KEY: &str = "dial_structured_text";
 
+/// A model-facing prompt from an automatic Companion status turn, never a person's words.
+/// Also marks the turn's summary so its file receipt is not attached to an earlier user row.
+pub const COMPANION_NOTICE_KEY: &str = "dial_companion_notice";
+
+pub(super) fn is_companion_notice(message: &Value) -> bool {
+    role_of(message) == "user" && message[COMPANION_NOTICE_KEY] == true
+}
+
 /// The text the user typed for a message the turn drafter rewrote; `None` for any other message.
 pub fn typed_text(message: &Value) -> Option<&str> {
     message.get(TURN_DRAFT_KEY)?.get("original")?.as_str()
@@ -68,10 +76,13 @@ pub(super) fn control_entry_field<'a>(message: &'a Value, key: &str) -> Option<&
 }
 
 pub(super) fn turn_file_changes(message: &Value) -> Option<&Value> {
-    (role_of(message) == "dial_state" && message["settled_turn"] == true)
-        .then(|| control_entry_field(message, "turn_summary")?.get("file_changes"))
-        .flatten()
-        .filter(|receipt| receipt["paths"].is_array())
+    if role_of(message) != "dial_state" || message["settled_turn"] != true {
+        return None;
+    }
+    let summary = control_entry_field(message, "turn_summary")?;
+    summary
+        .get("file_changes")
+        .filter(|receipt| summary[COMPANION_NOTICE_KEY] != true && receipt["paths"].is_array())
 }
 
 pub(super) fn role_of(message: &Value) -> &str {
@@ -89,6 +100,7 @@ pub(super) fn is_original_record(message: &Value) -> bool {
         && message["dial_portable_rules"] != true
         && message["dial_context_notes"] != true
         && message["dial_context_rollover"] != true
+        && !is_companion_notice(message)
 }
 
 pub(super) fn truncate_chars(s: &str, max: usize) -> String {

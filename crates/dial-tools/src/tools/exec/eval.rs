@@ -324,8 +324,11 @@ impl Tool for EvalTool {
     fn readiness(&self, _: &Config) -> crate::tools::surface::catalog::Readiness {
         containment_readiness()
     }
-    fn needs_approval(&self, _: &Value) -> bool {
-        true
+    fn needs_approval(&self, args: &Value) -> bool {
+        !matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("status" | "cancel" | "reset")
+        )
     }
     fn supports_tool_dispatch(&self) -> bool {
         true

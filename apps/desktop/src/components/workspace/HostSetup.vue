@@ -106,8 +106,8 @@ function percent(line: string | undefined): number | null {
 .host {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: var(--space-sm-md);
+  padding: var(--space-md) var(--space-md-lg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 10px);
   background: var(--surface);
@@ -115,7 +115,7 @@ function percent(line: string | undefined): number | null {
 .head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .heading {
   flex: 1;
@@ -128,7 +128,7 @@ function percent(line: string | undefined): number | null {
   line-height: 1.3;
 }
 .sub {
-  margin: 2px 0 0;
+  margin: var(--space-xxs) 0 0;
   color: var(--text-faint);
   font-size: var(--text-xs);
 }
@@ -136,11 +136,11 @@ function percent(line: string | undefined): number | null {
 .check {
   flex: none;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-size: var(--text-sm);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .check:hover:not(:disabled) {
   background: var(--hover);
@@ -162,7 +162,7 @@ function percent(line: string | undefined): number | null {
   height: 100%;
   background: var(--success);
   transform-origin: left;
-  transition: transform 240ms var(--ease);
+  transition: transform var(--dur-slow) var(--ease);
 }
 .bar {
   align-self: stretch;
@@ -181,18 +181,18 @@ function percent(line: string | undefined): number | null {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
 }
 .step {
   display: flex;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: var(--space-sm);
+  padding: var(--space-xs-sm) var(--space-sm);
   margin: 0 -8px;
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
 }
 .step.next {
-  padding-block: 10px;
+  padding-block: var(--space-sm-md);
   background: var(--hover);
   box-shadow: inset 2px 0 var(--accent);
 }
@@ -218,7 +218,7 @@ function percent(line: string | undefined): number | null {
 .body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   min-width: 0;
   flex: 1;
   align-items: flex-start;
@@ -226,7 +226,7 @@ function percent(line: string | undefined): number | null {
 .line {
   align-self: stretch;
   display: flex;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .label {
   font-weight: 600;
@@ -260,10 +260,10 @@ function percent(line: string | undefined): number | null {
   align-self: stretch;
 }
 .log pre {
-  margin: 4px 0 0;
+  margin: var(--space-xs) 0 0;
   max-height: 220px;
   overflow: auto;
-  padding: 6px 8px;
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: var(--radius-sm);
   background: var(--surface);
   font-family: var(--font-mono, monospace);

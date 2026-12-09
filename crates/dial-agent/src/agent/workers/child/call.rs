@@ -266,7 +266,7 @@ fn ranked_project_memory(
             .authorize_from(
                 &permission_call,
                 "Read saved facts from the current project only",
-                false,
+                (false, env.workspace.shell_policy()),
                 approval::CallProvenance::AuxiliaryRead,
                 env.interrupt,
             )
@@ -514,7 +514,10 @@ fn prepare_child_call(
         if let Err(denial) = approver.borrow_mut().authorize_from(
             call,
             &format!("[{}] {}", job.label, describe(call)),
-            approval::needs_approval(env.ext, call),
+            (
+                approval::needs_approval(env.ext, call),
+                env.workspace.shell_policy(),
+            ),
             provenance,
             env.interrupt,
         ) {
@@ -550,7 +553,7 @@ fn prepare_child_call(
             && let Err(denial) = approver.borrow_mut().authorize_from(
                 call,
                 &describe(call),
-                false,
+                (false, env.workspace.shell_policy()),
                 provenance,
                 env.interrupt,
             )
@@ -598,7 +601,7 @@ fn prepare_child_call(
         && if memory_tool {
             matches!(memory_action, Some("retain" | "learn"))
         } else {
-            approval::needs_approval(env.ext, call)
+            approval::needs_approval_for_shell(env.ext, call, env.workspace.shell_policy())
         };
     if !job.spec.mutates && needs_approval {
         return ControlFlow::Break(refuse(read_only_refusal(&call.name)));
@@ -607,7 +610,7 @@ fn prepare_child_call(
     if let Err(denial) = approver.borrow_mut().authorize_from(
         call,
         &summary,
-        needs_approval,
+        (needs_approval, env.workspace.shell_policy()),
         provenance,
         env.interrupt,
     ) {
@@ -770,7 +773,7 @@ fn rewrite_child_call(
             {
                 return Err(format!("File reference refused: {error}"));
             }
-            if approval::needs_approval(env.ext, &rewritten)
+            if approval::needs_approval_for_shell(env.ext, &rewritten, env.workspace.shell_policy())
                 || call_form_error(&rewritten, schemas, names).is_some()
             {
                 return Err("A pre_tool_use hook rewrote this call into one that needs approval or fails its schema; subagents only run rewritten read-only calls. Retry with arguments the hook accepts unchanged.".into());
@@ -778,7 +781,7 @@ fn rewrite_child_call(
             if let Err(denial) = approver.borrow_mut().authorize_from(
                 &rewritten,
                 &summarize(&rewritten),
-                false,
+                (false, env.workspace.shell_policy()),
                 provenance,
                 env.interrupt,
             ) {
@@ -831,10 +834,11 @@ fn child_code_batch(
                         next = Some(Err(reason));
                         break;
                     }
-                    if let Err(denial) = context.approver.borrow_mut().authorize_with_cancel(
+                    if let Err(denial) = context.approver.borrow_mut().authorize_from(
                         &call,
                         &summarize(&call),
-                        false,
+                        (false, env.workspace.shell_policy()),
+                        provenance,
                         env.interrupt,
                     ) {
                         next = Some(Err(denial.message().into()));

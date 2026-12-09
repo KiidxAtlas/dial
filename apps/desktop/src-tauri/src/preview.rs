@@ -357,6 +357,12 @@ fn models() -> Vec<ModelOption> {
         provider: provider.into(),
         model_id: id.into(),
         label: label.into(),
+        created_at: match id {
+            "claude-sonnet-4-5" => Some(1_759_104_000),
+            "claude-haiku-4-5" => Some(1_760_486_400),
+            "gpt-5" | "gpt-5-mini" => Some(1_754_524_800),
+            _ => None,
+        },
         context_window: Some(window),
         reasoning: true,
         vision: Some(true),

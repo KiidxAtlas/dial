@@ -63,6 +63,10 @@ pub struct Voice {
     speech_lanes: usize,
     /// The session microphone is open.
     pub listening: bool,
+    /// This live session accepts only a wake phrase and its request.
+    pub wake_word: bool,
+    /// A wake phrase without a request opened the engine's follow-up window.
+    pub wake_active: bool,
     /// Heard speech waiting, in order, to be sent once Dial is free.
     pub queued: Vec<String>,
     /// `live_stop` submitted but not acknowledged.
@@ -82,8 +86,20 @@ impl Voice {
         self.phase != Phase::Off
     }
 
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
     pub fn prevents_restart(&self) -> bool {
         self.active() || self.stopping
+    }
+
+    pub fn wake_standby(&self) -> bool {
+        self.wake_word && self.listening && !self.wake_active
+    }
+
+    pub fn wake_changed(&mut self, active: bool) {
+        self.wake_active = self.wake_word && self.listening && active;
     }
 
     /// Playback outlives the turn that queued it, including synthesis between clips.
@@ -101,6 +117,7 @@ impl Voice {
             return !self.stopping;
         }
         !self.stopping
+            && !self.wake_active
             && matches!(self.phase, Phase::Listening | Phase::Paused)
             && self.capturing_utterance.is_none()
             && self.pending_utterances.is_empty()
@@ -145,11 +162,21 @@ impl Voice {
     }
 
     /// Start voice mode, or reopen a closed microphone. `instructions` go to `live_start`.
+    #[cfg(test)]
     pub fn start(&mut self, instructions: Option<String>) -> Option<Command> {
+        self.start_with_wake_word(instructions, false)
+    }
+
+    pub fn start_with_wake_word(
+        &mut self,
+        instructions: Option<String>,
+        wake_word: bool,
+    ) -> Option<Command> {
         match self.phase {
             Phase::Off if !self.stopping => {
                 *self = Self {
                     phase: Phase::Starting,
+                    wake_word,
                     speech_lanes: self.speech_lanes,
                     ..Self::default()
                 };
@@ -158,6 +185,8 @@ impl Voice {
                     muted: None,
                     client_context: None,
                     identity_context: None,
+                    resolve_voice_identity: wake_word,
+                    wake_word,
                 })
             }
             Phase::Paused if !self.stopping => {
@@ -176,7 +205,7 @@ impl Voice {
             Phase::Listening if self.listening && !self.stopping => {
                 Some(Command::LiveMicrophone(false))
             }
-            Phase::Paused => self.start(None),
+            Phase::Paused => self.start_with_wake_word(None, self.wake_word),
             _ => None,
         }
     }
@@ -206,6 +235,15 @@ impl Voice {
             ..Self::default()
         };
         vec![Command::LiveStop]
+    }
+
+    /// Close the microphone without interrupting replies already being read aloud.
+    pub fn stop_listening(&mut self) -> Vec<Command> {
+        let reading = self.reading;
+        let mut commands = self.stop();
+        commands.fill(Command::LiveStopListening);
+        self.reading = reading;
+        commands
     }
 
     /// The connection ended, and the engine's live session with it.
@@ -246,6 +284,8 @@ impl Voice {
                 commands
             }
             Err(error) => {
+                self.wake_word = false;
+                self.wake_active = false;
                 self.phase = Phase::Off;
                 self.problem = Some(hint(&error));
                 Vec::new()
@@ -267,6 +307,7 @@ impl Voice {
         if listening {
             self.problem = None;
         } else {
+            self.wake_active = false;
             self.hearing = false;
             self.capturing_utterance = None;
             self.pending_utterances.clear();
@@ -339,7 +380,8 @@ impl Voice {
         if !self.active() {
             return false;
         }
-        let repeated = !was_queued
+        let repeated = !self.wake_word
+            && !was_queued
             && self
                 .heard
                 .as_deref()

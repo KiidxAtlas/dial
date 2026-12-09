@@ -7,45 +7,35 @@ import { workspaceGitApi } from "../workspaceGitApi";
 import { queuedRefresh } from "../queuedRefresh";
 import type { GitStatusView } from "../workspaceGit";
 import { engineCall } from "../engineTools";
-import { canCompact, canRetry, canUndo, copyText, editFromHere, editLastPrompt, promptOccurrence, regenerateBlocker, regenerateLast, sentImagesFor } from '../sessionActions';
+import { canRetry, canUndo, copyText } from '../sessionActions';
 import { draftFor } from "../drafts";
-import { isLongPrompt, withQuote } from "../quote";
+import { withQuote } from "../quote";
 import type { OpenSnapshot } from "../types";
 import Markdown from "./Markdown.vue";
 import ToolRun from "./ToolRun.vue";
-import ReasoningDisclosure from './ReasoningDisclosure.vue';
 import EmptyState from "./EmptyState.vue";
 import Icon from "./Icon.vue";
-import { pendingSave, saveMenu } from "../savedTypes";
 import WorkingIndicator from "./WorkingIndicator.vue";
 import { keepReviews, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
 import TurnSummary from "./TurnSummary.vue";
 import { bookkeeping, keepRuns, keepSpoken, phaseOf, spokenLines, toolRuns, type ToolRun as Run } from "../toolFolds";
-import { cacheHitState, formatLastInference, turnProgress } from "../turnProgress";
+import { turnProgress } from "../turnProgress";
 import { findOccurrences, transcriptCandidates } from '../chatFind';
 import FindText from './FindText.vue';
-import { viewAttachment } from '../imageViewer';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
-import { identityMarks, type TurnSource } from "../identityTurns";
-import { HISTORY_BATCH, readingOffsetChange, rememberScroll, savedAnchor, savedScroll, scrollKey, type ScrollAnchor } from "../chatScroll";
+import { identityMarks, identityNames } from "../identityTurns";
+import { HISTORY_BATCH, readingOffsetChange, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
-import { moveChatToProject } from '../sessionActions';
 import WorkedFor from './WorkedFor.vue';
 import PlanCard from './PlanCard.vue';
 import { recordTurnDuration, turnDuration, workFolds as foldWork, workLabel, type WorkFold } from '../workFolds';
-import TranscriptMedia from './TranscriptMedia.vue';
-import { recordingPrompt } from '../recordingPrompt';
+import SelectionActions from './SelectionActions.vue';
+import AssistantRow from './timeline/AssistantRow.vue';
+import ErrorRow from './timeline/ErrorRow.vue';
+import UserRow from './timeline/UserRow.vue';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
-const recordings = new WeakMap<Extract<OpenSnapshot['entries'][number], { kind: 'user' }>, ReturnType<typeof recordingPrompt>>();
-function recordingFor(entry: Extract<OpenSnapshot['entries'][number], { kind: 'user' }>) {
-  if (!recordings.has(entry)) recordings.set(entry, recordingPrompt(entry.text));
-  return recordings.get(entry);
-}
-function captionFor(entry: Extract<OpenSnapshot['entries'][number], { kind: 'user' }>) {
-  return recordingFor(entry)?.caption ?? entry.text;
-}
 const recorded = ref<InstanceType<typeof RecordedTurns> | null>(null);
 // Folds/receipts depend on row kinds, tools, received messages, notices and the notes between
 // calls, not on the contents of the answer that is streaming at the end. The bridge shares
@@ -78,12 +68,6 @@ watch([() => props.snap.workspace.root, () => props.snap.turnRunning, () => (pro
 watch(workspaceChange, ({ root }) => {
   if (!props.snap.turnRunning && root === props.snap.workspace.root) void loadGitView();
 });
-function forkAt(index: number, prompt: string) {
-  const snap = props.snap;
-  if (!snap.sessionId) return;
-  const { occurrence, matches } = promptOccurrence(snap.entries, index);
-  void engine.forkBefore(snap, prompt, occurrence, matches);
-}
 function evidence(index: number, key: string) {
   pinned.value = false;
   ui.expanded.add(key);
@@ -217,52 +201,23 @@ function stepPrompt(step: 1 | -1) {
   target.classList.add("flash");
 }
 
-// ── Quoting into the prompt box, or saving the selection to a type ──
+/** The Quote and Save buttons over selected conversation text. */
+const selectionActions = ref<InstanceType<typeof SelectionActions> | null>(null);
+/** Quote a message, or the selection, into the prompt box. */
 function quote(text: string) {
   const draft = draftFor(props.snap);
   draft.text = withQuote(draft.text, text);
   window.getSelection()?.removeAllRanges();
-  selection.value = null;
+  selectionActions.value?.clear();
   focusComposer();
-}
-/** Offer the selected text to a type, as the Save under an answer does for the whole answer. */
-function saveSelection(event: MouseEvent, text: string) {
-  // At the pointer: the selection's buttons go away once the menu is open.
-  saveMenu(event, pendingSave(text, [], props.snap.workspace.root, props.snap.sessionId));
-  window.getSelection()?.removeAllRanges();
-  selection.value = null;
-}
-/** Selected conversation text, with where to show its Quote and Save buttons (window coordinates). */
-const selection = ref<{ text: string; x: number; y: number } | null>(null);
-function onSelect() {
-  // After the click lands, so a click that clears the selection hides the button.
-  setTimeout(() => {
-    const sel = window.getSelection();
-    const text = sel?.toString() ?? "";
-    const node = sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement;
-    if (!sel || sel.isCollapsed || !text.trim() || !node?.closest(".row.k-user, .row.k-assistant, .row .spoken, .received-detail") || !scroller.value?.contains(node)) {
-      selection.value = null;
-      return;
-    }
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
-    selection.value = { text, x: rect.left + rect.width / 2, y: rect.top };
-  });
 }
 
 onMounted(() => {
   window.addEventListener("keydown", findKey);
-  document.addEventListener("selectionchange", onSelectionChange);
-  window.addEventListener('pagehide', saveReadingPosition);
 });
-function onSelectionChange() {
-  if (selection.value && window.getSelection()?.isCollapsed) selection.value = null;
-}
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", findKey);
-  window.removeEventListener('pagehide', saveReadingPosition);
-  saveReadingPosition();
   revealVersion++;
-  document.removeEventListener("selectionchange", onSelectionChange);
   conversationFindOpen.value = false;
 });
 watch(searchInput, (el) => el?.focus());
@@ -296,9 +251,8 @@ const progressLabel = computed(() => {
 let lastTop = 0;
 function onScroll() {
   const el = scroller.value;
-  // Preview and initial layout scroll events do not describe the reader's position in
-  // the full conversation. In particular, a short preview can look pinned at its end.
-  if (!el || props.snap.historyLoading || restoreTop !== null) return;
+  // A preview's scroll events don't describe the reader's position in full history.
+  if (!el || props.snap.historyLoading) return;
   const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
   // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
   // (otherwise the next streamed update snaps them straight back down). Moving down near the
@@ -308,11 +262,7 @@ function onScroll() {
   else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
   lastTop = el.scrollTop;
   if (pinned.value) seen.value = props.snap.entries.length;
-  if (selection.value) selection.value = null;
-  if (!pinned.value || savedScroll(positionKey.value) !== null) {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveReadingPosition, 200);
-  }
+  selectionActions.value?.clear();
 }
 /** Scrolling up by wheel, trackpad or keys stops following at once, before the scroll lands, so a
  * streamed update arriving meanwhile does not pull the view back to the end. */
@@ -396,7 +346,6 @@ watch(scroller, (el, _, onCleanup) => {
   if (!el) return;
   if (pinned.value && !matches.value.length) followEnd(el, true);
   const observer = new ResizeObserver(() => {
-    if (restoreTop !== null) return applyRestore();
     if (pinned.value && !matches.value.length) followEnd(el);
   });
   observer.observe(el);
@@ -473,10 +422,7 @@ function lastIndex(test: (entry: OpenSnapshot["entries"][number]) => boolean) {
 const lastUser = computed(() => lastIndex((e) => e.kind === "user"));
 /** Answers an Identity shaped: its name above the first, what it drew on under the last. */
 const idMarks = computed(() => identityMarks(props.snap.entries, identityTurnsFor(props.snap.workspace.root, props.snap.sessionId), props.snap.turnRunning));
-const SOURCE_ICONS = { agents: "sparkle", file: "file", link: "globe", doc: "book" } as const satisfies Record<TurnSource["kind"], string>;
-function sourceTitle(source: TurnSource): string {
-  return source.inContext ? `${source.label}: in this answer's context` : `${source.label}: read during this answer`;
-}
+const answerNames = computed(() => identityNames(props.snap.entries));
 /** Edit the Identity named on an answer, if it still exists. */
 function editMarked(id: string) {
   if (identities.list.some((item) => item.id === id)) void openIdentityEditor(id);
@@ -526,46 +472,12 @@ function toggleReading(index: number, text: string) {
   void engine.readAloud(stop ? null : text);
 }
 
-/** A remembered position to put the reader back at once the returned-to session's entries show. */
 const positionKey = computed(() => scrollKey(props.snap.workspace.root, props.snap.sessionId));
-let saveTimer: ReturnType<typeof setTimeout> | undefined;
-let restoreTop = transcriptHit.value ? null : savedScroll(positionKey.value);
-let restoreAnchor = restoreTop === null ? null : savedAnchor(positionKey.value);
-if (restoreTop !== null) pinned.value = false;
-function savePosition(key: string | null, loading = props.snap.historyLoading) {
-  // Flushed on session change, trailing scroll, unmount and window close.
-  clearTimeout(saveTimer);
-  const el = scroller.value;
-  // Preview indices start at zero, not at their positions in the full transcript.
-  if (!key || !el?.clientHeight || restoreTop !== null || loading) return;
-  rememberScroll(key, el.scrollTop, pinned.value, pinned.value ? null : topAnchor(el));
-}
-function saveReadingPosition() { savePosition(positionKey.value); }
-function applyRestore() {
-  const el = scroller.value;
-  if (restoreTop === null || !el?.clientHeight || !props.snap.entries.length || props.snap.historyLoading) return;
-  stopFollowing();
-  pinned.value = false;
-  el.scrollTop = restoreTop;
-  lastTop = el.scrollTop;
-  restoreTop = null;
-  // The entry anchor survives changes to the rendered window and row heights.
-  const anchor = restoreAnchor;
-  restoreAnchor = null;
-  if (anchor && placeAnchor(el, anchor)) {
-    const key = positionKey.value, version = revealVersion;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      // Only intervening navigation or user input cancels the correction.
-      if (!pinned.value && key === positionKey.value && version === revealVersion && scroller.value === el) placeAnchor(el, anchor);
-    }));
-  }
-}
 
-// The ResizeObserver follows actual content growth (including image loads). Reading scrollHeight
-// after each token flushes layout even when the current line hasn't changed height.
+// Land at the end before painting the saved preview or the live transcript that replaces it.
+// Once open, the ResizeObserver follows normal content growth without pulling readers down.
 watch([() => props.snap.entries.length, scroller, () => props.snap.historyLoading], ([, el, loading], [, , wasLoading]) => {
-  if (restoreTop !== null) applyRestore();
-  else if (el && wasLoading && !loading && pinned.value && !matches.value.length) followEnd(el, true);
+  if (el && (loading || wasLoading) && pinned.value && !matches.value.length) followEnd(el, true);
 }, { flush: 'post' });
 
 watch(
@@ -574,29 +486,20 @@ watch(
     if (key === previous) {
       // Never carry the preview's requested start (often zero) into full history.
       if (wasLoading && !loading) {
-        requestedStart.value = restoreAnchor?.entry ?? Infinity;
-        if (restoreTop === null) pinned.value = true;
+        requestedStart.value = Infinity;
+        pinned.value = true;
         seen.value = props.snap.entries.length;
       }
       return;
     }
-    // Before Vue patches the DOM, this still measures the previous session.
-    savePosition(previous, wasLoading);
     revealVersion++;
     conversationFindOpen.value = false;
     query.value = "";
     activeMatch.value = -1;
-    restoreTop = transcriptHit.value ? null : savedScroll(key);
-    restoreAnchor = restoreTop === null ? null : savedAnchor(key);
-    requestedStart.value = restoreAnchor?.entry ?? Infinity;
-    pinned.value = restoreTop === null;
+    requestedStart.value = Infinity;
+    pinned.value = true;
     seen.value = props.snap.entries.length;
-    selection.value = null;
-    void nextTick(() => {
-      if (key !== positionKey.value) return;
-      if (restoreTop !== null) applyRestore();
-      else if (pinned.value && scroller.value) followEnd(scroller.value, true);
-    });
+    selectionActions.value?.clear();
   },
 );
 
@@ -611,14 +514,6 @@ function toggleThought(index: number) {
   thoughtOverrides.value.set(index, !reasoningOpen(index));
 }
 
-const lastInferenceLabel = computed(() =>
-  !props.snap.turnRunning ? formatLastInference(props.snap.lastInference) : "",
-);
-const lastInferenceCacheState = computed(() =>
-  !props.snap.turnRunning
-    ? cacheHitState(props.snap.lastInference?.cachedTokens, props.snap.lastInference?.promptTokens)
-    : undefined,
-);
 const wrappingUp = ref(false);
 watch(() => [props.snap.turnRunning, props.snap.entries.length], () => {
   wrappingUp.value = false;
@@ -633,31 +528,6 @@ async function wrapUpThinking() {
     wrappingUp.value = false;
     showToast(String(error));
   }
-}
-/** Classify local-model error text so error cards offer concrete next steps. */
-function localErrorKind(message: string): "context" | "server" | null {
-  if (!props.snap.model?.local) return null;
-  const lower = message.toLowerCase();
-  if (/context|too large|token limit|n_ctx|exceed/.test(lower)) return "context";
-  if (/out of memory|oom|exited|refused|could not start|not running|broken pipe|connection reset|model server/.test(lower)) return "server";
-  return null;
-}
-const restartingModel = ref(false);
-async function restartLocalModel() {
-  if (restartingModel.value || props.snap.turnRunning) return;
-  restartingModel.value = true;
-  try {
-    await engineCall("restart_model", {}, props.snap.workspace.root);
-    showToast("Local model unloaded. It will reload cleanly on the next turn.");
-  } catch (error) {
-    showToast(String(error));
-  } finally {
-    restartingModel.value = false;
-  }
-}
-function openLocalContextSettings() {
-  ui.settingsTab = "";
-  ui.settingsOpen = true;
 }
 // Spoken lines depend on the answer text that follows them (a repeated line folds away), so they
 // read every entry; the set itself is kept while it is unchanged.
@@ -690,6 +560,19 @@ const hiddenWork = (index: number) => {
 };
 function toggleWork(fold: WorkFold) {
   toggle(foldKey(fold));
+}
+/** A turn summary opens the same work timeline as its "Worked for" line, then shows it. */
+function showSummaryWork(user: number, open: boolean) {
+  const fold = [...workFolds.value.values()].find(f => f.user === user && !f.running);
+  if (!fold) return;
+  // Open the calls too, so the summary shows each call joined to its request, not "Used N tools".
+  const foldRuns = [...runs.value.values()].filter(run => fold.rows.includes(run.start));
+  for (const run of foldRuns) setOpen(run, open);
+  if (!open) return void ui.expanded.delete(foldKey(fold));
+  ui.expanded.add(foldKey(fold));
+  pinned.value = false;
+  showFrom(fold.start);
+  void nextTick(() => scroller.value?.querySelector(`[data-work="${fold.start}"]`)?.scrollIntoView({ block: 'start' }));
 }
 function foldSeconds(fold: WorkFold) {
   return fold.running ? elapsedSecs.value : turnDuration(durationKey(fold.user));
@@ -756,8 +639,7 @@ function toggleFold(run: Run, event: MouseEvent) {
 /** The entry a search highlights, or -1. */
 const highlighted = computed(() => current.value?.entry ?? transcriptMatch.value);
 // Mount only the readable suffix; unrendered rows never contribute estimated scroll height.
-// Keep transcript indices absolute for search, reviews, disclosures and saved positions.
-if (restoreAnchor) showFrom(restoreAnchor.entry);
+// Keep transcript indices absolute for search, reviews and disclosures.
 // Keep already drawn rows mounted as the conversation grows. Sliding the start forward on
 // every append removes height above the viewport just as new height is added below it.
 const historyWindow = computed<{ key: string | null; start: number; loading: boolean }>((previous) => {
@@ -809,10 +691,8 @@ watch([scroller, historyEdge, firstEntry, () => props.snap.historyLoading], ([el
     drawingOlder.value = false;
   });
 }, { flush: 'post' });
-/** "Regenerate" on the last answer: why not, or `""` when it can. */
 const resultsSlot = computed(() => props.snap.connection.state === 'live' ? props.snap.sessionId : null);
 const reserveResultsSlot = computed(() => resultsSlot.value || (props.snap.connection.state === 'starting' && props.snap.sessionId));
-const regenerateNote = computed(() => regenerateBlocker(props.snap));
 /** The engine keeps the last plan between turns. A plan already finished when this turn started
     belongs to an earlier turn, so it stays hidden until the agent sends a different one. */
 const planKey = (plan: OpenSnapshot["plan"]) => JSON.stringify(plan.map((t) => [t.text, t.status]));
@@ -847,14 +727,14 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
     <button v-if="candidates.length > 1" class="btn btn-secondary" @click="nextCandidate">{{ transcriptMatch < 0 ? 'Show first' : `Next (${candidates.indexOf(transcriptMatch) + 1}/${candidates.length})` }}</button>
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
-  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="onSelect" @keyup.shift="onSelect">
+  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="firstEntry > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
         <span v-if="drawingOlder">Loading older messages…</span>
       </div>
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
-        <div v-if="workFolds.get(index)" class="row k-work" :class="{ enter: index >= animateFrom }">
+        <div v-if="workFolds.get(index)" class="row k-work" :class="{ enter: index >= animateFrom }" :data-work="index">
           <WorkedFor :label="workLabel(workFolds.get(index)!, foldSeconds(workFolds.get(index)!))" :open="foldOpen(workFolds.get(index)!)" :running="workFolds.get(index)!.running" @toggle="toggleWork(workFolds.get(index)!)" />
           <PlanCard v-if="planInFold && workFolds.get(index)!.running" :plan="snap.plan" />
         </div>
@@ -869,143 +749,27 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
           <ToolRun :run="runs.get(index)!" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
         <div v-else-if="!inRun.has(index) && !bookkeeping(entry) && !hiddenWork(index)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { 'current-match': index === highlighted }, rowMotion(index)]" :data-entry="index">
-          <div v-if="entry.kind === 'user'" class="user">
-            <div class="speaker">You</div>
-            <div class="bubble">
-              <div v-if="captionFor(entry)" class="user-text" :class="{ clamped: highlighted !== index && isLongPrompt(captionFor(entry)) && !ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) }"><FindText v-if="current?.entry === index && current.end <= captionFor(entry).length" :text="captionFor(entry)" :match="current" /><template v-else>{{ captionFor(entry) }}</template></div>
-              <button v-if="highlighted !== index && isLongPrompt(captionFor(entry))" class="more" :aria-expanded="ui.expanded.has(entryKey(snap.sessionId, 'prompt', index))" @click="toggle(entryKey(snap.sessionId, 'prompt', index))">
-                {{ ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) ? "Show less" : `Show all ${captionFor(entry).split("\n").length} lines` }}
-              </button>
-              <template v-if="recordingFor(entry)">
-                <div v-for="clip in recordingFor(entry)!.videos" :key="clip.path" class="sent-video">
-                  <TranscriptMedia kind="video" :path="clip.path" :label="clip.name" :workspace-root="snap.workspace.root" />
-                  <details class="video-input">
-                    <summary>Prepared model input: {{ clip.input }}</summary>
-                    <p v-for="(note, n) in clip.notes" :key="n">{{ note }}</p>
-                    <p>This describes attachment preparation, not a provider receipt. To inspect a specific moment, ask Dial to read a range of the original recording. This uses local FFmpeg tools and requires approval.</p>
-                    <button type="button" class="btn btn-secondary" @click="copyText(`read ${clip.path}:9s-12s@4fps`, 'Video inspection example copied')">Copy inspection example</button>
-                  </details>
-                </div>
-                <details v-if="recordingFor(entry)!.otherFiles.length" class="video-input">
-                  <summary>Other attached files</summary>
-                  <div v-for="file in recordingFor(entry)!.otherFiles" :key="file.path"><code>{{ file.path }}</code><p v-for="(note, n) in file.notes" :key="n">{{ note }}</p></div>
-                </details>
-                <details v-if="current?.entry === index && current.end > captionFor(entry).length" open class="video-input">
-                  <summary>Attachment search match</summary>
-                  <p>…<mark class="find-current">{{ entry.text.slice(current.start, current.end) }}</mark>…</p>
-                </details>
-              </template>
-              <div v-if="entry.images" class="images">
-                <template v-if="!recordingFor(entry)"><Icon name="image" :size="13" />
-                {{ entry.images === 1 ? "1 image" : `${entry.images} images` }}</template>
-                <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :aria-label="`Enlarge ${image.name}`" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
-              </div>
-            </div>
-            <div class="actions" :class="{ shown: index === lastUser && !snap.turnRunning }">
-              <button v-if="captionFor(entry)" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(captionFor(entry))">
-                <Icon name="copy" :size="14" />
-              </button>
-              <button v-if="snap.sessionId && !snap.turnRunning && liveTranscript" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="forkAt(index, entry.text)"><Icon name="duplicate" :size="14" /></button>
-              <template v-if="index === lastUser && undoable">
-                <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snap)">
-                  <Icon name="pencil" :size="14" />
-                </button>
-                <button class="act" title="Undo this turn: restore its files and remove it" aria-label="Undo this turn" @click="engine.undoTurn(snap)">
-                  <Icon name="undo" :size="14" />
-                </button>
-              </template>
-              <button
-                v-else-if="snap.sessionId && !snap.turnRunning && liveTranscript"
-                class="act"
-                title="Edit from here: copy the conversation before this prompt and put the prompt in the box (files unchanged)"
-                aria-label="Edit from here in a copy"
-                @click="editFromHere(snap, index)"
-              >
-                <Icon name="pencil" :size="14" />
-              </button>
-            </div>
-          </div>
+          <UserRow v-if="entry.kind === 'user'" :snap="snap" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />
 
-          <template v-else-if="entry.kind === 'assistant'">
-            <button
-              v-if="idMarks.get(index)?.label"
-              class="id-mark"
-              :style="{ '--id-accent': idMarks.get(index)!.turn.accent || 'var(--accent)' }"
-              :title="`Answered as ${idMarks.get(index)!.turn.name}. Edit this Identity`"
-              @click="editMarked(idMarks.get(index)!.turn.id)"
-            ><span class="glyph">{{ idMarks.get(index)!.turn.icon || "✦" }}</span>{{ idMarks.get(index)!.turn.name }}</button>
-            <div v-else-if="closingAnswers.has(index) && !entry.abandoned" class="speaker answer-mark"><span aria-hidden="true" />Dial</div>
-            <ReasoningDisclosure v-if="entry.reasoning" :text="entry.reasoning" :open="reasoningOpen(index)"
-              :active="entry.streaming && !entry.text" :preview="snap.showThinking !== false"
-              :match="current?.entry === index && current.field === 'reasoning' ? current : undefined" @toggle="toggleThought(index)" />
-            <div v-if="entry.abandoned" class="aside">Discarded attempt</div>
-            <div :class="{ spoken: entry.speechQueued && entry.text.trim() }">
-              <span v-if="entry.speechQueued && entry.text.trim()" class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
-              <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="current" /></div>
-              <Markdown v-show="current?.entry !== index || current.field !== 'text'" :class="{ abandoned: entry.abandoned, 'stream-reveal': entry.streaming }" :text="proposedMove?.index === index ? proposedMove.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
-            </div>
-            <div v-if="proposedMove?.index === index" class="chat-move-proposal">
-              <p>Proposed move: <strong>{{ proposedMove.session?.title ?? proposedMove.chat ?? 'Current chat' }}</strong> → <span class="mono">{{ proposedMove.path }}</span></p>
-              <button v-if="proposedMove.session" class="btn btn-secondary" @click="moveChatToProject(snap.workspace.root, proposedMove.session, proposedMove.path)">Review move…</button>
-              <p v-else>No unique chat matches. Use the chat’s sidebar menu or ask Dial again with the exact chat ID.</p>
-            </div>
-            <div
-              v-if="idMarks.get(index)?.drewOn"
-              class="drew-on"
-              :style="{ '--id-accent': idMarks.get(index)!.turn.accent || 'var(--accent)' }"
-              :aria-label="`${idMarks.get(index)!.turn.name} drew on`"
-            >
-              <span class="drew-label">Drew on</span>
-              <span v-for="(source, n) in idMarks.get(index)!.drewOn" :key="`${source.kind}:${source.label}`" class="drew-chip" :class="{ read: !source.inContext }" :title="sourceTitle(source)" :style="{ animationDelay: `${n * 70}ms` }">
-                <Icon :name="SOURCE_ICONS[source.kind]" :size="11" />{{ source.label }}
-              </span>
-            </div>
-            <div
-              v-if="!entry.streaming && entry.text.trim()"
-              class="actions"
-              :class="{ shown: index === lastAnswer, mid: !closingAnswers.has(index) }"
-            >
-              <button
-                class="act save"
-                title="Save to a type…"
-                @click="saveMenu($event, pendingSave(entry.text, [], snap.workspace.root, snap.sessionId), $event.currentTarget as HTMLElement)"
-              >
-                <Icon name="bookmark" :size="14" /> Save
-              </button>
-              <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="quote(entry.text)">
-                <Icon name="quote" :size="14" />
-              </button>
-              <button class="act" title="Copy answer as Markdown" aria-label="Copy answer as Markdown" @click="copyText(entry.text)">
-                <Icon name="copy" :size="14" />
-              </button>
-              <button
-                v-if="index === lastAnswer && index > lastUser && undoable"
-                class="act"
-                :class="{ off: !!regenerateNote }"
-                :title="regenerateNote || 'Regenerate: undo this turn (files included) and send the same prompt again'"
-                aria-label="Regenerate answer"
-                :aria-disabled="!!regenerateNote"
-                @click="regenerateLast(snap)"
-              >
-                <Icon name="refresh" :size="14" />
-              </button>
-              <button
-                v-if="liveTranscript"
-                class="act"
-                :title="readingEntry === index && snap.voice.reading ? 'Stop reading' : 'Read aloud'"
-                :aria-label="readingEntry === index && snap.voice.reading ? 'Stop reading' : 'Read aloud'"
-                @click="toggleReading(index, entry.text)"
-              >
-                <Icon :name="readingEntry === index && snap.voice.reading ? 'volumeOff' : 'volume'" :size="14" />
-              </button>
-              <span
-                v-if="index === lastAnswer && lastInferenceLabel"
-                class="inference-stat"
-                :class="lastInferenceCacheState ? `cache-${lastInferenceCacheState}` : undefined"
-                :title="lastInferenceCacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt on this turn' : 'Last turn speed and prompt cache reuse'"
-              >{{ lastInferenceLabel }}</span>
-            </div>
-          </template>
+          <AssistantRow
+            v-else-if="entry.kind === 'assistant'"
+            :snap="snap"
+            :entry="entry"
+            :match="current?.entry === index ? current : undefined"
+            :mark="idMarks.get(index)"
+            :name="answerNames.get(index)"
+            :closing="closingAnswers.has(index)"
+            :last="index === lastAnswer"
+            :reasoning-open="reasoningOpen(index)"
+            :move="proposedMove?.index === index ? proposedMove : null"
+            :can-regenerate="index === lastAnswer && index > lastUser && undoable"
+            :live="liveTranscript"
+            :reading="readingEntry === index && snap.voice.reading"
+            @quote="quote"
+            @read="toggleReading(index, entry.text)"
+            @toggle-thought="toggleThought(index)"
+            @edit-identity="editMarked"
+          />
 
           <div v-else-if="entry.kind === 'tool' && entry.spoken" class="spoken">
             <span class="spoken-mark" role="img" aria-label="Spoken" title="Spoken aloud"><Icon name="volume" :size="13" /></span>
@@ -1037,23 +801,7 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><span v-else>{{ entry.message }}</span>
           </div>
 
-          <div v-else-if="entry.kind === 'error'" class="error">
-            <div class="error-body">
-              <span><strong>Error:</strong> <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></span>
-              <div v-if="index === lastError && localErrorKind(entry.message)" class="error-actions">
-                <button v-if="localErrorKind(entry.message) === 'context' && canCompact(snap)" class="btn btn-secondary" @click="engine.compact(snap)">Compact</button>
-                <button v-if="localErrorKind(entry.message) === 'context'" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
-                <button v-if="localErrorKind(entry.message) === 'server' && snap.model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snap.turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
-                <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Switch model</button>
-              </div>
-            </div>
-            <button class="act copy-error" title="Copy error" aria-label="Copy error" @click="copyText(entry.message, 'Error copied')">
-              <Icon name="copy" :size="14" />
-            </button>
-            <button v-if="index === lastError" class="btn btn-secondary retry" @click="engine.retryTurn(snap)">
-              <Icon name="refresh" :size="13" /> Retry
-            </button>
-          </div>
+          <ErrorRow v-else-if="entry.kind === 'error'" :snap="snap" :entry="entry" :match="current?.entry === index ? current : undefined" :last="index === lastError" />
         </div>
         <TurnSummary
           v-for="review in reviews.get(index)"
@@ -1067,6 +815,7 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
           @evidence="evidence"
           @checkpoint="chooseCheckpoint"
           @undo="engine.undoTurn(snap)"
+          @work="showSummaryWork(review.start, $event)"
         />
       </template>
 
@@ -1085,28 +834,11 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
       </button>
     </div>
   </div>
-  <Teleport to="body">
-    <div
-      v-if="selection"
-      class="quote-pop"
-      :style="{ left: `${selection.x}px`, top: `${selection.y}px` }"
-      @mousedown.prevent
-    >
-      <button title="Quote the selection in your reply" @click="quote(selection.text)">
-        <Icon name="quote" :size="13" /> Quote
-      </button>
-      <button title="Save the selection to a type…" @click="saveSelection($event, selection.text)">
-        <Icon name="bookmark" :size="13" /> Save to type
-      </button>
-    </div>
-  </Teleport>
+  <SelectionActions ref="selectionActions" :snap="snap" :within="scroller" @quote="quote" />
 </template>
 
+<style scoped src="./timeline/rowParts.css"></style>
 <style scoped>
-.search-source { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.search-source small { display: block; color: var(--text-muted); }
-.images { flex-wrap: wrap; }
-.sent-image img { display: block; max-width: 90px; max-height: 66px; border-radius: var(--radius-sm); object-fit: contain; }
 .history-loading {
   margin: auto;
   color: var(--text-muted);
@@ -1115,9 +847,9 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
 .search-preview {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 16px;
-  padding: 6px 6px 6px 12px;
+  gap: var(--space-sm);
+  margin: 0 0 var(--space-lg);
+  padding: var(--space-xs-sm) var(--space-xs-sm) var(--space-xs-sm) var(--space-md);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
@@ -1132,7 +864,7 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
   align-items: center;
   gap: var(--space-sm);
   margin: 0 var(--space-xl);
-  padding: 4px 8px;
+  padding: var(--space-xs) var(--space-sm);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--glass);
@@ -1206,133 +938,25 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
 /* The work of a turn (calls and the notes between them) is one quiet line between the prompt
    and the answer. */
 .row.k-run {
-  margin-top: 14px;
+  margin-top: var(--space-md-lg);
 }
-.row.k-run + .row:not(.k-run):not(.k-user) { margin-top: 12px; }
+.row.k-run + .row:not(.k-run):not(.k-user) { margin-top: var(--space-md); }
 .row.k-run:first-child {
   margin-top: 0;
 }
 .row.k-user {
   display: flex;
   justify-content: flex-end;
-  margin-top: 32px;
+  margin-top: var(--space-xxl);
 }
 .row.k-user:first-child {
   margin-top: 0;
 }
-.user {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  max-width: min(88%, 62ch);
-}
 .k-notice > .user { margin-inline-start: auto; }
-.bubble {
-  max-width: 100%;
-  padding: 10px 16px;
-  border-radius: var(--radius-md);
-  background: var(--user-bubble);
-  font-size: 15px;
-  user-select: text;
-  -webkit-user-select: text;
-  cursor: text;
-}
-.speaker {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 5px;
-  color: var(--text-muted);
-  font: 700 var(--text-xs) / 1.3 var(--font-label);
-  letter-spacing: .08em;
-  text-transform: uppercase;
-}
-.user > .speaker { padding-inline-end: 4px; }
-.answer-mark > span { width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 50%; }
-/* Old actions surface on hover or keyboard focus; keep the latest and touch controls visible. */
-.actions {
-  display: flex;
-  gap: 2px;
-  margin-top: 4px;
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
-}
-/* A note between tool calls keeps its actions out of sight until it is pointed at or tabbed
-   into; a turn's answer shows where they are. The row keeps their room (the next row closes
-   up to it), so nothing moves when they appear. */
-.actions.mid {
-  margin-top: 0;
-  opacity: 0;
-}
+/* A row whose actions wait out of sight keeps their room; the next row closes up to it, so
+   nothing moves when they appear. */
 .row:has(> .actions.mid) + .row {
-  margin-top: 2px;
-}
-@media (hover: none) {
-  .actions, .actions.mid { opacity: .75; }
-}
-.row:hover .actions,
-.row:focus-within .actions,
-.actions:focus-within,
-.actions.shown {
-  opacity: 1;
-}
-.k-assistant .actions {
-  margin-left: -6px;
-}
-/* Words Dial spoke aloud read as its prose, marked by a quiet speaker in the margin. */
-.spoken {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  column-gap: 8px;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.spoken-mark {
-  display: grid;
-  place-items: center;
-  height: 1.6em;
-  color: var(--text-faint);
-  user-select: none;
-  -webkit-user-select: none;
-}
-.spoken > .actions { grid-column: 2; margin-left: -6px; }
-.act {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-  transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
-}
-.act.save {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: auto;
-  padding: 0 8px;
-  font-size: var(--text-sm);
-}
-.act:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.act.off {
-  opacity: 0.45;
-}
-.error .copy-error {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  color: inherit;
-  opacity: 0.7;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.error .copy-error:hover {
-  opacity: 1;
+  margin-top: var(--space-xxs);
 }
 /* The round button stands in the empty margin beside the column when the window has one, and
    otherwise at the column's right edge, low in the gap above the composer, so it covers the
@@ -1363,93 +987,23 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
   color: var(--text);
   box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--border);
   pointer-events: auto;
-  animation: rise 160ms var(--ease) both;
-  transition: transform 120ms var(--ease), background 120ms var(--ease);
+  animation: rise var(--dur-base) var(--ease) both;
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .jump button.wide {
   display: inline-flex;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   width: auto;
-  padding: 0 14px 0 10px;
+  padding: 0 var(--space-md-lg) 0 var(--space-sm-md);
   border-radius: 999px;
   font-size: var(--text-sm);
-}
-.quote-pop {
-  position: fixed;
-  z-index: 60;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  translate: -50% calc(-100% - 8px);
-  border-radius: 999px;
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-  animation: rise 120ms var(--ease) both;
-}
-.quote-pop button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 10px;
-  border-radius: 999px;
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-.quote-pop button:hover { background: var(--hover); }
-.user-text.clamped {
-  max-height: calc(1.5em * 10);
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
-  mask-image: linear-gradient(to bottom, #000 70%, transparent);
-}
-.more {
-  margin-top: 4px;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-.more:hover { color: var(--text); text-decoration: underline; }
-.row.k-user.flash .bubble { animation: flash 900ms var(--ease); }
-@keyframes flash {
-  0%, 40% { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); }
-  100% { box-shadow: inset 0 0 0 1px var(--border); }
 }
 .jump button:hover {
   background: color-mix(in srgb, var(--raised) 88%, var(--text));
   transform: translateY(-1px);
 }
-.user-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 14.5px;
-}
-.images {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 4px;
-  font-size: var(--text-sm);
-  color: var(--text-faint);
-}
-.aside {
-  margin-bottom: 4px;
-  font-size: var(--text-sm);
-  color: var(--text-faint);
-}
-.inference-stat {
-  margin-left: auto;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-.inference-stat.cache-low {
-  color: var(--warning);
-}
-.abandoned {
-  color: var(--text-faint);
-}
 .alert {
-  padding: 8px 12px;
+  padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--warning) 8%, transparent);
   color: var(--warning);
@@ -1470,105 +1024,17 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
   border-radius: 999px;
   background: color-mix(in srgb, var(--hover) 60%, transparent);
 }
-.error {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--danger) 9%, transparent);
-  color: var(--danger);
-  font-size: var(--text-ui);
-  white-space: pre-wrap;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.error-body {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-}
-.error-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.error span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  padding-top: 2px;
-}
-.error .retry {
-  flex: none;
-  gap: 6px;
-  user-select: none;
-  -webkit-user-select: none;
-}
-/* An Identity's answer: its name above, the resources it drew on below. */
-.id-mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-family: var(--font-label);
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-.id-mark:hover { color: var(--text); }
-.id-mark .glyph { font-size: 13px; color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); letter-spacing: 0; }
-.drew-on {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  font-family: var(--font-label);
-  font-size: 11.5px;
-}
-.drew-label { color: var(--text-faint); }
-.drew-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 220px;
-  padding: 3px 8px;
-  border-radius: 2px;
-  color: var(--text);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 var(--edge) var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  animation: rise 300ms var(--ease) both;
-}
-.drew-chip svg { flex: none; color: var(--text-muted); }
-.drew-chip.read { box-shadow: inset 0 0 0 var(--edge) var(--id-accent), 3px 3px 0 color-mix(in srgb, var(--id-accent) 45%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
-  .row:not(.lazy):last-of-type { animation: transcript-arrive 180ms var(--ease); }
+  .row:not(.lazy):last-of-type { animation: transcript-arrive var(--dur-base) var(--ease); }
   @keyframes transcript-arrive { from { opacity: .6; transform: translateY(3px); } }
   /* New rows rise out of a soft blur; a fold's rows unfold one after another. */
   .row.enter { animation: row-enter 420ms cubic-bezier(.2, .7, .2, 1) both; }
   .summary-enter { animation: row-enter 480ms cubic-bezier(.2, .7, .2, 1) 120ms both; }
-  .row.in-fold { animation: fold-in 260ms var(--ease) both; }
+  .row.in-fold { animation: fold-in var(--dur-slow) var(--ease) both; }
   @keyframes row-enter { from { opacity: 0; transform: translateY(8px); filter: blur(3px); } }
   @keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } }
-  /* The answer being written fades in at its leading edge. */
-  .stream-reveal {
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), rgb(0 0 0 / .25));
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), rgb(0 0 0 / .25));
-  }
 }
-.row.k-work { margin-top: 12px; }
-.row.k-work + .row.in-fold { margin-top: 6px; }
-.row.in-fold { padding-left: 12px; border-left: 1px solid var(--border); margin-top: 8px; }
-@media (prefers-reduced-motion: reduce) {
-  .drew-chip { animation: none; }
-  .actions { transition: none; }
-}
-.chat-move-proposal { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); overflow-wrap: anywhere; }
-.chat-move-proposal p { margin: 0 0 6px; }
+.row.k-work { margin-top: var(--space-md); }
+.row.k-work + .row.in-fold { margin-top: var(--space-xs-sm); }
+.row.in-fold { padding-left: var(--space-md); border-left: 1px solid var(--border); margin-top: var(--space-sm); }
 </style>

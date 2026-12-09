@@ -326,7 +326,7 @@ code {
 }
 .path {
   display: block;
-  margin-top: 4px;
+  margin-top: var(--space-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -335,29 +335,29 @@ code {
   -webkit-user-select: text;
 }
 .restart {
-  margin-top: 8px;
+  margin-top: var(--space-sm);
 }
 .notes {
-  margin-top: 6px;
+  margin-top: var(--space-xs-sm);
   font-size: 12px;
   color: var(--text-faint);
   white-space: pre-wrap;
 }
 .error {
-  margin: 10px 0 0;
+  margin: var(--space-sm-md) 0 0;
   font-size: var(--text-sm);
   color: var(--danger);
   white-space: pre-wrap;
 }
 .log {
-  margin-top: 10px;
+  margin-top: var(--space-sm-md);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
 .log pre {
   max-height: 240px;
   overflow: auto;
-  padding: 10px;
+  padding: var(--space-sm-md);
   border-radius: var(--radius-sm);
   background: var(--surface);
   font: var(--text-xs) / 1.5 var(--font-mono);

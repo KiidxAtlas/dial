@@ -39,3 +39,13 @@ test('records pair with prompts in order, so a repeated prompt without the Ident
   assert.equal(marks.get(1).label, true);
   assert.equal(marks.has(3), false);
 });
+
+test('a known speaker overrides legacy marks without consuming a later matching record', () => {
+  const entries = [
+    { ...user(lead.prompt), identityName: 'Dial' }, said('Default.'),
+    { ...user(lead.prompt), identityName: lead.name }, said('Custom.'),
+  ];
+  const marks = identityMarks(entries, [lead], false);
+  assert.equal(marks.has(1), false);
+  assert.equal(marks.get(3)?.turn.name, lead.name);
+});

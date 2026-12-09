@@ -1,7 +1,61 @@
 use super::*;
 
+#[test]
+fn clear_removes_every_saved_companion_record_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    mind.db
+        .execute_batch(
+            "INSERT INTO tasks (goal, state, result, created, finished) VALUES ('research', 'done', 'report', 1, 2), ('later', 'queued', NULL, 1, NULL);
+         INSERT INTO leads (title, why, state, created) VALUES ('lead', 'why', 'dismissed', 1);
+         INSERT INTO notes (kind, text, created) VALUES ('project', 'something to remember', 1);
+         INSERT INTO proposals (kind, title, detail, state, created) VALUES ('edit', 'proposal', 'detail', 'declined', 1);
+         INSERT INTO episodes (at, text) VALUES (1, 'prior exchange');
+         INSERT INTO delegations (goal, prompt, session_id, state, created, updated) VALUES ('work', 'prompt', 'saved-job', 'removed', 1, 1);
+         INSERT INTO delegation_updates (delegation_id, state, updated) VALUES (1, 'done', 2);
+         INSERT INTO meta VALUES ('held', '1'), ('check_in_at', '100');",
+        )
+        .unwrap();
+    assert_eq!(mind.delegation_session_ids().unwrap(), ["saved-job"]);
+    mind.clear().unwrap();
+    drop(mind);
+
+    let fresh = Mind::open(&path).unwrap();
+    for table in [
+        "tasks",
+        "leads",
+        "notes",
+        "proposals",
+        "episodes",
+        "delegations",
+        "delegation_updates",
+    ] {
+        let count: u32 = fresh
+            .db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    assert_eq!(fresh.meta("held").unwrap(), None);
+    assert_eq!(fresh.check_in_at().unwrap(), None);
+}
+
 fn unknown(_: &Delegation) -> Liveness {
     Liveness::default()
+}
+
+#[test]
+fn companion_protocol_verifies_status_without_reopening_the_handoff() {
+    assert!(PROTOCOL.contains("For `status` and automatic delegation notices"));
+    assert!(PROTOCOL.contains("briefly check it with an offered read-only tool"));
+    assert!(PROTOCOL.contains("Say it is unknown only if checking cannot establish it"));
+    assert!(PROTOCOL.contains("interrupt or redo delegated work"));
+    assert!(PROTOCOL.contains("Return immediately: apart from live progress speech"));
+    assert!(PROTOCOL.contains("do not call tools directly on the handoff turn"));
+    assert!(PROTOCOL.contains("Before tools or a handoff on a user turn"));
 }
 
 #[test]
@@ -716,6 +770,98 @@ fn delegation_state_changes_queue_follow_ups_once() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn approval_and_input_are_not_lost_when_a_job_finishes_before_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    mind.apply(
+        &Plan {
+            delegate: vec![DelegationSpec {
+                goal: "Build".into(),
+                prompt: "Build it".into(),
+            }],
+            ..Plan::default()
+        },
+        100,
+    )
+    .unwrap();
+    let id = mind.start_delegation().unwrap().unwrap().id;
+    for (state, report) in [
+        ("needs_approval", "Approve the fixture"),
+        ("needs_approval", "Approve the fixture"),
+        ("running", ""),
+        ("needs_answer", "Which fixture?"),
+        ("done", "Build passed\nAll checks passed"),
+    ] {
+        mind.update_delegation(id, state, Some(report), 101)
+            .unwrap();
+    }
+    drop(mind);
+    let mut mind = Mind::open(&path).unwrap();
+    let notice = mind.take_delegation_notice(102, unknown).unwrap().unwrap();
+    let approval = notice
+        .facts
+        .iter()
+        .find(|fact| fact["reportedState"] == "needs_approval")
+        .unwrap();
+    assert_eq!(approval["currentState"], "done");
+    let done = notice
+        .facts
+        .iter()
+        .find(|fact| fact["reportedState"] == "done")
+        .unwrap();
+    assert_eq!(done["report"], "Build passed\nAll checks passed");
+    for detail in [
+        "Approve the fixture",
+        "Which fixture?",
+        "Build passed All checks passed",
+    ] {
+        assert_eq!(notice.text.matches(detail).count(), 1, "{}", notice.text);
+    }
+    drop(mind);
+    assert!(
+        Mind::open(&path)
+            .unwrap()
+            .take_delegation_notice(110, unknown)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn notice_cooldown_survives_reopen_without_dropping_the_next_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    mind.apply(
+        &Plan {
+            delegate: vec![DelegationSpec {
+                goal: "Build".into(),
+                prompt: "Build it".into(),
+            }],
+            ..Plan::default()
+        },
+        100,
+    )
+    .unwrap();
+    let id = mind.start_delegation().unwrap().unwrap().id;
+    mind.update_delegation(id, "needs_approval", Some("Review the patch"), 101)
+        .unwrap();
+    assert!(mind.take_delegation_notice(102, unknown).unwrap().is_some());
+    mind.update_delegation(id, "done", Some("Built"), 103)
+        .unwrap();
+    drop(mind);
+
+    let mut mind = Mind::open(&path).unwrap();
+    assert_eq!(mind.delegation_notice_at().unwrap(), Some(107));
+    assert!(mind.take_delegation_notice(106, unknown).unwrap().is_none());
+    assert_eq!(mind.unreported_delegations().unwrap().len(), 1);
+    let notice = mind.take_delegation_notice(107, unknown).unwrap().unwrap();
+    assert!(notice.text.contains("done. Built"));
+    assert!(mind.take_delegation_notice(112, unknown).unwrap().is_none());
 }
 
 #[test]

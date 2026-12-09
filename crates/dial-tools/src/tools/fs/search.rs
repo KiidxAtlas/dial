@@ -2216,6 +2216,14 @@ pub(in crate::tools) fn grep_tool(ws: &Workspace, args: &Value) -> Result<String
                 .next()?
                 .parse::<usize>()
                 .ok()
+        })
+        .or_else(|| {
+            (!found.starts_with("no matches") && !found.contains("[results capped;")).then(|| {
+                found
+                    .lines()
+                    .filter(|line| !line.is_empty() && !line.starts_with('['))
+                    .count()
+            })
         });
     if !matches.is_some_and(|n| (1..=GREP_AUTO_CONTEXT_MATCHES).contains(&n)) {
         return Ok(found);
@@ -2610,8 +2618,10 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
                 .finish(ws, None, &coverage, complete)
                 .ok()
                 .filter(|(text, _)| {
-                    !text.contains("next_cursor=")
+                    !text.contains("\"next_cursor\":")
+                        && !text.contains("next_cursor=")
                         && !text.contains("output size limit")
+                        && !text.contains("context_rows_capped=")
                         && !text.contains("context lines omitted")
                         && text.len() + resolved_note.len() + clamped.len() + auto_note.len()
                             <= MAX_GREP_OUTPUT
@@ -2713,6 +2723,7 @@ fn grep_text(
         if context > 0 && written.is_some_and(|line| from > line + 1) {
             out.push_str("--\n");
         }
+        let before_len = out.len();
         context_rows(&mut out, from, hit);
         out.push_str(&format!("{path}:{}:{}\n", hit + 1, lines[hit]));
         // Context after a match stops before the next match, which is written as its own row.
@@ -2722,16 +2733,23 @@ fn grep_text(
         context_rows(&mut out, hit + 1, until + 1);
         written = Some(until.max(hit));
         if out.len() >= MAX_GREP_OUTPUT {
-            let end = out.floor_char_boundary(MAX_GREP_OUTPUT);
-            out.truncate(end);
-            out.push_str("\n[output capped]\n");
+            if before_len > 0 && position > 0 {
+                // Keep all complete rows prior to this match so cursor resumes cleanly on this hit.
+                out.truncate(before_len);
+                shown = position;
+            } else {
+                let end = out.floor_char_boundary(MAX_GREP_OUTPUT);
+                let cut = out[..end].rfind('\n').map_or(end, |nl| nl + 1);
+                out.truncate(cut);
+                shown = position + 1;
+            }
+            out.push_str("[output capped]\n");
             capped = true;
-            shown = position + 1;
             break;
         }
     }
     if page.is_empty() {
-        out.push_str("No matches.\n");
+        out.push_str("no matches\n");
     } else if capped {
         out.push_str(&format!(
             "[results capped; continue with cursor=\"{}\"]\n",

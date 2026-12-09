@@ -155,13 +155,13 @@ function onGrant(e: Event) {
 .vm-picker {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-sm);
   min-height: 0;
 }
 .head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .head h3 {
   margin: 0;
@@ -178,13 +178,13 @@ function onGrant(e: Event) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .group legend {
   font-size: var(--text-xs);
   color: var(--text-faint);
   padding: 0;
-  margin-bottom: 2px;
+  margin-bottom: var(--space-xxs);
 }
 .group:disabled {
   opacity: 0.6;
@@ -192,7 +192,7 @@ function onGrant(e: Event) {
 .machine {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   font-size: var(--text-sm);
   min-width: 0;
   padding: 3px 4px;
@@ -218,19 +218,19 @@ function onGrant(e: Event) {
   color: var(--text-muted);
 }
 .badge.running + .badge {
-  margin-left: 6px;
+  margin-left: var(--space-xs-sm);
 }
 .start,
 .grant-box {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .grant {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   font-size: var(--text-sm);
 }
 .hint,
@@ -243,15 +243,15 @@ function onGrant(e: Event) {
   color: var(--warning);
 }
 .waiting {
-  padding: 12px;
+  padding: var(--space-md);
 }
 .empty {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .tips {
-  padding-left: 16px;
+  padding-left: var(--space-lg);
 }
 .link {
   align-self: flex-start;
@@ -265,7 +265,7 @@ function onGrant(e: Event) {
 }
 .notices {
   margin: 0;
-  padding-left: 16px;
+  padding-left: var(--space-lg);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -277,15 +277,15 @@ function onGrant(e: Event) {
 .readiness {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 .ready-group ul {
   list-style: none;
-  margin: 2px 0 6px;
+  margin: var(--space-xxs) 0 var(--space-xs-sm);
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .ready-provider {
   font-size: var(--text-xs);
@@ -293,7 +293,7 @@ function onGrant(e: Event) {
 }
 .check {
   display: flex;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   font-size: var(--text-sm);
 }
 .check .mark {
@@ -311,13 +311,13 @@ function onGrant(e: Event) {
 .check-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
   min-width: 0;
   flex: 1;
 }
 .check-line {
   display: flex;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .check-state {
   margin-left: auto;
@@ -325,13 +325,13 @@ function onGrant(e: Event) {
 }
 .error {
   font-size: var(--text-sm);
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   color: var(--danger);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   flex-wrap: wrap;
 }
 </style>

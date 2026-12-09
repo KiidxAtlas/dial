@@ -76,16 +76,16 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
 </template>
 
 <style scoped>
-.modes-list { min-height: 0; max-height: 52vh; overflow: auto; padding: 4px; }
+.modes-list { min-height: 0; max-height: 52vh; overflow: auto; padding: var(--space-xs); }
 .head {
-  padding: 8px 10px 4px;
+  padding: var(--space-sm) var(--space-sm-md) var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   width: 100%;
   padding: 7px 10px;
   border-radius: var(--radius-sm);
@@ -117,7 +117,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
   height: 16px;
   border-radius: 999px;
   background: var(--border-strong);
-  transition: background 140ms var(--ease);
+  transition: background var(--dur-base) var(--ease);
 }
 .switch i {
   position: absolute;
@@ -127,7 +127,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
   height: 12px;
   border-radius: 50%;
   background: var(--text);
-  transition: transform 140ms var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 .switch.on {
   background: var(--accent);
@@ -141,7 +141,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
 .empty,
 .note {
   margin: 0;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }

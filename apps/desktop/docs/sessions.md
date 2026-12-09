@@ -18,7 +18,7 @@ Sessions are grouped, top to bottom. Filed chats appear in their folders instead
 | **Pinned** | Pinned sessions that are idle. |
 | **Chat folders** | Chats you've filed, including working, waiting and pinned chats. |
 | **Recents** | Every other session with messages or a saved draft, newest activity first. When they span more than one age, Recents splits into **Today**, **Yesterday**, **This week** and **Older**. |
-| **New session** | The blank session on screen, until it has a message or a draft. |
+| **New chat** | The blank session on screen, until it has a message or a draft. |
 
 A folder header shows how many of its chats are **Working** or **Needs you**, even when collapsed.
 A working or waiting row says so under its title; the session on screen names its question, the
@@ -26,7 +26,7 @@ approval it asks for, or its current plan step. Within Recents, the order follow
 activity, not attention:
 
 - **Only conversation activity moves a session.** Recents uses the engine's last conversation timestamp, as does `dial -c`. With older engines Desktop preserves the previous position and age group until the message count changes.
-- **Selecting a session never changes Recents.** A blank session shows under **New session**,
+- **Selecting a session never changes Recents.** A blank session shows under **New chat**,
   below Recents, so opening or leaving it does not shift other rows.
 - Titles and pins update in place.
 - Sessions open in another Dial process stay out of Recents and the home screen’s Continue suggestions. Search by title or message to find one intentionally.
@@ -36,7 +36,17 @@ filter titles, or switch to **Messages** to search saved conversations.
 
 Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. Use `/clear`
 to start fresh and move the current chat to **Recently Deleted**, where you can restore it.
-Stop a running chat before clearing it. Companion has its own reset action.
+The Companion header's **+** starts another Companion chat. Open the title dropdown to switch
+between chats for this project or rename one. Names and the selected chat are saved across
+restarts. The sidebar still shows just one **Companion chat** entry, which opens the last
+selected chat. Each chat keeps its own transcript, Identity, research, and delegated work;
+switching does not stop a turn or move a worker's updates to another chat.
+
+In **Companion chat**, `/clear` deletes only the transcript and keeps saved memory, research, and
+delegated work. Right-click **Companion chat** and confirm **Start fresh** to permanently delete
+its transcript and saved history for the selected Companion chat, including memory, research, and delegated
+chat history. Both actions keep Companion open if you’re already viewing it. Stop the current
+Companion turn before clearing; a full reset also requires its background work to be idle.
 New chat does not wait for the current turn to finish; that turn stays in its own chat.
 Deleting the chat on screen opens another chat from the sidebar, including chats in collapsed folders.
 If none remain, Desktop starts a fresh chat. Deleting a background chat leaves the current chat open.
@@ -54,6 +64,8 @@ new replies do not move the bookmark. Neither action stops the turn.
 is off by default. Turn it on to hear replies to typed or spoken prompts in this open chat.
 The microphone works with spoken replies off, and **Read aloud** still plays a single reply on
 request. Other chats and Companion keep their own settings.
+In Companion chat, a spoken acknowledgment appears once, even if the speech tool also reports it.
+Distinct spoken updates still appear separately.
 
 Use **Duplicate** in an idle saved chat’s menu to open a copy of the whole conversation. You can
 duplicate a saved chat while a different chat is working or waiting for an approval; that chat
@@ -67,16 +79,27 @@ before trying again. Only a known older private engine that advertises the previ
 rewind methods uses Desktop’s compatibility path.
 
 Right-click the sidebar background for **New chat** and **New chat folder…**. The folder icon also
-creates a folder. Drop a chat anywhere on a folder, including over chats already in it, or use
+creates a folder. Creating an empty folder exits an active search so the new folder is visible.
+Drop a chat anywhere on a folder, including over chats already in it, or use
 **Move to chat folder…** in the chat’s menu. To remove a chat from its folder, drag it onto the
 **Drop to remove from folder** target on the Chats heading, onto an unfiled chat, or into the
 blank space below the list. Filing or unfiling a working chat does not interrupt its turn.
 Drag a folder by its header and drop it before or after another folder to change the saved order.
 
+Use **Shift-click** to select a range of chats and folders, or **Ctrl-click** (**⌘-click** on Mac)
+to toggle individual rows. **Delete** removes selected folders and moves selected chats to
+**Recently Deleted**. Chats you didn't select are kept, even if their folder is removed.
+
 Right-click a folder (or use its **…** button) to set its **Default Identity**. **New chat in folder**
 files the chat there and starts it with that Identity. Choose **Default Dial** to clear the folder
 default. Changing a default or moving a chat between folders does not change any existing chat’s
 Identity. You can still switch Identities in each chat.
+
+## Choosing a model
+
+In the model picker, switch **Sort models** from **Grouped** to **Newest** to see models with
+provider-reported creation dates first, most recent first. Models without a date stay selectable
+at the end. Search and provider filters still apply.
 
 ## Rich answers in the transcript
 
@@ -142,9 +165,9 @@ saved conversation instead of a blank **Loading conversation…**:
    and Linux); each project keeps up to 200, and permanent deletion removes the copy.
    Desktop keeps only those recent records for the preview. Saving the copy runs in the background.
 2. **If there is no local copy**, a compatible running engine can read recent saved messages
-   without resuming the session. A cache hit skips this request. Once the live transcript is ready,
-   Desktop restores the saved reading position or follows the newest message. Older rows are
-   drawn as you scroll up.
+   without resuming the session. A cache hit skips this request. Chats open at the newest message,
+   both in the preview and when the full conversation arrives. Scroll up to see older messages.
+   Opening a message search result jumps to its match instead.
    The engine reads the journal once for this preview without taking its writer lock.
 
 The preview is read-only: the composer waits, and approvals, questions and the plan appear once

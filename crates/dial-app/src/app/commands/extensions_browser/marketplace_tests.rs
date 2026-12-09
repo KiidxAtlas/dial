@@ -55,3 +55,34 @@ fn skill_install_rejects_path_traversal_before_fetching() {
     assert!(result.is_err());
     assert!(!dir.path().join("skill-packages").exists());
 }
+
+#[test]
+fn skill_catalog_lists_bundled_publishers_without_registries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = config_in(&dir);
+    let layout = layout_for(&config);
+    let listing = catalog_update(&Endpoints::live(), &layout, &config, Tab::Skills, "", 1);
+    for (publisher, source) in [
+        (
+            "Anthropic",
+            "https://github.com/anthropics/skills.git#skills/pdf",
+        ),
+        (
+            "OpenAI",
+            "https://github.com/openai/skills.git#skills/.curated/playwright",
+        ),
+        (
+            "Vercel",
+            "https://github.com/vercel-labs/agent-skills.git#skills/react-best-practices",
+        ),
+    ] {
+        assert!(
+            listing
+                .rows
+                .iter()
+                .any(|row| row.id == source && row.tags[0] == publisher)
+        );
+    }
+    assert!(!listing.more);
+    assert!(packages::list_packages(&layout).unwrap().is_empty());
+}

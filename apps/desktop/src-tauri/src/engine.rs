@@ -291,6 +291,8 @@ pub enum Command {
         muted: Option<bool>,
         client_context: Option<ClientContext>,
         identity_context: Option<IdentityContext>,
+        resolve_voice_identity: bool,
+        wake_word: bool,
     },
     /// Record one utterance and run it as a turn (engines without a session microphone).
     LiveListen {
@@ -629,8 +631,13 @@ impl Command {
                 muted,
                 client_context,
                 identity_context,
+                resolve_voice_identity,
+                wake_word,
             } => {
                 let mut params = json!({"listen":true});
+                if *wake_word {
+                    params["wake_word"] = json!(true);
+                }
                 if let Some(muted) = muted {
                     params["muted"] = json!(muted);
                 }
@@ -642,6 +649,9 @@ impl Command {
                 }
                 if let Some(identity) = identity_context.as_ref() {
                     params["identity_context"] = json!(identity);
+                }
+                if *resolve_voice_identity {
+                    params["resolve_voice_identity"] = json!(true);
                 }
                 (Purpose::LiveStart, "live_start", params)
             }

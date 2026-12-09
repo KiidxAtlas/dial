@@ -18,6 +18,7 @@ use windows_sys::{
         Storage::FileSystem::*,
         System::{
             IO::IO_STATUS_BLOCK,
+            SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
             Threading::{GetCurrentProcess, OpenProcessToken},
         },
     },
@@ -908,36 +909,99 @@ pub(in crate::platform) fn path_owned_by_system(path: &Path) -> io::Result<bool>
 }
 pub(in crate::platform) fn is_owner_only(file: &File) -> io::Result<bool> {
     let (_sd, owner, acl) = security(file)?;
-    let token = current_user()?;
-    let sid = user_sid(&token);
     // An elevated administrator token creates objects owned by its default owner
-    // (BUILTIN\Administrators). The DACL check below still grants access to the current user alone.
+    // (BUILTIN\Administrators). The DACL must still grant access to the current user alone.
     if owner.is_null() || acl.is_null() || !owned_by_token(owner)? {
         return Ok(false);
     }
-    // SAFETY: security returned a valid ACL backed by live _sd and the null case was rejected.
-    for index in 0..unsafe { (*acl).AceCount } as u32 {
+    let token = current_user()?;
+    // SAFETY: _sd retains the ACL returned by GetSecurityInfo and token retains its user SID.
+    unsafe { user_only_dacl(acl, user_sid(&token), false) }
+}
+
+/// Inspect the ACEs without passing a pointer to the first SID DWORD as an entire SID.
+///
+/// # Safety
+/// The caller must keep the non-null Windows-supplied ACL and the valid token SID live.
+unsafe fn user_only_dacl(acl: *mut ACL, sid: PSID, exact: bool) -> io::Result<bool> {
+    const ACL_HEADER_LEN: usize = mem::size_of::<ACL>();
+    const ACE_HEADER_LEN: usize = mem::size_of::<ACE_HEADER>();
+    const SID_OFFSET: usize = mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+    let mut info = ACL_SIZE_INFORMATION::default();
+    // SAFETY: the caller retains the non-null ACL and info is writable, correctly sized storage.
+    if unsafe {
+        GetAclInformation(
+            acl,
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            mem::size_of_val(&info) as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let used = info.AclBytesInUse as usize;
+    // SAFETY: the Windows-supplied ACL begins with its fixed ACL header.
+    let total = unsafe { (*acl).AclSize } as usize;
+    if !(ACL_HEADER_LEN..=total).contains(&used)
+        || info.AceCount as usize > (used - ACL_HEADER_LEN) / ACE_HEADER_LEN
+        || (exact && info.AceCount != 1)
+    {
+        return Ok(false);
+    }
+    // SAFETY: the caller retains the valid token SID; GetLengthSid returns its full byte size.
+    let sid_len = unsafe { GetLengthSid(sid) } as usize;
+    if sid_len == 0 {
+        return Ok(false);
+    }
+    // SAFETY: the valid token SID remains live, initialized and read-only throughout this check.
+    let user_sid = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), sid_len) };
+    for index in 0..info.AceCount {
         let mut raw = ptr::null_mut();
-        // SAFETY: acl remains in live _sd; index is below its AceCount and raw is writable.
-        if unsafe { GetAce(acl, index, &mut raw) } == 0 || raw.is_null() {
+        // SAFETY: the caller retains the ACL, index is below the queried count, and raw is writable.
+        if unsafe { GetAce(acl, index, &mut raw) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: successful GetAce returned an aligned ACE within the valid retained ACL.
-        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
-        match header.AceType {
-            0 => {
-                // SAFETY: AceType 0 identifies ACCESS_ALLOWED_ACE; Windows supplies its
-                // fixed header/mask/SidStart followed by the variable-length valid SID.
-                let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
-                let principal = (&ace.SidStart as *const u32).cast_mut().cast();
-                // SAFETY: principal points to this allow ACE's inline SID; token retains sid,
-                // and _sd retains the ACE throughout the read-only comparison.
-                if unsafe { EqualSid(principal, sid) } == 0 {
+        let Some(remaining) = raw
+            .addr()
+            .checked_sub(acl.addr())
+            .filter(|offset| *offset >= ACL_HEADER_LEN)
+            .and_then(|offset| used.checked_sub(offset))
+        else {
+            return Ok(false);
+        };
+        if raw.is_null()
+            || !raw.addr().is_multiple_of(mem::size_of::<u32>())
+            || remaining < ACE_HEADER_LEN
+        {
+            return Ok(false);
+        }
+        // SAFETY: GetAce returned this pointer; the aligned header fits in the ACL's used region.
+        let header = unsafe { raw.cast::<ACE_HEADER>().read() };
+        let len = header.AceSize as usize;
+        if !(ACE_HEADER_LEN..=remaining).contains(&len)
+            || !len.is_multiple_of(mem::size_of::<u32>())
+        {
+            return Ok(false);
+        }
+        match header.AceType as u32 {
+            ACCESS_ALLOWED_ACE_TYPE if !exact || header.AceFlags == 0 => {
+                if len < SID_OFFSET + sid_len {
+                    return Ok(false);
+                }
+                // SAFETY: the DWORD-aligned ACE is in the live ACL. The checked ACE size holds
+                // this byte range, derived from the whole ACE rather than its first SID DWORD.
+                let principal = unsafe {
+                    std::slice::from_raw_parts(raw.cast::<u8>().add(SID_OFFSET), sid_len)
+                };
+                // A byte match with the valid token SID includes its revision, count and every
+                // subauthority. Any trailing application data in the ACE is not part of the SID.
+                if principal != user_sid {
                     return Ok(false);
                 }
             }
-            1 => {}                // Deny ACEs never widen access.
-            _ => return Ok(false), // Unknown/callback/object ACEs require explicit inspection, fail closed.
+            ACCESS_DENIED_ACE_TYPE if !exact => {} // Deny ACEs never widen access.
+            _ => return Ok(false),                 // Unknown, callback and object ACEs fail closed.
         }
     }
     Ok(true)
@@ -951,28 +1015,14 @@ fn check_private_credential(file: &File) -> io::Result<()> {
     // SAFETY: the descriptor and token retain their returned pointers. Outputs are writable.
     let valid = unsafe {
         !owner.is_null()
+            && !acl.is_null()
             && EqualSid(owner, sid) != 0
             && GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) != 0
             && control & SE_DACL_PROTECTED != 0
-            && !acl.is_null()
-            && (*acl).AceCount == 1
+            && matches!(user_only_dacl(acl, sid, true), Ok(true))
     };
     if valid && file.metadata()?.is_file() && link_count(file)? == 1 {
-        let mut raw = ptr::null_mut();
-        // SAFETY: the retained ACL has exactly one ACE and raw is writable.
-        if unsafe { GetAce(acl, 0, &mut raw) } != 0 && !raw.is_null() {
-            // SAFETY: GetAce returned an aligned ACE header in the retained descriptor.
-            let header = unsafe { &*raw.cast::<ACE_HEADER>() };
-            if header.AceType == 0 && header.AceFlags == 0 {
-                // SAFETY: an access-allowed ACE contains a valid inline SID after its header.
-                let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
-                let principal = (&ace.SidStart as *const u32).cast_mut().cast();
-                // SAFETY: the two SID allocations remain live throughout the comparison.
-                if unsafe { EqualSid(sid, principal) } != 0 {
-                    return Ok(());
-                }
-            }
-        }
+        return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,

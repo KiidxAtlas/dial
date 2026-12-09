@@ -69,20 +69,8 @@ pub fn identities_set_agent_lock(
     Ok(())
 }
 
-#[tauri::command]
-pub fn identities_select(
-    webview: tauri::Webview,
-    app: AppHandle,
-    store: State<'_, Store>,
-    root: String,
-    session: String,
-    id: Option<String>,
-    draft: bool,
-) -> Result<(), String> {
-    crate::app::main_only(&webview, "select a chat Identity")?;
-    store.select(&root, &session, id, draft)?;
+pub(crate) fn selection_changed(app: &AppHandle) {
     let _ = app.emit(super::selection::CHANGED, ());
-    Ok(())
 }
 
 #[tauri::command]

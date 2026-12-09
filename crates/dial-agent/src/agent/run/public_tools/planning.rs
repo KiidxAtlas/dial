@@ -227,8 +227,14 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
         }
     }
     match route.action {
-        "notes_read" | "goal_get" | "goal_resume" | "goal_complete" | "goal_drop" => {
+        "view" | "notes_read" | "goal_get" | "goal_resume" | "goal_complete" | "goal_drop" => {
             parameters["properties"] = json!({});
+        }
+        "create" => {
+            if let Some(props) = parameters["properties"].as_object_mut() {
+                props.retain(|key, _| matches!(key.as_str(), "tasks" | "expected_revision"));
+            }
+            parameters["required"] = json!(["tasks"]);
         }
         "notes_write" => parameters["required"] = json!(["text"]),
         "goal_create" => {

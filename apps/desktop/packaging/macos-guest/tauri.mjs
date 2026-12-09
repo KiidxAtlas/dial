@@ -30,11 +30,11 @@ function localSigningIdentity(name) {
     const matches = [...output.matchAll(/^\s*\d+\) ([0-9A-F]{40}) "(.+)"\s*$/gm)]
         .filter(([, hash, commonName]) => commonName === name || hash === name.toUpperCase());
     if (matches.length > 1) {
-        console.error(`Multiple code-signing identities named '${name}'; set DIAL_LOCAL_SIGNING_IDENTITY to a certificate fingerprint.`);
+        console.error("Multiple code-signing identities match the requested identity; set DIAL_LOCAL_SIGNING_IDENTITY to a certificate fingerprint.");
         process.exit(1);
     }
     if (matches.length === 1) return matches[0][1];
-    console.warn(`No valid code-signing identity '${name}' found; using ad-hoc signing. macOS permissions may reset after rebuilds. See apps/desktop/README.md for local signing setup.`);
+    console.warn("No valid code-signing identity matches the requested identity; using ad-hoc signing. macOS permissions may reset after rebuilds. See apps/desktop/README.md for local signing setup.");
     return "-";
 }
 

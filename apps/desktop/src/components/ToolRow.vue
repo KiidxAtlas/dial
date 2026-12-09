@@ -3,7 +3,7 @@ import { computed } from "vue";
 import type { ToolEntry } from "../types";
 import { toggle, ui } from "../ui";
 import { snapshot } from "../bridge";
-import { addToPrompt, showFile, showPanel } from "../workspace";
+import { addToPrompt, showDiff, showFile } from "../workspace";
 import { relativeTo } from "../paths";
 import { namesFile, rowOutcome } from "../toolFolds";
 import Icon from "./Icon.vue";
@@ -15,10 +15,7 @@ import type { TextMatch } from '../chatFind';
 const props = defineProps<{ tool: ToolEntry; rerun?: boolean; occurrence?: TextMatch }>();
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.tool.key));
 const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
-function openDiff(path: string) {
-  ui.diffPath = path;
-  showPanel("changes");
-}
+const openDiff = showDiff;
 function askAboutFailure() {
   const t = props.tool;
   const detail = t.output?.text || t.progress || t.facts.join("\n");
@@ -115,13 +112,13 @@ const result = computed(() => {
 .head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
-  padding: 4px 10px 4px 8px;
+  padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
-  transition: background 140ms var(--ease);
+  transition: background var(--dur-base) var(--ease);
 }
 .head:hover {
   background: var(--hover);
@@ -188,7 +185,7 @@ const result = computed(() => {
   flex: none;
   color: var(--text-faint);
   opacity: 0.45;
-  transition: opacity 140ms var(--ease), transform 200ms var(--ease);
+  transition: opacity var(--dur-base) var(--ease), transform var(--dur-slow) var(--ease);
 }
 .head:hover .chevron,
 .head:focus-visible .chevron,
@@ -200,8 +197,8 @@ const result = computed(() => {
 }
 .result {
   display: flex;
-  gap: 8px;
-  padding-left: 16px;
+  gap: var(--space-sm);
+  padding-left: var(--space-lg);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -212,25 +209,25 @@ const result = computed(() => {
 .details {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 6px 0 6px 16px;
-  animation: rise 200ms var(--ease) both;
+  gap: var(--space-sm);
+  margin: var(--space-xs-sm) 0 var(--space-xs-sm) var(--space-lg);
+  animation: rise var(--dur-slow) var(--ease) both;
 }
 .tool-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 .tool-actions .btn {
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: 100%;
   font-size: 12px;
 }
 .images {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin: 8px 0 4px 16px;
+  gap: var(--space-sm-md);
+  margin: var(--space-sm) 0 var(--space-xs) var(--space-lg);
 }
 .facts {
   font-size: var(--text-sm);

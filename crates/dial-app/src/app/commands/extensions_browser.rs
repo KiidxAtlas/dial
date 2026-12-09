@@ -128,10 +128,72 @@ pub(crate) fn fetch_catalog(
     panel.attach_catalog(tab, query, listing);
 }
 
+/// Shared starter catalog. Listing these entries never contacts their upstream repositories.
+fn bundled_skills() -> Vec<(String, SkillEntry)> {
+    [
+        (
+            "Anthropic",
+            "anthropics/skills",
+            "skills",
+            &[
+                ("docx", "Create and edit Word documents"),
+                ("pdf", "Read, create and assemble PDFs"),
+                ("pptx", "Create and edit PowerPoint presentations"),
+                ("xlsx", "Create and analyze spreadsheets"),
+            ][..],
+        ),
+        (
+            "OpenAI",
+            "openai/skills",
+            "skills/.curated",
+            &[
+                ("gh-fix-ci", "Investigate failing GitHub Actions checks"),
+                (
+                    "jupyter-notebook",
+                    "Build notebooks for experiments and tutorials",
+                ),
+                ("playwright", "Automate and test browser interactions"),
+            ][..],
+        ),
+        (
+            "Vercel",
+            "vercel-labs/agent-skills",
+            "skills",
+            &[
+                (
+                    "composition-patterns",
+                    "Design reusable React component APIs",
+                ),
+                (
+                    "react-best-practices",
+                    "Review React and Next.js performance",
+                ),
+                (
+                    "web-design-guidelines",
+                    "Review interfaces for usability and accessibility",
+                ),
+            ][..],
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(publisher, repo, path, entries)| {
+        entries.iter().map(move |&(name, description)| {
+            (
+                publisher.into(),
+                SkillEntry {
+                    name: name.into(),
+                    description: description.into(),
+                    url: format!("https://github.com/{repo}.git#{path}/{name}"),
+                },
+            )
+        })
+    })
+    .collect()
+}
+
 fn skill_rows(layout: &Layout) -> Vec<Row> {
-    let installed = packages::list_packages(layout).unwrap_or_default();
-    let mut taken = installed_skill_names(&installed);
-    let mut rows: Vec<Row> = installed
+    packages::list_packages(layout)
+        .unwrap_or_default()
         .into_iter()
         .map(|package| {
             let source = package.source.spec();
@@ -151,9 +213,7 @@ fn skill_rows(layout: &Layout) -> Vec<Row> {
                 ],
             }
         })
-        .collect();
-    rows.extend(available_skills(Vec::new(), &mut taken));
-    rows
+        .collect()
 }
 
 /// Installed skill package names and the skill names they provide. Available skills with these
@@ -682,19 +742,19 @@ fn catalog_update(
         Tab::Skills => {
             let installed = packages::list_packages(layout).unwrap_or_default();
             let mut taken = installed_skill_names(&installed);
-            let mut found = Vec::new();
+            let mut found = bundled_skills();
             let mut notices = Vec::new();
             for (name, url) in &config.skills.registries {
                 match packages::registry::fetch_index(url) {
                     Ok(entries) => {
                         found.extend(entries.into_iter().map(|entry| (name.clone(), entry)))
                     }
-                    Err(error) => notices.push(format!("{name}: {error:#}")),
+                    Err(_) => notices.push(name.clone()),
                 }
             }
             let rows = available_skills(found, &mut taken);
             let mut message = format!(
-                "{} skills from marketplaces and skill registries · installed skills are hidden",
+                "{} skills from bundled catalogs and configured registries · installed skills are hidden",
                 rows.len()
             );
             if !notices.is_empty() {

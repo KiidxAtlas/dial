@@ -1069,6 +1069,7 @@ pub fn schema() -> Value {
             "description": "Plan long work once. Use 1-based indices. done closes the active step and starts the next. Before acting on a late dependency, use record_finding with the completed step's index, finding, evidence and tasks:[{content: next action}]. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
             "parameters": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "op": {"type": "string", "enum": ["set", "append", "start", "done", "drop", "block", "view", "state_view", "state_update", "state_patch", "record_finding"]},
                     "tasks": {

@@ -313,6 +313,29 @@ impl Tool for McpTool {
         })
     }
 
+    fn readiness(
+        &self,
+        _config: &crate::config::types::Config,
+    ) -> crate::tools::surface::catalog::Readiness {
+        let health = self.session.health();
+        if health.connection == crate::runtime::integration::ConnectionHealth::Connected
+            && health.catalog == crate::runtime::integration::CatalogFreshness::Fresh
+        {
+            if self.read_only_hint() {
+                crate::tools::surface::catalog::Readiness::Ready
+            } else {
+                crate::tools::surface::catalog::Readiness::ApprovalRequired {
+                    reason: format!(
+                        "MCP tool `{}` on server `{}` requires approval",
+                        self.remote.name, self.server
+                    ),
+                }
+            }
+        } else {
+            crate::tools::surface::catalog::Readiness::Unknown
+        }
+    }
+
     fn needs_approval(&self, _args: &Value) -> bool {
         !self.remote.read_only_hint || !self.session.catalog_current()
     }
@@ -554,6 +577,25 @@ impl Tool for McpSurface {
                 "parameters": parameters,
             }
         })
+    }
+
+    fn readiness(
+        &self,
+        _config: &crate::config::types::Config,
+    ) -> crate::tools::surface::catalog::Readiness {
+        let health = self.session.health();
+        if health.connection == crate::runtime::integration::ConnectionHealth::Connected
+            && health.catalog == crate::runtime::integration::CatalogFreshness::Fresh
+        {
+            crate::tools::surface::catalog::Readiness::ApprovalRequired {
+                reason: format!(
+                    "MCP context access on server `{}` requires approval",
+                    self.server
+                ),
+            }
+        } else {
+            crate::tools::surface::catalog::Readiness::Unknown
+        }
     }
 
     fn needs_approval(&self, _args: &Value) -> bool {

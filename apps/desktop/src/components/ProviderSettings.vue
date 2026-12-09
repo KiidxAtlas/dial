@@ -458,13 +458,13 @@ async function removeEndpoint(p: { id: string; label: string }) {
 
 <style scoped>
 /* Inputs and selects use the shared .s-input / .s-select (settings.css). */
-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 .grow { flex: 1; }
-.endpoint { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px 12px; width: 100%; }
-.endpoint label { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--text-muted); }
-.endpoint label.check { flex-direction: row; align-items: center; gap: 6px; }
+.endpoint { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-sm-md) var(--space-md); width: 100%; }
+.endpoint label { display: flex; flex-direction: column; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
+.endpoint label.check { flex-direction: row; align-items: center; gap: var(--space-xs-sm); }
 .endpoint .wide { grid-column: 1 / -1; }
-.endpoint .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.endpoint .actions { display: flex; justify-content: flex-end; gap: var(--space-sm); }
 .endpoint .s-input, .endpoint .s-select { width: 100%; max-width: 100%; }
 .mono { font-family: var(--font-mono); }
 .s-warn { font-size: var(--text-sm); color: var(--warning); }

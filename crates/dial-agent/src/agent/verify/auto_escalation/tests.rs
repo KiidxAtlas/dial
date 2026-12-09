@@ -139,7 +139,10 @@ fn automatic_call_follows_the_escalate_approval_decision() {
         arguments: json!({"goal": "g"}),
         malformed_arguments: false,
     };
-    let root = std::path::Path::new("/p");
+    let root = (
+        std::path::Path::new("/p"),
+        dial_tools::tools::exec::shell::ShellPolicy::Bash,
+    );
     let mut rules = Vec::new();
     // A user denial and a read-only policy both refuse, so the coach model is never called.
     let mut ui = Deny(0);

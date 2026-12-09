@@ -337,7 +337,15 @@ impl Agent<'_> {
             // (grammar compilation, unsupported `response_format`) must not end the session: drop
             // the aid for this turn and resend an ordinary request.
             Err(error) if sent.repairing && !self.hermetic => {
-                turn.repair.reject();
+                if let Some(reason) = turn.repair.reject() {
+                    turn.notices
+                        .push_protocol(crate::agent::prompts::recovery::notice(
+                            "tool_contract",
+                            &format!(
+                                "{reason}. Fix the arguments to match the offered schema and retry."
+                            ),
+                        ));
+                }
                 self.record(
                     sent.step,
                     "constrained_repair",

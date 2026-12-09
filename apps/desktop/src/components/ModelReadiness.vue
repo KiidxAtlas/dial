@@ -29,7 +29,7 @@ const evidenceLabel = computed(() => readiness.value?.evidence === 'probe' ? 'Ve
 
 <style scoped>
 .model-readiness { display: grid; gap: 5px; justify-items: start; margin-top: 5px; color: var(--text-muted); overflow-wrap: anywhere; }
-.readiness-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.readiness-chips { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
 .role-chip { display: inline-block; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1px 5px; font-size: var(--text-xs); }
 .role-chip.ready { color: var(--text); }
 .role-chip.needs_setup { color: var(--danger); }

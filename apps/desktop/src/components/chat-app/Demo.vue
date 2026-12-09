@@ -34,7 +34,7 @@ const srcdoc = computed(() => running.value && !isTauri()
 </template>
 
 <style scoped>
-.demo { padding: 8px 16px 14px; }
+.demo { padding: var(--space-sm) var(--space-lg) var(--space-md-lg); }
 p { color: var(--text-muted); font-size: var(--text-sm); }
-iframe { display: block; width: 100%; height: min(360px, 60vh); margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: white; color-scheme: light; }
+iframe { display: block; width: 100%; height: min(360px, 60vh); margin-top: var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-md); background: white; color-scheme: light; }
 </style>

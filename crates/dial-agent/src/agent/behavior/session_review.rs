@@ -60,8 +60,8 @@ fn excerpt(text: &str) -> String {
 pub(in crate::agent) fn selector(call: &crate::llm::ToolCall) -> Option<String> {
     let field = match call.name.as_str() {
         "read" => "path",
-        "search" if call.arguments["query"].is_string() => "query",
-        "search" => "pattern",
+        "search" | "find" if call.arguments["query"].is_string() => "query",
+        "search" | "grep" | "glob" | "find" => "pattern",
         _ => return None,
     };
     let value = call.arguments[field].as_str()?;

@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "vue";
 import type { Change, OpenSnapshot, ToolEntry } from "../types";
 import { openMenu, ui, type InspectorTab } from "../ui";
-import { addToPrompt, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showPanel } from "../workspace";
+import { addToPrompt, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showPanel, workspace } from "../workspace";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
 import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
 import { queuedRefresh } from "../queuedRefresh";
@@ -24,6 +24,7 @@ import ActivityWatch from './ActivityWatch.vue';
 import ActivityOutcome from './ActivityOutcome.vue';
 import SessionReview from './SessionReview.vue';
 import { toolFiles } from "../toolFolds";
+import { codeParts } from "../codeParts";
 
 const props = defineProps<{ snap: OpenSnapshot; open: boolean }>();
 
@@ -355,10 +356,13 @@ watch(workspaceChange, ({ root }) => {
 });
 /** Session-touched files; those git no longer reports as changed (committed or reverted) last. */
 const sessionPath = (c: Change) => (c.dir + c.name).replaceAll("\\", "/");
-/** Without a repository, Dial's checkpoints for this chat are what the file is compared with. */
-const checkpointScope = computed(() => {
+const canCompareGit = computed(() => {
   const path = ui.diffPath && relativeTo(props.snap.workspace.root, ui.diffPath);
-  if (gitRepo.value || !props.snap.sessionId || (path && inNestedRepo(path, nestedRepos.value))) return null;
+  return gitRepo.value || !!(path && inNestedRepo(path, nestedRepos.value));
+});
+/** An explicit turn review uses its checkpoint regardless of Git status. */
+const checkpointScope = computed(() => {
+  if (!props.snap.sessionId || (ui.diffTurn === null && canCompareGit.value)) return null;
   return { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
 });
 const rows = computed(() => changeRows(props.snap.changes, sessionPath, gitFiles.value, gitRepo.value, nestedRepos.value));
@@ -427,13 +431,6 @@ function taskClass(status: string) {
   return status;
 }
 
-/** `text` split on backticks: odd parts were code spans. An unmatched backtick stays literal. */
-function codeParts(text: string): { text: string; code: boolean }[] {
-  const parts = text.split("`");
-  if (parts.length % 2 === 0) return [{ text, code: false }];
-  return parts.map((part, i) => ({ text: part, code: i % 2 === 1 })).filter((p) => p.text);
-}
-
 /** Drag the left edge to resize. */
 function startResize(event: PointerEvent) {
   event.preventDefault();
@@ -496,10 +493,10 @@ function resizeByKey(event: KeyboardEvent) {
         v-for="tab in toolTabs"
         :key="tab.id"
         class="tool"
-        :title="hints[tab.id] ? `${tab.label} (${hints[tab.id]})` : tab.label"
-        :aria-label="tab.label"
+        :title="tab.id === 'browser' && workspace.agentBrowserUnseen ? 'Browser: Dial used it' : hints[tab.id] ? `${tab.label} (${hints[tab.id]})` : tab.label"
+        :aria-label="tab.id === 'browser' && workspace.agentBrowserUnseen ? 'Browser, Dial used it' : tab.label"
         :aria-pressed="ui.inspectorTab === tab.id"
-        :class="{ active: ui.inspectorTab === tab.id }"
+        :class="{ active: ui.inspectorTab === tab.id, 'agent-used': tab.id === 'browser' && workspace.agentBrowserUnseen }"
         @click="showPanel(tab.id)"
       >
         <Icon :name="tab.icon" :size="15" />
@@ -522,8 +519,9 @@ function resizeByKey(event: KeyboardEvent) {
       <DiffPane
         :path="ui.diffPath" :root="snap.workspace.root" :expanded="expanded"
         :revision="diffFiles[fileIndex]?.revision"
-        :position="fileIndex < 0 ? null : { index: fileIndex, total: diffFiles.length }"
-        :session="checkpointScope"
+        :position="ui.diffTurn !== null || fileIndex < 0 ? null : { index: fileIndex, total: diffFiles.length }"
+        :session="checkpointScope" :turn="ui.diffTurn" :can-compare-git="canCompareGit"
+        @compare-git="ui.diffTurn = null"
         @back="ui.diffPath = null" @expand="toggleExpanded" @move="moveFile"
       />
     </div>
@@ -544,7 +542,7 @@ function resizeByKey(event: KeyboardEvent) {
           <ul class="tasks">
             <li v-for="(task, i) in snap.plan" :key="i" :class="taskClass(task.status)">
               <span class="mark">
-                <Icon v-if="task.status === 'completed'" name="check" :size="14" />
+                <Icon v-if="task.status === 'completed'" name="check" :size="11" />
                 <span v-else-if="task.status === 'in_progress'" class="spinner" />
                 <Icon v-else-if="taskClass(task.status) === 'dropped'" name="cross" :size="14" />
               </span>
@@ -830,7 +828,7 @@ function resizeByKey(event: KeyboardEvent) {
   background: var(--sidebar);
   border-left: 1px solid var(--border);
   padding: 0 var(--space-lg) var(--space-md);
-  transition: width 160ms var(--ease);
+  transition: width var(--dur-base) var(--ease);
 }
 .inspector.wide-review {
   width: min(68%, calc(100% - 320px));
@@ -875,7 +873,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .tabs {
   display: flex;
-  gap: 2px;
+  gap: var(--space-xxs);
   height: 32px;
   flex: none;
   container-type: inline-size;
@@ -883,15 +881,15 @@ function resizeByKey(event: KeyboardEvent) {
 .tabs button {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
+  gap: var(--space-xs-sm);
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
   color: var(--text-faint);
   white-space: nowrap;
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .tabs button:hover {
   color: var(--text);
@@ -912,6 +910,19 @@ function resizeByKey(event: KeyboardEvent) {
 .tabs button.tool.active {
   box-shadow: none;
 }
+/* Dial used the browser while another panel showed: its icon takes the accent until opened. */
+.tabs button.tool.agent-used {
+  color: var(--accent);
+  animation: agent-used 900ms var(--ease) 1;
+}
+@keyframes agent-used {
+  0% { color: inherit; box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  60% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
+  100% { color: var(--accent); box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tabs button.tool.agent-used { animation: none; }
+}
 /* The open tool is named beside its icon when the bar has room, as a panel from the menu is.
    In a bar too narrow for both, a menu panel's name stands in for the menu's dots and the
    icons sit a little closer, instead of the name running over the icons beside it. */
@@ -919,7 +930,7 @@ function resizeByKey(event: KeyboardEvent) {
 .tabs .tool.active .more-icon { display: none; }
 .tabs:has(.tool.active .more-icon) button.tool {
   min-width: 26px;
-  padding: 0 4px;
+  padding: 0 var(--space-xs);
 }
 @container (min-width: 320px) {
   .tabs .tool .name,
@@ -934,7 +945,7 @@ function resizeByKey(event: KeyboardEvent) {
 .tabs .menu-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 300px) {
   .tabs { gap: 0; }
-  .tabs > button:not(.tool) { padding: 0 6px; gap: 4px; }
+  .tabs > button:not(.tool) { padding: 0 var(--space-xs-sm); gap: var(--space-xs); }
 }
 .badge {
   font-size: var(--text-xs);
@@ -955,14 +966,14 @@ function resizeByKey(event: KeyboardEvent) {
   overflow-y: auto;
   padding-top: var(--space-lg);
   margin: 0 -8px;
-  padding-right: 8px;
-  padding-left: 8px;
+  padding-right: var(--space-sm);
+  padding-left: var(--space-sm);
 }
 .empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   margin-top: var(--space-xl);
   text-align: center;
 }
@@ -978,7 +989,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: var(--space-sm);
 }
 .faint {
   font-size: var(--text-sm);
@@ -991,9 +1002,11 @@ function resizeByKey(event: KeyboardEvent) {
   overflow: hidden;
   margin-bottom: var(--space-md);
 }
-.progress-head { gap: 12px; margin-bottom: var(--space-md); }
+.progress-head { gap: var(--space-md); margin-bottom: var(--space-md); }
 .progress-head .bar { flex: 1; margin-bottom: 0; }
 .progress-head .faint { flex: none; }
+/* Green means done here and in the plan card of the conversation. */
+.progress-head .bar span { background: var(--success); }
 .bar span {
   display: block;
   height: 100%;
@@ -1007,11 +1020,11 @@ function resizeByKey(event: KeyboardEvent) {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 .tasks li {
   display: flex;
-  gap: 10px;
+  gap: var(--space-sm-md);
   font-size: var(--text-ui);
   line-height: 1.45;
   color: var(--text-muted);
@@ -1028,7 +1041,8 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .completed .mark {
   border: none;
-  color: var(--success);
+  background: var(--success);
+  color: var(--bg);
 }
 .in_progress .mark {
   border: none;
@@ -1056,7 +1070,7 @@ function resizeByKey(event: KeyboardEvent) {
 .file-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   margin: 0 -8px;
 }
 .file-row .stage {
@@ -1077,7 +1091,7 @@ function resizeByKey(event: KeyboardEvent) {
   border: 1.4px solid color-mix(in srgb, var(--text-faint) 80%, transparent);
   border-radius: 4px;
   cursor: pointer;
-  transition: background 120ms var(--ease), border-color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .stage input:hover:not(:disabled) { border-color: var(--text-muted); }
 .stage input:checked,
@@ -1104,10 +1118,10 @@ function resizeByKey(event: KeyboardEvent) {
 .file {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   flex: 1;
   min-width: 0;
-  padding: 6px 8px 6px 4px;
+  padding: var(--space-xs-sm) var(--space-sm) var(--space-xs-sm) var(--space-xs);
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   text-align: left;
@@ -1119,28 +1133,28 @@ function resizeByKey(event: KeyboardEvent) {
 .git-tools {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-sm);
   margin-top: var(--space-md);
   padding-top: var(--space-md);
   border-top: 1px solid var(--border);
 }
-.git-tools { gap: 2px; }
-.git-tools .section-label { margin-bottom: 4px; }
-.git-tools .file { padding-left: 8px; }
+.git-tools { gap: var(--space-xxs); }
+.git-tools .section-label { margin-bottom: var(--space-xs); }
+.git-tools .file { padding-left: var(--space-sm); }
 .nested-changes,
 .nested-repos {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
   margin-top: var(--space-md);
   padding-top: var(--space-md);
   border-top: 1px solid var(--border);
 }
-.nested-changes > .head { margin-bottom: 4px; }
+.nested-changes > .head { margin-bottom: var(--space-xs); }
 .nested-group > summary {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   min-width: 0;
   margin: 0 -8px;
   padding: 5px 8px;
@@ -1153,7 +1167,7 @@ function resizeByKey(event: KeyboardEvent) {
 .nested-group > summary::-webkit-details-marker { display: none; }
 .nested-group > summary:hover { background: var(--hover); color: var(--text); }
 .nested-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.nested-chevron { flex: none; transition: transform 120ms var(--ease); }
+.nested-chevron { flex: none; transition: transform var(--dur-fast) var(--ease); }
 .nested-group[open] > summary .nested-chevron { transform: rotate(90deg); }
 .nested-count { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 .nested-open {
@@ -1167,7 +1181,7 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text-faint);
 }
 .nested-open:hover { background: var(--hover); color: var(--text); }
-.nested-repos > p { margin: 0 0 4px; line-height: 1.45; }
+.nested-repos > p { margin: 0 0 var(--space-xs); line-height: 1.45; }
 @media (prefers-reduced-motion: reduce) { .nested-chevron { transition: none; } }
 /* The branch bar heads the Changes panel: the context for every file and commit below it. */
 .git-bar.top {
@@ -1181,7 +1195,7 @@ function resizeByKey(event: KeyboardEvent) {
 /* The list's own stage box lines up with the boxes on its rows. */
 .files-head {
   justify-content: flex-start;
-  gap: 4px;
+  gap: var(--space-xs);
   margin-left: -8px;
 }
 .files-head .stage {
@@ -1192,13 +1206,13 @@ function resizeByKey(event: KeyboardEvent) {
   place-items: center;
 }
 .files-head .section-label { flex: none; white-space: nowrap; }
-.files-head > .section-label:first-child { margin-left: 8px; }
+.files-head > .section-label:first-child { margin-left: var(--space-sm); }
 .files-head .head-link { flex: none; }
 .files-head .head-link { margin-left: auto; }
 .git-bar-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   min-width: 0;
 }
 .git-branch-select,
@@ -1210,12 +1224,12 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .git-branch-select {
   height: 28px;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
 }
 .git-bar .btn {
   flex: none;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   font-size: var(--text-sm);
 }
 /* Sync and stash: one joined control strip, so four peers don't read as four primary actions. */
@@ -1230,12 +1244,12 @@ function resizeByKey(event: KeyboardEvent) {
 .git-actions button {
   flex: 1 1 auto;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   background: var(--sidebar);
   color: var(--text-muted);
   font-size: var(--text-sm);
   font-weight: 500;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .git-actions button:first-child { border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px); }
 .git-actions button:last-child { border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0; }
@@ -1258,7 +1272,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
+  gap: var(--space-xs-sm) var(--space-sm);
 }
 .commit-head { min-height: 24px; }
 .commit-head .s-link {
@@ -1273,14 +1287,14 @@ function resizeByKey(event: KeyboardEvent) {
 .commit-foot > .btn:last-child { margin-left: auto; }
 .commit-warning { margin: 0; font-size: var(--text-xs); }
 .staged-paths { overflow: auto; max-height: 12rem; padding-left: 1.4rem; overflow-wrap: anywhere; font-size: var(--text-sm); }
-.author { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.author { display: flex; flex-direction: column; gap: var(--space-xs-sm); padding: var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--text-sm); }
 .author .s-input { width: 100%; max-width: 100%; }
-.author-scope { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.author-scope { display: flex; align-items: center; gap: var(--space-xs-sm); min-height: 24px; }
 .commit-message {
   width: 100%;
   min-height: 44px;
   resize: vertical;
-  padding: 6px 8px;
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -1310,14 +1324,14 @@ function resizeByKey(event: KeyboardEvent) {
   line-height: 1.4;
 }
 .rosters { margin-top: var(--space-lg); }
-.tools-head { margin-top: var(--space-md); gap: 8px; }
+.tools-head { margin-top: var(--space-md); gap: var(--space-sm); }
 .tools-head .section-label { flex: none; white-space: nowrap; }
 /* The counts sit on the section's own line: a summary, not three tiles. */
 .stats {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 4px 10px;
+  gap: var(--space-xs) var(--space-sm-md);
   min-width: 0;
 }
 .stat {
@@ -1331,7 +1345,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .stat.bad-text { color: var(--danger); }
 /* A new panel settles in rather than snapping. */
-.body { animation: panel-in 160ms var(--ease) both; }
+.body { animation: panel-in var(--dur-base) var(--ease) both; }
 @keyframes panel-in {
   from { opacity: 0; transform: translateY(3px); }
 }
@@ -1358,15 +1372,15 @@ function resizeByKey(event: KeyboardEvent) {
 .activity {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   width: calc(100% + 16px);
   height: 28px;
   margin: 0 -8px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   text-align: left;
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .activity:hover {
   background: var(--hover);
@@ -1375,12 +1389,12 @@ function resizeByKey(event: KeyboardEvent) {
   white-space: nowrap;
 }
 .more {
-  margin-top: 6px;
+  margin-top: var(--space-xs-sm);
 }
 .change-stat {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   flex: none;
   font-size: var(--text-xs);
   white-space: nowrap;

@@ -285,8 +285,9 @@ impl Agent<'_> {
         use crate::agent::behavior::session_review::{Live, ReasoningNudge, carried};
         let review_base = self.session_review.clone();
         let review_session = self.session.id().to_owned();
+        const MAX_REVIEW_RESTARTS: u8 = 3;
         let review_restart_eligible = !repairing
-            && !turn.review_restarted
+            && turn.review_restarts < MAX_REVIEW_RESTARTS
             && !self.preserved_thinking_route()
             && backend.allows_inference_restart();
         // A request already carrying a review gets to finish without another redirect.
@@ -574,13 +575,13 @@ impl Agent<'_> {
                 .map(ControlFlow::Break);
         }
         if let Some(nudge) = review_nudge.filter(|_| !interrupted) {
-            turn.review_restarted = true;
+            turn.review_restarts = turn.review_restarts.saturating_add(1);
             turn.review_restart_evidence = Some((
                 nudge,
                 review.stream.longest_excerpt().to_owned(),
                 advisor_action,
             ));
-            // This is Dial's own one-shot redirect, not a model failure or an extra work step.
+            // This is Dial's own bounded redirect, not a model failure or an extra work step.
             turn.budget.give_back();
             return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
         }

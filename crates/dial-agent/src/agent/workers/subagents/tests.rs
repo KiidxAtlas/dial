@@ -1402,7 +1402,7 @@ fn batch_controller_cancellation_reports_final_reason_and_rolls_back_grant() {
                 malformed_arguments: false,
             },
             summary: "write".into(),
-            needs_approval: true,
+            needs_approval: (true, approval::ShellPolicy::Bash),
             provenance,
             cancel: cancel.clone(),
             reply,
@@ -1631,8 +1631,13 @@ fn recovered_safe_reads_prompt_through_direct_and_remote_approval_owners() {
                     let call = &call;
                     let interrupt = interrupt.clone();
                     let worker = scope.spawn(move || {
-                        Remote(tx, None, 0, interrupt)
-                            .authorize_from(call, "read", false, provenance, &cancel)
+                        Remote(tx, None, 0, interrupt).authorize_from(
+                            call,
+                            "read",
+                            (false, approval::ShellPolicy::Bash),
+                            provenance,
+                            &cancel,
+                        )
                     });
                     pump_messages(&rx, env, &[], &mut direct, &mut []);
                     assert!(worker.join().unwrap().is_ok());
@@ -1640,7 +1645,13 @@ fn recovered_safe_reads_prompt_through_direct_and_remote_approval_owners() {
             } else {
                 assert!(
                     direct
-                        .authorize_from(&call, "read", false, provenance, &cancel)
+                        .authorize_from(
+                            &call,
+                            "read",
+                            (false, approval::ShellPolicy::Bash),
+                            provenance,
+                            &cancel
+                        )
                         .is_ok()
                 );
             }

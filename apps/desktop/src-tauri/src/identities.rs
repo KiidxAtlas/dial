@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Emitter};
 
 mod actions;
+mod address;
+pub(crate) use address::address_voice;
 pub(crate) mod agent;
 mod commands;
 pub mod fetch;
@@ -103,6 +105,8 @@ pub struct IdentityDef {
     pub links: Vec<IdentityLink>,
     pub docs: Vec<IdentityDoc>,
     pub actions: Vec<IdentityAction>,
+    /// Workspace root this Identity is listed in; empty lists it in every project.
+    pub project: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -119,6 +123,7 @@ pub struct IdentitySummary {
     pub file_count: usize,
     pub link_count: usize,
     pub doc_count: usize,
+    pub project: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -155,6 +160,8 @@ pub struct MetaPatch {
     pub icon: Option<String>,
     pub accent: Option<String>,
     pub agents_md: Option<String>,
+    /// Workspace root to list the Identity in only; an empty string lists it everywhere.
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -488,6 +495,7 @@ impl Store {
                 file_count: def.files.len(),
                 link_count: def.links.len(),
                 doc_count: def.docs.len(),
+                project: def.project,
             });
         }
         summaries.sort_by(|a, b| {
@@ -568,6 +576,7 @@ impl Store {
             links: Vec::new(),
             docs: Vec::new(),
             actions: Vec::new(),
+            project: String::new(),
         };
         let dir = root.join(&id);
         fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
@@ -649,6 +658,13 @@ impl Store {
             } else {
                 write_atomic(&path, trimmed.as_bytes())?;
             }
+        }
+        if let Some(project) = patch.project {
+            let project = project.trim();
+            if project.len() > 4096 || (!project.is_empty() && !Path::new(project).is_absolute()) {
+                return Err("A project must be an absolute folder path".into());
+            }
+            def.project = project.to_owned();
         }
         def.updated = now_ms();
         self.write_def(&dir, &mut def)?;

@@ -92,10 +92,10 @@ const leads = (unit: string | undefined) => !!unit && /^[$€£¥₹₩₽]$/.te
 </template>
 
 <style scoped>
-.calc { padding: 8px 16px 16px; }
-.inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 20px; }
+.calc { padding: var(--space-sm) var(--space-lg) var(--space-lg); }
+.inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-md-lg) var(--space-lg-xl); }
 .input { display: grid; gap: 7px; align-content: start; }
-.label { display: flex; justify-content: space-between; gap: 8px; font-size: var(--text-sm); color: var(--text-muted); }
+.label { display: flex; justify-content: space-between; gap: var(--space-sm); font-size: var(--text-sm); color: var(--text-muted); }
 .value small, .result small { margin-left: 0.25em; font-weight: 400; color: var(--text-faint); }
 .value { font: 500 var(--text-sm) / 1.4 var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
 .type-number .number span { flex: none; }
@@ -124,11 +124,11 @@ input[type="range"]::-webkit-slider-thumb {
 }
 input[type="range"]:focus-visible { outline: none; }
 input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--accent); }
-.number { display: flex; align-items: center; gap: 8px; color: var(--text-faint); font: var(--text-sm) / 1 var(--font-mono); }
+.number { display: flex; align-items: center; gap: var(--space-sm); color: var(--text-faint); font: var(--text-sm) / 1 var(--font-mono); }
 .number input {
   width: 100%;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--hover);
@@ -136,24 +136,24 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
   font: inherit;
 }
 .number input:focus { outline: none; border-color: var(--accent); }
-.segments { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
-.segments button { flex: 1 0 auto; padding: 4px 10px; border-radius: var(--radius-sm); font: 500 var(--text-xs) / 1.4 var(--font-mono); color: var(--text-muted); }
+.segments { display: flex; flex-wrap: wrap; gap: var(--space-xxs); padding: 3px; border-radius: var(--radius-md); background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
+.segments button { flex: 1 0 auto; padding: var(--space-xs) var(--space-sm-md); border-radius: var(--radius-sm); font: 500 var(--text-xs) / 1.4 var(--font-mono); color: var(--text-muted); }
 .segments button:hover { color: var(--text); }
 .segments button.on { color: var(--on-accent); background: var(--accent); }
-.switch { position: relative; width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); transition: background 0.15s var(--ease); }
-.switch span { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-strong); transition: transform 0.15s var(--ease); }
+.switch { position: relative; width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); transition: background var(--dur-base) var(--ease); }
+.switch span { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-strong); transition: transform var(--dur-base) var(--ease); }
 .switch[aria-checked="true"] { background: var(--accent); }
 .switch[aria-checked="true"] span { transform: translateX(14px); }
 .outputs {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
-  margin-top: 16px;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
 }
 .output {
   display: grid;
-  gap: 4px;
-  padding: 10px 12px;
+  gap: var(--space-xs);
+  padding: var(--space-sm-md) var(--space-md);
   border-radius: var(--radius-md);
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--border);

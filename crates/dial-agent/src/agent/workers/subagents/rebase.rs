@@ -113,7 +113,7 @@ impl Approver for Rebase<'_> {
         self.authorize_from(
             call,
             summary,
-            needs_approval,
+            (needs_approval, approval::ShellPolicy::Opaque),
             approval::CallProvenance::Structured,
             cancel,
         )
@@ -122,7 +122,7 @@ impl Approver for Rebase<'_> {
         &mut self,
         call: &ToolCall,
         summary: &str,
-        needs_approval: bool,
+        needs_approval: (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {

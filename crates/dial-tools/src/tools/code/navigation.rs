@@ -87,18 +87,18 @@ impl Tool for Find {
     fn schema(&self) -> Value {
         tool_schema(
             "find",
-            "Locate code by behavior (default), exact text, or path words. Rows show matching source. Complete numbered excerpts count as reads and can support edits; path results are names only. Use `search` action=text for known identifiers.",
+            "Locate code by behavior (default), exact text, path words, or code_context (compact ranked snippets, lexical only, max limit 12). Rows show matching source. Complete numbered excerpts count as reads and can support edits; path results are names only. Use `search` action=text for known identifiers.",
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},
-                "mode": {"type":"string", "enum":["behavior", "exact", "path", "code_context"]},
+                "mode": {"type":"string", "enum":["behavior", "exact", "path", "code_context"], "description":"Search mode: behavior (default), exact, path, or code_context (max limit 12)."},
                 "ranking": {"type":"string", "enum":["lexical", "semantic", "embedding"], "description":"Behavior mode only (default lexical)."},
                 "keywords": {"type":"array", "items":{"type":"string"}, "description":"Optional known literal terms to boost in behavior mode"},
                 "lsp_path": {"type":"string", "description":"Source file selecting a language server for symbol metadata; startup needs approval"},
                 "lsp_query": {"type":"string", "description":"Exact symbol for language-server metadata (default query)"},
                 "related": {"type":"boolean", "description":"Include related evidence (default true in behavior mode, false in exact)"},
                 "sources": {"type":"array", "minItems":1, "maxItems":2, "items":{"type":"string", "enum":["workspace", "project_memory"]}, "description":"Ranked modes only; omit for workspace only. Project memory requires its own authorization."},
-                "limit": {"type":"integer", "minimum":1, "maximum":100}
+                "limit": {"type":"integer", "minimum":1, "maximum":100, "description":"Maximum results (1..100; max 12 in code_context mode)."}
             }),
             &["query"],
         )

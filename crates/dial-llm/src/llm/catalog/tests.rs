@@ -1569,6 +1569,37 @@ fn metadata_caps_models_and_rejects_invalid_context_values() {
 }
 
 #[test]
+fn model_creation_dates_survive_provider_listing_and_cache_serialization() {
+    let probe = test_probe(super::OPENROUTER_BASE_URL.into(), "openrouter");
+    let entries = parse_models(
+        &serde_json::json!({"data":[
+            {"id":"vendor/new", "created":1767225601},
+            {"id":"vendor/invalid", "created":1_767_225_601_000_i64},
+            {"id":"vendor/undated"}
+        ]}),
+        &probe,
+    )
+    .unwrap();
+    let cached: Vec<ModelEntry> =
+        serde_json::from_value(serde_json::to_value(entries).unwrap()).unwrap();
+    assert_eq!(cached[0].metadata.created_at, Some(1_767_225_601));
+    assert_eq!(cached[1].metadata.created_at, None);
+    assert_eq!(cached[2].metadata.created_at, None);
+
+    let probe = test_probe(super::super::anthropic::BASE_URL.into(), "anthropic");
+    let entries = parse_models(
+        &serde_json::json!({"data":[
+            {"id":"claude-dated", "created_at":"2026-01-01T01:00:00+01:00"},
+            {"id":"claude-invalid", "created_at":"2026-02-30T00:00:00Z"}
+        ]}),
+        &probe,
+    )
+    .unwrap();
+    assert_eq!(entries[0].metadata.created_at, Some(1_767_225_600));
+    assert_eq!(entries[1].metadata.created_at, None);
+}
+
+#[test]
 fn anthropic_catalog_reads_input_context_without_confusing_output_limits() {
     let probe = test_probe(super::super::anthropic::BASE_URL.into(), "anthropic");
     let entries = parse_models(

@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue';
 import { displayModelName } from "../../modelName";
-import type { CollabFinding } from "../../types";
+import type { CollabFinding, CompanionChatChange, ModelOption } from '../../types';
 import Icon from "../../components/Icon.vue";
+import ContextMenu from '../../components/ContextMenu.vue';
+import CompanionChatControls from './CompanionChatControls.vue';
+import ModelPicker from "../../components/ModelPicker.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
 import VoiceSetupPrompt from '../../components/VoiceSetupPrompt.vue';
 import { useVoiceSetup, type VoiceTarget } from '../../voiceSetup';
@@ -52,6 +55,8 @@ const researchTopic = ref('');
 const researchBusy = ref(false);
 const researchInput = ref<HTMLInputElement>();
 const menu = ref<ModelMenu | null>(null);
+const modelButton = ref<HTMLButtonElement>();
+const loadingModels = ref(false);
 const lightbox = ref<{ url: string; label: string; detail?: string } | null>(null);
 const replyBox = ref<HTMLElement>();
 const composer = ref<HTMLTextAreaElement>();
@@ -89,9 +94,10 @@ const foldedLine = computed(() => {
 const isResearching = computed(() => !!mind.value?.tasks.some((task) => task.state === 'running'));
 const canCapture = computed(() => !!view.value.canCapture && !!transport.capture);
 const busy = computed(() => live.value.working && !asking.value);
-const canStop = computed(() => !asking.value && (busy.value || !!view.value.voice || !!live.value.reading));
-const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (view.value.voice ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
-const canSend = computed(() => !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !view.value.voice && !!(draft.value.trim() || images.value.length)));
+const voiceBlocksDraft = computed(() => !!view.value.voice && !live.value.wakeWord);
+const canStop = computed(() => !asking.value && (busy.value || voiceBlocksDraft.value || !!live.value.reading));
+const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (voiceBlocksDraft.value ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
+const canSend = computed(() => !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !voiceBlocksDraft.value && !!(draft.value.trim() || images.value.length)));
 
 const canAddFinding = computed(() => !sending.value && !live.value.question && !live.value.approval);
 function addFindingToDraft(finding: CollabFinding) {
@@ -170,6 +176,7 @@ void transport.subscribe((next) => {
     researchTopic.value = '';
     researchBusy.value = false;
     menu.value = null;
+    loadingModels.value = false;
     lightbox.value = null;
   }
   const fresh = next.reply && next.reply[0] !== view.value.reply?.[0];
@@ -221,6 +228,19 @@ async function act<T>(run: (generation: number) => Promise<T>): Promise<T | unde
     if (!disposed && view.value.generation === generation) status.value = String(error);
     return undefined;
   }
+}
+
+async function changeChat(request: CompanionChatChange) {
+  await act(g => transport.changeChat(g, request));
+}
+
+async function prepareChatMenu() {
+  return await act(async g => {
+    if (!view.value.expanded) await transport.expand(g, true);
+    // On macOS the floating panel can take keys without activating Dial's main window.
+    await transport.focusEditor?.(g);
+    return true;
+  }) === true;
 }
 
 function openExternal(url: string) {
@@ -325,7 +345,7 @@ function onKey(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     if (stopping.value) return;
-    if (canStop.value) status.value = view.value.voice ? 'Stop voice to send your draft.' : 'Wait for the reply, or press Stop.';
+    if (canStop.value) status.value = voiceBlocksDraft.value ? 'Stop voice to send your draft.' : 'Wait for the reply, or press Stop.';
     else void send();
   } else if (event.key === 'Escape') {
     composer.value?.blur();
@@ -342,7 +362,6 @@ function onWindowKey(event: KeyboardEvent) {
   if (event.target === composer.value) return;
   if (lightbox.value) lightbox.value = null;
   else if (researchOpen.value) researchOpen.value = false;
-  else if (menu.value) menu.value = null;
   else if (view.value.expanded) void toggleReply();
 }
 window.addEventListener('keydown', onWindowKey);
@@ -444,24 +463,30 @@ async function copyReply() {
   }
 }
 
-async function openModels() {
-  if (menu.value) { menu.value = null; return; }
-  const list = await act((generation) => transport.models(generation));
-  if (!list) return;
-  if (!list.choices.length) { status.value = 'No models available yet. Check Settings › Models.'; return; }
-  if (!view.value.expanded) await act((generation) => transport.expand(generation, true));
-  menu.value = list;
+async function loadModels() {
+  if (loadingModels.value) return;
+  const generation = view.value.generation;
+  const opening = !menu.value;
+  loadingModels.value = true;
+  const list = await act(async (g) => {
+    if (!view.value.expanded) await transport.expand(g, true);
+    if (view.value.generation === g && !disposed) return transport.models(g);
+  });
+  if (view.value.generation !== generation || disposed) return;
+  loadingModels.value = false;
+  if (list && (opening || menu.value)) menu.value = list;
 }
 
-async function pickModel(provider: string, modelId: string) {
+function closeModels() {
   menu.value = null;
-  await act((generation) => transport.chooseModel(generation, provider, modelId));
+  void nextTick(() => modelButton.value?.focus());
+}
+
+function pickModel(option: ModelOption) {
+  void act((generation) => transport.chooseModel(generation, option.provider, option.modelId));
 }
 
 const chipModel = computed(() => view.value.model ? displayModelName(view.value.model) : 'Default');
-const featured = computed(() => menu.value?.choices.filter((choice) => choice.featured) ?? []);
-const others = computed(() => menu.value?.choices.filter((choice) => !choice.featured) ?? []);
-const isCurrent = (provider: string, modelId: string) => menu.value?.current?.[0] === provider && menu.value?.current?.[1] === modelId;
 
 function drag(event: MouseEvent) {
   const { generation } = view.value;
@@ -487,10 +512,11 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       <div class="brand" :title="foldedLine || (view.project ? `Companion · ${view.project}` : 'Companion')">
         <span class="brand-dot" :class="{ live: live.working, unread }" aria-hidden="true" />
         <span v-if="foldedLine" class="project folded-line" role="status">{{ foldedLine }}</span>
-        <span v-else class="project">{{ view.project || 'Companion' }}</span>
+        <span v-else class="project">{{ view.chats?.chats.find(chat => chat.id === view.chats?.selected)?.title || view.project || 'Companion' }}</span>
       </div>
       <div class="grip" title="Drag to move" @mousedown.left.prevent="drag"><span /></div>
       <div class="top-actions">
+        <CompanionChatControls v-if="view.chats" :chats="view.chats" :change="changeChat" :prepare-menu="prepareChatMenu" compact />
         <button v-if="text && !live.working" type="button" class="icon-btn" title="Copy reply" aria-label="Copy reply" @click="copyReply">
           <Icon name="copy" :size="13" />
         </button>
@@ -504,24 +530,6 @@ function focusEditor(event: FocusEvent | PointerEvent) {
     </header>
 
     <section v-if="view.expanded" class="card">
-      <ul v-if="menu" class="models" role="menu" aria-label="Companion model">
-        <li v-for="choice in featured" :key="`${choice.provider}/${choice.modelId}`" role="none">
-          <button type="button" role="menuitemradio" :aria-checked="isCurrent(choice.provider, choice.modelId)" @click="pickModel(choice.provider, choice.modelId)">
-            <Icon v-if="isCurrent(choice.provider, choice.modelId)" name="check" :size="12" class="check-icon" />
-            <span class="model-name" :title="choice.modelId">{{ displayModelName(choice.label || choice.modelId) }}</span>
-          </button>
-        </li>
-        <li v-if="others.length" class="group" role="separator">More models</li>
-        <li v-for="choice in others" :key="`${choice.provider}/${choice.modelId}`" role="none">
-          <button type="button" role="menuitemradio" :aria-checked="isCurrent(choice.provider, choice.modelId)" @click="pickModel(choice.provider, choice.modelId)">
-            <Icon v-if="isCurrent(choice.provider, choice.modelId)" name="check" :size="12" class="check-icon" />
-            <span class="model-name" :title="choice.modelId">{{ displayModelName(choice.label || choice.modelId) }}</span>
-            <small>{{ choice.provider }}</small>
-          </button>
-        </li>
-      </ul>
-
-      <template v-else>
         <div v-if="live.transcript" class="voice-transcript">
           <div class="voice-phrase" role="log" aria-label="Voice transcript">
             <strong>You said:</strong> {{ live.transcript }}
@@ -604,7 +612,6 @@ function focusEditor(event: FocusEvent | PointerEvent) {
             <button v-for="option in live.question.options" :key="option" type="button" class="btn btn-secondary" :disabled="sending" @click="send(option)">{{ option }}</button>
           </div>
         </div>
-      </template>
     </section>
 
     <div v-if="view.expanded && (line || aside || live.working)" class="status" role="status" :title="line || aside">
@@ -738,11 +745,14 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <Icon name="search" :size="14" />
       </button>
       <button
+        ref="modelButton"
         type="button"
         class="model-chip"
+        aria-haspopup="dialog"
         :aria-expanded="!!menu"
         :title="`Model: ${chipModel} · click to switch`"
-        @click="openModels"
+        :disabled="loadingModels"
+        @click="loadModels"
       >
         <span class="model-chip-label">{{ chipModel }}</span>
         <Icon name="chevronDown" :size="11" />
@@ -760,7 +770,11 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       </button>
     </footer>
 
-    <div v-if="lightbox" class="lightbox" role="dialog" aria-label="Image preview" @click.self="lightbox = null">
+    <ModelPicker v-if="menu && view.expanded"
+      :widget="{ options: menu.choices, current: menu.current, loading: loadingModels, working: busy, choose: pickModel }"
+      @close="closeModels" @refresh="loadModels" />
+
+    <div v-if="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Image preview" @click.self="lightbox = null">
       <div class="lightbox-card">
         <div class="lightbox-head">
           <span class="lightbox-title" :title="lightbox.detail || lightbox.label">{{ lightbox.label }}</span>
@@ -774,6 +788,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         </div>
       </div>
     </div>
+    <ContextMenu />
   </main>
 
   <main v-else-if="status" class="widget" aria-label="Dial Companion">
@@ -787,10 +802,10 @@ function focusEditor(event: FocusEvent | PointerEvent) {
   box-sizing: border-box;
   height: 100vh;
   overflow: hidden;
-  padding: 6px 12px 10px;
+  padding: var(--space-xs-sm) var(--space-md) var(--space-sm-md);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   color: var(--text);
   background: var(--bg);
   border-radius: 16px;
@@ -798,7 +813,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
   font-family: var(--font-ui);
   font-size: var(--text-base);
   -webkit-font-smoothing: antialiased;
-  transition: border-color 220ms ease;
+  transition: border-color var(--dur-slow) var(--ease);
 }
 
 html[data-companion-panel] .widget {
@@ -826,7 +841,7 @@ html[data-companion-panel] .widget {
 .brand {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   min-width: 0;
   pointer-events: none;
 }
@@ -837,7 +852,7 @@ html[data-companion-panel] .widget {
   height: 6px;
   border-radius: 50%;
   background: var(--text-faint);
-  transition: background-color 200ms ease;
+  transition: background-color var(--dur-slow) var(--ease);
 }
 
 .brand-dot.live {
@@ -894,7 +909,7 @@ html[data-companion-panel] .widget {
   justify-self: end;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
 }
 
 .icon-btn {
@@ -904,7 +919,7 @@ html[data-companion-panel] .widget {
   place-items: center;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .icon-btn:hover {
@@ -917,7 +932,7 @@ html[data-companion-panel] .widget {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 
 .reply {
@@ -925,7 +940,7 @@ html[data-companion-panel] .widget {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px 12px;
+  padding: var(--space-sm-md) var(--space-md);
   border-radius: var(--radius-md);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -936,7 +951,7 @@ html[data-companion-panel] .widget {
   flex: none;
   display: flex;
   align-items: start;
-  gap: 8px;
+  gap: var(--space-sm);
   padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -960,7 +975,7 @@ html[data-companion-panel] .widget {
 
 .voice-edit {
   flex: none;
-  padding: 2px 6px;
+  padding: var(--space-xxs) var(--space-xs-sm);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -977,7 +992,7 @@ html[data-companion-panel] .widget {
   text-align: center;
   color: var(--text-faint);
   font-size: var(--text-sm);
-  padding: 16px;
+  padding: var(--space-lg);
 }
 
 .widget-prose {
@@ -988,7 +1003,7 @@ html[data-companion-panel] .widget {
 }
 
 .widget-prose :deep(p) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-sm);
 }
 
 .widget-prose :deep(p:last-child) {
@@ -997,12 +1012,12 @@ html[data-companion-panel] .widget {
 
 .widget-prose :deep(ul),
 .widget-prose :deep(ol) {
-  margin: 4px 0 8px;
+  margin: var(--space-xs) 0 var(--space-sm);
   padding-left: 18px;
 }
 
 .widget-prose :deep(li) {
-  margin: 2px 0;
+  margin: var(--space-xxs) 0;
 }
 
 .widget-prose :deep(a) {
@@ -1028,8 +1043,8 @@ html[data-companion-panel] .widget {
 }
 
 .widget-prose :deep(pre) {
-  margin: 6px 0;
-  padding: 8px 10px;
+  margin: var(--space-xs-sm) 0;
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   background: var(--bubble);
   border: 1px solid var(--border);
@@ -1042,8 +1057,8 @@ html[data-companion-panel] .widget {
 }
 
 .widget-prose :deep(blockquote) {
-  margin: 6px 0;
-  padding-left: 10px;
+  margin: var(--space-xs-sm) 0;
+  padding-left: var(--space-sm-md);
   border-left: 2px solid var(--border-strong);
   color: var(--text-muted);
 }
@@ -1052,15 +1067,15 @@ html[data-companion-panel] .widget {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 10px;
-  padding-top: 8px;
+  margin-top: var(--space-sm-md);
+  padding-top: var(--space-sm);
   border-top: 1px solid var(--border);
 }
 
 .source-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   max-width: 100%;
   padding: 3px 8px;
   border-radius: 999px;
@@ -1069,7 +1084,7 @@ html[data-companion-panel] .widget {
   color: var(--text);
   font-size: var(--text-xs);
   line-height: 1.3;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
 .source-chip:hover {
@@ -1104,7 +1119,7 @@ html[data-companion-panel] .widget {
 }
 
 .evidence {
-  margin: 10px 0 0;
+  margin: var(--space-sm-md) 0 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);
@@ -1114,7 +1129,7 @@ html[data-companion-panel] .widget {
 .evidence-frame {
   display: block;
   width: 100%;
-  padding: 6px;
+  padding: var(--space-xs-sm);
   cursor: zoom-in;
   background: transparent;
 }
@@ -1165,7 +1180,7 @@ html[data-companion-panel] .widget {
 }
 
 .evidence-error {
-  margin: 8px 0 0;
+  margin: var(--space-sm) 0 0;
   font-size: var(--text-xs);
   color: var(--danger);
 }
@@ -1174,8 +1189,8 @@ html[data-companion-panel] .widget {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
@@ -1205,9 +1220,9 @@ html[data-companion-panel] .widget {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-sm);
   margin: 0;
-  padding: 6px 10px;
+  padding: var(--space-xs-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1215,66 +1230,14 @@ html[data-companion-panel] .widget {
   color: var(--text-muted);
 }
 
-.models {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-
-.models button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 9px;
-  border-radius: var(--radius-sm);
-  text-align: left;
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
-.models button:hover {
-  background: var(--hover);
-}
-
-.check-icon {
-  flex: none;
-  color: var(--accent);
-}
-
-.model-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.models small {
-  color: var(--text-faint);
-  font-size: var(--text-xs);
-}
-
-.models .group {
-  padding: 8px 9px 3px;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--text-faint);
-}
 
 .status {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   min-height: 16px;
-  padding: 0 2px;
+  padding: 0 var(--space-xxs);
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
@@ -1311,13 +1274,13 @@ html[data-companion-panel] .widget {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 
 .thumb {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   padding: 3px 6px 3px 3px;
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -1367,7 +1330,7 @@ html[data-companion-panel] .widget {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   padding: 4px 5px 4px 8px;
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
@@ -1399,12 +1362,12 @@ html[data-companion-panel] .widget {
   flex: none;
   display: flex;
   align-items: flex-end;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   padding: 5px 5px 5px 10px;
   border-radius: var(--radius-md);
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  transition: border-color 140ms ease;
+  transition: border-color var(--dur-fast) var(--ease);
 }
 
 .composer:focus-within {
@@ -1440,7 +1403,7 @@ textarea::placeholder {
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--on-accent);
-  transition: background-color 120ms ease, opacity 120ms ease;
+  transition: background-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 
 .send:hover:not(:disabled) {
@@ -1462,7 +1425,7 @@ textarea::placeholder {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 
 .answer-options {
@@ -1503,7 +1466,7 @@ textarea::placeholder {
   place-items: center;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .tool-btn:hover:not(:disabled) {
@@ -1529,11 +1492,11 @@ textarea::placeholder {
 .model-chip {
   height: 24px;
   max-width: 170px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-muted);
   border: 1px solid var(--border);
@@ -1579,7 +1542,7 @@ textarea::placeholder {
   z-index: 20;
   display: grid;
   place-items: center;
-  padding: 12px;
+  padding: var(--space-md);
   background: rgb(0 0 0 / 62%);
   backdrop-filter: blur(4px);
 }
@@ -1589,8 +1552,8 @@ textarea::placeholder {
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  gap: var(--space-xs-sm);
+  padding: var(--space-sm);
   border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--border-strong);
@@ -1601,7 +1564,7 @@ textarea::placeholder {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .lightbox-title {
@@ -1633,7 +1596,7 @@ textarea::placeholder {
 
 .error-state {
   margin: auto;
-  padding: 12px;
+  padding: var(--space-md);
   font-size: var(--text-sm);
   color: var(--danger);
   text-align: center;

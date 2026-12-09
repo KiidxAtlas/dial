@@ -25,7 +25,7 @@ pub(super) enum Message {
     Approve {
         call: ToolCall,
         summary: String,
-        needs_approval: bool,
+        needs_approval: (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: Arc<AtomicBool>,
         reply: mpsc::Sender<Result<(), Denial>>,
@@ -188,7 +188,7 @@ impl Approver for Remote {
         self.authorize_from(
             call,
             summary,
-            needs_approval,
+            (needs_approval, approval::ShellPolicy::Opaque),
             approval::CallProvenance::Structured,
             cancel,
         )
@@ -197,7 +197,7 @@ impl Approver for Remote {
         &mut self,
         call: &ToolCall,
         summary: &str,
-        needs_approval: bool,
+        needs_approval: (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {

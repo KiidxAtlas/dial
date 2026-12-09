@@ -124,6 +124,11 @@ impl Agent<'_> {
         message["dial_context_request"] = json!(true);
         if matches!(origin, TurnOrigin::User) {
             message["dial_structured_text"] = json!(true);
+            message["dial_identity_name"] = json!(
+                self.active_identity_context
+                    .as_ref()
+                    .map_or("Dial", |identity| identity.name.as_str())
+            );
         }
         // Identity is the entry this append created. Recovery and pending-plan notes are pushed
         // after it and must not become the admitted user request's entry.

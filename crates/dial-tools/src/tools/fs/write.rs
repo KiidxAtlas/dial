@@ -44,13 +44,16 @@ pub(in crate::tools) fn entries(args: &Value) -> Result<Vec<&Value>, String> {
             "allow_syntax_errors",
         ]
     };
-    if object
+    let unexpected: Vec<&str> = object
         .iter()
-        .any(|(key, value)| !value.is_null() && !allowed.contains(&key.as_str()))
-    {
-        return Err(
-            "write contains unknown fields or mixes single-file and batch arguments".into(),
-        );
+        .filter(|(key, value)| !value.is_null() && !allowed.contains(&key.as_str()))
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(format!(
+            "write contains unknown fields or mixes single-file and batch arguments: {}",
+            unexpected.join(", ")
+        ));
     }
     opt_bool(args, "receipt")?;
     let entries = if batch {
@@ -262,11 +265,11 @@ pub(in crate::tools) fn output(
 
 pub(in crate::tools) fn schema(description: &str) -> Value {
     let mut properties = json!({
-        "path":{"type":"string"},
-        "content":{"type":"string"},
-        "source":{"type":"object","description":"Exact bytes, not a read projection; replaces content.","properties":{
-            "artifact":{"type":"string"},
-            "sha256":{"type":"string","minLength":64,"maxLength":64}},"required":["artifact","sha256"],"additionalProperties":false},
+        "path":{"type":"string","description":"Workspace path (or ssh://host/path for remote UTF-8 writes); creates parent directories."},
+        "content":{"type":"string","description":"Full file text (or base64 string with encoding=base64)."},
+        "source":{"type":"object","description":"Exact bytes from an immutable artifact:// URI; replaces content.","properties":{
+            "artifact":{"type":"string","description":"Immutable artifact://SHA256 reference."},
+            "sha256":{"type":"string","minLength":64,"maxLength":64,"description":"Expected 64-hex SHA-256 matching the artifact."}},"required":["artifact","sha256"],"additionalProperties":false},
         "if_absent":{"type":"boolean","description":"Require missing destination, even on retries."},
         "expected_sha256":{"type":"string","minLength":64,"maxLength":64,"description":"Require this existing revision; still read first."},
         "idempotent":{"type":"boolean","description":"Witnessed equal bytes succeed unchanged; no progress credit."},
@@ -285,7 +288,9 @@ pub(in crate::tools) fn schema(description: &str) -> Value {
         json!({"type":"boolean","description":"Only for a parser dialect gap in valid code."});
     properties["verify"] = crate::tools::edit::editing::verify_property();
     properties["acceptance"] = crate::tools::edit::editing::acceptance_property();
-    crate::tools::tool_schema("write", description, properties, &[])
+    let mut schema = crate::tools::tool_schema("write", description, properties, &[]);
+    schema["function"]["parameters"]["minProperties"] = json!(1);
+    schema
 }
 
 #[cfg(test)]

@@ -3014,6 +3014,7 @@ fn anthropic_request_variant(
                             name.to_owned()
                         };
                         let mut parameters = function["parameters"].clone();
+                        rehydrate_stripped_combinators(&mut parameters);
                         if let Some(root) = parameters.as_object_mut() {
                             // Messages rejects combinators at the schema root. Keep the
                             // property schema on the wire; dispatch still validates actions.
@@ -3036,6 +3037,120 @@ fn anthropic_request_variant(
         );
     }
     Ok(body)
+}
+
+/// Before stripping root `oneOf`/`anyOf`/`allOf` for Anthropic Messages, fill any factored
+/// empty-object (`{}`) property definitions in `parameters["properties"]` with a widened schema
+/// derived from the combinator branches so types, enums, and descriptions survive on the wire.
+fn rehydrate_stripped_combinators(parameters: &mut serde_json::Value) {
+    let Some(root) = parameters.as_object() else {
+        return;
+    };
+    let branches: Vec<serde_json::Value> = ["oneOf", "anyOf", "allOf"]
+        .iter()
+        .filter_map(|key| root.get(*key).and_then(serde_json::Value::as_array))
+        .flatten()
+        .cloned()
+        .collect();
+    if branches.is_empty() {
+        return;
+    }
+    let Some(properties) = parameters
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    for (key, value) in properties.iter_mut() {
+        let needs_fill = value.as_object().is_some_and(|obj| {
+            obj.is_empty() || (!obj.contains_key("type") && !obj.contains_key("enum"))
+        });
+        if !needs_fill {
+            continue;
+        }
+        let candidates: Vec<&serde_json::Value> = branches
+            .iter()
+            .filter_map(|branch| branch.pointer(&format!("/properties/{key}")))
+            .filter(|prop| prop.as_object().is_some_and(|obj| !obj.is_empty()))
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let widened = widen_combinator_property(&candidates);
+        if widened.as_object().is_some_and(|obj| !obj.is_empty()) {
+            *value = widened;
+        }
+    }
+}
+
+fn widen_combinator_property(candidates: &[&serde_json::Value]) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    let first_type = candidates.first().and_then(|c| c.get("type"));
+    let same_type = first_type.is_some() && candidates.iter().all(|c| c.get("type") == first_type);
+    if same_type && let Some(kind) = first_type {
+        if kind == "array" {
+            let item_candidates: Vec<&serde_json::Value> =
+                candidates.iter().filter_map(|c| c.get("items")).collect();
+            if item_candidates.len() == candidates.len() {
+                let widened_items = widen_combinator_property(&item_candidates);
+                if widened_items
+                    .as_object()
+                    .is_some_and(|obj| obj.contains_key("type") || obj.contains_key("enum"))
+                {
+                    out.insert("type".into(), kind.clone());
+                    out.insert("items".into(), widened_items);
+                }
+            }
+        } else {
+            out.insert("type".into(), kind.clone());
+        }
+    }
+    if candidates.iter().all(|c| {
+        c.get("enum")
+            .and_then(serde_json::Value::as_array)
+            .is_some()
+    }) {
+        let mut united = Vec::new();
+        for c in candidates {
+            if let Some(items) = c.get("enum").and_then(serde_json::Value::as_array) {
+                for item in items {
+                    if !united.contains(item) {
+                        united.push(item.clone());
+                    }
+                }
+            }
+        }
+        if !united.is_empty() {
+            out.insert("enum".into(), serde_json::Value::Array(united));
+        }
+    }
+    let mut descs: Vec<&str> = Vec::new();
+    for c in candidates {
+        if let Some(desc) = c
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !descs
+                .iter()
+                .any(|existing| *existing == desc || existing.contains(desc))
+        {
+            descs.push(desc);
+        }
+    }
+    if !descs.is_empty() {
+        let mut combined = String::new();
+        for desc in descs {
+            if combined.is_empty() {
+                combined.push_str(desc);
+            } else if combined.len() + 3 + desc.len() <= 220 {
+                combined.push_str(" | ");
+                combined.push_str(desc);
+            }
+        }
+        out.insert("description".into(), serde_json::Value::String(combined));
+    }
+    serde_json::Value::Object(out)
 }
 
 fn validate_anthropic_compaction_scope(req: &Chat, scope: &str, model: &str) -> Result<()> {

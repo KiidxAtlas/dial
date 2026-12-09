@@ -234,8 +234,8 @@ async function useSelected() {
 </template>
 
 <style scoped>
-.available-models { display: grid; gap: 8px; margin: 12px 0 18px; }
-.heading, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.available-models { display: grid; gap: var(--space-sm); margin: 12px 0 18px; }
+.heading, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 h3, p { margin: 0; }
 p { color: var(--text-muted); }
 p[role='alert'] { color: var(--danger); }
@@ -251,6 +251,6 @@ select {
 select { flex: 2 1 210px; }
 .status-list { min-width: 0; overflow-wrap: anywhere; }
 .status-list summary { color: var(--text-muted); cursor: pointer; }
-.status-list ul { list-style: none; padding: 0; margin: 6px 0 0; max-height: 16rem; overflow: auto; }
-.status-list li { padding: 6px 0; border-top: 1px solid var(--border); }
+.status-list ul { list-style: none; padding: 0; margin: var(--space-xs-sm) 0 0; max-height: 16rem; overflow: auto; }
+.status-list li { padding: var(--space-xs-sm) 0; border-top: 1px solid var(--border); }
 </style>

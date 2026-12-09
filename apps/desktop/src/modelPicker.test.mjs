@@ -97,6 +97,24 @@ test("buildPickerGroups collapses large providers by default, expands on search 
   assert.equal(filtered[0].hiddenCount, 0);
 });
 
+test("newest orders dated models across providers and keeps undated matches last", () => {
+  const older = row({ modelId: 'fast-older', createdAt: 100 });
+  const newer = row({ provider: 'openrouter', modelId: 'fast-newer', createdAt: 200 });
+  const tied = row({ modelId: 'slow-tied', createdAt: 200 });
+  const unknown = row({ provider: 'mlx', modelId: 'fast-local', local: true });
+  const invalid = row({ modelId: 'fast-invalid', createdAt: -1 });
+  const models = [older, unknown, newer, tied, invalid];
+  const options = { query: '', filter: 'all', sort: 'newest', isCurrent: m => m === older, inlineLimit: 0 };
+  const groups = buildPickerGroups(models, options);
+  assert.deepEqual(groups.map(g => [g.title, g.rows, g.hiddenCount]), [
+    ['Newest first', [newer, tied, older], 0], ['Date unavailable', [unknown, invalid], 0],
+  ]);
+  const sorted = over => buildPickerGroups(models, { ...options, ...over }).flatMap(g => g.rows);
+  assert.deepEqual(sorted({ query: 'fast', filter: 'anthropic' }), [older, invalid]);
+  assert.deepEqual(sorted({ filter: 'on-device' }), [unknown]);
+  assert.deepEqual(models, [older, unknown, newer, tied, invalid]);
+});
+
 test("one on-device filter includes Apple, MLX, and downloads without separate provider pills", () => {
   const apple = row({ provider: "apple", modelId: "foundation" });
   const mlx = row({ provider: "mlx", modelId: "configured-mlx" });

@@ -2270,6 +2270,194 @@ fn live_listen_passes_images_to_the_provider() {
 
 #[cfg(unix)]
 #[test]
+fn live_identity_switches_without_reopening_the_microphone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let server = Server::new(vec![text("Acknowledged."); 6]);
+    let project = env.project.path();
+    let program = |name: &str, script: &str| {
+        let path = project.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let mic = program(
+        "identity-mic",
+        "#!/bin/sh\necho opened >> capture-starts\nfor n in 1 2 3 4 5 6; do\n  until [ -f speak-$n ]; do sleep .02; done\n  cat speech.pcm\ndone\nexec sleep 20\n",
+    );
+    let stt = program("identity-stt", "#!/bin/sh\nexec cat transcript.txt\n");
+    let model = project.join("speech.pcm");
+    let pcm: Vec<_> = [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 64_000]].concat();
+    std::fs::write(&model, pcm).unwrap();
+    let config = env.home.path().join("config.toml");
+    let settings = format!(
+        "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n"
+    );
+    std::fs::write(
+        &config,
+        std::fs::read_to_string(&config).unwrap() + &settings,
+    )
+    .unwrap();
+
+    let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
+    let ready = rpc.next();
+    assert_eq!(ready["event"], "ready");
+    assert!(
+        ready["methods"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("live_identity"))
+    );
+    assert_eq!(ready["features"]["live_identity_address"], true);
+    let session = ready["session_id"].as_str().unwrap();
+    rpc.send(
+        1,
+        "live_start",
+        json!({"listen":true,"muted":true,"resolve_voice_identity":true,
+        "identity_context":{"id":"atlas","name":"Atlas","agents_md":"Use atlas-alignment."}}),
+    );
+    assert_eq!(rpc.result(1)["listening"], true);
+    let speak =
+        |rpc: &mut RpcChild, number: u64, heard, name, mut lookup: Option<(&str, Value)>| {
+            std::fs::write(project.join("transcript.txt"), heard).unwrap();
+            std::fs::write(project.join(format!("speak-{number}")), []).unwrap();
+            let reply_id = 10 + number;
+            let mut awaiting_reply = false;
+            let mut accepted = None;
+            let mut done = false;
+            while !done || awaiting_reply {
+                let event = rpc.next();
+                match event["event"].as_str() {
+                    Some("live_identity_address") => {
+                        assert!(accepted.is_none(), "lookup came after transcript admission");
+                        assert_eq!(event["session_id"], session);
+                        let (address, identity) =
+                            lookup.take().expect("unexpected Identity lookup");
+                        assert_eq!(event["address"], address);
+                        let call_id = event["call_id"].as_str().unwrap();
+                        rpc.send(
+                            reply_id,
+                            "host_tool_result",
+                            json!({"call_id":call_id,
+                        "output":json!({"identity_context":identity}).to_string()}),
+                        );
+                        awaiting_reply = true;
+                    }
+                    Some("live_transcript") => {
+                        assert!(
+                            lookup.is_none(),
+                            "expected an Identity lookup before admission"
+                        );
+                        assert_eq!(event["text"], heard);
+                        assert_eq!(event["identity_name"], name);
+                        let utterance = event["utterance_id"].as_u64().unwrap();
+                        assert!(accepted.replace(utterance).is_none());
+                    }
+                    Some("live_turn_done") => {
+                        assert!(event.get("result").is_some(), "{event}");
+                        assert_eq!(event["utterance_id"].as_u64(), accepted);
+                        assert!(accepted.is_some());
+                        done = true;
+                    }
+                    _ if event["id"] == reply_id => {
+                        assert_eq!(event["result"]["received"], true, "{event}");
+                        awaiting_reply = false;
+                    }
+                    _ => {}
+                }
+            }
+        };
+    let unaddressed = "Identify this turn.";
+    let addressed = "Hey Vega, Identify this turn.";
+    let unknown = "Hey Unknown, Identify this turn.";
+    speak(&mut rpc, 1, unaddressed, "Atlas", None);
+    speak(
+        &mut rpc,
+        2,
+        addressed,
+        "Vega",
+        Some((
+            "Vega, Identify this turn.",
+            json!({"id":"vega","name":"Vega","agents_md":"Use vega-alignment."}),
+        )),
+    );
+    speak(&mut rpc, 3, unaddressed, "Atlas", None);
+    rpc.send(
+        2,
+        "live_identity",
+        json!({"identity_context":{
+        "id":"orion","name":"Orion","agents_md":"Use orion-alignment."}}),
+    );
+    assert_eq!(rpc.result(2)["updated"], true);
+    speak(&mut rpc, 4, unaddressed, "Orion", None);
+    speak(
+        &mut rpc,
+        5,
+        unknown,
+        "Orion",
+        Some(("Unknown, Identify this turn.", Value::Null)),
+    );
+    rpc.send(3, "live_identity", json!({"identity_context":null}));
+    assert_eq!(rpc.result(3)["updated"], true);
+    speak(&mut rpc, 6, unaddressed, "Dial", None);
+    rpc.send(4, "live_stop", json!({}));
+    rpc.result(4);
+    rpc.send(5, "session_messages", json!({"session_id":session}));
+    let saved = rpc.result(5);
+    let names: Vec<_> = saved["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["dial_identity_name"].as_str())
+        .collect();
+    assert_eq!(names, ["Atlas", "Vega", "Atlas", "Orion", "Orion", "Dial"]);
+
+    assert_eq!(
+        std::fs::read_to_string(project.join("capture-starts")).unwrap(),
+        "opened\n"
+    );
+    let requests = server.requests.lock();
+    let prompts: Vec<_> = requests
+        .iter()
+        .filter_map(|request| {
+            let messages = request["messages"].as_array()?;
+            // The provider can receive synthetic user context after the actual utterance.
+            let spoken = messages
+                .iter()
+                .rev()
+                .filter(|m| m["role"] == "user")
+                .map(|m| m["content"].to_string())
+                .find(|content| content.contains(unaddressed))?;
+            Some((spoken, request["messages"].to_string()))
+        })
+        .collect();
+    let expected = [
+        (unaddressed, Some("atlas-alignment")),
+        (addressed, Some("vega-alignment")),
+        (unaddressed, Some("atlas-alignment")),
+        (unaddressed, Some("orion-alignment")),
+        (unknown, Some("orion-alignment")),
+        (unaddressed, None),
+    ];
+    assert_eq!(prompts.len(), expected.len());
+    for ((spoken, messages), (heard, alignment)) in prompts.iter().zip(expected) {
+        assert!(
+            spoken.contains(heard),
+            "provider did not receive {heard:?}: {spoken}"
+        );
+        for marker in ["atlas-alignment", "vega-alignment", "orion-alignment"] {
+            assert_eq!(
+                messages.contains(marker),
+                alignment == Some(marker),
+                "{heard}: {marker}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn live_barge_in_hands_off_one_recording_and_discards_the_sentence_queue() {
     barge_in_sentence_queue("espeak", None, false);
 }

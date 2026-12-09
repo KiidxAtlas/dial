@@ -125,7 +125,7 @@ impl Session {
     /// Where a leaf may rest without splitting a tool-call group: a user turn or a final answer.
     fn is_safe_cut(message: &Value) -> bool {
         match role_of(message) {
-            "user" => true,
+            "user" => !is_companion_notice(message),
             "assistant" => message["tool_calls"].as_array().is_none_or(Vec::is_empty),
             _ => false,
         }

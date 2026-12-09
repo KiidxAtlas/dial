@@ -187,8 +187,11 @@ fn discovery_entry(
     let (status, default_next) = activation_status(loaded, before);
     let next = if loaded && item.operation.is_some() {
         "call the named tool with the operation arguments; a new load takes effect on the next request".into()
-    } else if !loaded && let Err(reason) = item.selection_owner(name) {
-        reason
+    } else if !loaded && item.shares_owner() {
+        format!(
+            "load with `tools` action:load names:[\"{name}\"] (activates shared owner `{}` and its eligible sibling operations for the next request)",
+            item.owner
+        )
     } else {
         default_next.into()
     };
@@ -917,6 +920,7 @@ impl<'a> Agent<'a> {
         provenance: crate::agent::safety::approval::CallProvenance,
         ui: &mut dyn Ui,
     ) -> std::result::Result<(), crate::agent::safety::approval::Denial> {
+        let shell = self.workspace.shell_policy();
         let once = self
             .pending_batch_approvals
             .iter()
@@ -971,10 +975,11 @@ impl<'a> Agent<'a> {
         } else if self.plan_mode
             && !matches!(call.name.as_str(), "request_directory" | "exit_plan")
             && (local_memory_write
-                || !crate::agent::safety::approval::is_read_only(
+                || !crate::agent::safety::approval::is_read_only_for_shell(
                     &self.ext,
                     &call.name,
                     &call.arguments,
+                    shell,
                 ))
         {
             crate::agent::safety::approval::explain(
@@ -1005,6 +1010,7 @@ impl<'a> Agent<'a> {
                     rules: &mut self.always,
                     root: self.workspace.root(),
                     read_only: self.plan_mode,
+                    shell,
                     cancel: Some(self.interrupt.as_ref()),
                     interrupt: None,
                 },
@@ -1016,25 +1022,29 @@ impl<'a> Agent<'a> {
             crate::agent::safety::approval::authorize_once(
                 self.approval(),
                 &mut self.always,
-                self.workspace.root(),
+                (self.workspace.root(), shell),
                 call,
                 ui,
                 self.interrupt.as_ref(),
                 allowed,
             )
             .map(|_| ())
-        } else if matches!(
-            &contract_approval,
-            Some((crate::config::types::ContractApproval::Allow, _))
-        ) && matches!(
-            self.approval(),
-            crate::config::types::Approval::Ask | crate::config::types::Approval::Write
-        ) && crate::agent::safety::approval::asked_by_rule(
-            &self.always,
-            call,
-            self.workspace.root(),
-        )
-        .is_none()
+        } else if !(call.name == "bash"
+            && shell == crate::agent::safety::approval::ShellPolicy::Opaque)
+            && matches!(
+                &contract_approval,
+                Some((crate::config::types::ContractApproval::Allow, _))
+            )
+            && matches!(
+                self.approval(),
+                crate::config::types::Approval::Ask | crate::config::types::Approval::Write
+            )
+            && crate::agent::safety::approval::asked_by_rule(
+                &self.always,
+                call,
+                self.workspace.root(),
+            )
+            .is_none()
         {
             crate::agent::safety::approval::explain(
                 ui,
@@ -1043,12 +1053,12 @@ impl<'a> Agent<'a> {
             );
             Ok(())
         } else if local_memory_write
-            || crate::agent::safety::approval::needs_approval(&self.ext, call)
+            || crate::agent::safety::approval::needs_approval_for_shell(&self.ext, call, shell)
         {
             crate::agent::safety::approval::authorize_with_cancel(
                 self.approval(),
                 &mut self.always,
-                self.workspace.root(),
+                (self.workspace.root(), shell),
                 call,
                 &describe(call),
                 ui,
@@ -1084,6 +1094,7 @@ impl<'a> Agent<'a> {
         provenance: crate::agent::safety::approval::CallProvenance,
     ) -> bool {
         use crate::agent::safety::approval;
+        let shell = self.workspace.shell_policy();
         #[derive(Default)]
         struct Probe(bool);
         impl Ui for Probe {
@@ -1106,7 +1117,7 @@ impl<'a> Agent<'a> {
                     && prepared.name == call.name
                     && prepared.arguments == call.arguments
             })
-            || !approval::needs_approval(&self.ext, call)
+            || !approval::needs_approval_for_shell(&self.ext, call, shell)
         {
             return false;
         }
@@ -1121,11 +1132,14 @@ impl<'a> Agent<'a> {
                     return self.approval() != crate::config::types::Approval::Readonly;
                 }
                 Some((crate::config::types::ContractApproval::Allow, _))
-                    if matches!(
-                        self.approval(),
-                        crate::config::types::Approval::Ask | crate::config::types::Approval::Write
-                    ) && approval::asked_by_rule(&self.always, call, self.workspace.root())
-                        .is_none() =>
+                    if !(call.name == "bash" && shell == approval::ShellPolicy::Opaque)
+                        && matches!(
+                            self.approval(),
+                            crate::config::types::Approval::Ask
+                                | crate::config::types::Approval::Write
+                        )
+                        && approval::asked_by_rule(&self.always, call, self.workspace.root())
+                            .is_none() =>
                 {
                     return false;
                 }
@@ -1136,7 +1150,7 @@ impl<'a> Agent<'a> {
         let _ = approval::authorize_with_cancel(
             self.approval(),
             &mut self.always.clone(),
-            self.workspace.root(),
+            (self.workspace.root(), shell),
             call,
             &describe(call),
             &mut probe,
@@ -2313,27 +2327,18 @@ impl<'a> Agent<'a> {
                     };
                 }
                 let offered_before = self.offered();
-                let pending = matches
-                    .iter()
-                    .filter(|(name, _, activate)| {
-                        *activate && !offered_before.contains(&entries[name].owner)
-                    })
-                    .map(|(name, _, _)| {
-                        let item = &entries[name];
-                        // An explicitly named legacy owner requests all its eligible actions.
-                        if load && item.owner.eq_ignore_ascii_case(query.trim()) {
-                            Ok(item.owner.clone())
-                        } else {
-                            item.selection_owner(name)
+                let mut pending: Vec<String> = Vec::new();
+                for (name, _, activate) in &matches {
+                    if *activate {
+                        let owner = &entries[name].owner;
+                        if !offered_before.contains(owner) && !pending.contains(owner) {
+                            pending.push(owner.clone());
                         }
-                    });
-                // A discovery load is atomic: an unavailable selector or an operation that
-                // cannot be pinned exactly must not leave an unrelated match activated.
+                    }
+                }
+                // A discovery load is atomic: an unavailable selector must not leave an
+                // unrelated match activated. Eligible dotted matches resolve to their owners.
                 if load && unknown.is_empty() {
-                    let pending = match pending.collect::<Result<Vec<_>, _>>() {
-                        Ok(pending) => pending,
-                        Err(error) => return denied(&error),
-                    };
                     if !pending.is_empty()
                         && let Err(error) = self.select_tools(&pending, &[])
                     {
@@ -2345,7 +2350,6 @@ impl<'a> Agent<'a> {
                 {
                     // Only older native discovery can omit `load` and retain the working set.
                     // Public discovery always supplies an explicit flag before dispatch.
-                    let pending: Vec<String> = pending.filter_map(Result::ok).collect();
                     if let Err(error) = self.activate_tools(&pending) {
                         return denied(&format!("persisting discovered tools: {error:#}"));
                     }
@@ -2423,7 +2427,7 @@ impl<'a> Agent<'a> {
                 {
                     self.ext.adopt_mcp(true);
                 }
-                requested = match self.selection_owners(&requested) {
+                requested = match self.load_owners(&requested) {
                     Ok(owners) => owners,
                     Err(error) => return denied(&error),
                 };
@@ -2550,14 +2554,50 @@ impl<'a> Agent<'a> {
                 {
                     return denied(&format!("persisting tool references: {error:#}"));
                 }
+                let mut readiness_notes: Vec<String> = Vec::new();
+                let mut call_hints: Vec<String> = Vec::new();
+                for entry in &entries {
+                    let label = entry["name"].as_str().unwrap_or_default();
+                    if entry["enabled_next_round"] == true
+                        && let Some(tool) = entry["tool"].as_str()
+                        && let Some(op) = entry.pointer("/operation/action").and_then(Value::as_str)
+                    {
+                        let hint = format!("{tool} action={op}");
+                        if call_hints.len() < 8 && !call_hints.contains(&hint) {
+                            call_hints.push(hint);
+                        }
+                    }
+                    if let Some(state) = entry.pointer("/readiness/state").and_then(Value::as_str)
+                        && matches!(state, "missing_prerequisite" | "unsupported")
+                    {
+                        let reason = entry
+                            .pointer("/readiness/reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or(state);
+                        let note = format!("{label}: {reason}");
+                        if !readiness_notes.contains(&note) {
+                            readiness_notes.push(note);
+                        }
+                    }
+                }
+                let mut summary = format!(
+                    "Selection persisted. Next request: offered [{}]; not offered [{}]. Unload removes explicit activation, but policy retains core tools. Loading grants no permission and does not enable calls in this batch.",
+                    effective.join(", "),
+                    deferred.join(", ")
+                );
+                if !call_hints.is_empty() {
+                    summary.push_str(&format!("\nCall shapes: {}.", call_hints.join(", ")));
+                }
+                if !readiness_notes.is_empty() {
+                    summary.push_str(&format!(
+                        "\nReadiness notes: {}.",
+                        readiness_notes.join("; ")
+                    ));
+                }
                 ToolOutput {
                     execution: Default::default(),
                     data: Some(json!({"selection_persisted": true, "tools": entries})),
-                    text: format!(
-                        "Selection persisted. Next request: offered [{}]; not offered [{}]. Unload removes explicit activation, but policy retains core tools. Loading grants no permission and does not enable calls in this batch.",
-                        effective.join(", "),
-                        deferred.join(", ")
-                    ),
+                    text: summary,
                     is_error: false,
                 }
             }

@@ -1,12 +1,14 @@
 //! Translation between Dial's chat messages and ACP content, and the text Dial shows for
 //! `agy`'s tool activity, plans, and permission requests.
 use super::{Chat, PERMISSION_QUESTION};
+use crate::llm::{ProviderTool, ProviderToolResult};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 /// Bound on a permission question's detail block.
 const MAX_DETAIL_CHARS: usize = 4000;
+/// Bound on one provider tool's recorded result text.
+const MAX_TOOL_RESULT_CHARS: usize = 16_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PermissionOption {
@@ -150,28 +152,104 @@ pub(super) fn tool_title(tool: &Value) -> String {
         .to_owned()
 }
 
-/// One activity line for a tool start or finish; `None` for intermediate updates.
-pub(super) fn tool_activity(
-    titles: &mut HashMap<String, String>,
-    update: &Value,
-) -> Option<String> {
-    let id = update["toolCallId"].as_str().unwrap_or_default().to_owned();
+/// Dial's tool name for an ACP tool `kind`, so the transcript labels, folds and counts `agy`'s
+/// tools like Dial's own tools of that kind.
+fn tool_name(kind: &str) -> &'static str {
+    match kind {
+        "read" => "read",
+        "edit" | "delete" | "move" => "edit",
+        "search" => "grep",
+        "execute" => "bash",
+        "fetch" => "web_fetch",
+        "think" => "think",
+        _ => "tool",
+    }
+}
+
+/// What the tool acts on, shown as its expandable arguments.
+fn tool_arguments(tool: &Value) -> Value {
+    let mut arguments = serde_json::Map::new();
+    let paths: Vec<&str> = tool["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|location| location["path"].as_str())
+        .collect();
+    if !paths.is_empty() {
+        arguments.insert("paths".into(), json!(paths));
+    }
+    if let Some(input) = tool.get("rawInput").filter(|input| !input.is_null()) {
+        arguments.insert("input".into(), input.clone());
+    }
+    Value::Object(arguments)
+}
+
+/// A settled tool's result: its text and diff content, else its raw output.
+fn tool_result_text(update: &Value) -> String {
+    let mut parts = Vec::new();
+    for item in update["content"].as_array().into_iter().flatten() {
+        match item["type"].as_str() {
+            Some("content") => {
+                let text = content_text(&item["content"]);
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+            }
+            Some("diff") => {
+                let mut diff = format!("{}\n", item["path"].as_str().unwrap_or("file"));
+                for line in item["oldText"].as_str().unwrap_or_default().lines() {
+                    diff.push_str(&format!("-{line}\n"));
+                }
+                for line in item["newText"].as_str().unwrap_or_default().lines() {
+                    diff.push_str(&format!("+{line}\n"));
+                }
+                parts.push(diff.trim_end().to_owned());
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        match &update["rawOutput"] {
+            Value::Null => {}
+            Value::String(text) => parts.push(text.clone()),
+            other => parts.push(other.to_string()),
+        }
+    }
+    head_chars(&parts.join("\n\n"), MAX_TOOL_RESULT_CHARS)
+}
+
+/// Apply one `tool_call` / `tool_call_update` to the turn's tools. Returns the tool when its row
+/// should appear (first seen, still running) or settle (`result` set); `None` for intermediate
+/// updates and repeats.
+pub(super) fn tool_update(tools: &mut Vec<ProviderTool>, update: &Value) -> Option<ProviderTool> {
+    let id = update["toolCallId"].as_str().unwrap_or_default();
     let status = update["status"].as_str().unwrap_or_default();
-    if update["sessionUpdate"] == "tool_call" && !titles.contains_key(&id) {
-        let title = tool_title(update);
-        titles.insert(id.clone(), title.clone());
-        if !matches!(status, "completed" | "failed") {
-            return Some(format!("\n[agy] ▸ {title}\n"));
+    let index = match tools.iter().position(|tool| tool.id == id) {
+        Some(index) => index,
+        None => {
+            tools.push(ProviderTool {
+                id: id.to_owned(),
+                name: tool_name(update["kind"].as_str().unwrap_or_default()).to_owned(),
+                summary: tool_title(update),
+                arguments: tool_arguments(update),
+                result: None,
+            });
+            let index = tools.len() - 1;
+            if !matches!(status, "completed" | "failed") {
+                return Some(tools[index].clone());
+            }
+            index
         }
+    };
+    let tool = &mut tools[index];
+    if tool.result.is_some() || !matches!(status, "completed" | "failed") {
+        return None;
     }
-    match status {
-        "completed" | "failed" => {
-            let title = titles.remove(&id).unwrap_or_else(|| tool_title(update));
-            let mark = if status == "completed" { "✓" } else { "✗" };
-            Some(format!("[agy] {mark} {title}\n"))
-        }
-        _ => None,
-    }
+    tool.result = Some(ProviderToolResult {
+        text: tool_result_text(update),
+        is_error: status == "failed",
+    });
+    Some(tool.clone())
 }
 
 /// The agent's plan as a short checklist.

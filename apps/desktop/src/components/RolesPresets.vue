@@ -508,14 +508,14 @@ function inUse(p: Preset) {
 .current { font-size: var(--text-sm); }
 .s-select.level { max-width: 150px; }
 .setup-report { white-space: pre-line; overflow-wrap: anywhere; }
-.inventory-notice { margin: 12px 16px; }
-.role-status { margin: 6px 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.inventory-notice { margin: var(--space-md) var(--space-lg); }
+.role-status { margin: var(--space-xs-sm) 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
 .role-status summary { color: var(--text-muted); cursor: pointer; }
-.role-status ul { list-style: none; padding: 0; margin: 6px 0 0; }
-.role-status li { padding: 6px 0; border-top: 1px solid var(--border); }
+.role-status ul { list-style: none; padding: 0; margin: var(--space-xs-sm) 0 0; }
+.role-status li { padding: var(--space-xs-sm) 0; border-top: 1px solid var(--border); }
 .s-row:has(.role-status[open]) { align-items: flex-start; }
 @media (max-width: 760px) {
-  .s-row:has(.role-status[open]) { flex-direction: column; align-items: stretch; gap: 10px; }
+  .s-row:has(.role-status[open]) { flex-direction: column; align-items: stretch; gap: var(--space-sm-md); }
   .s-row:has(.role-status[open]) :deep(.s-control) { max-width: none; justify-content: flex-start; }
 }
 </style>

@@ -12,6 +12,12 @@ pub struct HostToolSpec {
     pub parameters: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_loading: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_modify_workspace: Option<bool>,
 }
 
 /// Named group of host tools owned by one subsystem (e.g. `desktop.browser`, `desktop.vm`, `learn`).

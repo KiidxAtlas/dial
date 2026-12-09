@@ -1662,7 +1662,7 @@
                 },
                 "companion_notice": {
                   "const": true,
-                  "description": "Native Desktop Companion status turn: one text-only step with no attachments, tools, automatic voice playback, or slash expansion. Requires ready.features.companion_notice."
+                  "description": "Native Desktop Companion status turn. The input is model-only, not a user transcript entry. Accepts text without attachments or slash expansion; the reply is returned normally and Desktop handles speech. Requires ready.features.companion_notice."
                 },
                 "literal": {
                   "type": "boolean",
@@ -2387,9 +2387,18 @@
                   "type": "boolean",
                   "description": "Open one session microphone for the whole live session. The engine hears, endpoints and transcribes every utterance (reported by `live_hearing`, `live_utterance` and `live_queue`) and runs each as a turn in order: at once when idle, or once the running turn and playback end. Speech is never refused or dropped; talking over playback stops only the audio. Do not send `live_listen` in this mode."
                 },
+                "wake_word": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Requires listen: true and a local recognizer. Only admit requests following a leading ‘Hey Dial’ or ‘Hey <active identity name>’. A bare wake phrase opens a five-second follow-up window. Ambient audio is never sent to a remote recognizer. Disables talk-over and per-utterance identity address lookup."
+                },
                 "client_context": {
                   "$ref": "#/$defs/clientContext",
                   "description": "Applied to every turn started from heard speech."
+                },
+                "resolve_voice_identity": {
+                  "type": "boolean",
+                  "description": "Opt in to live_identity_address lookups for leading 'hey' addresses when listening. The reply applies only to that utterance."
                 },
                 "identity_context": {
                   "$ref": "#/$defs/identityContext",
@@ -2423,7 +2432,7 @@
                 },
                 "microphone": {
                   "type": "boolean",
-                  "description": "false closes the session microphone (speech already heard is still transcribed and stays queued); true reopens it."
+                  "description": "false closes the session microphone; true reopens it. In wake-word standby closing the mic drops unadmitted speech and clears the follow-up window. Otherwise speech already heard is still transcribed and stays queued."
                 }
               },
               "additionalProperties": false,
@@ -2532,6 +2541,22 @@
                 "images": {"type":"array","maxItems":10,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"path":{"type":"string","minLength":1}},"required":["id","path"],"additionalProperties":false}}
               },
               "required": ["images"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Replace the Identity for future turns from the session microphone without restarting capture. A turn already admitted keeps its Identity.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "live_identity"},
+            "params": {
+              "type": "object",
+              "properties": {"identity_context": {"$ref": "#/$defs/identityContext"}},
+              "required": ["identity_context"],
               "additionalProperties": false
             }
           },
@@ -3004,7 +3029,7 @@
         },
         {
           "type": "object",
-          "description": "Compatible downloaded chat model rows include local_engine: {choices, selected, setting, default, installed}. Offer only choices; for GGUF these depend on the architecture in the header and the platform. `default` is the runtime Auto resolves to, and `installed` maps each concrete runtime ID in `choices` to whether it is currently installed so clients can offer one-click download/setup on select. If selected is not in choices, prompt for a new preference. Save the runtime ID to that per-model setting before loading the model. With refresh: true the reply also carries checked: {providers, capable, candidates, checked_at, provider_status: [{id, label, base_url, state, detail, models}]}, narrowed to provider when given.",
+          "description": "Model rows include created_at (Unix seconds) when the provider reports a creation date. Compatible downloaded chat model rows include local_engine: {choices, selected, setting, default, installed}. Offer only choices; for GGUF these depend on the architecture in the header and the platform. `default` is the runtime Auto resolves to, and `installed` maps each concrete runtime ID in `choices` to whether it is currently installed so clients can offer one-click download/setup on select. If selected is not in choices, prompt for a new preference. Save the runtime ID to that per-model setting before loading the model. With refresh: true the reply also carries checked: {providers, capable, candidates, checked_at, provider_status: [{id, label, base_url, state, detail, models}]}, narrowed to provider when given.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_models"},
@@ -5052,6 +5077,20 @@
         },
         {
           "type": "object",
+          "description": "Resolve a spoken address for one admitted voice turn. Reply via host_tool_result with output containing a JSON object with identity_context (or null if unmatched).",
+          "properties": {
+            "event": {"const": "live_identity_address"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "call_id": {"type": "string"},
+            "address": {"type": "string", "description": "The part of the transcription following the leading 'hey'."}
+          },
+          "required": ["event", "call_id", "address"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Asks the host to read a host-served URI scheme; answer with host_uri_result using the same call_id.",
           "properties": {
             "event": {"const": "host_uri_request"},
@@ -5247,6 +5286,8 @@
                 "identity_context": {"type": "boolean"},
                 "keyed_send_options": {"type": "boolean", "description": "Accepts literal and strict slash admission on send_once."},
                 "live_listen_images": {"type": "boolean", "description": "Accepts attachments on live_listen and staged images for regular and barge-in voice turns."},
+                "live_identity_address": {"type": "boolean", "description": "Accepts live_start.resolve_voice_identity for a per-utterance Identity lookup."},
+                "live_wake_word": {"type": "boolean", "description": "Accepts live_start.wake_word for opt-in local-only standby."},
                 "prepare_local_model": {"type": "boolean"},
                 "require_slash_command": {"type": "boolean", "description": "Accepts strict custom command or skill admission on send."},
                 "shared_service": {"type": "boolean", "deprecated": true, "description": "Historical marker emitted by older shared transports; current stdio connections do not emit it."},
@@ -6229,6 +6270,19 @@
             "message": {"type": "string"}
           },
           "required": ["event", "listening"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Wake-word standby: a bare wake phrase opened the follow-up window (active=true) or the window closed (active=false). An inline request proceeds directly to normal voice turn events.",
+          "properties": {
+            "event": {"const": "live_wake"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "active": {"type": "boolean"}
+          },
+          "required": ["event", "active"],
           "additionalProperties": true
         },
         {

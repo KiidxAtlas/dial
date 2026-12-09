@@ -95,7 +95,7 @@ fn segments(command: &str) -> Vec<(String, bool)> {
 #[test]
 fn default_rules_all_compile_and_match_count() {
     let rules = default_rules();
-    assert_eq!(rules.len(), 21);
+    assert_eq!(rules.len(), 26);
     for r in &rules {
         assert!(
             compile_rule(r).is_some(),

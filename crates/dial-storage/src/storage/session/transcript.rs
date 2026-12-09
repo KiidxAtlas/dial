@@ -81,7 +81,9 @@ impl Session {
         visible
             .iter()
             .filter_map(|&i| match &self.entries[i].kind {
-                Kind::Message(message) if role_of(message) == "user" => {
+                Kind::Message(message)
+                    if role_of(message) == "user" && !is_companion_notice(message) =>
+                {
                     Some((self.entries[i].id.clone(), content_text(message)))
                 }
                 _ => None,
@@ -108,6 +110,7 @@ impl Session {
                 && m["dial_checkpoint"]["session"] == self.id()
                 && s["checkpoint_turn"] == m["dial_checkpoint"]["turn"]
                 && s["outcome"].is_string()
+                && !is_companion_notice(m)
             {
                 turns.push((
                     self.entries[i].id.as_str(),
@@ -391,7 +394,7 @@ impl Session {
             )
             .collect();
         self.active.client_messages = self.active.branch.iter().copied().filter(|&i| {
-            matches!(&self.entries[i].kind, Kind::Message(m) if role_of(m) != "dial_state" || turn_file_changes(m).is_some())
+            matches!(&self.entries[i].kind, Kind::Message(m) if (role_of(m) != "dial_state" && !is_companion_notice(m)) || turn_file_changes(m).is_some())
         }).collect();
         self.active.control = self.active.branch.iter().rev().copied().find(
             |&i| matches!(&self.entries[i].kind, Kind::Message(m) if m["role"] == "dial_state"),

@@ -124,7 +124,7 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
 .vm-ssh {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   flex: none;
 }
 .title {
@@ -133,7 +133,7 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
 }
 .row {
   display: flex;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   align-items: center;
 }
 .row > button {
@@ -143,7 +143,7 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
   flex: 1;
   min-width: 0;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -154,8 +154,8 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
 .setup {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-bottom: 6px;
+  gap: var(--space-xs-sm);
+  padding-bottom: var(--space-xs-sm);
   border-bottom: 1px solid var(--border);
 }
 .field.user {
@@ -163,7 +163,7 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
 }
 .check {
   display: flex;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   align-items: center;
   font-size: var(--text-sm);
   color: var(--text-faint);
@@ -182,6 +182,6 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
   color: var(--text-muted);
 }
 .tech .hint {
-  margin-top: 4px;
+  margin-top: var(--space-xs);
 }
 </style>

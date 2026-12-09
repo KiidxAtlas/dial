@@ -220,7 +220,9 @@ pub(super) fn liveness(
     waiting: Option<String>,
     journal: JournalFacts,
 ) -> Liveness {
-    let Snapshot { step, mut progress } = journal.snapshot;
+    let Snapshot {
+        step, mut progress, ..
+    } = journal.snapshot;
     let running = step
         .as_deref()
         .is_some_and(|step| step.starts_with("running ") || step.starts_with("waiting "));

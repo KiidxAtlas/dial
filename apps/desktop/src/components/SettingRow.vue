@@ -327,7 +327,7 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .typed .s-input {
   width: 240px;
@@ -335,7 +335,7 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
 .instructions {
   width: 100%;
   height: auto;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   resize: vertical;
 }
 .count {
@@ -353,12 +353,12 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm-md);
   width: 100%;
 }
 .actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 </style>

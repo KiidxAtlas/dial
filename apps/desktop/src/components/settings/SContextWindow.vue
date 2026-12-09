@@ -38,7 +38,7 @@ function apply() {
 </template>
 
 <style scoped>
-.window-control, form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.window-control, form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .window-control { justify-content: inherit; }
 input.s-input { width: 88px; }
 small { flex-basis: 100%; color: var(--warning); }

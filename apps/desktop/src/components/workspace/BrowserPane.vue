@@ -367,16 +367,17 @@ onBeforeUnmount(() => {
       <button class="icon-btn" type="button" title="New tab" aria-label="New browser tab" :disabled="busy" @click="changeTab('new')"><Icon name="plus" :size="14" /></button>
     </nav>
     <form class="bar" @submit.prevent="submit">
-      <button type="button" class="icon-btn" title="Back" :disabled="blank" @click="go('back')">
+      <button type="button" class="icon-btn" title="Back" aria-label="Back" :disabled="blank" @click="go('back')">
         <Icon name="arrowLeft" :size="15" />
       </button>
-      <button type="button" class="icon-btn" title="Forward" :disabled="blank" @click="go('forward')">
+      <button type="button" class="icon-btn" title="Forward" aria-label="Forward" :disabled="blank" @click="go('forward')">
         <Icon name="arrowRight" :size="15" />
       </button>
       <button
         type="button"
         class="icon-btn"
         :title="state.loading ? 'Stop' : 'Reload'"
+        :aria-label="state.loading ? 'Stop' : 'Reload'"
         :disabled="blank"
         @click="go(state.loading ? 'stop' : 'reload')"
       >
@@ -396,7 +397,7 @@ onBeforeUnmount(() => {
           @keydown.esc="address = state.url; ($event.target as HTMLInputElement).blur()"
         />
       </div>
-      <button type="button" class="icon-btn" title="Give this page to Dial" :disabled="blank" @click="share">
+      <button type="button" class="icon-btn" title="Give this page to Dial" aria-label="Give this page to Dial" :disabled="blank" @click="share">
         <Icon name="send" :size="15" />
       </button>
       <button type="button" class="icon-btn" title="Recent pages, system browser, viewport and search engine" aria-label="More browser actions" @click="more">
@@ -457,9 +458,9 @@ onBeforeUnmount(() => {
 .bar {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   flex: none;
-  padding-bottom: 8px;
+  padding-bottom: var(--space-sm);
 }
 .address {
   position: relative;
@@ -467,10 +468,10 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   height: 28px;
-  margin: 0 4px;
-  padding: 0 10px;
+  margin: 0 var(--space-xs);
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -512,15 +513,15 @@ onBeforeUnmount(() => {
   flex: none;
   font-size: var(--text-xs);
   color: var(--text-faint);
-  padding: 0 4px 6px;
+  padding: 0 var(--space-xs) var(--space-xs-sm);
 }
 .agent {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 4px 6px;
-  padding: 4px 8px;
+  gap: var(--space-xs-sm);
+  margin: 0 var(--space-xs) var(--space-xs-sm);
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
@@ -567,13 +568,13 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   padding: var(--space-xl);
   text-align: center;
   color: var(--text-faint);
 }
 .start strong {
-  margin-top: 6px;
+  margin-top: var(--space-xs-sm);
   font-weight: 500;
   color: var(--text-muted);
 }
@@ -584,7 +585,7 @@ onBeforeUnmount(() => {
 .previews {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   width: 100%;
   max-width: 340px;
   margin-top: var(--space-lg);
@@ -593,7 +594,7 @@ onBeforeUnmount(() => {
 .preview {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -613,7 +614,7 @@ onBeforeUnmount(() => {
 .auto {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   margin-top: var(--space-lg);
   font-size: var(--text-sm);
 }
@@ -623,7 +624,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   font-size: var(--text-sm);
   color: var(--text-faint);
   padding: var(--space-lg);

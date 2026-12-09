@@ -759,6 +759,24 @@ fn undo_needs_an_idle_turn_and_reloads_the_conversation() {
 }
 
 #[test]
+fn model_creation_dates_survive_the_desktop_bridge() {
+    let mut wire = json!({"provider": "acme", "model_id": "m", "created_at": 1_767_225_600});
+    let row = ModelOption::from_wire(&wire).unwrap();
+    assert_eq!(
+        serde_json::to_value(row).unwrap()["createdAt"],
+        json!(1_767_225_600)
+    );
+    wire.as_object_mut().unwrap().remove("created_at");
+    let row = ModelOption::from_wire(&wire).unwrap();
+    assert!(
+        serde_json::to_value(row)
+            .unwrap()
+            .get("createdAt")
+            .is_none()
+    );
+}
+
+#[test]
 fn context_meter_prefers_the_effective_window_with_a_catalog_fallback() {
     let mut model = Model::starting();
     let mut wire = json!({"provider":"mlx", "model_id":"m", "context_window":65536});

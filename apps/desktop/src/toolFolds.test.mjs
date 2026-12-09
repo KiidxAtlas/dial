@@ -267,3 +267,29 @@ test("a spoken line the turn's answer repeats folds with the calls instead of sh
   assert.equal(keepSpoken(kept, new Set([5])), kept);
   assert.notEqual(keepSpoken(kept, new Set([1, 5])), kept);
 });
+
+test("a streamed speech row can precede its acknowledgment notice", () => {
+  const speak = (key, spoken) => tool(key, "other", "succeeded", { spoken });
+  const entries = [
+    { kind: "user", text: "go" },
+    speak("opening", "Checking now."),
+    { kind: "notice", noticeKind: "companion_ack", lane: "assistant", speechQueued: true, message: "Checking now." },
+    speak("progress", "Still running."),
+    speak("later", "Checking now."),
+  ];
+  assert.deepEqual([...spokenLines(entries)], [3, 4]);
+});
+
+test("a queued Companion acknowledgment matches across other tool rows in the same turn", () => {
+  const ack = { kind: "notice", noticeKind: "companion_ack", lane: null, speechQueued: true, message: "Checking now." };
+  const opening = tool("opening", "other", "succeeded", { label: "Speak", spoken: "Checking now." });
+  const progress = tool("progress", "other", "succeeded", { label: "Speak", spoken: "Still running." });
+  const user = { kind: "user", text: "Check the build." };
+  const entries = [user, ack, tool("read", "read"), opening, progress, user, opening];
+  assert.deepEqual([...spokenLines(entries)], [4, 6]);
+  assert.deepEqual(findOccurrences(entries, "Checking now.").map(({ entry, field }) => [entry, field]), [[1, "message"], [6, "text"]]);
+
+  // The RPC notice has no lane. It must still stand on its own between calls.
+  const streamed = [user, opening, ack, tool("read", "read"), progress];
+  assert.deepEqual([...toolRuns(streamed).values()].map(({ start, end }) => [start, end]), [[1, 1], [3, 3]]);
+});

@@ -8,6 +8,31 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-08
+
+- Right-click an Identity in the sidebar and choose **Show only in this project** to hide it from other projects’ sidebar and Identity picker. **Show in all projects** undoes it. **Settings → Identities** lists every Identity, including ones shown only in other projects, and can change where each one appears.
+- **Settings → Skills** can browse and search the skill catalog, then install a selected package for the current project after confirmation.
+- The model picker can sort by **Newest** across providers. Models without a reported date stay visible at the end.
+- In Companion chat, `/clear` clears only the transcript. Right-click **Start fresh** also deletes saved memory, research, and delegated chat history. Both keep you in Companion when it’s open.
+
+- Opening a chat goes straight to the newest message, even if you scrolled up last time.
+- Creating a chat folder from the sidebar brings it into view instead of leaving it hidden by an active search.
+- Select chat folders alongside chats with Shift-click or Ctrl/⌘-click, then delete them together without deleting unselected chats.
+- Opening a turn summary shows the turn's work timeline, with calls from the same request still joined, instead of a separate flat list of tool calls.
+- Companion chat shows a spoken acknowledgment once even when another tool row appears before its speech receipt.
+- A narrow sidebar keeps the Identities lock and + button, the Recently Deleted count, and the project name inside the sidebar.
+- Clicking a chat folder or chat still opens it when the pointer moves slightly during the click, instead of being ignored as a drag.
+- When Dial uses the browser, it no longer opens the side panel or switches to the Browser. Pages load out of sight, and the panel button at the top right and the Browser icon turn the theme's accent color until you open the Browser.
+- Finished steps in the plan card turn green with a check mark instead of a plain white dot.
+
+- Chats use the selected Identity as their persona without changing Dial’s approval rules. Switching Identities applies to the next turn, even while live voice is listening, and transcript replies show the Identity that handled the turn.
+- The Identity editor has a labeled **Identity name** field for renaming an Identity.
+- The model picker has a Voice tab for switching speech programs and choosing a Piper voice.
+- The Companion widget uses the chat composer’s searchable model picker, including provider and on-device filters.
+- Turn-summary file pills open their checkpoint diffs in the Changes sidebar, including files that Git doesn’t track.
+- Dial defaults to the built-in Browser panel for browsing and local previews when its tools are available.
+- Companion chat shows a spoken acknowledgment once, recognizes delegated activity before the first send reply, and keeps its automatic status prompts out of chat history.
+
 ## [0.4.6] - 2026-12-07
 
 ### Conversations
@@ -332,7 +357,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.6...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.7...main
+[0.4.7]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.7
 [0.4.6]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.6
 [0.4.5]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.5
 [0.4.4]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.4

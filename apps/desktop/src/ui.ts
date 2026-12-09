@@ -71,6 +71,7 @@ export const ui = reactive({
   inspectorParked: false,
   /** The changed file whose diff the Changes panel shows, or `null` for the list. */
   diffPath: null as string | null,
+  diffTurn: null as number | null,
   diffExpanded: false,
   /** The file open in the Files panel's viewer. */
   filePath: null as string | null,
@@ -80,6 +81,7 @@ export const ui = reactive({
   /** The composer's model picker. */
   modelPickerOpen: false,
   modelPickerFilter: 'all' as import('./modelPicker').PickerFilter,
+  modelPickerSort: 'grouped' as import('./modelPicker').PickerSort,
   /** The settings page replaces the conversation while open. */
   settingsOpen: false,
   /** The requested settings page, or `""` for the usual first tab. */
@@ -124,8 +126,10 @@ export type MenuItem =
       hint?: string;
       danger?: boolean;
       disabled?: boolean;
+      /** A choice in a menu that switches between alternatives. */
+      checked?: boolean;
     } & ({ run: () => void; prompt?: never; submenu?: never } | {
-      prompt: { label: string; placeholder: string; maxLength: number; confirm: string; prepare?: () => void; submit: (value: string) => void };
+      prompt: { label: string; placeholder: string; maxLength: number; confirm: string; initialValue?: string; prepare?: () => void; submit: (value: string) => void };
       submenu?: never;
     } | { submenu: MenuItem[]; prompt?: never; run?: never }))
   | { divider: true };

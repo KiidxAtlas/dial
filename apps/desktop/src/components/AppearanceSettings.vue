@@ -108,27 +108,28 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 14px 12px;
+  gap: var(--space-xs-sm);
+  padding: var(--space-md-lg) var(--space-md);
 }
 .sketch.light .dark,
 .sketch.dark .light {
   display: none;
 }
+/* The Graphite page, outline and accent of each theme (styles.css). */
 .half.light {
-  background: #faf9f5;
-  --line: rgb(31 30 29 / 16%);
-  --dot: #9c4527;
+  background: #f3f3f1;
+  --line: rgb(22 22 22 / 14%);
+  --dot: #7b5400;
 }
 .half.dark {
-  background: #262624;
-  --line: rgb(243 242 236 / 18%);
-  --dot: #e38b6d;
+  background: #161616;
+  --line: rgb(235 235 235 / 18%);
+  --dot: #e3b341;
 }
 .half i {
   width: 10px;
   height: 10px;
-  margin-bottom: 4px;
+  margin-bottom: var(--space-xs);
   border-radius: 50%;
   background: var(--dot);
 }

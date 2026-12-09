@@ -33,11 +33,11 @@ function snippet(text: string) {
 </template>
 
 <style scoped>
-.reasoning { margin-bottom: 6px; }
+.reasoning { margin-bottom: var(--space-xs-sm); }
 .thinking {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   box-sizing: border-box;
   max-width: 100%;
   min-height: 27px;
@@ -47,19 +47,19 @@ function snippet(text: string) {
   background: var(--glass-soft);
   font-size: var(--text-sm);
   color: var(--text-muted);
-  transition: background 140ms var(--ease);
+  transition: background var(--dur-base) var(--ease);
 }
 .thinking:hover { background: var(--hover); }
 .thinking:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 2px; }
 .thought-label { flex: none; font-weight: 500; }
 .is-thinking .thought-label { color: var(--text); }
 .thought-count { flex: none; color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.thought-chevron { flex: none; transition: transform 180ms var(--ease); }
+.thought-chevron { flex: none; transition: transform var(--dur-base) var(--ease); }
 .thinking[aria-expanded="true"] .thought-chevron { transform: rotate(90deg); }
 .thought-preview {
   min-width: 0;
   max-width: 44ch;
-  padding-inline-start: 8px;
+  padding-inline-start: var(--space-sm);
   border-inline-start: 1px solid var(--border-strong);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -67,7 +67,7 @@ function snippet(text: string) {
   color: var(--text-faint);
 }
 .thought-frame { display: grid; grid-template-rows: 1fr; }
-.thought-reveal-enter-active, .thought-reveal-leave-active { transition: grid-template-rows 200ms var(--ease), opacity 160ms var(--ease); }
+.thought-reveal-enter-active, .thought-reveal-leave-active { transition: grid-template-rows var(--dur-slow) var(--ease), opacity var(--dur-base) var(--ease); }
 .thought-reveal-enter-from, .thought-reveal-leave-to { grid-template-rows: 0fr; opacity: 0; }
 .thought {
   min-height: 0;

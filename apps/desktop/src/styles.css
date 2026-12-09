@@ -2,8 +2,8 @@
 
 /* Design tokens. Every colour, radius, spacing step and type size comes from here.
    The default colour theme is "Graphite": neutral greys with one amber accent. Chrome is organized
-   into bold, clearly bounded blocks (2px ink outlines, small radii, a hard offset shadow on
-   whatever is focused or picked) with mono, upper-case labels naming each block. The sidebar
+   into bold, clearly bounded blocks (2px ink outlines, small radii, and in the light theme a hard
+   offset shadow under popovers) with mono, upper-case labels naming each block. The sidebar
    follows the selected theme; code blocks keep their dark palette.
    Colours come in a dark and a light set (`appearance.ts` sets `data-theme` on <html>); other
    colour themes (`data-palette`) override both sets in palettes.css. In the
@@ -25,7 +25,7 @@
   --focus-border: rgb(235 235 235 / 30%);
   --text: #ececec;
   --text-muted: #bdbdbd;
-  --text-faint: #9a9a9a;
+  --text-faint: #a3a3a3; /* 4.5:1 or more on the page, sidebar and raised panels, selected rows included */
   --text-strong: #ffffff;
   --accent: #e3b341;
   --accent-hover: #edc464;
@@ -60,19 +60,21 @@
   --focus-border: rgb(22 22 22 / 45%);
   --text: #161616;
   --text-muted: #4a4a4a;
-  --text-faint: #5f5f5f;
+  --text-faint: #5a5a5a;
   --text-strong: #000000;
-  --accent: #9a6a00;
-  --accent-hover: #835a00;
+  /* Accent and status colours are also small text (row status, links, badges): each keeps at
+     least 4.5:1 on the page, sidebar, panels and a selected row, in every palette. */
+  --accent: #7b5400;
+  --accent-hover: #674700;
   --accent-soft: #f1e0b5;
   --on-accent: #fbfbfa;
   --code-inline: #262626;
-  --success: #27784a;
-  --danger: #b23a30;
-  --warning: #7d560f;
-  --info: #3f63b8;
-  --violet: #6f55b5;
-  --teal: #217267;
+  --success: #226740;
+  --danger: #a3352c;
+  --warning: #7a540f;
+  --info: #3858a4;
+  --violet: #644ca3;
+  --teal: #1e665c;
   --ink: rgb(22 22 22 / 34%);
   --composer-focus: var(--focus-border);
   /* Identity accents are user-picked; on paper their glyphs take this much ink to stay legible. */
@@ -85,21 +87,27 @@
 
 :root {
 
+  /* Spacing: the main steps, then the half steps between them for dense rows and small controls.
+     One-pixel nudges (1, 3, 5, 7px…) are optical corrections and stay literal where they are. */
   --space-xs: 4px;
   --space-sm: 8px;
   --space-md: 12px;
   --space-lg: 16px;
   --space-xl: 24px;
   --space-xxl: 32px;
+  --space-xxs: 2px;
+  --space-xs-sm: 6px;
+  --space-sm-md: 10px;
+  --space-md-lg: 14px;
+  --space-lg-xl: 20px;
 
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
   --radius-xl: 14px;
 
-  /* Outline weight for blocks, and the offset shadow marking the focused or picked one. */
+  /* Outline weight for blocks. */
   --edge: 2px;
-  --shadow-hard: 6px 6px 0 var(--accent);
 
   --control-height: 30px;
 
@@ -113,6 +121,8 @@
   --font-mono: "SF Mono", ui-monospace, Menlo, "JetBrains Mono", "Cascadia Code", Consolas,
     monospace;
   --font-label: "Space Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  /* Page titles: Settings pages, the model library, the welcome screen. */
+  --font-display: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, "Times New Roman", serif;
   --text-xs: 11px;
   --text-sm: 12.5px;
   --text-base: 13px; /* buttons, inputs, group headings */
@@ -123,11 +133,26 @@
   --text-mono: 12.5px;
 
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* How long a change takes: hover and press feedback, things opening or moving, larger entrances.
+     One-off effects (a pulse, a long fade) keep their own time. */
+  --dur-fast: 120ms;
+  --dur-base: 160ms;
+  --dur-slow: 240ms;
 
   /* Dimmed backdrop behind centred sheets (palette, shortcuts, command output). */
   --scrim: rgb(14 20 17 / 40%);
   /* Space between a popover and the control it opens from. */
   --pop-gap: 8px;
+  /* Layers that cover other parts of the window, lowest first. Stacking inside one component
+     (1, 2, a sticky header) stays a plain number there. */
+  --z-popover: 30;
+  --z-sheet: 40;
+  --z-float: 60;
+  --z-modal: 70;
+  --z-viewer: 75;
+  --z-menu: 78;
+  --z-toast: 80;
+  --z-drag: 100;
 
   /* Floating cards (composer, approvals, questions). Over a background they turn to glass. */
   --glass: var(--surface);
@@ -299,7 +324,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   height: var(--control-height);
   padding: 0 var(--space-md);
   border-radius: var(--radius-sm);
@@ -307,9 +332,9 @@ kbd {
   font-weight: 500;
   white-space: nowrap;
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease),
-    opacity 120ms var(--ease),
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
     transform 90ms var(--ease);
 }
 .btn:active:not(:disabled) {
@@ -351,9 +376,9 @@ kbd {
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease),
-    opacity 120ms var(--ease),
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
     transform 90ms var(--ease);
 }
 .icon-btn:hover:not(:disabled),
@@ -535,7 +560,7 @@ kbd {
 /* Answer images sit in a thin glass mat, like the other answer cards. */
 .prose img {
   max-width: 100%;
-  padding: 4px;
+  padding: var(--space-xs);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--glass-soft);
@@ -553,12 +578,12 @@ kbd {
   content: "›";
   display: inline-block;
   width: 0.9em;
-  margin-right: 4px;
+  margin-right: var(--space-xs);
   color: var(--text-faint);
   font-size: 1.1em;
   line-height: 1;
   text-align: center;
-  transition: transform 140ms var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 :where(details[open] > summary:not(:has(svg)))::before {
   transform: rotate(90deg);
@@ -569,7 +594,7 @@ kbd {
 .reply-diagram summary {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   width: max-content;
   cursor: pointer;
   list-style: none;
@@ -584,17 +609,17 @@ kbd {
   content: "›";
   font-size: var(--text-base);
   line-height: 1;
-  transition: transform 0.15s var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 .reply-app > details[open] > summary::before,
 .reply-diagram details[open] summary::before { transform: rotate(90deg); }
 .reply-app > details > summary:hover,
 .reply-diagram summary:hover { color: var(--accent); }
 .reply-app { margin-bottom: 1em; }
-.reply-app > details > summary { padding: 2px 6px; }
-.reply-app > details[open] > summary { margin-bottom: 6px; }
+.reply-app > details > summary { padding: var(--space-xxs) var(--space-xs-sm); }
+.reply-app > details[open] > summary { margin-bottom: var(--space-xs-sm); }
 /* A card's source link stays out of the way until the card is hovered or the link focused. */
-.reply-app > details:not([open]) > summary { opacity: 0; transition: opacity 0.15s var(--ease); }
+.reply-app > details:not([open]) > summary { opacity: 0; transition: opacity var(--dur-base) var(--ease); }
 .reply-app:hover > details > summary,
 .reply-app > details > summary:focus-visible { opacity: 1; }
 /* Diagrams: a glass frame with a mono header; the diagram itself is transparent, on a faint dot grid. */
@@ -608,8 +633,8 @@ kbd {
 .reply-diagram figcaption {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
   font: 500 var(--text-xs) / 1.4 var(--font-mono);
   text-transform: lowercase;
   color: var(--text-muted);
@@ -632,7 +657,7 @@ kbd {
 .reply-diagram > button {
   display: block;
   width: 100%;
-  padding: 14px 12px;
+  padding: var(--space-md-lg) var(--space-md);
   background: radial-gradient(circle, var(--border-strong) 1px, transparent 1.4px) center / 18px 18px;
   cursor: zoom-in;
 }
@@ -717,7 +742,7 @@ kbd {
   /* Keep prose columns readable; the table scrolls when these no longer fit. */
   min-width: 10em;
   vertical-align: top;
-  padding: 8px 14px;
+  padding: var(--space-sm) var(--space-md-lg);
   text-align: left;
   border-bottom: 1px solid var(--border);
 }
@@ -756,7 +781,7 @@ kbd {
   align-items: center;
   justify-content: space-between;
   height: 32px;
-  padding: 0 6px 0 12px;
+  padding: 0 var(--space-xs-sm) 0 var(--space-md);
   border-bottom: 1px solid var(--border);
   background: var(--hover);
   font: 500 var(--text-xs) / 1 var(--font-mono);
@@ -766,7 +791,7 @@ kbd {
 }
 .code-head > span::before {
   content: "●";
-  margin-right: 8px;
+  margin-right: var(--space-sm);
   font-size: 8px;
   vertical-align: 1px;
   color: var(--accent);
@@ -776,7 +801,7 @@ kbd {
   text-transform: lowercase;
   color: var(--text-faint);
   min-height: 26px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
 }
 .code-head .copy:hover {
@@ -788,7 +813,7 @@ kbd {
 }
 .code-block pre {
   margin: 0;
-  padding: 12px 14px;
+  padding: var(--space-md) var(--space-md-lg);
   overflow-x: auto;
   font: var(--text-mono) / 1.6 var(--font-mono);
   background: transparent !important;

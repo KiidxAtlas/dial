@@ -61,7 +61,7 @@ export interface ToolRun {
 /** Status lines that are part of the work around them. Alerts and dividers (a compaction, a
  * context reset) always stay in view. */
 function incidental(entry: NoticeEntry) {
-  return entry.lane === null || entry.lane === "context";
+  return !entry.speechQueued && (entry.lane === null || entry.lane === "context");
 }
 
 /** Lines an engine prints for its own bookkeeping at the start of a turn: the model route and
@@ -85,23 +85,39 @@ export function bookkeeping(entry: Entry): boolean {
 const plainWords = (text: string) => text.replace(/[*_`#>~[\]()]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
- * Speech calls whose words stand in the transcript as Dial's own message: calls that are
- * playing or played (the engine reports `spoken` for no other), unless a later message of the
- * same turn already says them. Those fold with the other calls instead, so nothing shows twice.
+ * Speech calls whose words stand in the transcript as Dial's own message. Fold the receipt
+ * instead when a Companion acknowledgment already displays that clip, or when a later
+ * assistant message in the same turn repeats its words.
  */
 export function spokenLines(entries: readonly Entry[]): Set<number> {
   const out = new Set<number>();
   let pending: { index: number; words: string }[] = [];
+  let acknowledgment: string | undefined;
   const settle = () => {
     for (const { index } of pending) out.add(index);
     pending = [];
+    acknowledgment = undefined;
   };
   entries.forEach((entry, index) => {
     if (entry.kind === "user") settle();
-    else if (entry.kind === "tool" && entry.spoken?.trim()) pending.push({ index, words: plainWords(entry.spoken) });
-    else if (entry.kind === "assistant" && pending.length && entry.text.trim()) {
-      const said = plainWords(entry.text);
-      pending = pending.filter(({ words }) => !said.includes(words));
+    else if (entry.kind === "notice" && entry.noticeKind === "companion_ack" && entry.speechQueued) {
+      const words = plainWords(entry.message);
+      // Streaming providers can create the tool row before the engine publishes the notice.
+      const earlier = words ? pending.findIndex(line => line.words === words) : -1;
+      if (earlier >= 0) pending.splice(earlier, 1);
+      else acknowledgment = words;
+    } else if (entry.kind === "tool" && entry.spoken?.trim()) {
+      const words = plainWords(entry.spoken);
+      // Other calls can appear before the speech receipt. Consume the acknowledgment only
+      // for the matching call, so distinct speech and any later repetition stay visible.
+      if (words && words === acknowledgment) acknowledgment = undefined;
+      else pending.push({ index, words });
+    } else if (entry.kind === "assistant" && entry.text.trim()) {
+      acknowledgment = undefined;
+      if (pending.length) {
+        const said = plainWords(entry.text);
+        pending = pending.filter(({ words }) => !said.includes(words));
+      }
     }
   });
   settle();

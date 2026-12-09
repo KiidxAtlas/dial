@@ -209,6 +209,12 @@ pub(in crate::agent) fn nested_schema(config: &Config) -> Value {
         "inputs",
         "scope",
         "deliverable",
+        "question",
+        "concurrency",
+        "isolation",
+        "isolation_backend",
+        "source_session",
+        "model",
     ] {
         props.remove(name);
     }

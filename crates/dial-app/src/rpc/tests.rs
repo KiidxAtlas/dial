@@ -442,6 +442,7 @@ fn emitted_events() -> std::collections::BTreeSet<String> {
         include_str!("actor/session.rs"),
         include_str!("host_tools.rs"),
         include_str!("host_uris.rs"),
+        include_str!("identity_context.rs"),
         include_str!("auth.rs"),
         include_str!("extensions.rs"),
         include_str!("side_control.rs"),
@@ -630,6 +631,8 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     }
     let methods = acp["methods"].as_array().unwrap();
     assert!(!methods.contains(&json!("live_start")) && methods.contains(&json!("send")));
+    assert_eq!(rpc["features"]["live_wake_word"], true);
+    assert_eq!(acp["features"]["live_wake_word"], false);
     assert_eq!(acp["question_input"]["supported"], false);
     assert!(capability(&rpc, "host_uris") && capability(&rpc, "auth"));
     assert!(!capability(&acp, "host_tools") && !capability(&acp, "host_uris"));

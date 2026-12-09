@@ -793,7 +793,7 @@ impl<'a> Agent<'a> {
         let gate = crate::agent::safety::approval::authorize_automatic_check(
             approval,
             &mut self.always,
-            self.workspace.root(),
+            (self.workspace.root(), self.workspace.shell_policy()),
             &crate::agent::safety::approval::AutomaticCheck {
                 name: &check.name,
                 command: &check.command,
@@ -1209,7 +1209,7 @@ impl<'a> Agent<'a> {
             let gate = crate::agent::safety::approval::authorize_automatic_check(
                 self.approval(),
                 &mut self.always,
-                self.workspace.root(),
+                (self.workspace.root(), self.workspace.shell_policy()),
                 &crate::agent::safety::approval::AutomaticCheck {
                     name: &check.name,
                     command: &check.command,

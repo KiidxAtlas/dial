@@ -2112,7 +2112,7 @@ impl ActorRuntime<'_> {
         let mut type_context = None;
         let mut client_context = super::client_context::parse(params)
             .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
-        let identity_context = super::identity_context::parse(params)
+        let mut identity_context = super::identity_context::parse(params)
             .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
         let (spoken, transcript) = if request["method"] == "live_listen" {
             let utterance_id = request["_utterance"].as_u64();
@@ -2129,7 +2129,7 @@ impl ActorRuntime<'_> {
                 !heard.trim().is_empty(),
                 "transcription backend returned no text"
             );
-            let (prompt, staged) = {
+            let (prompt, staged, generation) = {
                 let state = live_state(&self.worker_live);
                 let session = state.session.as_ref().context("voice capture cancelled")?;
                 let staged = if params.get("images").is_none() {
@@ -2137,8 +2137,19 @@ impl ActorRuntime<'_> {
                 } else {
                     Vec::new()
                 };
-                (session.prompt_for(&heard), staged)
+                (session.prompt_for(&heard), staged, state.session_seq)
             };
+            if utterance_id.is_some()
+                && params["resolve_voice_identity"] == true
+                && let Some(addressed) = super::identity_context::resolve_voice(
+                    &heard,
+                    &self.worker_host,
+                    &self.flag,
+                    self.worker_out,
+                )
+            {
+                identity_context = Some(addressed);
+            }
             let mut attachment_params = params.clone();
             if !staged.is_empty() {
                 attachment_params["images"] =
@@ -2149,7 +2160,9 @@ impl ActorRuntime<'_> {
             {
                 let mut state = live_state(&self.worker_live);
                 anyhow::ensure!(
-                    state.session.is_some() && !self.flag.load(Ordering::SeqCst),
+                    state.session.is_some()
+                        && state.session_seq == generation
+                        && !self.flag.load(Ordering::SeqCst),
                     "voice capture cancelled"
                 );
                 state
@@ -2157,7 +2170,11 @@ impl ActorRuntime<'_> {
                     .retain(|image| !image_ids.contains(&image.id));
                 state.accepted_image_ids.extend(image_ids.iter().cloned());
             }
-            let mut event = json!({"event":"live_transcript","text":heard});
+            let identity_name = identity_context
+                .as_ref()
+                .map_or("Dial", |identity| identity.name.as_str());
+            let mut event =
+                json!({"event":"live_transcript","text":heard,"identity_name":identity_name});
             if let Some(id) = utterance_id {
                 event["utterance_id"] = json!(id);
             }
@@ -2259,7 +2276,9 @@ impl ActorRuntime<'_> {
                 .clone()
                 .context("no live voice session is active")?;
             stop_speech(&mut state);
-            state.listen_params = voice_stream::listen_params(params);
+            if state.wake_word.is_none() {
+                state.listen_params = voice_stream::listen_params(params);
+            }
             state.capture = Some(capture.clone());
             (session, state.audio.clone())
         };

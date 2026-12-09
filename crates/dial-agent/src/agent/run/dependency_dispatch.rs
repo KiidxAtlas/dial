@@ -28,6 +28,9 @@ pub(in crate::agent) fn footprint_for(
     // beside writes to other paths. Every other command that writes nothing (still approved like
     // any shell command) reads every root, so it joins reads but never runs beside a write.
     if call.name == "bash" {
+        if workspace.shell_policy() != crate::tools::exec::shell::ShellPolicy::Bash {
+            return None;
+        }
         if crate::agent::safety::approval::parallel_read(registry, "bash", &call.arguments) {
             return literal_shell_reads(workspace, &call.arguments)
                 .or_else(|| crate::tools::surface::resources::workspace_read(workspace));

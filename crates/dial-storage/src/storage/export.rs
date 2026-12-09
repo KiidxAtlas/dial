@@ -69,6 +69,9 @@ fn images(message: &Value) -> Vec<Image> {
 /// Append chat messages in order (no control records) to `body`.
 fn push_messages(body: &mut String, messages: &[&Value], html: bool) {
     for message in messages {
+        if message["role"] == "user" && message[super::session::COMPANION_NOTICE_KEY] == true {
+            continue;
+        }
         let role = message["role"].as_str().unwrap_or("");
         let content = content_text(message);
         let content = redact_text(&content);

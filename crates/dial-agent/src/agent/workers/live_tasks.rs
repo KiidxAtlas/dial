@@ -49,7 +49,7 @@ enum Event {
     Approve {
         call: ToolCall,
         summary: String,
-        needs: bool,
+        needs: (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: Arc<AtomicBool>,
         interrupt: Arc<AtomicBool>,
@@ -759,7 +759,7 @@ impl Approver for Bridge {
         self.authorize_from(
             call,
             summary,
-            needs,
+            (needs, approval::ShellPolicy::Opaque),
             approval::CallProvenance::Structured,
             cancel,
         )
@@ -768,7 +768,7 @@ impl Approver for Bridge {
         &mut self,
         call: &ToolCall,
         summary: &str,
-        needs: bool,
+        needs: (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
@@ -1944,7 +1944,7 @@ impl LiveTasks {
                 Event::Approve {
                     call,
                     summary,
-                    needs,
+                    needs: (needs, shell),
                     provenance,
                     cancel,
                     interrupt,
@@ -1956,6 +1956,7 @@ impl LiveTasks {
                             rules,
                             root,
                             read_only,
+                            shell,
                             cancel: Some(&cancel),
                             interrupt: Some(&interrupt),
                         },
@@ -2594,7 +2595,7 @@ pub(in crate::agent) fn output_action(args: &Value) -> Result<&Value, String> {
 pub(in crate::agent) fn message_schema(peers: bool) -> Value {
     let (sessions, to) = if peers {
         (
-            " A 32-hex peer id (see `peers`) reaches that Dial session in this checkout; `all` never does.",
+            " A 32-hex peer id (see `agent` action=peer_list) reaches that Dial session in this checkout; `all` never does.",
             "Recipient: a live task id, a unique live label, `parent`, `all` (this session's workers), or a peer id of another Dial session. Omit to list recipients and live peers.",
         )
     } else {
@@ -2603,7 +2604,7 @@ pub(in crate::agent) fn message_schema(peers: bool) -> Value {
             "Recipient: a live task id, a unique live label, `parent`, or `all`. Omit to list recipients.",
         )
     };
-    json!({"type":"function","function":{"name":"message","description":format!("Send text to a live task id/label, `parent` or `all`; omit `to` to list recipients.{sessions} Receipts: queued, refused or finished (collect via task). Grants no authority."),"parameters":{"type":"object","properties":{"to":{"type":"string","description":to},"text":{"type":"string","description":"Message body, at most 32768 bytes."},"output":{"type":"object","description":"Live drafts: publish with data, or consume a task-N/name reference. No to/text/progress.","properties":{"publish":{"type":"string"},"consume":{"type":"string"},"data":{}},"additionalProperties":false},"progress":{"type":"boolean","description":"For worker-to-parent routine updates only: true shows the note in the UI without waking the model. Omit for blockers or decisions."}},"additionalProperties":false}}})
+    json!({"type":"function","function":{"name":"message","description":format!("Send text to a live task id/label, `parent` or `all`; omit `to` to list recipients.{sessions} Receipts: queued, refused or finished (collect via `agent` action=status or action=wait). Grants no authority."),"parameters":{"type":"object","properties":{"to":{"type":"string","description":to},"text":{"type":"string","description":"Message body, at most 32768 bytes."},"output":{"type":"object","description":"Live drafts: publish with data, or consume a task-N/name reference. No to/text/progress.","properties":{"publish":{"type":"string"},"consume":{"type":"string"},"data":{}},"additionalProperties":false},"progress":{"type":"boolean","description":"For worker-to-parent routine updates only: true shows the note in the UI without waking the model. Omit for blockers or decisions."}},"additionalProperties":false}}})
 }
 
 mod collaboration;

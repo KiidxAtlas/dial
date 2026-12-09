@@ -61,10 +61,10 @@ function backspace() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   width: 100%;
   min-height: 34px;
-  padding: 4px 6px;
+  padding: var(--space-xs) var(--space-xs-sm);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg);
@@ -76,7 +76,7 @@ function backspace() {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   max-width: 100%;
   height: 24px;
   padding: 0 4px 0 9px;
@@ -116,7 +116,7 @@ input::placeholder {
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: 6px;
   font-size: 12px;
   color: var(--text-muted);

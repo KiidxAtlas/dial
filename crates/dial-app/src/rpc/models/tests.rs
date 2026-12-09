@@ -38,6 +38,30 @@ fn selection(provider: &str, model: &str) -> ModelSelection {
 }
 
 #[test]
+fn model_creation_dates_are_optional_in_picker_rows() {
+    let row = |created_at| Row {
+        selection: selection("acme", "main"),
+        label: "Main".into(),
+        sources: vec!["listing".into()],
+        local: Some(catalog::ModelMetadata {
+            created_at,
+            ..Default::default()
+        }),
+        image_output: None,
+    };
+    let config = config();
+    assert_eq!(
+        describe(&config, row(Some(1_767_225_600)), false)["created_at"],
+        json!(1_767_225_600)
+    );
+    assert!(
+        describe(&config, row(None), false)
+            .get("created_at")
+            .is_none()
+    );
+}
+
+#[test]
 fn decision_discovery_separates_judges_from_chat_and_non_chat_roles() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = config();

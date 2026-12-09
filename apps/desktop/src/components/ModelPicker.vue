@@ -13,8 +13,16 @@ import { lastRequestLabel, selectedRoute, type RequestObservation } from '../set
 import { normalizeArrowKey } from "../macKeys";
 import Icon from "./Icon.vue";
 import ModesMenu from "./ModesMenu.vue";
+import PiperVoiceSetup from "./PiperVoiceSetup.vue";
+import SettingRow from "./SettingRow.vue";
 import type { RolePickerOption } from "../modelPicker";
-const props = defineProps<{ snap: OpenSnapshot; role?: {
+const props = defineProps<{ snap?: OpenSnapshot; widget?: {
+  options: ModelOption[];
+  current: [string, string] | null;
+  loading: boolean;
+  working: boolean;
+  choose: (option: ModelOption) => void;
+}; role?: {
   label: string;
   options: RolePickerOption[];
   selected?: RolePickerOption;
@@ -23,12 +31,12 @@ const props = defineProps<{ snap: OpenSnapshot; role?: {
   disabled: boolean;
   choose: (option: RolePickerOption | null, thinking?: string) => Promise<unknown>;
 } }>();
-const emit = defineEmits<{ refresh: [] }>();
+const emit = defineEmits<{ refresh: []; close: [] }>();
 const titleId = useId();
 const roleOpen = ref(false);
 const opened = computed({
-  get: () => props.role ? roleOpen.value : ui.modelPickerOpen,
-  set: (value) => { if (props.role) roleOpen.value = value; else ui.modelPickerOpen = value; },
+  get: () => props.widget ? true : props.role ? roleOpen.value : ui.modelPickerOpen,
+  set: (value) => { if (props.widget) { if (!value) emit('close'); } else if (props.role) roleOpen.value = value; else ui.modelPickerOpen = value; },
 });
 const fallback = 'Main model (fallback)';
 const savingRole = ref(false);
@@ -38,32 +46,37 @@ const dialog = ref<HTMLDialogElement | null>(null);
 const search = ref<HTMLInputElement | null>(null);
 const query = ref("");
 const active = ref(0);
-const filter = props.role ? ref('all') : toRef(ui, 'modelPickerFilter');
+const filter = props.role || props.widget ? ref('all') : toRef(ui, 'modelPickerFilter');
 const expandedProviders = ref<Set<string>>(new Set());
 const onDeviceOnly = computed(() => filter.value === "on-device");
 const details = ref<{ row: ModelOption; plan?: LocalModelRemoval; error?: string } | null>(null);
 const managing = ref(false);
-const modesPage = ref(false);
+const page = ref<"model" | "modes" | "voice">("model");
+const speechProgram = computed(() => settingsPage.value?.settings.find(s => s.key === "voice.tts.backend"));
+const voiceHint = computed(() => props.snap?.voice.phase === "off"
+  ? "Choose how Dial reads replies aloud."
+  : "Restart voice mode to hear the new voice.");
 function showModes() {
-  if (props.snap.connection.state !== 'live') return;
-  modesPage.value = true;
+  if (props.snap?.connection.state !== 'live') return;
+  page.value = "modes";
   open();
 }
 defineExpose({ showModes, open });
 /** Read-only session modes, named next to the model so it is clear Dial won't change files. */
 const activeModes = computed(() => {
-  const m = props.snap.connection.state === "live" ? modes.value : null;
+  const m = props.snap?.connection.state === "live" ? modes.value : null;
   if (!m) return [];
   return [m.plan && "Plan", m.modes.vibe && READ_ONLY_TOOLS_LABEL].filter((x): x is string => !!x);
 });
 // Modes can change from the menu, a slash command or another client; re-read between turns.
 watch(
-  () => [props.snap.sessionId, props.snap.connection.state, props.snap.turnRunning] as const,
+  () => [props.snap?.sessionId, props.snap?.connection.state, props.snap?.turnRunning] as const,
   ([, state, running]) => !props.role && state === "live" && !running && void loadModes(),
   { immediate: true },
 );
 
 async function inspectModel(row: ModelOption) {
+  if (!props.snap) return;
   const root = props.snap.workspace.root;
   details.value = { row };
   const request = details.value;
@@ -77,7 +90,7 @@ async function inspectModel(row: ModelOption) {
 
 async function removeModel() {
   const selected = details.value;
-  if (!selected?.plan || managing.value || cannotRemove(selected.row)) return;
+  if (!props.snap || !selected?.plan || managing.value || cannotRemove(selected.row)) return;
   managing.value = true;
   try {
     if (await engine.removeLocalModel(props.snap.workspace.root, selected.row.modelId, selected.plan) && details.value === selected) details.value = null;
@@ -89,22 +102,22 @@ async function removeModel() {
 }
 
 function cannotRemove(row: ModelOption) {
-  if (props.snap.connection.state !== "live") return "Connect to Dial to remove models.";
+  if (props.snap?.connection.state !== "live") return "Connect to Dial to remove models.";
   if (props.snap.turnRunning) return "Wait for the running turn to finish.";
   if (isCurrent(row) || row.configured) return "Switch away from this model and remove it from Dial’s configuration before deleting it.";
   return "";
 }
 
-watch([() => props.snap.workspace.root, () => props.snap.sessionId, filter, opened], () => { details.value = null; });
+watch([() => props.snap?.workspace.root, () => props.snap?.sessionId, filter, opened], () => { details.value = null; });
 
-const current = computed(() => props.snap.model);
+const current = computed(() => props.snap?.model ?? null);
 /** The `model` setting: what new sessions start with (Settings › Overview › Default model). */
 const defaultModel = computed(() => {
   const value = settingsPage.value?.settings.find((s) => s.key === "model")?.value;
   return typeof value === "string" && value ? value : null;
 });
 watch(() => ui.modelPickerOpen, (open) => {
-  if (!props.role && open && !settingsPage.value && props.snap.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
+  if (!props.role && open && !settingsPage.value && props.snap?.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
 });
 function changeDefault() {
   close(false);
@@ -113,14 +126,14 @@ function changeDefault() {
 }
 const lastRequest = ref<RequestObservation | null>(null);
 watch([
-  () => props.snap.workspace.root, () => props.snap.sessionId, () => props.snap.engineId,
-  () => current.value?.provider, () => current.value?.modelId, () => props.snap.connection.state,
-  () => ui.modelPickerOpen, () => props.snap.turnRunning,
+  () => props.snap?.workspace.root, () => props.snap?.sessionId, () => props.snap?.engineId,
+  () => current.value?.provider, () => current.value?.modelId, () => props.snap?.connection.state,
+  () => ui.modelPickerOpen, () => props.snap?.turnRunning,
 ], async ([root, sessionId, engineId, provider, modelId, state, open], old, cleanup) => {
   const [oldRoot, oldSession, oldEngine, oldProvider, oldModel, oldState] = old ?? [];
   // The title stays useful after the picker closes, but must not show another session's evidence.
   if (root !== oldRoot || sessionId !== oldSession || engineId !== oldEngine || provider !== oldProvider || modelId !== oldModel || state !== oldState) lastRequest.value = null;
-  if (props.role || !open || state !== 'live') return;
+  if (props.role || !root || !sessionId || !open || state !== 'live') return;
   let active = true;
   cleanup(() => { active = false; });
   try {
@@ -128,11 +141,17 @@ watch([
     if (active && data.session_id === sessionId) lastRequest.value = data.last_request;
   } catch { /* Older engines have no request evidence. */ }
 }, { immediate: true });
-const usable = computed(() => props.snap.connection.state === "live" || props.snap.connection.state === "preview");
-const isCurrent = (m: ModelOption) => props.role ? m === props.role.selected : isCurrentConversationModel(m, current.value);
+const usable = computed(() => props.snap?.connection.state === "live" || props.snap?.connection.state === "preview");
+const isCurrent = (m: ModelOption) => props.widget
+  ? m.provider === props.widget.current?.[0] && m.modelId === props.widget.current?.[1]
+  : props.role ? m === props.role.selected : isCurrentConversationModel(m, current.value);
 const roleOption = (m: ModelOption) => props.role ? m as RolePickerOption : undefined;
 
-const cleanedModels = computed(() => props.role?.options ?? usableModels(models.value, isCurrent));
+const cleanedModels = computed(() => props.role?.options ?? usableModels(props.widget?.options ?? models.value, isCurrent));
+function refreshModels() {
+  if (props.role || props.widget) emit('refresh');
+  else void engine.refreshModels();
+}
 const providers = computed(() => pickerProviders(cleanedModels.value));
 const hasOnDeviceModels = computed(() => cleanedModels.value.some(isOnDeviceModel));
 
@@ -152,6 +171,7 @@ const groups = computed(() =>
   buildPickerGroups(cleanedModels.value, {
     query: query.value,
     filter: filter.value,
+    sort: ui.modelPickerSort,
     expandedProviders: expandedProviders.value,
     isCurrent,
   }),
@@ -159,10 +179,17 @@ const groups = computed(() =>
 const flat = computed(() => [...(props.role ? [null] : []), ...groups.value.flatMap((g) => g.rows)]);
 const levels = computed(() => props.role ? props.role.selected?.row?.thinking_levels ?? [] : (current.value?.thinkingSettable ? current.value.levels : []));
 const selectedThinking = computed(() => props.role ? props.role.thinking : current.value?.thinking);
+/** The reasoning level beside the model name. Short, so the name keeps its room; the tooltip says
+ *  whether it is the model's default. */
 const thinkingLabel = computed(() => {
   const m = current.value;
   if (!m?.thinkingSettable) return null;
-  return m.thinking ?? (m.defaultThinking ? `${m.defaultThinking} (default)` : "default");
+  return m.thinking ?? m.defaultThinking ?? "default";
+});
+const thinkingHint = computed(() => {
+  const m = current.value;
+  if (!m?.thinkingSettable) return "";
+  return `\nReasoning: ${m.thinking ?? (m.defaultThinking ? `${m.defaultThinking} (the model's default)` : "the model's default")}.`;
 });
 
 function context(m: ModelOption) {
@@ -188,7 +215,7 @@ function fitBadge(m: ModelOption): { label: string; tone: string; tip: string } 
 
 const unloading = ref(false);
 async function unloadCurrentModel() {
-  if (unloading.value || props.snap.turnRunning || !current.value?.managedLocal) return;
+  if (!props.snap || unloading.value || props.snap.turnRunning || !current.value?.managedLocal) return;
   unloading.value = true;
   try {
     await engineCall("restart_model", {}, props.snap.workspace.root);
@@ -201,7 +228,7 @@ async function unloadCurrentModel() {
 }
 const warming = ref(false);
 async function warmCurrentModel() {
-  if (warming.value || props.snap.turnRunning || !current.value?.managedLocal || current.value.resident) return;
+  if (!props.snap || warming.value || props.snap.turnRunning || !current.value?.managedLocal || current.value.resident) return;
   warming.value = true;
   try {
     const res = await engineCall<{ warmed?: boolean; resident?: boolean }>("warm_local_model", {}, props.snap.workspace.root);
@@ -224,13 +251,14 @@ function close(refocus = true) {
   opened.value = false;
   query.value = "";
   expandedProviders.value = new Set();
+  if (props.widget) return;
   if (props.role) {
     if (refocus) nextTick(() => trigger.value?.focus());
   } else if (refocus) focusComposer();
 }
 
 const { choose: chooseConversationModel, changingEngine, settingUpEngineLabel, ensureRuntimeInstalled } =
-  useConversationModelChoice(() => props.snap);
+  useConversationModelChoice(() => props.snap ?? null);
 
 async function changeEngine(m: ModelOption, event: Event) {
   const select = event.target as HTMLSelectElement;
@@ -238,14 +266,14 @@ async function changeEngine(m: ModelOption, event: Event) {
   const pin = m.localEngine;
   if (!pin) return;
   select.value = pin.choices.includes(pin.selected) ? pin.selected : '';
-  if (changingEngine.value || !pin.choices.includes(choice)) return;
+  if (!props.snap || changingEngine.value || !pin.choices.includes(choice)) return;
   const root = props.snap.workspace.root;
   changingEngine.value = true;
   try {
     if (!await ensureRuntimeInstalled(pin, choice)) return;
-    if (props.snap.workspace.root !== root) return;
+    if (props.snap?.workspace.root !== root) return;
     await engineCall('set_setting', { key: pin.setting, value: choice, scope: 'global' }, root);
-    if (props.snap.workspace.root === root) {
+    if (props.snap?.workspace.root === root) {
       await engine.refreshModels();
       showToast(`${m.label} will use ${engineName(choice)} on load.`);
     }
@@ -262,12 +290,13 @@ async function chooseRole(option: RolePickerOption | null, level?: string) {
   finally { savingRole.value = false; }
 }
 function choose(m: ModelOption | null) {
-  if (props.role) void chooseRole(m ? roleOption(m)! : null);
+  if (props.widget && m) { props.widget.choose(m); close(); }
+  else if (props.role) void chooseRole(m ? roleOption(m)! : null);
   else if (m) void chooseConversationModel(m, close);
 }
 function think(level: string) {
   if (props.role) void chooseRole(props.role.selected ?? null, level);
-  else void engine.setThinking(props.snap, level);
+  else if (props.snap) void engine.setThinking(props.snap, level);
 }
 
 function onKey(event: KeyboardEvent) {
@@ -307,16 +336,20 @@ function backdropClick(event: MouseEvent) {
 // A native dialog stays above the conversation as the composer moves at turn start.
 watch(dialog, (panel) => {
   if (!panel) {
-    modesPage.value = false;
+    page.value = "model";
     return;
   }
   panel.showModal();
-  if (!props.role) void engine.discoverModels();
-  active.value = Math.max(0, (query.value ? flat.value.findIndex(Boolean) : flat.value.findIndex(m => !!m && isCurrent(m))));
+  if (!props.role && !props.widget) void engine.discoverModels();
+  active.value = Math.max(0, (query.value || ui.modelPickerSort === 'newest'
+    ? flat.value.findIndex(Boolean) : flat.value.findIndex(m => !!m && isCurrent(m))));
   search.value?.focus({ preventScroll: true });
   scrollActive();
 }, { flush: 'post' });
-watch([query, filter], () => (active.value = props.role && query.value && flat.value.length > 1 ? 1 : 0));
+watch([query, filter, () => ui.modelPickerSort], () => {
+  active.value = props.role && (query.value || ui.modelPickerSort === 'newest') && flat.value.length > 1 ? 1 : 0;
+  if (dialog.value) scrollActive();
+});
 </script>
 
 <template>
@@ -326,11 +359,11 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
       @click.stop="open()">
       <span class="truncate">{{ role.savedLabel ?? fallback }}</span>
     </button>
-    <button v-else
+    <button v-else-if="snap"
       class="trigger"
       aria-haspopup="dialog"
       :disabled="!usable"
-      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}.` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
+      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}.${thinkingHint}` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
       @click.stop="ui.modelPickerOpen ? close() : open()"
     >
       <Icon name="chip" :size="14" />
@@ -348,22 +381,31 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
       {{ name }}
     </button>
 
-      <dialog v-if="opened" ref="dialog" class="menu" :aria-labelledby="titleId" @click.stop="backdropClick" @cancel.prevent="close()" @keydown.esc.stop.prevent="close()">
+      <dialog v-if="opened" ref="dialog" class="menu" :class="{ compact: widget }" :aria-labelledby="titleId" @click.stop="backdropClick" @cancel.prevent="close()" @keydown.esc.stop.prevent="close()">
         <header class="picker-head">
-          <span class="picker-glyph"><Icon name="chip" :size="20" /></span>
+          <span class="picker-glyph"><Icon :name="page === 'voice' ? 'volume' : 'chip'" :size="20" /></span>
           <div>
-            <h2 :id="titleId">{{ modesPage ? 'Session modes' : 'Choose a model' }}</h2>
-            <p>{{ role?.label ?? (modesPage ? 'How Dial works in this conversation.' : snap.turnRunning ? 'Your choice applies to the next turn.' : 'For this conversation only.') }}</p>
+            <h2 :id="titleId">{{ page === 'voice' ? 'Voice' : page === 'modes' ? 'Session modes' : 'Choose a model' }}</h2>
+            <p>{{ role?.label ?? (page === 'voice' ? voiceHint : page === 'modes' ? 'How Dial works in this conversation.' : (widget?.working ?? snap?.turnRunning) ? 'Your choice applies to the next turn.' : widget ? 'For this Companion chat only.' : 'For this conversation only.') }}</p>
           </div>
           <button class="refresh dismiss" aria-label="Close picker" @click="close()"><Icon name="cross" :size="16" /></button>
         </header>
-        <div v-if="!role && snap.connection.state === 'live'" class="filters tabs" role="group" aria-label="Session settings">
-          <button :aria-pressed="!modesPage" @click="modesPage = false; nextTick(() => search?.focus())">Model</button>
-          <button :aria-pressed="modesPage" @click="showModes">Session modes</button>
+        <div v-if="!role && snap?.connection.state === 'live'" class="filters tabs" role="group" aria-label="Picker tabs">
+          <button :aria-pressed="page === 'model'" @click="page = 'model'; nextTick(() => search?.focus())">Model</button>
+          <button :aria-pressed="page === 'modes'" @click="showModes">Session modes</button>
+          <button :aria-pressed="page === 'voice'" @click="page = 'voice'">Voice</button>
         </div>
-        <ModesMenu v-if="modesPage && snap.connection.state === 'live'" :snap="snap" />
+        <ModesMenu v-if="page === 'modes' && snap?.connection.state === 'live'" :snap="snap" />
+        <div v-else-if="page === 'voice' && snap" class="voice-page">
+          <div v-if="speechProgram && snap.connection.state === 'live' && !snap.historyLoading" class="s-card">
+            <SettingRow :setting="speechProgram" :snap="snap" page-scope="project" />
+            <PiperVoiceSetup v-if="speechProgram.value === 'piper'" :snap="snap" />
+          </div>
+          <p v-else-if="snap.connection.state === 'live' && (!settingsPage || snap.historyLoading)" class="s-desc" role="status">Loading voice settings…</p>
+          <p v-else class="s-desc">Voice settings aren’t available from this engine.</p>
+        </div>
         <template v-else>
-        <div v-if="!role && current?.managedLocal && snap.connection.state === 'live'" class="resident-bar">
+        <div v-if="!role && current?.managedLocal && snap?.connection.state === 'live'" class="resident-bar">
           <span class="resident-status">
             <span class="dot" :class="{ on: current.resident }" aria-hidden="true" />
             {{ current.resident ? 'Loaded in memory' : 'Idle (loads on next turn)' }}
@@ -379,7 +421,11 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
         <div class="search">
           <Icon name="search" :size="15" />
           <input ref="search" v-model="query" aria-label="Search models" placeholder="Search models" spellcheck="false" @keydown="onKey" />
-          <button class="refresh" title="Reload the model list" @click="role ? emit('refresh') : engine.refreshModels()">
+          <select v-model="ui.modelPickerSort" class="sort" aria-label="Sort models" title="Newest uses dates reported by providers">
+            <option value="grouped">Grouped</option>
+            <option value="newest">Newest</option>
+          </select>
+          <button class="refresh" title="Reload the model list" aria-label="Reload the model list" :disabled="widget?.loading" @click="refreshModels">
             <Icon name="refresh" :size="13" />
           </button>
         </div>
@@ -408,9 +454,10 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
           <p v-if="onDeviceOnly && cleanedModels.length && !hasOnDeviceModels" class="empty">
             No on-device models found by Dial. After adding a local model, reload this list.
           </p>
+          <p v-else-if="widget?.loading && !cleanedModels.length" class="empty" role="status">Loading models…</p>
           <div v-else-if="!cleanedModels.length" class="empty none">
             <span>Couldn’t find any models yet. Sign in to a provider or download a model, then reload.</span>
-            <button class="btn btn-secondary" @click="role ? emit('refresh') : engine.refreshModels()"><Icon name="refresh" :size="13" /> Reload</button>
+            <button class="btn btn-secondary" @click="refreshModels"><Icon name="refresh" :size="13" /> Reload</button>
           </div>
           <p v-else-if="!groups.length" class="empty">No model matches “{{ query }}”.</p>
           <template v-for="group in groups" :key="group.title">
@@ -441,16 +488,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
                 </span>
                 <Icon v-if="isCurrent(m)" class="tick" name="check" :size="14" />
               </button>
-              <select v-if="!role && m.local && m.localEngine && snap.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine || snap.turnRunning" @change="changeEngine(m, $event)">
+              <select v-if="!role && m.local && m.localEngine && snap?.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine || snap.turnRunning" @change="changeEngine(m, $event)">
                 <option v-if="!m.localEngine.choices.includes(m.localEngine.selected)" value="" disabled>Choose an engine…</option>
                 <option v-for="id in m.localEngine.choices" :key="id" :value="id">{{ engineOptionLabel(m.localEngine, id) }}</option>
               </select>
-              <button v-if="!role && onDeviceOnly && m.local && snap.connection.state === 'live'" class="refresh" :aria-label="`Details for ${m.label}`" title="Model details" @click="inspectModel(m)">···</button>
+              <button v-if="!role && onDeviceOnly && m.local && snap?.connection.state === 'live'" class="refresh" :aria-label="`Details for ${m.label}`" title="Model details" @click="inspectModel(m)">···</button>
             </div>
           </template>
         </div>
         <p v-if="changingEngine" class="empty" role="status">{{ settingUpEngineLabel ? `Downloading & setting up ${settingUpEngineLabel}…` : 'Preparing the engine choice…' }}</p>
-        <div v-if="!role && onDeviceOnly && cleanedModels.some((m) => m.local)" class="model-details">
+        <div v-if="snap && !role && onDeviceOnly && cleanedModels.some((m) => m.local)" class="model-details">
           <p v-if="!details">Choose a model above to load it, or get more from the model library.</p>
           <template v-else>
             <strong>{{ details.row.label }}</strong>
@@ -492,13 +539,13 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
             </button>
           </div>
         </div>
-        <div class="more-links">
+        <div v-if="!widget" class="more-links">
           <button class="link" @click="close(false); ui.settingsTab = 'providers'; ui.settingsOpen = true"><Icon name="globe" :size="13" /> Providers…</button>
           <button class="link" @click="close(false); ui.modelLibrarySection = 'Language models'; ui.settingsTab = 'library'; ui.settingsOpen = true"><Icon name="download" :size="13" /> Get models…</button>
           <button class="link" title="Helper models for background work, and saved model sets" @click="close(false); ui.settingsTab = 'roles'; ui.settingsOpen = true"><Icon name="list" :size="13" /> Roles &amp; presets…</button>
         </div>
         <div class="foot">
-          <span v-if="!role && snap.connection.state === 'live'" class="default-model">
+          <span v-if="!role && snap?.connection.state === 'live'" class="default-model">
             New sessions use <span :class="{ mono: defaultModel }" :title="defaultModel ?? undefined">{{ defaultModel ?? "the engine default" }}</span> ·
             <button class="link" title="Change the default in Settings" @click="changeDefault">Change</button>
           </span>
@@ -513,11 +560,11 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .role-trigger { width: 240px; max-width: 100%; text-align: left; }
 .role-trigger .truncate { display: block; }
 .engine-select { max-width: 9em; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 3px; font-size: var(--text-xs); }
-.resident-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
-.resident-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.resident-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs-sm) var(--space-sm-md); border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
+.resident-status { display: inline-flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; }
 .resident-status .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--border-strong); flex: none; }
 .resident-status .dot.on { background: var(--success, #2ea043); }
-.unload-btn { padding: 2px 8px; font-size: var(--text-xs); height: 22px; }
+.unload-btn { padding: var(--space-xxs) var(--space-sm); font-size: var(--text-xs); height: 22px; }
 .tag.fit.fits { color: var(--success, #2ea043); }
 .tag.fit.tight { color: var(--warning); }
 .tag.fit.wont { color: var(--danger); }
@@ -530,17 +577,17 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: min(320px, 100%);
   overflow: hidden;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .trigger:hover:not(:disabled) {
   background: var(--hover);
@@ -557,14 +604,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   min-width: 0;
   flex-shrink: 3;
 }
-/* In a narrow composer the level goes first, so the model name keeps its room rather than both clipping. */
-@container composer-bar (max-width: 500px) {
+/* The level shows whole or not at all: below the width where the bar's other controls leave it
+   room, it goes first, so the model name keeps its room rather than both clipping. The tooltip
+   still names it. */
+@container composer-bar (max-width: 640px) {
   .level { display: none; }
 }
 .mode-chip {
   height: 22px;
-  margin-left: 2px;
-  padding: 0 8px;
+  margin-left: var(--space-xxs);
+  padding: 0 var(--space-sm);
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
@@ -588,6 +637,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   border: 1px solid var(--border-strong);
   color: var(--text);
 }
+.menu.compact { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
 .menu[open] {
   display: flex;
   flex-direction: column;
@@ -597,20 +647,21 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   overflow: auto;
   overscroll-behavior: contain;
 }
-.menu::backdrop { background: rgb(0 0 0 / 28%); }
+.menu::backdrop { background: var(--scrim, rgb(14 20 17 / 40%)); }
 .menu > * { flex: none; }
 .menu > .modes-list { flex: 0 1 auto; }
-.picker-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 8px; }
+.voice-page { padding: var(--space-md); }
+.picker-head { display: flex; align-items: center; gap: var(--space-sm-md); padding: var(--space-md-lg) var(--space-lg) var(--space-sm); }
 .picker-head h2 { margin: 0; font-size: 16px; line-height: 1.3; }
-.picker-head p { margin: 2px 0 0; font-size: var(--text-sm); color: var(--text-muted); }
+.picker-head p { margin: var(--space-xxs) 0 0; font-size: var(--text-sm); color: var(--text-muted); }
 .picker-glyph { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .dismiss { margin-left: auto; }
 .search {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px 12px 4px;
-  padding: 4px 8px;
+  gap: var(--space-sm);
+  margin: var(--space-sm) var(--space-md) var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -627,6 +678,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   font: inherit;
   font-size: var(--text-ui);
 }
+.sort {
+  max-width: 42%;
+  padding: var(--space-xxs) var(--space-xs);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--text-sm);
+}
 .refresh {
   display: grid;
   place-items: center;
@@ -640,12 +701,12 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 .filters {
   display: flex;
-  gap: 4px;
-  padding: 6px 8px;
+  gap: var(--space-xs);
+  padding: var(--space-xs-sm) var(--space-sm);
   border-bottom: 1px solid var(--border);
 }
 .filters button {
-  padding: 4px 8px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-faint);
@@ -657,7 +718,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 /* Model / Session modes: one segmented switch, the only navigation in the menu. */
 .filters.tabs {
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
 }
 .filters.tabs button {
   flex: 1;
@@ -669,7 +730,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 .providers {
   display: flex;
-  gap: 4px;
+  gap: var(--space-xs);
   padding: 6px 12px 9px;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
@@ -680,9 +741,9 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   font-size: var(--text-xs);
   color: var(--text-muted);
@@ -694,12 +755,13 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   background: var(--hover);
   border-color: var(--border-strong);
 }
-.providers button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+/* Chosen filter: the same grey fill as the chosen tab, model row and reasoning level. */
+.providers button[aria-pressed="true"] { background: var(--active); }
 .providers .count { color: var(--text-faint); }
 .expand-row {
   display: block;
   width: 100%;
-  padding: 6px 8px;
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
   font-size: var(--text-sm);
@@ -709,20 +771,20 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   background: var(--hover);
   color: var(--text);
 }
-.model-line { display: flex; align-items: center; gap: 4px; }
+.model-line { display: flex; align-items: center; gap: var(--space-xs); }
 .model-line .row { flex: 1; min-width: 0; }
-.model-details { border-top: 1px solid var(--border); padding: 8px 12px; font-size: var(--text-sm); overflow-wrap: anywhere; }
-.model-details p { margin: 4px 0; color: var(--text-faint); }
+.model-details { border-top: 1px solid var(--border); padding: var(--space-sm) var(--space-md); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.model-details p { margin: var(--space-xs) 0; color: var(--text-faint); }
 .list {
   flex: 0 1 auto;
   min-height: min(96px, 20dvh);
   overscroll-behavior: contain;
   max-height: 340px;
   overflow-y: auto;
-  padding: 4px 6px 6px;
+  padding: var(--space-xs) var(--space-xs-sm) var(--space-xs-sm);
 }
 .empty {
-  margin: 14px 8px;
+  margin: var(--space-md-lg) var(--space-sm);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -730,21 +792,21 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: var(--space-sm-md);
   line-height: 1.5;
 }
 .more-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 4px;
-  padding: 6px 8px;
+  gap: var(--space-xxs) var(--space-xs);
+  padding: var(--space-xs-sm) var(--space-sm);
   border-top: 1px solid var(--border);
 }
 .more-links .link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  gap: var(--space-xs-sm);
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -755,7 +817,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 }
 /* Section labels read like the command palette's: small, faint, sentence case. */
 .group {
-  padding: 10px 8px 4px;
+  padding: var(--space-sm-md) var(--space-sm) var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
@@ -764,16 +826,16 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 18px;
   grid-template-rows: auto auto;
-  column-gap: 10px;
+  column-gap: var(--space-sm-md);
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   text-align: left;
 }
 .row.active {
   background: var(--hover);
 }
-.row.current { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.row.current { background: var(--active); }
 .name {
   font-size: var(--text-ui);
 }
@@ -791,13 +853,13 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   grid-column: 2;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .tag {
   display: inline-flex;
   align-items: center;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border-radius: 999px;
   background: var(--surface);
   font-size: var(--text-xs);
@@ -812,35 +874,34 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .thinking {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--space-sm-md);
+  padding: var(--space-sm-md) var(--space-md);
   border-top: 1px solid var(--border);
 }
 /* Reasoning: a segmented control, like every other one-of-several choice. */
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--space-xxs);
+  padding: var(--space-xxs);
   border-radius: var(--radius-sm);
   background: var(--active);
 }
 .chip {
   height: 24px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: 6px;
   font-size: var(--text-sm);
   color: var(--text-muted);
   text-transform: capitalize;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .chip:hover {
   color: var(--text);
 }
 .chip.on {
-  background: var(--raised);
+  background: var(--active);
   color: var(--text);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
 }
 .faint {
   color: var(--text-faint);
@@ -849,7 +910,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
 .foot {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   padding: 7px 12px;
   border-top: 1px solid var(--border);
   font-size: var(--text-xs);
@@ -877,7 +938,7 @@ watch([query, filter], () => (active.value = props.role && query.value && flat.v
   margin-left: auto;
 }
 .foot kbd {
-  padding: 0 4px;
+  padding: 0 var(--space-xs);
   border-radius: 4px;
   background: var(--hover);
   font: inherit;

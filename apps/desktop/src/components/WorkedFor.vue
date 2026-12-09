@@ -18,7 +18,7 @@ const emit = defineEmits<{ toggle: [] }>();
 .worked {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   max-width: 100%;
   margin-left: -6px;
   padding: 3px 6px;
@@ -26,12 +26,12 @@ const emit = defineEmits<{ toggle: [] }>();
   font-size: var(--text-sm);
   color: var(--text-faint);
   text-align: left;
-  transition: color 160ms var(--ease), background 160ms var(--ease);
+  transition: color var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
 }
 .worked:hover { color: var(--text); background: var(--hover); }
 .worked:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.chevron { flex: none; transition: transform 220ms var(--ease); }
+.chevron { flex: none; transition: transform var(--dur-slow) var(--ease); }
 .worked[aria-expanded="true"] .chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: no-preference) {
   /* A soft light passes over the words while Dial works. */

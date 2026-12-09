@@ -7,7 +7,7 @@ import { typeApi } from "../savedTypes";
 import { openImageMenu } from "../imageActions";
 import { copyText } from "../sessionActions";
 import Icon from "./Icon.vue";
-import { vFocus } from "./Shortcuts.vue";
+import Overlay from "./Overlay.vue";
 
 const file = computed(() => viewedImage.value && 'path' in viewedImage.value ? viewedImage.value : null);
 const loadedImage = ref<ImageFile | null>(null);
@@ -65,13 +65,10 @@ function menu(event: MouseEvent) {
   });
 }
 
+/** Keys beyond Esc, which the overlay handles. */
 function onKey(event: KeyboardEvent) {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    close();
-  } else if (!file.value) return;
-  else if (event.key === "Enter" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o")) {
+  if (!file.value) return;
+  if (event.key === "Enter" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o")) {
     event.preventDefault();
     open();
   } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c" && !getSelection()?.toString()) {
@@ -82,76 +79,57 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <Teleport to="body">
-    <Transition name="fade">
-      <div v-if="viewedImage" class="overlay" @mousedown.self="close">
-        <div v-focus class="viewer" role="dialog" :aria-label="title" tabindex="-1" @keydown="onKey">
-          <header>
-            <span class="name mono truncate" :title="file?.absolute ?? title">{{ title }}</span>
-            <button v-if="file" class="btn btn-secondary" title="Open in the default viewer (Enter)" @click="open">
-              <Icon name="external" :size="13" /> Open
-            </button>
-            <button v-if="file" class="btn btn-secondary" title="Show in Finder" @click="reveal">
-              <Icon name="folder" :size="13" /> Show in Finder
-            </button>
-            <button v-if="file" class="icon-btn" title="Copy path (⌘C)" aria-label="Copy path" @click="copyPath">
-              <Icon name="copy" :size="14" />
-            </button>
-            <button class="icon-btn" title="Close (Esc)" aria-label="Close" @click="close">
-              <Icon name="cross" :size="14" />
-            </button>
-          </header>
-          <div class="stage" @dblclick="open">
-            <img v-if="image" :src="image.url" :alt="image.name" draggable="false" @contextmenu="menu" />
-            <p v-else-if="error" class="error">Preview unavailable: {{ error }}</p>
-            <div v-else class="loading" />
-          </div>
-        </div>
+  <Overlay :open="!!viewedImage" :label="title" width="1100px" max-height="100%" media teleport @close="close" @keydown="onKey">
+    <div class="viewer">
+      <header>
+        <span class="name mono truncate" :title="file?.absolute ?? title">{{ title }}</span>
+        <button v-if="file" class="btn btn-secondary" title="Open in the default viewer (Enter)" @click="open">
+          <Icon name="external" :size="13" /> Open
+        </button>
+        <button v-if="file" class="btn btn-secondary" title="Show in Finder" @click="reveal">
+          <Icon name="folder" :size="13" /> Show in Finder
+        </button>
+        <button v-if="file" class="icon-btn" title="Copy path (⌘C)" aria-label="Copy path" @click="copyPath">
+          <Icon name="copy" :size="14" />
+        </button>
+        <button class="icon-btn" title="Close (Esc)" aria-label="Close" @click="close">
+          <Icon name="cross" :size="14" />
+        </button>
+      </header>
+      <div class="stage" @dblclick="open">
+        <img v-if="image" :src="image.url" :alt="image.name" draggable="false" @contextmenu="menu" />
+        <p v-else-if="error" class="error">Preview unavailable: {{ error }}</p>
+        <div v-else class="loading" />
       </div>
-    </Transition>
-  </Teleport>
+    </div>
+  </Overlay>
 </template>
 
 <style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 75;
-  display: grid;
-  place-items: center;
-  padding: 28px;
-  background: rgb(0 0 0 / 55%);
-}
 .viewer {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-width: min(1100px, 100%);
-  max-height: 100%;
-  padding: 12px;
-  border-radius: var(--radius-lg);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-  outline: none;
-  animation: rise 160ms var(--ease) both;
+  gap: var(--space-sm-md);
+  min-height: 0;
+  padding: var(--space-md);
 }
 header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   min-width: 0;
 }
 .name {
   flex: 1;
   min-width: 120px;
-  margin-right: 8px;
+  margin-right: var(--space-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
 header .btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   white-space: nowrap;
 }
 .stage {
@@ -176,16 +154,8 @@ img {
 }
 .error {
   margin: 0;
-  padding: 24px;
+  padding: var(--space-xl);
   color: var(--text-faint);
   font-size: var(--text-base);
-}
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 120ms var(--ease);
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
 }
 </style>

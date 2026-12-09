@@ -7,6 +7,33 @@ fn workspace() -> Workspace {
     Workspace::new("/home/ada/work/app", Some("/home/ada"))
 }
 
+#[test]
+fn recovered_transcript_exposes_each_turn_identity_to_desktop() {
+    let mut model = Model::default();
+    assert!(model.load_recovery_snapshot(&json!({
+        "session_id":"s1", "seq":1, "busy":false, "pending_approvals":[], "question":null, "todo":[],
+        "messages":[
+            {"role":"user","content":"Introduce yourself","dial_identity_name":"Atlas"},
+            {"role":"assistant","content":"Hello."},
+            {"role":"user","content":"Introduce yourself","dial_identity_name":"Dial"},
+            {"role":"assistant","content":"Hi."},
+            {"role":"user","content":"Older prompt"}
+        ]
+    })));
+    let names: Vec<_> = model
+        .conversation
+        .entries()
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches!(entry, Entry::User(_)))
+        .map(|(index, entry)| {
+            serde_json::to_value(entry_view(index, entry, &workspace(), None)).unwrap()
+        })
+        .map(|row| row.get("identityName").cloned())
+        .collect();
+    assert_eq!(names, [Some(json!("Atlas")), Some(json!("Dial")), None]);
+}
+
 fn image_call(arguments: &str, result: Option<dial_client::ToolOutcome>) -> ToolEntry {
     ToolEntry {
         call_id: "g1".into(),
@@ -508,6 +535,7 @@ fn old_row_updates_do_not_serialize_unchanged_history() {
     let changed = Arc::new(EntryView::User {
         text: "An updated prompt".into(),
         images: 0,
+        identity_name: None,
     });
     next.entries[0] = changed.clone();
     next.entries[50] = changed.clone();
@@ -848,6 +876,7 @@ fn the_model_view_prefers_state_and_labels_from_the_list() {
         provider: "anthropic".into(),
         model_id: "claude-opus".into(),
         label: "Claude Opus".into(),
+        created_at: None,
         context_window: None,
         reasoning: true,
         vision: Some(true),

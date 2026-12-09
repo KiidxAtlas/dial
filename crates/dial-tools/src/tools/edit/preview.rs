@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub fn schema() -> Value {
-    json!({"type":"function","function":{"name":"edit_preview","description":"Parse proposed complete source before writing. check=type runs an offline compiler in a bounded disposable project copy (may execute project build scripts, normal approval required). No live files change; this is not behavioral verification.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string","maxLength":1048576},"check":{"type":"string","enum":["syntax","type"]}},"required":["path","content"],"additionalProperties":false}}})
+    json!({"type":"function","function":{"name":"edit_preview","description":"Parse proposed complete source before writing. check=type runs an offline Cargo/Rust compiler check in a bounded disposable project copy (Cargo/Rust projects only; may execute build scripts, normal approval required). No live files change; this is not behavioral verification.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Relative workspace source file path."},"content":{"type":"string","maxLength":1048576,"description":"Proposed complete file text (max 1 MiB)."},"check":{"type":"string","enum":["syntax","type"],"description":"syntax (default) parses only; type also runs Cargo check on Rust projects."}},"required":["path","content"],"additionalProperties":false}}})
 }
 pub fn run(ws: &Workspace, args: &Value, cancel: &AtomicBool) -> ToolOutput {
     let result = (|| -> Result<Value, String> {

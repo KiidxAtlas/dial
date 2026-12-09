@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Instant};
 
+#[derive(Clone)]
 pub struct Contract {
     pub schemas: Vec<Value>,
     pub names: Vec<String>,
@@ -43,32 +44,40 @@ impl Contract {
             out.push_str(" One call at most; wait for its result.");
         }
         if examples {
-            for name in ["read", "grep", "todo"] {
-                if self.names.iter().any(|n| n == name) {
-                    let example = match name {
-                        "read" => json!({"path":"src/example.rs"}),
-                        "grep" => json!({"pattern":"symbol","path":"src"}),
-                        "todo" => {
-                            json!({"op":"append","tasks":[{"content":"Resolve a concrete question","investigation":true}]})
-                        }
-                        _ => json!({"names":["specialist_name"]}),
-                    };
-                    // Examples must validate against the exact offered schema, including custom tools.
-                    let schema = self
-                        .schemas
-                        .iter()
-                        .find(|s| s["function"]["name"] == name)
-                        .unwrap();
-                    if crate::agent::run::calls::validate(
-                        &schema["function"]["parameters"],
-                        &example,
-                    )
-                    .is_ok()
-                    {
-                        out.push_str(&format!(
-                            "\n{name} argument shape: {example} (replace values)"
-                        ));
-                    }
+            for name in ["read", "search", "grep", "plan", "todo", "shell"] {
+                let Some(schema) = self.schemas.iter().find(|s| s["function"]["name"] == name)
+                else {
+                    continue;
+                };
+                let candidates: Vec<Value> = match name {
+                    "read" => vec![
+                        json!({"action":"file","path":"src/example.rs"}),
+                        json!({"path":"src/example.rs"}),
+                    ],
+                    "search" => vec![
+                        json!({"action":"text","pattern":"symbol","path":"src"}),
+                        json!({"action":"paths","pattern":"*.rs"}),
+                    ],
+                    "grep" => vec![json!({"pattern":"symbol","path":"src"})],
+                    "plan" => vec![json!({
+                        "action":"update",
+                        "op":"append",
+                        "tasks":[{"content":"Resolve a concrete question","investigation":true}]
+                    })],
+                    "todo" => vec![json!({
+                        "op":"append",
+                        "tasks":[{"content":"Resolve a concrete question","investigation":true}]
+                    })],
+                    "shell" => vec![json!({"action":"run","command":"cargo test"})],
+                    _ => Vec::new(),
+                };
+                if let Some(example) = candidates.into_iter().find(|example| {
+                    crate::agent::run::calls::validate(&schema["function"]["parameters"], example)
+                        .is_ok()
+                }) {
+                    out.push_str(&format!(
+                        "\n{name} argument shape: {example} (replace values)"
+                    ));
                 }
             }
         }
@@ -740,7 +749,12 @@ pub fn live_report(config: &AppConfig, control: &Value) -> Value {
 
 /// Keep essential tools and explicitly loaded specialists; discovery can restore every allowed tool.
 pub fn simplify(schemas: &mut Vec<Value>, loaded: &HashSet<String>) {
-    if !schemas.iter().any(|s| s["function"]["name"] == "tool_load") {
+    if !schemas.iter().any(|s| {
+        matches!(
+            s["function"]["name"].as_str(),
+            Some("tool_load" | "tool_search")
+        )
+    }) {
         return;
     }
     schemas.retain(|s| {

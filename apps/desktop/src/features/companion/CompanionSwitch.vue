@@ -85,7 +85,7 @@ async function toggle() {
   height: 8px;
   background: currentColor;
   border-radius: 50%;
-  transition: transform 120ms var(--ease);
+  transition: transform var(--dur-fast) var(--ease);
 }
 [aria-checked="true"] .track { background: var(--accent); color: #191519; }
 [aria-checked="true"] .track > span { transform: translateX(11px); }

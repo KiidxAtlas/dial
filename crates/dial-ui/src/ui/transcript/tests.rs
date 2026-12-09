@@ -2698,6 +2698,7 @@ fn replayed_harness_messages_are_never_shown_as_the_users_words() {
         serde_json::json!({"role":"user","dial_reminder":"reasoning","content":"Call a tool next."}),
         serde_json::json!({"role":"user","content":"<dial-notice kind=\"tool_call_cycle\">\nStop cycling.\n</dial-notice>"}),
         serde_json::json!({"role":"user","dial_transient":true,"content":"carried notes"}),
+        serde_json::json!({"role":"user","dial_companion_notice":true,"content":"Internal delegation prompt"}),
         serde_json::json!({"role":"user","content":"Recovery direction from the user: Try the lexer\nResume the existing task."}),
         serde_json::json!({"role":"user","dial_structured_text":true,"content":"Your tool call was unreadable: a quoted error"}),
     ] {
@@ -2725,7 +2726,9 @@ fn replayed_harness_messages_are_never_shown_as_the_users_words() {
         "{text}"
     );
     assert!(
-        !text.contains("dial-notice") && !text.contains("carried notes"),
+        !text.contains("dial-notice")
+            && !text.contains("carried notes")
+            && !text.contains("Internal delegation prompt"),
         "{text}"
     );
 }

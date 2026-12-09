@@ -201,6 +201,7 @@ pub struct PrintUi {
     cache_write_tokens: Option<u64>,
     completed: Option<bool>,
     efficiency: serde_json::Value,
+    tool_trace: Option<serde_json::Value>,
     usage_breakdown: serde_json::Value,
     write_error: Option<io::Error>,
     print_thoughts: bool,
@@ -239,6 +240,7 @@ impl PrintUi {
             cache_write_tokens: None,
             completed: None,
             efficiency: serde_json::Value::Null,
+            tool_trace: None,
             usage_breakdown: serde_json::Value::Null,
             print_thoughts: false,
             reasoning: String::new(),
@@ -418,6 +420,9 @@ impl PrintUi {
             }
             if let Some(value) = &self.structured {
                 result["structured"] = value.clone();
+            }
+            if let Some(trace) = &self.tool_trace {
+                result["tool_trace"] = trace.clone();
             }
             self.emit(result);
         }

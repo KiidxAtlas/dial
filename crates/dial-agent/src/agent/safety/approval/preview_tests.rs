@@ -58,7 +58,15 @@ fn preview_describes_the_saved_matcher_and_its_lifetime() {
             let mut rules = vec![];
             let requested = call("bash", json!({"command":command}));
             assert_eq!(
-                authorize(Approval::Ask, &mut rules, root, &requested, "", &mut ui).ok(),
+                authorize(
+                    Approval::Ask,
+                    &mut rules,
+                    (root, ShellPolicy::Bash),
+                    &requested,
+                    "",
+                    &mut ui
+                )
+                .ok(),
                 Some(persists)
             );
             let [rule] = rules.as_slice() else {
@@ -131,7 +139,7 @@ fn unsupported_scopes_are_absent_and_cannot_be_saved_by_legacy_choices() {
                 authorize(
                     Approval::Ask,
                     &mut rules,
-                    Path::new("/project"),
+                    (Path::new("/project"), ShellPolicy::Bash),
                     &requested,
                     "",
                     &mut ui
@@ -167,7 +175,7 @@ fn tool_wide_preview_discloses_unrestricted_arguments_and_once_saves_nothing() {
         let result = authorize(
             Approval::Ask,
             &mut rules,
-            Path::new("/project"),
+            (Path::new("/project"), ShellPolicy::Bash),
             &requested,
             "",
             &mut ui,
@@ -209,7 +217,7 @@ fn preview_masks_credentials_without_changing_the_actual_matcher() {
         authorize(
             Approval::Ask,
             &mut rules,
-            Path::new("/project"),
+            (Path::new("/project"), ShellPolicy::Bash),
             &requested,
             "",
             &mut ui
@@ -229,7 +237,11 @@ fn preview_masks_credentials_without_changing_the_actual_matcher() {
 
 #[test]
 fn preview_states_what_undo_covers_for_each_kind_of_call() {
-    let undo = |name: &str, arguments: Value| approval_grant(&call(name, arguments)).preview.undo;
+    let undo = |name: &str, arguments: Value| {
+        approval_grant(&call(name, arguments), ShellPolicy::Bash)
+            .preview
+            .undo
+    };
     assert!(undo("edit", json!({"input": "x"})).starts_with("Checkpointed:"));
     assert!(undo("write", json!({"path": "a", "content": "b"})).starts_with("Checkpointed:"));
     let shell = undo("bash", json!({"command": "cargo build"}));
@@ -306,5 +318,47 @@ fn read_only_pipelines_are_not_counted_as_effects_outside_undo() {
         "git branch new",
     ] {
         assert!(opaque_shell_effect(effect), "{effect}");
+    }
+}
+
+#[test]
+fn opaque_shell_never_inherits_bash_write_tier_or_reusable_allows() {
+    let requested = call("bash", json!({"command":"cargo test"}));
+    let root = Path::new("/project");
+    for (mode, saved, decision, bash_prompts) in [
+        (Approval::Ask, true, Decision::AllowProject, 0),
+        (Approval::Write, false, Decision::AllowProject, 0),
+        (Approval::Ask, false, Decision::AllowAlways, 1),
+    ] {
+        for shell in [ShellPolicy::Bash, ShellPolicy::Opaque] {
+            let mut ui = Prompt {
+                decision,
+                previews: vec![],
+            };
+            let mut rules = if saved {
+                vec![PermissionRule {
+                    effect: Effect::Allow,
+                    tool: "bash".into(),
+                    command_prefix: vec!["cargo".into(), "test".into()],
+                    paths: vec![],
+                }]
+            } else {
+                vec![]
+            };
+            let prior = rules.clone();
+            assert!(matches!(
+                authorize(mode, &mut rules, (root, shell), &requested, "", &mut ui),
+                Ok(false)
+            ));
+            if shell == ShellPolicy::Opaque {
+                assert_eq!(ui.previews.len(), 1);
+                assert!(ui.previews[0].session.is_none());
+                assert!(ui.previews[0].project.is_none());
+                assert_eq!(rules, prior);
+            } else {
+                assert_eq!(ui.previews.len(), bash_prompts);
+                assert_eq!(rules.len(), prior.len() + bash_prompts);
+            }
+        }
     }
 }

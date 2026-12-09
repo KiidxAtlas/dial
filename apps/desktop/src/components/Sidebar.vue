@@ -20,7 +20,7 @@ import Icon from "./Icon.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import type { SidebarView } from "../sidebarView";
-import { chatFolders, deleteChatFolder, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
+import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
 import { identities } from "../identities";
 
 const props = defineProps<{ snap: SidebarView }>();
@@ -37,7 +37,7 @@ watch(() => props.snap.workspace.root, async (root, _, onCleanup) => {
 }, { immediate: true });
 const collabSelected = computed(() => !!props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId && !ui.settingsOpen && !ui.typeOpen);
 function openCollabRow() { void openCollabChat(props.snap.workspace.root); }
-function collabMenu() { if (props.snap.collabSessionId && live.value) void startFreshCollab(props.snap.workspace.root); }
+function collabMenu() { if (live.value) void startFreshCollab(props.snap.workspace.root); }
 /** Companion's own chat plus the research and delegated sessions it runs, while they work. */
 const collabWorking = computed(() => {
   const id = props.snap.collabSessionId;
@@ -100,7 +100,7 @@ function closeIdleSearch() {
   if (!ui.sessionFilter && !searchMessages.value) searchOpen.value = false;
 }
 /** Recency groups render without headings; the list order already says how old a chat is. */
-const quietGroups = new Set(["Today", "Yesterday", "This week", "Older", "Recents", "New session"]);
+const quietGroups = new Set(["Today", "Yesterday", "This week", "Older", "Recents", "New chat"]);
 watch(
   () => ui.focusSearch,
   async (request) => {
@@ -193,20 +193,33 @@ function newSession() {
   focusComposer();
 }
 
+function createFolderItem(root: string) {
+  return nameChatFolderItem(root, undefined, [], () => {
+    if (project.value.root !== root) return;
+    // A search hides empty folders; reveal the new one after it is saved.
+    ui.sessionFilter = '';
+    searchMessages.value = false;
+  });
+}
+
 function newChatFolder(event: MouseEvent) {
-  openMenu(event, [nameChatFolderItem(project.value.root)], event.type === 'click' ? event.currentTarget as HTMLElement : null, 'Chat folders');
+  openMenu(event, [createFolderItem(project.value.root)], event.type === 'click' ? event.currentTarget as HTMLElement : null, 'Chat folders');
 }
 
 function sidebarActions(event: MouseEvent) {
   if (event.defaultPrevented || (event.target as Element | null)?.closest('input, textarea, [contenteditable]')) return;
   openMenu(event, [
     { label: 'New chat', icon: 'plus', disabled: !live.value, run: newSession },
-    nameChatFolderItem(project.value.root),
+    createFolderItem(project.value.root),
   ], null, 'Chats');
 }
 
 function folderActions(event: MouseEvent, folder: ChatFolder) {
   const root = project.value.root;
+  if (ui.picked.has(folderKey(folder)) && ui.picked.size > 1) {
+    openMenu(event, [selectionDeleteItem(root)], event.type === 'click' ? event.currentTarget as HTMLElement : null);
+    return;
+  }
   const choose = (id?: string) => changeChatFolders(() => setChatFolderIdentity(root, folder.id, id));
   const defaultId = identities.list.find(item => item.id === folder.defaultIdentityId)?.id;
   openMenu(event, [
@@ -219,44 +232,65 @@ function folderActions(event: MouseEvent, folder: ChatFolder) {
       ...identities.list.map(item => ({ label: item.name, hint: item.id === defaultId ? '✓' : undefined, run: () => choose(item.id) })),
     ] },
     nameChatFolderItem(root, folder),
-    nameChatFolderItem(root),
+    createFolderItem(root),
     { label: 'Remove folder (keep chats)', icon: 'trash', danger: true,
-      run: () => changeChatFolders(() => deleteChatFolder(root, folder.id)),
+      run: () => changeChatFolders(() => deleteChatFolders(root, [folder.id])),
     },
   ], event.type === 'click' ? event.currentTarget as HTMLElement : null, folder.name);
 }
 
-function toggleFolder(folder: ChatFolder) {
-  if (!ui.sessionFilter.trim()) changeChatFolders(() => toggleChatFolder(project.value.root, folder.id));
-}
-
-// Picking several sessions (see `picking.ts`); a plain click opens the session.
+// Folders and chats share display order and the range anchor, not their underlying IDs.
+const folderKey = (folder: ChatFolder) => `folder:${folder.id}`;
+const rowKeys = computed(() => groups.value.flatMap(g => [
+  ...(g.folder ? [folderKey(g.folder)] : []), ...g.sessions.map(s => s.id),
+]));
 const anchor = ref<string | null>(null);
 
-function pick(session: Session, kind: ReturnType<typeof clickKind>) {
-  const ids = sessions.value.map((s) => s.id);
-  const current = props.snap.sessions.find((s) => s.selected)?.id ?? null;
-  const next = pickAfter({ picked: ui.picked, anchor: anchor.value }, ids, session.id, kind, current);
+function pickRow(id: string, kind: ReturnType<typeof clickKind>) {
+  const current = props.snap.sessions.find(s => s.selected)?.id ?? null;
+  const next = pickAfter({ picked: ui.picked, anchor: anchor.value }, rowKeys.value, id, kind, current);
   ui.picked.clear();
   for (const pickedId of next.picked) ui.picked.add(pickedId);
   anchor.value = next.anchor;
-  if (kind === "open") goToSession(session);
 }
 
-const pickedSessions = computed(() => sessions.value.filter((s) => ui.picked.has(s.id)));
+function pickFolder(folder: ChatFolder, kind: ReturnType<typeof clickKind>) {
+  pickRow(folderKey(folder), kind);
+  if (kind === 'open' && !ui.sessionFilter.trim()) changeChatFolders(() => toggleChatFolder(project.value.root, folder.id));
+}
+
+function pick(session: Session, kind: ReturnType<typeof clickKind>) {
+  pickRow(session.id, kind);
+  if (kind === 'open') goToSession(session);
+}
+
+const pickedSessions = computed(() => sessions.value.filter(s => ui.picked.has(s.id)));
+const pickedFolders = computed(() => groups.value.flatMap(g => g.folder && ui.picked.has(folderKey(g.folder)) ? [g.folder] : []));
+
+// macOS reports a primary Ctrl-click as contextmenu; some webviews also emit click.
+const macControlClick = (event: MouseEvent) => mac && event.button === 0 && event.ctrlKey;
+function pickOnClick(event: MouseEvent, run: (kind: ReturnType<typeof clickKind>) => void) {
+  if (!macControlClick(event)) run(clickKind(event));
+}
+function rowContextMenu(event: MouseEvent, toggle: () => void, menu: () => void) {
+  if (!macControlClick(event) || (event.target as Element).closest('.row-btn, input')) return menu();
+  event.preventDefault();
+  event.stopPropagation();
+  toggle();
+}
 
 // Use pointer capture for in-app moves, leaving the native file-drop bridge alone.
 type DragItem = { kind: 'chat'; title: string; ids: string[]; canUnfile: boolean } | { kind: 'folder'; title: string; id: string };
 type DropTarget = { id: string; side: 'inside' | 'before' | 'after' } | { id?: never; side: 'unfile' };
 const dragGhost = ref<{ x: number; y: number; item: DragItem } | null>(null);
 const dropTarget = ref<DropTarget | null>(null);
-let sidebarDrag: { pointer: number; x: number; y: number; root: string; item: DragItem } | null = null;
+let sidebarDrag: { pointer: number; x: number; y: number; root: string; item: DragItem; origin: Element } | null = null;
 let suppressDragClick = false;
 
 function startDrag(event: PointerEvent, item: DragItem) {
   if (!event.isPrimary || event.button !== 0 || event.pointerType === 'touch' ||
       (event.target as Element).closest('.row-btn, input')) return;
-  sidebarDrag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, root: project.value.root, item };
+  sidebarDrag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, root: project.value.root, item, origin: event.target as Element };
 }
 
 function startChatDrag(event: PointerEvent, session: Session) {
@@ -304,9 +338,23 @@ watch(() => project.value.root, () => clearDrag());
 function finishDrag(event: PointerEvent) {
   const drag = sidebarDrag;
   if (!drag || drag.pointer !== event.pointerId) return;
-  const target = dragGhost.value ? targetAtPointer(event, drag.item) : null;
-  suppressDragClick = !!dragGhost.value;
+  const moved = !!dragGhost.value;
   clearDrag();
+  // A click that wobbled past the drag threshold but lands on the row it began on is still a
+  // click. Pointer capture sends the browser's own click to the sidebar, so deliver it here.
+  const hit = moved ? document.elementFromPoint(event.clientX, event.clientY) : null;
+  const row = drag.origin.closest('.folder-toggle, .session');
+  suppressDragClick = moved;
+  if (hit && row?.contains(hit)) {
+    suppressDragClick = false;
+    drag.origin.dispatchEvent(new MouseEvent('click', {
+      bubbles: true, cancelable: true, detail: 1, button: 0, clientX: event.clientX, clientY: event.clientY,
+      shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
+    }));
+    suppressDragClick = true;
+    return;
+  }
+  const target = moved ? targetAtPointer(event, drag.item) : null;
   if (!target || drag.root !== project.value.root) return;
   const { item, root } = drag;
   if (item.kind === 'folder') {
@@ -325,28 +373,43 @@ function stopDragClick(event: MouseEvent) {
   event.stopPropagation();
 }
 
-async function remove(list: { id: string; title: string }[]) {
-  // Moving rows to Recently Deleted also removes them from the selection.
-  if (await engine.deleteSessions(list)) {
-    for (const s of list) ui.picked.delete(s.id);
-  }
+async function remove(root: string, list: Session[], selectedFolders: ChatFolder[]) {
+  if (project.value.root !== root) return;
+  if (list.length && !await engine.deleteSessions(list)) return;
+  if (project.value.root === root) for (const s of list) ui.picked.delete(s.id);
+  if (selectedFolders.length) changeChatFolders(() => {
+    deleteChatFolders(root, selectedFolders.map(folder => folder.id));
+    if (project.value.root === root) for (const folder of selectedFolders) ui.picked.delete(folderKey(folder));
+  });
+}
+
+function removePicked() {
+  void remove(project.value.root, pickedSessions.value, pickedFolders.value);
+}
+
+function selectionDeleteItem(root: string) {
+  const list = pickedSessions.value, selectedFolders = pickedFolders.value;
+  const label = selectedFolders.length
+    ? (list.length ? 'Delete selected (keep unselected chats)' : 'Remove selected folders (keep chats)')
+    : `Move ${list.length} sessions to Recently Deleted`;
+  return { label, icon: 'trash', danger: true, hint: shortcutLabel('⌫', mac), run: () => remove(root, list, selectedFolders) };
 }
 
 function menuFor(event: MouseEvent, s: Session, anchor?: HTMLElement | null) {
-  // A right-click on one of several picked sessions acts on all of them.
   if (ui.picked.size > 1 && ui.picked.has(s.id)) {
+    const root = project.value.root;
     const list = pickedSessions.value;
-    const pinned = list.every((p) => p.pinned);
-    openMenu(event, [
+    const pinned = list.every(p => p.pinned);
+    openMenu(event, pickedFolders.value.length ? [selectionDeleteItem(root)] : [
       {
         label: pinned ? `Unpin ${list.length} sessions` : `Pin ${list.length} sessions`,
-        icon: pinned ? "unpin" : "pin",
-        run: () => list.forEach((p) => engine.pinSession(p.id, !pinned)),
+        icon: pinned ? 'unpin' : 'pin',
+        run: () => list.forEach(p => engine.pinSession(p.id, !pinned)),
       },
-      fileChatsItem(project.value.root, list),
+      fileChatsItem(root, list),
       { divider: true },
-      { label: `Move ${list.length} sessions to Recently Deleted`, icon: "trash", danger: true, hint: shortcutLabel("⌫", mac), run: () => remove(list) },
-    ]);
+      selectionDeleteItem(root),
+    ], anchor);
     return;
   }
   // The session menu reads the whole conversation (export, compact…), which the sidebar is not handed.
@@ -378,9 +441,9 @@ function onRenameKey(event: KeyboardEvent, s: Session) {
 const renamingHere = (id: string) => ui.renaming?.id === id && ui.renaming.place === "sidebar";
 
 // Bulk actions apply only to rows still visible in the current list, never hidden matches.
-watch([sessions, searchMessages], ([list, messages]) => {
+watch([rowKeys, searchMessages], ([keys, messages]) => {
   if (!ui.picked.size && !anchor.value) return;
-  const visible = new Set(messages ? [] : list.map(s => s.id));
+  const visible = new Set(messages ? [] : keys);
   for (const id of ui.picked) if (!visible.has(id)) ui.picked.delete(id);
   if (anchor.value && !visible.has(anchor.value)) anchor.value = null;
 }, { immediate: true });
@@ -391,7 +454,7 @@ function onKey(event: KeyboardEvent) {
   if (typing || event.defaultPrevented || event.isComposing) return;
   if (ui.picked.size && (event.key === "Delete" || event.key === "Backspace") && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
-    remove(pickedSessions.value);
+    removePicked();
   } else if (commandKey(event, mac) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") {
     event.preventDefault();
     for (const s of sessions.value) ui.picked.add(s.id);
@@ -516,9 +579,13 @@ function resizeByKey(event: KeyboardEvent) {
           'drop-after': dropTarget.side === 'after',
         }">
         <div v-if="group.folder" class="label folder-header"
+          :class="{ picked: ui.picked.has(folderKey(group.folder)) }"
           @pointerdown="startDrag($event, { kind: 'folder', title: group.name, id: group.folder.id })"
-          @contextmenu="folderActions($event, group.folder)">
-          <button class="folder-toggle" :aria-expanded="!!ui.sessionFilter.trim() || !group.folder.collapsed" :disabled="!!ui.sessionFilter.trim()" @click="toggleFolder(group.folder)">
+          @contextmenu="rowContextMenu($event, () => pickFolder(group.folder!, 'toggle'), () => folderActions($event, group.folder!))">
+          <button class="folder-toggle" :aria-expanded="!!ui.sessionFilter.trim() || !group.folder.collapsed"
+            :aria-pressed="ui.picked.has(folderKey(group.folder))"
+            @click="pickOnClick($event, kind => pickFolder(group.folder!, kind))"
+            @keydown.space.prevent="pickFolder(group.folder, 'toggle')">
             <Icon :name="!ui.sessionFilter.trim() && group.folder.collapsed ? 'chevronRight' : 'chevronDown'" :size="12" />
             <Icon name="folder" :size="17" />
             <span class="folder-text">
@@ -552,9 +619,9 @@ function resizeByKey(event: KeyboardEvent) {
           :aria-busy="openingId === s.id || undefined"
           :title="`${s.title}\n${sessionStatus(s, snap) || s.meta}`"
           @pointerdown="startChatDrag($event, s)"
-          @click="renamingHere(s.id) || pick(s, clickKind($event))"
+          @click="renamingHere(s.id) || pickOnClick($event, kind => pick(s, kind))"
           @dblclick="startRename(s.id, 'sidebar')"
-          @contextmenu="menuFor($event, s)"
+          @contextmenu="rowContextMenu($event, () => !renamingHere(s.id) && pick(s, 'toggle'), () => menuFor($event, s))"
           @keydown.self.enter.prevent="pick(s, 'open')"
           @keydown.self.f2.prevent="startRename(s.id, 'sidebar')"
           @keydown.self.space.prevent="pick(s, 'toggle')"
@@ -606,7 +673,7 @@ function resizeByKey(event: KeyboardEvent) {
     <Transition name="pop">
       <div v-if="ui.picked.size" class="picking">
         <span>{{ ui.picked.size }} selected</span>
-        <button class="pick-action danger" :title="`Move selected to Recently Deleted (${shortcutLabel('⌫', mac)})`" @click="remove(pickedSessions)">
+        <button class="pick-action danger" :title="pickedFolders.length ? 'Remove selected folders and move only selected chats to Recently Deleted' : `Move selected to Recently Deleted (${shortcutLabel('⌫', mac)})`" @click="removePicked">
           <Icon name="trash" :size="13" /> Delete
         </button>
         <button class="pick-action" title="Clear the selection (Esc)" @click="ui.picked.clear()">Cancel</button>
@@ -658,10 +725,10 @@ function resizeByKey(event: KeyboardEvent) {
           </button>
         </div>
       </Transition>
-      <!-- One dashed line: the project and its engine state as a dot; the state's words show
+      <!-- One line: the project and its engine state as a dot; the state's words show
            only when something needs attention. Settings sits beside it. -->
       <div class="project-row">
-        <button ref="projectButton" class="project-btn" :aria-expanded="menuOpen" :title="`${snap.workspace.root} · ${status.text} · switch project`" @click="toggleMenu">
+        <button ref="projectButton" class="project-btn" :aria-expanded="menuOpen" :title="`${snap.workspace.root} · ${status.text}${updates.appVersion ? ` · Dial ${updates.appVersion}` : ''} · switch project`" @click="toggleMenu">
           <span class="state" :class="status.tone" :aria-label="status.text"><i /></span>
           <span class="project-text">
             <span class="truncate name">{{ snap.workspace.name }}</span>
@@ -714,15 +781,16 @@ function resizeByKey(event: KeyboardEvent) {
       @pointerup.stop="endResize" @pointercancel.stop="endResize" @lostpointercapture.stop="endResize"
       @keydown="resizeByKey"
     />
+    <!-- Inside the root element, so the sidebar has one root and takes `inert` and its transition. -->
+    <Teleport to="body">
+      <div v-if="dragGhost" class="drag-ghost" aria-hidden="true"
+        :style="{ left: `${dragGhost.x}px`, top: `${dragGhost.y}px` }">
+        <Icon :name="dragGhost.item.kind === 'folder' ? 'folder' : 'chat'" :size="15" />
+        <span class="truncate">{{ dragGhost.item.title }}</span>
+        <small v-if="dragGhost.item.kind === 'chat' && dragGhost.item.ids.length > 1">{{ dragGhost.item.ids.length }} chats</small>
+      </div>
+    </Teleport>
   </aside>
-  <Teleport to="body">
-    <div v-if="dragGhost" class="drag-ghost" aria-hidden="true"
-      :style="{ left: `${dragGhost.x}px`, top: `${dragGhost.y}px` }">
-      <Icon :name="dragGhost.item.kind === 'folder' ? 'folder' : 'chat'" :size="15" />
-      <span class="truncate">{{ dragGhost.item.title }}</span>
-      <small v-if="dragGhost.item.kind === 'chat' && dragGhost.item.ids.length > 1">{{ dragGhost.item.ids.length }} chats</small>
-    </div>
-  </Teleport>
 </template>
 
 <style scoped>
@@ -732,7 +800,7 @@ function resizeByKey(event: KeyboardEvent) {
   flex: none;
   display: flex;
   flex-direction: column;
-  padding: 8px 12px 12px;
+  padding: var(--space-sm) var(--space-md) var(--space-md);
   background: var(--sidebar);
   color: var(--text);
   border-right: 1px solid var(--border);
@@ -761,12 +829,12 @@ function resizeByKey(event: KeyboardEvent) {
   align-items: center;
   flex: none;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
 }
 .mac:not(.fullscreen) .brand {
   /* The window buttons sit on this bar's left; full screen has none. */
   height: 40px;
-  margin-top: 2px;
+  margin-top: var(--space-xxs);
 }
 .collapse {
   display: grid;
@@ -778,8 +846,8 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text-faint);
   opacity: 0.55;
   transition:
-    opacity 120ms var(--ease),
-    background 120ms var(--ease);
+    opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
 .sidebar:hover .collapse,
 .collapse:focus-visible {
@@ -790,8 +858,13 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text);
 }
 /* Settings, square beside the project line, same height and outline weight. */
-.project-row { display: flex; align-items: stretch; gap: 6px; }
+.project-row { display: flex; align-items: stretch; gap: var(--space-xs-sm); container-type: inline-size; }
 .project-row .project-btn { flex: 1; min-width: 0; }
+/* A narrow sidebar gives the project name the room; the version stays in the tooltip and Settings. */
+@container (max-width: 210px) {
+  .project-version { display: none; }
+  .project-btn { gap: 7px; padding-inline: var(--space-sm-md); }
+}
 .settings-btn {
   flex: none;
   display: grid;
@@ -800,7 +873,7 @@ function resizeByKey(event: KeyboardEvent) {
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-md);
   color: var(--text-muted);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .settings-btn:hover { background: var(--hover); color: var(--text); }
 .settings-btn.on {
@@ -810,16 +883,16 @@ function resizeByKey(event: KeyboardEvent) {
 .item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   height: 34px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   font-size: var(--text-ui);
   color: var(--text-muted);
   text-align: left;
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .item:hover:not(:disabled) {
   background: var(--hover);
@@ -830,7 +903,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .search {
   flex: none;
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-sm);
   padding-right: 5px;
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -861,14 +934,14 @@ function resizeByKey(event: KeyboardEvent) {
 .scope {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   flex: none;
   padding: 2px 7px;
   border-radius: 999px;
   font-size: var(--text-xs);
   color: var(--text-faint);
   box-shadow: inset 0 0 0 1px var(--border);
-  transition: color 120ms var(--ease), background 120ms var(--ease);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .scope:hover {
   color: var(--text);
@@ -880,7 +953,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 /* Date groups and folders inside Chats: quieter than the section names. */
 .label {
-  padding: 0 10px 6px;
+  padding: 0 var(--space-sm-md) var(--space-xs-sm);
   font: var(--text-xs) / 1.4 var(--font-label);
   color: var(--text-faint);
 }
@@ -891,9 +964,9 @@ function resizeByKey(event: KeyboardEvent) {
   align-items: center;
   flex: none;
   min-height: 24px;
-  row-gap: 4px;
-  padding: 0 4px 0 10px;
-  margin: 4px 0 6px;
+  row-gap: var(--space-xs);
+  padding: 0 var(--space-xs) 0 var(--space-sm-md);
+  margin: var(--space-xs) 0 var(--space-xs-sm);
 }
 .chats-head:has(.unfile-drop) > :is(.rail-head, .chats-head-actions) { visibility: hidden; }
 .unfile-drop {
@@ -914,7 +987,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   flex: none;
-  gap: 4px;
+  gap: var(--space-xs);
   margin-inline-start: auto;
 }
 /* Secondary actions share the sizing of the other sidebar heading buttons. */
@@ -925,7 +998,7 @@ function resizeByKey(event: KeyboardEvent) {
   height: 24px;
   border-radius: 6px;
   color: var(--text-faint);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .head-act:hover:not(:disabled), .head-act.on { background: var(--hover); color: var(--text); }
 .head-act:disabled { opacity: 0.45; }
@@ -933,7 +1006,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 4px;
+  gap: var(--space-xs);
   width: auto;
   padding: 0 7px;
   border: 1px solid var(--border);
@@ -947,7 +1020,7 @@ function resizeByKey(event: KeyboardEvent) {
   background: var(--active);
 }
 .list .label {
-  padding-top: 4px;
+  padding-top: var(--space-xs);
 }
 .session-group {
   position: relative;
@@ -959,7 +1032,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .session-group + .session-group { --group-gap: 12px; }
 .session-group[data-quiet] + .session-group[data-quiet] { --group-gap: 0px; }
-.folder-header { display: flex; align-items: center; gap: 4px; padding: 0 4px; user-select: none; }
+.folder-header { display: flex; align-items: center; gap: var(--space-xs); padding: 0 var(--space-xs); user-select: none; }
 .drop-folder::after,
 .drop-before::after,
 .drop-after::after {
@@ -983,12 +1056,12 @@ function resizeByKey(event: KeyboardEvent) {
 .dragging-sidebar, .dragging-sidebar :is(.session, .folder-header, .folder-header button) { cursor: grabbing; }
 .drag-ghost {
   position: fixed;
-  z-index: 100;
+  z-index: var(--z-drag);
   transform: translate(12px, 10px);
   pointer-events: none;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   max-width: min(240px, 40vw);
   padding: 7px 10px;
   border: 1px solid var(--focus-border);
@@ -1003,29 +1076,29 @@ function resizeByKey(event: KeyboardEvent) {
 .folder-toggle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   flex: 1;
   min-width: 0;
   min-height: 36px;
   text-align: left;
-  padding: 6px 4px;
+  padding: var(--space-xs-sm) var(--space-xs);
   border-radius: var(--radius-sm);
   font: 500 var(--text-ui) / 1.3 var(--font-ui);
   color: var(--text);
 }
 .folder-text { display: grid; flex: 1; gap: 3px; min-width: 0; }
 .folder-activity { display: flex; flex-wrap: wrap; gap: 3px 8px; font-size: var(--text-xs); color: var(--text-muted); }
-.folder-activity > span { display: inline-flex; align-items: center; gap: 4px; }
+.folder-activity > span { display: inline-flex; align-items: center; gap: var(--space-xs); }
 .folder-toggle:not(:disabled):hover, .folder-toggle:focus-visible { background: var(--hover); color: var(--text); }
 .folder-toggle svg { flex: none; }
 .folder-header .row-btn { opacity: 1; position: static; pointer-events: auto; transform: none; flex: none; }
-.session.filed { margin-left: 12px; }
+.session.filed { margin-left: var(--space-md); }
 .rename {
   flex: 1;
   min-width: 0;
   height: 24px;
   margin: 0 -6px;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border: 1px solid var(--accent);
   border-radius: 6px;
   outline: none;
@@ -1066,7 +1139,7 @@ function resizeByKey(event: KeyboardEvent) {
   pointer-events: none;
 }
 .empty {
-  margin: 4px 10px;
+  margin: var(--space-xs) var(--space-sm-md);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -1074,17 +1147,17 @@ function resizeByKey(event: KeyboardEvent) {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   flex: none;
   height: 40px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-md);
-  font-size: calc(var(--text-ui) + 2px);
+  font-size: var(--text-ui);
   color: var(--text-muted);
   cursor: default;
   transition:
-    background 120ms var(--ease),
-    color 120ms var(--ease);
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .session:not(.editing) { user-select: none; }
 .collab-session:disabled { opacity: .5; }
@@ -1100,6 +1173,17 @@ function resizeByKey(event: KeyboardEvent) {
   flex: 1;
   flex-direction: column;
   min-width: 0;
+}
+/* A long title takes a second line inside the same row height. A row at work keeps its title
+   to one line: its second line says what the chat is doing. */
+.session:not(.busy) .name > .truncate {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 .session .doing {
   font-size: var(--text-xs);
@@ -1128,17 +1212,18 @@ function resizeByKey(event: KeyboardEvent) {
 @media (prefers-reduced-motion: reduce) {
   .session.opening { animation: none; }
 }
-.session.picked {
+.session.picked, .folder-header.picked {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+.folder-header.picked { border-radius: var(--radius-sm); }
 .picking {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin: 6px 0 0;
-  padding: 6px 6px 6px 10px;
+  gap: var(--space-xs);
+  margin: var(--space-xs-sm) 0 0;
+  padding: var(--space-xs-sm) var(--space-xs-sm) var(--space-xs-sm) var(--space-sm-md);
   border-radius: var(--radius-md);
   background: var(--surface);
   font-size: var(--text-xs);
@@ -1150,9 +1235,9 @@ function resizeByKey(event: KeyboardEvent) {
 .pick-action {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   height: 22px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: 6px;
   font-size: var(--text-xs);
   color: var(--text-muted);
@@ -1174,7 +1259,7 @@ function resizeByKey(event: KeyboardEvent) {
    the tray sit on raised panels, and Chats owns the open space between them. */
 .collab-session {
   width: 100%;
-  margin-bottom: 14px;
+  margin-bottom: var(--space-md-lg);
   text-align: left;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 70%, transparent);
@@ -1185,9 +1270,9 @@ function resizeByKey(event: KeyboardEvent) {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   min-height: 0;
-  padding: 8px 0 6px;
+  padding: var(--space-sm) 0 var(--space-xs-sm);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--surface) 70%, transparent);
@@ -1195,7 +1280,7 @@ function resizeByKey(event: KeyboardEvent) {
 .tray-rule {
   flex: none;
   height: 0;
-  margin: 4px 10px;
+  margin: var(--space-xs) var(--space-sm-md);
   border: 0;
   border-top: 1px solid var(--border);
 }
@@ -1208,7 +1293,7 @@ function resizeByKey(event: KeyboardEvent) {
   font: 500 10px/16px var(--font-mono);
   color: var(--text-muted);
   background: var(--raised);
-  animation: hint-in 120ms var(--ease);
+  animation: hint-in var(--dur-fast) var(--ease);
 }
 @keyframes hint-in {
   from { opacity: 0; transform: scale(0.9); }
@@ -1241,7 +1326,7 @@ function resizeByKey(event: KeyboardEvent) {
   opacity: 0;
   pointer-events: none;
   transform: translateY(-50%);
-  transition: opacity 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .session:hover .row-btn,
 .session:focus-within .row-btn {
@@ -1265,8 +1350,8 @@ function resizeByKey(event: KeyboardEvent) {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
+  gap: var(--space-xs-sm);
+  padding-top: var(--space-sm);
 }
 .project-btn {
   display: flex;
@@ -1274,11 +1359,11 @@ function resizeByKey(event: KeyboardEvent) {
   gap: 9px;
   width: 100%;
   padding: 9px 12px;
-  border: 1.5px dashed var(--border-strong);
+  border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-md);
   text-align: left;
   color: var(--text-muted);
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .project-btn:hover {
   background: var(--hover);
@@ -1292,7 +1377,7 @@ function resizeByKey(event: KeyboardEvent) {
 .project-chevron {
   flex: none;
   transform: rotate(180deg);
-  transition: transform 160ms var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 .project-btn[aria-expanded="true"] .project-chevron {
   transform: none;
@@ -1306,6 +1391,14 @@ function resizeByKey(event: KeyboardEvent) {
   flex-direction: column;
   line-height: 1.3;
 }
+/* The engine's state can be a short sentence ("Engine could not start"): wrap it, don't cut it. */
+.project-text .state {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+}
 .name {
   font-size: var(--text-ui);
   font-weight: 500;
@@ -1314,7 +1407,7 @@ function resizeByKey(event: KeyboardEvent) {
 .state {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   font-size: var(--text-xs);
   --tone: var(--text-faint);
 }
@@ -1346,7 +1439,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .fail-text {
   margin: 0;
-  padding: 0 4px;
+  padding: 0 var(--space-xs);
   max-height: 6.5em;
   overflow-y: auto;
   font-size: var(--text-xs);
@@ -1360,8 +1453,8 @@ function resizeByKey(event: KeyboardEvent) {
   left: 0;
   right: 0;
   bottom: calc(100% + var(--pop-gap));
-  z-index: 30;
-  padding: 6px;
+  z-index: var(--z-popover);
+  padding: var(--space-xs-sm);
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
@@ -1369,7 +1462,7 @@ function resizeByKey(event: KeyboardEvent) {
 .menu-head {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   padding: 2px 3px 6px 8px;
 }
 .menu-path {
@@ -1394,7 +1487,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 8px 4px;
+  padding: var(--space-xs-sm) var(--space-sm) var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
@@ -1410,16 +1503,16 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .menu-divider {
   height: 1px;
-  margin: 4px 6px;
+  margin: var(--space-xs) var(--space-xs-sm);
   background: var(--border);
 }
 .menu-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   width: 100%;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
   font-size: var(--text-base);
@@ -1433,7 +1526,7 @@ function resizeByKey(event: KeyboardEvent) {
   position: relative;
 }
 .menu-item .menu-row {
-  padding-right: 32px;
+  padding-right: var(--space-xxl);
 }
 .forget {
   position: absolute;
@@ -1447,7 +1540,7 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text-faint);
   opacity: 0;
   transform: translateY(-50%);
-  transition: opacity 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .menu-item:hover .forget,
 .forget:focus-visible {
@@ -1460,23 +1553,23 @@ function resizeByKey(event: KeyboardEvent) {
 .pop-enter-active,
 .pop-leave-active {
   transition:
-    opacity 140ms var(--ease),
-    transform 140ms var(--ease);
+    opacity var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--ease);
 }
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;
   transform: translateY(4px);
 }
-.hit { display: grid; gap: 4px; width: 100%; padding: 8px; text-align: left; border-radius: var(--radius-sm); }
+.hit { display: grid; gap: var(--space-xs); width: 100%; padding: var(--space-sm); text-align: left; border-radius: var(--radius-sm); }
 .hit:hover { background: var(--hover); }
 .hit span { color: var(--text-faint); overflow-wrap: anywhere; }
 .search-all {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   width: 100%;
-  margin-top: 6px;
+  margin-top: var(--space-xs-sm);
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   color: var(--text-muted);

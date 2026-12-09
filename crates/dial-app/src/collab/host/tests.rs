@@ -206,6 +206,50 @@ fn publishing_is_incremental_and_resets_rewritten_history() {
 }
 
 #[test]
+fn companion_notice_prompt_is_not_shared_in_snapshots_or_deltas() {
+    let mut session = Session::ephemeral();
+    let prompt = "status prompt  ";
+    let reply = "I finished the fixture.";
+    session
+        .append(json!({"role":"user","content":prompt}))
+        .unwrap();
+    session
+        .append(json!({"role":"user", "dial_companion_notice":true, "content":prompt}))
+        .unwrap();
+    let mut entries = Arc::new(
+        shared_messages(session.archived_messages().iter())
+            .map(|message| Arc::from(bounded_json(message)))
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&entries[0]).unwrap()["content"],
+        prompt
+    );
+    let mut cursor = None;
+    publish_entries(&mut entries, &mut cursor, &session, |_| {
+        panic!("snapshot was already shared")
+    });
+
+    session
+        .append(json!({"role":"user", "dial_companion_notice":true,"content":"another notice"}))
+        .unwrap();
+    session
+        .append(json!({"role":"assistant","content":reply}))
+        .unwrap();
+    let mut frames = Vec::new();
+    publish_entries(&mut entries, &mut cursor, &session, |frame| {
+        frames.push(frame)
+    });
+    assert_eq!(frames.len(), 1);
+    assert_eq!(serde_json::from_str::<Value>(&frames[0]).unwrap()["seq"], 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&entries[1]).unwrap()["content"],
+        reply
+    );
+}
+
+#[test]
 fn taking_one_prompt_preserves_following_work_and_abort() {
     let mut host = Host {
         room_id: "fixture".into(),

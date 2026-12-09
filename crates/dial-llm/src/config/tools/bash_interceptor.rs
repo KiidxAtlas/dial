@@ -183,6 +183,36 @@ pub fn default_rules() -> Vec<Rule> {
             "read",
             "Use `read` action=file instead of `file`/`strings`; it sniffs binary/executable formats and supports `:bytes=O+N`.",
         ),
+        // File-backed JSON queries belong in `read` with `?q=<jq>`.
+        rule(
+            r#"^\s*jq(?!.*(?:\s-(?:n|-null-input|V|-version|f|-from-file)\b|>))(?:\s+-[a-zA-Z]+)*\s+(?:'[^']*'|"[^"]*"|[^\s-]\S*)\s+[^\s|;&<>-]\S*"#,
+            "read",
+            "Use `read` action=file with `?q=<jq>` (e.g. `data.json?q=.foo`) for JSON queries instead of `jq`.",
+        ),
+        // PDF metadata/text/page rendering belongs in `read` (`:page=N` / `:page=N:img`).
+        rule(
+            r"^\s*(?:(?:pdfinfo|pdftoppm)\s+|pdftotext\s+(?:-\S+\s+)*[^\s-]\S*\s+-\s*$)",
+            "read",
+            "Use `read` action=file on PDF files (text with `:page=N`, rendered page image with `:page=N:img`) instead of pdfinfo/pdftotext/pdftoppm.",
+        ),
+        // Executable header/symbol/library inspection belongs in `read` (disassembly flags keep shell).
+        rule(
+            r"^\s*(?:readelf|nm|otool(?!.*\s-[a-zA-Z]*[tV])|objdump(?!.*(?:\s-[a-zA-Z]*[dD]|--disassemble)))\s+",
+            "read",
+            "Use `read` action=file on binaries/executables (native ELF/Mach-O/PE metadata & symbols, or `:bytes=O+N`) instead of readelf/nm/otool/objdump.",
+        ),
+        // Read-only X.509 certificate inspection belongs in `read`.
+        rule(
+            r"^\s*openssl\s+x509(?!.*(?:\s-(?:out|signkey|req|CA|CAkey)\b|>))\s+",
+            "read",
+            "Use `read` action=file on X.509 certificates (`.pem`/`.crt`/`.der`) for native certificate decoding instead of `openssl x509`.",
+        ),
+        // Plist pretty-printing belongs in `read`.
+        rule(
+            r"^\s*plutil\s+-p\s+",
+            "read",
+            "Use `read` action=file on `.plist` files for native plist decoding instead of `plutil -p`.",
+        ),
         // Direct test/lint/fmt/typecheck invocations that `verify` covers natively (placed after watch-mode `bg` rule).
         rule(
             r"^\s*(?:(?:python3?\s+-m\s+)?(?:pytest|unittest|mypy)|pyright|ruff\s+(?:check|format\s+--check)|(?:npx\s+|pnpm\s+|yarn\s+|bunx\s+)?(?:jest|vitest)|node\s+--test|go\s+(?:test|vet|build)|cargo\s+(?:test|check|build|clippy|fmt(?:\s+--all)?\s+--\s+--check|fmt\s+--check))(?:\s|$)",

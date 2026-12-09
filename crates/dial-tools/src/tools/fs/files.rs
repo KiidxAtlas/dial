@@ -554,8 +554,14 @@ fn read_target(
     }
     // Text-only recursive paths (batched targets and file URIs) must not bypass the
     // controller-owned media entry point or silently discard an image attachment.
-    if super::media::needs_approval(&ws.expand_file_handle(input)?) {
+    let expanded_media = ws.expand_file_handle(input)?;
+    if super::media::needs_approval(&expanded_media) {
         return Err("external media reads require a single path through the controller-owned read entry point (not paths or file URI)".into());
+    }
+    if super::media::is_media_target(&expanded_media)
+        && !ws.resolve_read(&expanded_media).is_ok_and(|p| p.is_file())
+    {
+        return Err("media/image rendering targets (such as `:img`) require a single `path` argument, not `paths`".into());
     }
     let scheme = crate::tools::integrations::resources::scheme(input)?;
     if !crate::tools::integrations::resources::descriptor(scheme).accepts_line_arguments

@@ -11,7 +11,7 @@ exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 license = "MIT"
 
@@ -24,7 +24,6 @@ dial-build-info = { path = "crates/dial-build-info" }
 dial-core = { path = "crates/dial-core" }
 dial-config = { path = "crates/dial-config" }
 dial-daemon = { path = "crates/dial-daemon" }
-dial-tool-api = { path = "crates/dial-tool-api" }
 dial-local-ipc = { path = "crates/dial-local-ipc" }
 dial-llm = { path = "crates/dial-llm", default-features = false }
 dial-storage = { path = "crates/dial-storage" }

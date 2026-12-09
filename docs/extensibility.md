@@ -76,9 +76,9 @@ An index is one JSON document:
   `file:///C:/Team%20Skills/index.json` on Windows or `file:///opt/team%20skills/index.json`
   on Unix. Remote hosts in file URLs are not supported.
 
-## Marketplaces and /extensions
+## Browsing extensions
 
-`/extensions` is the one place to find and install MCP servers and skills. Its tabs are MCP servers, Skills and Marketplaces. Listings load in the background when the browser opens. Press `/` to type a filter; MCP catalogs are searched when typing pauses, or immediately with Enter. Arrow keys leave the search field with the filter retained: Up/Down select results and Left/Right switch tabs. Page Up/Down and Home/End also navigate results; `/` resumes editing and Esc clears the filter. Enter in the search field finishes searching, without installing or re-fetching an already loaded query. On a result, Enter (or `i`) requests installation and then waits for confirmation. Adding, refreshing or searching an index installs nothing; removing, disabling and installing always wait for confirmation.
+In the terminal, use `/extensions` to find and install MCP servers and skills. Listings load in the background when the browser opens. Press `/` to type a filter; MCP catalogs are searched when typing pauses, or immediately with Enter. Arrow keys leave the search field with the filter retained: Up/Down select results and Left/Right switch tabs. Page Up/Down and Home/End also navigate results; `/` resumes editing and Esc clears the filter. Enter in the search field finishes searching, without installing or re-fetching an already loaded query. On a result, Enter (or `i`) requests installation and then waits for confirmation. Searching an index installs nothing.
 
 Search and setup fields accept pasted text without submitting it; single-line fields discard control characters. A rejected catalog request clears its loading state, and earlier install progress and setup forms remain subscribed until completion.
 
@@ -86,32 +86,11 @@ MCP result tags appear before descriptions so credential requirements are visibl
 
 Installed/imported MCP command displays omit arguments and remote URLs because either may carry credentials; the saved execution configuration is unchanged. Installations recheck name availability under the settings locks and refuse conflicts rather than overwrite a server installed by another session. Smithery names use the same bare-key normalization as other MCP catalogs.
 
-A marketplace is a named index of skills. Dial bundles three curated skill catalogs:
+## Skill catalog
 
-| Marketplace | Upstream | Selection |
-|---|---|---|
-| `anthropic-skills` | [Anthropic skills](https://github.com/anthropics/skills) | Documents, spreadsheets, presentations, design, testing and skill authoring |
-| `openai-skills` | [OpenAI skills](https://github.com/openai/skills) | GitHub review/CI, OpenAI docs, Playwright, security reviews/threat modeling, notebooks and Cloudflare deployment |
-| `vercel-skills` | [Vercel agent skills](https://github.com/vercel-labs/agent-skills) | React/Next.js performance, composition and transitions, web interface/accessibility reviews, and writing guidelines |
+In Desktop, open **Settings → Skills → Browse catalog**. Filter by skill, publisher, or task. **Install** shows the package source and project before downloading. After confirmation, Dial installs the package for that project. Installed packages are managed separately on the same page. In the terminal, the **Skills** tab of `/extensions` uses the same catalog and installs to user scope.
 
-These indexes ship in the binary: browsing and refreshing them requires no network and installs or executes nothing. They are curated selections, not complete mirrors of upstream repositories. Each entry targets its own skill directory (`#skills/<name>` or OpenAI's `#skills/.curated/<name>`). The added OpenAI and Vercel paths and frontmatter were checked against upstream `SKILL.md` files. Listings use package directory names; installed skill names may differ (for example, Vercel's `react-best-practices` package provides `vercel-react-best-practices`). Upstream skills may assume other harness tools or external dependencies; review the skill and its license before explicitly installing or using it. Refreshing a built-in catalog does not discover new upstream entries; catalog updates ship with Dial.
-
-Add an index with the Marketplaces tab (`a`, then a name and an `https://` URL or local JSON file) or `/marketplace add <name> <index>`. Turn one on or off with `e` (or `/marketplace enable|disable <name>`), and remove it with `x`. Removing a marketplace leaves what it installed in place.
-
-Index format:
-
-```json
-{
-  "skills": [
-    {"name": "code-review", "description": "Review diffs for correctness", "url": "https://github.com/acme/skills.git#skills/code-review"}
-  ]
-}
-```
-
-- A skill `url` uses the skill package syntax (`url[@ref][#path]`), so the path and symlink checks above apply.
-- Claude Code `.claude-plugin/marketplace.json` files are not read. Use a Dial-format index instead.
-
-Marketplace state lives in `~/.dial/marketplaces/marketplaces.json`, which Dial writes. Each entry has `index`, `enabled` (default `true`) and `refreshed_at`. Downloaded snapshots sit beside it as `<name>.json`. Built-in catalogs use `index: "builtin"` and their marketplace name selects the bundled index. `seeded_builtins` tracks which catalogs were offered, so new catalogs appear once without restoring removed ones or re-enabling disabled ones. Migration honors the legacy `seeded` marker for the original Anthropic catalog and preserves existing custom indexes, including name collisions. Browsing does not write state; these migration markers persist on the next marketplace change. Removing a catalog never removes its installed skills.
+Dial ships a curated starter list from [Anthropic](https://github.com/anthropics/skills), [OpenAI](https://github.com/openai/skills), and [Vercel](https://github.com/vercel-labs/agent-skills). Browsing the bundled entries does not contact those repositories. Browsing also reads any indexes configured in `skills.registries`; use **Refresh** to fetch those indexes again. Neither browsing nor installing runs skill scripts. Review third-party skills and their licenses before using them.
 
 
 ## Configuration files

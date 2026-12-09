@@ -470,8 +470,10 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         );
         eprintln!("unattended tool schemas: {before} -> {after} bytes");
         assert!(after < before);
+        // Growth guard; raised from 13,000 for the planning guidance in the `shell` and `read`
+        // descriptions (test cheap candidates first; use `read` for any inspection).
         assert!(
-            after < 13_000,
+            after < 13_100,
             "expected compact unattended schemas, got {after} bytes"
         );
         // Unattended system prompt omits interactive-only sections and unrelated notices.

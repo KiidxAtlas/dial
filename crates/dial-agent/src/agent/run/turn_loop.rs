@@ -9,6 +9,8 @@ mod continuation;
 pub(in crate::agent) mod file_changes;
 mod settlement;
 
+const COMPANION_NOTICE_LABEL: &str = "Companion status update";
+
 /// The hook-admitted text and its optional model draft have distinct provenance.
 struct TurnPrompt<'input> {
     typed: std::borrow::Cow<'input, str>,
@@ -32,6 +34,14 @@ struct AdmittedTurn<'input> {
     checkpoint_turn: Option<u64>,
 }
 
+fn history_label(origin: TurnOrigin, text: &str, max_chars: usize) -> String {
+    if origin == TurnOrigin::CompanionNotice {
+        COMPANION_NOTICE_LABEL.to_owned()
+    } else {
+        crate::agent::window::prompt::truncate_chars(text, max_chars)
+    }
+}
+
 impl<'a> Agent<'a> {
     /// One user message through to a final answer (or interruption / step limit).
     pub fn turn(&mut self, user_text: &str, ui: &mut dyn Ui) -> Result<TurnReport> {
@@ -48,12 +58,14 @@ impl<'a> Agent<'a> {
 
     /// A status reply to an app-side delegation notice, with the session's normal tools so it
     /// can check real state. Keep its data literal and never let it replace the user's intent.
+    /// Store the prompt for the model but keep it out of the user-facing transcript.
     pub fn turn_companion_notice(&mut self, text: &str, ui: &mut dyn Ui) -> Result<TurnReport> {
         self.turn_with_state(
             text,
             ui,
             false,
-            Some(json!({"role":"user","content":text})),
+            Some(json!({"role":"user","content":text,
+                (crate::storage::session::COMPANION_NOTICE_KEY):true})),
             TurnOrigin::CompanionNotice,
         )
     }
@@ -309,7 +321,7 @@ impl<'a> Agent<'a> {
                 history.record(
                     self.session.id(),
                     turn,
-                    &crate::agent::window::prompt::truncate_chars(user_text, 200),
+                    &history_label(origin, user_text, 200),
                     branch.as_deref(),
                     &versions,
                 )
@@ -427,6 +439,9 @@ impl<'a> Agent<'a> {
         );
         let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review files","undo":"/undo"});
         let mut summary = summary;
+        if origin == TurnOrigin::CompanionNotice {
+            summary[crate::storage::session::COMPANION_NOTICE_KEY] = json!(true);
+        }
         summary["file_changes"] = json!(file_changes);
         summary["changeset"] = json!(changeset);
         summary["main_request_receipt"] = self.route.turn_receipt(self.session.path().is_some());

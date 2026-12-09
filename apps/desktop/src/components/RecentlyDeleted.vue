@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import Icon from './Icon.vue';
 import { hiddenSessions, purgeSessions, restoreSessions, snapshot } from '../bridge';
 const props = defineProps<{ root: string }>();
 const items = computed(() => {
@@ -19,7 +20,7 @@ async function purge() {
 </script>
 <template>
   <details v-if="items.length" :key="root" class="trash">
-    <summary>Recently Deleted <span>{{ items.length }}</span></summary>
+    <summary><Icon class="chevron" name="chevronRight" :size="11" /><span class="truncate">Recently Deleted</span><span class="count">{{ items.length }}</span></summary>
     <p>Kept on this computer until you restore or delete them.</p>
     <fieldset :disabled="busy" aria-label="Deleted sessions">
       <label class="all"><input type="checkbox" :checked="selected.length === items.length" :indeterminate="selected.length > 0 && selected.length < items.length" @change="picked = selected.length === items.length ? [] : items.map(i => i.id)">Select all <small v-if="selected.length">{{ selected.length }} selected</small></label>
@@ -30,11 +31,15 @@ async function purge() {
 </template>
 <style scoped>
 .trash { flex: none; max-height: 38%; overflow: auto; border-top: 1px solid var(--border); padding: 9px 12px; font-size: 12px; }
-summary { cursor: pointer; font-weight: 600; }
-summary span { float: right; border-radius: 8px; padding: 0 6px; background: var(--surface); }
+summary { display: flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; cursor: pointer; font-weight: 600; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.chevron { flex: none; color: var(--text-faint); transition: transform var(--dur-base) var(--ease); }
+.trash[open] .chevron { transform: rotate(90deg); }
+.count { flex: none; margin-left: auto; border-radius: 8px; padding: 0 var(--space-xs-sm); background: var(--surface); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
 p, small { color: var(--text-muted); }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
-label { display: flex; align-items: center; gap: 8px; padding: 5px 3px; cursor: pointer; }
+label { display: flex; align-items: center; gap: var(--space-sm); padding: 5px 3px; cursor: pointer; }
 small { margin-left: auto; }
 .all { border-bottom: 1px solid var(--border); }
 .entries { max-height: 14vh; overflow-y: auto; }

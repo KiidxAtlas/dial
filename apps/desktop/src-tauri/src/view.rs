@@ -161,6 +161,8 @@ pub enum EntryView {
     User {
         text: String,
         images: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        identity_name: Option<String>,
     },
     Assistant {
         text: String,
@@ -921,6 +923,7 @@ pub struct Snapshot {
     pub approval: Option<String>,
     pub session_id: Option<String>,
     pub collab_session_id: Option<String>,
+    pub(crate) collab_chats: Option<crate::app::collab::chats::Catalog>,
     /// Sessions Companion started for itself (research, delegated work, earlier Companion chats).
     /// They live inside the Companion chat, not in the chat list.
     pub collab_sessions: Vec<String>,
@@ -974,6 +977,8 @@ pub struct VoiceView {
     /// The session microphone is open: speech is heard at any time, including during a turn
     /// or a reply.
     pub listening: bool,
+    pub wake_word: bool,
+    pub wake_active: bool,
     /// What the user said that waits, in order, to be sent once Dial is free.
     pub queued: Vec<String>,
 }
@@ -1127,6 +1132,7 @@ impl Snapshot {
             title: model.title(),
             session_id,
             collab_session_id: None,
+            collab_chats: None,
             collab_sessions: Vec::new(),
             collab_mind: None,
             startup_draft_key: None,
@@ -1180,6 +1186,8 @@ impl Snapshot {
                 hearing: model.voice.hearing,
                 reading: model.voice.reading,
                 listening: model.voice.listening,
+                wake_word: model.voice.wake_word,
+                wake_active: model.voice.wake_active,
                 queued: model.voice.queued.clone(),
             },
         }
@@ -1365,6 +1373,7 @@ fn entry_view(
         Entry::User(user) => EntryView::User {
             text: user.text.clone(),
             images: user.images,
+            identity_name: user.identity_name.clone(),
         },
         Entry::Assistant(answer) => EntryView::Assistant {
             text: answer.text.clone(),
@@ -1445,6 +1454,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         approval,
         session_id,
         collab_session_id,
+        collab_chats,
         collab_sessions,
         collab_mind,
         startup_draft_key,
@@ -1494,6 +1504,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(approval, "approval");
     field!(session_id, "sessionId");
     field!(collab_session_id, "collabSessionId");
+    field!(collab_chats, "collabChats");
     field!(collab_sessions, "collabSessions");
     field!(collab_mind, "collabMind");
     field!(startup_draft_key, "startupDraftKey");

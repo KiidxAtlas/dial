@@ -47,8 +47,8 @@ function openUpdates() {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 16px;
+  gap: var(--space-sm-md);
+  padding: var(--space-xs-sm) var(--space-lg);
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   font-size: var(--text-sm);
