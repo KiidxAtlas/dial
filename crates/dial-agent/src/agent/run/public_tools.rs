@@ -365,10 +365,8 @@ fn action_source(
                 .values()
                 .any(|prop| prop.get("description").and_then(Value::as_str).is_some())
         });
-    if !source_described {
-        if let Some(params) = schema.pointer_mut("/function/parameters") {
-            crate::runtime::arguments::strip_property_descriptions(params);
-        }
+    if !source_described && let Some(params) = schema.pointer_mut("/function/parameters") {
+        crate::runtime::arguments::strip_property_descriptions(params);
     }
     Some(schema)
 }

@@ -337,11 +337,11 @@ impl Agent<'_> {
         turn: &mut TurnState<'_>,
         engine: &mut crate::agent::run::engine::Engine,
         step: u32,
-        kind: &'static str,
-        reason: Option<String>,
+        trigger: (&'static str, Option<String>),
         pending: Pending,
         ui: &mut dyn Ui,
     ) -> Result<crate::agent::run::engine::Tick<TurnReport>> {
+        let (kind, reason) = trigger;
         if let Some(report) = self.setback(
             turn,
             engine,
