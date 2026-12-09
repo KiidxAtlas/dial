@@ -6,10 +6,10 @@ fn catalog_migrates_legacy_binding_and_persists_new_empty_chat_rename_and_select
     let home = tempfile::tempdir().unwrap();
     let home = Some(home.path());
     let root = "/project";
-    let path = base(home, root).unwrap();
+    let path = binding_path(home.unwrap(), root);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_binding(&path, "original-session").unwrap();
-    let mut chats = Chats::load(home, root);
+    let mut chats = Chats::load_at(home, root, Some(path.clone()));
     assert_eq!(chats.session.as_deref(), Some("original-session"));
     chats.tab = 42;
     chats.own("worker-a");
@@ -51,7 +51,7 @@ fn catalog_migrates_legacy_binding_and_persists_new_empty_chat_rename_and_select
             .is_err()
     );
 
-    let mut reopened = Chats::load(home, root);
+    let mut reopened = Chats::load_at(home, root, Some(path.clone()));
     assert_eq!(reopened.catalog(), chats.catalog());
     assert!(reopened.by_id_mut("1").unwrap().defer_notices);
     assert!(!reopened.defer_notices);
@@ -73,8 +73,15 @@ fn catalog_migrates_legacy_binding_and_persists_new_empty_chat_rename_and_select
     assert!(!chats.defer_notices);
     assert!(chats.by_id_mut("2").unwrap().defer_notices);
     assert_eq!(chats.session.as_deref(), Some("original-session"));
-    assert_eq!(Chats::load(home, root).selected_id(), "1");
-    assert_eq!(Chats::load(home, "/other").catalog().chats.len(), 1);
+    assert_eq!(Chats::load_at(home, root, Some(path)).selected_id(), "1");
+    let other = binding_path(home.unwrap(), "/other");
+    assert_eq!(
+        Chats::load_at(home, "/other", Some(other))
+            .catalog()
+            .chats
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -82,8 +89,9 @@ fn reserved_journals_belong_to_distinct_chats_and_stale_writers_cannot_clobber_c
     let home = tempfile::tempdir().unwrap();
     let home = Some(home.path());
     let root = "/project";
-    let mut chats = Chats::load(home, root);
-    let mut stale = Chats::load(home, root);
+    let path = binding_path(home.unwrap(), root);
+    let mut chats = Chats::load_at(home, root, Some(path.clone()));
+    let mut stale = Chats::load_at(home, root, Some(path.clone()));
     chats.reserve(home, root).unwrap();
     let first_binding = chats.binding.clone().unwrap();
     chats
@@ -99,5 +107,5 @@ fn reserved_journals_belong_to_distinct_chats_and_stale_writers_cannot_clobber_c
             .change(home, root, "1", Action::Create, None, None)
             .is_err()
     );
-    assert_eq!(Chats::load(home, root).selected_id(), "2");
+    assert_eq!(Chats::load_at(home, root, Some(path)).selected_id(), "2");
 }
