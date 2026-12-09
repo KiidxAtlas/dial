@@ -2109,18 +2109,34 @@ fn foreground_scratch_write_hint_keeps_the_exit_status_and_points_to_real_scratc
                 Some(exit),
                 "{name}"
             );
-            assert_eq!(out.is_error, exit != 0, "{name}");
+            let cleanup_uncertain =
+                out.execution.effects == crate::tools::surface::outcome::Effects::Unknown;
+            if cleanup_uncertain {
+                assert_eq!(backend, ShellBackend::InProcess, "{name}");
+                assert!(
+                    out.text
+                        .contains("[external-command cleanup could not be established:")
+                        && out.text.contains("processes may still be running]"),
+                    "{name}: {}",
+                    out.text
+                );
+            }
+            assert_eq!(out.is_error, exit != 0 || cleanup_uncertain, "{name}");
             assert!(out.text.contains(diagnostic), "{name}: {}", out.text);
             assert_eq!(
                 out.text
                     .contains("[scratch: for temporary output, use \"$TMPDIR\""),
-                exit != 0,
+                exit != 0 && !cleanup_uncertain,
                 "{name}: {}",
                 out.text
             );
         }
         let out = launch(&ws, "mkdir -p \"$TMPDIR/scratch-dir\"", &cancel);
-        assert!(!out.is_error, "{name}: {}", out.text);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
+        } else {
+            assert!(!out.is_error, "{name}: {}", out.text);
+        }
         assert!(
             ws.root().join(SCRATCH_DIR).join("scratch-dir").is_dir(),
             "{name}"

@@ -41,6 +41,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.6] - 2026-12-07
 
+- Dial defaults to Desktop’s built-in Browser panel for browsing and local previews when its tools are available, even when they have to be loaded first. [Browser panel](apps/desktop/docs/browser-agent.md)
 - The integrated Chromium browser accepts script bundles up to 8 MiB, without raising the 4 MiB limit for other responses. Navigation warns when blocked scripts may have left the page incomplete. [Browser](docs/execution-and-web.md)
 - Desktop no longer opens a new turn with the previous turn's finished plan. The plan card appears once the agent sends a new plan; an unfinished plan still carries over.
 - The local recovery advisor is enabled by default. It selects one next action from a stalled reasoning trace and gives it to the original model. [Agent loop](docs/agent-loop.md#local-recovery-advisor)
