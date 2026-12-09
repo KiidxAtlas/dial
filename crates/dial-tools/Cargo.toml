@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 dial-core.workspace = true
-dial-tool-api.workspace = true
 dial-llm.workspace = true
 dial-storage.workspace = true
 anyhow.workspace = true

@@ -2854,7 +2854,6 @@ dependencies = [
  "dial-core",
  "dial-llm",
  "dial-storage",
- "dial-tool-api",
  "encoding_rs",
  "fancy-regex 0.19.2",
  "flate2",
