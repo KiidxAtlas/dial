@@ -84,10 +84,10 @@ function menu(event: MouseEvent) {
 <style scoped>
 .goal {
   flex: none;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: 260px;
   cursor: pointer;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .goal:hover { color: var(--text); }
 .dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }

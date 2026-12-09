@@ -702,15 +702,20 @@ impl<'a> Agent<'a> {
         self.rebuild_system();
         Ok(())
     }
-    /// Registers host-provided tools and offers them to the model for this session. Host tools are
-    /// extension tools: their schemas enter the catalog identity like any other extension.
+    /// Registers host-provided tools and offers non-deferred ones to the model for this session.
+    /// Host tools are extension tools: their schemas enter the catalog identity like any other
+    /// extension; tools marked `defer_loading` remain discoverable and loadable via `tools`.
     pub fn register_host_tools(
         &mut self,
         tools: Vec<Arc<dyn crate::tools::integrations::ext::Tool>>,
     ) -> Result<()> {
-        let names: Vec<String> = tools.iter().map(|tool| tool.name().to_owned()).collect();
+        let eager: Vec<String> = tools
+            .iter()
+            .filter(|tool| !tool.defer_loading())
+            .map(|tool| tool.name().to_owned())
+            .collect();
         self.register_tools(tools)?;
-        self.enabled_tools.extend(names);
+        self.enabled_tools.extend(eager);
         Ok(())
     }
     /// Removes host-declared tools from this session; used when the session is switched or parked.

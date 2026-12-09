@@ -59,8 +59,11 @@ pub struct ToolTraceCounts {
     /// Main-agent replies received, including text-only and portable-guidance-discarded replies.
     /// Stream failures, pre-reply regenerations and reasoning interceptions are outside this count.
     pub successful_requests: u64,
-    /// Requests whose offered schema set named each tool; one count per request per tool.
+    /// Requests whose offered wire schema set named each tool; one count per request per tool.
     pub offered: BTreeMap<String, u64>,
+    /// Requests whose native offered schema set named each internal tool, aligned with `invoked`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub offered_native: BTreeMap<String, u64>,
     /// Admitted calls that reached dispatch, per tool. Rejected forms and pre-dispatch skips are excluded.
     pub invoked: BTreeMap<String, u64>,
     /// Exact public operation admitted to its owner, separate from the original tool counts.
@@ -81,6 +84,16 @@ impl ToolTraceCounts {
             .collect();
         for name in names {
             *self.offered.entry(name.to_owned()).or_default() += 1;
+        }
+    }
+
+    pub fn record_offered_native(&mut self, schemas: &[Value]) {
+        let names: BTreeSet<&str> = schemas
+            .iter()
+            .filter_map(|schema| schema["function"]["name"].as_str())
+            .collect();
+        for name in names {
+            *self.offered_native.entry(name.to_owned()).or_default() += 1;
         }
     }
 

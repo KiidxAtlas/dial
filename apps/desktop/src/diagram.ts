@@ -3,17 +3,18 @@
 
 export type DiagramTheme = 'light' | 'dark';
 
-/** Colours matched to the app's dark and light palettes; CSS shows the one in effect.
+/** The Graphite colours from styles.css, one set per theme; CSS shows the one in effect. A diagram
+ * is drawn as an image, so it cannot read the tokens itself: keep these in step with them.
  * Nodes are translucent, so they read as glass over the conversation or background art. */
 const THEMES = {
-  dark: { bg: '#262624', fg: '#f3f2ec', line: 'rgb(222 220 209 / 0.34)', accent: '#e38b6d', muted: '#bfbdb4', surface: 'rgb(57 57 54 / 0.72)', border: 'rgb(222 220 209 / 0.18)' },
-  light: { bg: '#faf9f5', fg: '#1f1e1d', line: 'rgb(31 30 29 / 0.3)', accent: '#9c4527', muted: '#57564f', surface: 'rgb(255 255 255 / 0.82)', border: 'rgb(31 30 29 / 0.16)' },
+  dark: { bg: '#161616', fg: '#ececec', line: 'rgb(235 235 235 / 0.34)', accent: '#e3b341', muted: '#bdbdbd', surface: 'rgb(38 38 38 / 0.72)', border: 'rgb(235 235 235 / 0.18)' },
+  light: { bg: '#f3f3f1', fg: '#161616', line: 'rgb(22 22 22 / 0.3)', accent: '#7b5400', muted: '#4a4a4a', surface: 'rgb(251 251 250 / 0.82)', border: 'rgb(22 22 22 / 0.16)' },
 } as const;
 const LAYOUT = { padding: 14, nodeSpacing: 34, layerSpacing: 52, font: 'system-ui, -apple-system, sans-serif' };
 /** A wide diagram may shrink this much to fit; past that it keeps its size and scrolls sideways,
  * so labels stay readable. */
 const MIN_SCALE = 0.8;
-/** Dial's touch on the renderer's output: rounded nodes, clay decisions, chip labels, edges that draw in. */
+/** Dial's touch on the renderer's output: rounded nodes, accent-tinted decisions, chip labels, edges that draw in. */
 const STYLE = `
   .node rect { stroke-width: 1px; }
   .node[data-shape="diamond"] polygon, .node[data-shape="diamond"] path {

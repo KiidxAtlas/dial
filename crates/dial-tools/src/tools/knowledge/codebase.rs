@@ -1990,15 +1990,97 @@ impl Tool for CodebaseTool {
                 text,
                 is_error: false,
             },
-            Err(e) => ToolOutput {
-                execution: Default::default(),
-                data: None,
-                text: format!("{e:#}"),
-                is_error: true,
-            },
+            Err(e) => ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "codebase_memory",
+                &self.schema(),
+                args,
+                CODEBASE_CONTRACTS,
+                format!("{e:#}"),
+            )),
         }
     }
 }
+
+const CODEBASE_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "recall",
+        required: &[],
+        optional: &["query", "max_bytes"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "architecture",
+        required: &[],
+        optional: &["max_bytes"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "impact",
+        required: &["query"],
+        optional: &["max_bytes"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "navigate",
+        required: &["query"],
+        optional: &["max_bytes"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "refresh",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "remember",
+        required: &["topic", "summary", "sources"],
+        optional: &["expected_revision"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "forget",
+        required: &["topic", "expected_revision"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "invalidate",
+        required: &["reason"],
+        optional: &["topic", "section_ids"],
+        note: "pass either section_ids or topic",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "remember_invariant",
+        required: &["summary", "sources"],
+        optional: &[],
+        note: "sources takes exactly 1 workspace path",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "forget_invariant",
+        required: &["guardrail_id"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "remember_dead_end",
+        required: &["summary", "sources"],
+        optional: &["signature"],
+        note: "sources takes exactly 1 workspace path",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "forget_dead_end",
+        required: &["guardrail_id"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "list_guardrails",
+        required: &[],
+        optional: &["sources", "query"],
+        note: "",
+    },
+];
 
 #[cfg(test)]
 mod tests;

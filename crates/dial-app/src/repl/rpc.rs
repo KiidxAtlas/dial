@@ -104,6 +104,12 @@ impl PrintUi {
         if self.efficiency.is_null() {
             self.efficiency = body["efficiency"].clone();
         }
+        if let Some(trace) = body
+            .pointer("/metrics/tool_trace")
+            .filter(|trace| trace.is_object())
+        {
+            self.tool_trace = Some(trace.clone());
+        }
         self.structured = body.get("structured").cloned();
         self.schema_error = body["schema_error"].as_str().map(str::to_owned);
         let mut output_error = None;

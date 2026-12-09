@@ -66,11 +66,13 @@ pub(in crate::agent) trait Approver {
         &mut self,
         call: &ToolCall,
         summary: &str,
-        needs_approval: bool,
+        (needs_approval, shell): (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
-        if provenance != approval::CallProvenance::Structured {
+        if provenance != approval::CallProvenance::Structured
+            || (call.name == "bash" && shell == approval::ShellPolicy::Opaque)
+        {
             return Err(Denial::User);
         }
         self.authorize_with_cancel(call, summary, needs_approval, cancel)
@@ -212,6 +214,7 @@ impl Approver for Direct<'_> {
                 rules: self.always,
                 root: self.root,
                 read_only: self.plan_mode,
+                shell: approval::ShellPolicy::Opaque,
                 cancel: None,
                 interrupt: None,
             },
@@ -232,7 +235,7 @@ impl Approver for Direct<'_> {
         self.authorize_from(
             call,
             summary,
-            needs_approval,
+            (needs_approval, approval::ShellPolicy::Opaque),
             approval::CallProvenance::Structured,
             cancel,
         )
@@ -241,7 +244,7 @@ impl Approver for Direct<'_> {
         &mut self,
         call: &ToolCall,
         summary: &str,
-        needs_approval: bool,
+        (needs_approval, shell): (bool, approval::ShellPolicy),
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
@@ -251,6 +254,7 @@ impl Approver for Direct<'_> {
                 rules: self.always,
                 root: self.root,
                 read_only: self.plan_mode,
+                shell,
                 cancel: Some(cancel),
                 interrupt: None,
             },

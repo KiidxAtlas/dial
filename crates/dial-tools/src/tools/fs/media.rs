@@ -56,6 +56,20 @@ pub(in crate::tools) fn needs_approval(path: &str) -> bool {
         || (is_page(&ext) && selector == "img")
 }
 
+/// True for any target handled by `media::read` (including in-process `svg:img` rendering),
+/// which returns an image payload and requires a single `path` argument rather than `paths`.
+pub(in crate::tools) fn is_media_target(path: &str) -> bool {
+    if needs_approval(path) {
+        return true;
+    }
+    let (file, selector) = split(path);
+    Path::new(file)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        && selector == "img"
+}
+
 /// Intercepts media targets before the generic file reader. `None` means the target is not a
 /// media request and ordinary text or image handling applies.
 pub(crate) fn read(

@@ -116,7 +116,8 @@ pub(in crate::agent) struct TurnState<'a> {
     stall_continues: u32,
     /// A stalled tool round can enable the time-based Session Behavior redirect.
     review_stalled_round: bool,
-    review_restarted: bool,
+    /// Bounded restarts allowed per turn for Session Review reasoning interruptions.
+    review_restarts: u8,
     review_restart_evidence: Option<(
         crate::agent::behavior::session_review::ReasoningNudge,
         String,
@@ -464,7 +465,7 @@ impl Agent<'_> {
             repair: Default::default(),
             stall_continues: 0,
             review_stalled_round: false,
-            review_restarted: false,
+            review_restarts: 0,
             review_restart_evidence: None,
             rejected_edit_previews: 0,
             reasoning_budget: None,

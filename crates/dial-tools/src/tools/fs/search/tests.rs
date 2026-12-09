@@ -228,7 +228,10 @@ fn grep_searches_a_retained_artifact_body_and_refuses_selectors() {
         .unwrap()
         .retain("compiling a\nwarning: unused x\nfinished\nwarning: unused y\n")
         .unwrap();
-    let found = grep(&ws, json!({"pattern": "^warning", "path": uri}));
+    let found = grep(
+        &ws,
+        json!({"pattern": "^warning", "path": uri, "context": 0}),
+    );
     assert!(
         found.contains(&format!("{uri}:2:warning: unused x"))
             && found.contains(&format!("{uri}:4:warning: unused y"))

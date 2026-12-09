@@ -1374,6 +1374,24 @@ impl Tabs {
         self.tabs.get_mut(index)
     }
 
+    /// Detach an idle tab after its replacement is on screen (or if it was already in the
+    /// background). The caller shuts it down before removing its journal.
+    pub(crate) fn detach_background(&mut self, index: usize) -> Tab {
+        assert_ne!(index, self.active);
+        let tab = self.tabs.remove(index);
+        if let Some(id) = tab.session() {
+            let lifetime = tab
+                .engine
+                .as_ref()
+                .map_or_else(|| Arc::downgrade(&tab.lifetime), Engine::lifetime);
+            self.closing.insert(id.to_owned(), (tab.id, lifetime));
+        }
+        if index < self.active {
+            self.active -= 1;
+        }
+        tab
+    }
+
     /// Close background tabs with nothing left to do and return them for shutdown.
     #[cfg(test)]
     pub fn close_idle(&mut self) -> Vec<Tab> {
@@ -1397,18 +1415,7 @@ impl Tabs {
                 && !self.tabs[index].protects_work()
                 && !self.tabs[index].model.voice.playback_pending()
             {
-                let tab = self.tabs.remove(index);
-                if let Some(id) = tab.session() {
-                    let lifetime = tab
-                        .engine
-                        .as_ref()
-                        .map_or_else(|| Arc::downgrade(&tab.lifetime), Engine::lifetime);
-                    self.closing.insert(id.to_owned(), (tab.id, lifetime));
-                }
-                closed.push(tab);
-                if index < self.active {
-                    self.active -= 1;
-                }
+                closed.push(self.detach_background(index));
             } else {
                 index += 1;
             }

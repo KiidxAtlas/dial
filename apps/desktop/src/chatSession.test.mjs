@@ -4,7 +4,7 @@ import { alreadyDeleted, readTrash, updateTrash, trashKey } from './deferredDele
 import { denyKeyLabel, isDenyKey, mayAnswerFrom } from "./approvalKeys.ts";
 import { STABLE_LIVE_MS, initialReconnect, nextReconnect } from "./autoReconnect.ts";
 import { turnAnnouncement } from "./turnAnnounce.ts";
-import { readingOffsetChange, rememberScroll, savedAnchor, savedScroll } from "./chatScroll.ts";
+import { readingOffsetChange } from "./chatScroll.ts";
 
 test('Recently Deleted survives reload, deduplicates and restores only in its own project', () => {
   const values = new Map();
@@ -100,14 +100,6 @@ test("the live region announces turn state changes, not streaming or session swi
   assert.equal(turnAnnouncement(view({ turnRunning: true }), view()), "Dial finished");
   assert.equal(turnAnnouncement(view({ turnRunning: true }), view({ lastKind: "error" })), "Dial stopped with an error");
   assert.equal(turnAnnouncement(view({ key: "a", turnRunning: true }), view({ key: "b" })), null);
-});
-
-test("a scroll position keeps the entry that was at the top", () => {
-  rememberScroll("k-anchor", 900, false, { entry: 12, offset: -30 });
-  assert.equal(savedScroll("k-anchor"), 900);
-  assert.deepEqual(savedAnchor("k-anchor"), { entry: 12, offset: -30 });
-  rememberScroll("k-anchor", 0, true, { entry: 1, offset: 0 });
-  assert.equal(savedAnchor("k-anchor"), null, "at the end nothing is kept");
 });
 
 test('scroll anchoring counts resized rows above the reader, never detached or hidden rows', () => {

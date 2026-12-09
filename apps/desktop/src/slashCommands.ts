@@ -5,7 +5,7 @@
 // task can be typed after them (sending expands them as in the terminal); terminal-only commands
 // stay discoverable and say why, except compatibility commands that users must type explicitly.
 
-import { engine, folders, showToast } from "./bridge";
+import { collabApi, engine, folders, showToast } from "./bridge";
 import { copyText, conversationMarkdown, canCompact, canRetry, canUndo, openSession, startRename } from "./sessionActions";
 import { isRetiredBuiltin, modes, loadModes, setMode, setPlanMode, type EngineCommand } from "./engineTools";
 import { hasHandler, runInTerminal, runTyped, typedCommand } from "./commandRunner";
@@ -117,10 +117,12 @@ function desktopAction(name: string, c: SlashContext): (() => void) | null | und
 function localCommands(c: SlashContext): SlashCommand[] {
   const { snap } = c;
   const live = snap.connection.state === "live";
+  const companion = !!snap.collabSessionId && snap.sessionId === snap.collabSessionId;
   const list: SlashCommand[] = [
-    { name: "/clear", detail: "Move this chat to Recently Deleted and start fresh", kind: "desktop", run: live ? () => {
+    { name: "/clear", detail: companion ? "Clear the Companion transcript and keep its memory and research" : "Move this chat to Recently Deleted and start fresh", kind: "desktop", run: live ? () => {
       const id = snap.sessionId;
-      if (id && id !== snap.collabSessionId) void engine.deleteSessions([{ id, title: snap.title }], true);
+      if (companion) void collabApi.reset(snap.workspace.root, "transcript", id).catch(error => showToast(`Could not clear the Companion transcript: ${error}`));
+      else if (id) void engine.deleteSessions([{ id, title: snap.title }], true);
       else void engine.newSession();
     } : undefined },
     { name: "/open", detail: "Open another project folder", kind: "desktop", run: () => void folders.choose() },

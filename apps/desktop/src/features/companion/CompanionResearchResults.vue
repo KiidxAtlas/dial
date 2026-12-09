@@ -81,18 +81,18 @@ summary {
   overflow: auto;
   overscroll-behavior: contain;
 }
-.report { padding: 4px 8px; }
+.report { padding: var(--space-xs) var(--space-sm); }
 .report + .report { border-top: 1px solid var(--border); }
 .report.failed > summary { color: var(--danger); }
 .report[open] > summary { white-space: normal; overflow-wrap: anywhere; }
 .report p {
-  margin: 4px 0 0;
+  margin: var(--space-xs) 0 0;
   color: var(--text-muted);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
-.report-actions { margin-top: 4px; }
-.report-actions .btn { height: 22px; padding: 0 8px; font-size: var(--text-xs); }
+.report-actions { margin-top: var(--space-xs); }
+.report-actions .btn { height: 22px; padding: 0 var(--space-sm); font-size: var(--text-xs); }
 summary:focus-visible, .btn:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 1px; }
 </style>

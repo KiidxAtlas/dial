@@ -91,7 +91,7 @@ const elapsedLabel = computed(() => {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-sm);
   margin-top: 18px;
   font-size: var(--text-md);
 }
@@ -136,7 +136,7 @@ const elapsedLabel = computed(() => {
   color: var(--text-muted);
 }
 .wrap-up {
-  padding: 2px 8px;
+  padding: var(--space-xxs) var(--space-sm);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   background: var(--surface);
@@ -168,7 +168,7 @@ const elapsedLabel = computed(() => {
   inset: 0 auto 0 0;
   border-radius: inherit;
   background: var(--accent);
-  transition: width 200ms var(--ease);
+  transition: width var(--dur-slow) var(--ease);
 }
 @media (prefers-reduced-motion: reduce) {
   .glyph { visibility: hidden; }

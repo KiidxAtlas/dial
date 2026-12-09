@@ -104,7 +104,7 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
 }
 h1 {
   margin: 18px 0 8px;
-  font: 400 32px/1.2 ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font: 400 32px/1.2 var(--font-display);
   letter-spacing: -0.01em;
 }
 .hero p {
@@ -120,15 +120,15 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .recent {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
 }
 .recent .section-label {
-  padding: 0 10px 6px;
+  padding: 0 var(--space-sm-md) var(--space-xs-sm);
 }
 .head {
   display: flex;
@@ -151,7 +151,7 @@ h1 {
   display: grid;
   grid-template-columns: auto minmax(0, auto) minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   padding: 9px 10px;
   border-radius: var(--radius-md);
   text-align: left;
@@ -179,7 +179,7 @@ h1 {
   color: var(--text-faint);
   opacity: 0;
   transform: translateY(-50%);
-  transition: opacity 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .item:hover .forget,
 .forget:focus-visible {
@@ -198,9 +198,9 @@ h1 {
 .steps {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm-md);
   margin: 0;
-  padding: 12px 14px;
+  padding: var(--space-md) var(--space-md-lg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   list-style: none;
@@ -208,7 +208,7 @@ h1 {
 .steps li {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: var(--space-sm-md);
   font-size: var(--text-sm);
 }
 .num {
@@ -255,8 +255,8 @@ h1 {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
-  padding: 14px;
+  gap: var(--space-sm-md);
+  padding: var(--space-md-lg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   font-size: var(--text-sm);

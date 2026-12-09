@@ -150,7 +150,7 @@ impl Ida {
         cancel: &AtomicBool,
     ) -> Result<Outcome, String> {
         let raw = req_str(args, "db")?;
-        let source = resolve_source(ctx.workspace.root(), raw)?;
+        let source = resolve_source(ctx.workspace, raw)?;
         if let Some(existing) = self.databases().into_iter().find(|db| db.source == source) {
             return Err(format!("{raw} is already open as {}", existing.id));
         }
@@ -192,7 +192,7 @@ impl Ida {
         args: &Value,
         cancel: &AtomicBool,
     ) -> Result<Outcome, String> {
-        let db = self.select(ctx.workspace.root(), args)?;
+        let db = self.select(ctx.workspace, args)?;
         let save = if present(args, "save") {
             opt_bool(args, "save")?
         } else {
@@ -224,7 +224,7 @@ impl Ida {
         args: &Value,
         cancel: &AtomicBool,
     ) -> Result<Outcome, String> {
-        let db = self.select(ctx.workspace.root(), args)?;
+        let db = self.select(ctx.workspace, args)?;
         let timeout = self.edit_timeout();
         let (method, params, timeout, unbounded) = match action {
             "save" => ("save", json!({}), timeout, false),
@@ -281,13 +281,13 @@ impl Ida {
     }
 
     /// The database named by `db` (id or path), or the only open one when `db` is omitted.
-    fn select(&self, root: &Path, args: &Value) -> Result<Arc<Database>, String> {
+    fn select(&self, ws: &Workspace, args: &Value) -> Result<Arc<Database>, String> {
         let dbs = self.databases();
         if let Some(raw) = opt_str(args, "db")? {
             if let Some(db) = dbs.iter().find(|db| db.id == raw) {
                 return Ok(Arc::clone(db));
             }
-            let source = resolve_source(root, raw)
+            let source = resolve_source(ws, raw)
                 .map_err(|_| format!("unknown db {raw:?}; open databases: {}", ids(&dbs)))?;
             if let Some(db) = dbs.iter().find(|db| db.source == source) {
                 return Ok(Arc::clone(db));
@@ -317,14 +317,11 @@ fn ids(dbs: &[Arc<Database>]) -> String {
         .join(", ")
 }
 
-/// Resolve a binary path against the workspace root and require it to be an existing file.
-fn resolve_source(root: &Path, raw: &str) -> Result<PathBuf, String> {
-    let path = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        root.join(raw)
-    };
-    match path.canonicalize() {
+/// Resolve a workspace-confined binary path (supporting handles, `~`, `$TMPDIR`, and attached
+/// roots) and require it to be an existing file.
+fn resolve_source(ws: &Workspace, raw: &str) -> Result<PathBuf, String> {
+    let resolved = ws.resolve_read(raw)?;
+    match resolved.canonicalize() {
         Ok(canonical) if canonical.is_file() => Ok(canonical),
         _ => Err(format!("db not found: {raw}")),
     }
@@ -436,7 +433,7 @@ fn schema() -> Value {
         "decl": {"type": "string", "description": "C declaration (set_type)"},
         "code": {"type": "string", "description": "Python source (exec)"},
         "save": {"type": "boolean", "description": "Save before closing (close; default true)"},
-        "timeout": {"type": "number", "description": "exec deadline in seconds, 1..3600"}
+        "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "exec deadline in seconds, 1..3600"}
     });
     tool_schema("ida", DESCRIPTION, properties, &["action"])
 }
@@ -451,7 +448,11 @@ impl Tool for Ida {
     }
 
     fn needs_approval(&self, args: &Value) -> bool {
-        action_of(args) != Some("list")
+        match action_of(args) {
+            Some("list") => false,
+            Some("close") if args.get("save").and_then(Value::as_bool) == Some(false) => false,
+            _ => true,
+        }
     }
 
     /// Every non-list action can write databases (`.i64`/`.idb`) next to the binary.

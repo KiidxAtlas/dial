@@ -106,7 +106,7 @@ const reading = computed(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px 8px;
+  gap: var(--space-xs) var(--space-sm);
 }
 .stepper {
   display: flex;
@@ -115,7 +115,7 @@ const reading = computed(() => {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg);
-  transition: border-color 120ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease);
 }
 .stepper:focus-within {
   border-color: var(--accent);

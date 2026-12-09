@@ -4,8 +4,9 @@
 //! its supported interfaces (ACP), but not to use Antigravity credentials or models directly.
 //! So this provider never sees a Google credential and never sends Dial's tool schemas: `agy`
 //! signs in itself, runs its own agent loop and tools in the workspace, and Dial is the client
-//! UI. Dial sends each user turn, streams `agy`'s reply and thinking, shows its tool activity,
-//! and routes any permission requests `agy` still emits to Dial's `ask` question tool.
+//! UI. Dial sends each user turn, streams `agy`'s reply and thinking, shows its tools as ordinary
+//! (display-only) tool rows, and routes any permission requests `agy` still emits to Dial's `ask`
+//! question tool.
 //! On supported CLI versions, eligible interactive requests can use `agy`'s native Auto mode.
 
 mod client;
@@ -95,7 +96,7 @@ struct PermissionPolicy<'a> {
 struct Turn {
     text: String,
     reasoning: String,
-    tools: HashMap<String, String>,
+    tools: Vec<super::ProviderTool>,
 }
 
 static CONVERSATIONS: LazyLock<Mutex<HashMap<String, Conversation>>> =
@@ -438,9 +439,11 @@ fn apply_update(
             }
         }
         "tool_call" | "tool_call_update" => {
-            if let Some(line) = render::tool_activity(&mut turn.tools, update) {
-                status(line, on_event)?;
-            } else if !on_event(&StreamEvent::Activity) {
+            let event = match render::tool_update(&mut turn.tools, update) {
+                Some(tool) => StreamEvent::ProviderTool(tool),
+                None => StreamEvent::Activity,
+            };
+            if !on_event(&event) {
                 return Err(Interrupted.into());
             }
         }
@@ -491,6 +494,7 @@ fn finish(turn: Turn, result: &Value) -> Reply {
     Reply {
         text,
         reasoning: turn.reasoning,
+        provider_tools: turn.tools,
         finish_reason: match stop {
             "max_tokens" => "length",
             "cancelled" => "cancelled",

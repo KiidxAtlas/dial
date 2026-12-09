@@ -949,6 +949,7 @@ struct LiveState {
     mic_seq: u64,
     /// The user closed the microphone (`live_mute` with `microphone: false`).
     mic_closed: bool,
+    wake_word: Option<voice_stream::WakeWord>,
     /// Changes when a live session starts or stops, so late transcripts of an ended session
     /// are discarded.
     session_seq: u64,
@@ -1078,7 +1079,13 @@ pub fn run_with_rpc_launch(
             );
             Ok(session)
         })
-        .transpose()?;
+        .transpose()?
+        // Desktop uses a separate, disposable connection for saved-session maintenance.
+        // It must not leave an empty journal behind simply by connecting.
+        .or_else(|| {
+            (std::env::var("DIAL_COMPANION_SESSION").as_deref() == Ok("cleanup"))
+                .then(Session::ephemeral)
+        });
     run_control(layout, config, false, launch, overlay, session, None)
 }
 
@@ -1958,14 +1965,42 @@ fn run_control(
                 "live_start" => {
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "live voice is not available over ACP");
+                        let params = &request["params"];
+                        let wake_word = match params.get("wake_word") {
+                            None => false,
+                            Some(flag) => flag.as_bool().ok_or_else(|| {
+                                coded(
+                                    ErrorCode::InvalidParams,
+                                    "live_start wake_word must be a boolean",
+                                )
+                            })?,
+                        };
+                        let listen = params["listen"] == true;
+                        if wake_word && !listen {
+                            return Err(coded(
+                                ErrorCode::InvalidParams,
+                                "wake_word requires listen: true",
+                            ));
+                        }
+                        if wake_word {
+                            identity_context::parse(params)
+                                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+                        }
                         // Voice settings can be saved in a different Desktop tab/engine.
                         let voice_env = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
-                        let session = crate::voice::live::start(
+                        let mut session = crate::voice::live::start(
                             &voice_env,
-                            request["params"]["voice"].as_str(),
-                            request["params"]["instructions"].as_str(),
+                            params["voice"].as_str(),
+                            params["instructions"].as_str(),
                         )?;
-                        let listen = request["params"]["listen"] == true;
+                        if wake_word {
+                            session.require_local_standby().map_err(|error| {
+                                coded(
+                                    ErrorCode::Refused,
+                                    format!("wake-word standby unavailable: {error:#}"),
+                                )
+                            })?;
+                        }
                         anyhow::ensure!(
                             !listen || session.can_listen(),
                             "speech recognition is disabled (set voice.stt.enabled = true)"
@@ -1993,6 +2028,12 @@ fn run_control(
                         state.listening = listen;
                         state.mic_closed = false;
                         state.listen_params = voice_stream::listen_params(&request["params"]);
+                        state.wake_word = wake_word.then(voice_stream::WakeWord::default);
+                        if wake_word {
+                            // The wake gate uses the active name and strips the lead-in. The
+                            // request body must not be interpreted as a second address.
+                            state.listen_params["resolve_voice_identity"] = json!(false);
+                        }
                         info["listening"] =
                             json!(voice_stream::open_mic(&live, &mut state, &out, &busy)?);
                         Ok(info)
@@ -2020,6 +2061,11 @@ fn run_control(
                         if updated {
                             // Only queued/future utterances see this change; admission snapshots
                             // listen_params and does not touch the recorder or running turn.
+                            if state.listen_params["identity_context"] != *identity
+                                && let Some(wake) = &mut state.wake_word
+                            {
+                                wake.reset(&out);
+                            }
                             state.listen_params["identity_context"] = identity.clone();
                         }
                         Ok(json!({"updated":updated}))
@@ -2047,14 +2093,21 @@ fn run_control(
                         let refresh_speaker =
                             muted == Some(false) && state.reply_surface.speaker_toggle();
                         let reopen_mic = microphone == Some(true) && state.mic.is_none();
-                        if (refresh_speaker || reopen_mic)
+                        if reopen_mic && state.capture.is_some() && state.wake_word.is_some() {
+                            return Err(coded(
+                                ErrorCode::Refused,
+                                "push-to-talk is still recording",
+                            ));
+                        }
+                        let refresh_recognizer = reopen_mic && state.wake_word.is_none();
+                        if (refresh_speaker || refresh_recognizer)
                             && let Some(session) = &mut state.session
                         {
                             let saved = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
                             if refresh_speaker {
                                 session.update_speaker(&saved);
                             }
-                            if reopen_mic {
+                            if refresh_recognizer {
                                 session.update_recognizer(&saved);
                             }
                         }
@@ -2102,6 +2155,7 @@ fn run_control(
                         voice_stream::end_live(&mut state, &out, "stopped");
                     }
                     let stopped = state.session.take().is_some();
+                    state.wake_word = None;
                     state.listening = false;
                     state.pending_images.clear();
                     state.accepted_image_ids.clear();

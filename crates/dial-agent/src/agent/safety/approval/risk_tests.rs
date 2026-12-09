@@ -81,7 +81,7 @@ fn always_allow_on_a_destructive_command_approves_once_and_saves_nothing() {
         authorize(
             Approval::Ask,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &bash("git push origin main"),
             "",
             &mut ui
@@ -94,7 +94,7 @@ fn always_allow_on_a_destructive_command_approves_once_and_saves_nothing() {
         authorize(
             Approval::Ask,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &bash("git push --force origin main"),
             "",
             &mut ui
@@ -186,7 +186,14 @@ fn deny_rules_hold_for_generated_and_configured_checks_in_every_prompting_mode()
             };
             assert!(
                 matches!(
-                    authorize_automatic_check(approval, &mut rules, root, &check, &mut ui, None),
+                    authorize_automatic_check(
+                        approval,
+                        &mut rules,
+                        (root, ShellPolicy::Bash),
+                        &check,
+                        &mut ui,
+                        None
+                    ),
                     Err(Denial::Rule)
                 ),
                 "configured={configured}"
@@ -216,7 +223,14 @@ fn generated_checks_run_without_a_prompt_except_under_readonly() {
             asked: 0,
         };
         assert!(matches!(
-            authorize_automatic_check(approval, &mut rules, root, &check, &mut ui, None),
+            authorize_automatic_check(
+                approval,
+                &mut rules,
+                (root, ShellPolicy::Bash),
+                &check,
+                &mut ui,
+                None
+            ),
             Ok(false)
         ));
         assert_eq!(ui.asked, 0);
@@ -226,7 +240,14 @@ fn generated_checks_run_without_a_prompt_except_under_readonly() {
         asked: 0,
     };
     assert!(matches!(
-        authorize_automatic_check(Approval::Readonly, &mut rules, root, &check, &mut ui, None),
+        authorize_automatic_check(
+            Approval::Readonly,
+            &mut rules,
+            (root, ShellPolicy::Bash),
+            &check,
+            &mut ui,
+            None
+        ),
         Err(Denial::ReadOnly)
     ));
 }
@@ -248,7 +269,7 @@ fn configured_checks_follow_the_shell_approval_policy() {
         authorize_automatic_check(
             Approval::Readonly,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &check("cargo test"),
             &mut ui,
             None
@@ -260,7 +281,7 @@ fn configured_checks_follow_the_shell_approval_policy() {
         authorize_automatic_check(
             Approval::Write,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &check("cargo test"),
             &mut ui,
             None
@@ -272,7 +293,7 @@ fn configured_checks_follow_the_shell_approval_policy() {
         authorize_automatic_check(
             Approval::Write,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &check("git push origin main"),
             &mut ui,
             None
@@ -284,7 +305,7 @@ fn configured_checks_follow_the_shell_approval_policy() {
         authorize_automatic_check(
             Approval::Ask,
             &mut rules,
-            root,
+            (root, ShellPolicy::Bash),
             &check("cargo test"),
             &mut ui,
             None

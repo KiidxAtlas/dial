@@ -139,9 +139,9 @@ async function restoreHunk(hunkIndex: number) {
   </details>
 </template>
 <style scoped>
-.recorded { margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0 12px; background: var(--glass-soft); font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
-.recorded[open] { padding-bottom: 8px; }
-summary { display: flex; align-items: center; gap: 2px; margin: 0 -12px; padding: 7px 12px; border-radius: var(--radius-md); cursor: pointer; list-style: none; color: var(--text); } summary::-webkit-details-marker { display: none; } summary:hover { background: var(--hover); color: var(--text-strong); } select { max-width: 100%; margin-top: 8px; } p { margin: 6px 0; } .btn { margin: 3px; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
-.chevron { flex: none; margin-right: 6px; color: var(--text-faint); transition: transform 140ms var(--ease); } .recorded[open] > summary > .chevron { transform: rotate(90deg); }
+.recorded { margin: var(--space-sm-md) 0; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0 var(--space-md); background: var(--glass-soft); font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.recorded[open] { padding-bottom: var(--space-sm); }
+summary { display: flex; align-items: center; gap: var(--space-xxs); margin: 0 -12px; padding: 7px 12px; border-radius: var(--radius-md); cursor: pointer; list-style: none; color: var(--text); } summary::-webkit-details-marker { display: none; } summary:hover { background: var(--hover); color: var(--text-strong); } select { max-width: 100%; margin-top: var(--space-sm); } p { margin: var(--space-xs-sm) 0; } .btn { margin: 3px; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
+.chevron { flex: none; margin-right: var(--space-xs-sm); color: var(--text-faint); transition: transform var(--dur-base) var(--ease); } .recorded[open] > summary > .chevron { transform: rotate(90deg); }
 .status { color: var(--text-muted); }
 </style>

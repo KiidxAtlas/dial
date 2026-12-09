@@ -51,17 +51,17 @@ onMounted(refresh);
   </section>
 </template>
 <style scoped>
-section { padding-bottom: var(--space-md); margin-bottom: 4px; border-bottom: 1px solid var(--border); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+section { padding-bottom: var(--space-md); margin-bottom: var(--space-xs); border-bottom: 1px solid var(--border); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-xs); }
 .head .icon-btn { width: 24px; height: 24px; }
-.job { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.job { display: flex; align-items: center; gap: var(--space-sm); min-height: 28px; }
 .name { flex: 0 1 auto; font-family: var(--font-mono); font-size: var(--text-mono, 12px); color: var(--text); }
 .meta { flex: 1; min-width: 0; color: var(--text-faint); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-faint); }
 .dot.on { background: var(--success); }
 .stop { flex: none; font-size: var(--text-xs); }
-.note { margin: 4px 0; color: var(--text-faint); }
-.error { margin: 4px 0; color: var(--danger); }
+.note { margin: var(--space-xs) 0; color: var(--text-faint); }
+.error { margin: var(--space-xs) 0; color: var(--danger); }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

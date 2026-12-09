@@ -33,7 +33,15 @@ export const workspace = reactive({
   pendingUrl: null as string | null,
   /** What the agent is doing in the browser right now (its MCP tools), or null. */
   agentActivity: null as string | null,
+  /** The agent used the browser while its panel was out of sight; cleared once the user looks. */
+  agentBrowserUnseen: false,
 });
+
+/** Whether the Browser panel is on screen. */
+export function browserShown(): boolean {
+  return ui.inspectorOpen && !ui.settingsOpen && ui.inspectorTab === "browser";
+}
+watch(browserShown, (shown) => { if (shown) workspace.agentBrowserUnseen = false; });
 
 watch(() => ({
   narrowWidth: workspace.narrowWidth,
@@ -206,13 +214,18 @@ export function openInBrowser(url: string) {
   showPanel("browser");
 }
 
-/** Follow the agent's browser tools: show the panel and open the pages they ask for. */
+/** Follow the agent's browser tools without taking over the window: pages open in the panel when
+ *  it is on screen, and otherwise load out of sight while the panel's controls light up. */
 export async function followAgentBrowser(): Promise<() => void> {
   try {
     return await browserApi.onAgent((event) => {
-      if (event.kind === "open") openInBrowser(event.url);
-      else if (event.kind === "show") showPanel("browser");
-      else workspace.agentActivity = event.busy ? (event.text ?? "Using the browser") : null;
+      if (event.kind === "activity") workspace.agentActivity = event.busy ? (event.text ?? "Using the browser") : null;
+      if (browserShown()) {
+        if (event.kind === "open") openInBrowser(event.url);
+        return;
+      }
+      if (event.kind !== "activity" || event.busy) workspace.agentBrowserUnseen = true;
+      if (event.kind === "open") browserApi.load(event.url).catch((error) => console.warn("browser load failed", error));
     });
   } catch {
     // Outside Tauri there is no browser.

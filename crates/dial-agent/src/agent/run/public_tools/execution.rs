@@ -80,7 +80,7 @@ pub(super) const ROUTES: &[Route] = &[
 pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.action) {
         ("tools", "discover") => Some(
-            "Search deferred/specialist tools by query. Pass load:true to activate matches immediately.",
+            "Search deferred/specialist tools by query (use \"*\" to browse or \"select:a,b\" for exact names). Pass load:true to activate matches for the next request.",
         ),
         ("tools", "load") => Some(
             "Activate specific deferred tools by names:[...]. Optional unload:[...] removes unused tools.",
@@ -199,6 +199,40 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
             parameters["required"] = json!(["name"]);
         }
         ("jobs", "watches" | "saved") => properties.clear(),
+        ("jobs", "list") => {
+            properties.retain(|key, _| key == "persist");
+        }
+        ("jobs", "output") => {
+            properties
+                .retain(|key, _| matches!(key.as_str(), "name" | "tail" | "cursor" | "persist"));
+        }
+        ("jobs", "wait") => {
+            properties.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "name" | "timeout" | "until" | "until_exit" | "ready" | "persist"
+                )
+            });
+        }
+        ("jobs", "input") => {
+            properties
+                .retain(|key, _| matches!(key.as_str(), "name" | "text" | "timeout" | "persist"));
+            parameters["required"] = json!(["text"]);
+        }
+        ("jobs", "close_stdin") => {
+            properties.retain(|key, _| matches!(key.as_str(), "name" | "timeout" | "persist"));
+        }
+        ("jobs", "resize") => {
+            properties.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "name" | "rows" | "cols" | "timeout" | "persist"
+                )
+            });
+        }
+        ("jobs", "kill") => {
+            properties.retain(|key, _| matches!(key.as_str(), "name" | "all" | "persist"));
+        }
         ("jobs", action) if action != "start" => {
             properties.remove("call");
             if action != "output" {

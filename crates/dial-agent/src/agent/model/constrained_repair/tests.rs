@@ -94,7 +94,7 @@ fn at_most_one_retry_per_malformed_sequence() {
         Some("dropped_call")
     );
     assert_eq!(repair.trigger(false, &dropped(), &[], &[]), None);
-    repair.request();
+    repair.request(None);
     assert!(repair.take_request());
     assert!(!repair.take_request());
     assert_eq!(repair.trigger(true, &dropped(), &[], &[]), None);
@@ -108,7 +108,7 @@ fn at_most_one_retry_per_malformed_sequence() {
 #[test]
 fn provider_rejection_disables_the_retry_for_the_turn() {
     let mut repair = Repair::default();
-    repair.request();
+    repair.request(None);
     assert!(repair.take_request());
     repair.reject();
     assert!(!repair.take_request());

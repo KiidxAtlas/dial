@@ -24,19 +24,26 @@ impl Tool for AutoresearchTool {
     fn name(&self) -> &str {
         "autoresearch"
     }
+    fn serves_root(&self, root: &std::path::Path) -> bool {
+        root == self.root
+    }
     fn schema(&self) -> Value {
         tool_schema(
             "autoresearch",
             "Manage a benchmark experiment for this workspace. Actions: init (name, benchmark, metric, maximize), run, log, notes (text), status. Benchmarks run in the strict sandbox.",
-            json!({"action":{"type":"string","enum":["init","run","log","notes","status"]},"name":{"type":"string"},"benchmark":{"type":"string"},"metric":{"type":"string"},"maximize":{"type":"boolean"},"text":{"type":"string"}}),
+            json!({"action":{"type":"string","enum":["init","run","log","notes","status"]},"name":{"type":"string","description":"init: experiment name."},"benchmark":{"type":"string","description":"init: benchmark shell command."},"metric":{"type":"string","description":"init: metric label/regex."},"maximize":{"type":"boolean","description":"init: true to maximize metric (default true)."},"text":{"type":"string","description":"notes: markdown notes text."}}),
             &["action"],
         )
     }
     fn needs_approval(&self, args: &Value) -> bool {
         matches!(args["action"].as_str(), Some("init" | "run" | "notes"))
     }
-    fn call(&self, _ctx: &ToolContext, args: &Value) -> ToolOutput {
+    fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         let result = (|| -> anyhow::Result<String> {
+            anyhow::ensure!(
+                ctx.workspace.root() == self.root,
+                "autoresearch experiment belongs to another workspace"
+            );
             match args["action"].as_str().unwrap_or("status") {
                 "init" => {
                     let e = experiment::init(
@@ -85,8 +92,47 @@ impl Tool for AutoresearchTool {
             }
         })();
         match result {
-            Ok(text) => ToolOutput::structured(json!({"text":text})),
-            Err(e) => ToolOutput::err(format!("{e:#}")),
+            Ok(text) => ToolOutput::ok(text),
+            Err(e) => ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "autoresearch",
+                &self.schema(),
+                args,
+                AUTORESEARCH_CONTRACTS,
+                format!("{e:#}"),
+            )),
         }
     }
 }
+
+const AUTORESEARCH_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "init",
+        required: &["name", "benchmark", "metric"],
+        optional: &["maximize"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "run",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "log",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "notes",
+        required: &["text"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "status",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+];

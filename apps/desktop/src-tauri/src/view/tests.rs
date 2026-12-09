@@ -876,6 +876,7 @@ fn the_model_view_prefers_state_and_labels_from_the_list() {
         provider: "anthropic".into(),
         model_id: "claude-opus".into(),
         label: "Claude Opus".into(),
+        created_at: None,
         context_window: None,
         reasoning: true,
         vision: Some(true),

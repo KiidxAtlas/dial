@@ -34,7 +34,13 @@ impl Agent<'_> {
         }
         if !notices.is_empty() {
             self.session.set_control_state(state)?;
-            output.text.push_str(&format!("\n<dial-notice kind=\"input_evidence_changed\">\nOriginal task inputs changed: {}. Retained artifacts contain the actual original bytes; inspect them before reconstruction and restore only through admitted tools. To restore exact bytes without copying them through your reply, run one eval cell: `await dial.writeBytes(path, await dial.readBytes(original))` (Python: `dial.writeBytes(path, dial.readBytes(original))`); writeBytes only creates, so move a damaged file aside first, and work on a copy if a tool may consume the original again. Source access and destination writes still need their normal permissions. If evidence cannot be recovered, report that limitation rather than fabricate data.\n</dial-notice>", json!(notices)));
+            let eval_offered = self.offered().iter().any(|name| name == "eval");
+            let restore = if eval_offered {
+                "To restore exact bytes without copying them through your reply, run one `eval` cell (`dial.writeBytes(path, dial.readBytes(original))` in Python, or `await dial.writeBytes(path, await dial.readBytes(original))` in JS) or use `write` with `source: {\"artifact\": original, \"sha256\": \"<64-hex-hash>\"}` (`encoding: \"base64\"` for a new binary file); `writeBytes` only creates, so move a damaged file aside first, and work on a copy if a tool may consume the original again."
+            } else {
+                "To restore exact bytes without copying them through your reply, use `write` with `source: {\"artifact\": original, \"sha256\": \"<64-hex-hash>\"}` (use `encoding: \"base64\"` for a new binary file after moving any damaged file aside), or inspect the `artifact://` URI with `read`; work on a copy if a tool may consume the original again."
+            };
+            output.text.push_str(&format!("\n<dial-notice kind=\"input_evidence_changed\">\nOriginal task inputs changed: {}. Retained artifacts contain the actual original bytes; inspect them before reconstruction and restore only through admitted tools. {restore} Source access and destination writes still need their normal permissions. If evidence cannot be recovered, report that limitation rather than fabricate data.\n</dial-notice>", json!(notices)));
         }
         Ok(())
     }

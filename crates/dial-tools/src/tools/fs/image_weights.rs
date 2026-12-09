@@ -47,6 +47,17 @@ impl Tool for ImageWeights {
             &["action", "source"],
         )
     }
+    fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
+        if config.image.allow_weight_edits {
+            crate::tools::surface::catalog::Readiness::ApprovalRequired {
+                reason: "image weight inspection and scaling require approval".into(),
+            }
+        } else {
+            crate::tools::surface::catalog::Readiness::MissingPrerequisite {
+                reason: "image weight editing is disabled; enable image.allow_weight_edits in Settings → Image generation first".into(),
+            }
+        }
+    }
     fn needs_approval(&self, _args: &Value) -> bool {
         true
     }

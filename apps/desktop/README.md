@@ -533,7 +533,7 @@ continues. Local builds without the release config do not contact Azure.
   dropped engine is shown as stopped, and tool calls it left running are marked as having
   unknown outcomes, never as succeeded.
 
-- **Turn summary**: a finished turn with reported file changes or explicit checks ends with a card showing file and line counts, check outcomes, **Review changes**, and (for the last turn) **Undo turn**. Click the summary to see the turn's tool calls and recorded file details. Select a call to jump to its output in the transcript. **Compare current working tree** opens today's Git diff separately.
+- **Turn summary**: a finished turn with reported file changes or explicit checks ends with a card showing file and line counts, check outcomes, **Review changes**, and (for the last turn) **Undo turn**. Click the summary to open the turn's work timeline, where calls sent in the same request stay joined, along with recorded file details. **Compare current working tree** opens today's Git diff separately.
   Click a file pill in the turn’s recorded changes to open its checkpoint diff in the Changes sidebar, even if Git doesn’t track the file.
 - **Quick-open** (⌘/Ctrl+P): search project paths without expanding folders; Enter opens the selected file in Files.
 - **Open project in new window…** in the palette starts an independent Desktop process without stopping the original project's engines or terminals.

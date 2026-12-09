@@ -73,19 +73,25 @@ impl Agent<'_> {
             &output,
             artifact.is_some(),
         );
+        let compact = (!is_duplicate)
+            .then(|| {
+                crate::agent::workflow::efficiency::compact_command(
+                    call,
+                    &output,
+                    artifact.as_deref(),
+                )
+            })
+            .flatten();
         let (mut body, dropped) = crate::agent::workflow::efficiency::visible_result(
-            edit.as_deref().unwrap_or(&output.text),
+            compact
+                .as_deref()
+                .or(edit.as_deref())
+                .unwrap_or(&output.text),
             limit,
             duplicate,
         );
-        let dropped = dropped || edit.is_some();
+        let dropped = dropped || edit.is_some() || compact.is_some();
         let mut presentation_changed = body != output.text;
-        if let Some(compact) =
-            crate::agent::workflow::efficiency::compact_command(call, &output, artifact.as_deref())
-        {
-            body = compact;
-            presentation_changed = true;
-        }
         if call.name == "bash"
             && !is_duplicate
             && status != tools::ToolStatus::Blocked
@@ -109,7 +115,9 @@ impl Agent<'_> {
             &output,
             turn.repaired_calls.remove(&call.id),
         );
-        if let Some(uri) = &artifact {
+        if let Some(uri) = &artifact
+            && !body.contains("[Complete tool evidence:")
+        {
             crate::agent::workflow::efficiency::evidence_link(&mut body, uri, dropped);
         }
         if let Some(notice) = &retain_notice {
@@ -236,13 +244,13 @@ impl Agent<'_> {
             std::mem::take(&mut self.callback_question_results),
             limit,
         );
-        // A read image, or every file `image_gen` just wrote, is attached so a vision model can
-        // inspect it (and regenerate when it misses the request), and previewed in the transcript.
+        // Every image a read reported viewing (one per `path`, or each `paths` entry that read),
+        // or every file `image_gen` just wrote, is attached so a vision model can inspect it
+        // (and regenerate when it misses the request), and previewed in the transcript.
         let attach: Vec<PathBuf> = match call.name.as_str() {
-            "read" => call.arguments["path"]
-                .as_str()
-                .map(PathBuf::from)
+            "read" => llm::images::read_receipt_images(&call.arguments, &output.text)
                 .into_iter()
+                .map(PathBuf::from)
                 .collect(),
             crate::tools::net::image_gen::TOOL => {
                 self.written_images(&output, call.arguments["output"].as_str())
@@ -297,7 +305,7 @@ impl Agent<'_> {
         {
             message["dial_exploration_result"] = json!(true);
         }
-        if !self.hermetic && !output.is_error {
+        if !self.hermetic && !self.local_profile_active() && !output.is_error {
             let model = crate::agent::window::file_handles::model_result(
                 &self.workspace,
                 call,

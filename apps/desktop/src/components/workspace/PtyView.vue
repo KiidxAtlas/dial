@@ -201,9 +201,9 @@ defineExpose({ shareShell, openFind, paste });
         @keydown.shift.enter.prevent="find(true)"
         @keydown.esc.prevent="closeFind"
       />
-      <button class="icon-btn" title="Previous match (Shift+Enter)" @click="find(true)"><Icon name="arrowUp" :size="13" /></button>
-      <button class="icon-btn" title="Next match (Enter)" @click="find()"><Icon name="arrowDown" :size="13" /></button>
-      <button class="icon-btn" title="Close (Esc)" @click="closeFind"><Icon name="cross" :size="13" /></button>
+      <button class="icon-btn" title="Previous match (Shift+Enter)" aria-label="Previous match" @click="find(true)"><Icon name="arrowUp" :size="13" /></button>
+      <button class="icon-btn" title="Next match (Enter)" aria-label="Next match" @click="find()"><Icon name="arrowDown" :size="13" /></button>
+      <button class="icon-btn" title="Close (Esc)" aria-label="Close find" @click="closeFind"><Icon name="cross" :size="13" /></button>
     </div>
   </div>
 </template>
@@ -221,7 +221,7 @@ defineExpose({ shareShell, openFind, paste });
   right: 10px;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   padding: 3px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -232,13 +232,16 @@ defineExpose({ shareShell, openFind, paste });
 .find-input {
   width: 170px;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
   font-size: var(--text-sm);
   outline: none;
+}
+.find-input:focus {
+  border-color: var(--focus-border);
 }
 .find-input.miss {
   border-color: var(--danger);
@@ -248,7 +251,7 @@ defineExpose({ shareShell, openFind, paste });
 .xterm-host {
   flex: 1;
   min-height: 0;
-  padding: 6px 0 0 8px;
+  padding: var(--space-xs-sm) 0 0 var(--space-sm);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);

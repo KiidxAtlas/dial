@@ -1,5 +1,6 @@
 import { appearancePreference } from '../src/appearancePrefs.ts';
 import { previewPiperVoices } from './piper-voices.ts';
+import { changePreviewCompanionChats } from './companion-chats.ts';
 import pkg from '../package.json' with { type: 'json' };
 const { version } = pkg;
 
@@ -183,15 +184,49 @@ export async function startPreview() {
   const collabKey = root => `dial.preview.collab:${root}`;
   // Test harnesses stub `window` without storage or events; the preview then just forgets.
   const store = typeof sessionStorage === 'undefined' ? null : sessionStorage;
+  const defaultChats = (root, id = collabId(root)) => ({ selected: id, chats: [{ id, title: 'Companion chat' }] });
+  const catalogKey = root => `${collabKey(root)}:chats`;
+  const entriesKey = id => `dial.preview.collab-entries:${id}`;
+  const resetMindKey = root => `${collabKey(root)}:reset-mind`;
+  const wakeWordKey = 'dial.preview.companion-wake-word';
+  const emptyMind = () => ({ notes: [], episodes: [], leads: [], proposals: [], tasks: [], findings: [], delegations: [], delegationNotice: null, held: false, stepsLeft: 6, checkInAt: null });
+  const minds = new Map();
+  const transcripts = new Map();
+  const savedCatalog = root => JSON.parse(store?.getItem(catalogKey(root)) ?? 'null');
   const saveCollab = () => {
     const root = snap.workspace?.root;
-    if (store && root && snap.sessionId === collabId(root)) {
-      store.setItem(collabKey(root), JSON.stringify(snap.entries));
-    }
+    if (!root || !snap.collabChats || snap.sessionId !== snap.collabSessionId) return;
+    const id = snap.collabChats.selected;
+    store?.setItem(catalogKey(root), JSON.stringify(snap.collabChats));
+    store?.setItem(entriesKey(id), JSON.stringify(snap.entries));
+    transcripts.set(id, snap.entries);
+    minds.set(id, snap.collabMind);
+  };
+  const chatFields = (root, catalog) => {
+    const id = catalog.selected;
+    const primary = id === catalog.chats[0]?.id && !store?.getItem(resetMindKey(root));
+    return {
+      title: catalog.chats.find(chat => chat.id === id).title,
+      collabChats: catalog, sessionId: id, collabSessionId: id,
+      collabSessions: [...new Set([...(snap.collabSessions ?? []), ...catalog.chats.map(chat => chat.id)])],
+      entries: transcripts.get(id) ?? JSON.parse(store?.getItem(entriesKey(id)) ?? '[]'),
+      collabMind: minds.get(id) ?? (primary ? companionMind() : emptyMind()),
+      settingsPage: null, sessions: snap.sessions.map(row => ({ ...row, selected: false })),
+      approvals: [], question: null, plan: [], turnRunning: false, historyLoading: false,
+    };
   };
   window.addEventListener?.('pagehide', saveCollab);
-  if (snap.workspace && store?.getItem(collabKey(snap.workspace.root)) != null) {
-    snap.collabSessionId = collabId(snap.workspace.root);
+  if (snap.workspace) {
+    const root = snap.workspace.root;
+    const saved = savedCatalog(root);
+    if (state === 'companion') {
+      const catalog = saved ?? defaultChats(root, snap.sessionId);
+      if (!saved) {
+        catalog.chats.push({ id: `preview-companion-notes:${root}`, title: 'Project notes' });
+        transcripts.set(catalog.selected, snap.entries);
+      }
+      Object.assign(snap, chatFields(root, catalog));
+    } else if (saved) snap.collabSessionId = saved.selected;
   }
   const ready = (capabilities, evidence = 'probe') => ({ state: 'ready', evidence, capabilities });
   const setup = detail => ({ state: 'needs_setup', evidence: 'runtime', detail });
@@ -358,29 +393,42 @@ export async function startPreview() {
         if (cmd === 'collab_set') collabRoot = args.enabled ? args.workspaceRoot : null;
         return collabRoot === args.workspaceRoot;
       }
-      if (cmd === 'collab_open_chat') {
-        if (args.workspaceRoot !== snap.workspace?.root) throw new Error('The project changed');
-        const id = collabId(args.workspaceRoot);
-        if (snap.sessionId === id) return null;
-        const key = collabKey(args.workspaceRoot);
-        const stored = store?.getItem(key) ?? '[]';
-        store?.setItem(key, stored);
-        settingsRevision = 0;
-        patch({
-          title: 'Companion chat', sessionId: id, collabSessionId: id, entries: JSON.parse(stored),
-          collabMind: companionMind(),
-          settingsPage: null,
-          sessions: snap.sessions.map(s => ({ ...s, selected: s.id === id })),
-          approvals: [], turnRunning: false,
-        });
+      if (cmd === 'companion_wake_word') return store?.getItem(wakeWordKey) === '1';
+      if (cmd === 'set_companion_wake_word') {
+        store?.setItem(wakeWordKey, args.enabled ? '1' : '0');
+        return !!args.enabled;
+      }
+      if (cmd === 'collab_open_chat' || cmd === 'collab_chat_change') {
+        const root = args.workspaceRoot;
+        if (root !== snap.workspace?.root) throw new Error('The project changed');
+        const before = snap.collabChats ?? savedCatalog(root) ?? defaultChats(root);
+        if (cmd === 'collab_chat_change' && !snap.collabChats) throw new Error('The Companion chat changed');
+        const catalog = cmd === 'collab_chat_change' ? changePreviewCompanionChats(before, args) : before;
+        if (snap.sessionId === catalog.selected && snap.collabChats) {
+          patch({ collabChats: catalog, title: catalog.chats.find(chat => chat.id === catalog.selected).title });
+        } else {
+          saveCollab();
+          settingsRevision = 0;
+          patch({ ...chatFields(root, catalog), engineId: snap.engineId + 1 });
+        }
+        saveCollab();
         return null;
       }
       if (cmd === 'collab_reset') {
         if (args.workspaceRoot !== snap.workspace?.root) throw new Error('The project changed');
-        // The mock keeps no archive; it only forgets the binding like the real reset.
-        store?.removeItem(collabKey(args.workspaceRoot));
-        if (snap.sessionId === collabId(args.workspaceRoot)) patch({ collabSessionId: null, entries: [] });
-        else patch({ collabSessionId: null });
+        const selected = snap.collabSessionId != null && snap.sessionId === snap.collabSessionId;
+        if (args.scope === 'transcript' && (!selected || args.sessionId !== snap.sessionId)) throw new Error('The Companion chat changed');
+        const root = args.workspaceRoot;
+        const id = selected ? snap.collabSessionId : null;
+        if (args.scope === 'all') store?.setItem(resetMindKey(root), '1');
+        if (!selected) store?.removeItem(catalogKey(root));
+        const { collabSessionId } = snap;
+        patch({ collabSessionId: id,
+          ...(selected ? { sessionId: id, engineId: snap.engineId + 1, entries: [], plan: [], approvals: [], question: null } : { collabChats: null }),
+          ...(args.scope === 'all' ? { collabMind: selected ? emptyMind() : null } : {}),
+          sessions: snap.sessions.filter(s => s.id !== collabSessionId),
+        });
+        saveCollab();
         return null;
       }
       if (cmd === 'browser_state') return browserState();
@@ -394,6 +442,11 @@ export async function startPreview() {
           if (activeTab === args.id) activeTab = tabs[Math.min(index, tabs.length - 1)].id;
         } else if (args.url) tabs.find(t => t.id === activeTab).url = args.url;
         if (args.action || args.url) emit('browser', browserState());
+        return browserState();
+      }
+      if (cmd === 'browser_load') {
+        tabs.find(t => t.id === activeTab).url = args.url;
+        emit('browser', browserState());
         return browserState();
       }
       if (cmd === 'recent_workspaces') return recent;
@@ -495,6 +548,7 @@ export async function startPreview() {
         saveCollab();
         snap.sessions.forEach((s) => (s.selected = s.id === args.sessionId));
         snap.sessionId = args.sessionId;
+        snap.collabChats = null;
         snap.title = snap.sessions.find(s => s.id === args.sessionId)?.title ?? 'Untitled session';
         publish();
         return 'local';
@@ -519,7 +573,7 @@ export async function startPreview() {
         const title = 'Untitled session';
         const sessions = [{ id: sessionId, title, empty: true, selected: true },
           ...snap.sessions.map(s => ({ ...s, selected: false }))];
-        patch({ sessionId, title, sessions, entriesFrom: 0, turnRunning: false, historyLoading: false,
+        patch({ sessionId, title, sessions, collabChats: null, entriesFrom: 0, turnRunning: false, historyLoading: false,
           startupDraftKey: null, approvals: [], question: null, plan: [] });
         return args.confirmCreated ? sessionId : null;
       }
@@ -752,7 +806,7 @@ export async function startPreview() {
         const images = (args.images?.length ?? 0) + (args.inlineImages?.length ?? 0);
         if (!text && !images && !args.documents?.length) throw new Error('The prompt is empty');
         patch({ turnRunning: true, entriesFrom: snap.entries.length, entriesTail: [{ kind: 'user', text, images }] });
-        return images ? text : null;
+        return { displayed: images ? text : null, identityId: null };
       }
       if (['abort', 'approve', 'set_approval', 'question_presented', 'answer_question'].includes(cmd)) {
         checkDestination(args);

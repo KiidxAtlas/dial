@@ -857,7 +857,7 @@ impl Agent<'_> {
                                     crate::agent::safety::approval::authorize_with_cancel(
                                         self.approval(),
                                         &mut self.always,
-                                        self.workspace.root(),
+                                        (self.workspace.root(), self.workspace.shell_policy()),
                                         original,
                                         &summary,
                                         ui,

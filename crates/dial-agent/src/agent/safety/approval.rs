@@ -6,6 +6,7 @@ pub(in crate::agent) use worker::{
 };
 
 use crate::agent::{Decision, Ui, workers::subagents};
+pub use crate::tools::exec::shell::ShellPolicy;
 use crate::units::human_bytes;
 use crate::{config::types::Approval, llm::ToolCall, tools::integrations::ext::Registry};
 use anyhow::{Context, Result, ensure};
@@ -585,6 +586,15 @@ pub(in crate::agent) fn opaque_shell_effect(command: &str) -> bool {
 }
 
 pub fn is_read_only(ext: &Registry, name: &str, args: &Value) -> bool {
+    is_read_only_for_shell(ext, name, args, ext.shell_policy())
+}
+
+pub(in crate::agent) fn is_read_only_for_shell(
+    ext: &Registry,
+    name: &str,
+    args: &Value,
+    shell: ShellPolicy,
+) -> bool {
     let (owner, own) = crate::tools::surface::facade::owner_view(name, args);
     let (name, args) = (owner.as_str(), &own);
     match name {
@@ -614,10 +624,12 @@ pub fn is_read_only(ext: &Registry, name: &str, args: &Value) -> bool {
         // A terminal may enable pagers, prompts and interactive actions even for an inspection.
         // Like bg start, it must not inherit the pipe-only safe-command approval exemption.
         "bash" => {
-            matches!(
-                args.get("pty"),
-                None | Some(Value::Null | Value::Bool(false))
-            ) && args["command"].as_str().is_some_and(safe_bash)
+            shell == ShellPolicy::Bash
+                && matches!(
+                    args.get("pty"),
+                    None | Some(Value::Null | Value::Bool(false))
+                )
+                && args["command"].as_str().is_some_and(safe_bash)
         }
         "task" => !subagents::launches_worker(args),
         "side_request" => true,
@@ -646,8 +658,16 @@ pub fn is_read_only(ext: &Registry, name: &str, args: &Value) -> bool {
 }
 
 pub fn needs_approval(ext: &Registry, call: &ToolCall) -> bool {
+    needs_approval_for_shell(ext, call, ext.shell_policy())
+}
+
+pub(in crate::agent) fn needs_approval_for_shell(
+    ext: &Registry,
+    call: &ToolCall,
+    shell: ShellPolicy,
+) -> bool {
     // Todo is private planning state, not an external effect, but is not parallelizable.
-    call.name != "todo" && !is_read_only(ext, &call.name, &call.arguments)
+    call.name != "todo" && !is_read_only_for_shell(ext, &call.name, &call.arguments, shell)
 }
 
 /// Stateful reads (background output cursors, memory, todo) remain serial barriers.
@@ -1056,7 +1076,7 @@ pub(crate) fn authorize_mandatory_ask(
     }
     explain(ui, call, PolicyReason::PromptRequired);
     let prompt = format!("{summary}\n{reason} This approval is one-shot and not reusable.");
-    let mut grant = approval_grant(call);
+    let mut grant = approval_grant(call, ShellPolicy::Opaque);
     grant.preview.project = None;
     let decision = ui.approve_call_with_preview(
         &call.id,
@@ -1504,6 +1524,36 @@ pub fn batch_call_line(call: &ToolCall) -> String {
         .join(" ")
 }
 
+// Non-Bash scripts are opaque to argv rules. Like an unparsed Bash command, they
+// never satisfy an allow, and conservatively match restrictions for this tool.
+fn matching_shell_rule<'a>(
+    rules: &'a [PermissionRule],
+    call: &ToolCall,
+    root: &Path,
+    shell: ShellPolicy,
+    effect: Effect,
+) -> Option<&'a PermissionRule> {
+    rules.iter().find(|rule| {
+        rule.effect == effect
+            && if call.name == "bash" && shell == ShellPolicy::Opaque {
+                rule.tool == "bash" && effect != Effect::Allow
+            } else {
+                rule.matches(call, root)
+            }
+    })
+}
+
+fn explain_matching_rule(ui: &mut dyn Ui, call: &ToolCall, rule: &PermissionRule) {
+    ui.policy_explanation(
+        &call.id,
+        &call.name,
+        &PolicyExplanation {
+            reason: PolicyReason::DenyRule,
+            rule_scope: Some(rule.scope()),
+        },
+    );
+}
+
 /// A `monitor` start, called directly or through its successor (`bg` action `watch`).
 fn starts_watch(call: &ToolCall) -> bool {
     let (owner, own) = crate::tools::surface::facade::owner_view(&call.name, &call.arguments);
@@ -1656,12 +1706,15 @@ pub fn destructive_bash(command: &str) -> bool {
 /// What the `write` tier runs without a prompt: the workspace editing tools, delegation, and
 /// shell commands that are not [`destructive_bash`]. Extension tools that declared they need
 /// approval (network, browser, MCP) are outside the workspace and still ask.
-fn workspace_write(call: &ToolCall) -> bool {
+fn workspace_write(call: &ToolCall, shell: ShellPolicy) -> bool {
     match call.name.as_str() {
         "write" | "edit" | "ast_edit" | "revert_edit" | "task" | "todo" | "finish" => true,
-        "bash" => call.arguments["command"]
-            .as_str()
-            .is_some_and(|command| !destructive_bash(command)),
+        "bash" => {
+            shell == ShellPolicy::Bash
+                && call.arguments["command"]
+                    .as_str()
+                    .is_some_and(|command| !destructive_bash(command))
+        }
         _ => false,
     }
 }
@@ -1739,7 +1792,7 @@ struct ApprovalGrant {
 }
 
 /// Derive the proposed matcher once, then use that same rule after consent.
-fn approval_grant(call: &ToolCall) -> ApprovalGrant {
+fn approval_grant(call: &ToolCall, shell: ShellPolicy) -> ApprovalGrant {
     let candidate = (|| -> Result<PermissionRule, &'static str> {
         if matches!(
             call.name.as_str(),
@@ -1753,6 +1806,11 @@ fn approval_grant(call: &ToolCall) -> ApprovalGrant {
             return Err("Application watches require fresh, one-shot approval.");
         }
         let command_prefix = if call.name == "bash" {
+            if shell == ShellPolicy::Opaque {
+                return Err(
+                    "The configured shell can run non-Bash syntax; only one-time approval is available.",
+                );
+            }
             let command = call.arguments["command"]
                 .as_str()
                 .ok_or("No reusable matcher is available for this command shape.")?;
@@ -1829,18 +1887,18 @@ fn approval_grant(call: &ToolCall) -> ApprovalGrant {
 pub fn authorize(
     approval: Approval,
     rules: &mut Vec<PermissionRule>,
-    root: &Path,
+    scope: (&Path, ShellPolicy),
     call: &ToolCall,
     summary: &str,
     ui: &mut dyn Ui,
 ) -> Result<bool, Denial> {
-    authorize_inner(approval, rules, root, call, summary, ui, (None, true))
+    authorize_inner(approval, rules, scope, call, summary, ui, (None, true))
 }
 
 pub(crate) fn authorize_with_cancel(
     approval: Approval,
     rules: &mut Vec<PermissionRule>,
-    root: &Path,
+    scope: (&Path, ShellPolicy),
     call: &ToolCall,
     summary: &str,
     ui: &mut dyn Ui,
@@ -1849,7 +1907,7 @@ pub(crate) fn authorize_with_cancel(
     authorize_inner(
         approval,
         rules,
-        root,
+        scope,
         call,
         summary,
         ui,
@@ -1861,7 +1919,7 @@ pub(crate) fn authorize_with_cancel(
 pub(in crate::agent) fn authorize_once(
     approval: Approval,
     rules: &mut Vec<PermissionRule>,
-    root: &Path,
+    scope: (&Path, ShellPolicy),
     call: &ToolCall,
     ui: &mut dyn Ui,
     cancel: &std::sync::atomic::AtomicBool,
@@ -1870,6 +1928,19 @@ pub(in crate::agent) fn authorize_once(
     if !allowed {
         explain(ui, call, PolicyReason::OperatorDeny);
         return Err(Denial::User);
+    }
+    // Batch grants are prepared only for native edits; never inherit a prepared allow
+    // for an opaque shell, even if another caller made such a ticket.
+    if call.name == "bash" && scope.1 == ShellPolicy::Opaque {
+        return authorize_with_cancel(
+            approval,
+            rules,
+            scope,
+            call,
+            &crate::agent::describe(call),
+            ui,
+            cancel,
+        );
     }
     struct Once<'a>(&'a mut dyn Ui);
     impl Ui for Once<'_> {
@@ -1892,7 +1963,7 @@ pub(in crate::agent) fn authorize_once(
     authorize_with_cancel(
         approval,
         rules,
-        root,
+        scope,
         call,
         &crate::agent::describe(call),
         &mut Once(ui),
@@ -1904,18 +1975,19 @@ pub(in crate::agent) fn authorize_once(
 pub(in crate::agent) struct AutomaticCheck<'a> {
     pub name: &'a str,
     pub command: &'a str,
-    /// Configured commands come from settings and follow approval policy; generated checks are a trusted boundary.
+    /// Configured commands follow normal shell policy. Generated checks have a separate trust
+    /// boundary only for known Bash-compatible backends.
     pub configured: bool,
 }
 
 /// Gate for harness-run verification, which no model request approves. Explicit deny rules always hold.
 /// A configured command takes the same path as an agent shell command: Readonly refuses it, Ask prompts unless a
-/// grant covers it, Write asks only for destructive forms. Generated checks run without a prompt (documented
-/// trusted boundary); Readonly still refuses them. `Ok(true)` means a project-wide grant should be saved.
+/// grant covers it, and Write can auto-approve commands it knows how to classify. Generated checks
+/// can skip prompts only for a Bash-compatible backend; Readonly still refuses them. `Ok(true)` means a project-wide grant should be saved.
 pub(in crate::agent) fn authorize_automatic_check(
     approval: Approval,
     rules: &mut Vec<PermissionRule>,
-    root: &Path,
+    scope: (&Path, ShellPolicy),
     check: &AutomaticCheck<'_>,
     ui: &mut dyn Ui,
     cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -1926,7 +1998,8 @@ pub(in crate::agent) fn authorize_automatic_check(
         arguments: serde_json::json!({ "command": check.command }),
         malformed_arguments: false,
     };
-    if !check.configured {
+    let (root, shell) = scope;
+    if !check.configured && shell == ShellPolicy::Bash {
         if denied_by_rule(rules, &call, root) {
             explain_rule(ui, &call, root, rules, Effect::Deny);
             return Err(Denial::Rule);
@@ -1940,7 +2013,7 @@ pub(in crate::agent) fn authorize_automatic_check(
         };
     }
     let summary = format!("Verification {} runs: {}", check.name, check.command);
-    authorize_inner(approval, rules, root, &call, &summary, ui, (cancel, true))
+    authorize_inner(approval, rules, scope, &call, &summary, ui, (cancel, true))
 }
 
 /// Structured outcome of a check that did not run. `Blocked` is what verification's classifier reads as
@@ -1959,7 +2032,7 @@ pub(in crate::agent) fn denied_check_output(
 fn authorize_inner(
     approval: Approval,
     rules: &mut Vec<PermissionRule>,
-    root: &Path,
+    scope: (&Path, ShellPolicy),
     call: &ToolCall,
     summary: &str,
     ui: &mut dyn Ui,
@@ -1969,11 +2042,13 @@ fn authorize_inner(
         explain(ui, call, PolicyReason::Cancelled);
         return Err(Denial::User);
     }
-    if denied_by_rule(rules, call, root) {
-        explain_rule(ui, call, root, rules, Effect::Deny);
+    let (root, shell) = scope;
+    if let Some(rule) = matching_shell_rule(rules, call, root, shell, Effect::Deny) {
+        explain_matching_rule(ui, call, rule);
         return Err(Denial::Rule);
     }
-    if let Some(scope) = asked_by_rule(rules, call, root) {
+    if let Some(rule) = matching_shell_rule(rules, call, root, shell, Effect::Ask) {
+        let scope = rule.scope();
         return authorize_mandatory_ask(
             approval,
             call,
@@ -1993,7 +2068,7 @@ fn authorize_inner(
         let summary = format!(
             "{summary}\nApprove this application watch? Matching output or job failures may wake Dial to investigate within the current task and existing permissions. A GitHub watch polls the specified repository and commit until stopped or expired. No process control or GitHub writes are granted. This approval is not reusable."
         );
-        let grant = approval_grant(call);
+        let grant = approval_grant(call, shell);
         let decision = ui.approve_call_with_preview(
             &call.id,
             &crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0,
@@ -2020,19 +2095,22 @@ fn authorize_inner(
             Ok(false)
         }
         Approval::Ask | Approval::Write
-            if rules
-                .iter()
-                .any(|r| r.effect == Effect::Allow && r.matches(call, root)) =>
+            if matching_shell_rule(rules, call, root, shell, Effect::Allow).is_some() =>
         {
             explain_rule(ui, call, root, rules, Effect::Allow);
             Ok(false)
         }
-        Approval::Write if workspace_write(call) => {
+        Approval::Write if workspace_write(call, shell) => {
             explain(ui, call, PolicyReason::WorkspaceWrite);
             Ok(false)
         }
         Approval::Ask | Approval::Write => {
             let summary = match call.arguments["command"].as_str() {
+                _ if call.name == "bash" && shell == ShellPolicy::Opaque => {
+                    format!(
+                        "{summary}\nThe configured shell can run non-Bash syntax; the Bash classifier cannot assess this call."
+                    )
+                }
                 Some(command) if call.name == "bash" => {
                     format!("{summary}\n{}", bash_prompt_reason(command, approval))
                 }
@@ -2040,7 +2118,7 @@ fn authorize_inner(
             };
             explain(ui, call, PolicyReason::PromptRequired);
             // The prompt itself says approval is required; the summary stays the action alone.
-            let mut grant = approval_grant(call);
+            let mut grant = approval_grant(call, shell);
             if !can_persist {
                 grant.preview.project = None;
             }

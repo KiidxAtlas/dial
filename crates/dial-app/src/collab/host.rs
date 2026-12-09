@@ -19,7 +19,7 @@ use super::protocol::{
 };
 use super::registry::{self, HostRecord};
 use super::socket::{Role, SnapshotCharge, Socket, SocketEvent, SocketOptions};
-use crate::storage::session::{MessageCursor, Session};
+use crate::storage::session::{COMPANION_NOTICE_KEY, MessageCursor, Session};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
@@ -136,6 +136,12 @@ impl GuestPeer {
     }
 }
 
+fn shared_messages<'a>(
+    messages: impl Iterator<Item = &'a Value> + Clone,
+) -> impl Iterator<Item = &'a Value> + Clone {
+    messages.filter(|message| message["role"] != "user" || message[COMPANION_NOTICE_KEY] != true)
+}
+
 /// Update the replicated projection independently of transport. Reconcile the startup snapshot
 /// once; subsequent syncs serialize only newly archived messages.
 fn publish_entries(
@@ -146,19 +152,20 @@ fn publish_entries(
 ) {
     let initial = cursor.is_none();
     let delta = session.message_delta(cursor.get_or_insert_default(), true);
+    let messages = shared_messages(delta.messages.iter().map(|message| message.as_ref()));
     let startup_matches = initial
-        && entries.len() <= delta.messages.len()
+        && entries.len() <= messages.clone().count()
         && entries
             .iter()
-            .zip(&delta.messages)
+            .zip(messages.clone())
             .all(|(old, new)| &**old == bounded_json(new).as_str());
     let skip = if startup_matches { entries.len() } else { 0 };
     if delta.reset && !startup_matches {
         send(frame::reset().to_string());
         *entries = Arc::default();
     }
-    for message in delta.messages.into_iter().skip(skip) {
-        let json: Arc<str> = Arc::from(bounded_json(&message));
+    for message in messages.skip(skip) {
+        let json: Arc<str> = Arc::from(bounded_json(message));
         send(frame::entry_json(entries.len(), &json));
         Arc::make_mut(entries).push(json);
     }
@@ -172,7 +179,7 @@ pub struct Host {
     /// `None` for a read-only room: no link carries a write token, so no peer can be granted write.
     write_token: Option<[u8; WRITE_TOKEN_BYTES]>,
     allow_steering: bool,
-    /// Bounded JSON of every archived message, in order. This is the replicated log. Snapshot
+    /// Bounded JSON of shareable archived messages, in order. This is the replicated log. Snapshot
     /// streams share this allocation; appends copy it only while a stream still reads the old one.
     entries: Arc<Vec<Arc<str>>>,
     message_cursor: Option<MessageCursor>,
@@ -233,8 +240,7 @@ impl Host {
             role: Role::Host,
             key: room_key,
         })?;
-        let entries: Vec<Arc<str>> = messages
-            .iter()
+        let entries: Vec<Arc<str>> = shared_messages(messages.iter())
             .map(|message| Arc::from(bounded_json(message)))
             .collect();
         Ok(Self {

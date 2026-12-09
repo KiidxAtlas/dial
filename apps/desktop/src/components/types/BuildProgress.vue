@@ -32,13 +32,13 @@ const rows = computed(() => {
 </template>
 
 <style scoped>
-.build { flex: 1; min-height: 0; overflow: auto; align-content: safe center; padding: 20px; }
+.build { flex: 1; min-height: 0; overflow: auto; align-content: safe center; padding: var(--space-lg-xl); }
 header, ol, p { width: min(100%, 380px); margin: 0 auto; }
-header { display: flex; align-items: center; gap: 10px; }
+header { display: flex; align-items: center; gap: var(--space-sm-md); }
 h2 { font-size: 21px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
-p { color: var(--text-muted); font-size: var(--text-sm); padding-block: 8px; }
-ol { display: grid; gap: 6px; padding: 6px 0; list-style: none; }
-li { display: flex; align-items: center; gap: 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); padding: 9px 12px; color: var(--text-muted); }
+p { color: var(--text-muted); font-size: var(--text-sm); padding-block: var(--space-sm); }
+ol { display: grid; gap: var(--space-xs-sm); padding: var(--space-xs-sm) 0; list-style: none; }
+li { display: flex; align-items: center; gap: var(--space-md); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); padding: 9px 12px; color: var(--text-muted); }
 li.done { border-style: solid; background: var(--surface); color: var(--text); }
 .mark { flex: none; display: grid; place-items: center; width: 20px; height: 20px; font: 12px var(--font-mono); }
 .done .mark { color: var(--accent); }

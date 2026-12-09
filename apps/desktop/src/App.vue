@@ -600,7 +600,7 @@ onBeforeUnmount(() => {
 .sheet-wrap {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: var(--z-sheet);
   display: grid;
   place-items: center;
   padding: 28px;
@@ -617,11 +617,11 @@ onBeforeUnmount(() => {
 }
 .sheet-enter-active,
 .sheet-leave-active {
-  transition: opacity 160ms var(--ease);
+  transition: opacity var(--dur-base) var(--ease);
 }
 .sheet-enter-active .sheet,
 .sheet-leave-active .sheet {
-  transition: transform 160ms var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 .sheet-enter-from,
 .sheet-leave-to {
@@ -661,16 +661,16 @@ onBeforeUnmount(() => {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px var(--space-xl) 0;
-  padding: 8px 10px 8px 12px;
+  gap: var(--space-sm);
+  margin: var(--space-sm) var(--space-xl) 0;
+  padding: var(--space-sm) var(--space-sm-md) var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--danger) 9%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 28%, transparent);
   color: var(--danger);
   font-size: var(--text-sm);
 }
-.disconnect-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.disconnect-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-xxs); }
 .disconnect-text strong { font-weight: 600; }
 .disconnect-detail {
   color: var(--text-muted);
@@ -712,7 +712,7 @@ onBeforeUnmount(() => {
   background: var(--accent);
   color: var(--on-accent);
   box-shadow: 0 6px 22px rgb(0 0 0 / 0.28), 0 0 0 1px rgb(255 255 255 / 0.08) inset;
-  transition: transform 120ms var(--ease), background 120ms var(--ease);
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .compose-orb:hover {
   background: var(--accent-hover);
@@ -741,17 +741,17 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
 }
-.boot-error { max-width: min(38rem, 90vw); padding: 24px; }
+.boot-error { max-width: min(38rem, 90vw); padding: var(--space-xl); }
 .boot-error pre { max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.boot-error button + button { margin-left: 8px; }
+.boot-error button + button { margin-left: var(--space-sm); }
 .boot > :only-child:not(.boot-error) {
   animation: pulse 1.6s ease-in-out infinite;
 }
 .slide-enter-active,
 .slide-leave-active {
   transition:
-    margin-right 180ms var(--ease),
-    opacity 180ms var(--ease);
+    margin-right var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease);
 }
 .slide-enter-from,
 .slide-leave-to {
@@ -761,8 +761,8 @@ onBeforeUnmount(() => {
 .drawer-enter-active,
 .drawer-leave-active {
   transition:
-    margin-left 180ms var(--ease),
-    opacity 180ms var(--ease);
+    margin-left var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease);
 }
 .drawer-enter-from,
 .drawer-leave-to {

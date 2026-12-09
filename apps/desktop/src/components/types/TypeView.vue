@@ -97,7 +97,7 @@ const ask = (text: string) => void sendInType(props.id, text);
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 12px;
+  margin: 0 var(--space-md);
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--surface);
@@ -109,8 +109,8 @@ const ask = (text: string) => void sendInType(props.id, text);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 24px;
+  gap: var(--space-sm-md);
+  padding: var(--space-xl);
   text-align: center;
   color: var(--text-muted);
 }
@@ -119,13 +119,13 @@ const ask = (text: string) => void sendInType(props.id, text);
   line-height: 1;
 }
 .fresh h2 {
-  margin: 4px 0 0;
+  margin: var(--space-xs) 0 0;
   color: var(--text);
   font-size: 22px;
   font-weight: 600;
 }
 .fresh p {
-  margin: 0 0 6px;
+  margin: 0 0 var(--space-xs-sm);
   font-size: var(--text-ui);
   line-height: 1.55;
 }
@@ -133,17 +133,17 @@ const ask = (text: string) => void sendInType(props.id, text);
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   width: 100%;
 }
 .ideas .btn {
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 .failed {
   display: grid;
   place-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   margin: auto;
   color: var(--text-muted);
   font-size: var(--text-base);

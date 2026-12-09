@@ -428,8 +428,7 @@ fn tool_specific_rules_follow_the_offered_tools() {
         }
         assert!(!bare.contains("`run_watch`"));
         assert!(
-            guidance_for(&names(&["git", "github"]), lean, false)
-                .contains("`run_watch` by default")
+            guidance_for(&names(&["git", "github"]), lean, false).contains("run_watch by default")
         );
         assert!(guidance_for(&rich, lean, false).contains(SKILL_RULE));
     }

@@ -4,6 +4,8 @@ import { createApp } from 'vue';
 import Widget from './Widget.vue';
 import { idle, type Transport, type View } from './widgetTransport';
 import { previewPiperVoices } from '../../../dev/piper-voices';
+import { changePreviewCompanionChats } from '../../../dev/companion-chats';
+import type { CompanionChats } from '../../types';
 
 import { appearancePreference, applyAppearanceTo, systemThemeQuery } from "../../appearancePrefs";
 
@@ -30,6 +32,7 @@ const native: Transport = {
     await invoke('collab_widget_subscribe', { updates });
     return () => { updates.onmessage = () => {}; };
   },
+  changeChat: (generation, change) => invoke('collab_widget_chat_change', { generation, ...change }),
   send: (generation, text, images) => invoke('collab_widget_send', { generation, text, images: images?.length ? images : null }),
   expand: (generation, expanded, remember) => invoke('collab_widget_expand', { generation, expanded, remember: remember ?? false }),
   drag: (generation) => invoke('collab_widget_drag', { generation }),
@@ -59,9 +62,22 @@ function preview(): Transport {
   // Mirrors Desktop: folding with the widget's own control is remembered across reloads.
   const FOLDED = 'dial.collabPreview.folded';
   let folded = localStorage.getItem(FOLDED) === '1';
+  const catalogKey = 'dial.collabPreview.chats';
+  const replyKey = (id: string) => `dial.collabPreview.reply:${id}`;
+  const catalog: CompanionChats = JSON.parse(localStorage.getItem(catalogKey) ?? 'null') ?? {
+    selected: 'primary', chats: [{ id: 'primary', title: 'Companion chat' }, { id: 'notes', title: 'Project notes' }],
+  };
+  const replyFor = (id: string): View['reply'] => {
+    const text = localStorage.getItem(replyKey(id)) ?? (id === 'primary' ? 'Hey! What are we working on?' : null);
+    return text === null ? null : [1, text];
+  };
+  const wakePreview = new URLSearchParams(location.search).get('wake');
+  const wakeWord = wakePreview === 'standby' || wakePreview === 'active';
+  const wakeLabel = wakePreview === 'active' ? 'Listening for your request…' : 'Wake word standby · say “Hey Dial”';
   let view: View = {
-    revision: 1, generation: 1, expanded: !folded, live: idle, project: 'dial', model: null, speakReplies: false,
-    reply: [1, 'Hey! What are we working on?'],
+    revision: 1, generation: 1, expanded: !folded, live: wakeWord ? { ...idle, wakeWord } : idle,
+    project: 'dial', model: null, speakReplies: false,
+    reply: replyFor(catalog.selected), chats: catalog, voice: wakeWord ? wakeLabel : null,
   };
   let currentModel: [string, string] | null = null;
   const voiceFirstRun = new URLSearchParams(location.search).has('voice-setup');
@@ -69,6 +85,7 @@ function preview(): Transport {
   const timers: number[] = [];
   function publish(patch: Partial<View>) {
     view = { ...view, ...patch, revision: view.revision + 1 };
+    if (patch.reply && view.chats) localStorage.setItem(replyKey(view.chats.selected), patch.reply[1]);
     update(view);
   }
   function later(ms: number, step: () => void) { timers.push(window.setTimeout(step, ms)); }
@@ -89,8 +106,10 @@ function preview(): Transport {
     const next = mind?.tasks.find((task) => task.state === 'queued');
     if (!mind || mind.held || !next || mind.stepsLeft <= 0 || mind.tasks.some((task) => task.state === 'running')) return;
     publish({ mind: { ...mind, tasks: mind.tasks.map((task) => task.id === next.id ? { ...task, state: 'running' } : task), stepsLeft: mind.stepsLeft - 1 } });
+    const generation = view.generation;
     window.setTimeout(() => {
-      const current = view.mind!;
+      if (view.generation !== generation || !view.mind) return;
+      const current = view.mind;
       const followUp = next.goal.startsWith('Research topic: ') && !current.held && !view.live?.working && !view.voice;
       publish({
         ...(followUp ? { reply: [view.revision + 1, `I left a preview note on ${next.goal.slice('Research topic: '.length)} in Research results.`] as View['reply'] } : {}),
@@ -104,6 +123,16 @@ function preview(): Transport {
   }
   return {
     subscribe(fn) { update = fn; update(view); return Promise.resolve(() => {}); },
+    async changeChat(generation, change) {
+      if (generation !== view.generation) throw new Error('The Companion chat changed');
+      const catalog = changePreviewCompanionChats(view.chats!, change);
+      localStorage.setItem(catalogKey, JSON.stringify(catalog));
+      if (catalog.selected === view.chats!.selected) { publish({ chats: catalog }); return; }
+      stopAll();
+      pendingAnswer = '';
+      voiceImageIds = [];
+      publish({ chats: catalog, generation: generation + 1, reply: replyFor(catalog.selected), notice: null, live: idle, mind: null, voice: null });
+    },
     async send(_generation, text, images) {
       if (view.live?.working || view.voice) throw new Error('Wait for the Companion chat to finish first');
       stopAll();
@@ -178,6 +207,10 @@ function preview(): Transport {
         return;
       }
       stopAll();
+      if (wakeWord) {
+        publish({ voice: wakeLabel, live: { ...idle, wakeWord } });
+        return;
+      }
       publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
       later(500, () => publish({ live: { ...idle, working: true, activity: 'Hearing you…' } }));
       later(1200, () => publish({ voice: 'Processing voice message', live: { ...idle, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
@@ -216,4 +249,5 @@ function preview(): Transport {
   };
 }
 
-if (isTauri() || import.meta.env.DEV) createApp(Widget, { transport: isTauri() ? native : preview() }).mount('#app');
+const browserPreview = import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
+if (isTauri() || import.meta.env.DEV) createApp(Widget, { transport: isTauri() && !browserPreview ? native : preview() }).mount('#app');

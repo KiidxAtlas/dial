@@ -19,8 +19,12 @@ const naming = ref<{ id: string | null; before: string } | null>(null);
 const field = ref<HTMLInputElement | null>(null);
 const busy = ref(false);
 
+/** What had focus before the name field took it. */
+let opener: HTMLElement | null = null;
+
 async function startNaming(id: string | null = null, before = "") {
   open.value = true;
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   naming.value = { id, before };
   await nextTick();
   field.value?.focus();
@@ -58,6 +62,11 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     cancelNaming();
+    // Esc removes the focused field; put the focus back instead of leaving it nowhere.
+    const back = opener;
+    void nextTick(() => {
+      if (document.activeElement === document.body && back?.isConnected) back.focus();
+    });
   }
 }
 
@@ -137,13 +146,13 @@ function menu(event: MouseEvent, t: Summary) {
   height: 24px;
   /* The heading text lines up with the Pinned and Recents labels (10px in); the fold chevron
      follows the word instead of pushing it right. */
-  padding: 0 4px 0 10px;
+  padding: 0 var(--space-xs) 0 var(--space-sm-md);
 }
 .fold {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   height: 24px;
   text-align: left;
 }
@@ -175,11 +184,11 @@ function menu(event: MouseEvent, t: Summary) {
   gap: 9px;
   height: 30px;
   flex: none;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   text-align: left;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .row:hover {
   background: var(--hover);
@@ -209,6 +218,9 @@ function menu(event: MouseEvent, t: Summary) {
 }
 .naming {
   background: var(--hover);
+}
+.naming:focus-within {
+  box-shadow: inset 0 0 0 1px var(--focus-border);
 }
 .name-field {
   flex: 1;

@@ -76,8 +76,8 @@ async function apply() {
 </template>
 
 <style scoped>
-.trigger { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.trigger { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 .trigger input { width: 112px; }
 .trigger small { flex-basis: 100%; }
-.s-note { margin-block: 6px 0; }
+.s-note { margin-block: var(--space-xs-sm) 0; }
 </style>

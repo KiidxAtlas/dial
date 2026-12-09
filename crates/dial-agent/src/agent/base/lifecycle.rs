@@ -15,7 +15,7 @@ fn capability_prose(offered: &[String], discoverable: &[(String, String)]) -> St
     // Offered web tools are used directly; only loadable ones need loading first, so the model is
     // never told to rediscover a tool already in its schema.
     let offered_tool = |name: &str| offered.iter().any(|tool| tool.as_str() == name);
-    let (ready, loadable): (Vec<&str>, Vec<&str>) = ["web_search", "web_fetch"]
+    let (ready, loadable): (Vec<&str>, Vec<&str>) = ["web_search"]
         .into_iter()
         .filter(|tool| available(tool))
         .partition(|tool| offered_tool(tool));
@@ -588,7 +588,7 @@ impl<'a> Agent<'a> {
             layout: None,
             session: Session::ephemeral(),
             workspace,
-            ext: Registry::new(),
+            ext: Registry::new().with_shell_backend(config.shell.backend),
             background_notices: Vec::new(),
             exit_bound_jobs_noticed: Default::default(),
             unattended_wait_noticed: Default::default(),
@@ -994,7 +994,6 @@ impl<'a> Agent<'a> {
         if let Some(instruction) = self.external_thinking_instruction() {
             lines.push(instruction.to_owned());
         }
-        let stable = self.stable_tool_offer() && self.parts.system_template.is_none();
         if !self.hermetic {
             let rw_roots = self.workspace.additional_roots();
             if !rw_roots.is_empty() {
@@ -1033,13 +1032,13 @@ impl<'a> Agent<'a> {
             if !self.image_input_supported {
                 lines.push("Model cannot read image inputs; don't rely on screenshots or image inspection.".to_owned());
             }
-            if !stable && let Some(servers) = self.ext.mcp_connecting() {
+            if let Some(servers) = self.ext.mcp_connecting() {
                 lines.push(format!(
                     "MCP connecting: {}. `tools` action=discover and `mcp` action=list wait for this inventory.",
                     servers.join(", ")
                 ));
             }
-            if !stable && let Some(servers) = self.ext.mcp_unavailable() {
+            if let Some(servers) = self.ext.mcp_unavailable() {
                 lines.push(format!(
                     "MCP unavailable: {}. Check `mcp` action=list when available before relying on these tools.",
                     servers.join(", ")

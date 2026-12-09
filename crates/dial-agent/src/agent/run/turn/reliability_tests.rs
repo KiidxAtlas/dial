@@ -2134,6 +2134,99 @@ fn companion_notice_offers_tools_keeps_data_literal_and_does_not_replace_user_in
 }
 
 #[test]
+fn companion_notice_is_model_input_but_not_a_user_entry_even_after_resume() {
+    use crate::storage::session::Session;
+
+    let typed = "Give one short, natural first-person sentence, exactly as typed.  ";
+    let notice = "Give one short, natural first-person sentence about fixturedelegationdata.";
+    let answer = "I finished checking the fixture.";
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        response("Ready.", None),
+        response(answer, None),
+    ]);
+    with_agent("[compaction]\nenabled=false\n", |agent| {
+        connect(agent, &server.url);
+        agent.turn(typed, &mut NullUi).unwrap();
+        let turns = agent.session.branchable_user_messages();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].1, typed);
+        let mut cursor = crate::storage::session::MessageCursor::default();
+        assert!(agent.session.client_message_delta(&mut cursor).reset);
+
+        let report = agent.turn_companion_notice(notice, &mut NullUi).unwrap();
+        assert_eq!(report.text, answer);
+
+        let delta = agent.session.client_message_delta(&mut cursor);
+        assert!(!delta.reset);
+        assert!(
+            delta
+                .messages
+                .iter()
+                .all(|m| !matches!(m["role"].as_str(), Some("user" | "dial_turn_files")))
+        );
+        assert!(
+            delta
+                .messages
+                .iter()
+                .any(|m| m["role"] == "assistant" && m["content"] == answer)
+        );
+
+        let check = |session: &Session| {
+            let messages = session.client_messages();
+            let users: Vec<_> = messages
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .map(|m| m["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(users, [typed]);
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| m["role"] == "assistant" && m["content"] == answer)
+            );
+            assert_eq!(session.branchable_user_messages(), turns);
+            let recorded = session.recorded_turns(10);
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, turns[0].0);
+        };
+        check(&agent.session);
+        let layout = agent.layout.as_ref().unwrap();
+        let path = agent.session.path().unwrap().to_owned();
+        check(&Session::read(&path).unwrap());
+        assert!(
+            Session::search(layout, "fixturedelegationdata", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !Session::search(layout, "finished checking", 10)
+                .unwrap()
+                .is_empty()
+        );
+        let export = agent.session.export_text(layout, false).unwrap();
+        assert!(!export.contains(notice) && export.contains(answer));
+        assert!(
+            agent
+                .session
+                .fork_before_prompt(layout, 1, 1, |m| m["content"] == notice)
+                .unwrap()
+                .is_none()
+        );
+
+        drop(std::mem::replace(&mut agent.session, Session::ephemeral()));
+        let mut reopened = Session::open(&path).unwrap();
+        check(&reopened);
+        assert_eq!(reopened.rewind_checkpoint_turns(1).unwrap().len(), 2);
+        assert!(reopened.rewind(1).unwrap() > 0);
+        assert!(reopened.branchable_user_messages().is_empty());
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 2);
+    assert!(mentions(&requests[1], notice));
+    assert!(!requests[1].to_string().contains("dial_companion_notice"));
+}
+
+#[test]
 fn companion_notice_respects_unlimited_max_steps_after_a_tool_call() {
     let server = llm::fake::serve(vec![
         response("", Some(("read", json!({"path":"status.txt"})))),
@@ -2580,7 +2673,8 @@ fn file_handles_are_projected_for_the_model_but_expanded_for_approval_and_ui() {
         response("Done.", None),
     ]);
     with_agent(
-        "approval='ask'\n[compaction]\nenabled=false\n[verification]\nenabled=false\n[checkpoint]\nenabled=false\n[harness]\nedit_mode='hashline'\n",
+        // Handles are projected only off the local profile; local models see literal paths.
+        "approval='ask'\n[compaction]\nenabled=false\n[verification]\nenabled=false\n[checkpoint]\nenabled=false\n[harness]\nedit_mode='hashline'\n[assistance.local]\nenabled=false\n",
         |agent| {
             connect(agent, &server.url);
             std::fs::create_dir_all(agent.workspace.root().join("deep/project/module")).unwrap();

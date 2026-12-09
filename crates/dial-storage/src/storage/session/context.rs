@@ -442,7 +442,10 @@ impl Session {
         let mut cursor = boundary_pos;
         let mut targets = Vec::new();
         for (visible_pos, message) in bootstrap.iter().enumerate().rev() {
-            if message["role"] != "user" || message["dial_context_rollover"] == true {
+            if message["role"] != "user"
+                || message["dial_context_rollover"] == true
+                || is_companion_notice(message)
+            {
                 continue;
             }
             if let Some(pos) = self.active.branch[..cursor].iter().rposition(|&i| {
@@ -460,7 +463,7 @@ impl Session {
         }
         targets.reverse();
         for (visible_pos, &i) in self.active.messages.iter().enumerate() {
-            if matches!(&self.entries[i].kind, Kind::Message(message) if message["role"] == "user")
+            if matches!(&self.entries[i].kind, Kind::Message(message) if role_of(message) == "user" && !is_companion_notice(message))
             {
                 targets.push((self.entries[i].id.as_str(), bootstrap.len() + visible_pos));
             }

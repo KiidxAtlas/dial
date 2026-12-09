@@ -21,6 +21,15 @@ pub enum SttBackend {
 
 /// Pick the configured backend, or in `auto` the first available local one, then OpenAI.
 pub fn resolve_backend(env: &VoiceEnv) -> Result<SttBackend> {
+    resolve(env, true)
+}
+
+/// Resolve a local recognizer without consulting remote credentials or falling back to an API.
+pub(super) fn resolve_local_backend(env: &VoiceEnv) -> Result<SttBackend> {
+    resolve(env, false)
+}
+
+fn resolve(env: &VoiceEnv, allow_remote: bool) -> Result<SttBackend> {
     let stt = &env.voice.stt;
     let whisper_cpp = || -> Result<SttBackend> {
         let model = stt
@@ -52,6 +61,9 @@ pub fn resolve_backend(env: &VoiceEnv) -> Result<SttBackend> {
     match stt.backend {
         SttBackendChoice::WhisperCpp => whisper_cpp(),
         SttBackendChoice::MlxWhisper => mlx(),
+        SttBackendChoice::Openai if !allow_remote => {
+            bail!("wake-word standby requires local whisper.cpp or MLX Whisper recognition")
+        }
         SttBackendChoice::Openai => {
             env.openai_key()?;
             Ok(SttBackend::OpenAi)
@@ -65,8 +77,11 @@ pub fn resolve_backend(env: &VoiceEnv) -> Result<SttBackend> {
             {
                 return Ok(backend);
             }
-            if env.openai_available() {
+            if allow_remote && env.openai_available() {
                 return Ok(SttBackend::OpenAi);
+            }
+            if !allow_remote {
+                bail!("wake-word standby requires local whisper.cpp or MLX Whisper recognition");
             }
             bail!(
                 "no speech-to-text backend: set voice.stt.whisper_cpp_model for whisper.cpp, install mlx-whisper (Apple Silicon), or provide an OpenAI API key"

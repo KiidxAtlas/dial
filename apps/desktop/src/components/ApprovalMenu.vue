@@ -62,14 +62,14 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
 .trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   height: 28px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .trigger:hover:not(:disabled) {
   background: var(--hover);
@@ -89,9 +89,9 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
   position: absolute;
   left: 0;
   bottom: calc(100% + var(--pop-gap));
-  z-index: 30;
+  z-index: var(--z-popover);
   width: 300px;
-  padding: 6px;
+  padding: var(--space-xs-sm);
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
@@ -128,8 +128,8 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
 .pop-enter-active,
 .pop-leave-active {
   transition:
-    opacity 140ms var(--ease),
-    transform 140ms var(--ease);
+    opacity var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--ease);
 }
 .pop-enter-from,
 .pop-leave-to {

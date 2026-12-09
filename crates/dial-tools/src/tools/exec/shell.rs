@@ -383,8 +383,9 @@ fn created_entries_note(before: Option<&DirectoryEntries>, dir: &Path) -> Option
     }
     if !lost.is_empty() {
         // A copy exists only when input preservation retained one; that path adds its own
-        // `input_evidence_changed` notice naming the artifacts. Never imply a copy otherwise.
-        note.push_str(&format!("[working-directory inputs changed: {}. Dial kept a copy only if an input_evidence_changed notice names its artifact; then restore exact bytes in eval with dial.writeBytes(path, dial.readBytes(artifact)). Otherwise the original bytes are gone: do not search for copies or invent lost data.]\n", lost.iter().take(10).cloned().collect::<Vec<_>>().join("; ")));
+        // `input_evidence_changed` notice naming the artifacts. Never imply a copy otherwise,
+        // and never prescribe an unoffered tool or alarm over intentional scratch cleanup.
+        note.push_str(&format!("[working-directory files removed or shrank: {}. Ignore if you intentionally removed or replaced a temporary/output file. For original task inputs, Dial kept a copy only if an input_evidence_changed notice names its artifact; follow that notice to restore exact bytes. Otherwise the original bytes are gone: do not search for copies or invent lost data.]\n", lost.iter().take(10).cloned().collect::<Vec<_>>().join("; ")));
     }
     (!note.is_empty()).then_some(note)
 }
@@ -1326,7 +1327,7 @@ fn with_bash_interceptor(
                 offered,
                 loadable,
                 command,
-                &|path| ws.resolve(path).is_ok(),
+                &|path| ws.resolve_read(path).is_ok(),
             ) {
                 Some(Verdict::Block(message)) => {
                     return Ok(ToolOutput::err(message)
@@ -1428,7 +1429,7 @@ pub fn strip_advisory_hint(ws: &Workspace, command: &str, output: &mut ToolOutpu
             &offered,
             &loadable,
             command,
-            &|path| ws.resolve(path).is_ok(),
+            &|path| ws.resolve_read(path).is_ok(),
         ) {
             Some(Verdict::Hint(line)) => Some(line),
             Some(Verdict::Block(_)) => None,
@@ -1446,8 +1447,20 @@ pub(super) fn bash_tool_pty(
     args: &Value,
     start: impl FnOnce(&Value) -> ToolOutput,
 ) -> Result<ToolOutput, String> {
-    for field in ["session", "timeout", "idle_timeout"] {
-        if args.get(field).is_some_and(|value| !value.is_null()) {
+    for field in [
+        "session",
+        "timeout",
+        "idle_timeout",
+        "check",
+        "check_paths",
+        "expected_exit_codes",
+        "output",
+        "trace",
+    ] {
+        if args
+            .get(field)
+            .is_some_and(|value| !value.is_null() && value != &serde_json::json!(false))
+        {
             return Err(format!(
                 "shell.run with pty=true does not accept {field}; it starts a managed terminal immediately. Use `jobs` with action=input, output, wait, resize or kill."
             ));
@@ -1479,7 +1492,7 @@ pub(super) fn bash_tool_pty(
                 .process_outcome()
                 .is_some_and(|process| process.exit_code.is_some() || process.signal.is_some())
             {
-                output.text.push_str("\nPTY running; this is not command completion. Use the job name for bg input, output, wait, resize or kill. Do independent work first.");
+                output.text.push_str("\nPTY running; this is not command completion. Use the job name with `jobs` action=input, output, wait, resize or kill. Do independent work first.");
             }
         }
         Ok(output)
@@ -2035,6 +2048,39 @@ pub(super) fn shell_command_fenced(
     bundle: Option<&crate::setup::deps::bundled_python::Runtime>,
 ) -> Result<std::process::Command, String> {
     shell_command_with_state(ws, script, cwd, None, None, true, bundle)
+}
+
+/// Whether approval may use the Bash parser for this trusted backend selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellPolicy {
+    Bash,
+    Opaque,
+}
+
+impl ShellPolicy {
+    pub fn for_backend(backend: ShellBackend) -> Self {
+        Self::for_build(backend, cfg!(feature = "embedded-shell"), cfg!(windows))
+    }
+
+    fn for_build(backend: ShellBackend, embedded_built: bool, windows: bool) -> Self {
+        match backend {
+            ShellBackend::PowerShell => Self::Opaque,
+            // Do not probe for Git Bash here: it could disappear before `resolve_runner` is
+            // called at launch. A slim Windows build can opt in to Bash policy via `system`.
+            ShellBackend::Auto if windows && !embedded_built => Self::Opaque,
+            ShellBackend::Auto
+            | ShellBackend::System
+            | ShellBackend::Embedded
+            | ShellBackend::InProcess => Self::Bash,
+        }
+    }
+}
+
+impl Workspace {
+    /// Classify the same backend setting the launcher will use, without relying on discovery.
+    pub fn shell_policy(&self) -> ShellPolicy {
+        ShellPolicy::for_backend(self.shell_backend)
+    }
 }
 
 /// Which program runs a `bash` command.

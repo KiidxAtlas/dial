@@ -972,7 +972,12 @@ fn mistralrs_args(
     gguf: Option<&Path>,
     port: u16,
 ) -> anyhow::Result<Vec<std::ffi::OsString>> {
-    let mut args: Vec<std::ffi::OsString> = vec!["--port".into(), port.to_string().into()];
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--serve-ip".into(),
+        "127.0.0.1".into(),
+        "--port".into(),
+        port.to_string().into(),
+    ];
     if let Some(file) = gguf {
         let dir = file
             .parent()

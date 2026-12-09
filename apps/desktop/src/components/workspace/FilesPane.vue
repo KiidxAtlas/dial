@@ -498,13 +498,13 @@ onMounted(() => {
         <button class="icon-btn contents" :class="{ on: contentMode }" :aria-pressed="contentMode" :title="contentMode ? 'Searching file contents; click to search file names' : 'Searching file names; click to search file contents'" @click="toggleContent">
           {{ contentMode ? "Contents" : "Names" }}
         </button>
-        <button class="icon-btn" :class="{ on: showIgnored }" :aria-pressed="showIgnored" :title="showIgnored ? 'Hide files .gitignore excludes' : 'Show files .gitignore excludes'" @click="toggleIgnored">
+        <button class="icon-btn" :class="{ on: showIgnored }" :aria-pressed="showIgnored" :title="showIgnored ? 'Hide files .gitignore excludes' : 'Show files .gitignore excludes'" aria-label="Show files .gitignore excludes" @click="toggleIgnored">
           <Icon name="files" :size="14" />
         </button>
         <button class="icon-btn" title="New file" aria-label="New file" @click="newFileMenu($event)">
           <Icon name="plus" :size="14" />
         </button>
-        <button class="icon-btn" title="Refresh" @click="refresh">
+        <button class="icon-btn" title="Refresh" aria-label="Refresh files" @click="refresh">
           <Icon name="refresh" :size="14" />
         </button>
       </div>
@@ -576,16 +576,16 @@ onMounted(() => {
             <button class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Cancel</button>
             <button class="btn" :disabled="!dirty || saving" @click="saveEdit">{{ saving ? "Saving…" : "Save" }}</button>
           </template>
-          <button class="icon-btn" title="Mention in prompt" @click="addToPrompt(mention(file.path))">
+          <button class="icon-btn" title="Mention in prompt" aria-label="Mention in prompt" @click="addToPrompt(mention(file.path))">
             <Icon name="chat" :size="14" />
           </button>
-          <button v-if="marker(file.path, false)" class="icon-btn" title="Show changes" @click="showChanges(file.path)">
+          <button v-if="marker(file.path, false)" class="icon-btn" title="Show changes" aria-label="Show changes" @click="showChanges(file.path)">
             <Icon name="diff" :size="14" />
           </button>
-          <button class="icon-btn" title="Open in editor (the system's default app)" @click="openInEditor(file.path)">
+          <button class="icon-btn" title="Open in editor (the system's default app)" aria-label="Open in editor" @click="openInEditor(file.path)">
             <Icon name="external" :size="14" />
           </button>
-          <button class="icon-btn" title="Show in file manager" @click="fileActions.reveal(absolute(file.path))">
+          <button class="icon-btn" title="Show in file manager" aria-label="Show in file manager" @click="fileActions.reveal(absolute(file.path))">
             <Icon name="folder" :size="14" />
           </button>
           <button class="icon-btn" title="Close the file" aria-label="Close the file" @click="closeFile()">
@@ -643,7 +643,7 @@ onMounted(() => {
 .git {
   flex: none;
   margin-left: auto;
-  padding-left: 4px;
+  padding-left: var(--space-xs);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--warning);
@@ -665,7 +665,7 @@ onMounted(() => {
 }
 .icon-btn.contents {
   width: auto;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   font-size: var(--text-xs);
   font-weight: 500;
 }
@@ -690,7 +690,7 @@ onMounted(() => {
   font-size: var(--text-xs);
 }
 .viewer.reader { padding: 0; border: 0; }
-.reader-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-bottom: 8px; font-size: var(--text-sm); }
+.reader-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); padding-bottom: var(--space-sm); font-size: var(--text-sm); }
 .tree {
   max-width: 70%;
   min-width: 140px;
@@ -706,14 +706,14 @@ onMounted(() => {
 .tree-head {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding-bottom: 6px;
+  gap: var(--space-xs);
+  padding-bottom: var(--space-xs-sm);
 }
 .filter {
   flex: 1;
   min-width: 0;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -735,7 +735,7 @@ onMounted(() => {
   gap: 5px;
   width: 100%;
   height: 24px;
-  padding-right: 6px;
+  padding-right: var(--space-xs-sm);
   border-radius: 5px;
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -763,13 +763,13 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding-left: 10px;
+  padding-left: var(--space-sm-md);
 }
 .viewer-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-bottom: 6px;
+  gap: var(--space-xs-sm);
+  padding-bottom: var(--space-xs-sm);
   font-size: var(--text-sm);
 }
 .viewer-head .mono {
@@ -791,7 +791,7 @@ onMounted(() => {
   resize: none;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 10px 12px;
+  padding: var(--space-sm-md) var(--space-md);
   background: var(--surface);
   color: var(--text);
   font-size: var(--text-sm);
@@ -806,7 +806,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   margin-top: var(--space-xl);
   text-align: center;
 }
@@ -825,6 +825,6 @@ onMounted(() => {
   color: var(--accent, var(--text-muted));
 }
 .pad {
-  padding: 6px;
+  padding: var(--space-xs-sm);
 }
 </style>

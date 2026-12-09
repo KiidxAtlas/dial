@@ -40,14 +40,14 @@ function focusPanel() {
 </template>
 
 <style scoped>
-.body { padding: 6px 16px 16px; }
+.body { padding: var(--space-xs-sm) var(--space-lg) var(--space-lg); }
 .body:focus-visible { outline-offset: -3px; }
 .text { color: var(--text-muted); }
-.choices { display: grid; gap: 6px; margin-top: 14px; }
-.nav { display: flex; justify-content: space-between; padding: 4px 8px; border-top: 1px solid var(--border); font: var(--text-xs) / 1.4 var(--font-mono); }
+.choices { display: grid; gap: var(--space-xs-sm); margin-top: var(--space-md-lg); }
+.nav { display: flex; justify-content: space-between; padding: var(--space-xs) var(--space-sm); border-top: 1px solid var(--border); font: var(--text-xs) / 1.4 var(--font-mono); }
 .nav button { padding: 5px 8px; border-radius: var(--radius-sm); color: var(--text-faint); }
 .nav button:hover { background: var(--hover); color: var(--accent); }
-.swap-enter-active, .swap-leave-active { transition: opacity 0.16s var(--ease), transform 0.16s var(--ease); }
+.swap-enter-active, .swap-leave-active { transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease); }
 .swap-enter-from { opacity: 0; transform: translateY(4px); }
 .swap-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .swap-enter-active, .swap-leave-active { transition: none; } }

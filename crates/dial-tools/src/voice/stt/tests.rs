@@ -100,6 +100,33 @@ fn explicit_backends_report_missing_prerequisites() {
 }
 
 #[test]
+fn standby_never_uses_or_falls_back_to_remote_recognition() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = VoiceEnv {
+        user_dir: dir.path().to_owned(),
+        ..VoiceEnv::default()
+    };
+    env.voice.openai.base_url = "https://audio-wake-test.example/v1".into();
+    crate::llm::catalog::save_credential(
+        &env.user_dir,
+        &env.voice.openai.base_url,
+        "unused-test-key",
+    )
+    .unwrap();
+    env.voice.stt.mlx_whisper_program = dir.path().join("missing");
+    for backend in [SttBackendChoice::Auto, SttBackendChoice::Openai] {
+        env.voice.stt.backend = backend;
+        assert_eq!(resolve_backend(&env).unwrap(), SttBackend::OpenAi);
+        assert!(
+            resolve_local_backend(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("local")
+        );
+    }
+}
+
+#[test]
 fn timeline_uses_backend_offsets_and_never_invents_speakers() {
     let segments = parse_timeline(
         br#"{"transcription":[{"offsets":{"from":100,"to":700},"text":" hello "}]}"#,

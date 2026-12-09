@@ -110,32 +110,32 @@ const title = computed(() => {
 .context-control { display: flex; }
 .context-panel {
   position: absolute;
-  z-index: 30;
+  z-index: var(--z-popover);
   right: 0;
   bottom: calc(100% + var(--pop-gap));
   width: min(390px, 100%);
   max-height: 60vh;
   overflow-y: auto;
-  padding: 14px;
+  padding: var(--space-md-lg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   cursor: default;
 }
-.context-panel header { display: grid; gap: 4px; }
+.context-panel header { display: grid; gap: var(--space-xs); }
 .context-panel header span, .context-panel p { color: var(--text-muted); font-size: var(--text-sm); }
 .context-panel .mismatch { color: var(--warning); font-size: var(--text-xs); }
 .context-panel .faint-note { color: var(--text-faint); font-size: var(--text-xs); }
-.context-panel :deep(.s-row) { flex-direction: column; align-items: stretch; gap: 7px; padding: 10px 0; border-top: 1px solid var(--border); }
+.context-panel :deep(.s-row) { flex-direction: column; align-items: stretch; gap: 7px; padding: var(--space-sm-md) 0; border-top: 1px solid var(--border); }
 .context-panel :deep(.s-control) { max-width: none; justify-content: flex-start; flex-wrap: wrap; }
-.context-panel .btn { margin-top: 6px; }
+.context-panel .btn { margin-top: var(--space-xs-sm); }
 .meter {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 6px;
+  height: 28px;
+  padding: 0 var(--space-xs-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   color: var(--text-faint);

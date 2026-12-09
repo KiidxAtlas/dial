@@ -153,18 +153,21 @@ fn load(ws: &Workspace, input: &str) -> Result<Loaded, String> {
     {
         return Err("notebook path must end in .ipynb".into());
     }
-    // Reject lexical symlinks as well as descriptor-level substitutions.
-    let lexical = if std::path::Path::new(input).is_absolute() {
-        PathBuf::from(input)
+    // Reject lexical symlinks under whichever workspace root owns the resolved target,
+    // while supporting `@fN`, `~`, `$TMPDIR`, and attached additional roots.
+    let expanded = ws.expand_file_handle(input)?;
+    let root = ws.root_containing(&path).unwrap_or_else(|| ws.root());
+    let lexical = if std::path::Path::new(&expanded).is_absolute() {
+        PathBuf::from(&expanded)
     } else {
-        ws.root().join(input)
+        ws.root().join(&expanded)
     };
-    let mut check = ws.root().to_path_buf();
-    for c in lexical
-        .strip_prefix(ws.root())
-        .map_err(|_| "outside workspace")?
-        .components()
-    {
+    let relative = lexical
+        .strip_prefix(root)
+        .or_else(|_| path.strip_prefix(root))
+        .map_err(|_| "outside workspace")?;
+    let mut check = root.to_path_buf();
+    for c in relative.components() {
         match c {
             Component::Normal(n) => {
                 check.push(n);

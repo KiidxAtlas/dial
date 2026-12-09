@@ -56,6 +56,9 @@ fn open_index(layout: &Layout) -> Result<Connection> {
 /// What of a message is searchable: user/assistant text plus the names of tools the assistant called,
 /// and short tool results.
 fn index_text(message: &Value) -> Option<(&str, String)> {
+    if is_companion_notice(message) {
+        return None;
+    }
     let role = role_of(message);
     let mut text = content_text(message);
     match role {

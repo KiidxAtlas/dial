@@ -29,11 +29,11 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 </template>
 
 <style scoped>
-.files { display: flex; flex-wrap: wrap; gap: 6px; }
+.files { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .file {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   max-width: 260px;
   height: 24px;
   padding: 0 9px 0 7px;
@@ -42,7 +42,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
   color: var(--text-muted);
   background: var(--glass-soft, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
-  transition: background 140ms var(--ease), color 140ms var(--ease), box-shadow 140ms var(--ease);
+  transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .file:hover { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .file.settled { opacity: 0.6; }

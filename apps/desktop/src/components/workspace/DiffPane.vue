@@ -388,8 +388,8 @@ function more(event: MouseEvent) {
 .head {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding-bottom: 8px;
+  gap: var(--space-xs);
+  padding-bottom: var(--space-sm);
   font-size: var(--text-sm);
 }
 .head .mono {
@@ -413,7 +413,7 @@ function more(event: MouseEvent) {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  padding: 12px 10px;
+  padding: var(--space-md) var(--space-sm-md);
 }
 .skeleton span {
   height: 8px;
@@ -446,7 +446,7 @@ function more(event: MouseEvent) {
   display: grid;
   grid-template-columns: 5ch 5ch auto;
   white-space: pre;
-  padding-right: 10px;
+  padding-right: var(--space-sm-md);
   min-width: max-content;
 }
 .line-no {
@@ -477,26 +477,26 @@ function more(event: MouseEvent) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px;
+  gap: var(--space-xs-sm);
+  padding: var(--space-xs) var(--space-sm);
   position: sticky;
   left: 0;
   color: var(--info);
   background: color-mix(in srgb, var(--info) 9%, transparent);
   border-block: 1px solid color-mix(in srgb, var(--info) 18%, transparent);
 }
-.hunk-actions { display: flex; gap: 4px; flex: none; }
+.hunk-actions { display: flex; gap: var(--space-xs); flex: none; }
 .scope-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding-bottom: 6px;
+  gap: var(--space-xs-sm);
+  padding-bottom: var(--space-xs-sm);
 }
 .scopes {
   display: inline-flex;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--space-xxs);
+  padding: var(--space-xxs);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -518,7 +518,7 @@ function more(event: MouseEvent) {
 }
 .note {
   margin: 0;
-  padding: 0 4px;
+  padding: 0 var(--space-xs);
   font-family: var(--font-ui);
   font-size: var(--text-xs);
   color: var(--text-faint);
@@ -528,8 +528,8 @@ function more(event: MouseEvent) {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
   padding: 7px 10px;
   border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
   border-radius: var(--radius-sm);
@@ -543,13 +543,13 @@ function more(event: MouseEvent) {
 .conflict-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 .empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-xxs);
   margin-top: var(--space-xl);
   text-align: center;
 }

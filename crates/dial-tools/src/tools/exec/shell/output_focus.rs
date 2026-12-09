@@ -34,12 +34,15 @@ impl Focus {
         }
         let select = ["head", "tail", "pattern"]
             .into_iter()
-            .filter(|key| fields.contains_key(*key))
+            .filter(|key| fields.get(*key).is_some_and(|value| !value.is_null()))
             .collect::<Vec<_>>();
         let [mode] = select.as_slice() else {
             return Err("output needs exactly one of head, tail or pattern".into());
         };
-        for key in fields.keys() {
+        for (key, value) in fields {
+            if value.is_null() {
+                continue;
+            }
             if key.as_str() != *mode
                 && !(*mode == "pattern" && matches!(key.as_str(), "context" | "limit"))
             {
@@ -47,13 +50,16 @@ impl Focus {
             }
         }
         let integer = |key, min, max, default| {
-            fields.get(key).map_or(Ok(default), |value| {
-                value
-                    .as_u64()
-                    .filter(|n| (min..=max).contains(n))
-                    .map(|n| n as usize)
-                    .ok_or_else(|| format!("output.{key} needs an integer in {min}..={max}"))
-            })
+            fields
+                .get(key)
+                .filter(|value| !value.is_null())
+                .map_or(Ok(default), |value| {
+                    value
+                        .as_u64()
+                        .filter(|n| (min..=max).contains(n))
+                        .map(|n| n as usize)
+                        .ok_or_else(|| format!("output.{key} needs an integer in {min}..={max}"))
+                })
         };
         Ok(Some(match *mode {
             "head" => Self::Head(integer("head", 1, 200, 0)?),

@@ -1,7 +1,6 @@
 use super::render::{self, PermissionOption};
 use super::{Chat, PERMISSION_CALL};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 fn chat(messages: Vec<Value>) -> Chat {
     Chat {
@@ -203,26 +202,76 @@ fn acp_progress_is_not_model_reasoning() {
     assert_eq!(turn.reasoning, "Considering options");
     assert_eq!(turn.text, "Done");
     assert!(
-        matches!(events.as_slice(), [super::StreamEvent::Reasoning(thought), super::StreamEvent::ProviderStatus(tool), super::StreamEvent::ProviderStatus(plan)] if thought == "Considering options" && tool.contains("Inspect file") && plan.contains("[agy] plan:"))
+        matches!(events.as_slice(), [super::StreamEvent::Reasoning(thought), super::StreamEvent::ProviderTool(tool), super::StreamEvent::ProviderStatus(plan)] if thought == "Considering options" && tool.summary == "Inspect file" && tool.result.is_none() && plan.contains("[agy] plan:"))
     );
 }
 
 #[test]
-fn tool_activity_reports_start_and_finish_once() {
-    let mut titles = HashMap::new();
-    let start = json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Run tests", "status": "pending"});
+fn tool_updates_become_one_row_that_settles_once() {
+    let mut tools = Vec::new();
+    let start = json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Run tests",
+        "kind": "execute", "status": "pending", "rawInput": {"command": "cargo test"}});
     let running =
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "in_progress"});
-    let done =
-        json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"});
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "ok: 3 passed"}}]});
+    let started = render::tool_update(&mut tools, &start).unwrap();
     assert_eq!(
-        render::tool_activity(&mut titles, &start).as_deref(),
-        Some("\n[agy] ▸ Run tests\n")
+        (started.name.as_str(), started.summary.as_str()),
+        ("bash", "Run tests")
     );
-    assert_eq!(render::tool_activity(&mut titles, &running), None);
     assert_eq!(
-        render::tool_activity(&mut titles, &done).as_deref(),
-        Some("[agy] ✓ Run tests\n")
+        started.arguments,
+        json!({"input": {"command": "cargo test"}})
+    );
+    assert!(started.result.is_none());
+    assert_eq!(render::tool_update(&mut tools, &running), None);
+    let settled = render::tool_update(&mut tools, &done).unwrap();
+    let result = settled.result.unwrap();
+    assert_eq!(
+        (result.text.as_str(), result.is_error),
+        ("ok: 3 passed", false)
+    );
+    assert_eq!(render::tool_update(&mut tools, &done), None);
+    assert_eq!(tools.len(), 1);
+
+    // A tool first seen already failed settles at once; a diff becomes readable text.
+    let failed = json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "File a.txt",
+        "kind": "edit", "status": "failed", "locations": [{"path": "/w/a.txt"}],
+        "content": [{"type": "diff", "path": "/w/a.txt", "oldText": "x", "newText": "y"}]});
+    let tool = render::tool_update(&mut tools, &failed).unwrap();
+    assert_eq!(tool.name, "edit");
+    assert_eq!(tool.arguments, json!({"paths": ["/w/a.txt"]}));
+    let result = tool.result.unwrap();
+    assert_eq!(
+        (result.text.as_str(), result.is_error),
+        ("/w/a.txt\n-x\n+y", true)
+    );
+}
+
+#[test]
+fn finished_turn_records_its_tools_on_the_assistant_message() {
+    let mut tools = Vec::new();
+    render::tool_update(
+        &mut tools,
+        &json!({"sessionUpdate": "tool_call", "toolCallId": "a",
+        "title": "File a.rs", "kind": "read", "status": "completed"}),
+    );
+    let turn = super::Turn {
+        text: "Done".into(),
+        reasoning: String::new(),
+        tools,
+    };
+    let reply = super::finish(turn, &json!({"stopReason": "end_turn"}));
+    assert!(
+        reply.tool_calls.is_empty(),
+        "provider tools are never dispatched"
+    );
+    let message = crate::llm::assistant_message(&reply);
+    assert_eq!(
+        message["dial_provider_tools"],
+        json!([{"id": "a", "name": "read", "summary": "File a.rs", "arguments": {},
+            "text": "", "is_error": false}])
     );
 }
 

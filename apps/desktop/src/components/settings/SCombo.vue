@@ -203,7 +203,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 }
 .pop {
   position: absolute;
-  z-index: 30;
+  z-index: var(--z-popover);
   top: calc(100% + var(--pop-gap));
   right: 0;
   width: 340px;
@@ -215,8 +215,8 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 .find {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+  gap: var(--space-sm);
+  padding: 0 var(--space-md);
   height: 38px;
   border-bottom: 1px solid var(--border);
   color: var(--text-faint);
@@ -234,10 +234,10 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 .list {
   max-height: 300px;
   overflow-y: auto;
-  padding: 4px;
+  padding: var(--space-xs);
 }
 .heading {
-  padding: 8px 8px 4px;
+  padding: var(--space-sm) var(--space-sm) var(--space-xs);
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
@@ -245,9 +245,9 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 .heading.fold {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   width: 100%;
-  padding: 6px 8px;
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: 6px;
   text-align: left;
 }
@@ -262,10 +262,10 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 .opt {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   width: 100%;
   min-height: var(--control-height);
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: 6px;
   font-size: var(--text-base);
   color: var(--text);
@@ -294,7 +294,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 }
 .none {
   margin: 0;
-  padding: 10px 8px;
+  padding: var(--space-sm-md) var(--space-sm);
   font-size: 12px;
   color: var(--text-faint);
 }

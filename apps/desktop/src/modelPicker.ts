@@ -4,6 +4,7 @@ import type { ListedRoleModel, Selection } from "./roles";
 export const DEFAULT_INLINE_LIMIT = 12;
 
 export type PickerFilter = "all" | "on-device" | (string & {});
+export type PickerSort = "grouped" | "newest";
 
 export interface PickerGroup {
   title: string;
@@ -67,6 +68,7 @@ export function pickerProviders(models: ModelOption[]): PickerProvider[] {
 export interface BuildGroupsOptions {
   query: string;
   filter: PickerFilter;
+  sort?: PickerSort;
   expandedProviders?: ReadonlySet<string>;
   isCurrent: (m: ModelOption) => boolean;
   inlineLimit?: number;
@@ -94,6 +96,24 @@ export function buildPickerGroups(
     const text = `${m.label} ${m.modelId} ${m.provider} ${(m as RolePickerOption).routeLabel ?? ''}`.toLowerCase();
     return words.every((w) => text.includes(w));
   };
+
+  if (options.sort === "newest") {
+    const dated: { model: ModelOption; date: number }[] = [];
+    const undated: ModelOption[] = [];
+    for (const m of models) {
+      if (!matches(m)) continue;
+      const local = isOnDeviceModel(m);
+      if (filter === "on-device" ? !local : filter !== "all" && (local || m.provider !== filter)) continue;
+      const date = m.createdAt ?? 0;
+      if (Number.isSafeInteger(date) && date > 0) dated.push({ model: m, date });
+      else undated.push(m);
+    }
+    dated.sort((a, b) => b.date - a.date);
+    const groups: PickerGroup[] = [];
+    if (dated.length) groups.push({ title: "Newest first", rows: dated.map(({ model }) => model), hiddenCount: 0 });
+    if (undated.length) groups.push({ title: "Date unavailable", rows: undated, hiddenCount: 0 });
+    return groups;
+  }
 
   if (filter === "on-device") {
     const rows = models.filter((m) => isOnDeviceModel(m) && matches(m));

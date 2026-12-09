@@ -14,37 +14,36 @@ import {
   APP_GUEST_TARGETS,
   GUEST_KEY_COMBOS,
   MAX_TYPED_TEXT,
-  appButton,
   comboInputs,
   textInputs,
   appHostApi,
   appRevealRequest,
   appRunnerApi,
   appRunnerMessage,
-  framePoint,
   fetchPreferredTarget,
   isGuestTarget,
   importProgressText,
   missingOf,
-  parseFramePacket,
   runTargetLabel,
   type AppController,
   type AppFrame,
-  type FramePacket,
   type AppGuestTarget,
   type AppImportProgress,
-  type AppInput,
   type AppRunInfo,
   type AppRunTarget,
   type AppRunnerEvent,
   type AppRunnerState,
-  type AppHostSetup,
   type AppVmMachine,
   type AppVmSshLink,
   type AppVmReadiness,
 } from "../../appRunner";
 import { openMenu, type MenuItem } from "../../ui";
+import { useGuestFrames } from "../../guestFrames";
+import { useGuestInput } from "../../guestInput";
+import { useHostSetup } from "../../hostSetup";
 import Icon from "../Icon.vue";
+import GuestMissing from "./GuestMissing.vue";
+import GuestStart from "./GuestStart.vue";
 import HostSetup from "./HostSetup.vue";
 import VmPicker from "./VmPicker.vue";
 import VmSshLink from "./VmSshLink.vue";
@@ -107,22 +106,27 @@ const chosen = ref(false);
 /** Where the backend's preferred guest answer stands: pending, applied (ready), or unknown (needs a choice). */
 const preference = ref<"pending" | "ready" | "unknown">("pending");
 const preferenceDetail = ref("");
-/** Live input waiting to be sent, oldest first. Moves (same buttons) and wheel turns collapse into the newest. */
-let queue: { event: AppInput; seq: number }[] = [];
-let sending = false;
-/** What this pane holds down in the guest, so leaving the screen lets go of it. */
-const heldKeys = new Set<string>();
-let heldButtons = 0;
-/** Wheel travel in CSS pixels not yet sent as a notch. */
-let wheelTravel = 0;
-/** The newest frame Dial has announced, and whether a pull of the bytes is running. */
-let wanted = 0;
-let pulling = false;
-/** The screen's pixels as last drawn: changed rectangles are written into it, then onto the canvas. */
-let picture: ImageData | null = null;
-
 const running = computed(() => run.value?.status === "running");
 const live = computed(() => run.value?.status === "starting" || run.value?.status === "running");
+/** The guest's screen, pulled and drawn as frames are announced. */
+const { want, forgetPicture } = useGuestFrames({ root: () => props.root, scope: () => scope, run, live, frame, canvas, error });
+/** Live pointer, wheel and key input to the guest's screen. */
+const { send, releaseAll, forgetInput, onPointerDown, onPointerMove, onPointerUp, onWheel, onKeyDown, onKeyUp } = useGuestInput({
+  active: () => props.active,
+  root: () => props.root,
+  scope: () => scope,
+  run,
+  frame,
+  running,
+  canvas,
+  screen,
+  error,
+  takeEscape: () => {
+    if (!fullscreen.value || nativeFullscreen) return false;
+    leaveFullscreen();
+    return true;
+  },
+});
 const vmRun = computed(() => run.value?.guestTarget === "vm");
 const missing = computed(() => state.value?.status === "missing_runtime");
 const need = computed(() => (state.value ? missingOf(state.value) : null));
@@ -153,75 +157,15 @@ const sshVm = computed<AppVmMachine | null>(() => {
   return (id && vms.value.find((machine) => machine.id === id)) || null;
 });
 
-// The host's built-in hypervisor and its install steps. Host-wide, not tied to a workspace scope.
-const host = shallowRef<AppHostSetup | null>(null);
-const hostLoading = ref(false);
-const hostError = ref<string | null>(null);
-const hostBusy = ref<string | null>(null);
-const hostProgress = ref<Record<string, string>>({});
-/** Every progress line per step, newest last, for HostSetup's **Show log**. */
-const hostLog = ref<Record<string, string[]>>({});
-const hostCancelling = ref(false);
-/** Most log lines kept per step. */
-const HOST_LOG_LINES = 1000;
+/** The host's built-in hypervisor and its install steps. */
+const { host, hostLoading, hostError, hostBusy, hostProgress, hostLog, hostCancelling, loadHost, installStep, cancelHostInstall, importHostDisk, checkHost, recordHostProgress } = useHostSetup({
+  locked: () => starting.value || !!openOther.value,
+  refresh,
+  importDisk,
+});
 /** The setup card shows for the guest this host runs, until a run is open. */
 const showHost = computed(() => mode.value === "app" && !live.value && !!host.value && target.value === host.value.guest);
 
-async function loadHost() {
-  hostLoading.value = true;
-  hostError.value = null;
-  try {
-    host.value = await appHostApi.setup();
-  } catch (e) {
-    hostError.value = appRunnerMessage(e);
-  } finally {
-    hostLoading.value = false;
-  }
-}
-
-async function installStep(step: string) {
-  if (hostBusy.value || starting.value || openOther.value) return;
-  hostBusy.value = step;
-  hostError.value = null;
-  hostProgress.value = { ...hostProgress.value, [step]: "" };
-  hostLog.value = { ...hostLog.value, [step]: [] };
-  hostCancelling.value = false;
-  try {
-    host.value = await appHostApi.install(step);
-  } catch (e) {
-    hostError.value = appRunnerMessage(e);
-  } finally {
-    hostBusy.value = null;
-    hostCancelling.value = false;
-  }
-  await refresh();
-}
-
-/** Ask the backend to stop the running install; only offered for steps it can stop. */
-async function cancelHostInstall() {
-  if (!hostBusy.value || hostCancelling.value) return;
-  hostCancelling.value = true;
-  try {
-    if (!(await appHostApi.cancel())) {
-      hostCancelling.value = false;
-      hostError.value = "This step cannot be cancelled from Dial; it stops when its installer finishes.";
-    }
-  } catch (e) {
-    hostCancelling.value = false;
-    hostError.value = appRunnerMessage(e);
-  }
-}
-
-async function importHostDisk() {
-  if (hostBusy.value || starting.value || openOther.value) return;
-  await importDisk();
-  await loadHost();
-}
-
-function checkHost() {
-  void loadHost();
-  void refresh();
-}
 /** Private runs end with Stop; a VM is only disconnected, so the label says what actually happens. */
 const stopLabel = computed(() => (vmRun.value ? "Disconnect" : "Stop"));
 const stopTitle = computed(() => (vmRun.value ? "Release Dial from the VM. The VM stays on." : "Stop the guest"));
@@ -264,77 +208,6 @@ function onEvent(event: AppRunnerEvent) {
   }
   if (event.message && (event.status === "failed" || event.status === "stopped")) error.value = event.message;
 }
-
-/** A frame `seq` is ready: pull the newest bytes unless a pull is already on its way. */
-function want(seq: number) {
-  wanted = Math.max(wanted, seq);
-  const r = run.value;
-  if (!pulling && r) void pull(scope, r.runId, props.root);
-}
-
-/**
- * Fetch and draw until the newest announced frame is on screen. Each fetch asks for what changed
- * since the frame shown, so a busy screen sends only its changed tiles and frames that arrived
- * meanwhile are folded into one fetch, never queued.
- */
-async function pull(mine: number, runId: string, root: string) {
-  pulling = true;
-  try {
-    while (mine === scope && run.value?.runId === runId && live.value && (!frame.value || wanted > frame.value.seq)) {
-      const since = picture && frame.value ? frame.value.seq : null;
-      const packet = parseFramePacket(await appRunnerApi.frameBytes(runId, root, since));
-      if (mine !== scope || run.value?.runId !== runId || !live.value) return;
-      if (!packet || (frame.value && packet.seq < frame.value.seq)) break;
-      if (!apply(packet)) {
-        // A delta that does not fit what is drawn: start over from the whole frame.
-        picture = null;
-        continue;
-      }
-      frame.value = { kind: "frame", runId, workspaceRoot: root, seq: packet.seq, width: packet.width, height: packet.height };
-      if (packet.seq >= wanted) break;
-    }
-  } catch (e) {
-    if (mine === scope && run.value?.runId === runId && live.value) error.value = appRunnerMessage(e);
-  } finally {
-    pulling = false;
-  }
-}
-
-/** Write a packet's rectangles into the picture and onto the canvas. False if it is a delta for another picture. */
-function apply(packet: FramePacket): boolean {
-  if (packet.full) picture = new ImageData(packet.width, packet.height);
-  const pic = picture;
-  if (!pic || pic.width !== packet.width || pic.height !== packet.height) return false;
-  const stride = pic.width * 4;
-  for (const r of packet.rects) {
-    const row = r.w * 4;
-    for (let y = 0; y < r.h; y++) {
-      pic.data.set(r.rgba.subarray(y * row, (y + 1) * row), (r.y + y) * stride + r.x * 4);
-    }
-  }
-  const el = canvas.value;
-  const ctx = el?.getContext("2d");
-  if (!el || !ctx) return true;
-  if (packet.full || el.width !== pic.width || el.height !== pic.height) {
-    paint();
-  } else {
-    for (const r of packet.rects) ctx.putImageData(pic, 0, 0, r.x, r.y, r.w, r.h);
-  }
-  return true;
-}
-
-/** Draw the whole picture, sizing the canvas to the guest's pixels (also for a canvas that mounts late). */
-function paint() {
-  const el = canvas.value;
-  const pic = picture;
-  if (!el || !pic) return;
-  if (el.width !== pic.width || el.height !== pic.height) {
-    el.width = pic.width;
-    el.height = pic.height;
-  }
-  el.getContext("2d")?.putImageData(pic, 0, 0);
-}
-watch(canvas, paint);
 
 async function refresh() {
   const mine = scope;
@@ -660,145 +533,6 @@ watch(
   },
 );
 
-/** Queue one input at the newest frame on screen. Sent in order; a move only ever waits for the newest move. */
-function send(event: AppInput) {
-  const r = run.value;
-  const f = frame.value;
-  if (!props.active || !r || r.status !== "running" || r.workspaceRoot !== props.root || !f) return;
-  const last = queue[queue.length - 1]?.event;
-  if (event.kind === "pointer" && last?.kind === "pointer" && last.buttons === event.buttons) queue.pop();
-  else if (event.kind === "wheel" && last?.kind === "wheel") {
-    queue.pop();
-    event = { ...event, dy: Math.max(-10, Math.min(10, last.dy + event.dy)) };
-  }
-  queue.push({ event, seq: f.seq });
-  if (!sending) void drain(scope, r.runId, props.root);
-}
-
-async function drain(mine: number, runId: string, root: string) {
-  sending = true;
-  try {
-    while (queue.length) {
-      if (mine !== scope || run.value?.runId !== runId || !running.value) {
-        queue = [];
-        return;
-      }
-      const { event, seq } = queue.shift()!;
-      try {
-        await appRunnerApi.input(runId, root, seq, event);
-      } catch (e) {
-        if (mine !== scope || run.value?.runId !== runId || !running.value) return;
-        error.value = appRunnerMessage(e);
-      }
-    }
-  } finally {
-    sending = false;
-  }
-}
-
-/** Let go of every key and button this pane holds in the guest. */
-function releaseAll() {
-  wheelTravel = 0;
-  if (!heldKeys.size && !heldButtons) return;
-  heldKeys.clear();
-  heldButtons = 0;
-  send({ kind: "release" });
-}
-
-/** Drop queued input and held state for a run that is gone (its guest let go when it closed). */
-function forgetInput() {
-  queue = [];
-  heldKeys.clear();
-  heldButtons = 0;
-  wheelTravel = 0;
-}
-
-/** Frame pixel under the pointer. Outside the picture, `null`, unless `pin` keeps a drag at the edge. */
-function pointIn(e: { clientX: number; clientY: number }, pin = false): { x: number; y: number } | null {
-  const f = frame.value;
-  const el = canvas.value;
-  if (!f || !el) return null;
-  const box = el.getBoundingClientRect();
-  const exact = framePoint(e.clientX, e.clientY, box, f);
-  if (exact || !pin || box.width <= 0 || box.height <= 0) return exact;
-  const clamp = (v: number, max: number) => Math.max(0, Math.min(max - 1, Math.floor(v)));
-  return {
-    x: clamp(((e.clientX - box.left) / box.width) * f.width, f.width),
-    y: clamp(((e.clientY - box.top) / box.height) * f.height, f.height),
-  };
-}
-
-/** The DOM `buttons` Dial passes on: left, right and middle. */
-function buttonsOf(e: PointerEvent): number {
-  return e.buttons & 7;
-}
-
-function onPointerDown(e: PointerEvent) {
-  if (!props.active || !frame.value || !appButton(e.button)) return;
-  const p = pointIn(e);
-  if (!p) return;
-  screen.value?.focus();
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  heldButtons = buttonsOf(e);
-  send({ kind: "pointer", x: p.x, y: p.y, buttons: heldButtons });
-}
-
-function onPointerMove(e: PointerEvent) {
-  const p = pointIn(e, heldButtons !== 0);
-  if (!p) return;
-  heldButtons = buttonsOf(e);
-  send({ kind: "pointer", x: p.x, y: p.y, buttons: heldButtons });
-}
-
-function onPointerUp(e: PointerEvent) {
-  const p = pointIn(e, true);
-  const before = heldButtons;
-  heldButtons = e.type === "pointercancel" ? 0 : buttonsOf(e);
-  if (p && before !== heldButtons) send({ kind: "pointer", x: p.x, y: p.y, buttons: heldButtons });
-  else if (!p && before) releaseAll();
-}
-
-/** Wheel travel to notches: a mouse wheel's click is about 100px; a trackpad's small deltas add up. */
-function onWheel(e: WheelEvent) {
-  const p = pointIn(e);
-  if (!p) return;
-  const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
-  wheelTravel += e.deltaY * scale;
-  const notches = Math.trunc(wheelTravel / 50);
-  if (!notches) return;
-  wheelTravel -= notches * 50;
-  send({ kind: "wheel", x: p.x, y: p.y, dy: Math.max(-10, Math.min(10, notches)) });
-}
-
-function onKeyDown(e: KeyboardEvent) {
-  if (fullscreen.value && !nativeFullscreen && e.code === "Escape" && !e.repeat) {
-    // Esc leaves the window-filling screen; Send keys → Esc reaches the guest.
-    e.preventDefault();
-    leaveFullscreen();
-    return;
-  }
-  // Keys aimed at the guest never reach Dial's own shortcuts (the template stops propagation).
-  e.preventDefault();
-  if (e.isComposing || !e.code || !props.active || !frame.value) return;
-  // The guest repeats a held key itself.
-  if (heldKeys.has(e.code)) return;
-  heldKeys.add(e.code);
-  send({ kind: "key", code: e.code, down: true });
-}
-
-function onKeyUp(e: KeyboardEvent) {
-  e.preventDefault();
-  if (!e.code) return;
-  if (heldKeys.delete(e.code)) send({ kind: "key", code: e.code, down: false });
-  // While ⌘ is down, WebKit sends no keyup for the other keys: let go of them with ⌘.
-  if (e.code === "MetaLeft" || e.code === "MetaRight") {
-    for (const code of [...heldKeys]) {
-      heldKeys.delete(code);
-      send({ kind: "key", code, down: false });
-    }
-  }
-}
-
 function onWindowBlur() {
   releaseAll();
 }
@@ -1075,11 +809,7 @@ onMounted(async () => {
     const off = await appRunnerApi.onEvent(onEvent);
     if (disposed) off();
     else stopListening = off;
-    const offHost = await appHostApi.onProgress((event) => {
-      hostProgress.value = { ...hostProgress.value, [event.step]: event.line };
-      const lines = [...(hostLog.value[event.step] ?? []), event.line].slice(-HOST_LOG_LINES);
-      hostLog.value = { ...hostLog.value, [event.step]: lines };
-    });
+    const offHost = await appHostApi.onProgress(recordHostProgress);
     if (disposed) offHost();
     else stopHostListening = offHost;
     const offImport = await appRunnerApi.onImportProgress((event) => {
@@ -1097,7 +827,7 @@ onBeforeUnmount(() => {
   disposed = true;
   scope++;
   forgetInput();
-  picture = null;
+  forgetPicture();
   window.removeEventListener("blur", onWindowBlur);
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   if (fullscreen.value) leaveFullscreen();
@@ -1200,51 +930,7 @@ onBeforeUnmount(() => {
 
     <div v-if="unsupported && !showHost" class="error" role="alert">{{ state?.message ?? 'This guest is not supported in this build.' }}</div>
 
-    <div v-if="missing && mode === 'app' && !showHost" class="notice" role="alert">
-      <template v-if="need === 'helper'">
-        <strong>This build can’t run a virtual Mac.</strong>
-        <p>It is missing a part a virtual Mac needs. Use a Dial build that includes macOS guest support.</p>
-      </template>
-      <template v-else-if="need === 'image' && target === 'macos'">
-        <strong>Import a virtual Mac to get started.</strong>
-        <p>Choose the prepared virtual Mac folder. Dial copies it and leaves your original unchanged.</p>
-      </template>
-      <template v-else-if="need === 'image'">
-        <strong>Import a guest disk to get started.</strong>
-        <p>Choose a bootable disk image. Dial copies it and throws away any changes after each run.</p>
-      </template>
-      <template v-else>
-        <strong>This build can’t run apps in a guest.</strong>
-        <p>It does not include the software that runs guests. Use a Dial build that includes it.</p>
-      </template>
-      <div class="actions">
-        <button v-if="need === 'image'" type="button" class="btn btn-primary" :disabled="starting || !!openOther" @click="importDisk">{{ starting ? 'Importing…' : target === 'macos' ? 'Import virtual Mac…' : 'Import guest disk…' }}</button>
-        <button type="button" class="btn btn-secondary" @click="refresh">Check again</button>
-      </div>
-      <details class="tech">
-        <summary>Technical details</summary>
-        <p v-if="need === 'helper'" class="hint">
-          A virtual Mac needs Dial’s macOS guest helper, and this build does not include it. Importing a disk cannot fix
-          that. Dial won’t switch to QEMU or run the app on your desktop instead.
-        </p>
-        <p v-else-if="need === 'image' && target === 'macos'" class="hint">
-          Dial copies the folder’s guest image into its local app data; nothing is downloaded. The guest also needs the
-          companion files from that folder, and macOS will ask for Screen Recording and Accessibility (privacy/TCC)
-          permission for the guest helper inside the guest.
-        </p>
-        <p v-else-if="need === 'image'" class="hint">
-          Use a disk built for this machine’s architecture. Raw <code>.raw</code> and <code>.img</code> disks are copied.
-          <code>.qcow2</code>, <code>.vmdk</code> and <code>.vdi</code> disks are converted with <code>qemu-img</code>
-          when it is installed (bundled, or QEMU from Homebrew, your package manager or Program Files); otherwise
-          convert first: <code>qemu-img convert -p -O raw input.qcow2 guest.raw</code>.
-        </p>
-        <p v-else class="hint">
-          No usable guest runtime (<code>{{ state?.runtime ?? 'unknown' }}</code>). Use a build packaged with QEMU and
-          firmware. Dial won’t run the app on your desktop instead.
-        </p>
-        <p v-if="state?.message" class="hint">{{ state.message }}</p>
-      </details>
-    </div>
+    <GuestMissing v-if="missing && mode === 'app' && !showHost" :need="need" :target="target" :state="state" :starting="starting" :locked="!!openOther" @import="importDisk" @refresh="refresh" />
     <div v-else-if="missing && mode !== 'app'" class="error" role="alert">{{ state?.message ?? 'The VM connector is not available in this build.' }}</div>
 
     <VmPicker
@@ -1326,40 +1012,16 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="mode === 'app' && ((state?.status === 'idle' && !error) || run?.status === 'stopped')" class="start">
-      <p class="hint">Start the guest yourself, or ask Dial to run an app here.</p>
-      <label class="share">
-        <input v-model="shareProject" type="checkbox" :disabled="starting" />
-        <span>Share a read-only copy of this project</span>
-      </label>
-      <p class="hint" :class="{ caution: shareProject }">
-        Only your last commit is shared, and anything committed, including secrets like API keys, will be visible in
-        the guest. Uncommitted changes are left out.
-      </p>
-      <div class="actions">
-        <button type="button" class="btn btn-primary" :disabled="starting || removing || !!openOther" @click="start">{{ starting ? "Starting…" : "Start guest" }}</button>
-        <button
-          v-if="target && target !== 'macos' && target !== 'vm' && need !== 'image'"
-          type="button"
-          class="btn btn-danger"
-          :disabled="starting || removing"
-          title="Delete this guest's imported disk from Dial's app data (asks first)"
-          @click="removeDisk"
-        >
-          {{ removing ? "Removing…" : "Remove guest disk" }}
-        </button>
-      </div>
-      <details class="tech">
-        <summary>Technical details</summary>
-        <p class="hint">
-          The shared copy is a read-only snapshot of committed <code>HEAD</code>; local edits are excluded.
-        </p>
-        <p class="hint">
-          If the project has a committed <code>.dial/app.json</code>, run its launcher from the guest disc root:
-          <code>python3 -I DIAL-LAUNCH.py .</code> (Windows: <code>py -3 -I DIAL-LAUNCH.py .</code>).
-        </p>
-      </details>
-    </div>
+    <GuestStart
+      v-if="mode === 'app' && ((state?.status === 'idle' && !error) || run?.status === 'stopped')"
+      v-model:share="shareProject"
+      :starting="starting"
+      :removing="removing"
+      :locked="!!openOther"
+      :removable="!!target && target !== 'macos' && target !== 'vm' && need !== 'image'"
+      @start="start"
+      @remove="removeDisk"
+    />
     <div v-if="importProgress" class="waiting import" role="status">
       <span>Importing guest disk: {{ importProgressText(importProgress) }}</span>
       <button v-if="target !== 'macos'" type="button" class="btn btn-secondary" @click="cancelImport">Cancel import</button>
@@ -1372,20 +1034,21 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
+<style scoped src="./guestParts.css"></style>
 <style scoped>
 .app-pane {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 .bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  row-gap: 6px;
+  gap: var(--space-sm);
+  row-gap: var(--space-xs-sm);
   flex: none;
 }
 .spacer {
@@ -1408,7 +1071,7 @@ onBeforeUnmount(() => {
 .access {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   height: 30px;
   font-size: var(--text-sm);
   color: var(--text);
@@ -1457,15 +1120,15 @@ onBeforeUnmount(() => {
 .mode {
   flex: none;
   display: inline-flex;
-  padding: 2px;
-  gap: 2px;
+  padding: var(--space-xxs);
+  gap: var(--space-xxs);
   border-radius: var(--radius-sm);
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 .seg {
   height: 26px;
-  padding: 0 12px;
+  padding: 0 var(--space-md);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1483,64 +1146,33 @@ onBeforeUnmount(() => {
   outline: 2px solid var(--focus-border);
   outline-offset: -2px;
 }
-.control,
-.hint {
+.control {
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
-.hint {
-  margin: 0;
-}
-.hint.caution {
-  color: var(--warning);
-}
-.notice,
 .error {
   font-size: var(--text-sm);
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-}
-.notice {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.notice p {
-  margin: 0;
-}
-.error {
   color: var(--danger);
 }
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.tech summary,
 .ssh-disclosure summary {
   cursor: pointer;
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
-.tech[open] summary {
-  margin-bottom: 4px;
-}
-.tech .hint + .hint {
-  margin-top: 4px;
-}
 .ssh-disclosure {
   flex: none;
-  padding: 6px 10px;
+  padding: var(--space-xs-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
 }
 .ssh-disclosure[open] summary {
-  margin-bottom: 8px;
+  margin-bottom: var(--space-sm);
 }
 .summary-state {
-  margin-left: 6px;
+  margin-left: var(--space-xs-sm);
   color: var(--text-faint);
 }
 .screen {
@@ -1565,7 +1197,7 @@ onBeforeUnmount(() => {
 .screen-tools {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   flex-wrap: wrap;
 }
 .screen-tools .spacer {
@@ -1603,30 +1235,19 @@ onBeforeUnmount(() => {
 .waiting.import {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   flex-wrap: wrap;
 }
 .waiting {
   font-size: 12px;
   color: var(--text-faint);
-  padding: 12px;
-}
-.start {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.share {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: var(--text-sm);
+  padding: var(--space-md);
 }
 .target {
   flex: none;
   max-width: 180px;
   height: 30px;
-  padding: 0 6px;
+  padding: 0 var(--space-xs-sm);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);

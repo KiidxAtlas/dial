@@ -205,11 +205,16 @@ pub fn accepted_argument_names() -> Vec<&'static str> {
 pub(crate) fn validate_shape(mode: EditMode, args: &Value) -> Result<(), String> {
     let object = args.as_object().ok_or("edit arguments must be an object")?;
     let allowed = mode_argument_names(mode);
-    if object
+    let unexpected: Vec<&str> = object
         .iter()
-        .any(|(key, value)| !value.is_null() && !allowed.contains(&key.as_str()))
-    {
-        return Err("edit arguments contain fields from another mode or unknown fields".into());
+        .filter(|(key, value)| !value.is_null() && !allowed.contains(&key.as_str()))
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(format!(
+            "edit arguments contain fields from another mode or unknown fields: {}",
+            unexpected.join(", ")
+        ));
     }
     verify_targets(args)?;
     acceptance_check(args)?;

@@ -114,12 +114,21 @@ impl Agent<'_> {
         }
         turn.names = contract.names.clone();
         // Restate the tool contract only when running single-call recovery or after the model
-        // just broken the contract; the offered schemas already carry it otherwise.
+        // just broke the contract; render from the projected public surface so names and examples
+        // match the wire tools sent to the provider.
         if !self.hermetic
             && self.config.reliability.enabled
             && (single_call || turn.reliability.consecutive_contract_failures > 0)
         {
-            let guidance = contract.instruction(
+            let mut projected = contract.schemas.clone();
+            crate::agent::run::public_tools::project_with(
+                &mut projected,
+                |route| crate::agent::run::public_tools::route_eligible(self, route),
+                Some(&self.ext),
+            );
+            let wire_contract =
+                crate::reliability::Contract::new(projected).unwrap_or_else(|_| contract.clone());
+            let guidance = wire_contract.instruction(
                 single_call,
                 self.config.reliability.examples && !lightweight,
             );

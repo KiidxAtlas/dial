@@ -194,3 +194,42 @@ fn bash_environment_prefix_sets_and_prepends() {
     assert_eq!(run(None), "a 'b'|/new");
     assert_eq!(run(Some("/old")), "a 'b'|/new:/old");
 }
+
+#[test]
+fn bash_policy_never_allows_a_runner_that_can_fall_back_to_powershell() {
+    for backend in [
+        ShellBackend::Auto,
+        ShellBackend::System,
+        ShellBackend::Embedded,
+        ShellBackend::InProcess,
+        ShellBackend::PowerShell,
+    ] {
+        for embedded in [false, true] {
+            for windows in [false, true] {
+                let policy = ShellPolicy::for_build(backend, embedded, windows);
+                for system in [None, Some(bash())] {
+                    if resolve_runner(backend, system, embedded, windows) == Ok(Runner::PowerShell)
+                    {
+                        assert_eq!(
+                            policy,
+                            ShellPolicy::Opaque,
+                            "{backend:?} {embedded} {windows}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        ShellPolicy::for_build(ShellBackend::Auto, false, true),
+        ShellPolicy::Opaque
+    );
+    assert_eq!(
+        ShellPolicy::for_build(ShellBackend::System, false, true),
+        ShellPolicy::Bash
+    );
+    assert_eq!(
+        ShellPolicy::for_build(ShellBackend::Auto, true, true),
+        ShellPolicy::Bash
+    );
+}

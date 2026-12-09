@@ -57,10 +57,56 @@ pub(in crate::agent) struct Repair {
     /// The endpoint failed the constrained request itself (for example a local server that cannot
     /// compile the `oneOf` tool schema into a grammar). No further retries are offered this turn.
     unsupported: bool,
+    /// Concise validation reason from the discarded reply, surfaced if the endpoint rejects the
+    /// constrained grammar so the next generation does not retry blind.
+    last_reason: Option<String>,
 }
 
 impl Repair {
-    /// The form kind that justifies a retry for this reply, when one is allowed.
+    /// The form kind (and optional validation detail) that justifies a retry for this reply.
+    pub(in crate::agent) fn trigger_detail(
+        &self,
+        enabled: bool,
+        reply: &Reply,
+        schemas: &[Value],
+        names: &[String],
+    ) -> Option<(&'static str, Option<String>)> {
+        if !enabled || self.unsupported || self.phase != Phase::Idle {
+            return None;
+        }
+        if reply.dropped_tool_call() {
+            return Some((
+                "dropped_call",
+                Some("The previous tool call was dropped or truncated before completion; resend one complete valid tool call.".into()),
+            ));
+        }
+        if reply.tool_calls.is_empty() {
+            return looks_like_text_call(&reply.text, names).then(|| {
+                (
+                    "text_call",
+                    Some(
+                        "Tool calls must be sent as structured tool calls, not plain text.".into(),
+                    ),
+                )
+            });
+        }
+        reply
+            .tool_calls
+            .iter()
+            .filter(|call| names.contains(&call.name))
+            .find_map(|call| match call_form_error(call, schemas, names) {
+                Some((kind @ ("malformed_arguments" | "schema"), detail)) => Some((
+                    kind,
+                    Some(format!(
+                        "Previous `{}` call failed validation: {detail}",
+                        call.name
+                    )),
+                )),
+                _ => None,
+            })
+    }
+
+    #[cfg(test)]
     pub(in crate::agent) fn trigger(
         &self,
         enabled: bool,
@@ -68,34 +114,22 @@ impl Repair {
         schemas: &[Value],
         names: &[String],
     ) -> Option<&'static str> {
-        if !enabled || self.unsupported || self.phase != Phase::Idle {
-            return None;
-        }
-        if reply.dropped_tool_call() {
-            return Some("dropped_call");
-        }
-        if reply.tool_calls.is_empty() {
-            return looks_like_text_call(&reply.text, names).then_some("text_call");
-        }
-        reply
-            .tool_calls
-            .iter()
-            .filter(|call| names.contains(&call.name))
-            .find_map(|call| match call_form_error(call, schemas, names) {
-                Some((kind @ ("malformed_arguments" | "schema"), _)) => Some(kind),
-                _ => None,
-            })
+        self.trigger_detail(enabled, reply, schemas, names)
+            .map(|(kind, _)| kind)
     }
 
-    pub(in crate::agent) fn request(&mut self) {
+    pub(in crate::agent) fn request(&mut self, reason: Option<String>) {
         self.phase = Phase::Requested;
+        self.last_reason = reason;
     }
 
-    /// The constrained request failed at the provider. The turn continues with ordinary requests
-    /// and does not offer the constrained retry again.
-    pub(in crate::agent) fn reject(&mut self) {
+    /// The constrained request failed at the provider. The turn continues with ordinary requests,
+    /// returns the discarded validation reason so the model does not retry blind, and does not
+    /// offer the constrained retry again.
+    pub(in crate::agent) fn reject(&mut self) -> Option<String> {
         self.phase = Phase::Idle;
         self.unsupported = true;
+        self.last_reason.take()
     }
 
     /// True when the request about to be sent is the constrained retry. Consumes the request.
@@ -112,6 +146,7 @@ impl Repair {
         if self.phase == Phase::Spent {
             self.phase = Phase::Idle;
         }
+        self.last_reason = None;
     }
 }
 

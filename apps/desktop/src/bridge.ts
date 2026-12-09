@@ -28,6 +28,7 @@ import type {
   Attachment,
   Bounds,
   BrowserState,
+  CompanionChatChange,
   Decision,
   DiffView,
   EngineUpdateView,
@@ -88,9 +89,12 @@ export const models = computed(() => snapshot.value?.models ?? emptyModels);
 export const collabApi = {
   status: (workspaceRoot: string) => invoke<boolean | null>('collab_status', { workspaceRoot }),
   set: (workspaceRoot: string, enabled: boolean) => invoke<boolean>('collab_set', { workspaceRoot, enabled }),
+  wakeWord: () => invoke<boolean>('companion_wake_word'),
+  setWakeWord: (enabled: boolean) => invoke<boolean>('set_companion_wake_word', { enabled }),
   openChat: (workspaceRoot: string) => invoke<void>('collab_open_chat', { workspaceRoot }),
-  /** Keep the current Companion chat as an ordinary session and start the next Companion message in a new one. */
-  reset: (workspaceRoot: string) => invoke<void>('collab_reset', { workspaceRoot }),
+  changeChat: (workspaceRoot: string, change: CompanionChatChange) => invoke<void>('collab_chat_change', { workspaceRoot, ...change }),
+  reset: (workspaceRoot: string, scope: 'transcript' | 'all', sessionId?: string | null) =>
+    invoke<void>('collab_reset', { workspaceRoot, scope, sessionId }),
   removeNote: (workspaceRoot: string, id: number) => invoke<void>('collab_remove_note', { workspaceRoot, id }),
   manage: (workspaceRoot: string, action: CompanionBoardAction) => invoke<void>('collab_manage', { workspaceRoot, action }),
   setAutonomy: (workspaceRoot: string, enabled: boolean) => invoke<void>('collab_set_autonomy', { workspaceRoot, enabled }),
@@ -437,13 +441,13 @@ export const engine = {
     const uiFocus = currentUiFocus();
     const identityId = activeIdentityId(scope.workspaceRoot, scope.sessionId);
     try {
-      const displayed = await invoke<string | null>('send_prompt', {
+      const receipt = await invoke<{ displayed: string | null; identityId: string | null }>('send_prompt', {
         workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
         identityAction: scope.identityAction,
         ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
       });
-      settle?.(displayed ?? undefined);
-      if (identityId) void recordIdentityTurn(scope.workspaceRoot, scope.sessionId, identityId, displayed ?? text);
+      settle?.(receipt?.displayed ?? undefined);
+      if (receipt?.identityId) void recordIdentityTurn(scope.workspaceRoot, scope.sessionId, receipt.identityId, receipt.displayed ?? text);
       return true;
     } catch (error) {
       settle?.();
@@ -1006,6 +1010,8 @@ export const workspaceFiles = {
 export const browserApi = {
   /** Show it at `bounds`, creating it on first use; opens `url` when given. */
   show: (bounds: Bounds, url?: string) => invoke<BrowserState>("browser_show", { bounds, url: url ?? null }),
+  /** Open `url` in the active tab without showing the browser (it loads out of sight). */
+  load: (url: string) => invoke<BrowserState>("browser_load", { url }),
   tab: (action: 'new' | 'select' | 'close', id?: number) => invoke<BrowserState>('browser_tab', { action, id }),
   bounds: (bounds: Bounds) => invoke<void>("browser_bounds", { bounds }),
   hide: () => invoke<void>("browser_hide"),

@@ -5,6 +5,7 @@ import type { OpenSnapshot } from "../types";
 import { ui } from "../ui";
 import { commands, filterCommands, highlightMatch, slashOf, type Command } from "../commands";
 import Icon, { PATHS } from "./Icon.vue";
+import Overlay from "./Overlay.vue";
 import { shortcutLabel } from "../keysGuard";
 import { workspaceFiles } from "../bridge";
 import { showFile } from "../workspace";
@@ -132,93 +133,71 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === "Enter") {
     event.preventDefault();
     run(results.value[active.value]);
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    close();
   }
+  // Esc is the overlay's: it closes the palette.
 }
 </script>
 
 <template>
-  <Transition name="fade">
-    <div v-if="ui.paletteOpen" class="overlay" @mousedown.self.prevent="close">
-      <div class="palette" role="dialog" aria-modal="true" :aria-label="ui.filePalette ? 'Quick-open project file' : 'Command palette'" @keydown="onKey">
-        <label class="field">
-          <Icon name="search" :size="16" />
-          <input
-            ref="input"
-            v-model="query"
-            :placeholder="ui.filePalette ? 'Find a project file' : 'Search actions and sessions'"
-            spellcheck="false"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="palette-results"
-            :aria-activedescendant="results[active] ? `palette-option-${active}` : undefined"
-            :aria-label="ui.filePalette ? 'Find a project file' : 'Search actions and sessions'"
-          />
-          <kbd>Esc</kbd>
-        </label>
-        <div id="palette-results" ref="list" class="results" role="listbox">
-          <p v-if="!results.length" class="none">{{ ui.filePalette ? status : `Nothing matches “${query}”.` }}</p>
-          <template v-for="group in groups" :key="group.name">
-            <div class="group">{{ group.name }}</div>
-            <button
-              v-for="{ command, index } in group.items"
-              :key="command.id"
-              role="option"
-              :id="`palette-option-${index}`"
-              tabindex="-1"
-              @mousedown.prevent
-              :aria-selected="index === active"
-              :class="{ on: index === active }"
-              @mousemove="active = index"
-              @click="run(command)"
-            >
-              <Icon v-if="icon(command.icon)" :name="icon(command.icon)!" :size="15" />
-              <span v-else class="blank" />
-              <span class="label truncate"><template v-for="(part, p) in highlightMatch(command.label, query)" :key="p"><mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
-              <kbd v-if="command.hint">{{ shortcutLabel(command.hint, mac) }}</kbd>
-              <span v-else-if="slashOf(command)" class="slash" :title="`${slashOf(command)} does the same in the terminal`">{{ slashOf(command) }}</span>
-            </button>
-          </template>
-        </div>
-      </div>
+  <Overlay
+    :open="ui.paletteOpen"
+    :label="ui.filePalette ? 'Quick-open project file' : 'Command palette'"
+    width="600px"
+    max-height="min(460px, 70vh)"
+    top
+    @close="close"
+    @keydown="onKey"
+  >
+    <label class="field">
+      <Icon name="search" :size="16" />
+      <input
+        ref="input"
+        v-model="query"
+        :placeholder="ui.filePalette ? 'Find a project file' : 'Search actions and sessions'"
+        spellcheck="false"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="palette-results"
+        :aria-activedescendant="results[active] ? `palette-option-${active}` : undefined"
+        :aria-label="ui.filePalette ? 'Find a project file' : 'Search actions and sessions'"
+      />
+      <kbd>Esc</kbd>
+    </label>
+    <div id="palette-results" ref="list" class="results" role="listbox">
+      <p v-if="!results.length" class="none">{{ ui.filePalette ? status : `Nothing matches “${query}”.` }}</p>
+      <template v-for="group in groups" :key="group.name">
+        <div class="group">{{ group.name }}</div>
+        <button
+          v-for="{ command, index } in group.items"
+          :key="command.id"
+          role="option"
+          :id="`palette-option-${index}`"
+          tabindex="-1"
+          @mousedown.prevent
+          :aria-selected="index === active"
+          :class="{ on: index === active }"
+          @mousemove="active = index"
+          @click="run(command)"
+        >
+          <Icon v-if="icon(command.icon)" :name="icon(command.icon)!" :size="15" />
+          <span v-else class="blank" />
+          <span class="label truncate"><template v-for="(part, p) in highlightMatch(command.label, query)" :key="p"><mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+          <kbd v-if="command.hint">{{ shortcutLabel(command.hint, mac) }}</kbd>
+          <span v-else-if="slashOf(command)" class="slash" :title="`${slashOf(command)} does the same in the terminal`">{{ slashOf(command) }}</span>
+        </button>
+      </template>
     </div>
-  </Transition>
+  </Overlay>
 </template>
 
 <style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 12vh;
-  background: var(--scrim);
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
-}
-.palette {
-  width: min(600px, calc(100vw - 48px));
-  max-height: min(460px, 70vh);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-  animation: rise 160ms var(--ease) both;
-}
 .field {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   height: 50px;
   flex: none;
-  padding: 0 16px;
+  padding: 0 var(--space-lg);
   border-bottom: 1px solid var(--border);
   color: var(--text-faint);
 }
@@ -237,23 +216,23 @@ function onKey(event: KeyboardEvent) {
 }
 .results {
   overflow-y: auto;
-  padding: 6px;
+  padding: var(--space-xs-sm);
 }
 .group {
-  padding: 10px 10px 4px;
+  padding: var(--space-sm-md) var(--space-sm-md) var(--space-xs);
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .group:first-child {
-  padding-top: 4px;
+  padding-top: var(--space-xs);
 }
 button {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   width: 100%;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   font-size: var(--text-ui);
   color: var(--text-muted);
@@ -306,16 +285,8 @@ kbd {
   color: var(--text-faint);
 }
 .none {
-  margin: 14px 10px;
+  margin: var(--space-md-lg) var(--space-sm-md);
   font-size: var(--text-base);
   color: var(--text-faint);
-}
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 120ms var(--ease);
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
 }
 </style>

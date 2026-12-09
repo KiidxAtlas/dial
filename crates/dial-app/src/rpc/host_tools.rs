@@ -240,6 +240,9 @@ pub(super) struct HostToolSpec {
     pub(super) description: String,
     pub(super) parameters: Value,
     pub(super) timeout: Duration,
+    pub(super) read_only: bool,
+    pub(super) defer_loading: bool,
+    pub(super) may_modify_workspace: bool,
 }
 
 /// Validates a `set_host_tools` payload. Every rejection names the offending tool.
@@ -298,11 +301,25 @@ pub(super) fn parse_specs(tools: &Value) -> Result<Vec<HostToolSpec>> {
                         format!("host tool {name:?} timeout_ms must be 1-{MAX_TIMEOUT_MS}")
                     })?,
             };
+            let opt_flag = |field: &str, default: bool| -> Result<bool> {
+                match item.get(field) {
+                    None | Some(Value::Null) => Ok(default),
+                    Some(value) => value
+                        .as_bool()
+                        .with_context(|| format!("host tool {name:?} {field} must be a boolean")),
+                }
+            };
+            let read_only = opt_flag("read_only", false)?;
+            let defer_loading = opt_flag("defer_loading", false)?;
+            let may_modify_workspace = opt_flag("may_modify_workspace", !read_only)?;
             Ok(HostToolSpec {
                 name: name.to_owned(),
                 description: description.to_owned(),
                 parameters,
                 timeout: Duration::from_millis(timeout_ms),
+                read_only,
+                defer_loading,
+                may_modify_workspace,
             })
         })
         .collect()
@@ -350,6 +367,27 @@ impl Tool for HostTool {
 
     fn needs_approval(&self, _args: &Value) -> bool {
         true
+    }
+
+    fn read_only_hint(&self) -> bool {
+        self.spec.read_only
+    }
+
+    fn defer_loading(&self) -> bool {
+        self.spec.defer_loading
+    }
+
+    fn may_modify_workspace(&self, _args: &Value) -> bool {
+        self.spec.may_modify_workspace
+    }
+
+    fn resources(
+        &self,
+        _workspace: &crate::tools::Workspace,
+        _args: &Value,
+    ) -> Option<crate::tools::surface::resources::Access> {
+        (self.spec.read_only && !self.spec.may_modify_workspace)
+            .then(crate::tools::surface::resources::Access::default)
     }
 
     fn call(&self, _ctx: &ToolContext, args: &Value) -> ToolOutput {

@@ -148,12 +148,12 @@ const freshness = (status: string) => status.replaceAll("_", " ");
 .filter { flex: 0 1 220px; max-width: 100%; }
 .entry { min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .entry-title { display: block; }
-.entry-meta { display: flex; align-items: center; gap: 6px; margin-block: 3px; }
+.entry-meta { display: flex; align-items: center; gap: var(--space-xs-sm); margin-block: 3px; }
 .entry-meta, .pagination, .result-count, details { font-size: var(--text-sm); }
 .description { white-space: pre-wrap; }
 .path, .outline { font-family: var(--font-mono); }
-.paths { margin: 4px 0; padding-inline-start: 20px; }
-.outline { white-space: pre-wrap; max-height: 180px; overflow: auto; margin: 4px 0 0; }
+.paths { margin: var(--space-xs) 0; padding-inline-start: var(--space-lg-xl); }
+.outline { white-space: pre-wrap; max-height: 180px; overflow: auto; margin: var(--space-xs) 0 0; }
 details { margin-top: 5px; color: var(--text-muted); }
 summary { cursor: pointer; }
 .pagination { justify-content: end; }

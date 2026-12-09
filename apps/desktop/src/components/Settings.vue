@@ -39,6 +39,8 @@ import SRow from "./settings/SRow.vue";
 import SDefaultThinking from "./settings/SDefaultThinking.vue";
 import SSwitch from "./settings/SSwitch.vue";
 import SidebarSectionSetting from "./settings/SidebarSectionSetting.vue";
+import IdentitySettings from "./settings/IdentitySettings.vue";
+import CompanionWakeSetting from "./settings/CompanionWakeSetting.vue";
 import SSegmented from "./settings/SSegmented.vue";
 import "./settings/settings.css";
 
@@ -73,9 +75,9 @@ const DESKTOP: { title: string; pages: PageInfo[] }[] = [
     title: "",
     pages: [
       { id: "overview", label: "Overview", icon: "gear", about: "The settings most people change, in one place." },
-      { id: "companion", label: "Companion", icon: "chat", about: "Choose the models Companion uses, customize live voice, and open its project memory.", words: "sidebar conversation model work model task workers voice talk over replies instructions memory" },
+      { id: "companion", label: "Companion", icon: "chat", about: "Choose the models Companion uses, customize live voice, and open its project memory.", words: "sidebar conversation model work model task workers voice wake word standby microphone hey dial talk over replies instructions memory" },
       { id: "types", label: "Types", icon: "folder", about: "Choose a model for new Type chats, where Types are saved, and whether they appear in the sidebar.", words: "type default conversation model collection save project folder global location storage" },
-      { id: "identities", label: "Identities", icon: "identity", about: "Choose whether Identities appear in the sidebar." },
+      { id: "identities", label: "Identities", icon: "identity", about: "See every Identity, including ones shown only in other projects, and choose whether Identities appear in the sidebar.", words: "persona project scope all projects only this project" },
       { id: "appearance", label: "Appearance", icon: "sun", about: "Theme, zoom, what answers draw, and the background behind sessions, on this computer.", words: "theme dark light system zoom in out size background image wallpaper dim interactive cards diagrams charts mermaid calculator answers" },
       { id: "updates", label: "Updates", icon: "download", about: "Update the app, engine and installed runtimes, or choose which engine Desktop runs.", words: "version upgrade install check runtime engine path binary dial_bin diagnostics warnings shell environment browser tools reconnect desktop copy" },
       { id: "usage", label: "Usage & stats", icon: "activity", about: "Plan limits, tokens and cost.", words: "subscription rate limits spending" },
@@ -115,7 +117,8 @@ const DESKTOP: { title: string; pages: PageInfo[] }[] = [
 /** Friendlier names and a purpose for the engine's tabs; unknown tabs keep their own name. */
 const ENGINE: Record<string, { label: string; icon: IconName; about: string }> = {
   Common: { label: "Essentials", icon: "sparkle", about: "The engine settings most people change." },
-  Model: { label: "Model", icon: "brain", about: "Which model answers, how it reasons, and how much it reads and writes." },
+  // "Model behavior", not "Model": the App group already has "Models" (providers and the library).
+  Model: { label: "Model behavior", icon: "brain", about: "Which model answers, how it reasons, and how much it reads and writes." },
   Compaction: { label: "Compaction", icon: "list", about: "Choose when Dial reduces the history sent to the model and what it keeps." },
   Safety: { label: "Safety", icon: "shield", about: "When Dial asks first, what the sandbox allows, and what stays secret." },
   Tools: { label: "Tools", icon: "terminal", about: "The tools Dial uses: shell, browser, search, language servers and more." },
@@ -441,7 +444,7 @@ async function restartEngine() {
           >
             <Icon :name="p.icon" :size="15" />
             <span class="truncate" :title="p.label">{{ p.label }}</span>
-            <i v-if="changedUnder(p.id)" class="mark" :title="`${changedUnder(p.id)} of its settings changed from the default`" />
+            <i v-if="changedUnder(p.id)" class="mark" role="img" :aria-label="`${changedUnder(p.id)} changed from the default`" :title="`${changedUnder(p.id)} of its settings changed from the default`" />
           </button>
         </template>
 
@@ -592,7 +595,7 @@ async function restartEngine() {
         </SPage>
 
         <!-- Overview -->
-        <SPage v-else-if="current === 'overview'" title="">
+        <SPage v-else-if="current === 'overview'" title="Overview" description="The settings most people change, in one place.">
           <SGroup v-if="attention.length" title="Needs a look" plain>
             <div class="tiles">
               <button v-for="a in attention" :key="a.title" class="tile" @click="go(a.id)">
@@ -674,6 +677,7 @@ async function restartEngine() {
               <p class="s-note">Voice edits apply to {{ scopeDestination }}. Project settings override everywhere settings.</p>
             </template>
           </SGroup>
+          <CompanionWakeSetting />
           <SGroup title="Memory">
             <SRow label="Companion memory" description="Review what Companion remembers for this project.">
               <button type="button" class="btn btn-secondary" :disabled="!live" @click="emit('openCompanionMemory', project.workspace.root)">Open Companion Memory</button>
@@ -698,6 +702,7 @@ async function restartEngine() {
           <NotificationSettings v-else-if="current === 'notifications'" />
           <template v-else-if="current === 'companion'">
             <SidebarSectionSetting section="companion" name="Companion chat" />
+            <CompanionWakeSetting />
             <p class="s-note">Open a project to change Companion’s models and voice settings or view its memory.</p>
           </template>
           <template v-else-if="current === 'types'">
@@ -705,7 +710,10 @@ async function restartEngine() {
             <TypeSettings v-if="project" :snap="project" />
             <p v-else class="s-note">Open a project to choose the Types model and where new Types are saved.</p>
           </template>
-          <SidebarSectionSetting v-else-if="current === 'identities'" section="identities" name="Identities" />
+          <template v-else-if="current === 'identities'">
+            <SidebarSectionSetting section="identities" name="Identities" />
+            <IdentitySettings />
+          </template>
           <template v-else-if="current === 'health'">
             <HealthSettings />
             <details class="advanced">
@@ -837,27 +845,32 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 12px 10px 24px;
+  padding: var(--space-md) var(--space-sm-md) var(--space-xl);
   overflow-y: auto;
   border-right: 1px solid var(--border);
 }
 .nav > * {
   flex-shrink: 0;
 }
+/* Search stays in reach while the page list scrolls under it. */
 .find {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 7px;
   height: var(--control-height);
-  margin-bottom: 8px;
-  padding: 0 8px 0 10px;
+  margin-bottom: var(--space-sm);
+  padding: 0 var(--space-sm) 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
-  background: var(--active);
+  background: linear-gradient(var(--active), var(--active)), var(--bg);
+  box-shadow: 0 -12px 0 var(--bg), 0 8px 0 var(--bg);
   color: var(--text-faint);
   cursor: text;
 }
 .find:focus-within {
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 -12px 0 var(--bg), 0 8px 0 var(--bg);
 }
 .find input {
   flex: 1;
@@ -884,7 +897,7 @@ h1 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 14px 10px 4px;
+  margin: var(--space-md-lg) var(--space-sm-md) var(--space-xs);
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
@@ -892,12 +905,12 @@ h1 {
 .engine-heading {
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .changed {
   white-space: nowrap;
@@ -919,12 +932,12 @@ h1 {
   align-items: center;
   gap: 9px;
   height: var(--control-height);
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
   color: var(--text-muted);
   text-align: left;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .item :deep(svg) {
   flex: none;
@@ -945,15 +958,17 @@ h1 {
 .item.active :deep(svg) {
   color: var(--accent);
 }
+/* Changed from the default. A hollow neutral ring: a filled accent dot means "needs you"
+   elsewhere in the app. */
 .mark {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--text-muted);
   border-radius: 50%;
-  background: var(--accent);
 }
 .model-link {
-  margin: 8px 4px 0;
+  margin: var(--space-sm) var(--space-xs) 0;
 }
 .model-link .link {
   color: var(--accent);
@@ -963,7 +978,7 @@ h1 {
   text-decoration: underline;
 }
 .nav-hint {
-  padding: 4px 10px;
+  padding: var(--space-xs) var(--space-sm-md);
   font-size: 12px;
   color: var(--text-faint);
 }
@@ -983,11 +998,11 @@ h1 {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   color: var(--text-faint);
 }
 .state p {
-  margin: 8px 0 0;
+  margin: var(--space-sm) 0 0;
   color: var(--text);
 }
 .state span {
@@ -1001,7 +1016,7 @@ h1 {
 .restart-wrap .s-banner {
   margin: 0;
 }
-.result-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.result-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); margin-bottom: var(--space-md); }
 .result-scope.after { margin-top: 26px; }
 .result-scope.after + .s-group { margin-top: 0; }
 /* The hint sits on the switch's centre line; its own top margin is for notes under a card. */
@@ -1020,7 +1035,7 @@ h1 {
   top: 0;
   z-index: 5;
   display: flex;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   margin: 0 -40px 18px;
   padding: 10px 40px;
   overflow-x: auto;
@@ -1050,7 +1065,7 @@ h1 {
   margin-top: 30px;
 }
 .raw summary {
-  margin: 0 4px 8px;
+  margin: 0 var(--space-xs) var(--space-sm);
   font-size: var(--text-sm);
   color: var(--text-faint);
   cursor: pointer;
@@ -1076,18 +1091,18 @@ h1 {
 .tiles {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  gap: var(--space-sm-md);
 }
 .tile {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--space-md);
   padding: 13px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
   text-align: left;
-  transition: border-color 120ms var(--ease), background 120ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .tile:hover {
   border-color: var(--border-strong);
@@ -1106,7 +1121,7 @@ h1 {
 .tile-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
   min-width: 0;
 }
 .tile-title {
@@ -1122,10 +1137,10 @@ h1 {
 /* Tabs across the model pages, which share one menu entry. */
 .model-tabs {
   display: flex;
-  gap: 2px;
+  gap: var(--space-xxs);
   width: min(680px, 100%);
-  margin: 20px auto 0;
-  padding: 2px;
+  margin: var(--space-lg-xl) auto 0;
+  padding: var(--space-xxs);
   border-radius: var(--radius-sm);
   background: var(--hover);
 }
@@ -1142,7 +1157,7 @@ h1 {
 .advanced { margin-top: var(--space-lg); }
 .advanced > summary {
   cursor: pointer;
-  padding: 6px 0;
+  padding: var(--space-xs-sm) 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
 }

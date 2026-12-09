@@ -7,6 +7,10 @@ use dial_client::{Event, Message, Ready, RequestId, RpcError};
 use serde_json::json;
 
 fn connected() -> Model {
+    connected_with_features(json!({}))
+}
+
+fn connected_with_features(features: Value) -> Model {
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(Ready {
         session_id: "s1".into(),
@@ -15,7 +19,7 @@ fn connected() -> Model {
         supported_protocol_versions: vec![1, 2],
         methods: vec![],
         capabilities: vec![],
-        raw: json!({"event": "ready", "session_id": "s1", "seq": 1}),
+        raw: json!({"event": "ready", "session_id": "s1", "seq": 1, "features": features}),
     })));
     model
 }
@@ -81,6 +85,7 @@ fn live(model: &mut Model) {
     let (_, method, params) = start.request();
     assert_eq!(method, "live_start");
     assert_eq!(params["listen"], true, "the engine owns the microphone");
+    assert!(params.get("wake_word").is_none());
     let id = requested(model, start, 2);
     let follow = respond(
         model,
@@ -97,6 +102,60 @@ fn live(model: &mut Model) {
     assert!(follow.is_empty());
     assert_eq!(model.voice.phase, Phase::Listening);
     assert!(model.voice.listening);
+}
+
+#[test]
+fn companion_wake_projects_standby_follow_up_and_microphone_mute() {
+    let mut legacy = connected();
+    assert!(legacy.start_companion_chat_voice(false, true).is_err());
+    assert!(!legacy.voice.active(), "never fall back to ungated capture");
+
+    let mut model = connected_with_features(json!({"live_wake_word":true}));
+    let start = model
+        .start_companion_chat_voice(false, true)
+        .unwrap()
+        .unwrap();
+    let (_, method, params) = start.request();
+    assert_eq!(method, "live_start");
+    assert_eq!(
+        params,
+        json!({"listen":true,"muted":true,"wake_word":true,"resolve_voice_identity":true})
+    );
+    let id = requested(&mut model, start, 2);
+    respond(
+        &mut model,
+        id,
+        method,
+        Ok(json!({"listening":true,"muted":true})),
+    );
+    assert!(model.voice.wake_standby());
+
+    for active in [true, false, true] {
+        event(&mut model, json!({"event":"live_wake","active":active}));
+        assert_eq!(model.voice.wake_standby(), !active);
+        assert_eq!(model.voice.wake_active, active);
+        assert_eq!(model.voice.idle_for_notice(), !active);
+    }
+    assert!(matches!(
+        model.voice_tap(),
+        Some(Command::LiveMicrophone(false))
+    ));
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":false,"reason":"muted"}),
+    );
+    event(&mut model, json!({"event":"live_wake","active":true}));
+    assert!(!model.voice.wake_standby());
+    assert!(!model.voice.wake_active);
+    assert!(matches!(
+        model.voice_tap(),
+        Some(Command::LiveMicrophone(true))
+    ));
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
+    assert!(model.voice.wake_standby());
 }
 
 /// The session microphone hears utterance `n` and the engine starts (or queues) its turn.

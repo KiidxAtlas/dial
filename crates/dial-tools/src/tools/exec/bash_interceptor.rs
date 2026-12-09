@@ -126,7 +126,7 @@ pub fn check_in_with_loadable(
         for candidate in &candidates {
             if compiled.matches(candidate) {
                 if config.mode == InterceptMode::Hint
-                    && WORKSPACE_FILE_TOOLS.contains(&compiled.tool.as_str())
+                    && needs_workspace_path(compiled)
                     && absolute_operands(command).any(|path| !in_workspace(path))
                 {
                     return None;
@@ -203,9 +203,9 @@ fn lookup_batch(
         if segment.piped_stdin {
             return None;
         }
-        let (tool, is_loadable) =
+        let (tool, is_loadable, needs_ws) =
             covered_lookup(rules, available_tools, loadable_tools, &segment.text)?;
-        if WORKSPACE_FILE_TOOLS.contains(&tool) {
+        if needs_ws {
             uses_workspace_file_tool = true;
         }
         if tool == "git" {
@@ -228,6 +228,12 @@ fn is_printing_line(segment: &str) -> bool {
         && !segment.contains(['>', '<', '$', '`'])
 }
 
+fn needs_workspace_path(rule: &Compiled) -> bool {
+    WORKSPACE_FILE_TOOLS.contains(&rule.tool.as_str())
+        && !rule.message.contains("sys://")
+        && !rule.message.contains("http(s)://")
+}
+
 /// First offered or loadable lookup rule matching `segment` (`read`/`grep`/`glob`/`git`), provided
 /// the segment does not write (`>`, ignoring `2>&1`).
 fn covered_lookup<'a>(
@@ -235,7 +241,7 @@ fn covered_lookup<'a>(
     available_tools: &[&str],
     loadable_tools: &[&str],
     segment: &str,
-) -> Option<(&'a str, bool)> {
+) -> Option<(&'a str, bool, bool)> {
     if segment.replace(" 2>&1", "").contains('>') {
         return None;
     }
@@ -249,7 +255,7 @@ fn covered_lookup<'a>(
             let tool = rule.tool.as_str();
             if BATCH_LOOKUP_TOOLS.contains(&tool) {
                 let is_loadable = !available_tools.contains(&tool);
-                return Some((tool, is_loadable));
+                return Some((tool, is_loadable, needs_workspace_path(rule)));
             }
             return None;
         }

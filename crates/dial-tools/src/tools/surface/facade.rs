@@ -379,17 +379,51 @@ impl Facade {
     }
 }
 
+fn combine_descriptions(left: Option<&Value>, right: Option<&Value>) -> Option<Value> {
+    match (
+        left.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        right
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(a), Some(b)) if a == b => Some(json!(a)),
+        (Some(a), Some(b)) if a.contains(b) => Some(json!(a)),
+        (Some(a), Some(b)) if b.contains(a) => Some(json!(b)),
+        (Some(a), Some(b)) => {
+            let joined = format!("{a} | {b}");
+            if joined.len() <= 240 {
+                Some(json!(joined))
+            } else {
+                Some(json!(a))
+            }
+        }
+        (Some(a), None) => Some(json!(a)),
+        (None, Some(b)) => Some(json!(b)),
+        (None, None) => None,
+    }
+}
+
 /// Widen `existing` so it also accepts every value `other` accepts: enum values are united, and
 /// differing bounds are dropped (each owner still enforces its own on call).
 fn widen(existing: &mut Value, other: &Value) {
     if let (Some(left), Some(right)) = (
-        existing.get_mut("enum").and_then(Value::as_array_mut),
+        existing.get("enum").and_then(Value::as_array),
         other.get("enum").and_then(Value::as_array),
     ) {
+        let mut united = left.clone();
         for value in right {
-            if !left.contains(value) {
-                left.push(value.clone());
+            if !united.contains(value) {
+                united.push(value.clone());
             }
+        }
+        let description =
+            combine_descriptions(existing.get("description"), other.get("description"));
+        existing["enum"] = Value::Array(united);
+        if let Some(description) = description {
+            existing["description"] = description;
         }
         return;
     }
@@ -418,10 +452,7 @@ fn widen(existing: &mut Value, other: &Value) {
         .get("type")
         .filter(|kind| other.get("type") == Some(*kind))
         .cloned();
-    let description = existing
-        .get("description")
-        .or_else(|| other.get("description"))
-        .cloned();
+    let description = combine_descriptions(existing.get("description"), other.get("description"));
     let mut widened = Map::new();
     if let Some(kind) = kind {
         widened.insert("type".into(), kind);
@@ -455,9 +486,9 @@ pub(crate) fn merge_properties(properties: &mut Map<String, Value>, added: &Valu
 }
 
 /// Rewrite an action-routed member's description scopes, the text before the first `:` such as
-/// `start:` or `start (job/run):`, to the facade's merged action names. Without this, a member
-/// property documented as `start: ...` reads as belonging to the successor's own `start` action.
-fn rename_scopes(schema: &mut Value, names: &[(&str, &str)]) {
+/// `start:` or `start, stop, restore, forget:`, to the facade's merged action names. Without this,
+/// a member property documented as `start: ...` reads as belonging to the successor's own `start` action.
+pub fn rename_action_scopes(schema: &mut Value, names: &[(&str, &str)]) {
     let Some(properties) = schema
         .pointer_mut("/function/parameters/properties")
         .and_then(Value::as_object_mut)
@@ -468,7 +499,7 @@ fn rename_scopes(schema: &mut Value, names: &[(&str, &str)]) {
         let Some(description) = property.get("description").and_then(Value::as_str) else {
             continue;
         };
-        let Some(colon) = description.find(':').filter(|colon| *colon <= 40) else {
+        let Some(colon) = description.find(':').filter(|colon| *colon <= 80) else {
             continue;
         };
         let (scope, rest) = description.split_at(colon);
@@ -494,6 +525,10 @@ fn rename_scopes(schema: &mut Value, names: &[(&str, &str)]) {
         renamed.push_str(rest);
         property["description"] = json!(renamed);
     }
+}
+
+fn rename_scopes(schema: &mut Value, names: &[(&str, &str)]) {
+    rename_action_scopes(schema, names);
 }
 
 impl Tool for Facade {
@@ -590,6 +625,25 @@ impl Tool for Facade {
             Readiness::Ready
         } else if states.len() == 1 {
             states.into_iter().next().unwrap_or_default()
+        } else if !states.is_empty() && states.iter().all(|state| !state.automatic_candidate()) {
+            // Every member is blocked by missing prerequisites or unsupported on this host.
+            let reasons: Vec<&str> = states
+                .iter()
+                .filter_map(|state| match state {
+                    Readiness::MissingPrerequisite { reason }
+                    | Readiness::Unsupported { reason } => Some(reason.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let joined = reasons.join("; ");
+            if states
+                .iter()
+                .all(|state| matches!(state, Readiness::Unsupported { .. }))
+            {
+                Readiness::Unsupported { reason: joined }
+            } else {
+                Readiness::MissingPrerequisite { reason: joined }
+            }
         } else {
             Readiness::Unknown
         }

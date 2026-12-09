@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // What a finished turn did, in one card under it: the files it changed, how its verification
-// calls ended, and the next steps (review, undo). The recorded receipts open beneath.
+// calls ended, and the next steps (review, undo). Opening it shows the turn's own work timeline
+// (where calls sent in one request stay joined) together with the recorded file details.
 import { computed, ref, useId } from "vue";
 import { checksLabel, turnSummary } from "../toolFolds";
 import { turnFilesLabel, type Review } from "../turnReview";
@@ -22,15 +23,16 @@ const props = defineProps<{
   /** Retained checkpoints can be offered (the engine is live and the turn list is loaded). */
   checkpoints: boolean;
 }>();
-const emit = defineEmits<{ evidence: [index: number, key: string]; checkpoint: [path: string]; undo: [] }>();
+const emit = defineEmits<{ evidence: [index: number, key: string]; checkpoint: [path: string]; undo: []; work: [open: boolean] }>();
 
-// Mount receipts on first expansion, then preserve nested disclosures when collapsed.
+// Mount details on first expansion, then preserve nested disclosures when collapsed.
 const receiptsId = useId();
 const receiptsOpen = ref(false);
 const receiptsVisited = ref(false);
 function toggleReceipts() {
   receiptsOpen.value = !receiptsOpen.value;
   if (receiptsOpen.value) receiptsVisited.value = true;
+  emit('work', receiptsOpen.value);
 }
 
 const summary = computed(() => turnSummary(props.review));
@@ -132,17 +134,6 @@ function workingTree(path: string) {
     </div>
     <div v-show="receiptsOpen" :id="receiptsId" class="receipts">
       <template v-if="receiptsVisited">
-      <section aria-label="Tool calls">
-        <h4>Tool calls</h4>
-        <p v-if="!review.calls.length">No tool calls recorded for this turn.</p>
-        <button v-for="call in review.calls" :key="call.index" class="check-row" title="Show recorded output" @click="emit('evidence', call.index, call.tool.key)">
-          <span>{{ call.tool.label }}</span>
-          <span class="check-target">{{ call.tool.target }}</span>
-          <span v-if="call.tool.check">Check</span>
-          <span class="check-state" :class="call.tool.state">{{ call.tool.state === 'running' ? 'unknown' : call.tool.state }}</span>
-          <Icon name="chevronRight" :size="12" />
-        </button>
-      </section>
     <div v-if="changeset && (changeset.groups.length || changeset.checks.length)" class="changeset">
       <div v-if="changeset.contract.triggered_rules?.length" class="contract-strip">
         <span class="contract-badge" v-for="rule in changeset.contract.triggered_rules" :key="rule">Contract: {{ rule }}</span>
@@ -205,7 +196,7 @@ function workingTree(path: string) {
 <style scoped>
 .turn-summary {
   --tone: var(--text-faint);
-  margin: 12px 0 4px;
+  margin: var(--space-md) 0 var(--space-xs);
   border-block: 1px solid var(--border);
   color: var(--text-muted);
   font-size: var(--text-sm);
@@ -216,23 +207,23 @@ function workingTree(path: string) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  padding: 6px 8px;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-xs-sm) var(--space-sm);
 }
 .what {
   display: flex;
   flex: 1 1 160px;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   min-width: 0;
   min-height: 32px;
-  padding: 4px;
+  padding: var(--space-xs);
   text-align: left;
   border-radius: var(--radius-sm);
 }
 .what:hover { background: var(--hover); }
-.headline { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; margin-inline-start: auto; }
+.headline { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: var(--space-xxs) var(--space-sm); min-width: 0; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-xs) var(--space-xs-sm); margin-inline-start: auto; }
 .what[aria-expanded="true"] > .chevron { transform: rotate(90deg); }
 .status {
   display: grid;
@@ -246,24 +237,24 @@ function workingTree(path: string) {
 }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
 .headline strong { font-size: var(--text-ui); font-weight: 560; color: var(--text); }
-.meta { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.meta { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xxs) var(--space-sm); min-width: 0; }
 .added, .removed { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .added { color: var(--success); }
 .removed { color: var(--danger); }
-.checks:not(:first-child)::before { content: "·"; margin-right: 8px; color: var(--text-faint); }
+.checks:not(:first-child)::before { content: "·"; margin-right: var(--space-sm); color: var(--text-faint); }
 .failed .checks { color: var(--danger); }
 .grow { flex: 1; }
 .head .btn { height: 28px; }
-.chips { padding: 0 12px 10px; }
-.changeset { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 8px; }
-.contract-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips { padding: 0 var(--space-md) var(--space-sm-md); }
+.changeset { padding: 0 var(--space-md) var(--space-sm-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+.contract-strip { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .contract-badge { padding: 2px 7px; border-radius: 999px; font-size: var(--text-xs); font-weight: 560; color: var(--text); background: color-mix(in srgb, var(--accent, #6366f1) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 35%, transparent); }
-.groups { display: flex; flex-direction: column; gap: 6px; }
-.group { display: flex; flex-direction: column; gap: 4px; }
-.group-title { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.03em; }
+.groups { display: flex; flex-direction: column; gap: var(--space-xs-sm); }
+.group { display: flex; flex-direction: column; gap: var(--space-xs); }
+.group-title { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.03em; }
 .group-count { font-family: var(--font-mono); font-weight: 500; }
 .group-files { display: flex; flex-wrap: wrap; gap: 5px; }
-.file-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface, transparent); color: var(--text); font-family: var(--font-mono); font-size: var(--text-xs); cursor: pointer; }
+.file-pill { display: inline-flex; align-items: center; gap: var(--space-xs); padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface, transparent); color: var(--text); font-family: var(--font-mono); font-size: var(--text-xs); cursor: pointer; }
 .file-pill:hover, .file-pill.active { border-color: var(--text-muted); background: var(--hover); }
 .file-pill.settled { opacity: 0.6; text-decoration: line-through; }
 .pill-warn { color: var(--danger); font-weight: 700; }
@@ -278,7 +269,7 @@ function workingTree(path: string) {
 summary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   padding: 7px 12px;
   cursor: pointer;
   list-style: none;
@@ -286,19 +277,14 @@ summary {
 }
 summary::-webkit-details-marker { display: none; }
 summary:hover { background: var(--hover); color: var(--text); }
-.chevron { flex: none; color: var(--text-faint); transition: transform 140ms var(--ease); }
+.chevron { flex: none; color: var(--text-faint); transition: transform var(--dur-base) var(--ease); }
 details[open] > summary > .chevron { transform: rotate(90deg); }
-.receipts section { min-width: 0; padding: 8px 12px; border-top: 1px solid var(--border); }
-h4 { margin: 0 0 4px; font-size: inherit; font-weight: 600; }
-p { margin: 4px 0; }
-.check-row { display: flex; width: 100%; align-items: baseline; gap: 8px; padding: 5px 0; text-align: left; }
-.check-row:hover { background: var(--hover); }
-.check-target { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); }
-.check-state.succeeded { color: var(--success); }
-.check-state.failed { color: var(--danger); }
-.receipts section summary { padding: 6px 0; font-family: var(--font-mono); }
-.receipts section .btn { max-width: 100%; height: auto; min-height: 28px; margin: 4px 0; white-space: normal; }
-.receipts section details > div { padding-inline-start: 14px; }
-.results { margin: 8px 12px; }
+.receipts section { min-width: 0; padding: var(--space-sm) var(--space-md); border-top: 1px solid var(--border); }
+h4 { margin: 0 0 var(--space-xs); font-size: inherit; font-weight: 600; }
+p { margin: var(--space-xs) 0; }
+.receipts section summary { padding: var(--space-xs-sm) 0; font-family: var(--font-mono); }
+.receipts section .btn { max-width: 100%; height: auto; min-height: 28px; margin: var(--space-xs) 0; white-space: normal; }
+.receipts section details > div { padding-inline-start: var(--space-md-lg); }
+.results { margin: var(--space-sm) var(--space-md); }
 @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
 </style>

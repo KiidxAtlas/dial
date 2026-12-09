@@ -1224,7 +1224,19 @@ impl LspTool {
             return self.rename_file(ctx, args, cancel);
         }
         let file = req_str(args, "path")?;
-        let abs = ws.resolve(file)?;
+        let mutating = matches!(
+            action,
+            Action::Rename
+                | Action::RenameFile
+                | Action::CodeActionApply
+                | Action::ExecuteCommand
+                | Action::Format
+        );
+        let abs = if mutating {
+            ws.resolve(file)?
+        } else {
+            ws.resolve_read(file)?
+        };
         if !abs.is_file() {
             return Err(format!("{file:?} is not a file in the workspace"));
         }
@@ -1284,12 +1296,13 @@ impl LspTool {
             _ => None,
         };
 
-        let selected = self.select_all_installing(ctx, &abs, cancel)?;
-        let language = selected
-            .first()
-            .map(|server| server.language.as_str())
-            .ok_or("no language server selected")?;
         if action == Action::Capabilities {
+            let dirs = self.path_dirs();
+            let selected = self.servers.select_all(ws.root(), &abs, &dirs)?;
+            let language = selected
+                .first()
+                .map(|server| server.language.as_str())
+                .ok_or("no language server selected")?;
             let running = lock(&self.running);
             let client = running.get(language)
                 .filter(|client| client.root() == ws.root() && client.is_alive())
@@ -1299,6 +1312,11 @@ impl LspTool {
                     .to_string(),
             );
         }
+        let selected = self.select_all_installing(ctx, &abs, cancel)?;
+        let language = selected
+            .first()
+            .map(|server| server.language.as_str())
+            .ok_or("no language server selected")?;
         if matches!(
             action,
             Action::CodeActionResolve | Action::CodeActionApply | Action::ExecuteCommand
@@ -1440,7 +1458,10 @@ impl LspTool {
             Action::CodeActions => {
                 let start = cursor.as_ref().ok_or("code_actions needs a position")?;
                 let end = if let Some(line) = opt_u64(args, "end_line")? {
-                    locate(&source, line, opt_u64(args, "end_column")?, None)?
+                    let end_col = opt_u64(args, "end_column")?.ok_or(
+                        "code_actions with `end_line` also requires `end_column` (1-based)",
+                    )?;
+                    locate(&source, line, Some(end_col), None)?
                 } else {
                     if crate::tools::present(args, "end_column") {
                         return Err("end_column needs end_line".into());
@@ -2287,19 +2308,19 @@ const LSP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "code_action_resolve",
-        required: &["action_id"],
+        required: &["path", "action_id"],
         optional: &[],
         note: "",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "code_action_apply",
-        required: &["action_id"],
+        required: &["path", "action_id"],
         optional: &[],
         note: "",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "execute_command",
-        required: &["action_id"],
+        required: &["path", "action_id"],
         optional: &[],
         note: "",
     },

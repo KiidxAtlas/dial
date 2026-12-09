@@ -1747,7 +1747,7 @@ impl Tool for Background {
                 "call": {"type": "object", "additionalProperties": false, "required": ["name", "arguments"], "properties": {
                     "name": {"type": "string"}, "arguments": {"type": "object"}
                 }, "description": "start: authorized tool call instead of command; only name may accompany it"},
-                "name": {"type": "string", "description": "start: optional unique name (letters, digits, - _ .); other actions: which job; watch: optional (defaults from the source); unwatch: which watch"},
+                "name": {"type": "string", "description": "start: optional unique name (required for persist=true; letters, digits, - _ .); other actions: which job (omitted uses sole running job); watch: optional (1..=32 chars); unwatch/restore/forget: which watch"},
                 "cwd": {"type": "string", "description": "start: working directory (default workspace root)"},
                 "persist": {"type": "boolean", "description": "Durable pipe job until `lifetime`; pass true on every call; no pty/stdin/ready. Unix and Windows; it survives Dial restarts."},
                 "lifetime": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "persist start: seconds until stopped (default 3600)"},
@@ -1764,7 +1764,7 @@ impl Tool for Background {
                 }},
                 "tail": {"type": "integer", "minimum": 1, "description": "output: only the last N lines"},
                 "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
-                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300, 0 unlimited); omitted waits until the job exits or prints a failure line; input/close_stdin/resize: 0 unlimited, max 3600"},
+                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300, 0 unlimited for session or 300s durable; omitted: unlimited non-PTY, 60s unattended, 5s PTY/until/ready/durable); input/close_stdin/resize: 0..3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
                 "until_exit": {"type": "boolean", "description": "session wait only: skip early failure-line returns and wait for the exit receipt (still subject to timeout and interruption). Cannot combine with until or ready."},
                 "all": {"type": "boolean", "description": "kill: every job"},

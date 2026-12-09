@@ -49,13 +49,13 @@ async function choose() {
 .path {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   min-width: 0;
 }
 .value {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
   min-width: 0;
   max-width: 200px;
   font-size: var(--text-sm);

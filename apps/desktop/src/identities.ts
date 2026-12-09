@@ -76,6 +76,8 @@ export interface IdentityDef {
   links: IdentityLink[];
   docs: IdentityDoc[];
   actions: IdentityAction[];
+  /** Workspace root this Identity is listed in; empty lists it in every project. */
+  project?: string;
 }
 
 export interface IdentitySummary {
@@ -90,6 +92,8 @@ export interface IdentitySummary {
   fileCount: number;
   linkCount: number;
   docCount: number;
+  /** Workspace root this Identity is listed in; empty lists it in every project. */
+  project?: string;
 }
 
 export interface IdentityFull {
@@ -106,6 +110,8 @@ export interface MetaPatch {
   icon?: string;
   accent?: string;
   agentsMd?: string;
+  /** An absolute workspace root to list the Identity only there; "" lists it everywhere. */
+  project?: string;
 }
 
 export interface LinkPatch {
@@ -367,6 +373,19 @@ export function activeIdentityId(root?: string | null, sessionId?: string | null
     return null;
   }
   return candidate;
+}
+
+/** Identities listed in `root`: those for every project plus those scoped to it. */
+export function identitiesForProject(root: string | null | undefined): IdentitySummary[] {
+  return identities.list.filter((item) => !item.project || item.project === root);
+}
+
+/** Lists an Identity only in `root`, or in every project when `root` is empty. */
+export async function setIdentityProject(id: string, root: string) {
+  const full = await identityApi.update(id, { project: root });
+  const item = identities.list.find((entry) => entry.id === id);
+  if (item) item.project = full.def.project ?? root;
+  await refreshIdentities();
 }
 
 export function identitySwitchedByAgent(root: string, sessionId: string | null): boolean {

@@ -187,7 +187,7 @@ impl Agent<'_> {
         // Hermetic turns disable repair; its live endpoint probe is not evaluated either. A call
         // whose arguments were routed to another tool is corrected by naming that tool; forcing
         // it into some offered schema would pick an unrelated tool that tolerates the stray keys.
-        if let Some(kind) = self.constrained_repair_kind(
+        if let Some((kind, reason)) = self.constrained_repair_kind(
             turn,
             deferred_calls.is_empty() && argument_routes.is_empty() && argument_errors.is_empty(),
             &reply,
@@ -202,6 +202,7 @@ impl Agent<'_> {
                     engine,
                     sent.step,
                     kind,
+                    reason,
                     Pending::new(sent.context_before, form),
                     ui,
                 )

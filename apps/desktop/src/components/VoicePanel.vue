@@ -17,11 +17,14 @@ function editHeard() {
   emit("edit", text);
 }
 
+const wakeStandby = computed(() => !!props.voice.wakeWord && props.voice.listening && !props.voice.wakeActive);
+const wakeStatus = computed(() => wakeStandby.value ? "Wake word standby · say “Hey Dial”" : "Listening for your request…");
+
 const status = computed(() => {
   switch (props.voice.phase) {
     case "starting": return "Starting voice…";
-    case "listening": return props.voice.hearing ? "Hearing you…" : "Listening…";
-    case "thinking": return props.voice.hearing ? "Hearing you… Dial keeps working" : props.voice.listening ? "Dial is working… talk anytime" : "Dial is working…";
+    case "listening": return props.voice.wakeWord ? wakeStatus.value : props.voice.hearing ? "Hearing you…" : "Listening…";
+    case "thinking": return props.voice.wakeWord ? "Dial is working…" : props.voice.hearing ? "Hearing you… Dial keeps working" : props.voice.listening ? "Dial is working… talk anytime" : "Dial is working…";
     case "speaking": return props.voice.hearing ? "Hearing you…" : props.voice.muted ? "Replies muted" : "Speaking";
     case "paused": return props.voice.problem ?? "Microphone off · tap to listen";
   }
@@ -44,7 +47,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
 </script>
 
 <template>
-  <section class="voice" :class="voice.phase" :style="{ '--level': voice.level / 100 }" aria-label="Voice mode" aria-live="polite">
+  <section class="voice" :class="[voice.phase, { 'wake-standby': wakeStandby }]" :style="{ '--level': voice.level / 100 }" aria-label="Voice mode" aria-live="polite">
     <button
       class="orb"
       :disabled="!action"
@@ -63,6 +66,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
         Queued{{ voice.queued.length > 1 ? ` (${voice.queued.length})` : "" }}: {{ queuedText }} · sent in order when Dial is free
       </div>
       <div v-else-if="voice.heard" class="heard truncate" :title="voice.heard">“{{ voice.heard }}”</div>
+      <div v-else-if="voice.wakeWord" class="heard hint">Wake word uses your local speech recognizer.</div>
       <div v-else class="heard hint">{{ voice.muted ? 'Just talk; Dial replies in the chat.' : 'Just talk; Dial answers out loud. Talk over a reply to stop it.' }}</div>
     </div>
     <button v-if="needsSetup" class="btn btn-secondary" @click="repairDesktopMicrophone">Set up voice…</button>
@@ -80,8 +84,8 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
 .voice {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 12px 14px 12px 12px;
+  gap: var(--space-md-lg);
+  padding: var(--space-md) var(--space-md-lg) var(--space-md) var(--space-md);
   border-radius: var(--radius-xl);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -98,11 +102,13 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
   border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
-  transition: transform 160ms var(--ease), background 160ms var(--ease);
+  transition: transform var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
 }
 .orb:not(:disabled):hover { transform: scale(1.05); }
 .orb:disabled { cursor: default; }
 .paused .orb, .starting .orb { background: var(--raised); color: var(--text); border: 1px solid var(--border-strong); }
+.wake-standby.listening .orb { background: var(--raised); color: var(--text); border: 1px solid var(--accent); }
+.wake-standby.listening :is(.ring, .halo) { display: none; }
 .ring {
   position: absolute;
   inset: -4px;
@@ -127,8 +133,8 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
   opacity: calc(0.15 + var(--level, 0) * 0.35);
   transform: scale(calc(1 + var(--level, 0) * 0.55));
 }
-.misheard { display: flex; gap: 6px; flex: none; }
-.misheard .btn { padding: 4px 10px; font-size: var(--text-sm); }
+.misheard { display: flex; gap: var(--space-xs-sm); flex: none; }
+.misheard .btn { padding: var(--space-xs) var(--space-sm-md); font-size: var(--text-sm); }
 .thinking .ring {
   opacity: 1;
   border-color: var(--accent) transparent transparent transparent;
@@ -150,7 +156,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
 .text { flex: 1; min-width: 0; }
 .status { font-weight: 600; color: var(--text); }
 .status.problem { font-weight: 500; color: var(--text-muted); }
-.heard { margin-top: 2px; font-size: var(--text-sm); color: var(--text-muted); }
+.heard { margin-top: var(--space-xxs); font-size: var(--text-sm); color: var(--text-muted); }
 .heard.hint { color: var(--text-faint); }
 .heard.queued { color: var(--text); font-style: italic; }
 .end {
@@ -161,7 +167,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
   border-radius: 50%;
   background: var(--danger, #d9534f);
   color: var(--on-accent);
-  transition: filter 120ms var(--ease);
+  transition: filter var(--dur-fast) var(--ease);
 }
 .end:hover { filter: brightness(1.1); }
 @keyframes pulse {

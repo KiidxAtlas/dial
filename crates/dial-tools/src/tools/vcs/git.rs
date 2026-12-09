@@ -31,7 +31,7 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 const HOOKS_SKIPPED: &str =
     "[repository hooks and commit signing were skipped because git.bypass_hooks = true]";
 
-const DESCRIPTION: &str = "Structured Git/jj and GitHub operations. Read actions need no approval; mutations need approval. Pass `cwd` to target a sub-repository in a multi-repo workspace. commit uses staged changes unless all=true; branch_create also switches branches; push never forces. In .jj repositories status/diff/log/commit use jj unless vcs=git; jj has no staging. GitHub actions require gh. Hooks and signing apply unless git.bypass_hooks is configured. Truncated output links to complete retained text via read; status may show counts/samples. Use reflog to investigate lost work. Other operations use bash under normal approval.";
+const DESCRIPTION: &str = "Structured Git/jj and GitHub operations. Read actions need no approval; mutations need approval. Pass `cwd` to target a sub-repository in a multi-repo workspace. commit uses staged changes unless all=true; branch_create also switches branches; push never forces. In .jj repositories status/diff/log/commit use jj unless vcs=git; jj has no staging. GitHub actions require gh. Hooks and signing apply unless git.bypass_hooks is configured. Truncated output links to complete retained text via read; status may show counts/samples. Use reflog to investigate lost work. Other operations use `shell` action=run under normal approval.";
 
 #[derive(Default)]
 pub struct Git {

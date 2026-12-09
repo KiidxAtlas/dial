@@ -11,7 +11,8 @@ const position = ref({ left: 0, top: 0 });
 type Action = Exclude<MenuItem, { divider: true }>;
 const isAction = (item: MenuItem): item is Action => !("divider" in item);
 const submenu = ref<Action | null>(null);
-const items = computed(() => submenu.value ? [{ label: 'Back', run: back }, ...(submenu.value.submenu ?? [])] : (ui.menu?.items ?? []));
+const items = computed<MenuItem[]>(() => submenu.value ? [{ label: 'Back', run: back }, ...(submenu.value.submenu ?? [])] : (ui.menu?.items ?? []));
+const hasRadioItems = computed(() => items.value.some(item => isAction(item) && item.checked !== undefined));
 const icon = (name?: string) => (name && name in PATHS ? (name as keyof typeof PATHS) : null);
 const prompt = ref<NonNullable<Action['prompt']> | null>(null);
 const value = ref('');
@@ -48,10 +49,12 @@ function choose(item: Action) {
   if (item.prompt) {
     item.prompt.prepare?.();
     prompt.value = item.prompt;
+    value.value = item.prompt.initialValue ?? '';
     void place();
     return;
   }
-  close();
+  if (item.checked !== undefined) cancel();
+  else close();
   item.run();
 }
 
@@ -66,7 +69,13 @@ async function place() {
     left: Math.max(8, Math.min(menu.x, window.innerWidth - width - 8)),
     top: menu.y + height > window.innerHeight - 8 ? Math.max(8, menu.y - height) : menu.y,
   };
-  el.querySelector<HTMLElement>(prompt.value ? 'input' : 'button:not(:disabled)')?.focus({ preventScroll: true });
+  if (prompt.value) {
+    const input = el.querySelector('input');
+    input?.focus({ preventScroll: true });
+    if (prompt.value.initialValue !== undefined) input?.select();
+  } else {
+    el.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }
 }
 
 function onKey(event: KeyboardEvent) {
@@ -74,16 +83,21 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     if (!event.isComposing) submenu.value && !prompt.value ? back() : cancel();
-  } else if (!prompt.value && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+  } else if (!prompt.value && hasRadioItems.value && event.key === 'Tab') {
+    // Let the browser tab on from the trigger, not through the popup at the end of the document.
+    cancel();
+  } else if (!prompt.value && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
     event.preventDefault();
-    const buttons = [...(root.value?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
+    const buttons = [...(root.value?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])];
     const at = buttons.indexOf(document.activeElement as HTMLElement);
-    const next = event.key === "ArrowDown" ? at + 1 : at - 1;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : event.key === 'ArrowDown' ? at + 1 : at - 1;
     buttons[(next + buttons.length) % buttons.length]?.focus();
   }
 }
 
 function onOutside(event: MouseEvent) {
+  const anchor = ui.menu?.anchor;
+  if (hasRadioItems.value && anchor?.getAttribute('aria-expanded') === 'true' && anchor.contains(event.target as Node)) return;
   if (root.value && !root.value.contains(event.target as Node)) close();
 }
 function onScroll(event: Event) {
@@ -147,7 +161,9 @@ onBeforeUnmount(() => listen(false));
         <div v-if="!isAction(item)" class="rule" role="separator" />
         <button
           v-else
-          role="menuitem"
+          :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'"
+          :aria-checked="item.checked"
+          :tabindex="hasRadioItems ? -1 : undefined"
           :class="{ danger: item.danger }"
           :aria-haspopup="item.submenu ? 'menu' : undefined"
           :disabled="item.disabled"
@@ -167,27 +183,28 @@ onBeforeUnmount(() => listen(false));
 .context-menu {
   position: fixed;
   /* Above every panel and the image viewer (75), below toasts (80). */
-  z-index: 78;
+  z-index: var(--z-menu);
   min-width: 200px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  padding: 4px;
+  max-width: calc(100vw - 16px);
+  padding: var(--space-xs);
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
 .menu-title { padding: 7px 10px; font-size: var(--text-xs); color: var(--text-muted); font-weight: 600; }
-.menu-form { display: grid; gap: 12px; padding: 4px 8px 8px; }
-.menu-form label { display: grid; gap: 4px; font-size: var(--text-sm); color: var(--text-muted); }
-.menu-form input { padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
-.form-actions { display: flex; justify-content: flex-end; gap: 6px; }
-button[role="menuitem"] {
+.menu-form { display: grid; gap: var(--space-md); padding: var(--space-xs) var(--space-sm) var(--space-sm); }
+.menu-form label { display: grid; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
+.menu-form input { padding: var(--space-xs-sm) var(--space-sm); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.form-actions { display: flex; justify-content: flex-end; gap: var(--space-xs-sm); }
+button:is([role="menuitem"], [role="menuitemradio"]) {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm-md);
   width: 100%;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
   color: var(--text);
@@ -196,8 +213,8 @@ button[role="menuitem"] {
 button svg {
   color: var(--text-faint);
 }
-button[role="menuitem"]:hover:not(:disabled),
-button[role="menuitem"]:focus-visible {
+button:is([role="menuitem"], [role="menuitemradio"]):hover:not(:disabled),
+button:is([role="menuitem"], [role="menuitemradio"]):focus-visible {
   background: var(--hover);
   outline: none;
 }
@@ -210,6 +227,9 @@ button:disabled {
 }
 .label {
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 kbd {
   font-family: var(--font-ui);
@@ -218,7 +238,7 @@ kbd {
 }
 .rule {
   height: 1px;
-  margin: 4px 6px;
+  margin: var(--space-xs) var(--space-xs-sm);
   background: var(--border);
 }
 </style>

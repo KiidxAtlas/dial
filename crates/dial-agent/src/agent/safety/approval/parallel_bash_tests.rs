@@ -48,3 +48,23 @@ fn terminal_shells_do_not_inherit_read_only_command_approval() {
         assert_eq!(needs_approval(&ext, &call), !readonly, "{pty}");
     }
 }
+
+#[test]
+fn shell_policy_controls_read_only_and_parallel_admission() {
+    use crate::config::types::ShellBackend;
+    let call = ToolCall {
+        id: "inspect".into(),
+        name: "bash".into(),
+        arguments: json!({"command":"ls"}),
+        malformed_arguments: false,
+    };
+    for (backend, expected) in [
+        (ShellBackend::System, true),
+        (ShellBackend::PowerShell, false),
+    ] {
+        let ext = Registry::new().with_shell_backend(backend);
+        assert_eq!(is_read_only(&ext, &call.name, &call.arguments), expected);
+        assert_eq!(parallel_read(&ext, &call.name, &call.arguments), expected);
+        assert_eq!(needs_approval(&ext, &call), !expected);
+    }
+}

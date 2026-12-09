@@ -485,7 +485,9 @@ impl Session {
         self.entries
             .iter()
             .find_map(|e| match &e.kind {
-                Kind::Message(m) if role_of(m) == "user" => Some(content_text(m)),
+                Kind::Message(m) if role_of(m) == "user" && !is_companion_notice(m) => {
+                    Some(content_text(m))
+                }
                 _ => None,
             })
             .unwrap_or_default()

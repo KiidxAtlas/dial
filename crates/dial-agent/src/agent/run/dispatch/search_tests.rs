@@ -540,7 +540,7 @@ fn grouped_discovery_exposes_and_loads_only_eligible_owners() {
 }
 
 #[test]
-fn qualified_discovery_and_selection_refuse_shared_owner_changes_atomically() {
+fn qualified_discovery_loads_shared_owners_and_refuses_partial_unloads_atomically() {
     use crate::agent::run::tool_exposure::default_offer_tests::{load_tools, with_default_agent};
 
     with_default_agent("[assistance]\nlean_local=true", |agent| {
@@ -549,20 +549,33 @@ fn qualified_discovery_and_selection_refuse_shared_owner_changes_atomically() {
         assert_eq!(listed[0]["name"], "jobs.wait");
         assert_eq!(listed[0]["enabled_next_round"], false);
         let state = agent.session.control_state();
-        let discover = dispatch_query_with_load(agent, "select:jobs.wait", true);
-        assert!(discover.is_error, "{}", discover.text);
-        let load = load_tools(agent, json!({"names":["jobs.wait", "search.paths"]}));
-        assert!(load.is_error, "{}", load.text);
+        // Mixing a valid dotted label with an unavailable name must fail atomically.
+        let atomic_fail = load_tools(agent, json!({"names":["jobs.wait", "no_such_tool"]}));
+        assert!(atomic_fail.is_error, "{}", atomic_fail.text);
         assert_eq!(
             agent.session.control_state()["enabled_tools"],
             state["enabled_tools"]
         );
         assert!(!agent.offered().contains(&"bg".to_owned()));
 
-        let whole_owner = load_tools(agent, json!({"names":["bg"]}));
-        assert!(!whole_owner.is_error, "{}", whole_owner.text);
+        // Loading an eligible dotted label resolves its shared owner and reports unlocked actions.
+        let discover = dispatch_query_with_load(agent, "select:jobs.wait", true);
+        assert!(!discover.is_error, "{}", discover.text);
+        assert!(agent.offered().contains(&"bg".to_owned()));
+        assert!(agent.enabled_tools.contains("bg"));
+
+        // Unloading a single dotted operation still refuses atomically so sibling actions aren't silently dropped.
         let unload = load_tools(agent, json!({"unload":["jobs.wait"]}));
         assert!(unload.is_error, "{}", unload.text);
+        assert!(agent.enabled_tools.contains("bg"));
+
+        // Explicit load with a dotted label also succeeds and surfaces call shapes.
+        let unload_owner = load_tools(agent, json!({"unload":["bg"]}));
+        assert!(!unload_owner.is_error, "{}", unload_owner.text);
+        assert!(!agent.enabled_tools.contains("bg"));
+        let load = load_tools(agent, json!({"names":["jobs.wait"]}));
+        assert!(!load.is_error, "{}", load.text);
+        assert!(load.text.contains("Call shapes:"), "{}", load.text);
         assert!(agent.enabled_tools.contains("bg"));
     });
 }

@@ -47,6 +47,42 @@ fn directory_listing_is_by_name_and_does_not_expand_generated_directories() {
 }
 
 #[test]
+fn multi_path_image_reads_report_an_attachable_receipt_per_image() {
+    let (dir, ws) = workspace();
+    fs::create_dir(dir.path().join("shots")).unwrap();
+    for name in ["shots/a.png", "shots/b (1).jpg", "c.png"] {
+        fs::write(dir.path().join(name), b"not decoded here").unwrap();
+    }
+    fs::write(
+        dir.path().join("notes.txt"),
+        "Image: c.png (9 bytes; attached to the next model request when vision is available)\n",
+    )
+    .unwrap();
+    let args = json!({"paths": [
+        "shots/a.png",
+        "missing.png",
+        "shots/b (1).jpg",
+        "shots/a.png:1-2",
+        "notes.txt",
+    ]});
+    let out = run(&ws, "read", args.clone());
+    assert!(!out.is_error, "{}", out.text);
+    // Failed and refused entries, and receipt-like file contents, attach nothing.
+    assert_eq!(
+        crate::llm::images::read_receipt_images(&args, &out.text),
+        ["shots/a.png", "shots/b (1).jpg"],
+        "{}",
+        out.text
+    );
+    let single = json!({"path": "c.png"});
+    let out = run(&ws, "read", single.clone());
+    assert_eq!(
+        crate::llm::images::read_receipt_images(&single, &out.text),
+        ["c.png"]
+    );
+}
+
+#[test]
 fn directory_read_identity_tracks_only_the_visible_listing() {
     use sha2::{Digest, Sha256};
 

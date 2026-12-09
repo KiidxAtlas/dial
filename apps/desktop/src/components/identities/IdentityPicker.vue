@@ -5,8 +5,8 @@ import { showToast } from "../../bridge";
 import {
   activeIdentitySummary,
   createIdentity,
+  identitiesForProject,
   identitySwitchedByAgent,
-  identities,
   openIdentityEditor,
   setActiveIdentity,
   type IdentitySummary,
@@ -24,6 +24,7 @@ const busy = ref(false);
 
 const active = computed(() => activeIdentitySummary(props.snap.workspace.root, props.snap.sessionId));
 const switchedByAgent = computed(() => identitySwitchedByAgent(props.snap.workspace.root, props.snap.sessionId));
+const listed = computed(() => identitiesForProject(props.snap.workspace.root));
 
 function toggle() {
   open.value = !open.value;
@@ -155,10 +156,10 @@ watch(open, (isOpen, _, cleanup) => {
             <Icon v-if="!active" name="check" :size="13" class="check" />
           </button>
 
-          <div v-if="identities.list.length" class="sep" />
+          <div v-if="listed.length" class="sep" />
 
           <div
-            v-for="item in identities.list"
+            v-for="item in listed"
             :key="item.id"
             class="opt-row"
             :class="{ selected: active?.id === item.id }"
@@ -222,14 +223,14 @@ watch(open, (isOpen, _, cleanup) => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 28px;
   max-width: 165px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
-  font: 12px / 1 var(--font-label);
+  font: var(--text-sm) / 1 var(--font-ui);
   color: var(--text-muted);
   background: transparent;
-  transition: background 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .pill-btn:hover {
   background: var(--hover);
@@ -261,7 +262,7 @@ watch(open, (isOpen, _, cleanup) => {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
-  z-index: 60;
+  z-index: var(--z-float);
   width: 288px;
   max-width: calc(100vw - 32px);
   border-radius: var(--radius-md);
@@ -273,7 +274,7 @@ watch(open, (isOpen, _, cleanup) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px 6px;
+  padding: var(--space-sm) var(--space-md) var(--space-xs-sm);
   font-size: 11px;
   font-weight: 600;
   color: var(--text-faint);
@@ -289,21 +290,21 @@ watch(open, (isOpen, _, cleanup) => {
 .pop-list {
   max-height: 280px;
   overflow-y: auto;
-  padding: 4px;
+  padding: var(--space-xs);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxs);
 }
 .sep {
   height: 1px;
-  margin: 4px 6px;
+  margin: var(--space-xs) var(--space-xs-sm);
   background: var(--border);
 }
 .opt-row {
   display: flex;
   align-items: center;
   border-radius: 7px;
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .opt-row:hover { background: var(--hover); }
 .opt-row.selected {
@@ -314,8 +315,8 @@ watch(open, (isOpen, _, cleanup) => {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: var(--space-sm);
+  padding: var(--space-xs-sm) var(--space-sm);
   border-radius: 7px;
   text-align: left;
   color: var(--text);
@@ -365,10 +366,10 @@ watch(open, (isOpen, _, cleanup) => {
   place-items: center;
   width: 26px;
   height: 26px;
-  margin-right: 4px;
+  margin-right: var(--space-xs);
   border-radius: 6px;
   color: var(--text-faint);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .opt-edit:hover {
   background: var(--hover);
@@ -376,7 +377,7 @@ watch(open, (isOpen, _, cleanup) => {
 }
 
 .pop-foot {
-  padding: 6px;
+  padding: var(--space-xs-sm);
   border-top: 1px solid var(--border);
 }
 .new-btn {
@@ -385,24 +386,24 @@ watch(open, (isOpen, _, cleanup) => {
   align-items: center;
   gap: 7px;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: 7px;
   font-size: 12.5px;
   color: var(--text-muted);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .new-btn:hover { background: var(--hover); color: var(--text); }
 
 .create-form {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-xs-sm);
 }
 .create-input {
   flex: 1;
   min-width: 0;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 var(--space-sm);
   border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: var(--bg);
@@ -414,7 +415,7 @@ watch(open, (isOpen, _, cleanup) => {
 .create-go {
   flex: none;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm-md);
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;

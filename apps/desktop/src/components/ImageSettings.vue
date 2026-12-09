@@ -338,13 +338,13 @@ async function test() {
 .status {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: var(--space-sm-md);
+  padding: var(--space-md) var(--space-md-lg);
   border-bottom: 1px solid var(--border);
 }
 .status > svg {
   flex: none;
-  margin-top: 2px;
+  margin-top: var(--space-xxs);
 }
 .status > div {
   flex: 1;
@@ -355,7 +355,7 @@ async function test() {
   font-weight: 600;
 }
 .status p {
-  margin-top: 2px;
+  margin-top: var(--space-xxs);
   font-size: 12px;
   color: var(--text-muted);
   overflow-wrap: anywhere;
@@ -368,12 +368,12 @@ async function test() {
   color: var(--danger);
 }
 .note {
-  padding: 8px 14px 12px;
+  padding: var(--space-sm) var(--space-md-lg) var(--space-md);
   font-size: 12px;
   color: var(--text-faint);
 }
 .empty {
-  padding: 24px 0;
+  padding: var(--space-xl) 0;
   color: var(--text-muted);
 }
 .empty.bad {

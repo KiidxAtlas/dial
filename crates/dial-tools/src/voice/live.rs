@@ -18,6 +18,7 @@ pub struct LiveSession {
     voice_override: Option<String>,
     muted: Arc<AtomicBool>,
     piper: Arc<Mutex<Option<tts::Piper>>>,
+    standby_backend: Option<super::stt::SttBackend>,
 }
 
 /// Validates the requested voice and instructions and creates a session that speaks with them.
@@ -51,6 +52,7 @@ pub fn start(
         voice_override,
         muted: Arc::new(AtomicBool::new(false)),
         piper: Default::default(),
+        standby_backend: None,
     })
 }
 
@@ -76,6 +78,17 @@ impl LiveSession {
     pub fn update_recognizer(&mut self, saved: &VoiceEnv) {
         self.env.voice.stt.clone_from(&saved.voice.stt);
         self.env.voice.openai.clone_from(&saved.voice.openai);
+    }
+
+    /// Pin the resolved local backend before opening standby. Reopening the microphone
+    /// during this session must never fall back to a remote provider.
+    pub fn require_local_standby(&mut self) -> Result<()> {
+        ensure!(
+            self.can_listen(),
+            "wake-word standby requires speech recognition to be enabled"
+        );
+        self.standby_backend = Some(super::stt::resolve_local_backend(&self.env)?);
+        Ok(())
     }
     /// The user's text with the session instructions in front, when any are set.
     pub fn prompt_for(&self, text: &str) -> String {
@@ -134,7 +147,11 @@ impl LiveSession {
         playback: Arc<Playback>,
         events: super::listener::EventSink,
     ) -> Result<Listener> {
-        Listener::start(&self.env, playback, events)
+        if let Some(backend) = &self.standby_backend {
+            Listener::start_standby(&self.env, backend.clone(), playback, events)
+        } else {
+            Listener::start(&self.env, playback, events)
+        }
     }
 
     /// Records one utterance until trailing silence and returns its transcript, reporting the

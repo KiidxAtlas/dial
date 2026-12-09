@@ -1,0 +1,121 @@
+/* What the conversation's rows share: the speaker line, prompt bubbles, spoken text, and the
+   small actions under a message. Timeline.vue and each row component include this file as scoped
+   styles. Rules that name `.row` rely on the timeline's row around them. */
+.search-source { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.search-source small { display: block; color: var(--text-muted); }
+.user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: min(88%, 62ch);
+}
+.bubble {
+  max-width: 100%;
+  padding: var(--space-sm-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  background: var(--user-bubble);
+  font-size: 15px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+.speaker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+  color: var(--text-muted);
+  font: 700 var(--text-xs) / 1.3 var(--font-label);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.user-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14.5px;
+}
+/* Old actions surface on hover or keyboard focus; keep the latest and touch controls visible. */
+.actions {
+  display: flex;
+  gap: var(--space-xxs);
+  margin-top: var(--space-xs);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+/* A note between tool calls keeps its actions out of sight until it is pointed at or tabbed
+   into; a turn's answer shows where they are. The row keeps their room (the next row closes
+   up to it), so nothing moves when they appear. */
+.actions.mid {
+  margin-top: 0;
+  opacity: 0;
+}
+@media (hover: none) {
+  .actions, .actions.mid { opacity: .75; }
+}
+.row:hover .actions,
+.row:focus-within .actions,
+.actions:focus-within,
+.actions.shown {
+  opacity: 1;
+}
+/* Words Dial spoke aloud read as its prose, marked by a quiet speaker in the margin. */
+.spoken {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: var(--space-sm);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.spoken-mark {
+  display: grid;
+  place-items: center;
+  height: 1.6em;
+  color: var(--text-faint);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.spoken > .actions { grid-column: 2; margin-left: -6px; }
+.act {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.act.save {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  padding: 0 var(--space-sm);
+  font-size: var(--text-sm);
+}
+.act:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.act.off {
+  opacity: 0.45;
+}
+/* An Identity's answer: its name above, the resources it drew on below. */
+.id-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs-sm);
+  margin-bottom: var(--space-xs-sm);
+  font-family: var(--font-label);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.id-mark:hover { color: var(--text); }
+.id-mark .glyph { font-size: 13px; color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); letter-spacing: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .actions { transition: none; }
+}

@@ -45,7 +45,7 @@ pub fn check_inspect_request(summary: &Value, name: &str) -> Result<Value> {
 pub(crate) fn schema() -> Value {
     crate::tools::tool_schema(
         "workbench",
-        "Use to audit retained evidence before relying on it. Returns: inspect lists citations, coverage gaps, unavailable artifacts and conflicting captured source identities; lineage walks bounded parent lineage; correct appends a correction without rewriting evidence (it stays caller-authored unless the human supplied it). Sources are not reopened, so freshness is unknown until an explicit evidence freshness call. Use investigate for semantic comparison.",
+        "Use to audit retained evidence before relying on it. Returns: inspect lists citations, coverage gaps, unavailable artifacts and conflicting captured source identities; lineage walks bounded parent lineage; correct appends a correction without rewriting evidence (it stays caller-authored unless the human supplied it). Sources are not reopened, so freshness is unknown until an explicit evidence freshness call.",
         json!({
             "action":{"type":"string","enum":["inspect","lineage","correct"]},
             "references":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}},

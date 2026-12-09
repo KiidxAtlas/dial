@@ -109,6 +109,29 @@ spoken replies, or leave it blank for the built-in spoken style. This page also 
 replies** and a shortcut to the project's **Companion Memory** tab. Restart voice mode after
 changing the voice settings.
 
+### Wake-word standby in Companion
+
+**Settings → Companion → Wake word** is off by default and applies to Companion on this
+computer. When you turn it on, an open Companion chat or widget arms its microphone; an opted-in
+Companion arms again when reopened. The operating system’s microphone permission still applies.
+Use the microphone control to stop standby without changing the saved preference, or turn the
+setting off to stop all Companion wake-word capture immediately.
+
+When you see **Wake word standby**, start your request with **“Hey Dial”** or **“Hey”** followed by
+the active Identity’s name. Say the request in the same breath or within five seconds after the
+wake phrase; **Listening for your request…** means the follow-up window is open. Companion ignores
+speech without a wake phrase outside that window. Changing the Identity changes the name it listens
+for. Wake-word mode does not accept triggers during Dial’s own spoken playback or its echo tail.
+
+Wake-word standby requires a working **whisper.cpp** or **MLX Whisper** recognizer and
+**Dictation** enabled in **Settings → Voice**. You can select the recognizer explicitly or leave
+the recognition program on **Auto** if a supported local recognizer is installed. Dial keeps the
+microphone open and transcribes speech locally to detect the phrase; it never streams ambient
+audio to a remote speech provider and does not fall back to remote recognition. Only accepted
+requests go to the chat model, which can still be hosted. Piper and Kokoro are for spoken output,
+not wake-word detection. Starting another chat’s microphone stops Companion standby rather than
+opening two microphones. Terminal push-to-talk is unchanged.
+
 If Companion voice shows `identity_context.description exceeds 1024 bytes`, update Dial
 Desktop. This is a request-format error, not a microphone or speech backend problem.
 
@@ -191,6 +214,21 @@ Protocol clients (not the TUI) run hands-free sessions over the RPC control chan
 While a live session is active, `send` text is prefixed with the session `instructions`, and answers are read aloud unless replies are muted. A new `send` or `live_listen` stops the reply being read; a turn started from the session microphone waits for it instead. Speech failures arrive as `live_error` events. Live sessions are not available over ACP.
 
 Desktop Companion stays available for conversation while its workers run. Ask for status to hear what is running or needs approval or input. **Stop voice** stops audio only. Set `[model_roles.companion]` for the conversation and `[model_roles.task]` for delegated work; see [model routing](model-routing.md#companion-conversation-and-workers).
+An opening acknowledgment queued for speech appears once in the Companion timeline; distinct spoken progress updates appear separately.
+Each delegated job runs in a separate Dial session. After ten seconds without evidence of a first
+turn, **Working on** shows that the start is unconfirmed, not failed. Dial keeps the same request
+and never resends it. If there is still no activity after 90 seconds, or Dial cannot start the
+session or submit its turn, Companion reports a start failure. If a submitted turn later shows
+activity, it is marked working and Companion reports the recovery. A working session is marked
+stalled after three minutes of inactivity, but Dial keeps watching; waiting for approval or an
+answer does not count as inactivity.
+
+Companion automatically reports approval and answer requests, completion, failure, stops, stalls,
+and recoveries with the details available from the job. Nearby updates can appear together, and
+the report stays in the originating project's Companion history even if the widget is closed or
+Desktop restarts. A parked project records updates silently; it never speaks through another
+project's Companion chat. On restart, Desktop checks the original job journal for activity and a
+final report rather than submitting the job again.
 
 An empty transcript or a recognition failure for one utterance starts nothing and leaves the microphone open. If the microphone itself fails (for example, no audio or a missing recognizer), voice mode pauses with the reason; tap to reopen it after fixing the problem.
 
@@ -214,6 +252,8 @@ text-only. A simple answer without tools or a handoff has no separate acknowledg
 stops the audio, not the work. With spoken replies enabled, automatic delegation notices can be
 read once nothing is being heard, queued or read; the microphone stays open while they play.
 Companion reads one short first-person sentence and leaves detailed job status and diagnostics in the widget. If the model can't supply a suitable sentence, Companion announces only the job and its known state.
+For status questions and automatic notices, Companion uses the delegated session's report and any available evidence about what changed, what checks ran, and whether the job is still running or waiting. If an important detail is unclear, it checks the session or checkout with available read-only tools before calling it unknown. It does not interrupt the job or rerun its work.
+Only the short reply appears in the chat transcript; the automatic prompt is not shown as a message from you.
 
 Selecting another chat in the same project lets Companion finish speaking on its original chat
 without replaying the reply when you return. Companion's speaker and Stop controls still silence it.

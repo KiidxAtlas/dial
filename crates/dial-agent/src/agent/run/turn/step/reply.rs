@@ -28,6 +28,7 @@ impl Agent<'_> {
         // ends in text, a tool dispatch, or a guidance discard. Pre-reply regenerations, stream failures
         // and interceptions return earlier and are not counted.
         self.metrics.tool_trace.record_offered(&sent.request_tools);
+        self.metrics.tool_trace.record_offered_native(&sent.offer);
         engine.note_research_reply(&sent.context_before, sent.started.elapsed());
         self.normalize_reply(&mut reply, true, ui);
         self.context_meter.complete(
@@ -281,7 +282,7 @@ impl Agent<'_> {
         }
         // Other call-shaped replies are checked after compatibility normalization, so a
         // spelling or container fix does not spend the one retry.
-        if let Some(kind) = self.constrained_repair_kind(
+        if let Some((kind, reason)) = self.constrained_repair_kind(
             turn,
             reply.tool_calls.is_empty() || malformed_grouped,
             &reply,
@@ -296,6 +297,7 @@ impl Agent<'_> {
                     engine,
                     sent.step,
                     kind,
+                    reason,
                     Pending::new(sent.context_before, form),
                     ui,
                 )
