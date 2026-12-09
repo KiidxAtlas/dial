@@ -413,10 +413,8 @@ fn environment_prompt(
     out.push_str("- Tools: supplied schemas define the callable set.\n");
     out.push_str("- When a tool groups operations, call the group name with its `action` argument, not the dotted label.\n");
     out.push_str(&i.runtimes);
-    if !i.lean {
-        out.push_str(crate::agent::window::file_handles::GUIDANCE);
-        out.push('\n');
-    }
+    out.push_str(crate::agent::window::file_handles::GUIDANCE);
+    out.push('\n');
     let offered = |name: &str| i.tools.iter().any(|tool| tool == name);
     // Use the eligible tool inventory, not third-party MCP instructions or server configuration.
     const PANEL_OPEN: &str = "mcp__dial_desktop__browser_open";
@@ -432,7 +430,7 @@ fn environment_prompt(
         None
     };
     if let Some(route) = panel_route {
-        out.push_str(&format!("- Use Dial Desktop's Browser panel by default for web pages and local previews: {route}. Keep follow-ups there. Use standalone Chromium only at the user's request or if the panel lacks a needed feature. Never bypass a refusal.\n"));
+        out.push_str(&format!("- Use Dial Desktop's Browser panel by default for web pages and local previews: {route}. Keep follow-up actions in that panel. Use standalone Chromium only if the user requests it or the task needs a capability the panel lacks. Never switch tools to bypass a refusal.\n"));
     }
     // One statement of discovery, naming only the discovery tools actually offered.
     if offered("tool_search") {
