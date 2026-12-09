@@ -3505,13 +3505,13 @@ async fn identities_select(
     webview: tauri::Webview,
     app: AppHandle,
     shared: State<'_, Shared>,
-    store: State<'_, crate::identities::Store>,
     root: String,
     session: String,
     id: Option<String>,
     draft: bool,
 ) -> Result<(), String> {
     main_only(&webview, "select a chat Identity")?;
+    let store = app.state::<crate::identities::Store>();
     let reply = {
         // Share the lock with live_start and typed sends so a later request cannot
         // queue before this selection's update.

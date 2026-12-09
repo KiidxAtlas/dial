@@ -241,9 +241,7 @@ impl Voice {
     pub fn stop_listening(&mut self) -> Vec<Command> {
         let reading = self.reading;
         let mut commands = self.stop();
-        for command in &mut commands {
-            *command = Command::LiveStopListening;
-        }
+        commands.fill(Command::LiveStopListening);
         self.reading = reading;
         commands
     }

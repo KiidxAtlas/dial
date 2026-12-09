@@ -417,17 +417,16 @@ impl DelegatedRunner {
         use DelegationLaunch::*;
         use std::sync::mpsc::TryRecvError;
 
-        if matches!(
+        if (matches!(
             self.launch,
             Sending {
                 observed_work: true,
                 ..
             }
-        ) || (journal_started && matches!(self.launch, Sending { .. }))
+        ) || (journal_started && matches!(self.launch, Sending { .. })))
+            && let Sending { reply, .. } = std::mem::replace(&mut self.launch, Accepted)
         {
-            if let Sending { reply, .. } = std::mem::replace(&mut self.launch, Accepted) {
-                self.launch = AcceptedPending(reply);
-            }
+            self.launch = AcceptedPending(reply);
         }
         if let Naming(reply) | Sending { reply, .. } | AcceptedPending(reply) = &self.launch {
             let naming = matches!(self.launch, Naming(_));
@@ -2200,13 +2199,13 @@ fn open_and_arm(shared: &Shared, root: &str) -> Result<(), String> {
 pub(super) fn collab_chat_change(
     app: AppHandle,
     webview: Webview,
-    shared: State<'_, Shared>,
     workspace_root: String,
     expected: String,
     action: chats::Action,
     chat_id: Option<String>,
     title: Option<String>,
 ) -> Result<(), String> {
+    let shared = app.state::<Shared>();
     check_project(&webview, &shared, &workspace_root)?;
     change_chat(
         &app,
