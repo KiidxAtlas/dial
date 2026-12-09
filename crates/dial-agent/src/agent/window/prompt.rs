@@ -432,7 +432,7 @@ fn environment_prompt(
         None
     };
     if let Some(route) = panel_route {
-        out.push_str(&format!("- Use Dial Desktop's Browser panel by default for web pages and local previews: {route}. Keep follow-up actions in that panel. Use standalone Chromium only if the user requests it or the task needs a capability the panel lacks. Never switch tools to bypass a refusal.\n"));
+        out.push_str(&format!("- Use Dial Desktop's Browser panel by default for web pages and local previews: {route}. Keep follow-ups there. Use standalone Chromium only at the user's request or if the panel lacks a needed feature. Never bypass a refusal.\n"));
     }
     // One statement of discovery, naming only the discovery tools actually offered.
     if offered("tool_search") {

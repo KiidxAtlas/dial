@@ -23,9 +23,7 @@ impl Agent<'_> {
         }
         let mut assistant =
             crate::tools::surface::contracts::assistant_message(reply, &journal_schemas, &self.ext);
-        if !self.local_profile_active() {
-            crate::agent::window::file_handles::capture_calls(&self.workspace, &mut assistant);
-        }
+        crate::agent::window::file_handles::capture_calls(&self.workspace, &mut assistant);
         self.push(assistant)?;
         // The assistant entry is the batch's write-ahead record, including calls which
         // may launch together. An append alone is not a durable admission.

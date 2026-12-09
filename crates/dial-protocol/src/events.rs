@@ -46,6 +46,7 @@ pub const EVENTS: &[&str] = &[
     "live_error",
     "live_transcript",
     "live_identity_address",
+    "live_wake",
     "live_speech",
     "live_speech_queue",
     "live_level",
