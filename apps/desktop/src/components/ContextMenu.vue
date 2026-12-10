@@ -168,6 +168,8 @@ onBeforeUnmount(() => listen(false));
           :aria-haspopup="item.submenu ? 'menu' : undefined"
           :disabled="item.disabled"
           @click="choose(item)"
+          @contextmenu.prevent.stop="item.context && choose(item.context)"
+          @keydown.shift.f10.prevent="item.context && choose(item.context)"
         >
           <Icon v-if="icon(item.icon)" :name="icon(item.icon)!" :size="14" />
           <span class="label">{{ item.label }}</span>

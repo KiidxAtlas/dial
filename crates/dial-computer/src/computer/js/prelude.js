@@ -126,7 +126,10 @@
 		defineMethod(win, "toString", () => `<window ${snapshot.id} ${snapshot.app}>`);
 		const via = next => [step("window", [snapshot.id]), next];
 		defineValueMethods(win, windowValueMethods, via);
-		for (const [namespace, methods] of [["menu", ["items", "select"]]]) {
+		for (const [namespace, methods] of [
+			["menu", ["items", "select"]],
+			["act", ["press", "fill", "saveExport"]],
+		]) {
 			const nested = {};
 			for (const method of methods)
 				defineMethod(nested, method, (...args) => callValue(via(step(`${namespace}.${method}`, args))));
@@ -164,6 +167,7 @@
 	for (const [namespace, methods] of [
 		["apps", ["list", "open"]],
 		["control", ["acquire", "release", "state"]],
+		["task", ["start", "get", "list", "recordStep", "block", "resume", "complete"]],
 	]) {
 		const nested = {};
 		for (const method of methods)

@@ -275,6 +275,21 @@ pub trait AxBackend {
     fn window_id(&mut self, h: &AxHandle, windows: &[DesktopWindow]) -> CoreResult<String>;
     fn props(&mut self, h: &AxHandle) -> CoreResult<AxProps>;
     fn children(&mut self, h: &AxHandle) -> CoreResult<Vec<AxHandle>>;
+    /// Snapshot text does not expose the exact direct child count.
+    fn snapshot_props(&mut self, h: &AxHandle) -> CoreResult<AxProps> {
+        self.props(h)
+    }
+    /// Returns up to `limit` children and whether more exist, even for a zero limit.
+    fn bounded_children(
+        &mut self,
+        h: &AxHandle,
+        limit: usize,
+    ) -> CoreResult<(Vec<AxHandle>, bool)> {
+        let mut children = self.children(h)?;
+        let more = children.len() > limit;
+        children.truncate(limit);
+        Ok((children, more))
+    }
     fn parent(&mut self, h: &AxHandle) -> CoreResult<Option<AxHandle>>;
     fn perform(&mut self, h: &AxHandle, action: &str) -> CoreResult<()>;
     fn set_value(&mut self, h: &AxHandle, value: &str) -> CoreResult<()>;

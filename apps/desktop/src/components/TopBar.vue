@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { CompanionChatChange, OpenSnapshot } from '../types';
+import type { OpenSnapshot } from '../types';
 import { openMenu, ui } from "../ui";
 import { finishRename, openSession, sessionItems } from "../sessionActions";
-import { conversationFindOpen } from "../commands";
+import { changeMainCompanionChat, conversationFindOpen } from "../commands";
 import { closeType, types } from "../savedTypes";
 import { activeIdentitySummary, openIdentityEditor } from "../identities";
 import { showPanel, showSidebar, sidebarShown, workspace } from "../workspace";
@@ -11,7 +11,6 @@ import Icon from "./Icon.vue";
 import GoalPill from "./GoalPill.vue";
 import { CompanionSwitch } from "../features/companion";
 import CompanionChatControls from '../features/companion/CompanionChatControls.vue';
-import { collabApi, showToast } from '../bridge';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 
@@ -26,10 +25,8 @@ const planDone = computed(() => props.snap.plan.filter((t) => t.status === "comp
 /** The session's Identity, kept in sight on the bar while it is on. */
 const identity = computed(() => activeIdentitySummary(props.snap.workspace.root, props.snap.sessionId));
 
-async function changeCompanionChat(change: CompanionChatChange) {
-  try { await collabApi.changeChat(props.snap.workspace.root, change); }
-  catch (error) { showToast(`Could not update Companion chats: ${error}`); }
-}
+const companion = computed(() => props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId
+  ? props.snap.collabChats : null);
 
 const input = ref<HTMLInputElement | null>(null);
 watch(editing, async (now) => {
@@ -70,10 +67,10 @@ function more(event: MouseEvent) {
     </button>
     <h1 v-if="type" class="truncate type-name" data-tauri-drag-region><span class="type-icon">{{ type.icon }}</span>{{ type.name }}</h1>
     <CompanionChatControls
-      v-else-if="snap.collabChats"
+      v-else-if="companion"
       :key="snap.workspace.root"
-      :chats="snap.collabChats"
-      :change="changeCompanionChat"
+      :chats="companion"
+      :change="change => changeMainCompanionChat(snap.workspace.root, change)"
       :opening="snap.historyLoading"
     />
     <input
@@ -126,9 +123,11 @@ function more(event: MouseEvent) {
       class="identity-chip"
       :style="{ '--id-accent': identity.accent || 'var(--accent)' }"
       :title="`${identity.name} is on for this session. Edit it`"
+      :aria-label="companion ? `Customize Companion Identity: ${identity.name}` : undefined"
       @click="openIdentityEditor(identity.id)"
     >
       <span class="glyph">{{ identity.icon || "✦" }}</span><span class="truncate">{{ identity.name }}</span>
+      <Icon v-if="companion" name="pencil" :size="12" />
     </button>
     <CompanionSwitch :root="snap.workspace.root" />
     <button

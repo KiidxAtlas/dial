@@ -32,6 +32,7 @@ fn parses_full_identity_payload() {
         "identity_context": {
             "id": "vue-lead",
             "name": "Vue Lead",
+            "address_name": "Mira Chen",
             "description": "Owns UI craft",
             "agents_md": "Keep components small.",
             "resources_dir": "/tmp/identities/vue-lead",
@@ -75,4 +76,15 @@ fn rejects_invalid_id_and_relative_resources_dir() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn rejects_malformed_address_names() {
+    for address_name in [json!(2), json!("a".repeat(MAX_NAME_BYTES + 1))] {
+        let error = parse(&json!({"identity_context": {
+            "id": "ok-id", "name": "Ok", "address_name": address_name
+        }}))
+        .unwrap_err();
+        assert!(error.contains("identity_context.address_name"), "{error}");
+    }
 }

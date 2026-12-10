@@ -2,7 +2,9 @@
 
 Use **Identities** in the Desktop sidebar to create a reusable set of instructions and reference resources. Click an Identity row to turn it on for the current chat. Click it again to turn it off and return to **Default Dial**. Click the pencil to edit its `AGENTS.md`, files, site links, or documentation without changing which Identity is active. You can also switch Identities with the picker beside the prompt. Desktop remembers the choice across reopening and restarts. New chats start with **Default Dial** unless you start them in a [folder with a default Identity](sessions.md#the-sidebar).
 
-To rename an Identity, open its pencil editor and edit **Identity name**. Press Enter or leave the field to save. Renaming does not change which Identity is selected.
+In the pencil editor, **Identity title** is the label shown in Dial. Set **Identity name** separately if you want a shorter name to type after `@` or say after “Hey.” Leave the name blank to use the title. Press Enter or leave a field to save. Editing either field does not change which Identity is selected.
+
+In the main Companion chat, click the pencil on the active Identity’s badge to open the same editor.
 
 An Identity switch applies to the next turn, including when the microphone is already listening on a compatible engine. You do not need to stop or restart live voice. Companion uses the Identity selected for its own chat while keeping its workflow and project briefing. With no selection or **Default Dial**, Companion uses its built-in persona. Each reply keeps the Identity from its turn, so switching does not change a reply already in progress or rename earlier replies.
 

@@ -44,6 +44,9 @@ const PAGE_POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" content=
 
 /// Conservative approval classifier; execution expands handles before media detection.
 pub(in crate::tools) fn needs_approval(path: &str) -> bool {
+    if super::system::screen::needs_approval(path) {
+        return true;
+    }
     let (file, selector) = split(path);
     let ext = Path::new(file)
         .extension()
@@ -59,7 +62,7 @@ pub(in crate::tools) fn needs_approval(path: &str) -> bool {
 /// True for any target handled by `media::read` (including in-process `svg:img` rendering),
 /// which returns an image payload and requires a single `path` argument rather than `paths`.
 pub(in crate::tools) fn is_media_target(path: &str) -> bool {
-    if needs_approval(path) {
+    if needs_approval(path) || super::system::screen::is_target(path) {
         return true;
     }
     let (file, selector) = split(path);
@@ -84,6 +87,9 @@ pub(crate) fn read(
         Err(error) => return Some(Err(error)),
     };
     let path_text = expanded.as_str();
+    if super::system::screen::is_target(path_text) {
+        return Some(super::system::screen::read(path_text, cancel, context));
+    }
     if crate::tools::net::web::read::is_url(path_text) {
         return None;
     }
@@ -884,6 +890,6 @@ fn parse_units(text: &str) -> Option<f64> {
 }
 
 mod markdown;
-mod sheet;
+pub(in crate::tools::fs) mod sheet;
 #[cfg(test)]
 mod tests;

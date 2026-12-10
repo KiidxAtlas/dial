@@ -5,7 +5,8 @@ use tauri::http::{Method, Request, Response};
 
 pub(super) const SCHEME: &str = "dialdemo";
 const POLICY: &str = include_str!("../../../src/demo.csp");
-const MAX_HTML: usize = 36_000; // A 12,000-code-unit card can require up to 36,000 UTF-8 bytes.
+// A 12,000-code-unit card can require up to 36,000 UTF-8 bytes, plus Demo.vue's error reporter.
+const MAX_HTML: usize = 37_000;
 
 pub(super) fn page(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let html = request
@@ -61,7 +62,7 @@ mod tests {
             "/preview",
             "/preview?%%",
             "/wrong?YQ",
-            &format!("/preview?{}", "A".repeat(48_001)),
+            &format!("/preview?{}", "A".repeat(MAX_HTML.div_ceil(3) * 4 + 1)),
         ] {
             assert_eq!(page(&Request::get(uri).body(vec![]).unwrap()).status(), 404);
         }

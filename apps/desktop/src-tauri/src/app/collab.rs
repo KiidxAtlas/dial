@@ -17,10 +17,10 @@ use tauri::{AppHandle, State, Webview};
 
 pub(super) mod board_actions;
 pub(crate) mod chats;
-pub(super) mod wake;
 mod liveness;
 mod progress;
 pub(crate) mod session;
+pub(super) mod wake;
 pub(super) mod web;
 
 fn check_project(webview: &Webview, shared: &Shared, workspace_root: &str) -> Result<(), String> {
@@ -130,7 +130,9 @@ fn companion_opened(app: &AppHandle, root: &str, speak_replies: bool) {
     let shared = app.state::<Shared>();
     let generation = {
         let mut inner = shared.lock();
-        let chat = inner.collab_chats.entry(root.into())
+        let chat = inner
+            .collab_chats
+            .entry(root.into())
             .or_insert_with(|| chats::Chats::load(home_of(&shared), root));
         chat.companion_open = true;
         chat.quiet_follow_up();
@@ -219,8 +221,9 @@ pub(super) struct Chat {
     pub(super) session: Option<String>,
     /// Where the binding lives, so a missing journal can be replaced.
     binding: Option<PathBuf>,
-    creation: Option<(PathBuf, std::sync::Arc<File>)>,
+    creation: Option<(PathBuf, std::sync::Arc<BindingLock>)>,
     pending: Option<Command>,
+    wake_handoff: Option<u64>,
     retry_resume_at: Option<u64>,
     restored: bool,
     last_reply: Option<(usize, String)>,
@@ -450,7 +453,9 @@ impl DelegatedRunner {
                     if let Some(result) = delegation_outcome(phase, report)
                         && (outcome.is_none()
                             || (report.is_some()
-                                && outcome.as_ref().is_some_and(|journal| journal.0 == result.0)))
+                                && outcome
+                                    .as_ref()
+                                    .is_some_and(|journal| journal.0 == result.0)))
                     {
                         *outcome = Some(result);
                     }
@@ -1149,6 +1154,7 @@ impl Chat {
             IdentityContext {
                 id: "collab".into(),
                 name: "Companion".into(),
+                address_name: None,
                 description: Some("A candid teammate for this project.".into()),
                 agents_md: Some(format!("{PERSONA}\n\n{PROTOCOL}")),
                 resources_dir: None,
@@ -2061,7 +2067,16 @@ fn write_binding(path: &Path, session: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn lock_binding(path: &Path) -> io::Result<File> {
+struct BindingLock(File);
+
+impl Drop for BindingLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the locked file description open until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_binding(path: &Path) -> io::Result<BindingLock> {
     fs::create_dir_all(path.parent().expect("binding directory"))?;
     let lock = File::options()
         .read(true)
@@ -2070,7 +2085,7 @@ fn lock_binding(path: &Path) -> io::Result<File> {
         .truncate(false)
         .open(path.with_extension("lock"))?;
     lock.try_lock().map_err(io::Error::from)?;
-    Ok(lock)
+    Ok(BindingLock(lock))
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
@@ -2083,7 +2098,11 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 impl Chat {
     #[cfg(test)]
     pub(super) fn load(home: Option<&Path>, root: &str) -> Self {
-        Self::load_binding(home, root, launcher::app_dir(home).map(|dir| binding_path(&dir, root)))
+        Self::load_binding(
+            home,
+            root,
+            launcher::app_dir(home).map(|dir| binding_path(&dir, root)),
+        )
     }
 
     fn load_binding(home: Option<&Path>, root: &str, binding: Option<PathBuf>) -> Self {
@@ -2189,7 +2208,7 @@ fn open_and_arm(shared: &Shared, root: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(super) fn collab_chat_change(
+pub(super) async fn collab_chat_change(
     app: AppHandle,
     webview: Webview,
     shared: State<'_, Shared>,
@@ -2200,35 +2219,153 @@ pub(super) fn collab_chat_change(
     title: Option<String>,
 ) -> Result<(), String> {
     check_project(&webview, &shared, &workspace_root)?;
-    change_chat(&app, &shared, &workspace_root, None, &expected, action, chat_id.as_deref(), title.as_deref())
+    change_chat(
+        &app,
+        &shared,
+        &workspace_root,
+        None,
+        &expected,
+        action,
+        chat_id.as_deref(),
+        title.as_deref(),
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
-fn change_chat(
-    app: &AppHandle, shared: &Shared, root: &str, generation: Option<u32>, expected: &str,
-    action: chats::Action, id: Option<&str>, title: Option<&str>,
+async fn change_chat(
+    app: &AppHandle,
+    shared: &Shared,
+    root: &str,
+    generation: Option<u32>,
+    expected: &str,
+    action: chats::Action,
+    id: Option<&str>,
+    title: Option<&str>,
 ) -> Result<(), String> {
-    let mut inner = shared.lock();
-    if inner.sessions.root() != Some(root) {
-        return Err(crate::tabs::SCOPE_CHANGED.into());
+    let (result, deletion, replacement) = {
+        let mut inner = shared.lock();
+        if inner.sessions.root() != Some(root) {
+            return Err(crate::tabs::SCOPE_CHANGED.into());
+        }
+        if generation.is_some() && generation != web::generation(app, root) {
+            return Err("This Companion widget is no longer active".into());
+        }
+        if !matches!(action, chats::Action::Rename) {
+            inner.sessions.allow_work()?;
+        }
+        let deleting_selected = matches!(action, chats::Action::Delete) && id == Some(expected);
+        let deletion = if matches!(action, chats::Action::Delete) {
+            let id = id.ok_or("Companion chat not found")?;
+            let Inner {
+                sessions,
+                collab_chats,
+                ..
+            } = &mut *inner;
+            let chats = collab_chats.get_mut(root).ok_or("No Companion chat")?;
+            if chats.selected_id() != expected {
+                return Err(
+                    "The selected Companion chat changed. Open the chat menu again.".into(),
+                );
+            }
+            Some(prepare_chat_delete(
+                shared,
+                root,
+                sessions.tabs(),
+                chats.by_id_mut(id).ok_or("Companion chat not found")?,
+            )?)
+        } else {
+            None
+        };
+        let result = change_chat_locked(
+            app,
+            shared,
+            &mut inner,
+            root,
+            generation.is_none(),
+            expected,
+            action,
+            id,
+            title,
+            !deleting_selected,
+        );
+        let deletion = deletion.and_then(|plan| {
+            let removed = inner.collab_chats.get_mut(root)?.take_removed(id?)?;
+            drop(removed); // Close the database before removing its files.
+            Some(plan.retire(inner.sessions.tabs_mut()))
+        });
+        let replacement = deleting_selected.then(|| {
+            let chats = &inner.collab_chats[root];
+            chats.selected_id().to_owned()
+        });
+        (result, deletion, replacement)
+    };
+    shared.poke();
+    if let Some(deletion) = deletion {
+        let (deleted, failure) =
+            tauri::async_runtime::spawn_blocking(move || cleanup_deleted_chat(deletion))
+                .await
+                .map_err(|error| error.to_string())?;
+        let cleanup = finish_reset(shared, root, id.expect("deleted slot"), &deleted, None);
+        // Retiring the selected tab shuts down its capture before rearming the replacement.
+        if result.is_ok()
+            && let Some(replacement) = replacement
+        {
+            let mut inner = shared.lock();
+            if inner.sessions.root() == Some(root)
+                && inner
+                    .collab_chats
+                    .get(root)
+                    .is_some_and(|chats| chats.selected_id() == replacement)
+                && let Err(error) = wake::arm_locked(shared, &mut inner, root)
+            {
+                inner.sessions.tabs_mut().active_mut().model.toast = Some(error);
+            }
+        }
+        shared.poke();
+        cleanup?;
+        if let Some(error) = failure {
+            return Err(format!(
+                "Companion chat was removed, but some saved data could not be deleted: {error}"
+            ));
+        }
     }
-    if generation.is_some() && generation != web::generation(app, root) {
-        return Err("This Companion widget is no longer active".into());
-    }
-    if !matches!(action, chats::Action::Rename) {
-        inner.sessions.allow_work()?;
-    }
-    let Inner { sessions, collab_chats, .. } = &mut *inner;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change_chat_locked(
+    app: &AppHandle,
+    shared: &Shared,
+    inner: &mut Inner,
+    root: &str,
+    from_main: bool,
+    expected: &str,
+    action: chats::Action,
+    id: Option<&str>,
+    title: Option<&str>,
+    arm: bool,
+) -> Result<(), String> {
+    let catalog_edit = matches!(action, chats::Action::Rename | chats::Action::Delete);
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = &mut *inner;
     let tabs = sessions.tabs_mut();
     let chats = collab_chats.get_mut(root).ok_or("No Companion chat")?;
-    let open_main = generation.is_none() || chats.matches(tabs.active()) || chats.tab == tabs.active().id;
+    let open_main = from_main || chats.matches(tabs.active()) || chats.tab == tabs.active().id;
     let switched = chats.change(home_of(shared), root, expected, action, id, title)?;
     let mut request = None;
     if switched {
-        let previous = chats.by_id_mut(expected).expect("previous Companion chat is parked");
+        let previous = chats
+            .by_id_mut(expected)
+            .expect("previous Companion chat is parked");
         let widget_open = std::mem::take(&mut previous.companion_open);
         let heartbeat = previous.companion_generation;
-        let mut tab = tabs.iter_mut().find(|tab| previous.matches(tab) || previous.tab == tab.id);
+        let mut tab = tabs
+            .iter_mut()
+            .find(|tab| previous.matches(tab) || previous.tab == tab.id);
         previous.voice.stop_listening(tab.as_deref_mut());
         previous.speech.stop(tab.as_deref_mut());
         previous.silence_status_speech();
@@ -2254,12 +2391,19 @@ fn change_chat(
         };
     }
     web::chat_catalog(app, root, chats.catalog(), switched);
-    let result = request.map_or(Ok(()), |request| route_locked(shared, &mut inner, root, request, None));
-    if switched && result.is_ok() && let Err(error) = wake::arm_locked(shared, &mut inner, root) {
+    if catalog_edit && !switched {
+        wake::refresh_names(chats, tabs)?;
+    }
+    let result = request.map_or(Ok(()), |request| {
+        route_locked(shared, inner, root, request, None)
+    });
+    if switched
+        && arm
+        && result.is_ok()
+        && let Err(error) = wake::arm_locked(shared, inner, root)
+    {
         inner.sessions.tabs_mut().active_mut().model.toast = Some(error);
     }
-    drop(inner);
-    shared.poke();
     result
 }
 
@@ -2325,9 +2469,131 @@ struct Reset {
     slot: String,
     // Keep the binding reserved until deletion and ownership bookkeeping finish, even if the
     // new tab becomes ready first or the user switches projects during cleanup.
-    _lock: std::sync::Arc<File>,
+    _lock: std::sync::Arc<BindingLock>,
 }
 
+struct DeleteChat {
+    binding: PathBuf,
+    _lock: BindingLock,
+    ids: BTreeSet<String>,
+    targets: BTreeSet<u64>,
+    engine: Option<super::Engine>,
+}
+
+fn prepare_chat_delete(
+    shared: &Shared,
+    root: &str,
+    tabs: &crate::tabs::Tabs,
+    chat: &mut Chat,
+) -> Result<DeleteChat, String> {
+    let busy = "Stop this Companion chat's voice and work before deleting it";
+    if chat.pending.is_some()
+        || chat.creation.is_some()
+        || chat.wake_handoff.is_some()
+        || chat.worker.is_some()
+        || !chat.delegations.is_empty()
+        || chat.delegation_wake.is_some()
+    {
+        return Err(busy.into());
+    }
+    let binding = chat
+        .binding
+        .clone()
+        .ok_or("Companion storage is unavailable")?;
+    let storage_error = |error| format!("Could not read Companion storage: {error}");
+    let lock = lock_binding(&binding).map_err(storage_error)?;
+    if read_binding(&binding).map_err(storage_error)? != chat.session {
+        return Err(
+            "The saved Companion chat changed. Reopen the project before deleting it".into(),
+        );
+    }
+    let mut ids = read_owned(&owned_path(&binding));
+    ids.extend(chat.owned.iter().cloned());
+    ids.extend(chat.session.iter().cloned());
+    let mind_path = binding.with_extension("mind.sqlite");
+    if chat.mind.is_none() && mind_path.try_exists().map_err(storage_error)? {
+        chat.mind = Some(Mind::open(&mind_path).map_err(|error| error.to_string())?);
+    }
+    if let Some(mind) = &chat.mind {
+        ids.extend(
+            mind.delegation_session_ids()
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    let mut targets = BTreeSet::new();
+    for tab in tabs
+        .iter()
+        .filter(|tab| chat.matches(tab) || ids.iter().any(|id| tab.owns(id)))
+    {
+        if tab.protects_work()
+            || (tab.model.voice.prevents_restart() && !tab.model.voice.wake_word)
+            || tab.model.voice.playback_pending()
+            || (tab.id == tabs.active().id && !chat.matches(tab))
+        {
+            return Err(busy.into());
+        }
+        targets.insert(tab.id);
+    }
+    let engine = (!ids.is_empty())
+        .then(|| {
+            shared
+                .spawn_companion(Path::new(root), "cleanup")
+                .ok_or(PREVIEW_NOTICE)
+        })
+        .transpose()?;
+    Ok(DeleteChat {
+        binding,
+        _lock: lock,
+        ids,
+        targets,
+        engine,
+    })
+}
+
+impl DeleteChat {
+    fn retire(self, tabs: &mut crate::tabs::Tabs) -> (Self, Vec<Tab>) {
+        if self.targets.contains(&tabs.active().id) {
+            // Catalog commit succeeded but opening its replacement may have failed.
+            let error = "Companion chat deleted. Reopen Companion to load the selected chat.";
+            let mut tab = Tab::new(Model::preview(), None);
+            tab.model.toast = Some(error.into());
+            tabs.open(tab);
+        }
+        let mut retired = Vec::new();
+        while let Some(index) = tabs.position(|tab| self.targets.contains(&tab.id)) {
+            retired.push(tabs.detach_background(index));
+        }
+        (self, retired)
+    }
+}
+
+fn cleanup_deleted_chat((plan, retired): (DeleteChat, Vec<Tab>)) -> (Vec<String>, Option<String>) {
+    let DeleteChat {
+        binding,
+        _lock,
+        ids,
+        engine,
+        ..
+    } = plan;
+    let (deleted, mut failure) = if let Some(engine) = engine {
+        delete_reset_journals(retired, ids, engine)
+    } else {
+        drop(retired);
+        (Vec::new(), None)
+    };
+    if failure.is_none() {
+        for path in [
+            binding.with_extension("mind.sqlite"),
+            owned_path(&binding),
+            binding,
+        ] {
+            if let Err(error) = remove_if_present(&path) {
+                failure.get_or_insert_with(|| error.to_string());
+            }
+        }
+    }
+    (deleted, failure)
+}
 fn delete_reset_journals(
     retired: Vec<Tab>,
     ids: BTreeSet<String>,
@@ -2365,7 +2631,11 @@ fn finish_reset(
 ) -> Result<(), String> {
     let mut inner = shared.lock();
     inner.previews.forget(root, deleted);
-    if let Some(chat) = inner.collab_chats.get_mut(root).and_then(|chats| chats.by_id_mut(slot)) {
+    if let Some(chat) = inner
+        .collab_chats
+        .get_mut(root)
+        .and_then(|chats| chats.by_id_mut(slot))
+    {
         let owned: BTreeSet<_> = chat
             .owned
             .iter()
@@ -2385,7 +2655,9 @@ fn finish_reset(
     }
     if let Some(tabs) = inner.sessions.project_mut(root) {
         for tab in tabs.iter_mut() {
-            tab.model.sessions.retain(|item| !deleted.contains(&item.id));
+            tab.model
+                .sessions
+                .retain(|item| !deleted.contains(&item.id));
             tab.model.deleted.extend(deleted.iter().cloned());
         }
     }
@@ -2412,7 +2684,9 @@ fn reset(
     }
     inner.sessions.allow_work()?;
     let Inner {
-        sessions, collab_chats, ..
+        sessions,
+        collab_chats,
+        ..
     } = &mut *inner;
     let tabs = sessions.tabs_mut();
     let chats = collab_chats
@@ -2441,14 +2715,21 @@ fn reset(
                 )
             }))
     {
-        return Err("Wait for Companion's delegated jobs and updates before clearing this chat".into());
+        return Err(
+            "Wait for Companion's delegated jobs and updates before clearing this chat".into(),
+        );
     }
 
-    let binding = chat.binding.clone().ok_or("Companion storage is unavailable")?;
+    let binding = chat
+        .binding
+        .clone()
+        .ok_or("Companion storage is unavailable")?;
     let storage_error = |error| format!("Could not update Companion storage: {error}");
     let lock = std::sync::Arc::new(lock_binding(&binding).map_err(storage_error)?);
     if read_binding(&binding).map_err(storage_error)? != chat.session {
-        return Err("The saved Companion chat changed. Reopen the project before clearing it".into());
+        return Err(
+            "The saved Companion chat changed. Reopen the project before clearing it".into(),
+        );
     }
     let mut ids: BTreeSet<_> = chat.session.iter().cloned().collect();
     if all {
@@ -2458,7 +2739,10 @@ fn reset(
             chat.mind = Some(Mind::open(&path).map_err(|error| error.to_string())?);
         }
         if let Some(mind) = &chat.mind {
-            ids.extend(mind.delegation_session_ids().map_err(|error| error.to_string())?);
+            ids.extend(
+                mind.delegation_session_ids()
+                    .map_err(|error| error.to_string())?,
+            );
         }
     }
     let targets: Vec<_> = tabs
@@ -2469,7 +2753,10 @@ fn reset(
         .iter()
         .any(|tab| tab.protects_work() || (tab.id == tabs.active().id && !selected))
     {
-        return Err("Stop Companion's current work and close any open delegated chat before clearing it".into());
+        return Err(
+            "Stop Companion's current work and close any open delegated chat before clearing it"
+                .into(),
+        );
     }
     let targets: BTreeSet<_> = targets.into_iter().map(|tab| tab.id).collect();
     // Obtain engines before changing the binding. The cleanup engine never resumes the journals
@@ -2487,7 +2774,8 @@ fn reset(
         chat.owned = owned;
     }
     if all && let Some(mind) = &mut chat.mind {
-        mind.clear().map_err(|error| format!("Could not clear Companion memory: {error}"))?;
+        mind.clear()
+            .map_err(|error| format!("Could not clear Companion memory: {error}"))?;
     }
     remove_if_present(&binding).map_err(storage_error)?;
     let mut tab = tabs.iter_mut().find(|tab| chat.matches(tab));
@@ -2687,6 +2975,7 @@ pub(super) fn prepare_active_commands(
     let live_summary = chat.live_sessions_summary(tabs);
     let mut reported = Vec::new();
     for command in commands {
+        wake::attach_names(command, &tabs.active().model, chat.catalog());
         attach_context(command, client_supported);
         reported.extend(chat.attach_identity(
             command,
@@ -3144,16 +3433,14 @@ fn route_locked(
     if inner.sessions.root() != Some(root) {
         return Err("The project changed".into());
     }
-    let existing = inner
-        .collab_chats
-        .get(root)
-        .and_then(|chat| {
-            inner.sessions.tabs().position(|tab| {
-                chat.matches(tab)
-                    || (matches!(request, Request::Open | Request::Peek)
-                        && chat.tab == tab.id && tab.opening_session())
-            })
-        });
+    let existing = inner.collab_chats.get(root).and_then(|chat| {
+        inner.sessions.tabs().position(|tab| {
+            chat.matches(tab)
+                || (chat.tab == tab.id
+                    && tab.opening_session()
+                    && matches!(request, Request::Open | Request::Peek | Request::Send(_)))
+        })
+    });
     // Navigating to the owner of an existing question doesn't start an engine or a turn.
     if !matches!(request, Request::Open) || existing.is_none() {
         inner.sessions.allow_work()?;
@@ -3177,9 +3464,19 @@ fn route_locked(
     if let Some(index) = existing {
         match request {
             Request::Open => tabs.switch(index),
-            Request::Peek => {},
+            Request::Peek => {}
             Request::Send(prompt) => {
                 let mut prompt = *prompt;
+                let tab = tabs.get_mut(index).ok_or("Companion chat closed")?;
+                if tab.opening_session() {
+                    if let Command::Send { client_context, .. } = &mut prompt
+                        && let Some(browser) = browser
+                    {
+                        *client_context = super::build_client_context(false, ui_focus, browser);
+                    }
+                    chat.pending = Some(prompt);
+                    return Ok(());
+                }
                 let live_summary = chat.live_sessions_summary(tabs);
                 let tab = tabs.get_mut(index).ok_or("Companion chat closed")?;
                 if tab.protects_work() || !tab.model.can_send() {
@@ -3303,6 +3600,7 @@ impl Chat {
     /// Background tabs to keep: the conversation while it is starting or busy, the worker, and active delegations.
     pub(super) fn retained_tabs(&self) -> Vec<u64> {
         let retain = self.pending.is_some()
+            || self.wake_handoff.is_some()
             || self.creation.is_some()
             || self.delegation_wake.is_some()
             || self.voice.retains_tab()
@@ -3349,11 +3647,22 @@ impl Chat {
         self.observe_with_delivery(tabs, host, true)
     }
 
+    #[cfg(test)]
     pub(super) fn observe_with_delivery(
         &mut self,
         tabs: &mut Tabs,
         host: &Host,
         deliver_notices: bool,
+    ) -> Result<Option<Update>, String> {
+        self.observe_with_catalog(tabs, host, deliver_notices, None)
+    }
+
+    pub(super) fn observe_with_catalog(
+        &mut self,
+        tabs: &mut Tabs,
+        host: &Host,
+        deliver_notices: bool,
+        catalog: Option<&chats::Catalog>,
     ) -> Result<Option<Update>, String> {
         self.drive_research(tabs, host);
         self.drive_delegations(tabs, host);
@@ -3587,6 +3896,9 @@ impl Chat {
             ready,
             host.allow_work && !other_voice_busy && !(can_wake && matches!(&reply, Ok(Some(_)))),
             &mut |command, tab| {
+                if let Some(catalog) = catalog {
+                    wake::attach_names(command, &tab.model, catalog);
+                }
                 attach_context(command, tab.model.client_context_supported);
                 delivered = self.attach_identity(
                     command,
@@ -4590,7 +4902,7 @@ done
         let collab = Tab::new(Model::starting(), None);
         let mut chat = Chat {
             tab: collab.id,
-            creation: Some((path.clone(), tempfile::tempfile().unwrap().into())),
+            creation: Some((path.clone(), super::lock_binding(&path).unwrap().into())),
             ..Chat::default()
         };
         tabs.add_background(collab);

@@ -386,6 +386,11 @@ impl Config {
             self.kernel.timeout_secs <= 3600 && !self.kernel.python.trim().is_empty(),
             "invalid kernel program or timeout"
         );
+        ensure!(
+            (crate::config::replay::MIN_SECONDS..=crate::config::replay::MAX_SECONDS)
+                .contains(&self.replay.seconds),
+            "replay.seconds must be 10..600"
+        );
         Ok(())
     }
 

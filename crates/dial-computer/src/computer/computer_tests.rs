@@ -368,6 +368,7 @@ mod worker {
 
     #[cfg(test)]
     mod menu_tests;
+    mod verified_action_tests;
 
     fn window(id: &str, title: &str) -> Value {
         json!({"id": id, "app": "Brave Browser", "title": title, "pid": 1,
@@ -392,6 +393,15 @@ mod worker {
         code: &str,
         list_windows: impl Fn(usize) -> Value,
         read_only: bool,
+    ) -> (Value, Vec<Value>) {
+        run_worker_with_fixture(code, list_windows, read_only, |_| None)
+    }
+
+    fn run_worker_with_fixture(
+        code: &str,
+        list_windows: impl Fn(usize) -> Value,
+        read_only: bool,
+        native_override: impl Fn(&Value) -> Option<Value>,
     ) -> (Value, Vec<Value>) {
         let script = supervisor::worker_script().expect("worker script");
         let mut child = Command::new("node")
@@ -427,46 +437,51 @@ mod worker {
                 Some("result") => break message,
                 Some("native") => {
                     natives.push(message.clone());
-                    let value = match message["method"].as_str() {
-                        Some("listWindows") => {
-                            listings += 1;
-                            let value = list_windows(listings);
-                            if value["isAbort"] == true
-                                || message["args"]["diagnostics"] != true
-                                || value.is_object()
-                            {
-                                value
-                            } else {
-                                json!({"windows": value, "truncated": false, "limit": null})
+                    let value =
+                        native_override(&message).unwrap_or_else(|| {
+                            match message["method"].as_str() {
+                                Some("listWindows") => {
+                                    listings += 1;
+                                    let value = list_windows(listings);
+                                    if value["isAbort"] == true
+                                        || message["args"]["diagnostics"] != true
+                                        || value.is_object()
+                                    {
+                                        value
+                                    } else {
+                                        json!({"windows": value, "truncated": false, "limit": null})
+                                    }
+                                }
+                                Some("getWindow") => {
+                                    let value = list_windows(0);
+                                    if value.is_object() {
+                                        value
+                                    } else {
+                                        value
+                                            .as_array()
+                                            .unwrap()
+                                            .iter()
+                                            .find(|window| window["id"] == message["args"]["id"])
+                                            .cloned()
+                                            .expect("fixture must contain the requested window")
+                                    }
+                                }
+                                Some("capture") => {
+                                    json!({"name": "Error", "message": "capture refused"})
+                                }
+                                Some("capabilities") => json!({"backend": "fake"}),
+                                Some("axQuery") => json!([
+                                    {"ref": "e1", "role": "textfield", "title": "Message"},
+                                    {"ref": "e2", "role": "textfield", "title": "Search"}
+                                ]),
+                                Some("controlState") => json!({"active": control_active}),
+                                Some("releaseControl") => {
+                                    control_active = false;
+                                    Value::Null
+                                }
+                                _ => Value::Null,
                             }
-                        }
-                        Some("getWindow") => {
-                            let value = list_windows(0);
-                            if value.is_object() {
-                                value
-                            } else {
-                                value
-                                    .as_array()
-                                    .unwrap()
-                                    .iter()
-                                    .find(|window| window["id"] == message["args"]["id"])
-                                    .cloned()
-                                    .expect("fixture must contain the requested window")
-                            }
-                        }
-                        Some("capture") => json!({"name": "Error", "message": "capture refused"}),
-                        Some("capabilities") => json!({"backend": "fake"}),
-                        Some("axQuery") => json!([
-                            {"ref": "e1", "role": "textfield", "title": "Message"},
-                            {"ref": "e2", "role": "textfield", "title": "Search"}
-                        ]),
-                        Some("controlState") => json!({"active": control_active}),
-                        Some("releaseControl") => {
-                            control_active = false;
-                            Value::Null
-                        }
-                        _ => Value::Null,
-                    };
+                        });
                     if value["isAbort"] == true || value["name"].is_string() {
                         send(
                             json!({"type": "native-result", "id": message["id"], "ok": false, "error": value}),

@@ -20,6 +20,24 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// OCR an already-authorized bounded image without changing its pixel coordinates.
+pub(super) fn recognize_image(
+    image: &image::DynamicImage,
+    language: &str,
+    max_words: usize,
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    let png = raster::encode(image)?;
+    ocr::recognize(
+        &png,
+        image.width(),
+        image.height(),
+        language,
+        max_words,
+        cancel,
+    )
+}
+
 /// Render one bounded copied PDF page for the legacy read surface after its owner authorizes execution.
 pub(in crate::tools::fs) fn render_pdf_page(
     path: &str,

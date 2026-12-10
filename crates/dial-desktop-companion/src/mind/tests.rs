@@ -33,7 +33,9 @@ fn clear_removes_every_saved_companion_record_after_reopen() {
     ] {
         let count: u32 = fresh
             .db
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(count, 0, "{table}");
     }

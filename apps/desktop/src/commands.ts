@@ -2,11 +2,11 @@
 
 import { ref } from "vue";
 import { ask } from "./confirmation";
-import { collabApi, engine, files, folders, showToast } from "./bridge";
+import { collabApi, engine, files, folders, showToast, snapshot } from "./bridge";
 import { aiReviewView, experienceView, gitLogView, importSessions, learningStatus, runInTerminal, runTyped, sessionTreeView, shareView, understandingView, worktreesView } from "./commandRunner";
 import { addToPrompt } from "./workspace";
 import { recentProjects } from "./projects";
-import type { OpenSnapshot } from "./types";
+import type { CompanionChatChange, OpenSnapshot } from "./types";
 import { focusComposer, ui, type SettingsTab } from "./ui";
 import { appearance, PALETTES, zoomBy, type Theme } from "./appearance";
 import { showPanel, showSidebar, sidebarShown, toggleSidebar, workspace } from "./workspace";
@@ -57,7 +57,7 @@ export function startNewSession(snap: OpenSnapshot) {
   focusComposer();
 }
 
-/** Show this project's one Companion chat in the main window. */
+/** Show this project's selected Companion chat in the main window. */
 export async function openCollabChat(root: string) {
   try {
     ui.settingsOpen = false;
@@ -67,6 +67,15 @@ export async function openCollabChat(root: string) {
   } catch (error) {
     showToast(`Could not open Companion chat: ${error}`);
     return false;
+  }
+}
+
+export async function changeMainCompanionChat(root: string, change: CompanionChatChange) {
+  try {
+    await collabApi.changeChat(root, change);
+    if ((change.action === "create" || change.action === "select") && snapshot.value?.workspace?.root === root) ui.typeOpen = null;
+  } catch (error) {
+    showToast(`Could not update Companion chats: ${error}`);
   }
 }
 

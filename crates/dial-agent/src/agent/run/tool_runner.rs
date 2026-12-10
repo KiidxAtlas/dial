@@ -4,6 +4,19 @@ use crate::config;
 
 use crate::agent::*;
 
+fn read_needs_media_controller(
+    workspace: &crate::tools::Workspace,
+    name: &str,
+    args: &Value,
+) -> bool {
+    name == "read"
+        && args["path"].as_str().is_some_and(|path| {
+            workspace
+                .expand_file_handle(path)
+                .is_ok_and(|path| crate::tools::media_read_needs_approval(&path))
+        })
+}
+
 impl Agent<'_> {
     pub(in crate::agent) fn speculation_key(&self, name: &str, args: &Value) -> Option<String> {
         if self.hermetic
@@ -12,6 +25,7 @@ impl Agent<'_> {
             || (!matches!(name, "read" | "grep")
                 && self.ext.origin(name) != Some(crate::tools::surface::catalog::Origin::Native))
             || (matches!(name, "read" | "grep") && self.ext.get(name).is_some())
+            || read_needs_media_controller(&self.workspace, name, args)
             || !super::directory_access::pending_directories(&self.workspace, &self.ext, name, args)
                 .is_empty()
             || crate::agent::safety::approval::denied_by_rule(
@@ -469,7 +483,9 @@ impl Agent<'_> {
                     let emit = |event| {
                         let _ = tx.send(Event::Output(event));
                     };
-                    if matches!(name.as_str(), "bash" | "read") {
+                    if matches!(name.as_str(), "bash" | "read")
+                        && !read_needs_media_controller(&workspace, &name, &arguments)
+                    {
                         let read = |effective: &Value| crate::tools::exec::execution::native(
                             &ToolContext { workspace: &workspace, config: &config, mutation_authorizer: None, confirm: None },
                             &registry, &name, effective, &emit, &cancel,

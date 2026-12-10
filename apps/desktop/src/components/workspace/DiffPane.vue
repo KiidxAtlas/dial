@@ -11,7 +11,8 @@ import { paneError, paneErrorText, type PaneError } from "../../paneErrors";
 import { relativeTo } from "../../paths";
 import { workspaceGitApi } from "../../workspaceGitApi";
 import { engineCall, type SessionScope } from "../../engineTools";
-import type { DiffScope, DiffView } from "../../types";
+import type { DiffScope, DiffView, FileView } from "../../types";
+import CodeBlock from "../CodeBlock.vue";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{
@@ -29,6 +30,8 @@ const emit = defineEmits<{ back: []; expand: []; move: [step: -1 | 1]; compareGi
 const view = ref<DiffView | null>(null);
 const scope = ref<DiffScope>("all");
 const error = ref<PaneError | null>(null);
+const currentFile = ref<FileView | null>(null);
+const fileError = ref<PaneError | null>(null);
 const reverting = ref(false);
 
 /** The checkpoint a session-mode diff was read from; restoring needs its turn and token. */
@@ -62,13 +65,28 @@ async function load() {
     if (current === request) {
       checkpoint.value = result?.checkpoint ?? null;
       view.value = next;
+      if (!next.diff) await loadCurrentFile(current);
+      else currentFile.value = fileError.value = null;
     }
   } catch (e) {
     if (current === request) {
       checkpoint.value = null;
       view.value = null;
       error.value = paneError(e);
+      await loadCurrentFile(current);
     }
+  }
+}
+
+async function loadCurrentFile(current: number) {
+  fileError.value = null;
+  try {
+    const file = await workspaceFiles.read(relative.value, props.root);
+    if (current === request) currentFile.value = file;
+  } catch (e) {
+    if (current !== request) return;
+    currentFile.value = null;
+    fileError.value = paneError(e);
   }
 }
 
@@ -226,8 +244,8 @@ const baseLabel = computed(() => {
 });
 const relative = computed(() => view.value?.path ?? relativeTo(props.root, props.path));
 
-function openInFiles() {
-  showFile(relative.value);
+function openInFiles(source?: HTMLElement) {
+  showFile(relative.value, null, source);
 }
 
 const comparison = computed(() => [props.root, props.path, scope.value, props.session?.sessionId, props.session?.engineId, props.turn] as const);
@@ -236,6 +254,7 @@ watch([comparison, () => props.revision], ([next], [previous]) => {
   if (!previous || next.some((value, i) => value !== previous[i])) {
     view.value = null;
     checkpoint.value = null;
+    currentFile.value = fileError.value = null;
   }
   void load();
 }, { immediate: true });
@@ -256,9 +275,10 @@ function copy() {
 
 /** The less-used file actions, behind "⋯" so the header stays one row. */
 function more(event: MouseEvent) {
+  const source = event.currentTarget as HTMLElement;
   openMenu(event, [
     { label: "Ask Dial about this change", icon: "chat", run: () => addToPrompt(`About the ${tracked.value ? 'checkpoint' : 'current working-tree'} diff for ${mention(relative.value)}: `) },
-    { label: "Open in Files", icon: "file", run: openInFiles },
+    { label: "Open in Files", icon: "file", run: () => openInFiles(source) },
     { label: "Copy diff", icon: "copy", disabled: !view.value?.diff, run: copy },
     ...(props.turn != null && props.canCompareGit ? [{ label: "Compare current Git diff", icon: "diff" as const, run: () => emit("compareGit") }] : []),
     { label: "Refresh", icon: "refresh", run: () => void load() },
@@ -286,6 +306,7 @@ function more(event: MouseEvent) {
         <span>{{ position.index + 1 }}/{{ position.total }}</span>
         <button class="icon-btn" title="Next file" aria-label="Next file" :disabled="position.index + 1 === position.total" @click="emit('move', 1)"><Icon name="chevronRight" :size="14" /></button>
       </div>
+      <button class="icon-btn" title="Open file in Files to view or edit" aria-label="Open file" @click="openInFiles($event.currentTarget as HTMLElement)"><Icon name="file" :size="14" /></button>
       <button
         class="icon-btn"
         :title="expanded ? 'Shrink diff' : 'Expand diff'"
@@ -309,22 +330,27 @@ function more(event: MouseEvent) {
         <button class="btn btn-secondary" :disabled="reverting" @click="resolveConflict('ours')">Keep ours</button>
         <button class="btn btn-secondary" :disabled="reverting" @click="resolveConflict('theirs')">Take theirs</button>
         <button class="btn btn-secondary" :disabled="reverting" @click="resolveConflict('resolved')">Mark resolved</button>
-        <button class="btn btn-secondary" @click="openInFiles">Edit in Files</button>
+        <button class="btn btn-secondary" @click="openInFiles($event.currentTarget as HTMLElement)">Edit in Files</button>
       </div>
     </div>
-    <div v-if="error" class="empty">
-      <strong>{{ error.title }}</strong>
-      <span v-if="error.hint">{{ error.hint }}</span>
-      <span class="mono detail">{{ error.detail }}</span>
-      <button class="btn btn-secondary" @click="load">Retry</button>
-      <button v-if="turn != null" class="btn btn-secondary" @click="openInFiles">Open in Files</button>
-    </div>
-    <div v-else-if="view && !view.diff" class="empty">
-      <strong v-if="tracked">No changes left</strong>
-      <span v-if="tracked">This file matches {{ turn != null ? 'its checkpoint before this turn' : 'how it was before Dial edited it' }}.</span>
-      <strong v-if="!tracked">{{ scope === 'staged' ? 'No staged changes' : scope === 'unstaged' ? 'No unstaged changes' : 'No uncommitted changes' }}</strong>
-      <span v-if="!tracked">{{ scope === 'staged' ? 'Stage a file or hunk to include it in the next commit.' : scope === 'unstaged' ? 'Every change in this file is already staged.' : `This file matches ${view.base === 'head' ? 'the last commit' : 'Git’s index'}. Dial’s edits may have been committed or undone.` }}</span>
-    </div>
+    <template v-if="error || (view && !view.diff)">
+      <div class="file-context" role="status">
+        <template v-if="error">
+          <strong>Comparison unavailable: {{ error.title }}</strong>
+          <span v-if="error.hint">{{ error.hint }}</span>
+          <span class="mono detail">{{ error.detail }}</span>
+          <button class="btn btn-secondary" @click="load">Retry comparison</button>
+        </template>
+        <strong v-else>{{ tracked ? 'No changes left' : scope === 'staged' ? 'No staged changes' : scope === 'unstaged' ? 'No unstaged changes' : 'No uncommitted changes' }}</strong>
+      </div>
+      <div v-if="currentFile?.text != null" class="lines file-preview">
+        <CodeBlock caption="Current file · working copy" :text="currentFile.text" :max-height="100000" />
+        <p v-if="currentFile.truncated" class="note">Only the first 512 KB are shown.</p>
+      </div>
+      <div v-else-if="currentFile" class="empty"><strong>Binary file</strong><span>Open it in Files to open it in its app.</span></div>
+      <div v-else-if="fileError" class="empty"><strong>Cannot show the current file</strong><span class="mono detail">{{ fileError.detail }}</span></div>
+      <div v-else class="empty" role="status">Opening current file…</div>
+    </template>
     <div v-else-if="view" class="lines mono">
       <template v-if="hunks.length">
         <section v-for="(hunk, i) in hunks" :key="i">
@@ -545,6 +571,18 @@ function more(event: MouseEvent) {
   flex-wrap: wrap;
   gap: var(--space-xs-sm);
 }
+.file-context {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-sm);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.file-context strong { font-weight: 600; }
+.file-preview { min-height: 0; }
+.file-preview .note { padding: var(--space-xs) var(--space-sm); }
 .empty {
   display: flex;
   flex-direction: column;

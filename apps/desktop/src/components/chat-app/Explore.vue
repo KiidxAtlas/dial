@@ -2,6 +2,7 @@
 // A diagram whose nodes open explanations. The diagram stays an inert image; clickable areas are
 // laid over it from the node boxes in the rendered SVG.
 import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue';
+import { motionReduced, useOnScreen } from '../../autoplay';
 import type { ChatApp } from '../../chatApp';
 import { nodeBoxes, renderDiagram, type NodeBox } from '../../diagram';
 import { revealIn, trackOverflow } from '../../scrollFade';
@@ -37,6 +38,7 @@ function go(index: number) {
 }
 
 function select(id: string) {
+  touched = true;
   playing.value = false;
   if (selected.value === id) {
     selected.value = null;
@@ -48,6 +50,7 @@ function select(id: string) {
 }
 
 function togglePlay() {
+  touched = true;
   if (playing.value) { playing.value = false; return; }
   if (!sequence.value) return;
   if (playIndex.value < 0 || lastStep.value) go(0);
@@ -59,6 +62,23 @@ watch([playing, playIndex], ([running, index], _, cleanup) => {
   if (lastStep.value) { playing.value = false; return; }
   const timer = setTimeout(() => go(index + 1), 2400);
   cleanup(() => clearTimeout(timer));
+});
+
+// A walkthrough plays once by itself when it comes on screen, pauses while scrolled away, and
+// leaves everything to the reader from their first click. Reduced motion keeps it still.
+const root = ref<HTMLElement | null>(null);
+const onScreen = useOnScreen(root);
+let touched = false;
+let autoPlaying = false;
+watch([onScreen, rendered, sequence, motionReduced], ([on, ready, steps, reduced]) => {
+  if (touched || !ready || !steps) return;
+  if (!on || reduced) {
+    if (playing.value) playing.value = false;
+    return;
+  }
+  if (playing.value) return;
+  if (playIndex.value < 0) { go(0); autoPlaying = true; }
+  if (autoPlaying && !lastStep.value) playing.value = true;
 });
 
 let alive = true;
@@ -79,6 +99,7 @@ watch(selected, () => {
 }, { flush: 'post' });
 
 function step(by: number) {
+  touched = true;
   if (sequence.value) {
     playing.value = false;
     go(Math.min(sequence.value.length - 1, Math.max(0, playIndex.value + by)));
@@ -91,7 +112,7 @@ function step(by: number) {
 </script>
 
 <template>
-  <div class="explore" :class="{ walkthrough: sequence }">
+  <div ref="root" class="explore" :class="{ walkthrough: sequence }">
     <p v-if="failed" class="failed">Diagram preview unavailable.</p>
     <div v-else class="canvas">
       <div ref="scroller" class="scroller scroll-x">
@@ -156,8 +177,8 @@ function step(by: number) {
 .stage :deep(img.diagram-light) { display: none; }
 :root[data-theme="light"] .stage :deep(img.diagram-light) { display: block; }
 :root[data-theme="light"] .stage :deep(img.diagram-dark) { display: none; }
-:root[data-theme="light"] .has-backdrop:not(.conversing) .stage :deep(img.diagram-light) { display: none; }
-:root[data-theme="light"] .has-backdrop:not(.conversing) .stage :deep(img.diagram-dark) { display: block; }
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .stage :deep(img.diagram-light) { display: none; }
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .stage :deep(img.diagram-dark) { display: block; }
 .hotspot {
   position: absolute;
   border-radius: var(--radius-md);

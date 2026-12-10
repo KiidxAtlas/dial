@@ -46,6 +46,48 @@ fn create_update_duplicate_and_delete_identity() {
 }
 
 #[test]
+fn address_name_is_independent_of_the_title_and_can_be_cleared() {
+    let (_tmp, store) = test_store();
+    let id = store
+        .create("Design Reviewer", None, None, None)
+        .unwrap()
+        .def
+        .id;
+    let address = |text, braces| store.addressed_identity(text, braces).map(|ctx| ctx.id);
+    let patch =
+        |name: &str| serde_json::from_value(serde_json::json!({"addressName": name})).unwrap();
+
+    assert_eq!(
+        address("Design Reviewer, check this", false),
+        Some(id.clone())
+    );
+    store.update_meta(&id, patch("  Mira Chen  ")).unwrap();
+    let row = store.list().unwrap().pop().unwrap();
+    assert_eq!(row.address_name.as_deref(), Some("Mira Chen"));
+    assert_eq!(row.name, "Design Reviewer");
+    assert_eq!(address("Design Reviewer, check this", false), None);
+    assert_eq!(address("{mira chen} check this", true), Some(id.clone()));
+    let ctx = store
+        .addressed_identity("Mira Chen, check this", false)
+        .unwrap();
+    assert_eq!(ctx.id, id);
+    assert_eq!(ctx.name, "Design Reviewer");
+    assert_eq!(ctx.address_name.as_deref(), Some("Mira Chen"));
+
+    let copy = store.duplicate(&id).unwrap();
+    assert!(copy.def.address_name.is_none());
+    assert_eq!(
+        address("{Design Reviewer Copy} check this", true),
+        Some(copy.def.id)
+    );
+    assert_eq!(address("Mira Chen, check this", false), Some(id.clone()));
+
+    store.update_meta(&id, patch("   ")).unwrap();
+    assert_eq!(address("{Design Reviewer} check this", true), Some(id));
+    assert_eq!(address("Mira Chen, check this", false), None);
+}
+
+#[test]
 fn project_scope_round_trips_and_rejects_relative_paths() {
     let (_tmp, store) = test_store();
     store.create("Scoped", None, None, None).unwrap();

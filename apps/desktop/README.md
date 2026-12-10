@@ -333,6 +333,11 @@ continues. Local builds without the release config do not contact Azure.
   Choose whether it shows behind every session or only a new one (the default), how much a conversation
   dims it, and whether animated ones move.
   They hold still when the system asks to reduce motion. Saved on this computer, for every project.
+  Dial Live is the website's faceplate in your theme, and it follows the session: the tuning band
+  slides to what Dial is doing (thinking, reading, editing, running, browsing, answering, or waiting
+  for you), the trace at the bottom changes with it and crackles when a call starts, a pulse runs
+  along it when a turn finishes, and the needle turns red when a turn fails. The plate shows the
+  turn's time and calls. With motion off it shows the current station without moving.
   Flowline Library draws a full wall of books in colored curves. A page turns, and two stacks
   reshape into a vase and a clock before settling back into books.
   Orbital Earth labels real spacecraft using representative orbital heights and inclinations from the

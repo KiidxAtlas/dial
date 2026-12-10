@@ -1,7 +1,7 @@
 //! Win32 uses physical desktop pixels end-to-end. Monitor DPI scale is
 //! metadata, not a transform of the global coordinate origin or capture atlas.
 
-use super::super::{
+use crate::computer::desktop::{
     error::{CoreResult, DesktopError},
     frame::MAX_COMPOSITE_PIXELS,
     types::DesktopDisplay,
@@ -67,5 +67,43 @@ impl PhysicalLayout {
     }
 }
 
+/// Physical DWM frame bounds and the owner at the moment they were read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WindowAnchor {
+    pub(super) pid: u32,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+impl WindowAnchor {
+    pub(super) fn new(pid: u32, x: i32, y: i32, right: i32, bottom: i32) -> CoreResult<Self> {
+        let edge = |start, end| {
+            u32::try_from(i64::from(end) - i64::from(start))
+                .ok()
+                .filter(|edge| *edge != 0)
+                .ok_or_else(|| DesktopError::capture_failed("Win32 returned invalid window bounds"))
+        };
+        Ok(Self {
+            pid,
+            x,
+            y,
+            width: edge(x, right)?,
+            height: edge(y, bottom)?,
+        })
+    }
+
+    pub(super) fn validate_capture(self, after: Self, id: &str) -> CoreResult<()> {
+        if self != after {
+            return Err(DesktopError::capture_failed(format!(
+                "window '{id}' changed while being captured; take a fresh screenshot before coordinate input"
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
+#[path = "geometry/tests.rs"]
 mod tests;

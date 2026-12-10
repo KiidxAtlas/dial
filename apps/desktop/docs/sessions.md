@@ -36,11 +36,12 @@ filter titles, or switch to **Messages** to search saved conversations.
 
 Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. Use `/clear`
 to start fresh and move the current chat to **Recently Deleted**, where you can restore it.
-The Companion header's **+** starts another Companion chat. Open the title dropdown to switch
-between chats for this project or rename one. Names and the selected chat are saved across
-restarts. The sidebar still shows just one **Companion chat** entry, which opens the last
-selected chat. Each chat keeps its own transcript, Identity, research, and delegated work;
-switching does not stop a turn or move a worker's updates to another chat.
+The Companion header's **+** starts another Companion chat. New chats use the lowest available
+numbered name, starting at **Companion chat 2**, without changing any existing names. Use the
+title dropdown in the Companion header or the chevron in the main sidebar to switch between
+Companion chats for this project. Clicking the sidebar chat name still opens the selected chat.
+Names and selection are saved across restarts. Each chat keeps its own transcript, Identity,
+research, and delegated work; switching does not stop a turn or move a worker's updates to another chat.
 
 In **Companion chat**, `/clear` deletes only the transcript and keeps saved memory, research, and
 delegated work. Right-click **Companion chat** and confirm **Start fresh** to permanently delete
@@ -104,18 +105,23 @@ at the end. Search and provider filters still apply.
 ## Rich answers in the transcript
 
 - **Animated walkthroughs:** An Explore card can include a `playback` array of Mermaid node IDs.
-  Play highlights each node and shows its explanation in that order. Pause, replay, or step
-  through it manually; walkthroughs never start on their own.
+  Each step highlights a node and shows its explanation in that order. The walkthrough plays once
+  by itself when the card scrolls into view and pauses while it is scrolled away. Pause, replay,
+  or step through it manually; after your first click it only moves when you ask.
 - **Inline media:** `![What the clip shows](out/demo.mp4)` embeds a project video. Load the clip,
   then use the player’s controls. MP4, WebM, MOV and M4V previews are limited to 32 MiB and depend
-  on the webview’s codecs. `![What the animation shows](out/demo.gif)` gives the reader Play and
-  Stop controls for a project GIF. Remote media is not embedded.
+  on the webview’s codecs. `![What the animation shows](out/demo.gif)` plays a project GIF inline
+  once it scrolls into view; **Stop animation** and **Play animation** control it. Remote media is
+  not embedded.
 - **Interactive demos:** A fenced `dial-app` block can use `{"kind":"demo","title":"Example","html":"…"}`
-  for self-contained HTML, CSS and inline JavaScript. **Run demo** opens an isolated frame only
-  when requested, and **Stop demo** discards it. The frame cannot read the chat or use its
-  project APIs. Fetches and external subresources are blocked. HTML demos are disabled in the
-  Windows desktop webview, which injects its application bridge into child frames. Demos and
-  walkthroughs respect the **Interactive cards** appearance switch.
+  for self-contained HTML, CSS and inline JavaScript. The demo starts in an isolated frame the
+  first time it scrolls into view; **Stop demo** discards the frame and **Run demo** starts it
+  again. An uncaught script error is shown inside the frame instead of leaving it blank. The frame
+  cannot read the chat or use its project APIs. Fetches and external subresources are blocked.
+  HTML demos are disabled in the Windows desktop webview, which injects its application bridge
+  into child frames. Demos and walkthroughs respect the **Interactive cards** appearance switch.
+- **Reduce motion:** When the system asks to reduce motion, walkthroughs, GIFs and demos wait
+  for you to start them.
 
 ## Opening a session
 

@@ -1,14 +1,16 @@
 import { lighthouse, traceRoute } from "./asciiBackgrounds";
 import { cloudprint } from "./cloudprint";
 import { crabBeach } from "./crabBeach";
+import { DIAL_STATIONS, demoSignal, dialSignal, type DialStationId } from "./dialSignal";
 import { flowlineLibrary } from "./flowlineLibrary";
 import { koiPond } from "./koiPond";
 import { nightExpress, prepareNightExpress } from "./nightExpress";
 import { orbitalEarth } from "./orbitalEarth";
 import { dune, fireflies, warp } from "./primitives";
-import type { Painter, Preset } from "./types";
+import type { Painter, Preset, Signal } from "./types";
 
-export type { Painter, Preset };
+export type { DialStationId, Painter, Preset, Signal };
+export { DIAL_STATIONS, demoSignal };
 export {
   cloudprint,
   crabBeach,
@@ -26,6 +28,7 @@ export {
 
 export const PRESETS: Preset[] = [
   { id: "warp", name: "Warp", paint: warp },
+  { id: "dial-signal", name: "Dial Live", paint: dialSignal, moving: true, reactive: true },
   { id: "dune", name: "Dune", paint: dune },
   { id: "fireflies", name: "Fireflies", paint: fireflies, moving: true },
   { id: "trace-route", name: "Trace Route", paint: traceRoute, moving: true },

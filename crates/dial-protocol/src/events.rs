@@ -51,6 +51,7 @@ pub const EVENTS: &[&str] = &[
     "live_level",
     "live_playback",
     "live_listening",
+    "live_wake",
     "live_hearing",
     "live_utterance",
     "live_queue",

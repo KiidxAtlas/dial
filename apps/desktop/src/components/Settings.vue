@@ -3,6 +3,7 @@
 // engine; engine pages come from its settings reference and save through `dial config`.
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ask } from "../confirmation";
+import { refreshReplay, replayStatus } from "../replay";
 import type { OpenSnapshot, Setting, SettingScope, Snapshot } from "../types";
 import { resetSettingRow, restartForSettings, settings, settingsPage } from "../bridge";
 import { appearance, type Theme } from "../appearance";
@@ -343,6 +344,9 @@ const QUICK: Record<string, { label: string; description: string }> = {
   approval: { label: "Ask before acting", description: "When Dial stops to ask before it edits files or runs commands." },
   "sandbox.mode": { label: "Sandbox", description: "Off, project writes only (Dev), or project only with no network (Strict)." },
   "ui.show_thinking": { label: "Preview reasoning", description: "Show a short preview in folded reasoning rows. Click a row to read the full reasoning either way." },
+  "replay.enabled": { label: "Screen replay", description: "Keep the last few minutes of your screen in memory, never on disk, so you can ask an agent about something that already happened. Needs screen recording permission." },
+  "replay.audio": { label: "Replay sound", description: "Also keep what the computer played. Agents can use a transcript, and a saved replay attaches the sound." },
+  "replay.microphone": { label: "Replay microphone", description: "Records your microphone continuously while Screen replay is on and includes it in replay audio. Turning this off clears microphone history." },
 };
 const quick = computed(() =>
   Object.entries(QUICK).flatMap(([key, words]) => {
@@ -350,6 +354,42 @@ const quick = computed(() =>
     return s ? [{ ...s, ...words }] : [];
   }),
 );
+/** A confirmed settings write refreshes the saved values, even when the worker is busy. */
+const replayEnabled = (key: string) => all.value.find((s) => s.key === key)?.value === true;
+const replayScreen = computed(() => replayEnabled("replay.enabled"));
+const replaySound = computed(() => replayEnabled("replay.audio"));
+const replayMic = computed(() => replayEnabled("replay.microphone"));
+watch([replayScreen, replaySound, replayMic, () => project.value?.workspace.root, () => project.value?.engineId, live],
+  ([screen, , mic, root, , connected], _previous, onCleanup) => {
+    if (!root || !connected) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => { stopped = true; clearTimeout(timer); });
+    const update = async () => {
+      await refreshReplay(root);
+      // Microphone startup and permission errors can arrive after the first status reply.
+      if (!stopped && screen && mic) timer = setTimeout(update, 2000);
+    };
+    void update();
+  }, { immediate: true });
+const replayNote = computed(() => {
+  const root = project.value?.workspace.root;
+  const status = root ? replayStatus.value[root] : undefined;
+  if (!status?.enabled) return "";
+  if (status.error) return `Screen replay: ${status.error}`;
+  if (!status.recording) return "";
+  const sound = !status.audio ? "" : status.audio_error ? ` Sound: ${status.audio_error}` : ` With sound (${status.audio_secs ?? 0}s).`;
+  return `Screen replay is recording: ${status.span_secs}s of history so far (keeps ${status.seconds}s).${sound} Use the replay button in the composer, or just ask about something that happened on screen.`;
+});
+const replayMicNote = computed(() => {
+  const root = project.value?.workspace.root;
+  const status = root && live.value ? replayStatus.value[root] : undefined;
+  if (!replayScreen.value || !replayMic.value || !status?.enabled || !status.microphone) return "";
+  if (status.microphone_error) return `Replay microphone: ${status.microphone_error}`;
+  return status.microphone_secs
+    ? `Replay microphone is recording (${status.microphone_secs}s in history).`
+    : "Replay microphone: waiting for microphone audio.";
+});
 const THEMES: { value: Theme; label: string }[] = [
   { value: "system", label: "System" },
   { value: "light", label: "Light" },
@@ -626,6 +666,8 @@ async function restartEngine() {
                 :key="`${s.value}:${all.find(row => row.key === 'provider')?.value}:${s.source}`"
                 :root="project.workspace.root" :scope="saveScope(s.source, scope)" />
             </template>
+            <p v-if="replayNote" class="s-note">{{ replayNote }}</p>
+            <p v-if="replayMicNote" class="s-note">{{ replayMicNote }}</p>
             <SRow label="Desktop notifications" description="An alert when Dial needs you or finishes in the background.">
               <SSwitch
                 :model-value="notifications.enabled"

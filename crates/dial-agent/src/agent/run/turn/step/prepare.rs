@@ -242,6 +242,13 @@ impl Agent<'_> {
                     && crate::llm::tool_offer::mark_of(schema).callable
             });
             let note = match &turn.review_restart_evidence {
+                Some((
+                    crate::agent::behavior::session_review::ReasoningNudge::ReviewRetry,
+                    _,
+                    action,
+                )) => Some(crate::agent::behavior::session_review::Review::retry_note(
+                    action.as_deref(),
+                )),
                 Some((_, _, Some(action))) => {
                     Some(crate::agent::behavior::session_review::advisor_note(action))
                 }

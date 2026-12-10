@@ -10,6 +10,8 @@ struct Mock {
     unidentified: HashSet<u64>,
     /// Nodes whose earlier reads are gone, their identity taken over.
     gone: HashSet<u64>,
+    child_reads: Vec<u64>,
+    child_limits: Vec<(u64, usize)>,
 }
 impl Mock {
     fn handle(&self, id: u64) -> AxHandle {
@@ -45,6 +47,7 @@ impl AxBackend for Mock {
     }
 
     fn children(&mut self, h: &AxHandle) -> CoreResult<Vec<AxHandle>> {
+        self.child_reads.push(node(h));
         Ok(self
             .children
             .get(&node(h))
@@ -52,6 +55,20 @@ impl AxBackend for Mock {
             .flatten()
             .map(|id| self.handle(*id))
             .collect())
+    }
+
+    fn bounded_children(
+        &mut self,
+        h: &AxHandle,
+        limit: usize,
+    ) -> CoreResult<(Vec<AxHandle>, bool)> {
+        let id = node(h);
+        self.child_limits.push((id, limit));
+        let ids = self.children.get(&id).map_or(&[][..], Vec::as_slice);
+        Ok((
+            ids.iter().take(limit).map(|id| self.handle(*id)).collect(),
+            ids.len() > limit,
+        ))
     }
 
     fn parent(&mut self, _: &AxHandle) -> CoreResult<Option<AxHandle>> {
@@ -537,6 +554,67 @@ fn computer_truncation_sets_flag_and_trailer() {
     .unwrap();
     assert!(s.truncated);
     assert!(s.text.ends_with("… truncated (1 nodes)"));
+}
+
+#[test]
+fn computer_snapshot_probes_bounded_children() {
+    let mut m = Mock {
+        props: [
+            (1, p("window", Some("Title"))),
+            (2, p("button", Some("Visible"))),
+            (3, p("button", Some("Beyond budget"))),
+        ]
+        .into(),
+        children: [(1, vec![2, 3])].into(),
+        ..Default::default()
+    };
+    let s = snapshot(
+        &mut m,
+        &mut AxRegistry::default(),
+        &window(),
+        &AxSnapshotOptions {
+            max_nodes: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(s.truncated);
+    assert!(s.text.contains("Visible"));
+    assert!(!s.text.contains("Beyond budget"));
+    assert!(
+        m.child_reads.is_empty(),
+        "snapshot must use the bounded path"
+    );
+    assert_eq!(m.child_limits, [(1, 1), (2, 0)]);
+
+    m.child_limits.clear();
+    let shallow = snapshot(
+        &mut m,
+        &mut AxRegistry::default(),
+        &window(),
+        &AxSnapshotOptions {
+            max_depth: Some(0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(shallow.truncated);
+    assert_eq!(shallow.node_count, 1);
+    assert_eq!(m.child_limits, [(1, 0)]);
+
+    m.children.remove(&1);
+    let leaf = snapshot(
+        &mut m,
+        &mut AxRegistry::default(),
+        &window(),
+        &AxSnapshotOptions {
+            max_nodes: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(leaf.node_count, 1);
+    assert!(!leaf.truncated);
 }
 #[test]
 fn computer_unreadable_subtree_is_skipped_with_trailer() {

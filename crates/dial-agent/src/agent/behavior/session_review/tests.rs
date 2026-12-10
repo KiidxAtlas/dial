@@ -126,6 +126,47 @@ fn long_reasoning_only_interrupts_after_stalled_work_on_eligible_requests() {
     }
 }
 
+#[test]
+fn review_retry_deadline_respects_progress_and_the_chat_threshold() {
+    for (threshold, may_interrupt, expected) in [
+        (30, true, Some(15)),
+        (5, true, Some(5)),
+        (0, true, None),
+        (30, false, None),
+    ] {
+        let mut base = Review::default();
+        base.thresholds.reasoning = threshold;
+        let mut live = Live::new("test", &base, false, false, true);
+        live.watch_review_retry();
+        let start = Instant::now();
+        let mut ui = crate::agent::NullUi;
+        assert!(
+            live.tick(start + Duration::from_secs(60), may_interrupt, &mut ui)
+                .is_none()
+        );
+        live.reasoning(start, "Considering a candidate.");
+        if let Some(secs) = expected {
+            assert!(
+                live.tick(
+                    start + Duration::from_millis(secs * 1000 - 1),
+                    may_interrupt,
+                    &mut ui
+                )
+                .is_none()
+            );
+            assert!(matches!(
+                live.tick(start + Duration::from_secs(secs), may_interrupt, &mut ui),
+                Some(ReasoningNudge::ReviewRetry)
+            ));
+        } else {
+            assert!(
+                live.tick(start + Duration::from_secs(60), may_interrupt, &mut ui)
+                    .is_none()
+            );
+        }
+    }
+}
+
 const PHRASE: &str = "The date must not immediately touch any letters or digits";
 
 #[test]

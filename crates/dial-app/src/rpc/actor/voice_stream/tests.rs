@@ -1,6 +1,10 @@
 use super::*;
 
 fn sender() -> Sender {
+    sender_with(crate::output::StdoutWriter::new().unwrap())
+}
+
+fn sender_with(writer: crate::output::StdoutWriter) -> Sender {
     Sender {
         output: Arc::new(Mutex::new(Output {
             acp: None,
@@ -10,7 +14,7 @@ fn sender() -> Sender {
             tree_events: true,
             envelope: Envelope::default(),
         })),
-        writer: crate::output::StdoutWriter::new().unwrap(),
+        writer,
         failed: Arc::new(AtomicBool::new(false)),
         failure: Arc::new(OnceLock::new()),
     }
@@ -55,11 +59,15 @@ fn live_session(dir: &std::path::Path, talk_over: bool) -> Arc<Mutex<LiveState>>
 
 /// Feed one listener event as the session microphone would.
 fn event(live: &Arc<Mutex<LiveState>>, busy: bool, event: ListenEvent) {
+    event_with(live, busy, &sender(), event);
+}
+
+fn event_with(live: &Arc<Mutex<LiveState>>, busy: bool, out: &Sender, event: ListenEvent) {
     let generation = live_state(live).session_seq;
     let ids = IDS.with(|ids| ids.clone());
     heard(
         live,
-        &sender(),
+        out,
         &AtomicBool::new(busy),
         0,
         generation,
@@ -412,6 +420,28 @@ fn standby_only_queues_authorized_speech_and_never_steers_from_background() {
 }
 
 #[test]
+fn standby_matches_the_identity_address_name_instead_of_its_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    {
+        let mut state = live_state(&live);
+        state.wake_word = Some(WakeWord::default());
+        state.listen_params = listen_params(&json!({
+            "identity_context":{"id":"reviewer","name":"Design Reviewer","address_name":"Mira Chen"}
+        }));
+    }
+
+    say(&live, false, 1, "Hey Design Reviewer, review the logs");
+    assert!(queued(&live).is_empty());
+    say(&live, false, 2, "Hey Mira Chen, review the logs");
+    assert_eq!(queued(&live), ["review the logs"]);
+    assert_eq!(
+        next_utterance(&live, &sender()).unwrap()["params"]["identity_context"]["name"],
+        "Design Reviewer"
+    );
+}
+
+#[test]
 fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), true);
@@ -462,6 +492,58 @@ fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
     live_state(&live).mic_closed = false;
     say(&live, false, 7, "this does not resume the old request");
     assert!(queued(&live).is_empty());
+}
+
+#[test]
+fn standby_named_chat_does_not_enqueue_text_in_the_source_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    {
+        let mut state = live_state(&live);
+        state.wake_word = Some(WakeWord::default());
+        state.wake_chats = WakeChat::parse(&json!([
+            {"id":"1","title":"Current Notes","current":true},
+            {"id":"2","title":"Project Notes"}
+        ]))
+        .unwrap();
+    }
+    let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
+    let out = sender_with(writer);
+    let text = "Hey Project Notes, show the log";
+    event_with(
+        &live,
+        false,
+        &out,
+        ListenEvent::Hearing {
+            id: 1,
+            over_playback: None,
+        },
+    );
+    event_with(&live, false, &out, ListenEvent::Heard { id: 1 });
+    event_with(
+        &live,
+        false,
+        &out,
+        ListenEvent::Transcript {
+            id: 1,
+            text: Ok(text.into()),
+        },
+    );
+    let bytes = reader.recv_timeout(Duration::from_millis(100)).unwrap();
+    let events: Vec<Value> = String::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "live_wake");
+    assert_eq!(events[0]["chat_id"], "2");
+    assert_eq!(events[0]["text"], "show the log");
+    assert!(queued(&live).is_empty());
+    assert!(next_utterance(&live, &out).is_none());
+    say(&live, false, 3, "Hey Current Notes!");
+    say(&live, false, 4, "show the current log");
+    assert_eq!(queued(&live), ["show the current log"]);
 }
 
 #[test]

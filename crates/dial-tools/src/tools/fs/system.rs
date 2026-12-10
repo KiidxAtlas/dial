@@ -46,7 +46,8 @@ const INDEX: &str = "sys:// views (live, read-only host state):\n\
 sys://procs        running processes (pid, parent, state, memory, age, command)\n\
 sys://procs/<pid>  one process: cwd, executable, children, listening sockets, open files\n\
 sys://ports        listening TCP and bound UDP sockets with their owning process\n\
-sys://host         OS, CPU, memory, disk, container and installed toolchains";
+sys://host         OS, CPU, memory, disk, container and installed toolchains\n\
+sys://screen       screen replay: the last minutes of the user's screen, when replay.enabled is on";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Proc {
@@ -724,6 +725,7 @@ fn process(pid: u32, cancel: &AtomicBool) -> Result<String, String> {
 }
 
 mod inventory;
+pub mod screen;
 #[cfg(windows)]
 mod win;
 pub(crate) use inventory::find_on_path;

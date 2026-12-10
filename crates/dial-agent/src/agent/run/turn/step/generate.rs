@@ -290,20 +290,33 @@ impl Agent<'_> {
             && turn.review_restarts < MAX_REVIEW_RESTARTS
             && !self.preserved_thinking_route()
             && backend.allows_inference_restart();
-        // A request already carrying a review gets to finish without another redirect.
-        let review_restart_eligible =
-            review_restart_eligible && !carried(&provider_request.messages);
+        let carried_review = carried(&provider_request.messages);
+        let can_take_action = self.external_thinking_instruction().is_none()
+            && provider_request
+                .tools
+                .iter()
+                .any(|schema| crate::llm::tool_offer::mark_of(schema).callable);
         let mut review = Live::new(
             &review_session,
             &review_base,
-            review_restart_eligible,
+            review_restart_eligible && !carried_review,
             turn.review_stalled_round,
-            self.external_thinking_instruction().is_none()
-                && provider_request
-                    .tools
-                    .iter()
-                    .any(|schema| crate::llm::tool_offer::mark_of(schema).callable),
+            can_take_action,
         );
+        // A local retry of an actual interruption gets one shorter reasoning window.
+        // The follow-up itself stays exempt, as do ordinary tool-round review notes.
+        if review_restart_eligible
+            && carried_review
+            && can_take_action
+            && !turn.final_step
+            && backend.allows_local_recovery_advisor()
+            && turn
+                .review_restart_evidence
+                .as_ref()
+                .is_some_and(|(nudge, _, _)| !matches!(nudge, ReasoningNudge::ReviewRetry))
+        {
+            review.watch_review_retry();
+        }
         if backend.allows_local_recovery_advisor()
             && self.effective_config().experimental.local_recovery_advisor
             && !turn.final_step
@@ -392,7 +405,6 @@ impl Agent<'_> {
             stream.end_reply();
         }
         backend.set_agy_approval(None);
-        let carried_review = carried(&provider_request.messages);
         let review_nudge = result
             .as_ref()
             .err()
@@ -576,6 +588,12 @@ impl Agent<'_> {
         }
         if let Some(nudge) = review_nudge.filter(|_| !interrupted) {
             turn.review_restarts = turn.review_restarts.saturating_add(1);
+            if matches!(nudge, ReasoningNudge::ReviewRetry) {
+                advisor_action = turn
+                    .review_restart_evidence
+                    .take()
+                    .and_then(|(_, _, action)| action);
+            }
             turn.review_restart_evidence = Some((
                 nudge,
                 review.stream.longest_excerpt().to_owned(),

@@ -120,6 +120,38 @@ def _make_computer():
         async def select(self, path):
             return await self._method("select", (path,), {})
 
+    class _Act(_Namespace):
+        async def press(self, options=None, **kwargs):
+            return await self._method("press", (options,), kwargs)
+
+        async def fill(self, options=None, **kwargs):
+            return await self._method("fill", (options,), kwargs)
+
+        async def saveExport(self, options=None, **kwargs):
+            return await self._method("saveExport", (options,), kwargs)
+
+    class _Task(_Namespace):
+        async def start(self, task_id, goal):
+            return await self._method("start", (task_id, goal), {})
+
+        async def get(self, task_id):
+            return await self._method("get", (task_id,), {})
+
+        async def list(self):
+            return await self._method("list", (), {})
+
+        async def recordStep(self, task_id, step):
+            return await self._method("recordStep", (task_id, step), {})
+
+        async def block(self, options=None, **kwargs):
+            return await self._method("block", (options,), kwargs)
+
+        async def resume(self, task_id, answer):
+            return await self._method("resume", (task_id, answer), {})
+
+        async def complete(self, task_id, evidence=None):
+            return await self._method("complete", (task_id, evidence), {})
+
     class _Apps(_Namespace):
         async def list(self, options=None, **kwargs):
             return await self._method("list", (options,), kwargs)
@@ -188,12 +220,13 @@ def _make_computer():
             return await _call([_step("display", (self.id,), {}), _step(method, args, kwargs)])
 
     class _Window(_InputTarget):
-        __slots__ = ("app", "bounds", "focused", "id", "menu", "pid", "title")
+        __slots__ = ("act", "app", "bounds", "focused", "id", "menu", "pid", "title")
 
         def __init__(self, snapshot):
             for field in ("id", "app", "title", "pid", "bounds", "focused"):
                 setattr(self, field, snapshot.get(field))
             self.menu = _Menu(self, "menu")
+            self.act = _Act(self, "act")
 
         async def observe(self, options=None, **kwargs):
             return await self._method("observe", (options,), kwargs)
@@ -240,12 +273,13 @@ def _make_computer():
             return await _call([_step("clipboard.write", (text,), {})])
 
     class _Computer(_InputTarget):
-        __slots__ = ("apps", "clipboard", "control")
+        __slots__ = ("apps", "clipboard", "control", "task")
 
         def __init__(self):
             self.clipboard = _Clipboard()
             self.apps = _Apps(self, "apps")
             self.control = _Control(self, "control")
+            self.task = _Task(self, "task")
 
         async def display(self, selector):
             return _Display(await self._method("display", (selector,), {}))

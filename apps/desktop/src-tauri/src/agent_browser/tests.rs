@@ -450,9 +450,11 @@ fn desktop_settings_that_govern_the_agent_are_the_users() {
         "browser.allow_install",
         "memory.hindsight.api_key_env",
         "integrations.github_token",
+        "replay.microphone",
         // A table that holds a protected key.
         "browser",
         "image",
+        "replay",
         " Approval ",
         "",
     ] {
@@ -465,6 +467,7 @@ fn desktop_settings_that_govern_the_agent_are_the_users() {
         "browser.auto_localhost",
         "sandboxed",
         "approvals_ui",
+        "replay.audio",
     ] {
         assert!(!desktop::protected(key), "{key:?} is open to the agent");
     }
@@ -478,6 +481,7 @@ fn desktop_set_setting_checks_the_row_and_picks_a_scope() {
         setting("ui.theme", Some("global"), false),
         setting("voice.secret_thing", None, true),
         setting("sandbox.mode", None, false),
+        setting("replay.microphone", None, false),
     ];
     let plan = |key: &str, args: Value, reset: bool| desktop::plan_change(&rows, key, &args, reset);
     assert_eq!(
@@ -520,6 +524,13 @@ fn desktop_set_setting_checks_the_row_and_picks_a_scope() {
             .unwrap_err()
             .contains("only the user")
     );
+    for (args, reset) in [(json!({"value": true}), false), (json!({}), true)] {
+        assert!(
+            plan("replay.microphone", args, reset)
+                .unwrap_err()
+                .contains("only the user")
+        );
+    }
 }
 
 #[test]

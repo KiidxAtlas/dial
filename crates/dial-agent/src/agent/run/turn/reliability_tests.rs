@@ -339,6 +339,56 @@ fn session_review_nudges_repeating_reasoning_on_the_first_request_only() {
 }
 
 #[test]
+fn local_review_retry_gets_one_bounded_follow_up() {
+    let repeated = ["First", "Next", "Again", "Finally"]
+        .map(|prefix| {
+            format!("{prefix}: The date must not immediately touch any letters or digits. ")
+        })
+        .join("");
+    let slow_reply = |text: &str, answer: &str| {
+        let first = json!({"choices":[{"delta":{"reasoning_content":text},"finish_reason":null}]});
+        let last = json!({"choices":[{"delta":{"content":answer},"finish_reason":"stop"}]});
+        llm::fake::Script::SseSlow {
+            pieces: vec![
+                format!("data: {first}\n\n"),
+                format!("data: {last}\n\ndata: [DONE]\n\n"),
+            ],
+            pause: std::time::Duration::from_secs(7),
+        }
+    };
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        slow_reply(&repeated, "Initial attempt finished."),
+        slow_reply(
+            "Considering another approach without repeating a phrase.",
+            "Review retry finished.",
+        ),
+        slow_reply(&repeated, "Follow-up finished."),
+    ]);
+    with_agent(
+        "[compaction]\nenabled=false\n[harness]\ntools=['read']\n[experimental]\nlocal_recovery_advisor=false\n",
+        |agent| {
+            connect(agent, &server.url);
+            let mut ui = NullUi;
+            agent
+                .set_session_review_threshold("reasoning", 5, &mut ui)
+                .unwrap();
+            assert_eq!(
+                agent.turn("Check the boundary", &mut ui).unwrap().text,
+                "Follow-up finished."
+            );
+        },
+    );
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 3);
+    assert!(mentions(&requests[1], "repeating the same phrase"));
+    assert!(mentions(
+        &requests[2],
+        "the review retry is still reasoning"
+    ));
+    assert!(!mentions(&requests[2], "repeating the same phrase"));
+}
+
+#[test]
 fn local_recovery_advisor_redirects_the_original_model_with_one_action() {
     let goal = "Prepare a client email about several weeks of underpayment";
     let next_action = "Draft the email asking payroll to reconcile the last three pay periods against the written pay terms.";

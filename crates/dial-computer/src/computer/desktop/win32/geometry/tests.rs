@@ -70,3 +70,23 @@ fn negative_monitor_origins_round_trip_from_normalized_capture_pixels() {
     );
     assert!(frame.map_point(3000.0, 100.0, None).is_err());
 }
+
+#[test]
+fn capture_refuses_moved_resized_or_replaced_windows() {
+    let before = WindowAnchor::new(42, -200, 10, 300, 410).unwrap();
+    assert_eq!(
+        (before.x, before.y, before.width, before.height),
+        (-200, 10, 500, 400)
+    );
+    assert!(before.validate_capture(before, "7").is_ok());
+    for after in [
+        WindowAnchor::new(42, -100, 10, 400, 410).unwrap(),
+        WindowAnchor::new(42, -200, 10, 400, 410).unwrap(),
+        WindowAnchor::new(43, -200, 10, 300, 410).unwrap(),
+    ] {
+        let err = before.validate_capture(after, "7").unwrap_err();
+        assert!(err.to_string().contains("fresh screenshot"));
+    }
+    assert!(WindowAnchor::new(42, 0, 0, 0, 410).is_err());
+    assert!(WindowAnchor::new(42, 0, 0, 400, -1).is_err());
+}

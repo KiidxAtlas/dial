@@ -2,7 +2,7 @@
 //! memory board and runtime state, including when it is not the selected chat.
 use super::{Chat, binding_path, lock_binding};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::ops::{Deref, DerefMut};
@@ -15,6 +15,9 @@ const FIRST: &str = "1";
 pub(crate) struct Catalog {
     selected: String,
     chats: Vec<Item>,
+    // Missing in older contiguous catalogs. Never reuse a deleted slot's binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -31,6 +34,7 @@ impl Default for Catalog {
                 id: FIRST.into(),
                 title: "Companion chat".into(),
             }],
+            next_id: None,
         }
     }
 }
@@ -41,28 +45,79 @@ pub(in crate::app) enum Action {
     Create,
     Select,
     Rename,
+    Delete,
 }
 
 impl Catalog {
     pub(super) fn selected_id(&self) -> &str {
         &self.selected
     }
+
+    pub(super) fn wake_chats(&self) -> Vec<crate::engine::WakeChat> {
+        self.chats
+            .iter()
+            .map(|item| crate::engine::WakeChat {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                current: item.id == self.selected,
+            })
+            .collect()
+    }
+
+    pub(super) fn wake_destination(&self, id: &str, title: &str) -> bool {
+        id != self.selected
+            && self
+                .chats
+                .iter()
+                .any(|item| item.id == id && item.title == title)
+    }
 }
 
 impl Catalog {
+    fn next_slot(&self) -> Result<u64, String> {
+        self.next_id.map_or_else(
+            || u64::try_from(self.chats.len() + 1).map_err(|error| error.to_string()),
+            Ok,
+        )
+    }
+
+    fn allocate(&mut self) -> Result<Item, String> {
+        let slot = self.next_slot()?;
+        self.next_id = Some(slot.checked_add(1).ok_or("No Companion chat slots left")?);
+        // Titles can be reused; slot IDs cannot, since they own stored chat state.
+        let titles: HashSet<_> = self.chats.iter().map(|item| item.title.as_str()).collect();
+        let mut number = 2;
+        let title = loop {
+            let title = format!("Companion chat {number}");
+            if !titles.contains(title.as_str()) {
+                break title;
+            }
+            number += 1;
+        };
+        Ok(Item {
+            id: slot.to_string(),
+            title,
+        })
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
         let bytes = match fs::read(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             result => result?,
         };
         let catalog: Self = serde_json::from_slice(&bytes)?;
-        if !catalog
-            .chats
-            .iter()
-            .zip(1_u64..)
-            .all(|(item, index)| item.id == index.to_string())
-            || !catalog.chats.iter().any(|item| item.id == catalog.selected)
-        {
+        let mut previous = 0;
+        let valid_ids = catalog.chats.iter().all(|item| {
+            let Ok(id) = item.id.parse::<u64>() else {
+                return false;
+            };
+            let valid = id > previous
+                && item.id == id.to_string()
+                && catalog.next_id.map_or(id == previous + 1, |next| id < next);
+            previous = id;
+            valid
+        });
+        if !valid_ids || !catalog.chats.iter().any(|item| item.id == catalog.selected) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid Companion chat catalog",
@@ -162,8 +217,8 @@ impl Chats {
 
     pub(in crate::app) fn selected_and_parked(
         &mut self,
-    ) -> (&mut Chat, impl Iterator<Item = &mut Chat>) {
-        (&mut self.selected, self.parked.values_mut())
+    ) -> (&Catalog, &mut Chat, impl Iterator<Item = &mut Chat>) {
+        (&self.catalog, &mut self.selected, self.parked.values_mut())
     }
 
     pub(super) fn by_id_mut(&mut self, id: &str) -> Option<&mut Chat> {
@@ -198,14 +253,14 @@ impl Chats {
         let mut created = None;
         match action {
             Action::Create => {
-                let count = next.chats.len() + 1;
-                let id = count.to_string();
-                created = Some(Chat::load_binding(home, root, Some(binding(&base, &id))));
-                next.chats.push(Item {
-                    id: id.clone(),
-                    title: format!("Companion chat {count}"),
-                });
-                next.selected = id;
+                let item = next.allocate()?;
+                created = Some(Chat::load_binding(
+                    home,
+                    root,
+                    Some(binding(&base, &item.id)),
+                ));
+                next.selected.clone_from(&item.id);
+                next.chats.push(item);
             }
             Action::Select | Action::Rename => {
                 let item = next
@@ -229,6 +284,31 @@ impl Chats {
                     item.title = title;
                 }
             }
+            Action::Delete => {
+                let index = next
+                    .chats
+                    .iter()
+                    .position(|item| {
+                        Some(item.id.as_str()) == id && Some(item.title.as_str()) == title
+                    })
+                    .ok_or("Companion chat not found")?;
+                next.next_id = Some(next.next_slot()?);
+                let removed = next.chats.remove(index);
+                if next.chats.is_empty() {
+                    let mut item = next.allocate()?;
+                    item.title = "Companion chat".into();
+                    created = Some(Chat::load_binding(
+                        home,
+                        root,
+                        Some(binding(&base, &item.id)),
+                    ));
+                    next.chats.push(item);
+                }
+                if removed.id == next.selected {
+                    next.selected
+                        .clone_from(&next.chats[index.min(next.chats.len() - 1)].id);
+                }
+            }
         }
         let switched = next.selected != self.catalog.selected;
         if next != self.catalog {
@@ -247,6 +327,13 @@ impl Chats {
             self.catalog = next;
         }
         Ok(switched)
+    }
+
+    /// The old owner is kept until the switch path can stop its audio and retire its tab.
+    pub(super) fn take_removed(&mut self, id: &str) -> Option<Chat> {
+        (!self.catalog.chats.iter().any(|item| item.id == id))
+            .then(|| self.parked.remove(id))
+            .flatten()
     }
 }
 

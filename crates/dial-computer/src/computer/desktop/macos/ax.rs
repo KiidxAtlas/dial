@@ -108,6 +108,38 @@ pub(super) fn focused_window_id(pid: libc::pid_t) -> Option<u32> {
     window_id(&window)
 }
 
+/// Read only the title of a known non-text control in the last observed key window.
+/// Never requests permission, enables renderer accessibility, or reads a field value.
+pub(crate) fn replay_control_title(window: &DesktopWindow) -> Option<String> {
+    const REPLAY_PROBE_TIMEOUT: f32 = 0.05;
+    if !window.focused || !is_trusted() {
+        return None;
+    }
+    let pid = libc::pid_t::try_from(window.pid?).ok()?;
+    let wid: u32 = window.id.parse().ok()?;
+    let app = create_application(pid).ok()?;
+    // SAFETY: This dedicated probe retains the application for the timeout call.
+    if unsafe { app.set_messaging_timeout(REPLAY_PROBE_TIMEOUT) } != AXError::Success {
+        return None;
+    }
+    let element = copy_element(&app, "AXFocusedUIElement")?;
+    // SAFETY: This dedicated probe retains the element for the timeout call.
+    if unsafe { element.set_messaging_timeout(REPLAY_PROBE_TIMEOUT) } != AXError::Success {
+        return None;
+    }
+    if !matches!(
+        copy_string(&element, "AXRole").as_deref(),
+        Some("AXButton" | "AXCheckBox" | "AXRadioButton" | "AXLink" | "AXMenuButton")
+    ) || copy_element(&element, "AXWindow")
+        .as_deref()
+        .and_then(window_id)
+        != Some(wid)
+    {
+        return None;
+    }
+    copy_string(&element, "AXTitle")
+}
+
 /// The window that should regain key status when `pid` is handed keyboard
 /// focus back: its focused window, else its main window.
 pub(super) fn key_window_id(pid: libc::pid_t) -> Option<u32> {

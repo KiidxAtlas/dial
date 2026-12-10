@@ -9,9 +9,10 @@
    colour themes (`data-palette`) override both sets in palettes.css. In the
    light theme, an empty pane over background artwork keeps the dark set so its title reads on
    the art; once a conversation is on screen the art is washed light and the pane turns light
-   too, so the whole window follows the theme. */
+   too, so the whole window follows the theme. Dial Live (`.paper-art`) is printed in the window's
+   own theme, so its pane always follows the theme. */
 :root,
-:root[data-theme="light"] .has-backdrop:not(.conversing),
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art),
 :root[data-theme="light"] .code-block {
   --bg: #161616;
   --sidebar: #111111;
@@ -174,7 +175,8 @@
 
 /* Light theme with a conversation over artwork: the art is washed out (Backdrop.vue) and the
    floating cards turn to light glass. */
-:root[data-theme="light"] .has-backdrop.conversing {
+:root[data-theme="light"] .has-backdrop.conversing,
+:root[data-theme="light"] .has-backdrop.paper-art {
   --glass: color-mix(in srgb, var(--bg) 80%, transparent);
   --glass-soft: color-mix(in srgb, var(--bg) 52%, transparent);
   --hero-shadow: none;
@@ -707,8 +709,8 @@ kbd {
 .reply-diagram img.diagram-light { display: none; }
 :root[data-theme="light"] .reply-diagram img.diagram-light { display: block; }
 :root[data-theme="light"] .reply-diagram img.diagram-dark { display: none; }
-:root[data-theme="light"] .has-backdrop:not(.conversing) .reply-diagram img.diagram-light { display: none; }
-:root[data-theme="light"] .has-backdrop:not(.conversing) .reply-diagram img.diagram-dark { display: block; }
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .reply-diagram img.diagram-light { display: none; }
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .reply-diagram img.diagram-dark { display: block; }
 .reply-diagram details { border-top: 1px solid var(--border); }
 .reply-diagram summary { padding: 7px 12px; }
 .reply-diagram .code-block { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
@@ -834,8 +836,8 @@ kbd {
 :root[data-theme="light"] .shiki span {
   color: var(--shiki-light);
 }
-:root[data-theme="light"] .has-backdrop:not(.conversing) .shiki,
-:root[data-theme="light"] .has-backdrop:not(.conversing) .shiki span,
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .shiki,
+:root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .shiki span,
 :root[data-theme="light"] .code-block .shiki,
 :root[data-theme="light"] .code-block .shiki span {
   color: var(--shiki-dark);

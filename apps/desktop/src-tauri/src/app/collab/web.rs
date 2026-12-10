@@ -316,7 +316,11 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     let prefs = super::load_prefs(home_of(&shared));
     let speak_replies = prefs.speak_replies;
     let (greeting, voice_active) = super::opening_greeting(&shared, root);
-    let catalog = shared.lock().collab_chats.get(root).map(|chats| chats.catalog().clone());
+    let catalog = shared
+        .lock()
+        .collab_chats
+        .get(root)
+        .map(|chats| chats.catalog().clone());
     let state = app.state::<Widget>();
     let mut widget = state.lock();
     if widget.root.as_deref() == Some(root) {
@@ -390,7 +394,11 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
     let mut widget = state.lock();
     if widget.root.as_deref() != Some(root)
         || update.chat_id.as_deref().is_some_and(|id| {
-            !widget.view.chats.as_ref().is_some_and(|chats| chats.selected_id() == id)
+            !widget
+                .view
+                .chats
+                .as_ref()
+                .is_some_and(|chats| chats.selected_id() == id)
         })
     {
         return;
@@ -518,8 +526,15 @@ pub(in crate::app) fn collab_widget_subscribe(
     Ok(())
 }
 
-pub(super) fn chat_catalog(app: &AppHandle, root: &str, chats: &super::chats::Catalog, switched: bool) {
-    let Some(state) = app.try_state::<Widget>() else { return; };
+pub(super) fn chat_catalog(
+    app: &AppHandle,
+    root: &str,
+    chats: &super::chats::Catalog,
+    switched: bool,
+) {
+    let Some(state) = app.try_state::<Widget>() else {
+        return;
+    };
     let mut widget = state.lock();
     if widget.root.as_deref() != Some(root) {
         return;
@@ -538,7 +553,7 @@ pub(super) fn chat_catalog(app: &AppHandle, root: &str, chats: &super::chats::Ca
 }
 
 #[tauri::command]
-pub(in crate::app) fn collab_widget_chat_change(
+pub(in crate::app) async fn collab_widget_chat_change(
     webview: Webview,
     app: AppHandle,
     generation: u32,
@@ -548,7 +563,17 @@ pub(in crate::app) fn collab_widget_chat_change(
     title: Option<String>,
 ) -> Result<(), String> {
     let root = owner(&webview, &app, generation)?;
-    super::change_chat(&app, &app.state::<Shared>(), &root, Some(generation), &expected, action, chat_id.as_deref(), title.as_deref())
+    super::change_chat(
+        &app,
+        &app.state::<Shared>(),
+        &root,
+        Some(generation),
+        &expected,
+        action,
+        chat_id.as_deref(),
+        title.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]

@@ -30,7 +30,7 @@ async function save(next: boolean) {
 
 <template>
   <SGroup title="Wake word">
-    <SRow label="Wake word" description="Say “Hey Dial” or “Hey” followed by your active Identity’s name. The microphone stays on in standby; audio is recognized on this device and never streamed to a speech provider. Requires local speech recognition.">
+    <SRow label="Wake word" description="Say “Hey Dial,” “Hey Companion,” or “Hey” followed by the active Identity’s name. To switch Companion chats, say “Hey” followed by the chat’s name. Standby keeps the microphone on and requires on-device speech recognition.">
       <SSwitch label="Wake word" :model-value="enabled ?? false" :disabled="enabled === null || saving" @update:model-value="save" />
     </SRow>
     <template #after>

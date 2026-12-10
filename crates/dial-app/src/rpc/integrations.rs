@@ -208,6 +208,58 @@ pub(super) fn computer_status(config: &Config) -> Value {
     })
 }
 
+/// `replay_status`: apply the saved `replay` settings (starting or stopping the recorder now
+/// rather than at the next agent build) and report what the screen replay buffer holds.
+pub(super) fn replay_status(config: &Config) -> Value {
+    crate::computer::replay::reconcile(config);
+    let status = crate::tools::fs::system::screen::buffer().status();
+    json!({
+        "enabled": config.replay.enabled,
+        "recording": status.recording,
+        "seconds": status.seconds,
+        "frames": status.frames,
+        "span_secs": status.span_secs,
+        "error": status.error,
+        "audio": status.audio,
+        "audio_secs": status.audio_secs,
+        "audio_error": status.audio_error,
+        "microphone": status.microphone,
+        "microphone_secs": status.microphone_secs,
+        "microphone_error": status.microphone_error,
+    })
+}
+
+/// `replay_save`: a labelled contact sheet (JPEG, base64) of the last `seconds` of the screen
+/// replay buffer, for a client to attach to the user's next message. Nothing is written to disk.
+pub(super) fn replay_save(params: &Value) -> Result<Value> {
+    object(params, "replay_save")?;
+    let seconds = match &params["seconds"] {
+        Value::Null => crate::config::replay::MAX_SECONDS,
+        value => value
+            .as_u64()
+            .filter(|n| (1..=crate::config::replay::MAX_SECONDS).contains(n))
+            .ok_or_else(|| invalid("replay_save seconds must be 1..600"))?,
+    };
+    let sheet = crate::tools::fs::system::screen::sheet(seconds)
+        .map_err(|message| coded(ErrorCode::NotFound, message))?;
+    let mut saved = json!({
+        "media_type": "image/jpeg",
+        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &sheet.jpeg),
+        "frames": sheet.frames,
+        "span_secs": sheet.span_secs,
+        "labels": sheet.lines,
+    });
+    // The sound goes as its own WAV so audio-capable models hear it and others get a transcript.
+    if let Some((wav, secs)) = crate::tools::fs::system::screen::audio_wav(seconds) {
+        saved["audio"] = json!({
+            "media_type": "audio/wav",
+            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav),
+            "secs": secs,
+        });
+    }
+    Ok(saved)
+}
+
 /// The `runtime_update` wire value of a check status. Clients match these strings, so they are
 /// spelled out here instead of following the Rust variant names.
 fn runtime_status(status: crate::setup::deps::updates::Status) -> &'static str {

@@ -16,6 +16,7 @@ import {
   openIdentityEditor,
   refreshIdentities,
   setActiveIdentity,
+  type MetaPatch,
 } from "../../identities";
 import Icon from "../Icon.vue";
 import IdentityActions from "./IdentityActions.vue";
@@ -45,8 +46,9 @@ const full = computed(() => (identities.current?.def.id === props.id ? identitie
 const isActive = computed(() => activeIdentityId() === props.id);
 const hasWorkspace = computed(() => !!snapshot.value?.workspace);
 
-// Editable copies of the name and description.
-const nameDraft = ref("");
+// Editable copies of the display title, addressing name, and description.
+const titleDraft = ref("");
+const addressNameDraft = ref("");
 const descDraft = ref("");
 
 watch(
@@ -54,19 +56,29 @@ watch(
   (val, prev) => {
     if (!val) return;
     const switched = prev?.def.id !== val.def.id;
-    if (switched || nameDraft.value === prev?.def.name) nameDraft.value = val.def.name;
+    if (switched || titleDraft.value === prev?.def.name) titleDraft.value = val.def.name;
+    if (switched || addressNameDraft.value === (prev?.def.addressName ?? "")) {
+      addressNameDraft.value = val.def.addressName ?? "";
+    }
     if (switched || descDraft.value === prev?.def.description) descDraft.value = val.def.description;
   },
   { immediate: true },
 );
 
-async function saveMeta(patch: { name?: string; description?: string; icon?: string; accent?: string }) {
+async function saveMeta(patch: MetaPatch) {
   if (!full.value) return;
   savingMeta.value = true;
   const id = props.id;
   try {
     const updated = await identityApi.update(id, patch);
-    if (ui.identityEditorId === id) identities.current = updated;
+    const summary = identities.list.find(item => item.id === id);
+    if (summary) Object.assign(summary, updated.def);
+    if (ui.identityEditorId === id) {
+      if (patch.addressName === addressNameDraft.value) {
+        addressNameDraft.value = updated.def.addressName ?? "";
+      }
+      identities.current = updated;
+    }
     await refreshIdentities();
   } catch (error) {
     showToast(String(error));
@@ -75,14 +87,22 @@ async function saveMeta(patch: { name?: string; description?: string; icon?: str
   }
 }
 
-function commitName() {
+function commitTitle() {
   if (!full.value) return;
-  const trimmed = nameDraft.value.trim();
+  const trimmed = titleDraft.value.trim();
   if (!trimmed) {
-    nameDraft.value = full.value.def.name;
+    titleDraft.value = full.value.def.name;
     return;
   }
+  titleDraft.value = trimmed;
   if (trimmed !== full.value.def.name) void saveMeta({ name: trimmed });
+}
+
+function commitAddressName() {
+  if (!full.value) return;
+  const trimmed = addressNameDraft.value.trim();
+  addressNameDraft.value = trimmed;
+  if (trimmed !== (full.value.def.addressName ?? "")) void saveMeta({ addressName: trimmed });
 }
 
 function commitDescription() {
@@ -210,15 +230,28 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 
         <div class="title-col">
           <label class="name-field">
-            <span>Identity name</span>
+            <span>Identity title</span>
             <input
-              v-model="nameDraft"
+              v-model="titleDraft"
               class="name-input"
               maxlength="60"
-              @blur="commitName"
+              @blur="commitTitle"
               @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
             />
           </label>
+          <label class="name-field">
+            <span>Identity name</span>
+            <input
+              v-model="addressNameDraft"
+              class="name-input address-name-input"
+              maxlength="80"
+              placeholder="Use the Identity title"
+              aria-describedby="identity-name-help"
+              @blur="commitAddressName"
+              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+            />
+          </label>
+          <small id="identity-name-help" class="name-help">Use with @ in chat or “Hey” in voice. Leave blank to use the title.</small>
           <input
             v-model="descDraft"
             class="desc-input"
@@ -395,6 +428,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   border-radius: 6px;
 }
 .name-input:focus { background: var(--hover); }
+.address-name-input {
+  font-size: var(--text-md);
+  font-weight: 400;
+}
+.name-help { color: var(--text-muted); }
 .desc-input {
   width: 100%;
   border: 0;

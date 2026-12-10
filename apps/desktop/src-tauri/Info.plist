@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Voice mode: the Dial engine records the microphone as a child of this app. -->
+	<!-- The Dial engine accesses the microphone as a child of this app. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dial listens to the microphone while voice mode is on, so you can talk to the agent.</string>
+	<string>Dial uses the microphone when you enable voice mode or turn on microphone recording for Screen replay.</string>
 </dict>
 </plist>

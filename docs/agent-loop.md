@@ -106,6 +106,13 @@ as repetition. Repetition is a heuristic, not a verdict about correctness. A rep
 answer text or tool calls is not interrupted. Signed-thinking
 routes, provider-owned agents, and repair requests remain excluded; user stops and inference limits
 remain in force.
+On local, tool-enabled routes, a retry already carrying interruption guidance gets one
+focused follow-up if it is still only reasoning after 15 seconds of visible reasoning (or
+sooner if the chat's reasoning threshold is lower). The follow-up asks for one concrete
+action, an answer, or a specific blocker; it does not start another advisor request. This
+uses the existing per-turn restart budget. A follow-up is not redirected again by this
+rule, and a reasoning threshold of zero disables it.
+
 The repetition retry asks for the smallest check that could disprove a plausible candidate. It
 asks for an explicit failure on mismatch, a rerun after correction, and verification of any saved
 artifact with its actual consumer. If no useful check applies, it does not ask for a tool call.

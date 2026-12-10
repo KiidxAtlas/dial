@@ -1,5 +1,6 @@
 mod ax;
 mod capture;
+pub(crate) use capture::spawn_audio;
 mod date;
 mod input;
 mod process;
@@ -7,6 +8,7 @@ mod skylight;
 mod spaces;
 
 pub(super) use ax::menus;
+pub(crate) use ax::replay_control_title;
 use image::RgbaImage;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 

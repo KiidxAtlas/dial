@@ -17,7 +17,23 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-10
+
+- Fixed post-inference completion suffixes (such as the visual-inspection note) splitting into a separate assistant bubble and causing Desktop’s work fold to hide the real final reply.
+- Computer use adds verified desktop actions (`win.act.press`, `win.act.fill`, `win.act.saveExport`) with precondition checks (window bounds, focus, title, unambiguous targets) and typed `verified`/`not_applied`/`unknown` outcomes, session task records (`desktop.task.*`) for recovery and exact-blocker handoffs, and an end-to-end PDF export workflow and failure-driven scorecard suite.
+- Desktop’s Changes panel shows the current file when a Git or chat comparison is unavailable or empty, and opens the file directly in the built-in viewer and editor.
+- Windows computer use rejects screenshots taken across a window move or resize and avoids walking unneeded UI Automation children in shallow accessibility snapshots. [Windows](docs/windows.md#computer-use-in-dial-desktop)
+- Computer-use screenshots identify their target ID, app and window title to help distinguish side-by-side windows. [Windows](docs/windows.md#computer-use-in-dial-desktop)
+- Local inference gets one focused follow-up when a Session Activity retry keeps reasoning without an answer or tool call. [Agent loop](docs/agent-loop.md)
+- Companion wake standby recognizes “Hey Companion” and can switch to another named Companion chat in the current project. [Voice](docs/voice.md#wake-word-standby-in-companion)
+- Manage multiple Companion chats from the header: create with **+**, then right-click any chat to rename or delete it. The Identity pencil editor also lets you set an addressing name separately from the display title.
+- Screen replay, like a game recorder's instant replay. It is optional and off by default; turn it on under Settings → Overview. When it is on, the last few minutes of the screen are kept in memory only, at one frame a second. Agents can look back with `read sys://screen`, and the composer's replay button attaches the replay to a message. A separate **Replay sound** switch (off by default) also keeps what the computer played, never the microphone: agents read a timestamped transcript, and a saved replay attaches the sound as a WAV for audio-capable models. New RPC methods are `replay_status` and `replay_save`. Frames are not available on Wayland; sound needs macOS 14+, WASAPI on Windows, or `parec`/`pw-record` on Linux. Effect on model outcomes is unmeasured. [Configuration](docs/configuration.md#screen-replay-replay)
+- **Replay microphone** is a separate, off-by-default toggle. It adds your microphone to replay transcripts and attached audio while Screen replay is on. Switching it off clears buffered microphone audio. [Configuration](docs/configuration.md#screen-replay-replay)
+- Screen replay puts microphone and system audio in a source-labeled transcript on the same timeline as screen frames. Attached replay WAVs still mix both sources. [Configuration](docs/configuration.md#screen-replay-replay)
+- Screen replay includes sampled window focus, stable anchors for a phrase's lead-up and replies, and on-demand OCR of retained frames. [Configuration](docs/configuration.md#screen-replay-replay)
+- Replay can show anonymous system-audio speaker turns when a trusted local diarizer is configured. [Configuration](docs/configuration.md#screen-replay-replay)
 - Security: require one-time approval in Ask and Write modes when the shell can run PowerShell, restrict the local mistral.rs server to loopback, harden Windows credential-file ACL checks, and reduce private identifiers in local signing and session archive diagnostics.
+- Sessions recorded before the `bash` command schema added a length limit can resume without rewriting or rerunning their recorded commands. [Shell](docs/shell.md)
 
 - The skill catalog bundles a starter selection from Anthropic, OpenAI, and Vercel and is browsable in Desktop under **Settings → Skills**. [Extensions](docs/extensibility.md#skill-catalog)
 - Desktop’s model picker can sort newest first using provider-reported dates. [Sessions](apps/desktop/docs/sessions.md#choosing-a-model)
@@ -3644,7 +3660,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.8...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3708,3 +3724,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.5]: https://github.com/KiidxAtlas/dial/tree/v0.4.5
 [0.4.6]: https://github.com/KiidxAtlas/dial/tree/v0.4.6
 [0.4.7]: https://github.com/KiidxAtlas/dial/tree/v0.4.7
+[0.4.8]: https://github.com/KiidxAtlas/dial/tree/v0.4.8

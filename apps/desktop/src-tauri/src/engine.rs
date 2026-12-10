@@ -151,6 +151,8 @@ pub struct IdentityContext {
     pub id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub address_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents_md: Option<String>,
@@ -293,6 +295,7 @@ pub enum Command {
         identity_context: Option<IdentityContext>,
         resolve_voice_identity: bool,
         wake_word: bool,
+        wake_chats: Vec<WakeChat>,
     },
     /// Record one utterance and run it as a turn (engines without a session microphone).
     LiveListen {
@@ -311,6 +314,13 @@ pub enum Command {
     LiveStopListening,
     /// Read text aloud (`None` stops reading), in or out of voice mode.
     LiveSpeak(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WakeChat {
+    pub id: String,
+    pub title: String,
+    pub current: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -633,10 +643,14 @@ impl Command {
                 identity_context,
                 resolve_voice_identity,
                 wake_word,
+                wake_chats,
             } => {
                 let mut params = json!({"listen":true});
                 if *wake_word {
                     params["wake_word"] = json!(true);
+                    if !wake_chats.is_empty() {
+                        params["wake_chats"] = json!(wake_chats);
+                    }
                 }
                 if let Some(muted) = muted {
                     params["muted"] = json!(muted);

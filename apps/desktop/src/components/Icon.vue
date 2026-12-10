@@ -44,6 +44,7 @@ export const PATHS = {
   panelLeft: "M4 5h16v14H4zM9 5v14",
   unpin: "M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6M4 4l16 16",
   monitor: "M3 5h18v11H3zM8 20h8M12 16v4",
+  replay: "M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5M12 8v4l3 2",
   minus: "M5 12h14",
   chat: "M5 5h14v10H9l-4 4z",
   compress: "M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5",

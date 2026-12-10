@@ -22,3 +22,23 @@ fn wake_opt_in_survives_reload_without_changing_other_companion_preferences() {
         );
     }
 }
+
+#[test]
+fn handoff_requires_an_explicit_recorder_release() {
+    use serde_json::json;
+    assert!(confirm_release(Err("timed out".into())).is_err());
+    assert!(confirm_release(Err("stop refused".into())).is_err());
+    assert!(confirm_release(Ok(json!({"live":false,"stopped":true}))).is_err());
+    assert!(
+        confirm_release(Ok(
+            json!({"live":false,"stopped":true,"capture_released":false})
+        ))
+        .is_err()
+    );
+    assert!(
+        confirm_release(Ok(
+            json!({"live":false,"stopped":true,"capture_released":true})
+        ))
+        .is_ok()
+    );
+}

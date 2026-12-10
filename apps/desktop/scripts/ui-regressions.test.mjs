@@ -65,7 +65,8 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
     page.setDefaultTimeout(5000);
     try {
       await page.goto(origin + path);
-      const picker = title => page.getByRole('button', { name: `Switch Companion chats: ${title}`, exact: true });
+      const controls = surface === 'main' ? page.locator('.topbar') : page;
+      const picker = title => controls.getByRole('button', { name: `Switch Companion chats: ${title}`, exact: true });
       const menu = page.getByRole('menu', { name: 'Companion chats' });
       const first = picker('Companion chat');
       const transcript = surface === 'main' ? 'This message belongs to the first Companion chat.' : 'Hey! What are we working on?';
@@ -84,7 +85,7 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
       assert.ok(await first.evaluate(el => el === document.activeElement));
       await saved.waitFor();
 
-      const create = page.getByRole('button', { name: 'New Companion chat', exact: true });
+      const create = controls.getByRole('button', { name: 'New Companion chat', exact: true });
       // WebKit on macOS can skip buttons in the normal Tab order.
       await first.press('Tab');
       const nextTabStop = await page.evaluateHandle(() => document.activeElement);
@@ -95,21 +96,20 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
       assert.ok(await nextTabStop.evaluate(el => el === document.activeElement));
       await nextTabStop.dispose();
       await create.press('Enter');
-      const created = picker('Companion chat 3');
+      const created = picker('Companion chat 2');
       await created.waitFor();
       await saved.waitFor({ state: 'hidden' });
-      await created.press('Enter');
-      await menu.getByRole('menuitemradio', { name: 'Companion chat 3', exact: true, checked: true }).waitFor();
-      await page.keyboard.press('End');
-      await page.keyboard.press('Enter');
-      const name = page.getByRole('dialog', { name: 'Companion chats' }).getByRole('textbox', { name: 'Companion chat name' });
-      assert.equal(await name.inputValue(), 'Companion chat 3');
+      await created.click({ button: 'right' });
+      const manage = page.getByRole('menu', { name: 'Companion chat 2', exact: true });
+      await manage.getByRole('menuitem', { name: 'Rename…' }).click();
+      const name = page.getByRole('textbox', { name: 'Companion chat name' });
+      assert.equal(await name.inputValue(), 'Companion chat 2');
       await page.keyboard.insertText('Trip plans');
       await name.press('Enter');
       const renamed = picker('Trip plans');
       await renamed.waitFor();
       if (surface === 'main') {
-        assert.equal(await page.locator('.sidebar').getByText('Trip plans', { exact: true }).count(), 0);
+        await page.locator('.sidebar .collab-session').getByText('Trip plans', { exact: true }).waitFor();
         assert.equal(await page.locator('.sidebar').getByText('Project notes', { exact: true }).count(), 0);
       }
 
@@ -120,6 +120,36 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
       await menu.getByRole('menuitemradio', { name: 'Companion chat', exact: true, checked: false }).press('Enter');
       await first.waitFor();
       await saved.waitFor();
+
+      // Manage a different chat without switching, then confirm deletion in this surface.
+      await first.press('Enter');
+      await menu.getByRole('menuitemradio', { name: 'Trip plans' }).click({ button: 'right' });
+      await menu.getByRole('menuitem', { name: 'Rename…' }).click();
+      await name.fill('Dave');
+      await name.press('Enter');
+      await first.press('Enter');
+      await menu.getByRole('menuitemradio', { name: 'Dave', checked: false }).click({ button: 'right' });
+      await menu.getByRole('menuitem', { name: 'Delete…' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Delete Companion chat?' });
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await first.press('Enter');
+      await menu.getByRole('menuitemradio', { name: 'Dave', checked: false }).click({ button: 'right' });
+      await menu.getByRole('menuitem', { name: 'Delete…' }).click();
+      await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+      await first.press('Enter');
+      await menu.getByRole('menuitemradio', { name: 'Companion chat', checked: true }).waitFor();
+      assert.equal(await menu.getByRole('menuitemradio', { name: 'Dave' }).count(), 0);
+      await page.keyboard.press('Escape');
+      await saved.waitFor();
+
+      await first.click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Delete…' }).click();
+      await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+      await picker('Project notes').waitFor();
+      await page.reload();
+      await picker('Project notes').waitFor();
+      await picker('Project notes').press('Enter');
+      assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['Project notes']);
     } finally { await page.close(); }
   });
 }
@@ -142,6 +172,39 @@ test(`${browserName}: Companion wake word is opt-in and the setting survives rel
     const reloaded = await open();
     await wake(reloaded, true).click();
     await wake(reloaded, false).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Replay microphone is independent and reports capture status`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const toggle = (name, checked) => settings.getByRole('switch', { name, exact: true, checked });
+    const mic = checked => toggle('Replay microphone', checked);
+    await toggle('Screen replay', false).click();
+    await settings.getByText(/Screen replay is recording/).waitFor();
+    await mic(false).click();
+    await mic(true).waitFor();
+    await settings.getByText('Replay microphone is recording (10s in history).', { exact: true }).waitFor();
+    await toggle('Replay sound', false).waitFor();
+
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      ipc.invoke = async (command, args) => {
+        const answer = await invoke(command, args);
+        return command === 'engine_call' && args.method === 'replay_status' && answer.microphone
+          ? { ...answer, microphone_secs: 0, microphone_error: 'Microphone permission denied' } : answer;
+      };
+    });
+    const error = settings.getByText('Replay microphone: Microphone permission denied', { exact: true });
+    await error.waitFor();
+    await mic(true).click();
+    await mic(false).waitFor();
+    await error.waitFor({ state: 'hidden' });
+    await toggle('Screen replay', true).waitFor();
   } finally { await page.close(); }
 });
 
@@ -623,9 +686,11 @@ test(`${browserName}: Companion /clear preserves its board and Start fresh erase
     assert.deepEqual(await mind(), saved);
 
     await companion.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Start fresh…', exact: true }).click();
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.deepEqual(await mind(), saved);
     await companion.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Start fresh…', exact: true }).click();
     await page.getByRole('button', { name: 'Start fresh', exact: true }).click();
     await page.waitForFunction(() => window.__preview.snap.collabMind?.notes.length === 0);
     await assertSelected();
@@ -921,11 +986,11 @@ test(`${browserName}: sidebar Identity row toggles selection and pencil only edi
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Identity name field saves a rename without switching Identity`, async () => {
+test(`${browserName}: Identity pencil saves separate title and name without switching Identity`, async () => {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(5000);
   try {
-    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.goto(origin + '/dev/ui-preview.html?state=companion');
     await page.locator('textarea[data-prompt]').waitFor();
     await page.evaluate(async () => {
       const ipc = window.__dialDevInternals;
@@ -938,35 +1003,45 @@ test(`${browserName}: Identity name field saves a rename without switching Ident
         if (command === 'identities_list') return [{ ...item }];
         if (command === 'identities_update') {
           window.identityUpdates.push(args);
-          item.name = args.patch.name;
+          Object.assign(item, args.patch);
           return full();
         }
         return invoke(command, args);
       };
       const { identities } = await import('/src/identities.ts');
-      identities.list = [item];
+      identities.list = [{ ...item }];
     });
 
     const sidebar = page.getByRole('region', { name: 'Identities' });
     const row = sidebar.getByRole('button', { name: /Reviewer/, pressed: false });
-    const pencil = sidebar.getByRole('button', { name: 'Edit Identity' });
+    const pencil = (title) => page.getByRole('button', { name: `Customize Companion Identity: ${title}`, exact: true });
+    const title = page.getByRole('textbox', { name: 'Identity title', exact: true });
     const name = page.getByRole('textbox', { name: 'Identity name', exact: true });
     await row.waitFor();
-    await pencil.click();
-    await page.locator('label').getByText('Identity name', { exact: true }).waitFor();
-    assert.equal(await name.inputValue(), 'Reviewer');
-    await name.fill('  Atlas  ');
-    await name.press('Enter');
+    await row.click();
+    await pencil('Reviewer').click();
+    assert.equal(await title.inputValue(), 'Reviewer');
+    assert.equal(await name.inputValue(), '');
+    await title.fill('  Staff Reviewer  ');
+    await title.press('Enter');
     await page.waitForFunction(() => window.identityUpdates.length === 1);
+    await name.fill('  Dave  ');
+    await name.press('Enter');
+    await page.waitForFunction(() => window.identityUpdates.length === 2);
     await page.getByRole('button', { name: 'Close Identity editor' }).click();
     await name.waitFor({ state: 'hidden' });
-    await sidebar.getByRole('button', { name: /Atlas/, pressed: false }).waitFor();
-    await pencil.click();
-    assert.equal(await name.inputValue(), 'Atlas');
-    await name.fill('  ');
+    await sidebar.getByRole('button', { name: /Staff Reviewer/, pressed: true }).waitFor();
+    await pencil('Staff Reviewer').click();
+    assert.equal(await title.inputValue(), 'Staff Reviewer');
+    assert.equal(await name.inputValue(), 'Dave');
+    await name.fill('');
     await name.press('Enter');
-    assert.equal(await name.inputValue(), 'Atlas');
-    assert.deepEqual(await page.evaluate(() => window.identityUpdates), [{ id: 'reviewer', patch: { name: 'Atlas' } }]);
+    await page.waitForFunction(() => window.identityUpdates.length === 3);
+    assert.deepEqual(await page.evaluate(() => window.identityUpdates), [
+      { id: 'reviewer', patch: { name: 'Staff Reviewer' } },
+      { id: 'reviewer', patch: { addressName: 'Dave' } },
+      { id: 'reviewer', patch: { addressName: '' } },
+    ]);
   } finally { await page.close(); }
 });
 
@@ -2472,6 +2547,55 @@ test(`${browserName}: rich transcript playback and demo isolation`, async () => 
   } finally { await page.close(); }
 });
 
+test(`${browserName}: transcript animations start on screen unless motion is reduced`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'no-preference', viewport: { width: 1024, height: 900 } });
+  const gif = await readFile(new URL('./fixtures/transcript.gif', import.meta.url), 'base64');
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.k-assistant .prose').first().waitFor();
+    const row = await page.evaluate(({ gif }) => {
+      const backend = window.__dialDevInternals;
+      const invoke = backend.invoke.bind(backend);
+      backend.invoke = (command, args) => command === 'read_transcript_image' && args.path === 'media/clip.gif'
+        ? Promise.resolve({ url: `data:image/gif;base64,${gif}` }) : invoke(command, args);
+      const card = value => '```dial-app\n' + JSON.stringify(value) + '\n```';
+      const text = [
+        card({ title: 'How it moves', kind: 'explore', diagram: 'flowchart LR\n  A[Start] --> B[Finish]',
+          playback: ['A', 'B'], nodes: { A: { text: 'Start explanation' }, B: { text: 'Finish explanation' } } }),
+        '![Project animation](media/clip.gif)',
+        card({ title: 'Broken demo', kind: 'demo', html: '<p>hi</p><script>const y = -2**2;</script>' }),
+      ].join('\n\n');
+      const row = window.__preview.snap.entries.length;
+      window.__preview.patch({ entriesFrom: row, entriesTail: [{ kind: 'assistant', text, reasoning: '', streaming: false, abandoned: false }] });
+      return row;
+    }, { gif });
+    const answer = page.locator(`[data-entry="${row}"] .prose`);
+    const controls = answer.getByRole('navigation', { name: 'Walkthrough controls' });
+    await controls.waitFor();
+    await controls.scrollIntoViewIfNeeded();
+    await answer.getByText('Start explanation', { exact: true }).waitFor();
+    await answer.getByText('Finish explanation', { exact: true }).waitFor({ timeout: 6000 });
+    await controls.getByRole('button', { name: 'Replay' }).waitFor();
+
+    const media = answer.locator('.transcript-media');
+    await media.scrollIntoViewIfNeeded();
+    await answer.getByRole('img', { name: 'Project animation' }).waitFor();
+    await answer.getByRole('button', { name: 'Stop animation' }).click();
+    assert.equal(await answer.getByRole('img', { name: 'Project animation' }).count(), 0);
+
+    await answer.locator('.demo').scrollIntoViewIfNeeded();
+    const frame = answer.frameLocator('iframe[title="Broken demo"]');
+    await frame.getByText(/^Demo error: .*SyntaxError/i).waitFor();
+    await answer.getByRole('button', { name: 'Stop demo' }).click();
+    assert.equal(await answer.locator('iframe').count(), 0);
+    // The reader's stop wins: scrolling away and back does not restart it.
+    await page.mouse.wheel(0, -3000);
+    await answer.locator('.demo').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    assert.equal(await answer.locator('iframe').count(), 0);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: compaction settings switch trigger modes without leaving a conflicting threshold`, async () => {
   const page = await browser.newPage({ viewport: { width: 1200, height: 850 } });
   try {
@@ -2692,6 +2816,64 @@ test(`${browserName}: Changes diffs and restores a file in a folder without Git`
     await inspector.getByText('No changes left').waitFor();
     assert.deepEqual(await page.evaluate(() => window.noGitFixture), ['diff:2:true', 'restore:2:notes/plan.md:tok', 'diff:2:true']);
     assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Changes previews and edits the current file without a baseline`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const state = window.__preview, ipc = window.__dialDevInternals, original = ipc.invoke.bind(ipc);
+      const root = state.snap.workspace.root;
+      const path = 'local-notes.txt', clean = 'clean.txt';
+      let text = 'Current local notes\n';
+      window.fileSave = null;
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'file_git_status') return { repo: true, branch: null, nestedRepos: [], files: [] };
+        if (cmd === 'file_diff') {
+          if (args.path.endsWith(clean)) return { path: clean, base: 'head', deleteOnRevert: false, diff: '' };
+          throw new Error('No Git comparison available');
+        }
+        if (cmd === 'read_file' && args.workspaceRoot === root) {
+          if (args.path === path) return { path, text, size: text.length, sha256: 'baseline', truncated: false };
+          if (args.path === clean) return { path: clean, text: 'Unchanged file contents\n', size: 24, sha256: 'clean', truncated: false };
+        }
+        if (cmd === 'write_file' && args.path === path) {
+          window.fileSave = args;
+          text = args.content;
+          return { path, text, size: text.length, sha256: 'saved', truncated: false };
+        }
+        return original(cmd, args);
+      };
+      state.patch({ changes: [path, clean].map(name => ({ path: `${root}/${name}`, dir: '', name, revision: 1 })) });
+    });
+    const panels = page.getByRole('button', { name: 'Plan and changes', exact: true });
+    if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
+    const inspector = page.locator('aside.inspector');
+    await inspector.getByRole('button', { name: 'Changes', exact: true }).click();
+    await inspector.locator('.file-row button.file', { hasText: 'clean.txt' }).click();
+    await inspector.getByText('No uncommitted changes', { exact: true }).waitFor();
+    await inspector.getByText('Unchanged file contents', { exact: true }).waitFor();
+    await inspector.getByRole('button', { name: 'All changed files' }).click();
+    await inspector.locator('.file-row button.file', { hasText: 'local-notes.txt' }).click();
+    await inspector.getByText('Current local notes', { exact: true }).waitFor();
+    await inspector.getByRole('button', { name: 'Open file', exact: true }).click();
+    await inspector.getByRole('button', { name: 'Edit', exact: true }).click();
+    const editor = inspector.getByRole('textbox', { name: 'Edit local-notes.txt' });
+    assert.equal(await editor.inputValue(), 'Current local notes\n');
+    await editor.fill('Updated local notes\n');
+    await inspector.getByRole('button', { name: 'Save', exact: true }).click();
+    await inspector.getByText('Updated local notes', { exact: true }).waitFor();
+    const saved = await page.evaluate(() => window.fileSave);
+    assert.equal(saved.path, 'local-notes.txt');
+    assert.equal(saved.expectedSha256, 'baseline');
+    assert.equal(saved.content, 'Updated local notes\n');
+    await inspector.getByRole('button', { name: 'Back', exact: true }).click();
+    await inspector.getByText('Updated local notes', { exact: true }).waitFor();
+    if (process.env.DIAL_FILE_FALLBACK_SCREENSHOT) await page.screenshot({ path: process.env.DIAL_FILE_FALLBACK_SCREENSHOT, animations: 'disabled' });
   } finally { await page.close(); }
 });
 
@@ -3525,6 +3707,87 @@ test(`${browserName}: calls Dial batched are joined by one green line`, async ()
     });
     assert.notEqual(line.color, 'rgba(0, 0, 0, 0)');
     assert.ok(line.fromDot <= 1.5 && line.toDot <= 1.5 && line.centered <= 1.5, JSON.stringify(line));
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: sidebar Companion row renames, creates and deletes chats`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const sidebar = page.locator('.sidebar');
+    const companion = sidebar.locator('.collab-session');
+    const header = page.locator('.topbar');
+    await companion.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
+    const name = page.getByRole('textbox', { name: 'Companion chat name' });
+    await name.fill('Project notes');
+    await name.press('Enter');
+    await companion.getByText('Project notes', { exact: true }).waitFor();
+    assert.equal(await companion.getAttribute('aria-current'), null, 'rename does not open Companion');
+    assert.equal(await header.getByRole('button', { name: 'New Companion chat' }).count(), 0);
+
+    await sidebar.getByRole('button', { name: 'New Companion chat', exact: true }).click();
+    const picker = header.getByRole('button', { name: 'Switch Companion chats: Companion chat 2' });
+    await picker.waitFor();
+    await companion.getByText('Companion chat 2', { exact: true }).waitFor();
+    assert.equal(await companion.getAttribute('aria-current'), 'true');
+
+    await companion.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await header.getByRole('button', { name: 'Switch Companion chats: Project notes' }).waitFor();
+    await companion.getByText('Project notes', { exact: true }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: sidebar Companion switcher opens another chat from a regular chat`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=companion');
+    const sidebar = page.locator('.sidebar');
+    const header = page.locator('.topbar');
+    await header.getByRole('button', { name: 'Switch Companion chats: Companion chat', exact: true }).waitFor();
+    await sidebar.locator('.session:not(.collab-session)').first().click();
+    assert.equal(await sidebar.locator('.collab-session').getAttribute('aria-current'), null);
+    const switcher = sidebar.getByRole('button', { name: 'Switch Companion chats: Companion chat', exact: true });
+    await switcher.press('ArrowDown');
+    const menu = page.getByRole('menu', { name: 'Companion chats' });
+    await menu.getByRole('menuitemradio', { name: 'Companion chat', checked: true, exact: true }).waitFor();
+    assert.equal(await menu.getByRole('menuitem').count(), 0, 'the sidebar picker only switches chats');
+    await menu.getByRole('menuitemradio', { name: 'Project notes', checked: false, exact: true }).click();
+    await menu.waitFor({ state: 'hidden' });
+    await header.getByRole('button', { name: 'Switch Companion chats: Project notes', exact: true }).waitFor();
+    const row = sidebar.getByRole('button', { name: 'Project notes', exact: true });
+    assert.equal(await row.getAttribute('aria-current'), 'true');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion creation reuses a deleted number without changing surviving titles`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const sidebar = page.locator('.sidebar');
+    const row = sidebar.locator('.collab-session');
+    const create = sidebar.getByRole('button', { name: 'New Companion chat', exact: true });
+    await create.click();
+    await row.getByText('Companion chat 2', { exact: true }).waitFor();
+    await create.click();
+    await row.getByText('Companion chat 3', { exact: true }).waitFor();
+    const picker = page.locator('.topbar').getByRole('button', { name: 'Switch Companion chats: Companion chat 3', exact: true });
+    await picker.click();
+    const menu = page.getByRole('menu', { name: 'Companion chats' });
+    await menu.getByRole('menuitemradio', { name: 'Companion chat 2', exact: true }).click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Delete Companion chat?' }).getByRole('button', { name: 'Delete', exact: true }).click();
+    await create.click();
+    await row.getByText('Companion chat 2', { exact: true }).waitFor();
+    const selected = page.locator('.topbar').getByRole('button', { name: 'Switch Companion chats: Companion chat 2', exact: true });
+    await selected.click();
+    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['Companion chat', 'Companion chat 3', 'Companion chat 2']);
+    await menu.getByRole('menuitemradio', { name: 'Companion chat 2', checked: true, exact: true }).waitFor();
   } finally { await page.close(); }
 });
 

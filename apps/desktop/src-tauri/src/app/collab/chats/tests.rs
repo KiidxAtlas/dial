@@ -101,3 +101,111 @@ fn reserved_journals_belong_to_distinct_chats_and_stale_writers_cannot_clobber_c
     );
     assert_eq!(Chats::load(home, root).selected_id(), "2");
 }
+
+#[test]
+fn deleted_slots_never_reuse_bindings_and_leave_the_wake_catalog() {
+    let home = tempfile::tempdir().unwrap();
+    let home = Some(home.path());
+    let root = "/project";
+    let path = base(home, root).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_binding(&path, "old-session").unwrap();
+    let mut chats = Chats::load(home, root);
+    assert!(
+        chats
+            .change(
+                home,
+                root,
+                "1",
+                Action::Delete,
+                Some("1"),
+                Some("Companion chat")
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        chats.take_removed("1").unwrap().session.as_deref(),
+        Some("old-session")
+    );
+    assert_eq!(chats.selected_id(), "2");
+    assert!(chats.session.is_none());
+    let mut reopened = Chats::load(home, root);
+    assert_eq!(reopened.catalog(), chats.catalog());
+    reopened
+        .change(home, root, "2", Action::Create, None, None)
+        .unwrap();
+    assert_eq!(reopened.selected_id(), "3");
+    reopened
+        .change(home, root, "3", Action::Rename, Some("2"), Some("Dave"))
+        .unwrap();
+    assert!(reopened.catalog().wake_destination("2", "Dave"));
+    assert!(
+        reopened
+            .change(
+                home,
+                root,
+                "3",
+                Action::Delete,
+                Some("2"),
+                Some("Companion chat")
+            )
+            .is_err()
+    );
+    assert!(reopened.catalog().wake_destination("2", "Dave"));
+    assert!(
+        !reopened
+            .change(home, root, "3", Action::Delete, Some("2"), Some("Dave"))
+            .unwrap()
+    );
+    assert!(reopened.take_removed("2").is_some());
+    assert!(!reopened.catalog().wake_destination("2", "Dave"));
+    assert_eq!(Chats::load(home, root).catalog(), reopened.catalog());
+}
+
+#[test]
+fn new_default_title_fills_the_first_gap_without_reusing_a_slot() {
+    let home = tempfile::tempdir().unwrap();
+    let home = Some(home.path());
+    let root = "/project";
+    let mut chats = Chats::load(home, root);
+    for expected in ["1", "2", "3"] {
+        chats
+            .change(home, root, expected, Action::Create, None, None)
+            .unwrap();
+    }
+    chats
+        .change(
+            home,
+            root,
+            "4",
+            Action::Rename,
+            Some("3"),
+            Some("Trip plans"),
+        )
+        .unwrap();
+    chats
+        .change(
+            home,
+            root,
+            "4",
+            Action::Delete,
+            Some("2"),
+            Some("Companion chat 2"),
+        )
+        .unwrap();
+
+    let mut chats = Chats::load(home, root);
+    let survivors = chats.catalog().chats.clone();
+    for (expected, id, title) in [
+        ("4", "5", "Companion chat 2"),
+        ("5", "6", "Companion chat 3"),
+    ] {
+        chats
+            .change(home, root, expected, Action::Create, None, None)
+            .unwrap();
+        assert_eq!(chats.selected_id(), id);
+        assert_eq!(chats.title(), title);
+    }
+    assert_eq!(chats.catalog().chats[..survivors.len()], survivors);
+    assert_eq!(Chats::load(home, root).catalog(), chats.catalog());
+}

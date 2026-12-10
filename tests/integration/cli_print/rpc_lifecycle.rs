@@ -2270,6 +2270,90 @@ fn live_listen_passes_images_to_the_provider() {
 
 #[cfg(unix)]
 #[test]
+fn named_companion_wake_releases_the_source_recorder_without_sending_a_turn() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    let project = env.project.path();
+    let mic = project.join("wake-mic");
+    let stt = project.join("wake-stt");
+    std::fs::write(
+        &mic,
+        "#!/bin/sh\necho $$ > recorder-pid\ncat speech.pcm\nexec sleep 20\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &stt,
+        "#!/bin/sh\nprintf 'Hey Release Notes, show the log\\n'\n",
+    )
+    .unwrap();
+    for path in [&mic, &stt] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let model = project.join("speech.pcm");
+    std::fs::write(
+        &model,
+        [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 64_000]].concat(),
+    )
+    .unwrap();
+    let config = env.home.path().join("config.toml");
+    let settings = format!(
+        "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n"
+    );
+    std::fs::write(
+        &config,
+        std::fs::read_to_string(&config).unwrap() + &settings,
+    )
+    .unwrap();
+    let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
+    let ready = rpc.next();
+    assert_eq!(ready["features"]["live_wake_chats"], true);
+    rpc.send(
+        1,
+        "live_start",
+        json!({"listen":true,"wake_word":true,"wake_chats":[
+            {"id":"2","title":"Release Notes"}
+        ]}),
+    );
+    let mut woke = false;
+    let mut started = false;
+    loop {
+        let frame = rpc.next();
+        match frame["event"].as_str() {
+            Some("live_wake") => {
+                assert!(!woke);
+                assert_eq!(frame["session_id"], ready["session_id"]);
+                assert_eq!(frame["chat_id"], "2");
+                assert_eq!(frame["text"], "show the log");
+                woke = true;
+                rpc.send(2, "live_stop", json!({"keep_playback":true}));
+            }
+            Some("live_utterance" | "live_transcript") => panic!("source accepted speech: {frame}"),
+            _ if frame["id"] == 1 => {
+                assert_eq!(frame["result"]["listening"], true, "{frame}");
+                started = true;
+            }
+            _ if frame["id"] == 2 => {
+                assert!(woke && started);
+                assert_eq!(frame["result"]["capture_released"], true, "{frame}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    let pid = std::fs::read_to_string(project.join("recorder-pid")).unwrap();
+    assert!(
+        !std::process::Command::new("sh")
+            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "pid", pid.trim()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(server.requests.lock().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn live_identity_switches_without_reopening_the_microphone() {
     use std::os::unix::fs::PermissionsExt;
 

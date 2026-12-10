@@ -18,6 +18,7 @@ pub mod message_routing;
 pub mod paths;
 pub mod preparation;
 pub mod reliability;
+pub mod replay;
 pub mod schema;
 pub mod secrets;
 pub mod selection;

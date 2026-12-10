@@ -25,7 +25,7 @@ pub fn resolve_backend(env: &VoiceEnv) -> Result<SttBackend> {
 }
 
 /// Resolve a local recognizer without consulting remote credentials or falling back to an API.
-pub(super) fn resolve_local_backend(env: &VoiceEnv) -> Result<SttBackend> {
+pub(crate) fn resolve_local_backend(env: &VoiceEnv) -> Result<SttBackend> {
     resolve(env, false)
 }
 

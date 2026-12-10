@@ -67,6 +67,8 @@ pub struct Voice {
     pub wake_word: bool,
     /// A wake phrase without a request opened the engine's follow-up window.
     pub wake_active: bool,
+    /// Changes when this tab starts, stops or resets a capture session.
+    capture_generation: u64,
     /// Heard speech waiting, in order, to be sent once Dial is free.
     pub queued: Vec<String>,
     /// `live_stop` submitted but not acknowledged.
@@ -96,6 +98,10 @@ impl Voice {
 
     pub fn wake_standby(&self) -> bool {
         self.wake_word && self.listening && !self.wake_active
+    }
+
+    pub fn capture_generation(&self) -> u64 {
+        self.capture_generation
     }
 
     pub fn wake_changed(&mut self, active: bool) {
@@ -177,6 +183,7 @@ impl Voice {
                 *self = Self {
                     phase: Phase::Starting,
                     wake_word,
+                    capture_generation: self.capture_generation.wrapping_add(1),
                     speech_lanes: self.speech_lanes,
                     ..Self::default()
                 };
@@ -187,6 +194,7 @@ impl Voice {
                     identity_context: None,
                     resolve_voice_identity: wake_word,
                     wake_word,
+                    wake_chats: vec![],
                 })
             }
             Phase::Paused if !self.stopping => {
@@ -231,6 +239,7 @@ impl Voice {
         }
         *self = Self {
             stopping: true,
+            capture_generation: self.capture_generation.wrapping_add(1),
             speech_lanes: self.speech_lanes,
             ..Self::default()
         };
@@ -250,7 +259,10 @@ impl Voice {
 
     /// The connection ended, and the engine's live session with it.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            capture_generation: self.capture_generation.wrapping_add(1),
+            ..Self::default()
+        };
     }
 
     /// Stop the turn started from what was heard, because it was misheard. The microphone stays

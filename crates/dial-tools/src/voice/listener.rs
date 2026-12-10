@@ -395,6 +395,15 @@ impl Listener {
     pub fn cancel(self) {
         self.abort.store(true, Ordering::SeqCst);
     }
+
+    /// Discard captured speech and confirm the recorder has released its device.
+    pub fn cancel_and_wait(mut self) -> bool {
+        self.abort.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread
+            .take()
+            .is_some_and(|thread| thread.join().is_ok())
+    }
 }
 
 impl Drop for Listener {

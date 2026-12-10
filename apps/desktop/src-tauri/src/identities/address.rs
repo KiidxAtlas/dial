@@ -42,7 +42,12 @@ impl Store {
         let id = resolve(
             address,
             explicit_braces,
-            names.iter().map(|row| (row.id.as_str(), row.name.as_str())),
+            names.iter().map(|row| {
+                (
+                    row.id.as_str(),
+                    row.address_name.as_deref().unwrap_or(&row.name),
+                )
+            }),
         )?;
         self.build_rpc_context(id)
     }
@@ -82,7 +87,7 @@ fn resolve<'a>(
     } else {
         (address, false)
     };
-    // Identity names have a 60-character limit. Bound the prefix work independently of prompt size.
+    // Bound the prefix work independently of prompt size and the stored name limit.
     let prefixes: Vec<_> = address
         .char_indices()
         .map(|(i, _)| i)

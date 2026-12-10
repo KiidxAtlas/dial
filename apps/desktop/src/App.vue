@@ -10,7 +10,7 @@ import { copyText, goToSession, openSession, sessionOrder, startRename, stepSess
 import { followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
 import { zoomBy } from "./appearance";
 import { openCollabChat, startNewSession } from "./commands";
-import { background, hasBackground, restoreImage } from "./backgrounds";
+import { background, hasBackground, preset, restoreImage } from "./backgrounds";
 import { stopTurn, syncQueue } from "./queue";
 import type { OpenSnapshot } from "./types";
 import { sidebarView, type SidebarView } from "./sidebarView";
@@ -486,8 +486,8 @@ onBeforeUnmount(() => {
     </Transition>
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
-    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, orb: !composerShown }" @pointerdown="dismissDrawer">
-      <Backdrop v-if="showBackdrop" :dimmed="!empty" />
+    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer">
+      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed" />
       <TopBar :snap="viewed" />
       <UpdateBanner />
       <CompanionTabs

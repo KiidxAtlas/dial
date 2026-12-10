@@ -90,3 +90,51 @@ fn computer_explicit_id_preserves_permission_failure_without_listing_fallback() 
         "macOS Screen Recording permission is not granted for this process"
     );
 }
+
+#[test]
+fn side_by_side_window_screenshot_names_exact_target_before_click() {
+    let (result, natives) = run_worker_with_fixture(
+        "const candidates = await desktop.windows({app: 'Brave'});
+         const right = [...candidates].sort((a, b) => b.bounds.x - a.bounds.x)[0];
+         const win = await desktop.window(right.id);
+         const shot = await win.screenshot();
+         if (shot.target === win.id) await win.click(4, 5);
+         return [shot.target ?? null, shot.path];",
+        |_| {
+            let left = window("101", "Left document");
+            let mut right = window("202", "Right document");
+            right["x"] = json!(10);
+            json!([left, right])
+        },
+        false,
+        |message| {
+            (message["method"] == "capture").then(|| {
+                json!({
+                    "target": message["args"]["target"], "data": "",
+                    "width": 10, "height": 10, "sourceWidth": 10, "sourceHeight": 10,
+                    "coordinateWidth": 10, "coordinateHeight": 10
+                })
+            })
+        },
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    let returned = &result["payload"]["returnValue"];
+    std::fs::remove_file(returned[1].as_str().unwrap()).unwrap();
+    assert_eq!(returned[0], "202");
+    let displays = result["payload"]["displays"].to_string();
+    assert!(
+        displays.contains("Right document") && displays.contains("Brave Browser"),
+        "{displays}"
+    );
+    assert!(!displays.contains("Left document"), "{displays}");
+    let actions: Vec<_> = natives
+        .iter()
+        .filter(|m| matches!(m["method"].as_str(), Some("capture" | "click")))
+        .collect();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0]["method"], "capture");
+    assert_eq!(actions[1]["method"], "click");
+    assert!(actions.iter().all(|m| m["args"]["target"] == "202"));
+    assert_eq!(actions[1]["args"]["x"], 4);
+    assert_eq!(actions[1]["args"]["y"], 5);
+}

@@ -100,6 +100,27 @@ enum Reply {
     },
 }
 
+/// Start the helper in system-audio mode (see `helper.m`): raw 16 kHz mono s16le PCM on stdout,
+/// a failure message on stderr. Keep the directory alive while the process runs.
+pub(crate) fn spawn_audio() -> CoreResult<(Child, HelperDirectory)> {
+    if HELPER.is_empty() || !*MODERN_CAPTURE {
+        return Err(DesktopError::unsupported(
+            "system audio capture needs macOS 14 or later",
+        ));
+    }
+    let directory = HelperDirectory::create("dial-replay-audio")?;
+    let executable = directory.write("dial-capture-helper", HELPER, 0o700)?;
+    let child = crate::platform::process::spawn(
+        Command::new(executable)
+            .arg("audio")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(io_error)?;
+    Ok((child, directory))
+}
+
 struct CaptureClient {
     child: Child,
     input: BufWriter<ChildStdin>,

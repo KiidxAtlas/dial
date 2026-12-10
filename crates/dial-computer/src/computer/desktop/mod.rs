@@ -1,20 +1,29 @@
 pub mod applications;
-mod ax;
-mod backend;
-mod control;
+pub(crate) mod ax;
+pub(crate) mod backend;
+pub(crate) mod control;
 pub mod error;
-mod frame;
-mod keys;
+pub(crate) mod frame;
+pub(crate) mod keys;
 #[cfg(dial_desktop_linux)]
 mod linux;
 #[cfg(dial_desktop_macos)]
 mod macos;
+#[cfg(dial_desktop_macos)]
+pub(crate) use macos::spawn_audio as macos_audio_helper;
 mod menus;
 #[cfg(dial_desktop_macos)]
 mod native_helper;
 pub mod types;
 #[cfg(dial_desktop_windows)]
 mod win32;
+#[cfg(all(test, not(dial_desktop_windows)))]
+#[path = "win32/geometry.rs"]
+mod win32_geometry;
+
+/// A replay-only probe, not a general accessibility API. Other platforms omit the label.
+#[cfg(dial_desktop_macos)]
+pub(crate) use macos::replay_control_title;
 
 use std::{
     collections::HashMap,
@@ -379,7 +388,13 @@ impl Worker {
         selector: DisplaySelector,
         capabilities: Arc<Mutex<Option<DesktopCapabilities>>>,
     ) -> Self {
-        let backend = create_backend(selector);
+        Self::with_backend(create_backend(selector), capabilities)
+    }
+
+    fn with_backend(
+        backend: CoreResult<Box<dyn Backend>>,
+        capabilities: Arc<Mutex<Option<DesktopCapabilities>>>,
+    ) -> Self {
         Self {
             backend,
             registry: AxRegistry::default(),
@@ -1119,6 +1134,7 @@ struct SessionCore {
     selector: DisplaySelector,
     lifecycle: Mutex<Lifecycle>,
     capabilities: Arc<Mutex<Option<DesktopCapabilities>>>,
+    tasks: Mutex<crate::computer::task_record::TaskStore>,
     /// `call`s sent to the worker that have not returned yet.
     in_flight: AtomicUsize,
     cancellation: CancellationSource,
@@ -1135,9 +1151,36 @@ impl SessionCore {
                 closed: false,
             }),
             capabilities: Arc::default(),
+            tasks: Mutex::default(),
             in_flight: AtomicUsize::new(0),
             cancellation: CancellationSource::default(),
         })
+    }
+
+    #[cfg(test)]
+    fn start_with_backend(self: &Arc<Self>, backend: Box<dyn Backend>) {
+        let mut lifecycle = self.lifecycle.lock();
+        let (tx, rx) = flume::bounded::<QueuedRequest>(REQUEST_CAPACITY);
+        let (done_tx, done_rx) = flume::bounded(1);
+        let caps = Arc::clone(&self.capabilities);
+        let join = thread::Builder::new()
+            .name("dial-desktop-test-session".into())
+            .spawn(move || {
+                let mut worker = Worker::with_backend(Ok(backend), caps);
+                while let Ok(QueuedRequest { request, token }) = rx.recv() {
+                    let close = request.is_close();
+                    worker.dispatch(request, &token);
+                    if close {
+                        break;
+                    }
+                }
+                drop(worker);
+                let _ = done_tx.send(());
+            })
+            .expect("test desktop worker thread must spawn");
+        lifecycle.tx = Some(tx);
+        lifecycle.done = Some(done_rx);
+        lifecycle.join = Some(join);
     }
 
     fn ensure_started(&self) -> CoreResult<flume::Sender<QueuedRequest>> {
@@ -1335,6 +1378,90 @@ impl DesktopSession {
             core: SessionCore::new(DisplaySelector::parse(options.and_then(|o| o.display))),
             admitted: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_input_lock() -> parking_lot::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_backend(backend: Box<dyn Backend>) -> Self {
+        let core = SessionCore::new(DisplaySelector::Active);
+        core.start_with_backend(backend);
+        Self {
+            core,
+            admitted: None,
+        }
+    }
+
+    pub fn verified_press(
+        &self,
+        req: &crate::computer::verified::VerifiedPressRequest,
+    ) -> crate::computer::verified::VerifiedActionResult {
+        crate::computer::verified::verified_press(self, req)
+    }
+
+    pub fn verified_fill(
+        &self,
+        req: &crate::computer::verified::VerifiedFillRequest,
+    ) -> crate::computer::verified::VerifiedActionResult {
+        crate::computer::verified::verified_fill(self, req)
+    }
+
+    pub fn verified_save_export(
+        &self,
+        req: &crate::computer::verified::VerifiedSaveExportRequest,
+    ) -> crate::computer::verified::VerifiedActionResult {
+        crate::computer::verified::verified_save_export(self, req)
+    }
+
+    pub fn task_start(
+        &self,
+        task_id: String,
+        goal: String,
+    ) -> Result<crate::computer::task_record::TaskRecord, String> {
+        self.core.tasks.lock().start(task_id, goal)
+    }
+
+    pub fn task_get(&self, task_id: &str) -> Option<crate::computer::task_record::TaskRecord> {
+        self.core.tasks.lock().get(task_id)
+    }
+
+    pub fn task_list(&self) -> Vec<crate::computer::task_record::TaskRecord> {
+        self.core.tasks.lock().list()
+    }
+
+    pub fn task_record_step(
+        &self,
+        task_id: &str,
+        step: crate::computer::task_record::RecordedStep,
+    ) -> Result<crate::computer::task_record::TaskRecord, String> {
+        self.core.tasks.lock().record_step(task_id, step)
+    }
+
+    pub fn task_block(
+        &self,
+        req: crate::computer::task_record::TaskBlockRequest,
+    ) -> Result<crate::computer::task_record::TaskRecord, String> {
+        self.core.tasks.lock().block(req)
+    }
+
+    pub fn task_resume(
+        &self,
+        task_id: &str,
+        answer: String,
+    ) -> Result<crate::computer::task_record::TaskRecord, String> {
+        self.core.tasks.lock().resume(task_id, answer)
+    }
+
+    pub fn task_complete(
+        &self,
+        task_id: &str,
+        evidence: serde_json::Value,
+    ) -> Result<crate::computer::task_record::TaskRecord, String> {
+        self.core.tasks.lock().complete(task_id, evidence)
     }
 
     /// Asks the worker when it is idle, so permissions are read live. While

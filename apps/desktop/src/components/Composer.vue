@@ -18,6 +18,7 @@ import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes
 import { activeIdentityId } from "../identities";
 import { canUseTaskRecipes, RECORDING_INVESTIGATION, taskRecipes } from "../taskRecipes";
 import { engineCall, engineCommands, loadEngineCommands } from "../engineTools";
+import { lookBack, refreshReplay, replayStatus } from "../replay";
 import { isManualSlash, matchSlash, slashCommands, type SlashCommand } from "../slashCommands";
 import { runTyped, typedCommand } from "../commandRunner";
 import CommandPanel from "./CommandPanel.vue";
@@ -196,6 +197,22 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
+/** Screen replay: shown only while the engine records; the button attaches the replay. */
+const replayOn = computed(() => !!replayStatus.value[props.snap.workspace.root]?.recording);
+watch(() => [props.snap.connection.state, props.snap.workspace.root, props.snap.turnRunning] as const, ([state, root]) => {
+  if (state === "live" && root) void refreshReplay(root);
+}, { immediate: true });
+const savingReplay = ref(false);
+async function saveReplay() {
+  if (savingReplay.value) return;
+  savingReplay.value = true;
+  try {
+    await lookBack(draft.value, props.snap.workspace.root);
+  } finally {
+    savingReplay.value = false;
+  }
+  focus();
+}
 const voiceImageKeys = () => draft.value.attachments.filter(a => a.url).map(a => a.key);
 watch(() => props.snap.voice.acceptedImages, (ids) => {
   if (ids?.length && draft.value.attachments.some(a => ids.includes(a.key))) {
@@ -752,6 +769,17 @@ onMounted(focus);
             :local="snap.model?.local ?? false"
             @compact="engine.compact(snap)"
           />
+          <button
+            v-if="replayOn && snap.connection.state === 'live'"
+            type="button"
+            class="attach replay"
+            aria-label="Attach screen replay"
+            :disabled="savingReplay"
+            title="Attach the screen replay: what was on your screen over the last few minutes"
+            @click="saveReplay"
+          >
+            <Icon name="replay" :size="16" />
+          </button>
           <button
             v-if="voiceActive || snap.connection.state === 'live'"
             type="button"

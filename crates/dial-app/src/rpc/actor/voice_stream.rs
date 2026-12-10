@@ -25,6 +25,40 @@ pub(in crate::rpc) struct WakeWord {
     active: bool,
 }
 
+#[derive(Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::rpc) struct WakeChat {
+    id: String,
+    title: String,
+    #[serde(default)]
+    current: bool,
+}
+
+impl WakeChat {
+    pub(in crate::rpc) fn parse(value: &Value) -> Result<Vec<Self>> {
+        let chats: Vec<Self> = serde_json::from_value(value.clone()).map_err(|_| {
+            coded(
+                ErrorCode::InvalidParams,
+                "expected wake_chats with id and title",
+            )
+        })?;
+        let mut ids = std::collections::HashSet::new();
+        if chats.iter().any(|chat| {
+            chat.id.is_empty()
+                || chat.id.len() > 64
+                || !ids.insert(&chat.id)
+                || chat.title.trim().is_empty()
+                || chat.title.chars().count() > 80
+        }) {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "invalid wake chat id or title",
+            ));
+        }
+        Ok(chats)
+    }
+}
+
 impl WakeWord {
     fn show(&mut self, emit: impl FnOnce(Value), active: bool) {
         if self.active != active {
@@ -63,13 +97,19 @@ impl WakeWord {
         now: Instant,
         onset: WakeOnset,
         text: &'a str,
-        name: Option<&str>,
+        phrase: Option<(Option<&WakeChat>, &'a str)>,
     ) -> Option<&'a str> {
         if onset.revision != self.revision || !text.chars().any(char::is_alphanumeric) {
             return None;
         }
-        match wake_word::request(text, name) {
-            Some("") => {
+        match phrase {
+            Some((Some(chat), request)) if !chat.current => {
+                self.reset(out);
+                out.emit(json!({"event":"live_wake","active":false,"chat_id":chat.id,
+                    "chat_title":chat.title,"text":request}));
+                None
+            }
+            Some((_, "")) => {
                 self.pending = Some(now + WAKE_FOLLOW_UP);
                 self.show(
                     |event| {
@@ -90,7 +130,9 @@ impl WakeWord {
                     },
                     false,
                 );
-                request.or_else(|| followed.then(|| text.trim()))
+                request
+                    .map(|(_, text)| text)
+                    .or_else(|| followed.then(|| text.trim()))
             }
         }
     }
@@ -459,6 +501,12 @@ pub(in crate::rpc) struct Mic {
     id: u64,
 }
 
+impl Mic {
+    pub(in crate::rpc) fn cancel_and_wait(self) -> bool {
+        self.listener.cancel_and_wait()
+    }
+}
+
 /// Open the session microphone when the client asked for continuous listening and the
 /// session is unmuted. One per session: a second call while it is open does nothing.
 pub(in crate::rpc) fn open_mic(
@@ -636,14 +684,28 @@ fn heard(
             let text = match (wake_playback, wake, text) {
                 (None, _, text) => text,
                 (Some(false), Some(onset), Ok(text)) => {
-                    let name = state.listen_params["identity_context"]["name"]
-                        .as_str()
-                        .map(str::to_owned);
-                    let Some(request) = state
-                        .wake_word
-                        .as_mut()
-                        .and_then(|wake| wake.admit(out, now, onset, &text, name.as_deref()))
-                    else {
+                    let identity = &state.listen_params["identity_context"];
+                    let phrase = wake_word::request(
+                        &text,
+                        identity["address_name"]
+                            .as_str()
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| identity["name"].as_str()),
+                        state
+                            .wake_chats
+                            .iter()
+                            .map(|chat| (chat, chat.title.as_str())),
+                    )
+                    .map(|(chat, text)| (chat.cloned(), text));
+                    let Some(request) = state.wake_word.as_mut().and_then(|wake| {
+                        wake.admit(
+                            out,
+                            now,
+                            onset,
+                            &text,
+                            phrase.as_ref().map(|(chat, text)| (chat.as_ref(), *text)),
+                        )
+                    }) else {
                         return;
                     };
                     Ok(request.to_owned())

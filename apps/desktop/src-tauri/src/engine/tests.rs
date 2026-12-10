@@ -801,6 +801,7 @@ fn identity_context_serializes_on_send_retry_and_live_listen() {
     let identity = IdentityContext {
         id: "rust-lead".into(),
         name: "Rust Lead".into(),
+        address_name: Some("Ferris".into()),
         description: Some("Systems focus".into()),
         agents_md: Some("Prefer explicit errors.".into()),
         resources_dir: Some("/tmp/identities/rust-lead".into()),
@@ -843,6 +844,7 @@ fn identity_context_serializes_on_send_retry_and_live_listen() {
         identity_context: Some(identity),
     }
     .request();
+    assert_eq!(listen_params["identity_context"]["address_name"], "Ferris");
     assert_eq!(
         listen_params["identity_context"]["agents_md"],
         "Prefer explicit errors."

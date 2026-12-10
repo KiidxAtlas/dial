@@ -66,6 +66,8 @@ export interface IdentityDef {
   version: number;
   id: string;
   name: string;
+  /** Optional typed and spoken name, distinct from the display title. */
+  addressName?: string;
   description: string;
   icon: string;
   accent: string;
@@ -83,6 +85,7 @@ export interface IdentityDef {
 export interface IdentitySummary {
   id: string;
   name: string;
+  addressName?: string;
   description: string;
   icon: string;
   accent: string;
@@ -106,6 +109,8 @@ export interface IdentityFull {
 
 export interface MetaPatch {
   name?: string;
+  /** Set to an empty string to keep addressing by the display title. */
+  addressName?: string;
   description?: string;
   icon?: string;
   accent?: string;

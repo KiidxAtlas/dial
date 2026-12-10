@@ -148,7 +148,11 @@ pub fn identities_update(
     patch: MetaPatch,
 ) -> Result<IdentityFull, String> {
     crate::app::main_only(&webview, "update identity")?;
+    let name_changed = patch.name.is_some() || patch.address_name.is_some();
     let full = store.update_meta(&id, patch)?;
+    if name_changed {
+        crate::app::sync_live_identity_name(&app, &store, &id);
+    }
     changed(&app, Some(&id));
     Ok(full)
 }

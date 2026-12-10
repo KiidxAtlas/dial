@@ -128,6 +128,8 @@ export type MenuItem =
       disabled?: boolean;
       /** A choice in a menu that switches between alternatives. */
       checked?: boolean;
+      /** An alternate actions submenu opened by right-click or Shift+F10 on this item. */
+      context?: { label: string; submenu: MenuItem[] };
     } & ({ run: () => void; prompt?: never; submenu?: never } | {
       prompt: { label: string; placeholder: string; maxLength: number; confirm: string; initialValue?: string; prepare?: () => void; submit: (value: string) => void };
       submenu?: never;

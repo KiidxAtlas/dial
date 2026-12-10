@@ -321,7 +321,10 @@ done
                 assert_eq!(failed.state, "failed");
                 assert!(failed.started_at.is_none());
                 let status = chat.advance_reply_status(None).unwrap();
-                assert!(status.contains("Couldn't start: Verify fixture"), "{status}");
+                assert!(
+                    status.contains("Couldn't start: Verify fixture"),
+                    "{status}"
+                );
                 statuses.push(status);
             }
             if mode == "silent" {
@@ -393,7 +396,10 @@ done
     if mode == "hard-late" {
         let pending = chat.mind().unwrap().unreported_delegations().unwrap();
         assert_eq!(
-            pending.iter().map(|row| row.state.as_str()).collect::<Vec<_>>(),
+            pending
+                .iter()
+                .map(|row| row.state.as_str())
+                .collect::<Vec<_>>(),
             ["failed", "running", "done"]
         );
     }

@@ -923,6 +923,7 @@ pub struct Snapshot {
     pub approval: Option<String>,
     pub session_id: Option<String>,
     pub collab_session_id: Option<String>,
+    /// The project's Companion catalog, even when a regular chat is on screen.
     pub(crate) collab_chats: Option<crate::app::collab::chats::Catalog>,
     /// Sessions Companion started for itself (research, delegated work, earlier Companion chats).
     /// They live inside the Companion chat, not in the chat list.

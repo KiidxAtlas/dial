@@ -80,6 +80,8 @@ pub(crate) fn parse(params: &Value) -> Result<Option<IdentityContext>, String> {
         return Err("identity_context.id must contain only [a-z0-9-]".to_owned());
     }
     let name = parse_required_string(obj.get("name"), "name", MAX_NAME_BYTES)?;
+    // Used at wake admission only; do not forward it as the persona's display title.
+    parse_opt_string(obj.get("address_name"), "address_name", MAX_NAME_BYTES)?;
     let description =
         parse_opt_string(obj.get("description"), "description", MAX_DESCRIPTION_BYTES)?;
     let agents_md = parse_opt_string(obj.get("agents_md"), "agents_md", MAX_AGENTS_MD_BYTES)?;

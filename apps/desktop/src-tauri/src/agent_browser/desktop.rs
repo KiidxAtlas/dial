@@ -28,8 +28,8 @@ const SETTINGS_WAIT: Duration = Duration::from_secs(10);
 /// Rows `desktop_settings` lists without a filter.
 const SETTINGS_LIMIT: usize = 120;
 
-/// Settings (and everything under them) that decide what the agent may do, where it reaches, or
-/// hold credentials. The agent reads them but only the user changes them.
+/// Settings (and everything under them) that decide what the agent may do, affect capture
+/// privacy, or hold credentials. The agent reads them but only the user changes them.
 const PROTECTED: &[&str] = &[
     "agents",
     "approval",
@@ -52,6 +52,7 @@ const PROTECTED: &[&str] = &[
     "mcp_settings",
     "provider",
     "providers",
+    "replay.microphone",
     "sandbox",
     "secrets",
     "share",
