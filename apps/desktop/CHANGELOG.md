@@ -10,6 +10,7 @@ engine are released separately; the engine's notes are in its own
 
 ## [0.4.8] - 2026-12-10
 
+- The composer’s Screen replay icon glows yellow when replay is enabled. Hover or focus it to see what Dial can access: screen history, system audio, and microphone audio.
 - Apple Silicon packaging restages missing virtual Mac resources before bundling `Dial.app`.
 - **Dial Live**, a background that follows your session, is available in **Settings → Appearance → Background**. It matches the Dial website: a paper faceplate in your light or dark theme with a tuning band and a signal trace. The band tunes to what Dial is doing (thinking, reading, editing, running, browsing, answering, or waiting for you). The trace crackles when a call starts and pulses when a turn finishes, and the needle turns red when a turn fails. It replaces the earlier Dial Signal background, so if you chose that one you now get Dial Live.
 - Animations in answers now play by themselves: walkthroughs play when they scroll into view (and pause while scrolled away), project GIFs play inline, and demo cards start on their own. With the system’s reduce-motion setting on, they wait for you as before. A demo whose script fails shows the error inside the card instead of a blank frame.

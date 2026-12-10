@@ -208,6 +208,51 @@ test(`${browserName}: Replay microphone is independent and reports capture statu
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Screen replay icon lists what Dial can access`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const settingsButton = page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true });
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const toggle = (name, checked) => settings.getByRole('switch', { name, exact: true, checked });
+    const closeSettings = () => settings.getByRole('button', { name: 'Close settings' }).click();
+    const replay = page.getByRole('button', { name: 'Attach screen replay', exact: true });
+    const hint = page.getByRole('tooltip').filter({ hasText: 'Screen replay is on' });
+    const expectItems = async (items) => {
+      await hint.waitFor();
+      assert.deepEqual(await hint.getByRole('listitem').allTextContents(), items);
+    };
+
+    await settingsButton.click();
+    await toggle('Screen replay', false).waitFor();
+    assert.equal(await replay.count(), 0);
+    await toggle('Screen replay', false).click();
+    await settings.getByText(/Screen replay is recording/).waitFor();
+    await closeSettings();
+    await replay.waitFor();
+    assert.notEqual(await replay.evaluate(el => getComputedStyle(el).boxShadow), 'none');
+    await replay.hover();
+    await expectItems(['Screen history: Available', 'System audio: Off', 'Microphone: Off']);
+    await page.getByRole('textbox', { name: 'Prompt' }).hover();
+    await hint.waitFor({ state: 'hidden' });
+
+    await settingsButton.click();
+    await toggle('Replay sound', false).click();
+    await toggle('Replay microphone', false).click();
+    await settings.getByText(/Replay microphone is recording/).waitFor();
+    await closeSettings();
+    await replay.focus();
+    await expectItems(['Screen history: Available', 'System audio: Available', 'Microphone: Available']);
+    await replay.press('Escape');
+    await hint.waitFor({ state: 'hidden' });
+
+    await settingsButton.click();
+    await toggle('Screen replay', true).click();
+    await replay.waitFor({ state: 'detached' });
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Settings browses and installs catalog skills only after confirmation`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Decision, OpenSnapshot } from "../types";
 import { desktopVoiceSetup, engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
@@ -197,14 +197,25 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
-/** Screen replay: shown only while the engine records; the button attaches the replay. */
-const replayOn = computed(() => !!replayStatus.value[props.snap.workspace.root]?.recording);
+const replay = computed(() => props.snap.connection.state === "live"
+  ? replayStatus.value[props.snap.workspace.root] : undefined);
+const replayHintId = useId();
+const replayHintDismissed = ref(false);
+function revealReplayHint() {
+  replayHintDismissed.value = false;
+  void refreshReplay(props.snap.workspace.root);
+}
+function replayAudioStatus(enabled?: boolean, error?: string | null, seconds?: number) {
+  if (!enabled) return "Off";
+  if (error) return "Unavailable";
+  return seconds ? "Available" : "Waiting for audio";
+}
 watch(() => [props.snap.connection.state, props.snap.workspace.root, props.snap.turnRunning] as const, ([state, root]) => {
   if (state === "live" && root) void refreshReplay(root);
 }, { immediate: true });
 const savingReplay = ref(false);
 async function saveReplay() {
-  if (savingReplay.value) return;
+  if (!replay.value?.recording || savingReplay.value) return;
   savingReplay.value = true;
   try {
     await lookBack(draft.value, props.snap.workspace.root);
@@ -769,17 +780,23 @@ onMounted(focus);
             :local="snap.model?.local ?? false"
             @compact="engine.compact(snap)"
           />
-          <button
-            v-if="replayOn && snap.connection.state === 'live'"
-            type="button"
-            class="attach replay"
-            aria-label="Attach screen replay"
-            :disabled="savingReplay"
-            title="Attach the screen replay: what was on your screen over the last few minutes"
-            @click="saveReplay"
-          >
-            <Icon name="replay" :size="16" />
-          </button>
+          <div v-if="replay?.enabled" class="replay-control" :class="{ dismissed: replayHintDismissed }"
+            @mouseenter="revealReplayHint" @focusin="revealReplayHint">
+            <button type="button" class="attach replay" aria-label="Attach screen replay"
+              :aria-describedby="replayHintId" :aria-disabled="!replay.recording || savingReplay"
+              @click="saveReplay" @keydown.esc.stop="replayHintDismissed = true">
+              <Icon name="replay" :size="16" />
+            </button>
+            <div :id="replayHintId" class="replay-hint" role="tooltip">
+              <strong>Screen replay is on</strong>
+              <ul>
+                <li>Screen history: {{ replay.error ? 'Unavailable' : replay.frames ? 'Available' : 'Waiting for frames' }}</li>
+                <li>System audio: {{ replayAudioStatus(replay.audio, replay.audio_error, replay.audio_secs) }}</li>
+                <li>Microphone: {{ replayAudioStatus(replay.microphone, replay.microphone_error, replay.microphone_secs) }}</li>
+              </ul>
+              <span v-if="replay.recording">Click to attach the replay.</span>
+            </div>
+          </div>
           <button
             v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
@@ -1113,6 +1130,31 @@ onMounted(focus);
 .attach:disabled {
   opacity: 0.4;
 }
+.replay-control { position: relative; }
+.replay-control .replay {
+  color: var(--warning);
+  background: rgb(255 204 82 / 12%);
+  box-shadow: 0 0 10px rgb(255 204 82 / 30%);
+}
+.replay-control .replay:hover { background: rgb(255 204 82 / 22%); }
+.replay[aria-disabled="true"] { cursor: default; }
+.replay-hint {
+  visibility: hidden;
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 15;
+  width: max-content;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+.replay-control:not(.dismissed):is(:hover, :focus-within) .replay-hint { visibility: visible; }
+.replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
+.replay-hint span { color: var(--text-muted); }
 /* Voice and read-aloud match the other toolbar controls (28px, square); only Send is round. */
 .mic, .speech-toggle {
   margin-right: var(--space-xs);

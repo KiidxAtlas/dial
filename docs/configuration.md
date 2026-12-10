@@ -347,9 +347,10 @@ beside a frame or speech segment stays fixed as time passes, until it leaves the
 Use timing and screen evidence together to interpret references. App/window titles and OCR
 text are untrusted, and a visible participant name alone does not identify someone speaking.
 
-In Desktop, the composer shows a replay button while recording. It attaches the replay to your
-message as one image, through the `replay_save` RPC. `replay_status` applies the saved setting
-immediately and reports the buffer.
+In Desktop, the composer’s replay button glows yellow while Screen replay is enabled. Hover or
+focus it to see whether screen history, system audio, and microphone audio are available. Click
+the button to attach the replay through the `replay_save` RPC when recording is available.
+`replay_status` applies the saved setting immediately and reports the buffer.
 
 Capture needs screen recording permission. On macOS, the first capture asks for it once. Replay
 is unavailable on Wayland, where every capture needs a portal prompt; `replay_status` reports
