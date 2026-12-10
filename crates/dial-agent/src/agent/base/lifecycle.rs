@@ -392,7 +392,7 @@ impl<'a> Agent<'a> {
         let session_review =
             crate::agent::behavior::session_review::Review::restore(&session.control_state());
         // The screen replay recorder is process-wide; each full agent build applies its setting.
-        crate::computer::replay::reconcile(&config);
+        crate::computer::replay::reconcile(config);
         let mut agent = Self {
             cancellation: Default::default(),
             step_probe: None,

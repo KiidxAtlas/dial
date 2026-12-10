@@ -256,7 +256,7 @@ fn deleting_a_companion_retires_its_tab_and_cleans_only_its_storage() {
     };
     let (deleted, failure) = cleanup_deleted_chat(deletion);
     assert_eq!(failure, None);
-    assert_eq!(deleted, [original.clone()]);
+    assert_eq!(deleted, std::slice::from_ref(&original));
     finish_reset(&shared, root, "1", &deleted, None).unwrap();
     for path in [
         binding.clone(),

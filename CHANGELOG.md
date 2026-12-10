@@ -32,8 +32,11 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Screen replay puts microphone and system audio in a source-labeled transcript on the same timeline as screen frames. Attached replay WAVs still mix both sources. [Configuration](docs/configuration.md#screen-replay-replay)
 - Screen replay includes sampled window focus, stable anchors for a phrase's lead-up and replies, and on-demand OCR of retained frames. [Configuration](docs/configuration.md#screen-replay-replay)
 - Replay can show anonymous system-audio speaker turns when a trusted local diarizer is configured. [Configuration](docs/configuration.md#screen-replay-replay)
-- Security: require one-time approval in Ask and Write modes when the shell can run PowerShell, restrict the local mistral.rs server to loopback, harden Windows credential-file ACL checks, and reduce private identifiers in local signing and session archive diagnostics.
 - Sessions recorded before the `bash` command schema added a length limit can resume without rewriting or rerunning their recorded commands. [Shell](docs/shell.md)
+
+## [0.4.7] - 2026-12-08
+
+- Security: require one-time approval in Ask and Write modes when the shell can run PowerShell, restrict the local mistral.rs server to loopback, harden Windows credential-file ACL checks, and reduce private identifiers in local signing and session archive diagnostics.
 
 - The skill catalog bundles a starter selection from Anthropic, OpenAI, and Vercel and is browsable in Desktop under **Settings → Skills**. [Extensions](docs/extensibility.md#skill-catalog)
 - Desktop’s model picker can sort newest first using provider-reported dates. [Sessions](apps/desktop/docs/sessions.md#choosing-a-model)
@@ -43,20 +46,18 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Create, switch, and rename Companion chats from the chat header without adding sidebar rows. [Sessions](apps/desktop/docs/sessions.md)
 - Companion can wait for “Hey Dial” or the active Identity’s name using opt-in, on-device recognition. [Voice](docs/voice.md)
 
-## [0.4.7] - 2026-12-08
-
 - Desktop chats use the selected Identity as their persona without changing Dial’s approval rules. Switching Identities applies to the next turn, even while live voice is listening. Companion keeps its workflow, and transcript replies show the Identity that handled the turn. [Identities](apps/desktop/docs/identities.md)
 - The Desktop Identity editor has a labeled **Identity name** field for renaming an Identity.
 - The Desktop model picker has a Voice tab for switching speech programs and choosing a Piper voice. [Voice](docs/voice.md)
 - The Companion widget uses the chat composer’s searchable model picker, including provider and on-device filters.
 - Turn-summary file pills open their checkpoint diffs in the Changes sidebar, including files that Git doesn’t track.
-- Dial defaults to Desktop’s built-in Browser panel for browsing and local previews when its tools are available, even when they have to be loaded first. [Browser panel](apps/desktop/docs/browser-agent.md)
 - Companion chat shows a spoken acknowledgment once, without hiding distinct spoken updates. [Voice](docs/voice.md)
 - Companion recognizes delegated activity before the first send reply, and keeps tracking late starts instead of reporting an unconfirmed start as failed. [Voice](docs/voice.md)
 - Companion’s automatic status prompts stay out of chat history. The reply still appears and is read aloud when spoken replies are enabled. [Voice](docs/voice.md)
 
 ## [0.4.6] - 2026-12-07
 
+- Dial defaults to Desktop’s built-in Browser panel for browsing and local previews when its tools are available, even when they have to be loaded first. [Browser panel](apps/desktop/docs/browser-agent.md)
 - The integrated Chromium browser accepts script bundles up to 8 MiB, without raising the 4 MiB limit for other responses. Navigation warns when blocked scripts may have left the page incomplete. [Browser](docs/execution-and-web.md)
 - Desktop no longer opens a new turn with the previous turn's finished plan. The plan card appears once the agent sends a new plan; an unfinished plan still carries over.
 - The local recovery advisor is enabled by default. It selects one next action from a stalled reasoning trace and gives it to the original model. [Agent loop](docs/agent-loop.md#local-recovery-advisor)

@@ -809,6 +809,14 @@ fn register_identity_tools(tab: &Tab, is_research: bool) {
     }
 }
 
+type ProjectDrain = (
+    Option<collab::wake::Destination>,
+    Vec<String>,
+    Vec<Tab>,
+    Vec<crate::tabs::SessionNotice>,
+    Option<collab::Update>,
+);
+
 /// Run the same reducer and follow-up commands for visible and hidden projects.
 fn drain_project(
     host: &collab::Host<'_>,
@@ -818,13 +826,7 @@ fn drain_project(
     identity_host: Option<(&AppHandle, &str)>,
     mut chats: Option<&mut collab::chats::Chats>,
     deliver_collab_notices: bool,
-) -> (
-    Option<collab::wake::Destination>,
-    Vec<String>,
-    Vec<Tab>,
-    Vec<crate::tabs::SessionNotice>,
-    Option<collab::Update>,
-) {
+) -> ProjectDrain {
     let before = tabs.busy_states();
     let mut messages = Vec::new();
     let mut wake = None;
@@ -3544,13 +3546,13 @@ async fn identities_select(
     webview: tauri::Webview,
     app: AppHandle,
     shared: State<'_, Shared>,
-    store: State<'_, crate::identities::Store>,
     root: String,
     session: String,
     id: Option<String>,
     draft: bool,
 ) -> Result<(), String> {
     main_only(&webview, "select a chat Identity")?;
+    let store = app.state::<crate::identities::Store>();
     let reply = {
         // Share the lock with live_start and typed sends so a later request cannot
         // queue before this selection's update.

@@ -16,6 +16,9 @@ engine are released separately; the engine's notes are in its own
 - In **Settings → Companion → Wake word**, opt in to on-device standby. Say “Hey” followed by a Companion chat’s title to wake it, or “Hey Dial” to wake the current chat.
 - Create Companion chats with **+** and right-click their names to rename or delete them from the sidebar or Companion header. Use the Identity pencil editor to set a name for `@` mentions and voice without changing the display title.
 - Switch Companion chats using the chevron in the main sidebar. New Companion chats reuse the lowest available number without renaming existing chats.
+
+## [0.4.7] - 2026-12-08
+
 - Right-click an Identity in the sidebar and choose **Show only in this project** to hide it from other projects’ sidebar and Identity picker. **Show in all projects** undoes it. **Settings → Identities** lists every Identity, including ones shown only in other projects, and can change where each one appears.
 - **Settings → Skills** can browse and search the skill catalog, then install a selected package for the current project after confirmation.
 - The model picker can sort by **Newest** across providers. Models without a reported date stay visible at the end.
@@ -30,8 +33,6 @@ engine are released separately; the engine's notes are in its own
 - Clicking a chat folder or chat still opens it when the pointer moves slightly during the click, instead of being ignored as a drag.
 - When Dial uses the browser, it no longer opens the side panel or switches to the Browser. Pages load out of sight, and the panel button at the top right and the Browser icon turn the theme's accent color until you open the Browser.
 - Finished steps in the plan card turn green with a check mark instead of a plain white dot.
-
-## [0.4.7] - 2026-12-08
 
 - Chats use the selected Identity as their persona without changing Dial’s approval rules. Switching Identities applies to the next turn, even while live voice is listening, and transcript replies show the Identity that handled the turn.
 - The Identity editor has a labeled **Identity name** field for renaming an Identity.

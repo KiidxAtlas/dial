@@ -38,10 +38,10 @@ fn directory_delta_reports_disappearing_and_shrinking_sources() {
     let note = created_entries_note(before.as_ref(), dir.path()).unwrap();
     assert!(note.contains("main.db-wal disappeared"), "{note}");
     assert!(note.contains("input shrank"), "{note}");
-    // Recovery must name a byte-exact path, not invite copying binary data through a reply,
-    // and must not promise a retained copy that preservation never made.
+    // Recovery must depend on the preservation notice and promise byte-exact recovery,
+    // without prescribing a tool that might not be offered on this route.
     assert!(
-        note.contains("dial.writeBytes(path, dial.readBytes(artifact))"),
+        note.contains("only if an input_evidence_changed notice names its artifact; follow that notice to restore exact bytes"),
         "{note}"
     );
     assert!(
@@ -2109,18 +2109,34 @@ fn foreground_scratch_write_hint_keeps_the_exit_status_and_points_to_real_scratc
                 Some(exit),
                 "{name}"
             );
-            assert_eq!(out.is_error, exit != 0, "{name}");
+            let cleanup_uncertain =
+                out.execution.effects == crate::tools::surface::outcome::Effects::Unknown;
+            if cleanup_uncertain {
+                assert_eq!(backend, ShellBackend::InProcess, "{name}");
+                assert!(
+                    out.text
+                        .contains("[external-command cleanup could not be established:")
+                        && out.text.contains("processes may still be running]"),
+                    "{name}: {}",
+                    out.text
+                );
+            }
+            assert_eq!(out.is_error, exit != 0 || cleanup_uncertain, "{name}");
             assert!(out.text.contains(diagnostic), "{name}: {}", out.text);
             assert_eq!(
                 out.text
                     .contains("[scratch: for temporary output, use \"$TMPDIR\""),
-                exit != 0,
+                exit != 0 && !cleanup_uncertain,
                 "{name}: {}",
                 out.text
             );
         }
         let out = launch(&ws, "mkdir -p \"$TMPDIR/scratch-dir\"", &cancel);
-        assert!(!out.is_error, "{name}: {}", out.text);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
+        } else {
+            assert!(!out.is_error, "{name}: {}", out.text);
+        }
         assert!(
             ws.root().join(SCRATCH_DIR).join("scratch-dir").is_dir(),
             "{name}"

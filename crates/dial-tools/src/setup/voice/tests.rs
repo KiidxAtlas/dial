@@ -269,7 +269,7 @@ fn preparing_selected_piper_model_returns_changes_for_caller_selected_scope() {
         assert_eq!(layout.config_files()[1].exists(), scope == Scope::Project);
         assert_eq!(
             fresh.voice.tts.piper_model,
-            Some(PIPER_VOICES[0].model(home.path()))
+            Some(PIPER_VOICES[0].model(&layout.user_dir))
         );
     }
 }
@@ -384,8 +384,9 @@ fn desktop_piper_download_preserves_existing_paths_and_checks_before_writing() {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
-        let selected = PIPER_VOICES[4].model(home.path());
-        let legacy = tts::legacy_piper_model(home.path());
+        // Managed paths use the resolved user directory; explicit paths keep their spelling.
+        let selected = PIPER_VOICES[4].model(&layout.user_dir);
+        let legacy = tts::legacy_piper_model(&layout.user_dir);
         let custom = project.path().join("custom.onnx");
         let program = home.path().join("piper");
         fake_piper(&program, 0);
@@ -470,7 +471,7 @@ fn desktop_piper_download_preserves_existing_paths_and_checks_before_writing() {
             let switched = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
             assert_eq!(
                 switched.voice.tts.piper_model,
-                Some(PIPER_VOICES[2].model(home.path()))
+                Some(PIPER_VOICES[2].model(&layout.user_dir))
             );
             assert!(
                 piper_model_ready(&selected),
@@ -548,7 +549,7 @@ fn desktop_piper_fresh_machine_installs_then_downloads_and_saves_only_on_success
             &mut |_| {},
             &setup,
         );
-        let model = PIPER_VOICES[0].model(home.path());
+        let model = PIPER_VOICES[0].model(&layout.user_dir);
         if offline {
             assert!(
                 result
@@ -569,7 +570,7 @@ fn desktop_piper_fresh_machine_installs_then_downloads_and_saves_only_on_success
             assert_eq!(saved.voice.tts.backend, TtsBackendChoice::Piper);
             assert_eq!(
                 saved.voice.tts.piper_program,
-                home.path().join("fake-piper")
+                layout.user_dir.join("fake-piper")
             );
             assert_eq!(saved.voice.tts.piper_model.as_ref(), Some(&model));
             assert!(piper_model_ready(&model));
