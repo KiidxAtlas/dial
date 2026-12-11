@@ -1,6 +1,6 @@
 pkgbase = dial-bin
 	pkgdesc = Coding agent for the terminal with undo, test evidence and an optional OS sandbox; runs local or hosted models
-	pkgver = 0.4.6
+	pkgver = 0.4.8
 	pkgrel = 1
 	url = https://github.com/KiidxAtlas/dial
 	arch = x86_64
@@ -13,9 +13,9 @@ pkgbase = dial-bin
 	optdepends = llama.cpp: serve GGUF models locally
 	provides = dial
 	conflicts = dial
-	source_x86_64 = https://github.com/KiidxAtlas/dial/releases/download/v0.4.6/dial-v0.4.6-x86_64-unknown-linux-gnu.tar.gz
-	sha256sums_x86_64 = 1b769c2147f6c796ce94a5b78dd35df0d2a2ef58be9ff15fe8bdeacef4519923
-	source_aarch64 = https://github.com/KiidxAtlas/dial/releases/download/v0.4.6/dial-v0.4.6-aarch64-unknown-linux-gnu.tar.gz
-	sha256sums_aarch64 = 2b772274b6b330ee67eda98ebf8889f69fe5a0df2aead362a36c264c83aff974
+	source_x86_64 = https://github.com/KiidxAtlas/dial/releases/download/v0.4.8/dial-v0.4.8-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = 91924ec94ba5c2412f728e0315797eefeba561e40422cbbf09293dab896fec7f
+	source_aarch64 = https://github.com/KiidxAtlas/dial/releases/download/v0.4.8/dial-v0.4.8-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = 96476618186be649536f8f26c2320a699a4698dd8e4ab2d1b209324c6d35b28a
 
 pkgname = dial-bin
