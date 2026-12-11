@@ -222,6 +222,9 @@ impl Agent<'_> {
         ui: &mut dyn Ui,
     ) -> Result<()> {
         let mut judged = Vec::new();
+        let mut decisions = 0;
+        let mut cached = 0;
+        let mut unavailable = 0;
         if self.judges_rules() && !self.interrupt.load(Ordering::SeqCst) {
             for candidate in turn.rule_catalog.judged_candidates(
                 &turn.rule_root,
@@ -237,16 +240,40 @@ impl Agent<'_> {
                     Some(&self.usage_scope),
                     self.interrupt.clone(),
                 ) {
-                    Ok(judgment) if judgment.choice == crate::judgment::RULE_CHOICES[0] => {
-                        judged.push(candidate.hit);
+                    Ok(judgment) => {
+                        if judgment.cached {
+                            cached += 1;
+                        } else {
+                            decisions += 1;
+                        }
+                        if judgment.choice == crate::judgment::RULE_CHOICES[0] {
+                            judged.push(candidate.hit);
+                        }
                     }
-                    Ok(_) => {}
-                    Err(error) => ui.diagnostic(&format!(
-                        "Stream rule {} was not judged: {error:#}",
-                        candidate.hit.source()
-                    )),
+                    Err(error) => {
+                        unavailable += 1;
+                        ui.diagnostic(&format!(
+                            "Stream rule {} was not judged: {error:#}",
+                            candidate.hit.source()
+                        ));
+                    }
                 }
             }
+        }
+        if decisions + cached + unavailable > 0
+            && crate::llm::decision::selected(&self.auth_config)
+            && !self.interrupt.load(Ordering::SeqCst)
+        {
+            let counts = [
+                (decisions, "live"),
+                (cached, "cached"),
+                (unavailable, "unavailable"),
+            ]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, label)| format!("{n} {label}"))
+            .collect::<Vec<_>>();
+            ui.omni_activity(&format!("Rule checks: {}", counts.join(" · ")));
         }
         self.admit_rule_triggers_judged(turn, deferred, judged, ui)
     }

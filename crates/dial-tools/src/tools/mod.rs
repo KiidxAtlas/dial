@@ -1647,7 +1647,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "Run programs and test candidate solutions (default embedded Bash; bundled utilities first). When a small, reversible command can settle a question, run it before refining the candidate. Make a failed check exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
-                "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute."},
+                "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute. For downloads, use a transfer deadline (curl --max-time) and check file growth before waiting again."},
                 "check": {"type":"boolean", "description":"Record foreground acceptance; preserve failures and assert expected results."},
                 "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Limit passing check credit to these files."},
                 "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these foreground raw exits (default [0]; not with check/background/pty/trace)."},

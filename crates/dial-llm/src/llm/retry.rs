@@ -6,8 +6,10 @@
 //! `anthropic-ratelimit-*-reset`) say when a bucket refills, not how long a throttled request
 //! must wait, so they are recorded only as a quota reset time and never force a wait.
 use super::errors::ErrorClass;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash, RandomState};
 use std::sync::{
-    Arc,
+    Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -85,7 +87,7 @@ impl PendingWait {
         }
     }
 
-    fn requested(&self) -> bool {
+    pub(super) fn requested(&self) -> bool {
         let slot = self.control.state.lock();
         slot.generation == self.generation && slot.state == WaitState::Requested
     }
@@ -112,6 +114,60 @@ pub(crate) const CONNECTION_RETRY: Duration = Duration::from_secs(2);
 /// Unhinted exponential backoff never waits longer than this per attempt. `retry.max_delay_secs`
 /// still bounds server hints and quota waits, which can legitimately be longer.
 pub(crate) const BACKOFF_CAP: Duration = Duration::from_secs(60);
+
+/// Process-local throttle deadlines for the same wire, endpoint, model and credential. The
+/// random, process-local fingerprint keeps URLs and auth out of shared state and diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct CooldownRoute(u64);
+
+static ROUTE_COOLDOWNS: LazyLock<parking_lot::Mutex<HashMap<CooldownRoute, Cooldown>>> =
+    LazyLock::new(Default::default);
+
+// Keep a relative deadline so even a very long explicit delay needn't fit in an Instant.
+struct Cooldown {
+    observed: Instant,
+    delay: Duration,
+}
+
+impl Cooldown {
+    fn remaining(&self, now: Instant) -> Duration {
+        self.delay
+            .saturating_sub(now.saturating_duration_since(self.observed))
+    }
+}
+
+impl CooldownRoute {
+    pub(super) fn new(route: impl Hash) -> Self {
+        static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        Self(HASHER.hash_one(route))
+    }
+
+    pub(super) fn record(self, delay: Duration) {
+        if delay.is_zero() {
+            return;
+        }
+        let mut routes = ROUTE_COOLDOWNS.lock();
+        let observed = Instant::now();
+        routes.retain(|_, deadline| !deadline.remaining(observed).is_zero());
+        let cooldown = Cooldown { observed, delay };
+        routes
+            .entry(self)
+            .and_modify(|deadline| {
+                if deadline.remaining(observed) < delay {
+                    *deadline = Cooldown { observed, delay };
+                }
+            })
+            .or_insert(cooldown);
+    }
+
+    pub(super) fn remaining(self) -> Option<Duration> {
+        let routes = ROUTE_COOLDOWNS.lock();
+        routes
+            .get(&self)
+            .map(|deadline| deadline.remaining(Instant::now()))
+            .filter(|left| !left.is_zero())
+    }
+}
 
 /// Server timing hints from one non-2xx response.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -322,6 +378,68 @@ impl Policy {
             .is_some_and(|on| crate::llm::fallback::fallback_applies(class, on))
     }
 
+    pub(super) fn cooldown_timeout(
+        &self,
+        delay: Duration,
+        elapsed: Duration,
+        timeout_secs: u64,
+    ) -> anyhow::Result<u64> {
+        use super::errors::Classified;
+        let class = ErrorClass::RateLimited {
+            retry_after: Some(delay),
+        };
+        let retry_left = self
+            .remaining(elapsed)
+            .map(|left| left.saturating_sub(delay));
+        let request_left = (timeout_secs != 0).then(|| {
+            Duration::from_secs(timeout_secs)
+                .saturating_sub(elapsed)
+                .saturating_sub(delay)
+        });
+        // A finite transport timeout is expressed in whole seconds (zero means unlimited).
+        let exhausted = |left: Duration| left.as_secs() == 0;
+        let message = if self.fails_over(&class) && delay > FAILOVER_MAX_WAIT {
+            "provider route is cooling down; moving to the configured fallback model instead"
+        } else if delay > self.max_delay {
+            "provider route cooldown exceeds retry.max_delay_secs; the request was not sent"
+        } else if retry_left.is_some_and(exhausted) {
+            "provider route cooldown exceeds the remaining elapsed-time budget; the request was not sent"
+        } else if request_left.is_some_and(exhausted) {
+            "provider route cooldown exceeds the remaining request timeout; the request was not sent"
+        } else {
+            return Ok(retry_left
+                .into_iter()
+                .chain(request_left)
+                .min()
+                .map_or(0, |left| left.as_secs()));
+        };
+        Err(Classified::new(class, message).into())
+    }
+
+    fn initial_interval(&self, class: &ErrorClass) -> Duration {
+        let cap = if self.fails_over(class) {
+            FAILOVER_INTERVAL
+        } else {
+            CONNECTION_RETRY
+        };
+        self.backoff.min(cap).min(self.max_delay)
+    }
+
+    pub(super) fn throttle_cooldown(
+        &self,
+        class: &ErrorClass,
+        hinted: Option<Duration>,
+    ) -> Option<Duration> {
+        match class {
+            ErrorClass::RateLimited { retry_after } => Some(
+                hinted
+                    .max(*retry_after)
+                    .unwrap_or_else(|| self.initial_interval(class)),
+            ),
+            _ => None,
+        }
+    }
+
     /// Attempts allowed for a request failing with `class`, including the first.
     pub(crate) fn attempts(&self, class: &ErrorClass) -> usize {
         if self.fails_over(class) {
@@ -392,16 +510,15 @@ pub(crate) fn decide(
             )
         }));
     }
+    let initial_interval = policy.initial_interval(class);
     let interval = if failing_over {
-        policy.backoff.min(FAILOVER_INTERVAL)
+        initial_interval
     } else {
-        policy
-            .backoff
-            .min(CONNECTION_RETRY)
+        initial_interval
             .saturating_mul(1u32 << attempt.saturating_sub(1).min(10))
             .min(BACKOFF_CAP)
-    }
-    .min(policy.max_delay);
+            .min(policy.max_delay)
+    };
     // Explicit hints replace the automatic interval, rather than being inflated by it.
     // Unhinted retries use bounded exponential backoff with independent positive jitter.
     let delay = minimum.unwrap_or_else(|| {

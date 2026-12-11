@@ -115,9 +115,9 @@ pub trait Ui {
     }
     /// Effective request controls, for live status views; never a correctness claim.
     fn request_policy(&mut self, _control: &Value) {}
-    /// Visible observer activity; never substituted for tool or verification results.
-    fn laya_activity(&mut self, status: &str, message: &str) {
-        self.notice(&format!("Laya · {status}: {message}"));
+    /// Display only a decision summary, never the input or raw service response.
+    fn omni_activity(&mut self, summary: &str) {
+        self.notice(&format!("Omni · {summary}"));
     }
     /// Context occupancy for display; estimates do not affect billing or compaction.
     fn context_usage(&mut self, _tokens: u64, _estimated: bool) {}

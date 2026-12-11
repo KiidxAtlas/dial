@@ -52,6 +52,7 @@ onBeforeUnmount(() => stop());
     <canvas v-if="preset" ref="canvas" />
     <img v-else-if="customUrl" :src="customUrl" alt="" />
     <div class="scrim" :style="{ '--dim': props.dimmed ? background.dim : 0 }" />
+    <div class="reading-mask" :style="{ opacity: props.dimmed ? background.dim * 0.6 : 0 }" />
     <div class="floor" />
   </div>
 </template>
@@ -78,10 +79,20 @@ img {
   inset: 0;
   background: var(--bg);
   opacity: var(--dim);
-  transition: opacity 400ms var(--ease);
+  transition: opacity var(--dur-slow) var(--ease);
+}
+/* Add contrast only behind the text column. The mask tracks the dim control,
+   including zero; keep the artwork at the edges and on an empty page. */
+.reading-mask {
+  position: absolute;
+  inset: 0;
+  max-width: calc(var(--content) + 320px);
+  margin: auto;
+  background: linear-gradient(to right, transparent, var(--bg) 18% 82%, transparent);
+  transition: opacity var(--dur-slow) var(--ease);
 }
 /* Light text-on-dark is not an option here: wash the art enough for dark text to read. */
-:global(:root[data-theme="light"] .conversing) .scrim {
+:root[data-theme="light"] .conversing .scrim {
   opacity: max(var(--dim), 0.74);
 }
 /* Keeps the composer and its caption readable over bright artwork. */
@@ -91,8 +102,7 @@ img {
   height: 180px;
   background: linear-gradient(to top, rgb(0 0 0 / 35%), transparent);
 }
-:global(:root[data-theme="light"] .conversing) .floor,
-:global(:root[data-theme="light"] .paper-art) .floor {
+:root[data-theme="light"] :is(.conversing, .paper-art) .floor {
   background: linear-gradient(to top, rgb(250 249 245 / 45%), transparent);
 }
 @keyframes fade {

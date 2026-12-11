@@ -1,5 +1,5 @@
 //! The screen replay recorder. While `replay.enabled` is on, one background thread captures the
-//! whole desktop once a second into the in-memory buffer behind `read sys://screen`
+//! whole desktop `replay.fps` times a second into the in-memory buffer behind `read sys://screen`
 //! ([`crate::tools::fs::system::screen`]). It uses its own [`DesktopSession`], so it never moves
 //! the agent's coordinate frame or waits in the agent's queue.
 //!
@@ -20,7 +20,6 @@ use crate::config::{types::Config, voice::SttConfig};
 use crate::tools::fs::system::screen::{self, FocusContext, Frame, MAX_EDGE};
 use dial_tools::voice::{capture::Capture, wav};
 
-const INTERVAL: Duration = Duration::from_secs(1);
 /// Wait after a failed capture before trying again, so a missing permission is not hammered.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(100);
@@ -94,6 +93,7 @@ pub fn reconcile(config: &Config) {
         Recorder::stop_and_join(&mut slots.microphone);
         return;
     }
+    screen::buffer().set_rate(replay.fps);
     screen::buffer().set_recording(true, replay.seconds);
     if !Recorder::running(&slots.screen) {
         match Recorder::start("dial-screen-replay", record) {
@@ -216,7 +216,7 @@ fn record(stop: &AtomicBool) {
                     return;
                 }
                 buffer.push(frame);
-                INTERVAL
+                buffer.frame_interval()
             }
             Err(error) => {
                 buffer.set_error(error);

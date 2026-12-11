@@ -52,6 +52,13 @@ impl Agent<'_> {
         let mut messages = self.system_messages();
         self.session.extend_model_history(&mut messages);
         let mut request_control = self.session.control_state();
+        turn.notices.retain(|note| {
+            note.get(crate::agent::run::monitoring::WATCH_INSTRUCTION)
+                .is_none_or(|entry| {
+                    self.active_monitor_instruction()
+                        .is_some_and(|current| entry.as_str() == Some(current))
+                })
+        });
         let super::super::policy::ResolvedRequestPolicy {
             mut selection,
             single_call,
@@ -135,6 +142,7 @@ impl Agent<'_> {
             messages.push(json!({"role":"user","content":guidance,"dial_transient":true}));
         }
         turn.todo_recovery.apply(&mut messages);
+        self.collect_live_job_failures();
         turn.notices.extend(
             std::mem::take(&mut self.background_notices)
                 .into_iter()
@@ -144,13 +152,13 @@ impl Agent<'_> {
         if let Some(note) = self.live_tasks.take_parent_progress_notice() {
             turn.notices.push_protocol(note);
         }
-        // Sample only on an admitted request with bg available. Output is not a wake event,
-        // completion receipt, or new user instruction.
+        // Output from already-owned work is independent of this request's tool offer. Ordinary
+        // progress is sampled here only; it does not wake or start a turn.
         if let Some(bg) = self.ext.get("bg") {
             bg.set_unattended(self.modes.launch.unattended);
         }
-        if turn.names.iter().any(|name| name == "bg")
-            && let Some(bg) = self.ext.get("bg")
+        if !self.hermetic
+            && let Some(bg) = self.ext.owner("bg")
         {
             let previews = bg.take_live_job_previews();
             if !previews.is_empty() {

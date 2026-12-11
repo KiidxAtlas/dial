@@ -17,6 +17,14 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Screen replay captures up to 10 frames a second (`replay.fps`, default 4, previously a fixed 1), shares memory between identical frames and thins history older than a minute. Replay sheets favour the biggest and briefest changes, outline what changed and say where; `sys://screen/burst/<anchor>` shows every frame of a fast moment. Replay transcripts send whole phrases with padding to the recognizer, ignore steady background hum and short clicks, flag stock phrases recognizers invent for short sounds and repeated loops, and mark microphone lines that are the speakers' sound picked up again. [Screen replay](docs/configuration.md#screen-replay-replay)
+- Local decisions now use optional LiquidAI d1-Omni-2B via llama.cpp on macOS, Linux and Windows. Legacy Laya decision roles migrate without downloading weights. Omni adds retrieval and Companion evidence hints and requires high confidence to split busy messages. [Setup and migration](docs/model-routing.md#unified-decision-role)
+- Parked agent turns can receive early background build diagnostics before exit, and approved watches collect during active turns and idle cooldowns. Routine output does not start model requests.
+- GitHub Actions watches can wake a parked agent on the first failed job, before sibling jobs or log downloads finish. An opt-in signed webhook can reduce detection latency; polling remains available.
+- Release packaging pull requests use GitHub auto-merge, so slow CI no longer times out the release job. Required checks still gate the merge.
+- Identical failed tool retries now prompt a different diagnostic without waiving required verification. Shell guidance recommends bounded downloads and checking progress before waiting again.
+- Remote provider requests share rate-limit cooldowns per route within a Dial process, and preserve the throttle error when a retry cannot fit the remaining budget.
+
 ## [0.4.8] - 2026-12-10
 
 - Fixed post-inference completion suffixes (such as the visual-inspection note) splitting into a separate assistant bubble and causing Desktop’s work fold to hide the real final reply.

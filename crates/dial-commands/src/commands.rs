@@ -724,7 +724,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "laya",
             "[status|check|start|on|off]",
-            "local Laya advice on how much context to retrieve",
+            "migrate retired Laya decisions to local Omni",
             Category::Learning,
             Surface::Builtin,
         )

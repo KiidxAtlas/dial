@@ -25,6 +25,7 @@ fancy-regex.workspace = true
 flate2.workspace = true
 futures.workspace = true
 globset.workspace = true
+httparse.workspace = true
 safetensors.workspace = true
 half.workspace = true
 ignore.workspace = true

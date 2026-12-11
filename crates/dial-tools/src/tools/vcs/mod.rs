@@ -13,6 +13,7 @@ pub(in crate::tools) mod gh_search;
 pub(in crate::tools) mod gh_view;
 pub mod git;
 pub mod git_patch;
+pub mod github_webhook;
 pub mod glab;
 pub mod tea;
 #[cfg(test)]

@@ -139,7 +139,7 @@ onBeforeUnmount(() => listen(false));
 </script>
 
 <template>
-  <Transition name="pop">
+  <Transition name="pop" @before-leave="el => el.setAttribute('inert', '')">
     <div
       v-if="ui.menu"
       ref="root"
@@ -195,6 +195,15 @@ onBeforeUnmount(() => listen(false));
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
+/* Translate only: place() measures the menu before the first frame. */
+.pop-enter-active, .pop-leave-active {
+  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.pop-leave-active { pointer-events: none; }
+.pop-enter-from, .pop-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
 .menu-title { padding: 7px 10px; font-size: var(--text-xs); color: var(--text-muted); font-weight: 600; }
 .menu-form { display: grid; gap: var(--space-md); padding: var(--space-xs) var(--space-sm) var(--space-sm); }
 .menu-form label { display: grid; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
@@ -211,6 +220,7 @@ button:is([role="menuitem"], [role="menuitemradio"]) {
   font-size: var(--text-base);
   color: var(--text);
   text-align: left;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 button svg {
   color: var(--text-faint);

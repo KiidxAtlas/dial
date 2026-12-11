@@ -119,10 +119,13 @@ const reviewing = computed(() => ui.inspectorOpen && ui.inspectorTab === "change
 watch(() => ui.focusSearch, request => {
   if (request && reviewing.value) ui.diffExpanded = false;
 });
+// Keep Timeline mounted (scroll, selection and find); only animate an actual chat switch.
+const switching = ref(false);
 watch(() => [opened.value?.workspace.root, opened.value?.sessionId] as const, ([root, id], [previousRoot, previousId]) => {
   if (root !== previousRoot || id !== previousId) {
     ui.diffPath = null;
     ui.diffExpanded = false;
+    switching.value = !!previousRoot && !!root && !showingType.value;
   }
 });
 
@@ -524,7 +527,7 @@ onBeforeUnmount(() => {
       </div>
       <!-- Kept mounted behind an open type, so the transcript keeps its scroll. Timeline has several
            root nodes, so it is hidden through this wrapper. -->
-      <div v-show="!showingType" class="transcript" :class="{ fresh }">
+      <div v-show="!showingType" class="transcript" :class="{ fresh, switching }" @animationend.self="switching = false">
         <Timeline :snap="viewed" />
       </div>
       <TypeView v-if="showingType && ui.typeOpen" :id="ui.typeOpen" :key="ui.typeOpen" :snap="viewed" />
@@ -603,13 +606,13 @@ onBeforeUnmount(() => {
   z-index: var(--z-sheet);
   display: grid;
   place-items: center;
-  padding: 28px;
+  padding: 20px;
   background: var(--scrim);
 }
 .sheet {
   display: flex;
-  width: min(1120px, 100%);
-  height: min(820px, 100%);
+  width: min(1320px, 100%);
+  height: min(980px, 100%);
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--bg);
@@ -622,6 +625,9 @@ onBeforeUnmount(() => {
 .sheet-enter-active .sheet,
 .sheet-leave-active .sheet {
   transition: transform var(--dur-base) var(--ease);
+}
+.sheet-leave-active, .sheet-leave-active .sheet {
+  transition-duration: var(--dur-fast);
 }
 .sheet-enter-from,
 .sheet-leave-to {
@@ -651,6 +657,12 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.transcript.switching {
+  animation: switch-chat var(--dur-base) var(--ease);
+}
+@keyframes switch-chat {
+  from { opacity: 0.55; }
 }
 /* A new session: the title and setup card keep their height in a short window; the starters
    below the prompt box give way and scroll instead. */
@@ -747,26 +759,34 @@ onBeforeUnmount(() => {
 .boot > :only-child:not(.boot-error) {
   animation: pulse 1.6s ease-in-out infinite;
 }
-.slide-enter-active,
-.slide-leave-active {
-  transition:
-    margin-right var(--dur-base) var(--ease),
+/* A docked rail gives its space back to the conversation as it closes. Keep
+   the transition off the resting panels so resize drags follow the pointer. */
+.shell > .slide-enter-active, .shell > .slide-leave-active,
+.shell > .drawer-enter-active, .shell > .drawer-leave-active {
+  transition: margin-left var(--dur-slow) var(--ease), margin-right var(--dur-slow) var(--ease),
     opacity var(--dur-base) var(--ease);
 }
-.slide-enter-from,
-.slide-leave-to {
+.slide-enter-from, .slide-leave-to {
   margin-right: calc(-1 * var(--inspector-width));
   opacity: 0;
 }
-.drawer-enter-active,
-.drawer-leave-active {
-  transition:
-    margin-left var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease);
-}
-.drawer-enter-from,
-.drawer-leave-to {
+.drawer-enter-from, .drawer-leave-to {
   margin-left: calc(-1 * var(--sidebar-width));
   opacity: 0;
+}
+/* Below the docking breakpoint (styles.css) the inspector floats and may
+   be a different width from the saved preference. Slide by its own width. */
+@media (max-width: 799px) {
+  .shell > .slide-enter-active, .shell > .slide-leave-active {
+    transition: transform var(--dur-slow) var(--ease), opacity var(--dur-base) var(--ease);
+  }
+  .slide-enter-from, .slide-leave-to {
+    margin-right: 0;
+    transform: translateX(100%);
+  }
+}
+.shell > .slide-leave-active, .shell > .drawer-leave-active {
+  pointer-events: none;
+  transition-duration: var(--dur-base);
 }
 </style>

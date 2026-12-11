@@ -295,10 +295,7 @@ fn chat_rows(
     }
     rows.retain(|key, row| {
         !non_chat.contains(key)
-            && !matches!(
-                row.selection.provider.as_str(),
-                crate::config::laya::PROVIDER | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
-            )
+            && !service(&row.selection.provider)
             && !row.selection.model.trim().is_empty()
             && !row.selection.provider.trim().is_empty()
             && provider.is_none_or(|p| p == row.selection.provider)
@@ -316,6 +313,7 @@ fn picker_entries(
 ) -> Vec<catalog::ModelEntry> {
     let wanted = |e: &catalog::ModelEntry| {
         !provider_disabled(config, &e.selection.provider)
+            && !service(&e.selection.provider)
             && provider.is_none_or(|p| p == e.selection.provider)
     };
     if let Some(discovered) = discovered {
@@ -605,12 +603,7 @@ pub(super) fn set_role_model_for_scan(
         (
             selection,
             role == catalog::readiness::Role::Chat
-                || (role == catalog::readiness::Role::Decision
-                    && !matches!(
-                        p,
-                        crate::config::laya::PROVIDER
-                            | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
-                    )),
+                || (role == catalog::readiness::Role::Decision && !service(p)),
         )
     } else if companion_chat {
         if choice.route_id.is_some() {
@@ -640,7 +633,7 @@ pub(super) fn set_role_model_for_scan(
             if !enabled {
                 return Err(coded(ErrorCode::Refused, hint));
             }
-            (ModelSelection::new(provider, model), false)
+            (service_selection(config, provider, model), false)
         } else {
             (
                 select_chat(
@@ -683,7 +676,7 @@ pub(super) fn set_role_model_for_scan(
     use crate::config::settings_store::Scope;
     let key = format!("model_roles.{}", choice.role);
     // Replace an existing project role (including an inherited-role marker) at its source.
-    let scope = if (purpose == Some(Purpose::Embedding)
+    let scope = if (matches!(purpose, Some(Purpose::Embedding | Purpose::Decision))
         || matches!(choice.role.as_str(), "companion" | "task"))
         && crate::config::settings_store::load_layer(layout, Scope::Project)?
             .get("model_roles")
@@ -815,11 +808,28 @@ fn decision_list(
     rows
 }
 
+fn service(provider: &str) -> bool {
+    matches!(
+        provider,
+        crate::config::omni::PROVIDER
+            | crate::config::laya::PROVIDER
+            | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
+    )
+}
+
+fn service_selection(config: &Config, provider: &str, model: &str) -> ModelSelection {
+    if provider == crate::config::omni::PROVIDER {
+        crate::config::omni::selection(config)
+    } else {
+        ModelSelection::new(provider, model)
+    }
+}
+
 /// Dedicated judges have engine-owned routing and may be listed but disabled pending setup.
 fn decision_services(
     config: &Config,
 ) -> [(&'static str, &str, &'static str, bool, &'static str); 2] {
-    use crate::config::laya;
+    use crate::config::omni;
     use dial_agent::judgment::typesafe;
     let model = config
         .role_selection("decision")
@@ -827,11 +837,11 @@ fn decision_services(
         .map_or(typesafe::DEFAULT_MODEL, |s| typesafe::model_id(&s.model));
     [
         (
-            laya::PROVIDER,
-            laya::JUDGE_MODEL,
-            "Laya",
-            laya::expected_checkpoint(&config.laya).is_some(),
-            "Install or configure a Laya checkpoint first.",
+            omni::PROVIDER,
+            omni::MODEL,
+            "LiquidAI D1 Omni 2B (local)",
+            true,
+            "Run D1 Omni 2B on a local server before use.",
         ),
         (
             typesafe::PROVIDER,

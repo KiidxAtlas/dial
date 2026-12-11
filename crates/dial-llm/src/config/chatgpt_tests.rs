@@ -338,7 +338,7 @@ fn budget_caps_must_be_positive_and_parse_from_toml() {
 }
 
 #[test]
-fn laya_decision_must_name_the_engine_alias_not_a_checkpoint() {
+fn laya_decision_rejects_both_unmigrated_alias_and_checkpoint() {
     let mut config = resolve("provider='chatgpt'\nmodel='m'\n").unwrap();
     config.model_roles.insert(
         "decision".into(),
@@ -347,10 +347,16 @@ fn laya_decision_must_name_the_engine_alias_not_a_checkpoint() {
             crate::config::laya::JUDGE_MODEL,
         ),
     );
-    config.validate().unwrap();
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("Laya is retired")
+    );
     config.model_roles.get_mut("decision").unwrap().model = "/other/checkpoint".into();
     let error = config.validate().unwrap_err().to_string();
-    assert!(error.contains("laya.checkpoint"), "{error}");
+    assert!(error.contains("Laya is retired"), "{error}");
 }
 
 #[test]
@@ -406,13 +412,13 @@ fn compute_locks_can_be_disabled_without_changing_local_routing() {
 }
 
 #[test]
-fn laya_roles_never_require_compute_locks_for_cloud_sessions() {
+fn omni_roles_never_require_compute_locks_for_cloud_sessions() {
     let mut config = resolve("provider='chatgpt'\nmodel='account-model'\n").unwrap();
     config.model_roles.insert(
         "decision".into(),
         crate::llm::model_config::ModelSelection::new(
-            crate::config::laya::PROVIDER,
-            crate::config::laya::JUDGE_MODEL,
+            crate::config::omni::PROVIDER,
+            crate::config::omni::MODEL,
         ),
     );
     assert!(!config.uses_local_compute());

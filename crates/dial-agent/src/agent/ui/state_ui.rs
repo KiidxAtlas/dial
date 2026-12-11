@@ -461,8 +461,8 @@ impl Ui for StateUi<'_> {
     fn check_passed_with_delivery(&mut self, open_count: &dyn Fn() -> usize) {
         self.inner.check_passed_with_delivery(open_count);
     }
-    fn laya_activity(&mut self, status: &str, message: &str) {
-        self.inner.laya_activity(status, message)
+    fn omni_activity(&mut self, summary: &str) {
+        self.inner.omni_activity(summary)
     }
     fn usage(&mut self, p: Option<u64>, o: Option<u64>, s: f64) {
         self.inner.usage(p, o, s)

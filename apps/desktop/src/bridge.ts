@@ -856,7 +856,7 @@ async function offerPiperSetup(open: OpenSnapshot, problem: string) {
   if (report.options.some(option => isPiperModelChoice(option.id))) {
     piperSetupOffer = showToast(currentProblem, { action: { label: 'Choose a Piper voice', run: () => {
       if (!sameSessionWorker(snapshot.value, open)) return;
-      ui.settingsTab = 'engine:Voice';
+      ui.settingsTab = 'voice';
       ui.settingsOpen = true;
     } } });
     return;

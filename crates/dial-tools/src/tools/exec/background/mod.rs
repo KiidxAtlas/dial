@@ -57,6 +57,7 @@ pub enum AdoptedJob {
     Shell(Box<crate::tools::exec::shell::ForegroundJob>),
     Cell(CellJob),
     Tool(ToolJob),
+    StreamingTool(StreamingToolJob),
 }
 
 /// Finite tool work already admitted by the controller through normal authorization.
@@ -67,6 +68,18 @@ pub struct ToolJob {
     pub name: Option<String>,
     pub command: String,
     pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> ToolOutput + Send>,
+}
+
+type StreamingToolWork =
+    dyn FnOnce(Arc<AtomicBool>, &(dyn Fn(ToolEvent) + Sync)) -> ToolOutput + Send;
+
+/// A finite tool job with events from a trusted built-in admitted by the controller.
+/// Never wire extension, user, or remote event streams to this callback. The owner accepts only
+/// GitHub job failure notifications and neutral progress, attributing both to the owned job.
+pub struct StreamingToolJob {
+    pub name: Option<String>,
+    pub command: String,
+    pub work: Box<StreamingToolWork>,
 }
 
 /// Validated tool launch; parsing does not authorize or execute the nested call.
@@ -658,7 +671,7 @@ impl Background {
         loop {
             let seen = wake::generation();
             if let Some(on_event) = on_event {
-                let events = self.table().drain_notifications();
+                let events = self.table().drain_call_notifications();
                 for event in events {
                     on_event(event);
                 }
@@ -1583,7 +1596,12 @@ fn process_snapshot_output(
 fn tool_snapshot_output(ws: &Workspace, snap: &Snapshot, tail: Option<usize>) -> ToolOutput {
     let mut ring = lock(&snap.ring);
     let Some(mut output) = ring.tool_result.clone() else {
-        return ToolOutput::ok(format!("[{}: running tool job]", snap.name));
+        let mut text = format!("[{}: running tool job]", snap.name);
+        if let Some(log) = &ring.tool_log_tail {
+            text.push_str("\nLatest job log tail (untrusted CI output):\n");
+            text.push_str(log);
+        }
+        return ToolOutput::ok(text);
     };
     if ring.artifact.is_none() && ring.error.is_none() {
         let retained = (|| -> anyhow::Result<_> {
@@ -1852,7 +1870,16 @@ impl Tool for Background {
         match job {
             AdoptedJob::Shell(job) => self.table().adopt(*job),
             AdoptedJob::Cell(job) => self.table().adopt_cell(job),
-            AdoptedJob::Tool(job) => self.table().adopt_tool(job),
+            AdoptedJob::Tool(ToolJob {
+                name,
+                command,
+                work,
+            }) => self.table().adopt_tool(StreamingToolJob {
+                name,
+                command,
+                work: Box::new(move |cancel, _| work(cancel)),
+            }),
+            AdoptedJob::StreamingTool(job) => self.table().adopt_tool(job),
         }
     }
 
@@ -1872,7 +1899,7 @@ impl Tool for Background {
             .unwrap_or_else(ToolOutput::err);
         // A cancel that arrived after this call began belongs to it, not to the next call.
         self.interrupt.store(false, Ordering::Release);
-        let events = self.table().drain_notifications();
+        let events = self.table().drain_call_notifications();
         for event in events {
             on_event(event);
         }
@@ -1895,11 +1922,25 @@ impl Tool for Background {
         table
             .procs
             .iter()
-            .filter(|p| p.is_running())
             .filter_map(|p| {
                 lock(&p.ring)
                     .take_preview()
                     .map(|text| (p.name.clone(), text))
+            })
+            .collect()
+    }
+
+    fn take_live_job_failures(&self) -> Vec<(String, String)> {
+        let mut table = self.table();
+        table.refresh();
+        table
+            .procs
+            .iter()
+            .filter(|p| p.is_running())
+            .filter_map(|p| {
+                lock(&p.ring)
+                    .take_live_failure()
+                    .map(|line| (p.name.clone(), line))
             })
             .collect()
     }

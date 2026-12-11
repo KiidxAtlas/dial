@@ -127,7 +127,7 @@ pub(crate) const NOT_EXECUTED: &str =
 /// A call the offered contract refused before execution; correctable, not a permission boundary.
 pub(crate) const CALL_CONTRACT: &str = "Nothing ran: schema mismatch, not a permission refusal. Fix the arguments or use an offered action; find eligible actions with `tools` action=discover when offered.";
 /// An identical repeat of a failed call, withheld by the retry barrier without running.
-pub(crate) const RETRY_BARRIER: &str = "Identical failed call withheld, not a permission boundary. Fix its original cause by changing arguments or the relevant state.";
+pub(crate) const RETRY_BARRIER: &str = "Identical failed call withheld, not a permission boundary. Fix its original cause by changing arguments or the relevant state. Summarize what the prior results rule out, if anything. If the cause is still unclear, choose one materially different diagnostic that tests a remaining cause. Do not replace required verification with that diagnostic; rerun the required check after correcting the cause, or report what remains unverified.";
 /// A browser request that found no listener.
 pub(crate) const NOTHING_LISTENING: &str = "Connection refused. If permitted and needed, use `jobs` action=start to start the server and wait for readiness before browsing. A shell command with `&` does not keep it alive.";
 /// A `&` job inside a foreground `bash` call.

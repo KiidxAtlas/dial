@@ -892,17 +892,8 @@ impl Ui for Bridge<'_> {
     fn generated_image(&mut self, reference: &Value) {
         self.preview_image(reference, true);
     }
-    fn laya_activity(&mut self, status: &str, message: &str) {
-        if matches!(status, "error" | "failed" | "unavailable") {
-            self.shell.note("Decision advice", message);
-        }
-        self.set_activity(if status == "checking" {
-            "Laya checking"
-        } else if status == "loading" {
-            "Laya loading"
-        } else {
-            "thinking"
-        });
+    fn omni_activity(&mut self, summary: &str) {
+        self.shell.note("Omni", summary);
         self.repaint(true);
     }
 

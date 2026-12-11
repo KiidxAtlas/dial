@@ -210,7 +210,7 @@ the lean tool/context profile. The review shows detected physical RAM, context a
 `dial models recommend` provides weight/KV memory-fit estimates rather than guessing from RAM alone.
 
 All three presets clear automatic fallback chains, select local provenance memory (no embedding
-or memory-model requests), and disable Laya, teacher assistance, distillation and automatic
+or memory-model requests), and disable teacher assistance, distillation and automatic
 escalation. Assisted setup enables the reviewed hosted coach and sets **Ask** approval, preserving
 **Readonly** if selected. Approved coach questions disclose their supplied evidence to that provider.
 The review lists these changes before saving. Sandbox and read-before-edit protections are unchanged.

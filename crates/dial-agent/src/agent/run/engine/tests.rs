@@ -2195,6 +2195,44 @@ fn failed_python_check_keeps_the_compiler_diagnostic_without_recursive_notices()
 }
 
 #[test]
+fn unchanged_failed_calls_prompt_a_different_diagnostic_without_waiving_verification() {
+    for (name, first_args, other_args) in [
+        (
+            "bash",
+            serde_json::json!({"command": "cargo test --lib"}),
+            serde_json::json!({"command": "cargo test --doc"}),
+        ),
+        (
+            "read",
+            serde_json::json!({"path": "a.rs"}),
+            serde_json::json!({"path": "b.rs"}),
+        ),
+    ] {
+        let mut edits = Edits::new();
+        let call = edits.call(name, first_args.clone());
+        let other = edits.call(name, other_args);
+        for failed in [&call, &other] {
+            assert!(!barred(&mut edits, failed));
+            let (text, _) = edits.settle(failed, vec![], ToolOutput::err("original diagnostic"));
+            assert!(!text.contains("materially different diagnostic"), "{text}");
+        }
+
+        let retry = edits.call(name, first_args);
+        let refusal = edits.engine.rejection_at(&edits.workspace, &retry).unwrap();
+        assert!(refusal.text.contains("original diagnostic"));
+        let (text, stop) = edits.settle(&retry, vec![], refusal);
+        assert!(stop.is_none());
+        assert!(
+            text.contains("Summarize what the prior results rule out"),
+            "{text}"
+        );
+        assert!(text.contains("materially different diagnostic"), "{text}");
+        assert!(text.contains("rerun the required check"), "{text}");
+        assert!(text.contains("report what remains unverified"), "{text}");
+    }
+}
+
+#[test]
 fn declared_shell_inputs_ignore_unrelated_mutations_inside_and_outside_git() {
     for git in [false, true] {
         let mut edits = Edits::new();

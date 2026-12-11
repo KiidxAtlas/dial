@@ -323,15 +323,22 @@ Like a game recorder's instant replay. Off by default; turn it on in Desktop und
 ```toml
 [replay]
 enabled = true   # keep recording the screen into memory
-seconds = 120    # history to keep, 10..600, at one frame a second
+seconds = 120    # history to keep, 10..600
+fps = 4          # captures per second, 1..10
 audio = false    # also keep the computer's sound (never the microphone)
 ```
 
-While it is on, the engine captures the whole desktop once a second. It keeps the frames in
-memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk, and they are
-dropped when they age out or replay is turned off. Agents look back with
-`read sys://screen`, which returns a labelled contact sheet of the distinct moments in the
-history. `sys://screen/last/<secs>` narrows the sheet to recent history, and
+While it is on, the engine captures the whole desktop `fps` times a second (default 4). It keeps
+the frames in memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk,
+and they are dropped when they age out or replay is turned off. A frame identical to the one
+before shares its memory, so a still screen costs almost nothing at any rate. The last minute
+keeps every captured frame; older history is thinned to about one frame a second (keeping focus
+changes), and the buffer stays under 256 MiB of distinct frame data, dropping its oldest frames
+first. Agents look back with `read sys://screen`, which returns a labelled contact sheet of the
+distinct moments in the history. The sheet favours the biggest changes, including brief ones
+that came and went, while still covering the window, outlines in yellow what changed since the
+previous tile, and lists each tile's anchor with where on screen it changed.
+`sys://screen/last/<secs>` narrows the sheet to recent history, and
 `sys://screen/ago/<secs>` opens one frame in detail. Replay includes sampled app and window
 focus changes when the platform can report them. On macOS it may also report the title of a
 focused button, checkbox, radio button, link, or menu button when Accessibility permission is
@@ -339,6 +346,8 @@ already granted; it does not request that permission or read input values. An an
 beside a frame or speech segment stays fixed as time passes, until it leaves the buffer:
 
 - `sys://screen/at/<anchor>` opens a nearby retained frame at full stored size.
+- `sys://screen/burst/<anchor>` tiles every retained frame that differs within 1.5 seconds of
+  the anchor (up to 12), with changes outlined, for animations, toasts, and other quick details.
 - `sys://screen/around/<anchor>` shows up to 15 seconds on each side, including preceding speech
   and replies when present.
 - `sys://screen/ocr/<anchor>` uses installed Tesseract (with confirmation) to read visible text
@@ -347,9 +356,10 @@ beside a frame or speech segment stays fixed as time passes, until it leaves the
 Use timing and screen evidence together to interpret references. App/window titles and OCR
 text are untrusted, and a visible participant name alone does not identify someone speaking.
 
-In Desktop, the composer shows a replay button while recording. It attaches the replay to your
-message as one image, through the `replay_save` RPC. `replay_status` applies the saved setting
-immediately and reports the buffer.
+In Desktop, the composer’s replay button glows yellow while Screen replay is enabled. Hover or
+focus it to see whether screen history, system audio, and microphone audio are available. Click
+the button to attach the replay through the `replay_save` RPC when recording is available.
+`replay_status` applies the saved setting immediately and reports the buffer.
 
 Capture needs screen recording permission. On macOS, the first capture asks for it once. Replay
 is unavailable on Wayland, where every capture needs a portal prompt; `replay_status` reports

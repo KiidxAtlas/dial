@@ -319,7 +319,7 @@ be stopped from the compute menu and restarted with the updated binary.
 
 Open `/compute`, or **Settings → Setup → Compute & background work**, for a live menu of compute
 ownership and processes across all projects. **All**, **Models**, **Background**, **Services** and
-**Tools** tabs separate model servers, capability checks, improvement jobs, Laya and tool subprocesses.
+**Tools** tabs separate model servers, capability checks, improvement jobs, services and tool subprocesses.
 Live processes and the compute owner appear green, including models still loading. Process rows show
 PID, CPU use and memory in decimal GB. On macOS this uses physical footprint, including compressed
 and GPU-backed allocations, with RSS as a fallback. The header totals Dial processes and sessions,
@@ -332,14 +332,15 @@ Pause/Resume background work and Start/Stop controls remain available. While wai
 Ctrl+, opens these controls directly. Status refresh and job controls run off the terminal thread.
 
 **Compute locks** in **Settings → Model → Local worker** defaults to on. Foreground sessions share
-the lock, so local models and Laya run side by side across Dial instances and never wait on each
+the lock, so local models run side by side across Dial instances and never wait on each
 other; only background training, verification and maintenance take it exclusively, and they yield
 to every foreground request. Turn it off (`compute_locks = false` in TOML) to run background work
 concurrently with sessions too, without acquiring or waiting for the lock. This is a per-configuration
 policy: other sessions and already-running workers retain their own settings; restart background
 workers to apply a change. Concurrent work can exhaust RAM/GPU memory. Explicit background pause,
 stop and cancellation controls remain active; data-integrity locks are not disabled.
-Laya typed decisions never make a session acquire the shared compute lock.
+The [Omni decision server](model-routing.md#unified-decision-role) runs separately: start
+`llama-server` in the foreground with idle sleep enabled. Dial does not manage its lifetime.
 
 Idle chats keep resident main and role models loaded between turns, so the next turn starts
 without reloading the weights. Once the turn and its child agents finish, they unload them only

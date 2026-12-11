@@ -267,7 +267,7 @@ impl Monitor {
         };
         let receipt = if let Some(secs) = after {
             format!(
-                "Timer {name:?} armed: wakes this session in {secs}s once the terminal is open and idle, deliverable for {duration}s after that. One-shot; rearming requires approval.{named}"
+                "Timer {name:?} armed: due in {secs}s and deliverable for {duration}s after that. Reports on the next active request or can wake the idle interactive terminal. One-shot; rearming requires approval.{named}"
             )
         } else if pid.is_some() {
             format!(
@@ -276,7 +276,7 @@ impl Monitor {
             )
         } else if github.is_some() {
             format!(
-                "Monitor {name:?} armed for {duration}s on {}: reports failed jobs on this revision (including those already failed) and stays armed for later failures. Polls while the interactive terminal is idle. No GitHub writes.{named}",
+                "Monitor {name:?} armed for {duration}s on {}: reports failed jobs on this revision (including those already failed) and stays armed for later failures. Observes during active turns and idle monitoring. No GitHub writes.{named}",
                 source.label()
             )
         } else {
@@ -668,7 +668,7 @@ impl Tool for Monitor {
                 return match result {
                     Ok(failures) => {
                         for failure in failures {
-                            events.push(watch.diagnostic(&failure, "Still armed for later job failures on this revision."));
+                            events.push(watch.diagnostic(&failure.render(), "Still armed for later job failures on this revision."));
                         }
                         true
                     }

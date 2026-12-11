@@ -149,13 +149,17 @@ export function sessionOrder(snap: OpenSnapshot): Session[] {
 }
 
 /** Open `session` from the keyboard or a list. */
-export async function goToSession(session: Pick<Session, 'id' | 'selected'>) {
+export async function goToSession(session: Pick<Session, 'id'>) {
   ui.transcriptJump = null;
   ui.settingsOpen = false;
   dismissType();
   const snap = snapshot.value;
   const root = snap?.workspace?.root;
-  if (!root || session.selected) return;
+  if (!root) return;
+  if (snap.sessionId === session.id) {
+    ui.transcriptEndRequest = { root, id: session.id };
+    return;
+  }
   const current = ui.opening;
   if (current?.id === session.id && current.root === root) return;
   ui.opening = { id: session.id, root };

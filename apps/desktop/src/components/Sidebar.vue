@@ -29,7 +29,11 @@ const props = defineProps<{ snap: SidebarView }>();
 const live = computed(() => props.snap.connection.state === "live");
 const openingId = computed(() => ui.opening?.root === props.snap.workspace.root ? ui.opening.id : null);
 const collabSelected = computed(() => !!props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId && !ui.settingsOpen && !ui.typeOpen);
-function openCollabRow() { void openCollabChat(props.snap.workspace.root); }
+function openCollabRow() {
+  const id = props.snap.collabSessionId;
+  if (id && props.snap.sessionId === id) void goToSession({ id });
+  else void openCollabChat(props.snap.workspace.root);
+}
 const collabTitle = computed(() => props.snap.collabChats?.chats.find(chat => chat.id === props.snap.collabChats?.selected)?.title ?? "Companion chat");
 /** Companion's own chat plus the research and delegated sessions it runs, while they work. */
 const collabWorking = computed(() => {
@@ -621,6 +625,7 @@ function resizeByKey(event: KeyboardEvent) {
           role="button"
           tabindex="0"
           :aria-pressed="ui.picked.has(s.id)"
+          :aria-current="s.selected && !ui.settingsOpen && !ui.typeOpen ? 'true' : undefined"
           :aria-busy="openingId === s.id || undefined"
           :title="`${s.title}\n${sessionStatus(s, snap) || s.meta}`"
           @pointerdown="startChatDrag($event, s)"
@@ -824,9 +829,10 @@ function resizeByKey(event: KeyboardEvent) {
   inset: 0 0 0 auto;
   width: 2px;
   background: transparent;
+  transition: background-color var(--dur-fast) var(--ease);
 }
-.sidebar-resize:hover::after,
-.sidebar-resize.active::after { background: var(--border-strong); }
+.sidebar-resize:hover::after { background: var(--border-strong); }
+.sidebar-resize.active::after { background: var(--accent); }
 .sidebar-resize:focus-visible { outline-offset: -2px; }
 :global(.shell:has(.sidebar-resize.active) > .inspector) { transition: none; }
 .brand {
@@ -1172,7 +1178,8 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .chat-ico { flex: none; color: var(--text-faint); }
 .session .name { font-size: inherit; }
-.session:is(:hover, .selected) .chat-ico { color: var(--text-muted); }
+.session:hover .chat-ico { color: var(--text-muted); }
+.session.selected .chat-ico { color: var(--accent); }
 .session .name {
   display: flex;
   flex: 1;
@@ -1208,6 +1215,19 @@ function resizeByKey(event: KeyboardEvent) {
 .session.selected {
   background: var(--active);
   color: var(--text);
+}
+.session.selected:not(.picked, .opening)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 2px;
+  height: 50%;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: select-row var(--dur-base) var(--ease);
+}
+@keyframes select-row {
+  from { opacity: 0; transform: scaleY(0.3); }
 }
 /* Keep the visible session selected while showing which one is still opening. */
 .session.opening {
@@ -1564,10 +1584,12 @@ function resizeByKey(event: KeyboardEvent) {
     opacity var(--dur-base) var(--ease),
     transform var(--dur-base) var(--ease);
 }
+.pop-leave-active { pointer-events: none; transition-duration: var(--dur-fast); }
+.menu { transform-origin: bottom left; }
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(4px) scale(0.985);
 }
 .hit { display: grid; gap: var(--space-xs); width: 100%; padding: var(--space-sm); text-align: left; border-radius: var(--radius-sm); }
 .hit:hover { background: var(--hover); }

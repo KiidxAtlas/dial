@@ -15,6 +15,7 @@ pub mod isolation;
 pub mod laya;
 pub mod memory_backend;
 pub mod message_routing;
+pub mod omni;
 pub mod paths;
 pub mod preparation;
 pub mod reliability;
@@ -110,6 +111,23 @@ pub fn merge_overlay(base: &mut toml::Table, mut over: toml::Table) {
         if provider != inherited {
             base.remove("endpoint");
         }
+    }
+    // A typed service and a chat role cannot inherit each other's endpoint or credentials.
+    if let Some(provider) = over
+        .get("model_roles")
+        .and_then(|roles| roles.get("decision"))
+        .and_then(|role| role.get("provider"))
+        .and_then(toml::Value::as_str)
+        && let Some(roles) = base
+            .get_mut("model_roles")
+            .and_then(toml::Value::as_table_mut)
+        && let Some(previous) = roles
+            .get("decision")
+            .and_then(|role| role.get("provider"))
+            .and_then(toml::Value::as_str)
+        && (previous == omni::PROVIDER) != (provider == omni::PROVIDER)
+    {
+        roles.remove("decision");
     }
     let hooks = over.remove("hooks");
     merge(base, over);
@@ -519,7 +537,7 @@ fn rewrite_memory_role_fields(table: &mut toml::Table) -> bool {
 }
 
 /// Migrate retired roles without losing feature selections. Explicit destination settings win.
-/// `decision` now selects the typed-choice backend; old Laya checkpoint values move to `laya`.
+/// Retired Laya decisions become fresh Omni routes, not checkpoint or endpoint overrides.
 /// This runs on each source layer before merging, preserving project/global precedence.
 pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
     let before = table.clone();
@@ -561,9 +579,10 @@ pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
         .and_then(toml::Value::as_table)
         .cloned()
     {
-        // Only the former checkpoint-shaped Laya assignment is moved. Current chat decisions
-        // and the `laya/decision` alias must survive repeated loads unchanged.
-        if let Some(value) = roles.get("decision")
+        // Before role consolidation a checkpoint and a separate typed judge could coexist.
+        // Keep that judge and archive the checkpoint as before; it never configures Omni.
+        if roles.contains_key("judge")
+            && let Some(value) = roles.get("decision")
             && value.get("provider").and_then(toml::Value::as_str) == Some(laya::PROVIDER)
             && let Some(checkpoint) = value.get("model").and_then(toml::Value::as_str)
             && checkpoint != laya::JUDGE_MODEL
@@ -607,6 +626,14 @@ pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
         }
         for (role, value) in migrated {
             roles.entry(role).or_insert(value);
+        }
+        if let Some(role) = roles.get_mut("decision")
+            && role.get("provider").and_then(toml::Value::as_str) == Some(laya::PROVIDER)
+        {
+            *role = toml::Value::Table(toml::Table::from_iter([
+                ("provider".into(), omni::PROVIDER.into()),
+                ("model".into(), omni::MODEL.into()),
+            ]));
         }
         table.insert("model_roles".to_owned(), toml::Value::Table(roles));
     }
@@ -1091,6 +1118,10 @@ impl Config {
             .into_iter()
             .filter_map(Option::as_mut),
         ) {
+            if selection.provider == omni::PROVIDER {
+                // No provider aliases, API keys, or fallback chat endpoints for this service.
+                continue;
+            }
             if selection.provider == "mlx" || selection.provider == crate::llm::apple::PROVIDER {
                 selection.base_url = None;
                 selection.api_key_env = None;
@@ -1567,11 +1598,6 @@ impl Config {
         self.model_roles.get(role)
     }
 
-    /// Laya service configuration, including its persisted checkpoint selection.
-    pub fn laya_service(&self) -> crate::config::laya::Config {
-        self.laya.clone()
-    }
-
     /// Alt+M Roles rows in `ROLES` order: the model each role uses now and where that model comes from.
     /// `turn_drafter` is listed only while `experimental.turn_optimizer` is on.
     pub fn role_statuses(&self) -> Vec<crate::llm::model_config::RoleStatus> {
@@ -1671,7 +1697,9 @@ impl Config {
 
     fn memory_role_is_local(&self, role: &str, model: Option<&str>) -> bool {
         let selection = self.role_selection(role);
-        if selection.is_some_and(|model| model.provider == crate::config::laya::PROVIDER) {
+        if selection
+            .is_some_and(|model| matches!(model.provider.as_str(), laya::PROVIDER | omni::PROVIDER))
+        {
             return false;
         }
         let provider = selection
@@ -1964,7 +1992,7 @@ impl Config {
     pub fn uses_local_compute(&self) -> bool {
         (!self.model.is_empty() && self.runs_dial_mlx())
             || self.model_roles.values().any(|model| {
-                model.provider != crate::config::laya::PROVIDER
+                !matches!(model.provider.as_str(), laya::PROVIDER | omni::PROVIDER)
                     && model.provider != crate::llm::apple::PROVIDER
                     && model.base_url.is_none()
             })

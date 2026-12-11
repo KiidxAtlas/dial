@@ -1043,11 +1043,21 @@ impl Conversation {
             Some("user") => {
                 let (text, images) = content_text(&message["content"]);
                 match harness_kind(message, &text) {
-                    None => self.entries.push(Entry::User(UserEntry {
-                        text,
-                        images,
-                        identity_name: message["dial_identity_name"].as_str().map(str::to_owned),
-                    })),
+                    None => {
+                        self.entries.push(Entry::User(UserEntry {
+                            text,
+                            images,
+                            identity_name: message["dial_identity_name"].as_str().map(str::to_owned),
+                        }));
+                        if let Some(summary) = message["dial_omni"].as_str() {
+                            self.entries.push(Entry::Notice(NoticeEntry {
+                                message: format!("Omni · {summary}"),
+                                kind: Some("omni".into()),
+                                lane: Some("divider".into()),
+                                speech_queued: false,
+                            }));
+                        }
+                    }
                     Some(Harness::Hidden) => {}
                     Some(Harness::Compaction) => self.entries.push(Entry::Notice(NoticeEntry {
                         message: "Earlier conversation was compacted".into(),

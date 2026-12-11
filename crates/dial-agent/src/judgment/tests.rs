@@ -303,70 +303,51 @@ fn criteria_reach_the_prompt_and_default_to_the_choice_name() {
 }
 
 #[test]
-fn laya_judge_asks_one_typed_choice_and_caches_by_checkpoint() {
+fn omni_judge_asks_one_typed_choice_and_caches_by_route() {
     use crate::llm::fake;
-    let health = json!({"service":"dial-laya","protocol":1,"status":"ok","busy":false,"checkpoint":"/ckpt","device":"cpu"});
-    let server = fake::serve(vec![
-        fake::json(200, &health),
-        fake::json(
-            200,
-            &json!({"answers":{"choice":{"choice":"medium","confidence":0.8}}}),
-        ),
-    ]);
-    let mut backend = LayaBackend {
-        config: crate::config::laya::Config {
-            endpoint: server.url.clone(),
-            checkpoint: Some("/ckpt".into()),
-            ..Default::default()
-        },
-        cancel: Arc::new(AtomicBool::new(false)),
+    let server = fake::serve(vec![fake::json(
+        200,
+        &json!({"answers":{"choice":{"choice":"medium","confidence":0.8}}}),
+    )]);
+    let mut config = Config::default();
+    let mut selection = crate::config::omni::selection(&config);
+    selection.base_url = Some(server.url.clone());
+    config.model_roles.insert("decision".into(), selection);
+    let mut backend = OmniBackend {
+        config: &config,
+        cancel: Default::default(),
     };
+    let identity = omni_identity(&config).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let cache = cache::Cache::open(&dir.path().join("j.db"), 100, 10).unwrap();
-    let first = judge_thinking(Some(&cache), &mut backend, "laya:/ckpt", "fix the bug", 0).unwrap();
+    let first = judge_thinking(Some(&cache), &mut backend, &identity, "fix the bug", 0).unwrap();
     assert_eq!(first.choice, "medium");
     assert_eq!(first.cost_usd, None);
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
-    assert!(fake::request_line(&requests[1]).starts_with("POST /v1/predict"));
-    let body = fake::body(&requests[1]);
+    assert_eq!(requests.len(), 1);
+    assert!(fake::request_line(&requests[0]).starts_with("POST /v1/systemone"));
+    let body = fake::body(&requests[0]);
     let asked = &body["questions"]["choice"];
     assert_eq!(asked["type"], "choice");
     assert_eq!(asked["criteria"]["high"], THINKING_CRITERIA[3]);
-    assert_eq!(body["state"]["input"], "fix the bug");
+    assert_eq!(body["state"], "fix the bug");
     // A cache hit never reaches the service again.
-    let again = judge_thinking(Some(&cache), &mut backend, "laya:/ckpt", "fix the bug", 1).unwrap();
+    let again = judge_thinking(Some(&cache), &mut backend, &identity, "fix the bug", 1).unwrap();
     assert!(again.cached);
-    assert_eq!(server.requests().len(), 2);
+    assert_eq!(server.requests().len(), 1);
+    config.model_roles.get_mut("decision").unwrap().base_url = Some("http://localhost:9999".into());
+    assert_ne!(identity, omni_identity(&config).unwrap());
 }
 
 #[test]
-fn decision_role_assigned_to_laya_is_recognised() {
-    use crate::llm::model_config::ModelSelection;
-    let mut config = Config::default();
-    assert!(!judge_uses_laya(&config));
-    config.model_roles.insert(
-        "decision".into(),
-        ModelSelection::new(crate::config::laya::PROVIDER, "decision"),
-    );
-    assert!(judge_uses_laya(&config));
-}
-
-#[test]
-fn decision_laya_uses_persistent_checkpoint_without_chat_fallback() {
-    use crate::llm::{fake, model_config::ModelSelection};
+fn decision_omni_uses_explicit_endpoint_without_chat_fallback() {
+    use crate::llm::fake;
     for valid in [true, false] {
-        let health = json!({"service":"dial-laya","protocol":1,"status":"ok","busy":false,"checkpoint":"/persistent-ckpt","device":"cpu"});
         let answer = if valid { "medium" } else { "not-a-choice" };
-        let mut script = Vec::new();
-        for _ in 0..if valid { 1 } else { MAX_ATTEMPTS } {
-            script.push(fake::json(200, &health));
-            script.push(fake::json(
-                200,
-                &json!({"answers":{"choice":{"choice":answer,"confidence":0.8}}}),
-            ));
-        }
-        let laya = fake::serve(script);
+        let omni = fake::serve(vec![fake::json(
+            200,
+            &json!({"answers":{"choice":{"choice":answer,"confidence":0.8}}}),
+        )]);
         let main = fake::serve(vec![]);
         let home = tempfile::tempdir().unwrap();
         let mut config = Config {
@@ -381,11 +362,13 @@ fn decision_laya_uses_persistent_checkpoint_without_chat_fallback() {
             }),
             ..Default::default()
         };
-        config.laya.endpoint = laya.url.clone();
-        config.laya.checkpoint = Some("/persistent-ckpt".into());
-        config
-            .model_roles
-            .insert("decision".into(), ModelSelection::new("laya", "decision"));
+        let mut selection = crate::config::omni::selection(&config);
+        selection.base_url = Some(omni.url.clone());
+        config.model_roles.insert("decision".into(), selection);
+        assert_eq!(
+            cached_turn_thinking(&config, home.path(), "fix the parser"),
+            None
+        );
         let result = judge_turn_thinking(
             &config,
             home.path(),
@@ -395,7 +378,11 @@ fn decision_laya_uses_persistent_checkpoint_without_chat_fallback() {
         );
         if valid {
             assert_eq!(result.unwrap().choice, "medium");
-            assert_eq!(laya.requests().len(), 2);
+            assert_eq!(
+                cached_turn_thinking(&config, home.path(), "fix the parser").as_deref(),
+                Some("medium")
+            );
+            assert_eq!(omni.requests().len(), 1);
         } else {
             assert!(result.is_err(), "invalid typed choice must fail closed");
         }

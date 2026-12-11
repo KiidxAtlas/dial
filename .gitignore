@@ -1,4 +1,6 @@
 /target/
+/target-web/
+/target-win/
 /runtimes/python/.venv/
 **/__pycache__/
 /.dial/

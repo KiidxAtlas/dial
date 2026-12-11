@@ -27,7 +27,7 @@ watchPostEffect((cleanup) => {
 
 <template>
   <div class="detail-code code-block" :class="{ anchored: lines }" :style="{ '--max': `${maxHeight ?? 260}px` }">
-    <div class="code-head"><span>{{ caption }}</span><button type="button" class="copy" data-copy>Copy</button></div>
+    <div class="code-head"><span :title="caption">{{ caption }}</span><button type="button" class="copy" data-copy>Copy</button></div>
     <div ref="block" class="code-viewport" v-html="html" />
   </div>
   <small v-if="unavailable" role="status">The cited range extends beyond the displayed file.</small>
@@ -36,11 +36,13 @@ watchPostEffect((cleanup) => {
 <style scoped>
 .detail-code {
   margin: 0;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 85%, var(--bubble));
 }
 .code-viewport {
   max-height: var(--max);
   overflow: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
 }
 .detail-code :deep(pre) {
   overflow: visible;

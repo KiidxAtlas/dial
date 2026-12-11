@@ -8,6 +8,9 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+- The composer’s Screen replay icon glows yellow when replay is enabled. Hover or focus it to see what Dial can access: screen history, system audio, and microphone audio.
+- Clicking an already-open chat in the sidebar jumps to the newest message without reloading the chat.
+
 ## [0.4.8] - 2026-12-10
 
 - Apple Silicon packaging restages missing virtual Mac resources before bundling `Dial.app`.

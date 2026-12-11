@@ -59,7 +59,16 @@ impl Agent<'_> {
             {
                 profile.capabilities.parallel_tool_calls = Some(false);
             }
+            let pending = turn.pending_thinking.is_some();
             self.resolve_turn_effort(turn, profile.as_ref());
+            if pending
+                && turn.pending_thinking.is_none()
+                && turn.turn_effort.is_some()
+                && crate::llm::decision::selected(&self.auth_config)
+                && let Some(choice) = &self.last_auto_thinking
+            {
+                ui.omni_activity(&format!("Thinking effort: {choice} · cached"));
+            }
             if turn.turn_effort.is_none()
                 && let Some(profile) = profile.as_mut()
             {

@@ -6,7 +6,7 @@ use crate::app::core::App;
 use crate::app::drive::Step;
 use crate::app::overlay::start_streaming_job;
 use crate::app::shell::Shell;
-use crate::config::settings_store::{Change, Scope};
+use crate::config::settings_store::Scope;
 use crate::storage::skills;
 use anyhow::Result;
 
@@ -76,28 +76,12 @@ impl Shell {
     /// `/laya on|off`; `agent` is `None` during a turn (see `Shell::save`).
     pub(super) fn laya_toggle(
         &mut self,
-        app: &App,
-        agent: Option<&mut Agent<'_>>,
-        enabled: bool,
+        _app: &App,
+        _agent: Option<&mut Agent<'_>>,
+        _enabled: bool,
     ) -> Result<Step> {
-        let step = self.save(
-            app,
-            agent,
-            &[Change::Set {
-                path: "laya.enabled".into(),
-                value: toml::Value::Boolean(enabled),
-            }],
-            Scope::Project,
-        )?;
-        self.note(
-            "Laya",
-            if enabled {
-                "Decision advice enabled for this project. /laya check probes Dial's managed service."
-            } else {
-                "Decision advice disabled for this project. The managed service can shut down when idle."
-            },
-        );
-        Ok(step)
+        self.note("Local decisions", "Laya is retired. Assign or clear d1-Omni-2B under /roles → Decision. No settings changed.");
+        Ok(Step::Done)
     }
 
     /// `/skills`: install and update run as a background job; the rest is local file work.

@@ -301,6 +301,12 @@ impl Ui for RpcUi {
     fn notice(&mut self, message: &str) {
         self.out.emit(json!({"event":"notice","message":message}));
     }
+    fn omni_activity(&mut self, summary: &str) {
+        self.out.emit(json!({
+            "event":"notice", "kind":"omni", "lane":"divider",
+            "message":format!("Omni · {summary}")
+        }));
+    }
     fn received_message(&mut self, notice: &str, from: &str, text: &str) {
         self.out.emit(json!({
             "event":"notice", "message":notice, "received_message":{"from":from, "text":text}

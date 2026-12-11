@@ -16,6 +16,21 @@ pub(super) struct RetryState {
     pub tried_accounts: BTreeSet<String>,
     /// The ChatGPT sign-in was renewed once for this request after a plan or credential refusal.
     pub chatgpt_renewed: bool,
+    /// An explicit retry-now skips the shared deadline only for this request's next dispatch.
+    pub skip_cooldown_for: Option<llm::retry::CooldownRoute>,
+    pub last_failure: Option<llm::errors::ErrorClass>,
+}
+
+impl RetryState {
+    pub(super) fn elapsed_exhausted(&self) -> anyhow::Error {
+        llm::errors::Classified::new(
+            self.last_failure
+                .clone()
+                .unwrap_or(llm::errors::ErrorClass::Transient),
+            "provider retry elapsed-time budget exhausted",
+        )
+        .into()
+    }
 }
 
 pub(super) struct FailedAttempt<'a> {
@@ -24,6 +39,7 @@ pub(super) struct FailedAttempt<'a> {
     pub url: &'a str,
     pub model: &'a str,
     pub attempt: usize,
+    pub route: llm::retry::CooldownRoute,
     pub retry_policy: &'a llm::retry::Policy,
     pub attempt_started: Instant,
     pub request_started: Instant,
@@ -46,8 +62,8 @@ pub(super) struct AuthAttempt<'a> {
 
 pub(super) struct PreparedAuth<'a> {
     fallback_auth: Option<&'a str>,
+    endpoint_key: Option<String>,
     refreshed_access: Option<llm::auth::SecretToken>,
-    retry_endpoint_key: Option<String>,
     pub oauth_access: Option<llm::oauth::Access>,
     pub url: Option<String>,
 }
@@ -58,7 +74,7 @@ impl PreparedAuth<'_> {
             .as_ref()
             .map(|access| access.token.as_str())
             .or_else(|| self.refreshed_access.as_ref().map(|token| token.as_str()))
-            .or(self.retry_endpoint_key.as_deref())
+            .or(self.endpoint_key.as_deref())
             .or(self.fallback_auth)
     }
 }
@@ -105,13 +121,9 @@ impl Backend {
         } else {
             None
         };
-        // Keep first-dispatch preparation unchanged, but never reuse a key across backoff:
-        // removal must resolve to no auth, not fall back to the previous attempt's key.
-        let retry_endpoint_key = if attempt > 1 {
-            self.endpoint_api_key()?
-        } else {
-            None
-        };
+        // Re-read the endpoint key before dispatch, including after any shared cooldown.
+        self.settle_key_pool();
+        let endpoint_key = self.endpoint_api_key()?;
         let oauth_access = match &self.oauth {
             Some(binding) if state.oauth_retry == OAuthRetry::Pending => {
                 state.oauth_retry = OAuthRetry::Refreshed;
@@ -121,17 +133,9 @@ impl Backend {
             None => None,
         };
         let prepared = PreparedAuth {
-            fallback_auth: if attempt > 1
-                && matches!(
-                    self.kind,
-                    ProviderKind::Endpoint { .. } | ProviderKind::AnthropicEndpoint { .. }
-                ) {
-                None
-            } else {
-                fallback_auth
-            },
+            fallback_auth,
             refreshed_access,
-            retry_endpoint_key,
+            endpoint_key,
             oauth_access,
             url: None,
         };
@@ -174,11 +178,20 @@ impl Backend {
             url,
             model,
             attempt,
+            route,
             retry_policy,
             attempt_started,
             request_started,
             interrupt,
         } = failure;
+        let class = llm::errors::classify(&error);
+        state.last_failure = Some(class.clone());
+        let hinted = error
+            .downcast_ref::<llm::HttpError>()
+            .and_then(|http| http.retry_after);
+        if let Some(delay) = retry_policy.throttle_cooldown(&class, hinted) {
+            route.record(delay);
+        }
         if retry_policy
             .remaining(request_started.elapsed())
             .is_some_and(|left| left.is_zero())
@@ -187,7 +200,6 @@ impl Backend {
                 "provider retry elapsed-time budget exhausted; the request was not replayed",
             ));
         }
-        let class = llm::errors::classify(&error);
         if !state.reasoning_stripped
             && attempt < retry_policy.attempts(&class)
             && llm::reasoning_memory::rejects_reasoning(&error)
@@ -218,13 +230,8 @@ impl Backend {
             return Ok(());
         }
         if attempt < retry_policy.attempts(&class)
-            && let Some(cooldown) = llm::key_pool::cooldown(
-                &class,
-                error
-                    .downcast_ref::<llm::HttpError>()
-                    .and_then(|http| http.retry_after),
-                std::time::SystemTime::now(),
-            )
+            && let Some(cooldown) =
+                llm::key_pool::cooldown(&class, hinted, std::time::SystemTime::now())
             && let (Some(pool), Some(source)) = (self.key_pool.as_mut(), self.credential.as_ref())
             && pool
                 .rotate(
@@ -248,12 +255,7 @@ impl Backend {
             && retry_policy.rotate_accounts
             && !matches!(self.kind, ProviderKind::ChatGpt { .. })
             && let Some(binding) = self.oauth.as_mut()
-            && binding.rotate(
-                &class,
-                error
-                    .downcast_ref::<llm::HttpError>()
-                    .and_then(|http| http.retry_after),
-            )
+            && binding.rotate(&class, hinted)
         {
             on_notice(
                 "OAuth account was rate limited, out of quota, or rejected; retrying with another signed-in account",
@@ -355,9 +357,6 @@ impl Backend {
                 "the provider marked this failure as not retryable (x-should-retry: false); the request was not resent",
             ));
         }
-        let hinted = error
-            .downcast_ref::<llm::HttpError>()
-            .and_then(|http| http.retry_after);
         // A failure before any response (reset, refused, broken pipe) is transient and uses the
         // ordinary backoff; `decide` keeps the flag only for caller compatibility.
         let connection = error.chain().any(|cause| {
@@ -384,6 +383,15 @@ impl Backend {
             llm::retry::Decision::Stop(None) => return Err(error),
         };
         let (delay, reason) = delay;
+        // Waiting out this budget cannot produce a useful retry or help a ready fallback.
+        if retry_policy
+            .remaining(request_started.elapsed())
+            .is_some_and(|left| delay >= left)
+        {
+            return Err(error.context(
+                "provider retry delay exceeds the remaining elapsed-time budget; the request was not replayed",
+            ));
+        }
         let cause = format!("{error:#}");
         let cause = cause.lines().next().unwrap_or("").trim();
         let cause: String = if cause.chars().count() > 160 {
@@ -414,6 +422,9 @@ impl Backend {
             .remaining(request_started.elapsed())
             .map_or(delay, |left| delay.min(left));
         pending.wait(bounded_wait, interrupt)?;
+        if pending.requested() {
+            state.skip_cooldown_for = Some(route);
+        }
         if retry_policy
             .remaining(request_started.elapsed())
             .is_some_and(|left| left.is_zero())

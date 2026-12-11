@@ -22,6 +22,13 @@ Window-reset headers remain quota information, not mandatory waits. A throttle (
 wait policy. Incomplete/truncated streams are discarded and retried within the same attempt
 bounds; partial tool calls are never executed. Claude usage polling shares this retry policy.
 
+Rate limits also establish a process-local cooldown for the same protocol, endpoint, model and
+credential. A later request on that route checks the server hint (or the initial backoff when no
+hint was sent) before dispatch. If the wait cannot fit the configured delay, remaining retry budget
+or remaining request timeout, Dial returns a rate-limit error without sending that request.
+Different credentials and routes are not held by that cooldown. Separate Dial processes do not
+share cooldowns, and requests already in flight are not stopped.
+
 For local OpenAI-compatible chat endpoints, Dial sends a completed tool call and its matching
 result in the next inference request, including any `reasoning_content` emitted by the model.
 Whether the runtime uses that reasoning or reuses a cached prefix depends on its chat template

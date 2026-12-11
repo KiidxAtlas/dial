@@ -197,16 +197,13 @@ fn feature_hints_follow_prerequisites_without_claiming_remote_health() {
 }
 
 #[test]
-fn laya_readiness_does_not_confuse_checkpoint_selection_with_service_health() {
+fn retired_laya_settings_do_not_claim_service_health() {
     let mut config = Config::default();
     config.laya.checkpoint = Some("org/not-downloaded".into());
     let hints: BTreeMap<_, _> = feature_readiness_hints(&config).into_iter().collect();
     for path in ["laya.enabled", "laya.auto_start"] {
-        assert!(hints[path].starts_with("Unknown"));
-        assert!(hints[path].contains("/laya status"));
+        assert!(hints[path].starts_with("Retired"));
+        assert!(hints[path].contains("/roles"));
         assert!(!hints[path].starts_with("Ready"));
     }
-    config.laya.engine = crate::config::laya::DecisionEngineType::Kev;
-    let hints: BTreeMap<_, _> = feature_readiness_hints(&config).into_iter().collect();
-    assert!(hints["laya.enabled"].starts_with("Unsupported here"));
 }

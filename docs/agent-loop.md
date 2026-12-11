@@ -116,6 +116,12 @@ rule, and a reasoning threshold of zero disables it.
 The repetition retry asks for the smallest check that could disprove a plausible candidate. It
 asks for an explicit failure on mismatch, a rerun after correction, and verification of any saved
 artifact with its actual consumer. If no useful check applies, it does not ask for a tool call.
+
+When the retry barrier withholds an identical failed tool call, it prompts the model to summarize
+what the evidence rules out and choose a materially different diagnostic if the cause is unclear.
+That diagnostic does not replace required verification: rerun the required check after fixing the
+cause, or report the gap.
+
 The bars use observations saved across the session: longest visible reasoning span (including the
 live span while it streams), read imbalance, unchanged repeat rate, and wandering rate. Recent
 calls still supply examples and trigger reviews; a past pattern does not by itself trigger another review.
@@ -391,7 +397,7 @@ With `thinking = "auto"`, Dial looks for a fresh matching cached effort judgment
 turn, when an effective request profile first declares selectable reasoning efforts. A supported
 fallback can trigger the lookup; later steps and repair rounds reuse the result, including a miss.
 On a miss, Dial leaves the effective model's default effort in place. Automatic effort does not
-call a provider, start Laya, or run background inference. External-thinking and hermetic turns skip
+call a provider or run background inference. External-thinking and hermetic turns skip
 the lookup. This is not a matched live-model latency or quality benchmark.
 
 Streaming accounting retains the latest provider-reported counters from each failed/retried
@@ -1025,7 +1031,7 @@ servicing heartbeats, workers, aborts and newer steering. Replanning journals th
 and uncertain suffix once, in submission order, before later input. Cancellation is not rollback
 and does not replay completed tools.
 
-Explicit evaluation/learning runs capture the actual inference request and target. Normal coding launches disable trajectory and recovery-sample recording, learned candidates, automatic Laya/learned-skill capture, project-learning updates and startup evaluations without rewriting saved learning preferences.
+Explicit evaluation/learning runs capture the actual inference request and target. Normal coding launches disable trajectory and recovery-sample recording, learned candidates, automatic learned-skill capture, project-learning updates and startup evaluations without rewriting saved learning preferences.
 
 When exporting a verified example to the training template, valid tool-result error flags are removed as execution metadata while the evidence text is preserved. Malformed flags and unknown fields remain rejectable. An HTTP 200 response to a WebSocket upgrade establishes SSE-only transport for that session, so an unsupported upgrade is not retried at every request.
 

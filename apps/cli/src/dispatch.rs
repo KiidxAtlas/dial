@@ -352,8 +352,13 @@ pub(crate) fn real_main(
         Some(Command::Skills { action }) => {
             return cmd::skills::run(&cli, &layout, action);
         }
-        Some(Command::Developer(DevCommand::Laya { action })) => {
-            return cmd::laya::run(&cli, &layout, action);
+        Some(Command::Developer(DevCommand::Omni { action })) => {
+            return cmd::omni::run(&cli, &layout, action);
+        }
+        Some(Command::Developer(DevCommand::Laya { .. })) => {
+            bail!(
+                "Laya is retired. Checkpoints cannot be imported. Run `dial omni install`, then `dial omni start` and verify with `dial omni check` in another terminal."
+            );
         }
         Some(Command::Schedule { action }) => {
             return cmd::schedule::run(&cli, &layout, action);
@@ -547,6 +552,7 @@ pub(crate) fn real_main(
         || route == Some(dial::cli::cli_modes::Route::Rpc)
     {
         mode.validate_protocol("RPC")?;
+        start_github_webhook();
         let id = match &cli.command {
             Some(Command::Rpc { session_id, .. }) => session_id.as_deref(),
             _ => None,
@@ -619,6 +625,9 @@ pub(crate) fn real_main(
     {
         return cmd::serve::run(&layout, idle_timeout, status, stop, json);
     }
+    if !print_worker {
+        start_github_webhook();
+    }
     chat(
         cli,
         layout,
@@ -628,6 +637,12 @@ pub(crate) fn real_main(
         mode,
         print_worker,
     )
+}
+
+fn start_github_webhook() {
+    if let Err(error) = dial::tools::vcs::github_webhook::start_from_env() {
+        eprintln!("GitHub webhook unavailable; CI watches will poll: {error}");
+    }
 }
 
 fn weights_improve_prompt(cli: &Cli) -> Option<String> {

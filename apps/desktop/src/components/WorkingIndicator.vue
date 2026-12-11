@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, computed, watch } from "vue";
+import { ref, computed, watch } from "vue";
 import type { CacheState } from "../turnProgress";
 
 // `waiting`: the turn is paused on the user (an approval or a question), so it reads as a prompt
@@ -22,36 +22,16 @@ watch(() => props.label, () => {
   const el = statusText.value;
   if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   // Update the same live text immediately. If phases arrive in a burst, let the current
-  // entrance finish instead of resetting it to its blurred first frame on every update.
+  // entrance finish instead of restarting it on every update.
   if (handoff?.playState === "running") return;
   handoff = el.animate([
-    { transform: "translateY(0.3em)", filter: "blur(1px)" },
-    { transform: "none", filter: "none" },
+    { transform: "translateY(3px)", opacity: 0.7 },
+    { transform: "none", opacity: 1 },
   ], { duration: 180, easing: "ease-out" });
 }, { flush: "post" });
 
-// Keep animation updates local so they don't revisit the transcript's rows.
-const GLYPHS = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
-const frame = ref(0);
-// Read in `onMounted`: there is no window to ask while the transcript renders on a server.
-let still: MediaQueryList | undefined;
-let timer: ReturnType<typeof setInterval> | undefined;
-function tick() {
-  clearInterval(timer);
-  if (!still?.matches && !props.waiting) {
-    timer = setInterval(() => { frame.value = (frame.value + 1) % GLYPHS.length; }, 120);
-  }
-}
-watch(() => props.waiting, () => { if (still) tick(); });
-onMounted(() => {
-  still = matchMedia("(prefers-reduced-motion: reduce)");
-  tick();
-  still.addEventListener("change", tick);
-});
-onBeforeUnmount(() => {
-  clearInterval(timer);
-  still?.removeEventListener("change", tick);
-});
+// Only measured prompt prefill has a denominator. Other phases indicate activity, not completion.
+const measured = computed(() => !props.waiting && props.fraction !== undefined);
 
 const elapsedLabel = computed(() => {
   if (props.elapsed == null) return '';
@@ -62,11 +42,19 @@ const elapsedLabel = computed(() => {
 
 <template>
   <div class="working" :class="{ waiting }">
-    <span class="glyph" aria-hidden="true">{{ waiting ? "●" : GLYPHS[frame] }}</span>
-    <span ref="statusText" class="label" role="status">{{ label }}</span>
-    <span v-if="fraction !== undefined && !waiting" class="prefill-bar" role="progressbar" :aria-valuenow="Math.round(fraction * 100)" aria-valuemin="0" aria-valuemax="100" :aria-label="label">
-      <span class="prefill-fill" :style="{ width: `${Math.max(fraction * 100, 3)}%` }" />
+    <span class="glyph" :class="{ 'prefill-bar': measured }"
+      :role="measured ? 'progressbar' : undefined" :aria-hidden="!measured"
+      :aria-valuenow="measured ? Math.round((fraction ?? 0) * 100) : undefined"
+      :aria-label="measured ? label : undefined">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" opacity=".24" />
+        <path v-if="waiting" d="M8 7v6m4-6v6" stroke-linecap="round" />
+        <circle v-else-if="fraction !== undefined" class="prefill-fill" cx="10" cy="10" r="8" transform="rotate(-90 10 10)"
+          pathLength="100" stroke-dasharray="100" :stroke-dashoffset="100 * (1 - fraction)" />
+        <path v-else class="needle" d="M10 10l4-4M10 2a8 8 0 0 1 8 8" stroke-linecap="round" />
+      </svg>
     </span>
+    <span ref="statusText" class="label" role="status">{{ label }}</span>
     <span v-if="detail" class="metric">{{ detail }}</span>
     <span
       v-if="meta"
@@ -89,26 +77,26 @@ const elapsedLabel = computed(() => {
 <style scoped>
 .working {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--space-sm);
   margin-top: 18px;
   font-size: var(--text-md);
 }
 .glyph {
-  width: 14px;
-  text-align: center;
+  display: flex;
+  flex: none;
   color: var(--accent);
 }
 .label {
   color: var(--text);
   font-weight: 500;
 }
+.needle { transform-origin: center; }
 @media (prefers-reduced-motion: no-preference) {
-  .working:not(.waiting) .label { animation: breathe 2s ease-in-out infinite; }
-}
-@keyframes breathe {
-  50% { opacity: 0.78; }
+  .needle { animation: spin 1.6s linear infinite; }
+  .prefill-fill { transition: stroke-dashoffset var(--dur-base) var(--ease); }
+  .glyph, .label { transition: color var(--dur-base) var(--ease); }
 }
 .waiting .glyph,
 .waiting .label {
@@ -152,26 +140,5 @@ const elapsedLabel = computed(() => {
 .wrap-up:disabled {
   opacity: 0.6;
   cursor: default;
-}
-.prefill-bar {
-  position: relative;
-  display: inline-block;
-  width: 72px;
-  height: 4px;
-  align-self: center;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--border-strong);
-}
-.prefill-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width var(--dur-slow) var(--ease);
-}
-@media (prefers-reduced-motion: reduce) {
-  .glyph { visibility: hidden; }
-  .waiting .glyph { visibility: visible; }
 }
 </style>

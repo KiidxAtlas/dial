@@ -12,7 +12,8 @@ import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; rerun?: boolean; occurrence?: TextMatch }>();
+const props = defineProps<{ tool: ToolEntry; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
+const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.tool.key));
 const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
 const openDiff = showDiff;
@@ -35,6 +36,7 @@ const file = computed(() => {
  *  into the pill on the header and open with the call details. */
 const result = computed(() => {
   const t = props.tool;
+  if (interrupted.value) return 'Interrupted';
   if (t.state === "failed") return null;
   if (t.progress) return t.progress;
   if (t.changedPaths.length === 1) return t.changedPaths[0] === t.target ? null : `Updated ${t.changedPaths[0]}`;
@@ -45,10 +47,11 @@ const result = computed(() => {
 </script>
 
 <template>
-  <div class="tool" :class="[tool.state, outcome?.tone, { open }]" :data-tool="tool.key">
+  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="toggle(tool.key)">
-      <span class="status" :title="outcome?.label ?? tool.state">
-        <span v-if="tool.state === 'running'" class="spinner run-spin" />
+      <span class="status" :title="interrupted ? 'Interrupted' : outcome?.label ?? tool.state">
+        <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
+        <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
         <span v-else class="dot" />
       </span>
       <span class="label"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ tool.label }}</template></span>
@@ -120,7 +123,9 @@ const result = computed(() => {
   text-align: left;
   transition: background var(--dur-base) var(--ease);
 }
-.head:hover {
+.tool:where(.open) > .head { background: color-mix(in srgb, var(--hover) 70%, transparent); }
+.tool:where(.failed:not(.neutral)) > .head { background: color-mix(in srgb, var(--danger) 6%, transparent); }
+.tool > .head:hover {
   background: var(--hover);
 }
 .head:focus-visible {
@@ -133,11 +138,13 @@ const result = computed(() => {
   place-items: center;
   width: 16px;
   height: 16px;
+  color: var(--tone);
+  transition: color var(--dur-base) var(--ease);
 }
 .run-spin {
   width: 10px;
   height: 10px;
-  color: var(--text-muted);
+  color: var(--accent);
 }
 .dot {
   width: 7px;
@@ -174,7 +181,8 @@ const result = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 .badge.failed {
-  color: color-mix(in srgb, var(--danger) 85%, var(--text-muted));
+  color: var(--danger);
+  font-weight: 600;
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 .badge.passed {
@@ -211,7 +219,7 @@ const result = computed(() => {
   flex-direction: column;
   gap: var(--space-sm);
   margin: var(--space-xs-sm) 0 var(--space-xs-sm) var(--space-lg);
-  animation: rise var(--dur-slow) var(--ease) both;
+  animation: rise var(--dur-base) var(--ease) both;
 }
 .tool-actions {
   display: flex;
@@ -235,5 +243,8 @@ const result = computed(() => {
 }
 .facts.failed {
   color: var(--danger);
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-spin, .details { animation: none; }
 }
 </style>

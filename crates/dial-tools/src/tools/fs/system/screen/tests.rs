@@ -246,8 +246,10 @@ fn replay_timeline_preserves_overlapping_sources_and_screen_time() {
     assert_eq!(ago_label(frames[0].at, now), (3, "-0:03".into()));
     let tracks = tracks_between(&buffer, now - Duration::from_secs(3), now);
     let text = format_timeline(&tracks, now, |samples| {
-        assert!(samples.iter().all(|&sample| sample == samples[0]));
-        match samples[0] * 32768.0 {
+        // Phrases carry a little quiet padding; the sound itself must come from one track only.
+        let sound: Vec<f32> = samples.iter().copied().filter(|&s| s != 0.0).collect();
+        assert!(sound.iter().all(|&sample| sample == sound[0]));
+        match sound[0] * 32768.0 {
             8000.0 => "a mic phrase".into(),
             4000.0 => "computer playback".into(),
             _ => panic!("tracks were mixed"),
@@ -363,4 +365,217 @@ fn anonymous_speaker_ranges_keep_overlap_and_share_replay_anchors() {
             "[-0:02.0 .. -0:00.0] System audio / Speaker 2 (anchor 49000)",
         ]
     );
+}
+
+#[test]
+fn identical_frames_share_bytes_and_old_history_is_thinned() {
+    let buffer = local(120);
+    buffer.set_rate(4);
+    assert_eq!(buffer.frame_interval(), Duration::from_millis(250));
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+    // 100 s at 4 fps of a still screen, then a changed frame.
+    for i in 0..400u64 {
+        let mut f = frame(0, 50);
+        f.at = start + Duration::from_millis(i * 250);
+        buffer.push(f);
+    }
+    let state = buffer.lock();
+    let frames = &state.frames;
+    assert!(
+        frames.iter().all(|f| Arc::ptr_eq(&f.jpeg, &frames[0].jpeg)),
+        "a still screen is stored once"
+    );
+    assert_eq!(stored_bytes(frames), frames[0].jpeg.len());
+    let newest = frames.back().unwrap().at;
+    let dense = frames
+        .iter()
+        .filter(|f| newest.duration_since(f.at).unwrap() <= DENSE)
+        .count();
+    assert_eq!(dense, 241, "the last minute keeps every frame");
+    let old: Vec<_> = frames
+        .iter()
+        .filter(|f| newest.duration_since(f.at).unwrap() > DENSE)
+        .collect();
+    assert!(
+        (39..=41).contains(&old.len()),
+        "older history is about one frame a second, got {}",
+        old.len()
+    );
+    assert!(
+        old.windows(2)
+            .all(|w| w[1].at.duration_since(w[0].at).unwrap() >= THIN_GAP)
+    );
+}
+
+#[test]
+fn thinning_keeps_focus_changes() {
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+    let mut frames: VecDeque<Frame> = (0..8u64)
+        .map(|i| {
+            let mut f = frame(0, 50);
+            f.at = start + Duration::from_millis(i * 250);
+            f
+        })
+        .collect();
+    frames[2].focus = FocusContext::new(Some("Mail"), None, None);
+    frames[3].focus = frames[2].focus.clone();
+    thin(&mut frames, Some(start + Duration::from_secs(10)));
+    let kept: Vec<u128> = frames
+        .iter()
+        .map(|f| timestamp(f.at) - timestamp(start))
+        .collect();
+    // 0 kept; 500 (focus change) kept; 1000 focus back to none: kept; 1750 is 750 ms later: dropped.
+    assert_eq!(kept, vec![0, 500, 1000]);
+}
+
+#[test]
+fn pick_keeps_a_brief_change_between_even_samples() {
+    // 60 frames creeping by 4 levels each, plus one frame that is completely different.
+    let mut frames: Vec<Frame> = (0..60u64).map(|i| frame(i, (i * 4) as u8)).collect();
+    frames[37] = frame(37, 255);
+    frames[37].thumb = vec![0u8; (THUMB * THUMB) as usize].into();
+    let chosen = pick(&frames, 9);
+    assert_eq!(chosen.len(), 9);
+    assert!(
+        chosen.iter().any(|f| f.at == frames[37].at),
+        "the flash is kept"
+    );
+    assert_eq!(chosen[0].at, frames[0].at);
+    assert_eq!(chosen.last().unwrap().at, frames[59].at);
+    assert!(chosen.windows(2).all(|w| w[0].at < w[1].at));
+}
+
+#[test]
+fn changed_regions_outline_separate_areas() {
+    let before = RgbImage::from_pixel(320, 180, image::Rgb([20, 20, 20]));
+    let mut after = before.clone();
+    for y in 10..40 {
+        for x in 250..310 {
+            after.put_pixel(x, y, image::Rgb([240, 240, 240]));
+        }
+    }
+    for y in 150..160 {
+        for x in 20..60 {
+            after.put_pixel(x, y, image::Rgb([200, 30, 30]));
+        }
+    }
+    let change = changed_regions(&before, &after);
+    assert!(!change.whole);
+    assert_eq!(change.regions.len(), 2);
+    let (left, top, right, bottom) = change.regions[0];
+    assert!(left <= 250 && top <= 10 && right >= 310 && bottom >= 40);
+    let text = change.describe(320, 180);
+    assert!(
+        text.contains("top right") && text.contains("bottom left"),
+        "{text}"
+    );
+    assert_eq!(
+        changed_regions(&before, &before).describe(320, 180),
+        "no clear visible change (small or sub-pixel)"
+    );
+    let flipped = RgbImage::from_pixel(320, 180, image::Rgb([230, 230, 230]));
+    assert!(changed_regions(&before, &flipped).whole);
+}
+
+#[test]
+fn burst_view_parses() {
+    assert!(matches!(
+        view("sys://screen/burst/47250"),
+        Ok(View::Burst(47250))
+    ));
+    assert!(!crate::tools::media_read_needs_approval(
+        "sys://screen/burst/47250"
+    ));
+}
+
+#[test]
+fn phrases_keep_short_pauses_and_skip_blips() {
+    let rate = AUDIO_RATE as usize;
+    let block = rate / 10;
+    // A word, a 500 ms pause, another word; then 2 s quiet, a 100 ms click, 2 s quiet.
+    let mut clip = vec![6000i16; 8 * block];
+    clip.extend(vec![0; 5 * block]);
+    clip.extend(vec![6000; 6 * block]);
+    clip.extend(vec![0; 20 * block]);
+    clip.extend(vec![9000; block]);
+    clip.extend(vec![0; 20 * block]);
+    let end = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let chunks = audible_chunks(&clip, end, end);
+    assert_eq!(chunks.len(), 1, "one phrase; the click is not speech");
+    let chunk = &chunks[0];
+    assert_eq!(chunk.from - chunk.to, Duration::from_millis(1900));
+    // Quiet padding reaches the recognizer after the phrase (it starts at the clip's first sample).
+    assert_eq!(chunk.samples.len(), 21 * block);
+}
+
+#[test]
+fn steady_hum_is_not_speech_but_constant_talk_is() {
+    let rate = AUDIO_RATE as usize;
+    let block = rate / 10;
+    let end = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    // Hum at about -40 dBFS with one loud phrase.
+    let mut clip = vec![300i16; 30 * block];
+    clip.extend(vec![8000; 10 * block]);
+    clip.extend(vec![300; 30 * block]);
+    let chunks = audible_chunks(&clip, end, end);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].from - chunks[0].to, Duration::from_secs(1));
+    // Sound from start to end still counts.
+    let loud = vec![5000i16; 50 * block];
+    assert_eq!(audible_chunks(&loud, end, end).len(), 1);
+}
+
+#[test]
+fn transcripts_flag_stock_phrases_loops_and_echo() {
+    assert_eq!(
+        tidy_transcript("Thank you.", 0.8),
+        "(short sound; recognizer guessed \"Thank you.\", likely not speech)"
+    );
+    assert_eq!(tidy_transcript("Thank you.", 6.0), "Thank you.");
+    assert_eq!(
+        tidy_transcript(
+            "Deploy it now. Deploy it now. Deploy it now. Deploy it now.",
+            9.0
+        ),
+        "Deploy it now. (recognizer repeated this 3 more times; likely a loop)"
+    );
+    assert_eq!(
+        tidy_transcript("Yes. Yes. Okay then.", 3.0),
+        "Yes. Yes. Okay then."
+    );
+    assert!(echoes(
+        "the build failed on step three",
+        "So the build failed on step three, again."
+    ));
+    assert!(!echoes("can you hear me", "the build failed on step three"));
+    assert!(!echoes("yes", "yes"));
+}
+
+#[test]
+fn mic_echo_of_system_audio_is_labelled() {
+    let buffer = local(10);
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(50);
+    let rate = AUDIO_RATE as usize;
+    buffer.set_audio(true);
+    buffer.set_microphone(true);
+    {
+        let mut state = buffer.lock();
+        state.audio.push(&vec![4000; 2 * rate], now, 10 * rate);
+        state.microphone.push(&vec![8000; 2 * rate], now, 10 * rate);
+    }
+    let tracks = tracks_between(&buffer, now - Duration::from_secs(3), now);
+    let text = format_timeline(&tracks, now, |samples| {
+        if samples.iter().any(|&s| s * 32768.0 == 8000.0) {
+            "the meeting starts at noon".into()
+        } else {
+            "The meeting starts at noon.".into()
+        }
+    });
+    let mic = text.lines().find(|l| l.contains("Your mic")).unwrap();
+    assert!(
+        mic.contains("likely the speakers' sound picked up by the mic"),
+        "{mic}"
+    );
+    let system = text.lines().find(|l| l.contains("System audio (")).unwrap();
+    assert!(!system.contains("picked up"), "{system}");
 }

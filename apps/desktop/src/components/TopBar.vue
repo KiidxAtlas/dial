@@ -85,7 +85,7 @@ function more(event: MouseEvent) {
     />
     <button v-else-if="session" class="title" title="Rename, pin, export and more" @click="more">
       <Icon class="title-icon" name="chat" :size="15" />
-      <span class="truncate" :title="snap.title">{{ snap.title }}</span>
+      <span :key="session.id" class="truncate session-name" :title="snap.title">{{ snap.title }}</span>
       <Icon name="chevronDown" :size="13" />
     </button>
     <h1 v-else class="truncate" data-tauri-drag-region :title="snap.title">{{ snap.title }}</h1>
@@ -220,6 +220,16 @@ h1 {
 .title:hover svg {
   opacity: 1;
 }
+.session-name, .working, .plan-chip {
+  animation: bar-in var(--dur-base) var(--ease);
+}
+@keyframes bar-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+.plan-chip, .identity-chip, .working {
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
 .rename {
   width: min(420px, 50%);
   height: 30px;
@@ -251,6 +261,7 @@ h1 {
   padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -316,7 +327,7 @@ h1 {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 1.8s var(--ease-in-out) infinite;
 }
 .type-name {
   display: flex;

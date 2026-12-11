@@ -1314,7 +1314,6 @@ fn main() -> anyhow::Result<()> {
             terminal.backend().buffer(),
             light,
         );
-        models.set_laya_checkpoint(Some("/synthetic/laya-checkpoint".into()));
         let decision = dial_llm::llm::model_config::ROLES
             .iter()
             .position(|(role, _)| *role == "decision")

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Decision, OpenSnapshot } from "../types";
 import { desktopVoiceSetup, engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
@@ -197,14 +197,25 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
-/** Screen replay: shown only while the engine records; the button attaches the replay. */
-const replayOn = computed(() => !!replayStatus.value[props.snap.workspace.root]?.recording);
+const replay = computed(() => props.snap.connection.state === "live"
+  ? replayStatus.value[props.snap.workspace.root] : undefined);
+const replayHintId = useId();
+const replayHintDismissed = ref(false);
+function revealReplayHint() {
+  replayHintDismissed.value = false;
+  void refreshReplay(props.snap.workspace.root);
+}
+function replayAudioStatus(enabled?: boolean, error?: string | null, seconds?: number) {
+  if (!enabled) return "Off";
+  if (error) return "Unavailable";
+  return seconds ? "Available" : "Waiting for audio";
+}
 watch(() => [props.snap.connection.state, props.snap.workspace.root, props.snap.turnRunning] as const, ([state, root]) => {
   if (state === "live" && root) void refreshReplay(root);
 }, { immediate: true });
 const savingReplay = ref(false);
 async function saveReplay() {
-  if (savingReplay.value) return;
+  if (!replay.value?.recording || savingReplay.value) return;
   savingReplay.value = true;
   try {
     await lookBack(draft.value, props.snap.workspace.root);
@@ -257,18 +268,33 @@ const caption = computed(() => {
 /** The engine is down: the composer looks unavailable. */
 const offline = computed(() => props.snap.connection.state === "failed" || props.snap.connection.state === "ended");
 
-function resize() {
-  const el = input.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${Math.min(el.scrollHeight, Math.max(220, Math.round(window.innerHeight * 0.4)))}px`;
+// Native field sizing follows wraps (including pane resizes) without a synchronous
+// layout on every keystroke. Older webviews still need a measured height.
+if (!globalThis.CSS?.supports?.('field-sizing', 'content')) {
+  function resize() {
+    const el = input.value;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`; // The CSS max-height caps this even as the window resizes.
+  }
+  watch([() => draft.value.text, () => !!approval.value], resize, { flush: 'post' });
+  let observer: ResizeObserver | undefined;
+  onMounted(() => {
+    resize();
+    if (!input.value || typeof ResizeObserver === 'undefined') return;
+    let width: number | undefined;
+    observer = new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      resize();
+    });
+    observer.observe(input.value);
+  });
+  onUnmounted(() => observer?.disconnect());
 }
 
 function focus() {
-  nextTick(() => {
-    input.value?.focus();
-    resize();
-  });
+  nextTick(() => input.value?.focus());
 }
 
 function runCommand(command: SlashCommand) {
@@ -589,11 +615,7 @@ watch(() => approval.value?.approvalId, (id, was) => {
   if (active instanceof HTMLElement && active.isContentEditable) return;
   void nextTick(() => allowButton.value?.focus({ preventScroll: true }));
 });
-// While a request waits the empty prompt box shrinks to one line, so the request and the
-// conversation keep the room; it grows back as soon as there's text or the request is answered.
-watch(() => !!approval.value, () => nextTick(resize));
-
-watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; nextTick(resize); });
+watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; });
 watch(() => ui.focusComposer, focus);
 onMounted(focus);
 </script>
@@ -693,7 +715,8 @@ onMounted(focus);
           </button>
           <div class="slash-foot"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> insert <kbd>Esc</kbd> dismiss</div>
         </div>
-        <div v-if="draft.attachments.length" class="thumbs" @click.stop>
+        <TransitionGroup tag="div" name="attachment" class="thumbs" :key="JSON.stringify([snap.workspace.root, snap.sessionId])"
+          @click.stop @before-leave="(el: Element) => el.setAttribute('inert', '')">
           <div v-for="a in draft.attachments" :key="a.key" class="thumb" :class="{ 'file-chip': !a.url }" :title="`${a.name} · ${attachmentHelp}`">
             <button v-if="a.url" class="preview-thumb" :aria-label="`Preview ${a.name}`" :title="`Preview ${a.name}`" @click="viewAttachment({ name: a.name, url: a.url! })">
               <img :src="a.url" alt="" />
@@ -703,7 +726,7 @@ onMounted(focus);
               <Icon name="cross" :size="11" />
             </button>
           </div>
-        </div>
+        </TransitionGroup>
         <div v-if="mediaAttached.length" class="media-missing" :role="mediaMissing.length ? 'status' : undefined" @click.stop>
           <template v-if="!mediaNative && mediaMissing.some((t) => t.id === 'ffmpeg')">
             <Icon name="help" :size="13" />
@@ -769,17 +792,23 @@ onMounted(focus);
             :local="snap.model?.local ?? false"
             @compact="engine.compact(snap)"
           />
-          <button
-            v-if="replayOn && snap.connection.state === 'live'"
-            type="button"
-            class="attach replay"
-            aria-label="Attach screen replay"
-            :disabled="savingReplay"
-            title="Attach the screen replay: what was on your screen over the last few minutes"
-            @click="saveReplay"
-          >
-            <Icon name="replay" :size="16" />
-          </button>
+          <div v-if="replay?.enabled" class="replay-control" :class="{ dismissed: replayHintDismissed }"
+            @mouseenter="revealReplayHint" @focusin="revealReplayHint">
+            <button type="button" class="attach replay" aria-label="Attach screen replay"
+              :aria-describedby="replayHintId" :aria-disabled="!replay.recording || savingReplay"
+              @click="saveReplay" @keydown.esc.stop="replayHintDismissed = true">
+              <Icon name="replay" :size="16" />
+            </button>
+            <div :id="replayHintId" class="replay-hint" role="tooltip">
+              <strong>Screen replay is on</strong>
+              <ul>
+                <li>Screen history: {{ replay.error ? 'Unavailable' : replay.frames ? 'Available' : 'Waiting for frames' }}</li>
+                <li>System audio: {{ replayAudioStatus(replay.audio, replay.audio_error, replay.audio_secs) }}</li>
+                <li>Microphone: {{ replayAudioStatus(replay.microphone, replay.microphone_error, replay.microphone_secs) }}</li>
+              </ul>
+              <span v-if="replay.recording">Click to attach the replay.</span>
+            </div>
+          </div>
           <button
             v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
@@ -1004,14 +1033,11 @@ onMounted(focus);
   cursor: text;
   transition:
     border-color var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease);
+    opacity var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
 }
 .composer.offline {
   opacity: 0.6;
-  border-style: dashed;
-}
-.composer.dropping {
-  border-color: var(--accent);
   border-style: dashed;
 }
 .drop-hint {
@@ -1035,6 +1061,14 @@ onMounted(focus);
   margin-bottom: var(--space-sm-md);
   cursor: default;
 }
+.thumbs:empty { display: none; }
+.attachment-enter-active,
+.attachment-leave-active {
+  transition: transform var(--dur-base) var(--ease), opacity var(--dur-base) var(--ease);
+}
+.attachment-leave-active { transition-duration: var(--dur-fast); }
+.attachment-enter-from,
+.attachment-leave-to { opacity: 0; transform: translateY(4px) scale(.95); }
 .thumb {
   position: relative;
   width: 56px;
@@ -1086,14 +1120,15 @@ onMounted(focus);
   border: 1px solid var(--border-strong);
   color: var(--text-muted);
   opacity: 0.75;
-  transition: opacity var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .thumb:hover .remove,
 .remove:focus-visible {
   opacity: 1;
 }
 .remove:hover {
-  color: var(--text);
+  color: var(--danger);
+  transform: scale(1.1);
 }
 .attach {
   display: grid;
@@ -1113,6 +1148,31 @@ onMounted(focus);
 .attach:disabled {
   opacity: 0.4;
 }
+.replay-control { position: relative; }
+.replay-control .replay {
+  color: var(--warning);
+  background: rgb(255 204 82 / 12%);
+  box-shadow: 0 0 10px rgb(255 204 82 / 30%);
+}
+.replay-control .replay:hover { background: rgb(255 204 82 / 22%); }
+.replay[aria-disabled="true"] { cursor: default; }
+.replay-hint {
+  visibility: hidden;
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 15;
+  width: max-content;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+.replay-control:not(.dismissed):is(:hover, :focus-within) .replay-hint { visibility: visible; }
+.replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
+.replay-hint span { color: var(--text-muted); }
 /* Voice and read-aloud match the other toolbar controls (28px, square); only Send is round. */
 .mic, .speech-toggle {
   margin-right: var(--space-xs);
@@ -1244,7 +1304,17 @@ onMounted(focus);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .composer:focus-within {
-  border-color: var(--composer-focus);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--composer-focus));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.composer.dropping {
+  border-color: var(--accent);
+  border-style: dashed;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+@supports (field-sizing: content) {
+  textarea { field-sizing: content; min-height: 2lh; }
+  textarea[rows="1"] { min-height: 1lh; }
 }
 textarea {
   display: block;
@@ -1256,6 +1326,7 @@ textarea {
   resize: none;
   background: none;
   color: var(--text);
+  caret-color: var(--accent);
   font: 14.5px/1.55 var(--font-ui);
 }
 textarea::placeholder {
@@ -1285,11 +1356,22 @@ textarea::placeholder {
   color: var(--on-accent);
   transition:
     background var(--dur-fast) var(--ease),
-    opacity var(--dur-fast) var(--ease),
-    transform 90ms var(--ease);
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 .send.labeled { width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); }
 .split { display: inline-flex; gap: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .split, .keyhint, .drop-hint, .queue, .slash[aria-label] { animation: reveal var(--dur-base) var(--ease); }
+  .split { transform-origin: right center; }
+  .send:not(.labeled, .caret) > svg { animation: action-in var(--dur-base) var(--ease); }
+}
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(3px) scale(.99); }
+}
+@keyframes action-in {
+  from { opacity: .25; transform: scale(.65); }
+}
 .split .send.labeled { border-radius: var(--radius-md) 0 0 var(--radius-md); }
 .split .send.caret { width: 22px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .send:active:not(:disabled) {
@@ -1307,8 +1389,8 @@ textarea::placeholder {
   background: var(--text);
   color: var(--bg);
 }
-.send.stop:hover {
-  background: var(--text-strong);
+.send.stop:hover:not(:disabled) {
+  background: var(--danger);
 }
 /* Status under the composer. Over a background it sits on a soft glass pill so it stays legible
  * on a busy picture; on a plain window the pill is invisible. */
@@ -1343,6 +1425,7 @@ textarea::placeholder {
     opacity var(--dur-base) var(--ease),
     transform var(--dur-base) var(--ease);
 }
+.pop-leave-active { pointer-events: none; transition-duration: var(--dur-fast); }
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;

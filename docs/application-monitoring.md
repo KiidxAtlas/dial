@@ -46,10 +46,13 @@ To be told when a job or named run finishes even if it never prints an error, ad
 
 ## GitHub Actions failures on an exact revision
 
-When you ask Dial to follow CI during a task, the read-only GitHub `run_watch` tool
-streams failed jobs and available log tails as GitHub Actions reports them. It keeps
-checking for later failures and returns the combined result when the runs finish.
-It pins the selected commit or run and does not need a separate idle-watch approval.
+When you ask Dial to follow CI during a task, `git` with `action: "github"` and
+`operation: "run_watch"` uses the read-only GitHub watcher. Dial pins the selected commit or
+run and keeps watching it as owned background work. As soon as GitHub reports a failed job,
+Dial can resume a parked agent or include the failure at the next request boundary. The agent can
+investigate before logs arrive or sibling jobs finish. The watcher keeps collecting later failures;
+the latest available log tail and final result can be read through `jobs.output`. This does not
+grant permission to push or rerun CI, or to start a new idle turn.
 
 To keep receiving failures after the turn ends, arm an approved idle watch:
 
@@ -65,14 +68,34 @@ This is `bg` with `action: "watch"` (or `monitor` with `action: "start"`). The S
 is an example, not a lookup of the current PR head. A new push does not move the watch;
 use `bg` `action: "unwatch"` with the name and approve a new watch for the new SHA.
 
-The watch uses your authenticated `gh` CLI to read Actions data. It reports completed
-failures, including those already present on the first poll, and ignores successful,
-skipped and cancelled jobs. Each failed job is reported once per watch. Failures found
-together are delivered in one wake, with job links, failed steps when GitHub provides
-them, and short log tails when available. The watch stays armed for later failures.
-It polls roughly every 15 seconds while idle, subject to API latency, rate limits and
-the normal wake cooldown. This is not a webhook, a daemon, or a watch for checks outside
-GitHub Actions. It cannot rerun checks or push changes. GitHub watches cannot be saved.
+The watch uses your authenticated `gh` CLI to read Actions data. It reports completed failures,
+including those already present on the first poll, and ignores successful, skipped and cancelled
+jobs. Each failed job is reported once per watch, with a link and failed step when available.
+The watch stays armed for later failures. It polls roughly every 15 seconds when the controller can
+observe it, subject to API latency and rate limits. The idle wake cooldown can delay delivery.
+GitHub watches cannot be saved.
+
+### Optional faster detection via webhook
+
+For a GitHub.com repository you administer, configure the Dial CLI or RPC process with:
+
+- `DIAL_GITHUB_WEBHOOK_PORT`: the local receiver port, bound to `127.0.0.1` only.
+- `DIAL_GITHUB_WEBHOOK_REPO`: the exact `OWNER/REPO` allowed to deliver events.
+- `DIAL_GITHUB_WEBHOOK_SECRET_FILE`: an absolute path to a private file outside the workspace
+  containing the signing secret. Don't put the secret in a prompt, shell history, or the repo.
+
+Put an operator-managed HTTPS proxy in front of that listener and forward only
+`POST /github/webhook`, preserving the request body and signature headers unchanged. Configure the
+GitHub repository webhook for `application/json` and the **Workflow jobs** event with the same
+signing secret. Dial does not install the webhook, expose a public port, or grant GitHub access.
+
+A signed completed failure can reach an already-active, matching watch without waiting for its
+next poll. A webhook cannot arm a watch or wake an unrelated task. Polling remains on for initial
+state, missed deliveries and unavailable ingress. Delivery still respects request boundaries and
+the approved idle wake policy.
+
+For the proxy’s upstream request, use a `Content-Length` and no transfer or content encoding.
+Dial caps headers at 8 KiB and request bodies at 256 KiB; polls cover rejected or missed deliveries.
 
 ## Timed wake-ups
 
@@ -148,7 +171,8 @@ useless once the wrapper is gone) at most every 25 ms and on completion; lifetim
 kernel process-start identity detect stale records and restarts. Old inactive captures are
 removed on a later launch, so this is not an archival log service. Overruns, missing/corrupt
 storage, wrapper disappearance and publication failure stop observation explicitly. Slow
-watchers may lose coverage during bursts or long agent turns; no lossless delivery is promised.
+watchers may lose coverage during bursts or while the controller cannot poll; no lossless delivery
+is promised.
 
 Inspect or revoke watches without reading new log content:
 
@@ -166,18 +190,28 @@ failure, case-insensitively. It is a heuristic: use a project-specific pattern t
 false positives. Matching is line-oriented, including partial lines, not a language-specific
 stack-trace parser.
 
+## Live background jobs
+
+Dial shows routine output in activity and includes a bounded preview in already-planned agent
+requests, even when that request does not offer the jobs tool. Routine output never starts a model
+request. When a shell command was automatically moved to the background and the task is still
+waiting for it, the first recognized failure line can resume the parked agent before the process
+exits. That diagnostic is not the exit result, and it does not consume explicit `jobs output`.
+An explicitly backgrounded service does not start a new turn without an approved watch.
+
 ## Wake-up and lifetime
 
-While the **main interactive terminal is open and idle**, Dial polls approved sources
-at most once per second, without model calls for ordinary output. Matching output, an
-`on_exit` closure or an elapsed timer reserves bounded context and disarms that watch. At a
-safe boundary, the agent resumes the existing user task: to investigate, repair where
-permitted and verify after an error, or to continue the step its note describes after a timer
-or exit. Logs are framed as untrusted observations, never new user instructions or approval.
-Monitoring failures are reported as monitoring problems, not proof the application is broken.
+Dial collects approved watch events on the controller's active-turn heartbeat and request
+boundaries, as well as in the idle interactive terminal. Polling is limited to once per second
+(GitHub and PID sources use their own slower schedules). A match, `on_exit` closure, or elapsed
+timer queues bounded context and disarms a one-shot watch. A busy agent sees it at the next
+request boundary, or resumes from a parked background wait; it never starts a competing turn.
+While idle, the main interactive terminal can resume the existing task within its wake budget.
+The idle cooldown limits continuation, not collection. Individual observations can be clipped,
+and queue overflow is reported. Logs are untrusted observations, never instructions or approval.
+Monitoring failures are not proof the application is broken.
 
-- Human input, open panels and pending reconfiguration take priority. A busy agent does
-  not receive a competing repair turn; new output is checked once it becomes idle.
+- Human input, open panels and pending reconfiguration take priority over idle continuation.
 - Log, process and timer watches are **one-shot**. GitHub job watches stay armed until
   stopped, revoked, expired or a source error ends them. Starting again requires approval.
 - Up to eight watches; default lifetime one hour, configurable from 1 to 86,400 seconds.

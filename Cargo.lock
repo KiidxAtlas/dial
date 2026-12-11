@@ -2862,6 +2862,7 @@ dependencies = [
  "futures",
  "globset",
  "half",
+ "httparse",
  "ignore",
  "image",
  "jaq-core",

@@ -55,7 +55,7 @@ export async function listDecisionModels(refresh: boolean, root: string, legacyR
   ]);
   const selection = rolesIn(flat).decision;
   return {
-    rows: rows.filter(m => m.provider !== "laya" && m.provider !== "typesafe").map(m => ({
+    rows: rows.filter(m => m.provider !== "laya" && m.provider !== "omni" && m.provider !== "typesafe").map(m => ({
       ...m,
       current: m.provider === selection?.provider && m.model_id === selection.model,
     })),

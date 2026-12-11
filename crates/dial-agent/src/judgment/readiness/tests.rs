@@ -9,7 +9,7 @@ fn decision_probe_accepts_only_listed_choices_and_keeps_steering_separate() {
     ] {
         for (provider, steer) in [
             (typesafe::PROVIDER, false),
-            (laya::PROVIDER, true),
+            (crate::config::omni::PROVIDER, true),
             ("openai", true),
         ] {
             let result = choice_readiness(reply, capabilities(provider));
@@ -25,7 +25,7 @@ fn decision_probe_accepts_only_listed_choices_and_keeps_steering_separate() {
 }
 
 #[test]
-fn laya_verification_probes_the_selected_service_even_with_a_cached_choice() {
+fn omni_verification_probes_the_selected_service_even_with_a_cached_choice() {
     use super::super::{cache, key_for, now_secs};
     use crate::config::paths::Layout;
     use crate::llm::{fake, model_config::ModelSelection};
@@ -39,13 +39,9 @@ fn laya_verification_probes_the_selected_service_even_with_a_cached_choice() {
         state_dir: home.path().to_path_buf(),
     };
     let cache = cache::Cache::open(&cache::default_path(home.path()).unwrap(), 60, 10).unwrap();
-    cache
-        .put(&key_for("laya:/fixture", &QUESTION), "blue", now_secs())
-        .unwrap();
-    let health = json!({"service":"dial-laya","protocol":1,"status":"ok","busy":false,"checkpoint":"/fixture","device":"cpu"});
-    let entry = ModelEntry {
-        selection: ModelSelection::new(laya::PROVIDER, laya::JUDGE_MODEL),
-        label: "Laya".into(),
+    let mut entry = ModelEntry {
+        selection: ModelSelection::new(crate::config::omni::PROVIDER, crate::config::omni::MODEL),
+        label: "Omni".into(),
         source: "decision".into(),
         available: true,
         metadata: Default::default(),
@@ -54,17 +50,26 @@ fn laya_verification_probes_the_selected_service_even_with_a_cached_choice() {
         ("blue", ReadinessState::Ready),
         ("invalid", ReadinessState::Unverified),
     ] {
-        let service = fake::serve(vec![
-            fake::json(200, &health),
-            fake::json(200, &json!({"answers":{"choice":{"choice":choice}}})),
-        ]);
+        let service = fake::serve(vec![fake::json(
+            200,
+            &json!({"answers":{"choice":{"choice":choice}}}),
+        )]);
         let main = fake::serve(vec![]);
         let mut config: Config = serde_json::from_value(json!({
             "provider":"lm-studio", "model":"main", "endpoint":{"base_url": format!("{}/v1", main.url)},
         })).unwrap();
         config.user_dir = home.path().to_path_buf();
-        config.laya.endpoint = service.url.clone();
-        config.laya.checkpoint = Some("/fixture".into());
+        entry.selection.base_url = Some(service.url.clone());
+        config
+            .model_roles
+            .insert("decision".into(), entry.selection.clone());
+        cache
+            .put(
+                &key_for(&super::super::omni_identity(&config).unwrap(), &QUESTION),
+                "blue",
+                now_secs(),
+            )
+            .unwrap();
         let readiness = verify_decision_role(&VerifyContext {
             role: Role::Decision,
             entry: &entry,
@@ -74,8 +79,8 @@ fn laya_verification_probes_the_selected_service_even_with_a_cached_choice() {
         });
         assert_eq!(readiness.state, expected, "{readiness:?}");
         let requests = service.requests();
-        assert_eq!(requests.len(), 2);
-        assert!(fake::request_line(&requests[1]).starts_with("POST /v1/predict"));
+        assert_eq!(requests.len(), 1);
+        assert!(fake::request_line(&requests[0]).starts_with("POST /v1/systemone"));
         assert!(main.requests().is_empty());
     }
 }

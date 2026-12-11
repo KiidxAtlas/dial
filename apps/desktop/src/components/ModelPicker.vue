@@ -593,6 +593,11 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   background: var(--hover);
   color: var(--text);
 }
+.trigger[aria-expanded="true"] { background: var(--active); color: var(--text); }
+.trigger > :deep(svg:last-child) { transition: transform var(--dur-base) var(--ease); }
+.trigger[aria-expanded="true"] > :deep(svg:last-child) {
+  transform: rotate(180deg);
+}
 .trigger:disabled {
   opacity: 0.5;
 }
@@ -648,6 +653,15 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   overscroll-behavior: contain;
 }
 .menu::backdrop { background: var(--scrim, rgb(14 20 17 / 40%)); }
+@media (prefers-reduced-motion: no-preference) {
+  .menu[open] { animation: picker-in var(--dur-base) var(--ease); }
+  .menu[open]::backdrop { animation: fade-in var(--dur-base) var(--ease); }
+  .voice-page, .modes-list { animation: fade-in var(--dur-fast) var(--ease); }
+}
+@keyframes picker-in {
+  from { opacity: 0; transform: translateY(5px) scale(.99); }
+}
+@keyframes fade-in { from { opacity: 0; } }
 .menu > * { flex: none; }
 .menu > .modes-list { flex: 0 1 auto; }
 .voice-page { padding: var(--space-md); }
@@ -666,6 +680,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--text-faint);
+  transition: border-color var(--dur-fast) var(--ease);
 }
 .search:focus-within { border-color: var(--focus-border); }
 .search input {
@@ -831,6 +846,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
   text-align: left;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .row.active {
   background: var(--hover);

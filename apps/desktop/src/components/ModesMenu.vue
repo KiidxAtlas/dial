@@ -90,6 +90,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   text-align: left;
+  transition: background-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 .row:hover:not(:disabled) {
   background: var(--hover);
@@ -117,7 +118,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
   height: 16px;
   border-radius: 999px;
   background: var(--border-strong);
-  transition: background var(--dur-base) var(--ease);
+  transition: background var(--dur-base) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 .switch i {
   position: absolute;
@@ -127,12 +128,13 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
   height: 12px;
   border-radius: 50%;
   background: var(--text);
-  transition: transform var(--dur-base) var(--ease);
+  transition: transform var(--dur-base) var(--ease-in-out), background-color var(--dur-base) var(--ease);
 }
 .switch.on {
   background: var(--accent);
 }
 .switch.on i {
+  background: var(--on-accent);
   transform: translateX(12px);
 }
 .switch.busy {

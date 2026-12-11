@@ -234,7 +234,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Local worker",
         "Compute locks",
-        "Coordinate background training and maintenance with sessions. Sessions with local models share compute and never wait on each other; background work waits for them and yields to coding. Turn off to run background work concurrently; it may exhaust RAM/GPU memory. Pause and stop controls still apply. Laya never requires this lock.",
+        "Coordinate background training and maintenance with sessions. Sessions with local models share compute and never wait on each other; background work waits for them and yields to coding. Turn off to run background work concurrently; it may exhaust RAM/GPU memory. Pause and stop controls still apply. The external Omni service never requires this lock.",
         Kind::Bool,
     ),
     field!(
@@ -291,7 +291,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Laya",
         "Decision advice",
-        "Use Dial's independent typed-decision service to suggest a retrieval scope before each prompt. Advisory only; does not write summaries or certify tests. /laya status shows checkpoint and results.",
+        "Retired. Select d1-Omni-2B under Roles → Decision for local retrieval advice.",
         Kind::Bool,
         true
     ),
@@ -301,7 +301,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Laya",
         "Start managed service",
-        "Start Dial's installed service when its local port is stopped. Reuse ready/loading Dial services. The managed service shuts down after inactivity.",
+        "Retired. Start the Omni service explicitly with dial omni start.",
         Kind::Bool,
         true
     ),
@@ -311,7 +311,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Laya",
         "Local service",
-        "Dial Laya endpoint, including port. Default port 8002 is separate from other applications. Requires a Dial service identity.",
+        "Retired. Omni uses the loopback URL of the Decision role instead.",
         Kind::Text,
         true
     ),
@@ -321,7 +321,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Laya",
         "Request timeout (s)",
-        "Local service request deadline. 0 means unlimited; cancellation remains available.",
+        "Retired. Does not control Omni timeouts.",
         Kind::Int {
             min: 0,
             max: 86400,
@@ -334,7 +334,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Laya",
         "Decision checkpoint",
-        "Optional local path or Hugging Face repository for the Laya service. Delete uses the installed checkpoint; the decision role selects Laya or a chat backend independently.",
+        "Retired. Legacy checkpoints are not loaded by Omni.",
         Kind::Text
     ),
     field!(

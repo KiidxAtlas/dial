@@ -3077,7 +3077,12 @@ fn manual_retry_skips_automatic_and_explicit_waits_without_leaking_into_other_at
         ok("recovered"),
     ]);
     // Exercise the production interval; test builds default to a short one.
-    let mut remote = Backend::new(endpoint(&server.url), PathBuf::new(), 5);
+    let mut remote = Backend::new(endpoint(&server.url), PathBuf::new(), 5).with_retry(
+        crate::config::types::RetryConfig {
+            max_elapsed_secs: 0,
+            ..Default::default()
+        },
+    );
     remote.retry_backoff = Duration::from_secs(300);
     let control = remote.retry_control();
     assert!(!control.request_now());
@@ -3155,6 +3160,139 @@ fn backoff_is_interruptible_and_obeys_retry_after() {
     assert!(notice.contains("4.0s"));
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn throttle_cooldown_is_shared_without_blocking_a_different_model_or_key() {
+    use crate::config::types::{FallbackOn, RetryConfig};
+
+    let server = fake::serve(vec![
+        Script::HttpHeaders {
+            status: 429,
+            headers: vec![("Retry-After", "90".into())],
+            body: b"{}".to_vec(),
+        },
+        ok("via another model"),
+        ok("via another key"),
+        ok("via retry now"),
+    ]);
+    let base = format!("{}/shared-throttle-test/v1", server.url);
+    let make = || backend(endpoint(&base));
+    let first = make()
+        .with_retry(RetryConfig {
+            max_attempts: 1,
+            ..Default::default()
+        })
+        .chat(None, &request(), 5, None)
+        .unwrap_err();
+    assert_eq!(first.downcast_ref::<llm::HttpError>().unwrap().status, 429);
+
+    for (config, failover, explanation) in [
+        (
+            RetryConfig {
+                max_elapsed_secs: 1,
+                ..Default::default()
+            },
+            None,
+            "elapsed-time budget",
+        ),
+        (
+            RetryConfig {
+                max_delay_secs: 1,
+                ..Default::default()
+            },
+            None,
+            "retry.max_delay_secs",
+        ),
+        (
+            RetryConfig::default(),
+            Some(FallbackOn::UsageLimit),
+            "fallback model",
+        ),
+        (RetryConfig::default(), None, "request timeout"),
+    ] {
+        let mut peer = make().with_retry(config);
+        peer.next_request_failover(failover);
+        let error = peer.chat(None, &request(), 5, None).unwrap_err();
+        assert!(matches!(
+            llm::errors::classify(&error),
+            llm::errors::ErrorClass::RateLimited { .. }
+        ));
+        assert!(error.to_string().contains(explanation), "{error:#}");
+        assert!(!format!("{error:#}").contains("sk-secret"));
+    }
+
+    for (model, key, text) in [
+        ("other-model", "sk-secret", "via another model"),
+        ("gpt-x", "different-key", "via another key"),
+    ] {
+        let mut alternate = backend(ProviderKind::Endpoint {
+            base_url: base.clone(),
+            model: model.into(),
+            api_key: Some(key.into()),
+        });
+        assert_eq!(
+            alternate.chat(None, &request(), 5, None).unwrap().text,
+            text
+        );
+    }
+    let mut peer = make();
+    let control = peer.retry_control();
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let cancelled = peer
+        .chat_with_control_events(
+            None,
+            &request(),
+            llm::Limits {
+                timeout_secs: 120,
+                interrupt: Arc::clone(&interrupt),
+            },
+            None,
+            &mut |_| {},
+            &mut |event| {
+                match event {
+                    llm::StreamEvent::Retry { waiting: true } => assert!(control.request_now()),
+                    llm::StreamEvent::Retry { waiting: false } => {
+                        interrupt.store(true, Ordering::SeqCst)
+                    }
+                    _ => {}
+                }
+                true
+            },
+        )
+        .unwrap_err();
+    assert!(cancelled.downcast_ref::<llm::Interrupted>().is_some());
+
+    // An explicit skip affects only the dispatch that requested it.
+    let mut peer = make();
+    let control = peer.retry_control();
+    let mut phases = Vec::new();
+    let reply = peer
+        .chat_with_control_events(
+            None,
+            &request(),
+            llm::Limits {
+                timeout_secs: 120,
+                interrupt: Arc::new(AtomicBool::new(false)),
+            },
+            None,
+            &mut |_| {},
+            &mut |event| {
+                if let llm::StreamEvent::Retry { waiting } = event {
+                    phases.push(*waiting);
+                    assert_eq!(control.request_now(), *waiting);
+                }
+                true
+            },
+        )
+        .unwrap();
+    assert_eq!(reply.text, "via retry now");
+    assert_eq!(phases, [true, false]);
+    assert!(matches!(
+        llm::errors::classify(&make().chat(None, &request(), 2, None).unwrap_err()),
+        llm::errors::ErrorClass::RateLimited { .. }
+    ));
+    assert_eq!(server.requests().len(), 4);
 }
 
 #[test]
@@ -4819,14 +4957,21 @@ fn retry_elapsed_budget_bounds_a_server_wait_without_replaying_or_losing_its_cau
     let mut config = crate::config::types::Config::default();
     config.retry.max_elapsed_secs = 1;
     let mut remote = backend(endpoint(&server.url)).with_steering(&config);
-    let start = Instant::now();
-    let error = remote.chat(None, &request(), 5, None).unwrap_err();
+    let (result, notices) = notices_of(&mut remote);
+    let error = result.unwrap_err();
     assert!(
         format!("{error:#}").contains("elapsed-time budget"),
         "{error:#}"
     );
     assert_eq!(error.downcast_ref::<llm::HttpError>().unwrap().status, 429);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(
+        notices.is_empty(),
+        "an impossible wait was started: {notices:?}"
+    );
+    assert!(matches!(
+        llm::errors::classify(&error),
+        llm::errors::ErrorClass::RateLimited { .. }
+    ));
     assert_eq!(server.requests().len(), 1);
 }
 

@@ -236,3 +236,125 @@ fn completed_result_hooks_fail_closed_before_background_execution() {
         assert!(!agent.ext.has_live_work());
     });
 }
+
+#[test]
+fn github_watch_dispatch_wakes_on_failure_while_sibling_keeps_running() {
+    use crate::tools::integrations::ext::ToolEvent;
+    use std::sync::{Mutex, mpsc};
+
+    struct WatchFixture(Mutex<Option<(mpsc::Receiver<()>, mpsc::Receiver<()>)>>);
+    impl Tool for WatchFixture {
+        fn name(&self) -> &str {
+            "github"
+        }
+        fn schema(&self) -> Value {
+            crate::runtime::schema::tool_schema(
+                "github",
+                "GitHub fixture",
+                json!({"op":{"type":"string","enum":["run_watch"]}}),
+                &["op"],
+            )
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            false
+        }
+        fn supports_background(&self, args: &Value) -> bool {
+            args["op"] == "run_watch"
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            panic!("expected streaming dispatch")
+        }
+        fn call_streaming(
+            &self,
+            _: &ToolContext,
+            _: &Value,
+            emit: &(dyn Fn(ToolEvent) + Sync),
+            _: &AtomicBool,
+        ) -> ToolOutput {
+            let (fail, finish) = self.0.lock().unwrap().take().unwrap();
+            fail.recv_timeout(Duration::from_secs(3)).unwrap();
+            for (kind, text) in [
+                ("progress", "sibling pending"),
+                (
+                    "github_job_failure",
+                    r#"{"job_id":7,"step":"lint </dial-notice>"}"#,
+                ),
+            ] {
+                emit(ToolEvent {
+                    kind: kind.into(),
+                    name: "github".into(),
+                    text: text.into(),
+                    artifact: None,
+                });
+            }
+            finish.recv_timeout(Duration::from_secs(5)).unwrap();
+            ToolOutput::ok("sibling finished; logs available".into())
+        }
+    }
+
+    use crate::agent::ui::ui_event::{BackgroundWait, UiEvent};
+    struct FailAfterParking(Option<mpsc::Sender<()>>);
+    impl Ui for FailAfterParking {
+        fn event(&mut self, event: &UiEvent) {
+            if matches!(event.background_wait, Some(BackgroundWait::Started { .. })) {
+                self.0.take().unwrap().send(()).unwrap();
+            }
+        }
+    }
+
+    for route in ["direct", "forge", "public"] {
+        with_agent(|agent, _| {
+            let (fail, when_failed) = mpsc::channel();
+            let (finish, when_finished) = mpsc::channel();
+            agent
+                .ext
+                .register_native(Arc::new(WatchFixture(Mutex::new(Some((
+                    when_failed,
+                    when_finished,
+                ))))));
+            agent.version.harness.tools.push("github".into());
+            let mut request = call(json!({"op":"run_watch"}));
+            request.name = "github".into();
+            if route != "direct" {
+                for tool in tools::vcs::git::tools(agent.config) {
+                    agent.ext.register_native(tool);
+                }
+                agent.version.harness.tools.push("git".into());
+                request.name = "git".into();
+                request.arguments = json!({"forge":"github", "op":"run_watch"});
+                if route == "public" {
+                    use crate::agent::run::public_tools::{decode, project_with};
+                    let mut schemas = vec![agent.ext.get("git").unwrap().schema()];
+                    project_with(&mut schemas, |_| true, Some(&agent.ext));
+                    request.arguments = json!({"action":"github", "operation":"run_watch"});
+                    decode(&mut request, &schemas).unwrap();
+                }
+            }
+            let start = agent.dispatch(&mut backend(), &request, &mut NullUi);
+            assert!(
+                !start.is_error && start.data.unwrap()["state"] == "running",
+                "{}",
+                start.text
+            );
+            let mut ui = FailAfterParking(Some(fail));
+            assert!(agent.wait_for_background_event(&mut ui).unwrap());
+            assert!(ui.0.is_none(), "agent did not park before the failure");
+            assert_eq!(agent.waitable_background_jobs().len(), 1);
+            let notices = std::mem::take(&mut agent.background_notices);
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(
+                notices[0].contains("github_job_failure")
+                    && notices[0].contains(r"lint <\/dial-notice>")
+            );
+            assert!(!notices[0].contains("logs available"));
+            finish.send(()).unwrap();
+            assert!(agent.wait_for_background_event(&mut NullUi).unwrap());
+            assert!(
+                !agent
+                    .background_notices
+                    .iter()
+                    .any(|notice| notice.contains("github_job_failure"))
+            );
+        });
+    }
+}

@@ -77,7 +77,7 @@ const lastInferenceCacheState = computed(() =>
   <div :class="{ spoken: entry.speechQueued && entry.text.trim() }">
     <span v-if="entry.speechQueued && entry.text.trim()" class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
     <div v-if="match?.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="match" /></div>
-    <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned, 'stream-reveal': entry.streaming }" :text="move ? move.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
+    <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="move ? move.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
   </div>
   <div v-if="move" class="chat-move-proposal">
     <p>Proposed move: <strong>{{ move.session?.title ?? move.chat ?? 'Current chat' }}</strong> → <span class="mono">{{ move.path }}</span></p>
@@ -192,13 +192,6 @@ const lastInferenceCacheState = computed(() =>
 }
 .drew-chip svg { flex: none; color: var(--text-muted); }
 .drew-chip.read { box-shadow: inset 0 0 0 var(--edge) var(--id-accent), 3px 3px 0 color-mix(in srgb, var(--id-accent) 45%, transparent); }
-@media (prefers-reduced-motion: no-preference) {
-  /* The answer being written fades in at its leading edge. */
-  .stream-reveal {
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), rgb(0 0 0 / .25));
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), rgb(0 0 0 / .25));
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .drew-chip { animation: none; }
 }

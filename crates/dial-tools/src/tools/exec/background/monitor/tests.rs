@@ -369,7 +369,8 @@ fn timer_fires_once_when_due_and_echoes_its_note() {
         json!({"action":"start", "name":"deploy", "after_secs":60, "note":"check \u{1b}[31mdeploy"}),
     );
     assert!(!out.is_error, "{}", out.text);
-    assert!(out.text.contains("wakes this session in 60s"));
+    assert!(out.text.contains("due in 60s"));
+    assert!(out.text.contains("next active request"));
     assert!(monitor.poll_monitors().is_empty(), "not yet due");
     let listed = call(&monitor, &ws, json!({"action":"list"}));
     assert!(listed.text.contains("deploy: timer 60s"), "{}", listed.text);

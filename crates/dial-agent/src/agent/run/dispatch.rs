@@ -1777,6 +1777,18 @@ impl<'a> Agent<'a> {
         if let DispatchMode::Background { name } = mode {
             return self.launch_background_tool(call, name);
         }
+        if !self.hermetic
+            && self.ext.get("bg").is_some()
+            && self.trusted_github_run_watch(call)
+            && !crate::agent::safety::hooks::wanted_for_tool(
+                self.tool_hooks(),
+                "post_tool_use",
+                &call.name,
+            )
+        {
+            backend.release();
+            return self.launch_background_tool(call, None);
+        }
         if call.name == "bg" && call.arguments.get("call").is_some() {
             return self.start_background_tool(backend, call, provenance, ui);
         }

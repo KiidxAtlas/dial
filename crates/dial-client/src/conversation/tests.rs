@@ -24,6 +24,20 @@ fn feed(view: &mut Conversation, frames: Vec<Value>) {
 }
 
 #[test]
+fn omni_notice_matches_live_and_reopened_turns() {
+    let mut view = Conversation::default();
+    view.load_history(None, &[json!({"role":"user","content":"Fix parser"})]);
+    view.apply(&event(json!({"event":"notice","kind":"omni","lane":"divider","message":"Omni · Retrieval: focused search"})));
+    let live = view.entries().to_vec();
+    assert_eq!(live.len(), 2);
+    view.load_history(
+        None,
+        &[json!({"role":"user","content":"Fix parser","dial_omni":"Retrieval: focused search"})],
+    );
+    assert_eq!(view.entries(), live);
+}
+
+#[test]
 fn journal_replay_preserves_each_turn_identity_and_accepts_legacy_prompts() {
     let mut view = Conversation::default();
     view.load_history(

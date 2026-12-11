@@ -267,9 +267,14 @@ pub trait Tool: Send + Sync {
     fn has_live_work(&self) -> bool {
         false
     }
-    /// Bounded new output from this session's running jobs, for the next model request only.
+    /// Bounded new output from this session's jobs, for the next model request only.
     /// Independent of UI delivery; previews never consume explicit `bg output` reads.
     fn take_live_job_previews(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// First failure-line diagnostic from each still-running, automatically backgrounded shell.
+    /// Independent of explicit output; a match is not an exit status.
+    fn take_live_job_failures(&self) -> Vec<(String, String)> {
         Vec::new()
     }
     /// Names of `bash`-started jobs this session still awaits. A turn ending while any remain

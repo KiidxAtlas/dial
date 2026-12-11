@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The one line a turn's work folds under: "Worked for 12s · 5 tool calls ›". While the turn
-// runs it reads "Working for …" with a light shimmer, and the live step stays below it.
+// runs it reads "Working for …", and the live step stays below it.
 import Icon from "./Icon.vue";
 
 defineProps<{ label: string; open: boolean; running: boolean }>();
@@ -33,16 +33,7 @@ const emit = defineEmits<{ toggle: [] }>();
 .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .chevron { flex: none; transition: transform var(--dur-slow) var(--ease); }
 .worked[aria-expanded="true"] .chevron { transform: rotate(90deg); }
-@media (prefers-reduced-motion: no-preference) {
-  /* A soft light passes over the words while Dial works. */
-  .running .label {
-    background: linear-gradient(90deg, var(--text-faint) 0%, var(--text-faint) 40%, var(--text) 50%, var(--text-faint) 60%, var(--text-faint) 100%) 0 0 / 250% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    animation: shimmer 2.2s linear infinite;
-  }
-  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
-}
+.worked.running, .worked[aria-expanded="true"] { color: var(--text-muted); }
+.worked[aria-expanded="true"] .chevron { color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
 </style>

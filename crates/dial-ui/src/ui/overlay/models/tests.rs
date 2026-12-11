@@ -161,7 +161,7 @@ fn names(o: &ModelOverlay) -> Vec<String> {
 }
 
 #[test]
-fn decision_role_can_select_laya_once_a_checkpoint_exists() {
+fn decision_role_can_select_omni_without_chat_weights() {
     let rig = Rig::new();
     let decision = ROLES
         .iter()
@@ -175,27 +175,20 @@ fn decision_role_can_select_laya_once_a_checkpoint_exists() {
     assert!(
         o.rows()
             .iter()
-            .all(|(entry, _)| entry.selection.provider != "laya")
+            .all(|(entry, _)| entry.selection.provider != "omni")
     );
     send(&mut o, &rig, key(KeyCode::Esc));
 
     o.cursor = decision;
     send(&mut o, &rig, key(KeyCode::Enter));
-    assert_eq!(o.rows()[0].0.selection.provider, "laya");
-    // No checkpoint yet: refused with the way to get one.
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
-    assert!(o.message.as_ref().unwrap().0.contains("dial laya install"));
-
-    o.set_laya_checkpoint(Some("/ckpt".into()));
+    assert_eq!(o.rows()[0].0.selection.provider, "omni");
+    assert!(o.rows()[0].0.source.contains("unverified"));
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Enter)),
         OverlayEvent::AssignModel { role, selection, .. }
             if role == "decision"
-                && selection.provider == crate::config::laya::PROVIDER
-                && selection.model == "decision"
+                && selection.provider == crate::config::omni::PROVIDER
+                && selection.model == crate::config::omni::MODEL
     ));
 }
 
@@ -214,15 +207,17 @@ fn decision_role_offers_chat_models_without_a_checkpoint() {
     let rows = o.rows();
     assert!(
         rows.iter()
-            .any(|(entry, _)| entry.selection.provider == "laya" && !entry.available)
+            .any(|(entry, _)| entry.selection.provider == "omni" && entry.available)
     );
     o.cursor = rows
         .iter()
-        .position(|(entry, _)| entry.available && entry.supports_chat())
+        .position(|(entry, _)| {
+            entry.selection.provider != "omni" && entry.available && entry.supports_chat()
+        })
         .unwrap();
     assert!(matches!(send(&mut o, &rig, key(KeyCode::Enter)),
         OverlayEvent::AssignModel { role, selection, .. }
-            if role == "decision" && selection.provider != "laya"));
+            if role == "decision" && selection.provider != "omni"));
 }
 
 #[test]

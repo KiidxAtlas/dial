@@ -41,7 +41,7 @@ const groups = computed(() => [
             <p v-if="item.summary" class="companion-detail" :title="item.summary">{{ item.summary }}</p>
             <p v-if="item.liveness" class="companion-detail companion-liveness">{{ livenessText(item.liveness) }}</p>
             <div class="companion-actions">
-              <button v-if="item.sessionId" type="button" class="btn btn-secondary" :aria-describedby="`companion-delegation-${item.id}`" @click="goToSession({ id: item.sessionId, selected: false })">Open session</button>
+              <button v-if="item.sessionId" type="button" class="btn btn-secondary" :aria-describedby="`companion-delegation-${item.id}`" @click="goToSession({ id: item.sessionId })">Open session</button>
               <button v-if="item.state === 'running' || needsYou(item)" type="button" class="btn btn-quiet" :aria-describedby="`companion-delegation-${item.id}`" :disabled="busy" @click="manage({ kind: 'stopDelegation', id: item.id })">Stop session</button>
               <button v-else-if="finished(item.state)" type="button" class="btn btn-quiet" :aria-describedby="`companion-delegation-${item.id}`" :disabled="busy" @click="manage({ kind: 'removeDelegation', id: item.id })">Remove from list</button>
             </div>

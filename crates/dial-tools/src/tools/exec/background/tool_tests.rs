@@ -47,6 +47,24 @@ fn live_previews_are_bounded_independent_deltas_or_rendered_screens() {
 }
 
 #[test]
+fn live_failure_survives_ring_eviction_and_does_not_replay() {
+    let mut ring = Ring::new(64);
+    ring.track_live_failures(true);
+    ring.push(&[b'x'; 8192]);
+    ring.push(b"error: not a line start\nroutine progress\n\x1b[31mer");
+    assert_eq!(ring.take_live_failure(), None);
+    ring.push(b"ror: split diagnostic\x1b[0m\n");
+    ring.push(&[b'x'; 128]);
+    assert_eq!(
+        ring.take_live_failure().as_deref(),
+        Some("error: split diagnostic")
+    );
+    assert_eq!(ring.cursor, 0);
+    ring.push(b"\nerror: subsequent failure\n");
+    assert_eq!(ring.take_live_failure(), None);
+}
+
+#[test]
 fn output_cursor_replays_bounded_pipe_deltas_without_consuming_the_shared_read() {
     let (_dir, ws) = workspace();
     let tool = owner();
@@ -251,6 +269,96 @@ fn structured_success_and_failure_survive_wait_and_output_without_process_facts(
                     .contains(if failed { "failed" } else { "completed" })
         }));
     }
+}
+
+#[test]
+fn streaming_job_delivers_failure_before_worker_completion() {
+    let (_dir, ws) = workspace();
+    let tool = owner();
+    let (emit, emit_requested) = mpsc::channel();
+    let (observed, events_ready) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let seconds = Duration::from_secs(5);
+    tool.adopt_job(AdoptedJob::StreamingTool(StreamingToolJob {
+        name: Some("ci".into()),
+        command: "watch test CI".into(),
+        work: Box::new(move |_, on_event| {
+            emit_requested.recv_timeout(seconds).unwrap();
+            for (kind, text) in [
+                ("progress", "watching"),
+                ("github_job_failure", "unit tests failed"),
+                ("github_job_log", "lint: output is now available"),
+                ("progress", "remaining jobs still running"),
+                ("complete", "not an owner completion"),
+            ] {
+                on_event(ToolEvent {
+                    kind: kind.into(),
+                    name: "not the owned job".into(),
+                    text: text.into(),
+                    artifact: None,
+                });
+            }
+            observed.send(()).unwrap();
+            released.recv_timeout(seconds).unwrap();
+            ToolOutput::ok("watch finished".into())
+        }),
+    }))
+    .unwrap();
+    let before = wake::generation();
+    emit.send(()).unwrap();
+    events_ready.recv_timeout(seconds).unwrap();
+    assert_ne!(wake::generation(), before);
+
+    let call_events = Mutex::new(Vec::new());
+    let result = tool.call_streaming(
+        &ToolContext {
+            workspace: &ws,
+            config: &Config::default(),
+            mutation_authorizer: None,
+            confirm: None,
+        },
+        &json!({"action": "list"}),
+        &|event| lock(&call_events).push(event),
+        &AtomicBool::new(false),
+    );
+    assert!(!result.is_error, "{}", result.text);
+    let call_events = call_events.into_inner().unwrap();
+    assert!(call_events.iter().all(|event| event.name == "ci"));
+    let progress: Vec<_> = call_events
+        .iter()
+        .filter(|event| event.kind != "start")
+        .map(|event| (event.kind.as_str(), event.text.as_str()))
+        .collect();
+    assert_eq!(progress, [("progress", "remaining jobs still running")]);
+
+    let notifications = tool.drain_notifications();
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].kind, "github_job_failure");
+    assert_eq!(notifications[0].name, "ci");
+    assert_eq!(notifications[0].text, "unit tests failed");
+    assert!(tool.has_live_work());
+    assert!(tool.drain_notifications().is_empty());
+    let live = run(&tool, &ws, json!({"action":"output", "name":"ci"}));
+    assert!(live.text.contains("running tool job"));
+    assert!(live.text.contains("lint: output is now available"));
+    assert!(tool.drain_notifications().is_empty());
+
+    release.send(()).unwrap();
+    let result = run(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"ci", "timeout":5}),
+    );
+    assert!(
+        !result.is_error && result.text.contains("watch finished"),
+        "{}",
+        result.text
+    );
+    assert!(
+        tool.drain_notifications()
+            .iter()
+            .any(|event| event.kind == "complete")
+    );
 }
 
 #[test]

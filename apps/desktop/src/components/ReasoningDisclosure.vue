@@ -47,9 +47,11 @@ function snippet(text: string) {
   background: var(--glass-soft);
   font-size: var(--text-sm);
   color: var(--text-muted);
-  transition: background var(--dur-base) var(--ease);
+  transition: background var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease);
 }
 .thinking:hover { background: var(--hover); }
+.thinking.is-thinking { border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
+.thinking[aria-expanded="true"] { background: var(--hover); }
 .thinking:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 2px; }
 .thought-label { flex: none; font-weight: 500; }
 .is-thinking .thought-label { color: var(--text); }
@@ -67,7 +69,7 @@ function snippet(text: string) {
   color: var(--text-faint);
 }
 .thought-frame { display: grid; grid-template-rows: 1fr; }
-.thought-reveal-enter-active, .thought-reveal-leave-active { transition: grid-template-rows var(--dur-slow) var(--ease), opacity var(--dur-base) var(--ease); }
+.thought-reveal-enter-active, .thought-reveal-leave-active { overflow: hidden; transition: grid-template-rows var(--dur-slow) var(--ease-in-out), opacity var(--dur-base) var(--ease); }
 .thought-reveal-enter-from, .thought-reveal-leave-to { grid-template-rows: 0fr; opacity: 0; }
 .thought {
   min-height: 0;
@@ -83,6 +85,7 @@ function snippet(text: string) {
   user-select: text;
   -webkit-user-select: text;
 }
+.is-thinking + .thought-frame .thought { border-inline-start-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .thinking, .thought-chevron, .thought-reveal-enter-active, .thought-reveal-leave-active { transition: none; }
 }

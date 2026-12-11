@@ -673,7 +673,7 @@ export async function permissionScenarios() {
   };
   try {
     if (!document.querySelector('.settings')) await openSettings();
-    await click(document, 'Permissions');
+    await click(document, 'Safety & permissions');
     const id = await until(() => document.querySelector('input[aria-label="Engine permission ID"]'), 'permission editor');
     const form = id.form;
     assert(id.value === 'bash' && document.querySelector('.settings').textContent.includes('bash git status'), 'The editor hid the persisted permission ID');

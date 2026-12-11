@@ -12,13 +12,11 @@ const INPUTS: &[&str] = &[
     "../../runtimes",
     "../../CHANGELOG.md",
     "../../examples/benchmarks/efficiency.toml",
-    "../../runtimes/python/dial_laya_server.py",
     "../../runtimes/python/dial_server.py",
     "../../runtimes/python/dial_steering.py",
     "../../runtimes/python/dial_tool_grammar.py",
     "../../runtimes/python/dial_weights.py",
     "../../runtimes/python/dial_worker.py",
-    "../../runtimes/python/laya-requirements.txt",
     "../../runtimes/python/pyproject.toml",
     "../../runtimes/python/uv.lock",
 ];

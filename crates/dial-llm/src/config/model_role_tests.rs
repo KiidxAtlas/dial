@@ -541,21 +541,78 @@ fn unassigned_decision_is_not_filled() {
 }
 
 #[test]
-fn decision_role_accepts_chat_or_laya_with_separate_checkpoint() {
-    let laya = resolve(
-        "model='local'\nprovider='mlx'\n[model_roles.decision]\nprovider='laya'\nmodel='decision'\n[laya]\ncheckpoint='/models/laya'\n",
-    ).unwrap();
-    laya.validate().unwrap();
+fn omni_migrates_only_legacy_decisions_without_old_routes() {
+    for (role, model) in [
+        ("decision", "decision"),
+        ("decision", "/checkpoint"),
+        ("judge", "decision"),
+    ] {
+        let mut table = migrated(&format!(
+            "[model_roles.{role}]\nprovider='laya'\nmodel='{model}'\nbase_url='http://localhost:4000'\napi_key_env='OLD'\n"
+        ));
+        assert!(!migrate_model_role_table(&mut table));
+        let roles = role_table(&table);
+        assert!(!roles.contains_key("judge"));
+        let decision = roles["decision"].as_table().unwrap();
+        assert_eq!(decision["provider"].as_str(), Some(omni::PROVIDER));
+        assert_eq!(decision["model"].as_str(), Some(omni::MODEL));
+        assert!(!decision.contains_key("base_url") && !decision.contains_key("api_key_env"));
+        let global = migrated(
+            "[model_roles.decision]\nprovider='chat'\nmodel='m'\nbase_url='https://example.org'\n",
+        );
+        let merged = merged_layers(&global, &table, &toml::Table::new());
+        assert_eq!(role_table(&merged), roles);
+    }
+}
+
+#[test]
+fn omni_is_a_decision_service_not_a_chat_model() {
+    let mut config = resolve("model='local'\nprovider='mlx'\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='http://127.0.0.1:8999'\n").unwrap();
+    config.validate().unwrap();
+    let selection = omni::selection(&config);
+    assert_eq!(selection.base_url.as_deref(), Some("http://127.0.0.1:8999"));
+    assert!(!selection::requires_local_preparation(&config, &selection));
+    assert!(selection::changes(&config, &selection, "main").is_err());
+    config.model_roles.insert("task".into(), selection);
+    assert!(config.validate().is_err());
+    config.model_roles.remove("task");
+    config.model_roles.get_mut("decision").unwrap().model = "/legacy/checkpoint".into();
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn decision_role_migrates_once_and_clear_survives_reload() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let path = layout.config_files()[0].clone();
+    fs::write(&path, "model='local'\nprovider='mlx'\n[model_roles.decision]\nprovider='laya'\nmodel='decision'\n[laya]\nenabled=true\ncheckpoint='/models/laya'\n").unwrap();
+    let config = Config::load(&layout, None).unwrap();
+    assert!(crate::llm::decision::selected(&config));
+    assert_eq!(config.laya.checkpoint.as_deref(), Some("/models/laya"));
+    let mut saved: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
-        laya.laya_service().checkpoint.as_deref(),
-        Some("/models/laya")
+        saved["model_roles"]["decision"]["provider"].as_str(),
+        Some(omni::PROVIDER)
     );
+    saved["model_roles"]
+        .as_table_mut()
+        .unwrap()
+        .remove("decision");
+    fs::write(path, toml::to_string(&saved).unwrap()).unwrap();
+    assert!(
+        Config::load(&layout, None)
+            .unwrap()
+            .role_selection("decision")
+            .is_none()
+    );
+    assert!(resolve("model='local'\nprovider='mlx'\n[model_roles.decision]\nprovider='laya'\nmodel='decision'").and_then(|c| c.validate()).is_err());
     let chat = resolve(
         "model='local'\nprovider='mlx'\n[model_roles.decision]\nprovider='mlx'\nmodel='m'\n",
     )
     .unwrap();
     assert_eq!(chat.for_role("decision").model, "m");
-    assert!(chat.laya_service().checkpoint.is_none());
+    assert!(chat.laya.checkpoint.is_none());
     let row = chat
         .role_statuses()
         .into_iter()

@@ -38,6 +38,22 @@ const layout = preference.read();
 export type SettingsTab =
   | ""
   | "engine:Voice"
+  | "overview"
+  | "voice"
+  | "keyboard"
+  | "notifications"
+  | "model"
+  | "compaction"
+  | "safety"
+  | "tools"
+  | "learning"
+  | "companion"
+  | "types"
+  | "identities"
+  | "storage"
+  | "transfer"
+  | "advanced"
+  | "experimental"
   | "updates"
   | "health"
   | "maintenance"
@@ -64,6 +80,8 @@ export const ui = reactive({
   focusComposer: 0,
   sessionFilter: "",
   transcriptJump: null as (import("./types").TranscriptHit & { root: string }) | null,
+  /** Explicitly reopening the current chat should scroll even though its session key is unchanged. */
+  transcriptEndRequest: null as { root: string; id: string } | null,
   inspectorOpen: layout.inspectorOpen,
   inspectorTab: layout.inspectorTab,
   terminalDocked: layout.terminalDocked,
