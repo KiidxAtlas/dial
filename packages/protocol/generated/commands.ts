@@ -852,7 +852,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "laya",
     "usage": "[status|check|start|on|off]",
-    "description": "local Laya advice on how much context to retrieve",
+    "description": "migrate retired Laya decisions to local Omni",
     "category": "learning",
     "aliases": [],
     "during_turn": "after_turn",

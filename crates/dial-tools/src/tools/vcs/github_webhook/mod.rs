@@ -375,7 +375,7 @@ fn decode_signature(raw: &[u8]) -> Option<[u8; 32]> {
         return None;
     }
     let mut signature = [0; 32];
-    for (byte, pair) in signature.iter_mut().zip(text.chunks_exact(2)) {
+    for (byte, pair) in signature.iter_mut().zip(text.as_chunks::<2>().0) {
         let hi = char::from(pair[0]).to_digit(16)?;
         let lo = char::from(pair[1]).to_digit(16)?;
         *byte = ((hi << 4) | lo) as u8;

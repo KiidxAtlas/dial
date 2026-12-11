@@ -689,7 +689,7 @@ fn poll_while<T: Send>(
     mut pump: impl FnMut(Option<Run>),
 ) -> Result<T, String> {
     enum Update<T> {
-        Run(Run),
+        Run(Box<Run>),
         Finished(Result<T, String>),
     }
     let (send, receive) = std::sync::mpsc::channel();
@@ -706,14 +706,14 @@ fn poll_while<T: Send>(
                     ))
                 });
                 let result = poll(&mut |run| {
-                    let _ = send.send(Update::Run(run));
+                    let _ = send.send(Update::Run(Box::new(run)));
                 });
                 let _ = send.send(Update::Finished(result));
             })
             .map_err(|error| format!("starting GitHub run poll worker: {error}"))?;
         loop {
             match receive.recv_timeout(WAIT_SLICE) {
-                Ok(Update::Run(run)) => pump(Some(run)),
+                Ok(Update::Run(run)) => pump(Some(*run)),
                 Ok(Update::Finished(result)) => return result,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => pump(None),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
