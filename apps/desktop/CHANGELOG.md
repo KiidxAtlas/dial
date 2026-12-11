@@ -8,7 +8,11 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
-- The composer’s Screen replay icon glows yellow when replay is enabled. Hover or focus it to see what Dial can access: screen history, system audio, and microphone audio.
+## [0.4.9] - 2026-12-11
+
+- Streaming replies appear in small groups without a typing backlog. Scroll up to read, then choose **Return to live** to follow the latest output. Reduced motion skips fades and gliding.
+- The activity indicator and expandable tool groups distinguish running, interrupted and failed work. Turn summaries highlight check results and line changes.
+- Refined transcript typography, code headers, composer sizing, attachments and panel transitions. Background art stays quieter behind active conversations.
 - Clicking an already-open chat in the sidebar jumps to the newest message without reloading the chat.
 
 ## [0.4.8] - 2026-12-10
@@ -370,7 +374,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.8...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.9...main
+[0.4.9]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.9
 [0.4.8]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.8
 [0.4.7]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.7
 [0.4.6]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.6

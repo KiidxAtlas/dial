@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-11
+
 - Screen replay captures up to 10 frames a second (`replay.fps`, default 4, previously a fixed 1), shares memory between identical frames and thins history older than a minute. Replay sheets favour the biggest and briefest changes, outline what changed and say where; `sys://screen/burst/<anchor>` shows every frame of a fast moment. Replay transcripts send whole phrases with padding to the recognizer, ignore steady background hum and short clicks, flag stock phrases recognizers invent for short sounds and repeated loops, and mark microphone lines that are the speakers' sound picked up again. [Screen replay](docs/configuration.md#screen-replay-replay)
 - Local decisions now use optional LiquidAI d1-Omni-2B via llama.cpp on macOS, Linux and Windows. Legacy Laya decision roles migrate without downloading weights. Omni adds retrieval and Companion evidence hints and requires high confidence to split busy messages. [Setup and migration](docs/model-routing.md#unified-decision-role)
 - Parked agent turns can receive early background build diagnostics before exit, and approved watches collect during active turns and idle cooldowns. Routine output does not start model requests.
@@ -3669,7 +3671,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.8...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.9...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3734,3 +3736,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.6]: https://github.com/KiidxAtlas/dial/tree/v0.4.6
 [0.4.7]: https://github.com/KiidxAtlas/dial/tree/v0.4.7
 [0.4.8]: https://github.com/KiidxAtlas/dial/tree/v0.4.8
+[0.4.9]: https://github.com/KiidxAtlas/dial/tree/v0.4.9

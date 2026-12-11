@@ -1047,7 +1047,9 @@ impl Conversation {
                         self.entries.push(Entry::User(UserEntry {
                             text,
                             images,
-                            identity_name: message["dial_identity_name"].as_str().map(str::to_owned),
+                            identity_name: message["dial_identity_name"]
+                                .as_str()
+                                .map(str::to_owned),
                         }));
                         if let Some(summary) = message["dial_omni"].as_str() {
                             self.entries.push(Entry::Notice(NoticeEntry {
