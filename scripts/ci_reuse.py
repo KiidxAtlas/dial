@@ -56,6 +56,7 @@ def coverage(jobs):
             and passed('README links and screenshots', 'Check README links and screenshots')
             and passed('Logic & contracts', 'Check the Desktop and CLI compatibility inventory',
                        'Run web and Python checks', 'Run Pillar 1 (contracts, lint, Rust workspace, web, Python)')
+            and passed('Rust tests (2/2)', 'Run Rust tests (2/2)')
             and passed('Build check (cross targets)', 'Cross-check Linux CLI targets and slim build')
             and native('linux')):
         return None

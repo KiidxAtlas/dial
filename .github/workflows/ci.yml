@@ -65,10 +65,20 @@ jobs:
           /usr/bin/python3 scripts/check-readme.py
 
   # Pillar 1: Unified OS-agnostic logic, contracts, frontend, SDK, and Python tests (runs once on Linux).
+  # The Rust test suite is split across two runners with nextest hash partitions; the first leg
+  # keeps every contract, lint, web and Python check, plus doctests.
   logic:
-    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no logic checks)' || 'Logic & contracts' }}
+    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no logic checks)' || matrix.name }}
     needs: [route, reuse]
     if: ${{ !cancelled() && needs.route.outputs.scope == 'full' && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+            name: Logic & contracts
+          - part: 2
+            name: Rust tests (2/2)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -94,6 +104,7 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile
       - name: Check the Desktop and CLI compatibility inventory
+        if: matrix.part == 1
         run: node --test apps/desktop/scripts/compatibility.test.mjs
       - name: Install Python check dependencies
         run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
@@ -110,27 +121,38 @@ jobs:
           printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 -c -
           mkdir -p "${CARGO_HOME:-$HOME/.cargo}/bin"
           tar -xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
+      # Both legs build the same test binaries, so they share one cache. Only the first leg
+      # (which also holds the Clippy artifacts) saves it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: logic-ubuntu-22.04
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
       - name: Run web and Python checks
+        if: matrix.part == 1
         run: |
           time cargo xtask test-logic --only web --profile ci --ci
           time cargo xtask test-logic --only python --profile ci --ci
       - name: Run Pillar 1 (contracts, lint, Rust workspace, web, Python)
+        if: matrix.part == 1
         run: |
           time cargo xtask test-logic --only contracts --profile ci --ci
-          time cargo xtask test-logic --only rust --profile ci --ci
+          time cargo xtask test-logic --only rust --profile ci --ci --partition hash:1/2
           cargo xtask tool-audit --strict --ledger target/tool-audit-ledger.json
           cargo check --locked --manifest-path tests/client-smoke/Cargo.toml
+      # The Desktop crate embeds the built frontend, so the second leg builds it before compiling.
+      - name: Run Rust tests (2/2)
+        if: matrix.part == 2
+        run: |
+          pnpm --dir apps/desktop run build:web
+          time cargo xtask test-logic --only rust --profile ci --ci --partition hash:2/2
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        if: matrix.part == 1
         with:
           command: check
           command-arguments: advisories licenses bans sources
       - name: Upload tool-audit ledger
-        if: always()
+        if: always() && matrix.part == 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tool-audit-ledger

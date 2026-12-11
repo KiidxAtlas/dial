@@ -10,7 +10,8 @@ args=()
 if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
   args+=(-R "$GITHUB_REPOSITORY")
 fi
+# Logic is split across two jobs; full coverage needs both legs, not just the first.
 full="$(gh run view "$run" ${args[@]+"${args[@]}"} --json jobs --jq \
-  'any(.jobs[]; (.name == "Logic & contracts" and .conclusion == "success") or (.name == "CI result" and .conclusion == "success" and any(.steps[]; .name == "Record full main CI coverage" and .conclusion == "success")))')" || exit 1
+  '(any(.jobs[]; .name == "Logic & contracts" and .conclusion == "success") and any(.jobs[]; .name == "Rust tests (2/2)" and .conclusion == "success")) or any(.jobs[]; .name == "CI result" and .conclusion == "success" and any(.steps[]; .name == "Record full main CI coverage" and .conclusion == "success"))')" || exit 1
 [[ "$full" == true ]] || exit 1
 printf '%s\n' "$run"

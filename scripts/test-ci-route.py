@@ -117,11 +117,12 @@ class ReuseTests(unittest.TestCase):
                 job('README links and screenshots', 'Check README links and screenshots'),
                 job('Logic & contracts', 'Check the Desktop and CLI compatibility inventory',
                     'Run web and Python checks', 'Run Pillar 1 (contracts, lint, Rust workspace, web, Python)'),
+                job('Rust tests (2/2)', 'Run Rust tests (2/2)'),
                 job('Build check (cross targets)', 'Cross-check Linux CLI targets and slim build'),
                 behavior('linux'), behavior('macos'), job('Behavior (windows)', 'Native windows checks deferred to main')]
         for case in ('verified', 'stale parent', 'workflow changed', 'cache inputs changed', 'wrong PR', 'fork', 'wrong run',
-                     'failed run', 'missing tests', 'wrong receipt tree', 'wrong receipt PR',
-                     'wrong commit parents', 'expired receipt'):
+                     'failed run', 'missing tests', 'missing second test partition', 'wrong receipt tree',
+                     'wrong receipt PR', 'wrong commit parents', 'expired receipt'):
             with self.subTest(case=case):
                 def command(*args):
                     if args[:3] == ('git', 'rev-parse', 'HEAD'):
@@ -153,7 +154,9 @@ class ReuseTests(unittest.TestCase):
                         'workflow_runs': [{**run, **({'conclusion': 'failure'} if case == 'failed run' else
                                                       {'event': 'workflow_dispatch'} if case == 'wrong run' else {})}]},
                     f'repos/{repo}/actions/runs/123/attempts/2/jobs?per_page=100': [
-                        {'jobs': jobs[:4] if case == 'missing tests' else jobs}],
+                        {'jobs': jobs[:4] if case == 'missing tests' else
+                                 [j for j in jobs if j['name'] != 'Rust tests (2/2)']
+                                 if case == 'missing second test partition' else jobs}],
                 }
                 with mock.patch.object(ci_reuse, 'command', command), \
                         mock.patch.object(ci_reuse, 'api', lambda path, *_: responses[path]):

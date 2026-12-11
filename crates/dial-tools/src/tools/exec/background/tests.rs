@@ -130,6 +130,7 @@ fn plain_wait_returns_on_the_first_failure_line_while_the_job_runs() {
 #[test]
 fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
     let (_dir, ws) = open_workspace();
+    let ws = ws.with_shell_backend(crate::config::types::ShellBackend::System);
     let tool = tool();
     let started = bg(
         &tool,
@@ -2005,6 +2006,7 @@ fn background_wait_and_output_minimize_complete_saved_builds() {
     let ws = ws
         .with_artifacts(store)
         .with_shell_config(&crate::config::types::ShellConfig {
+            backend: crate::config::types::ShellBackend::System,
             minimize_output: true,
             ..Default::default()
         });
@@ -2037,7 +2039,12 @@ fn background_wait_and_output_minimize_complete_saved_builds() {
         let out = bg(
             &tool,
             &ws,
-            json!({"action": action, "name": action, "timeout":5}),
+            if action == "wait" {
+                // A failure line can arrive before the process exits and capture reaches EOF.
+                json!({"action": "wait", "name": action, "timeout":5, "until_exit":true})
+            } else {
+                json!({"action": "output", "name": action})
+            },
         );
         assert!(!out.is_error, "{}", out.text);
         assert!(

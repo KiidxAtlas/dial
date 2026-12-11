@@ -138,6 +138,7 @@ impl Catalog {
 
 #[derive(Default)]
 pub(in crate::app) struct Chats {
+    base: Option<PathBuf>,
     catalog: Catalog,
     selected: Chat,
     parked: BTreeMap<String, Chat>,
@@ -169,7 +170,11 @@ fn binding(base: &Path, id: &str) -> PathBuf {
 
 impl Chats {
     pub(in crate::app) fn load(home: Option<&Path>, root: &str) -> Self {
-        let Some(base) = base(home, root) else {
+        Self::load_at(home, root, base(home, root))
+    }
+
+    fn load_at(home: Option<&Path>, root: &str, base: Option<PathBuf>) -> Self {
+        let Some(base) = base else {
             return Self::default();
         };
         let catalog = Catalog::read(&base.with_extension("chats.json")).unwrap_or_default();
@@ -185,6 +190,7 @@ impl Chats {
             })
             .collect();
         Self {
+            base: Some(base),
             catalog,
             selected,
             parked,
@@ -242,7 +248,10 @@ impl Chats {
         if self.catalog.selected != expected {
             return Err(stale.into());
         }
-        let base = base(home, root).ok_or("Companion storage is unavailable")?;
+        let base = self
+            .base
+            .as_deref()
+            .ok_or("Companion storage is unavailable")?;
         let path = base.with_extension("chats.json");
         let storage_error = |error| format!("Could not save Companion chats: {error}");
         let _lock = lock_binding(&path).map_err(storage_error)?;
@@ -257,7 +266,7 @@ impl Chats {
                 created = Some(Chat::load_binding(
                     home,
                     root,
-                    Some(binding(&base, &item.id)),
+                    Some(binding(base, &item.id)),
                 ));
                 next.selected.clone_from(&item.id);
                 next.chats.push(item);
@@ -300,7 +309,7 @@ impl Chats {
                     created = Some(Chat::load_binding(
                         home,
                         root,
-                        Some(binding(&base, &item.id)),
+                        Some(binding(base, &item.id)),
                     ));
                     next.chats.push(item);
                 }

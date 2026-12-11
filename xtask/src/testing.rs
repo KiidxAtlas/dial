@@ -217,6 +217,25 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
     let no_clippy = has_flag(args, "--no-clippy");
     let no_fmt = has_flag(args, "--no-fmt");
     let ci_mode = has_flag(args, "--ci");
+    // CI splits nextest across runners (`--partition hash:1/2`). Doctests run only in the
+    // first partition, so a split neither repeats nor skips them.
+    let partition = flag_value(args, "--partition");
+    let doctests = match partition {
+        None => true,
+        Some(value) => {
+            let (_, shard) = value
+                .split_once(':')
+                .with_context(|| format!("--partition {value}: expected hash:N/M"))?;
+            let (index, total) = shard
+                .split_once('/')
+                .with_context(|| format!("--partition {value}: expected hash:N/M"))?;
+            let (index, total) = (index.parse::<u32>()?, total.parse::<u32>()?);
+            if index == 0 || index > total {
+                bail!("--partition {value}: shard must be between 1 and {total}");
+            }
+            index == 1
+        }
+    };
 
     let run_section = |name: &str| only.is_none() || only == Some(name);
 
@@ -282,20 +301,29 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
             if ci_mode {
                 nextest.args(["--profile", "ci"]);
             }
+            if let Some(partition) = partition {
+                nextest.args(["--partition", partition]);
+            }
             run_cmd(&mut nextest, "cargo nextest run --workspace")?;
-            let mut doctests = Command::new(cargo_bin());
-            doctests
-                .current_dir(root)
-                .env("DIAL_EMBEDDED_SHELL_HOST", &host)
-                .args([
-                    "test",
-                    "--locked",
-                    "--workspace",
-                    "--doc",
-                    "--profile",
-                    profile,
-                ]);
-            run_cmd(&mut doctests, "cargo test --workspace --doc")?;
+            if doctests {
+                let mut doctests = Command::new(cargo_bin());
+                doctests
+                    .current_dir(root)
+                    .env("DIAL_EMBEDDED_SHELL_HOST", &host)
+                    .args([
+                        "test",
+                        "--locked",
+                        "--workspace",
+                        "--doc",
+                        "--profile",
+                        profile,
+                    ]);
+                run_cmd(&mut doctests, "cargo test --workspace --doc")?;
+            } else {
+                println!("doctests: run by partition 1");
+            }
+        } else if partition.is_some() {
+            bail!("--partition needs cargo-nextest");
         } else {
             let mut tests = Command::new(cargo_bin());
             tests

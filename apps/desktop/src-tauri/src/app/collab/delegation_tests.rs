@@ -276,10 +276,8 @@ done
                 })
             });
         let delayed_work = !release.exists() && (observed_start || completed_tool);
-        if delayed_work {
-            if mode != "hard-late" {
-                chat.delegations[0].since = Instant::now() - Duration::from_secs(11);
-            }
+        if delayed_work && mode != "hard-late" {
+            chat.delegations[0].since = Instant::now() - Duration::from_secs(11);
         }
         chat.drive_delegations(&mut tabs, &host);
         let delegation = chat.board().delegations.remove(0);

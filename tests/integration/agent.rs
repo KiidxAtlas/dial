@@ -3663,7 +3663,9 @@ fn read_is_anchored_and_an_approved_write_is_undone_by_rollback() {
         Reply::Call("write", json!({"path": "f.txt", "content": "changed\n"})),
         Reply::Text("done"),
     ]);
-    let e = env(&server.url, "ask");
+    let mut e = env(&server.url, "ask");
+    // File handles are off on the local-model profile; this asserts the hosted contract.
+    e.config.assistance.local.enabled = false;
     let original = b"one\r\ntwo\r\n";
     std::fs::write(e.project.path().join("f.txt"), original).unwrap();
     let mut backend = make_backend(&e.config).unwrap();
@@ -5826,7 +5828,9 @@ fn malformed_read_gets_immediate_guidance_and_corrected_read_continues() {
         Reply::Call("read", json!({"path":"f.txt:1-2"})),
         Reply::Text("Recovered and read the requested lines."),
     ]);
-    let e = env(&server.url, "ask");
+    let mut e = env(&server.url, "ask");
+    // File handles are off on the local-model profile; this asserts the hosted contract.
+    e.config.assistance.local.enabled = false;
     std::fs::write(e.project.path().join("f.txt"), "one\ntwo\n").unwrap();
     let mut backend = make_backend(&e.config).unwrap();
     let mut a = agent(&e, &mut backend, None);
@@ -6232,7 +6236,9 @@ fn tool_groups_preserve_order_and_mutations_are_barriers() {
         ]),
         Reply::Text("done"),
     ]);
-    let e = env(&server.url, "auto");
+    let mut e = env(&server.url, "auto");
+    // File handles are off on the local-model profile; this asserts the hosted contract.
+    e.config.assistance.local.enabled = false;
     std::fs::write(e.project.path().join("a.txt"), "before").unwrap();
     std::fs::write(e.project.path().join("b.txt"), "second").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -8639,6 +8645,8 @@ fn semantic_find_uses_current_model_and_preserves_native_tool_pairs() {
         None,
     );
     let mut e = env(&server.url, "auto");
+    // File handles are off on the local-model profile; this asserts the hosted contract.
+    e.config.assistance.local.enabled = false;
     e.config.harness.tools.push("find".into());
     write_semantic_fixtures(&e);
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -8698,6 +8706,8 @@ fn semantic_find_rejects_fabricated_ranking_and_exact_mode_bypasses_inference() 
         Reply::Text("ranking rejected"),
     ]);
     let mut e = env(&server.url, "auto");
+    // File handles are off on the local-model profile; this asserts the hosted contract.
+    e.config.assistance.local.enabled = false;
     e.config.harness.tools.push("find".into());
     write_semantic_fixtures(&e);
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -8730,6 +8740,7 @@ fn semantic_find_rejects_fabricated_ranking_and_exact_mode_bypasses_inference() 
         Reply::Text("exact located"),
     ]);
     let mut e = env(&exact.url, "auto");
+    e.config.assistance.local.enabled = false;
     e.config.harness.tools.push("find".into());
     write_semantic_fixtures(&e);
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
