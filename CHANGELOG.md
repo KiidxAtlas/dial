@@ -38,6 +38,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Updated third-party libraries, including those for TLS, voice capture, SQLite, file watching, and
   Linux and Windows desktop control. A brief audio glitch does not end voice capture.
 - Fixed a build failure on Windows in this development version.
+- Windows: computer use can now bring a window to the foreground while you are using another app. When Windows' foreground lock refuses the switch, Dial sends a zero-distance mouse move first (the pointer does not move and no key reaches the focused app), then retries; the flashing-taskbar fallback remains for cases Windows still refuses.
 
 - Background jobs: in the terminal, Dial Desktop and interactive RPC clients, a job or worker that finishes after the turn has ended now continues the task by itself, instead of waiting for your next message. At most eight automatic turns follow each prompt, and stopping a turn turns them off. The effect on task outcomes is unmeasured. [Results after the turn ends](docs/background-services.md#results-after-the-turn-ends)
 - Background jobs: resuming a session names jobs that were lost when Dial exited, and `persist` jobs report their result once when they finish. Explicitly backgrounded, interactive and `bg start` jobs, moved eval cells and foreground commands with `expected_exit_codes` or `output` are now also reported when they look stuck; servers are not. A stalled worker is reported to the agent. [Stuck jobs](docs/background-services.md#stuck-jobs)
