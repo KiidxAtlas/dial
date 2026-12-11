@@ -449,16 +449,32 @@ struct ControlLease {
 impl ControlLease {
     fn acquire(_source: &CancellationSource) -> CoreResult<Self> {
         let kernel = KernelOwner::acquire()?;
+        // Unit tests drive simulated backends: real ownership, but no OS key monitor, which needs
+        // an interactive desktop (an X display on Linux, Accessibility on macOS).
         #[cfg(dial_desktop_macos)]
-        let escape = macos::EscapeMonitor::start(EmergencyStop(Arc::downgrade(&_source.0)))?;
+        let escape = if cfg!(test) {
+            None
+        } else {
+            Some(macos::EscapeMonitor::start(EmergencyStop(Arc::downgrade(
+                &_source.0,
+            )))?)
+        };
         #[cfg(dial_desktop_windows)]
-        let escape = windows::EscapeMonitor::start(EmergencyStop(Arc::downgrade(&_source.0)))?;
+        let escape = if cfg!(test) {
+            None
+        } else {
+            Some(windows::EscapeMonitor::start(EmergencyStop(
+                Arc::downgrade(&_source.0),
+            ))?)
+        };
         #[cfg(dial_desktop_linux)]
-        let escape = linux::EscapeMonitor::start(EmergencyStop(Arc::downgrade(&_source.0)))?;
+        let escape = if cfg!(test) {
+            None
+        } else {
+            linux::EscapeMonitor::start(EmergencyStop(Arc::downgrade(&_source.0)))?
+        };
         Ok(Self {
-            #[cfg(any(dial_desktop_macos, dial_desktop_windows))]
-            _escape: Some(escape),
-            #[cfg(dial_desktop_linux)]
+            #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
             _escape: escape,
             _kernel: kernel,
             running: AtomicBool::new(false),
