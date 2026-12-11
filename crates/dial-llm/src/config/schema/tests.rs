@@ -1059,6 +1059,7 @@ fn registry_keeps_observable_order_and_includes_every_domain_group() {
         voice::DECLARATIONS,
         ida::DECLARATIONS,
         image::DECLARATIONS,
+        replay::DECLARATIONS,
         web::DECLARATIONS,
         management::DECLARATIONS,
     ];

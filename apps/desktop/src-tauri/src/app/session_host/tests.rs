@@ -60,6 +60,30 @@ fn selection_restores_the_tab_and_rejects_other_destinations_even_with_the_same_
 }
 
 #[test]
+fn replay_settings_refresh_includes_parked_workers_at_the_saved_scope() {
+    use crate::engine::SettingScope::{Global, Project};
+
+    let mut host = SessionHost::default();
+    select(&mut host, "/a", || tab("original"));
+    host.tabs_mut().add_background(tab("background"));
+    select(&mut host, "/b", || tab("selected"));
+
+    let sessions = |root, scope| {
+        let mut sessions: Vec<_> = host
+            .tabs_for_settings_write(root, scope)
+            .filter_map(Tab::session)
+            .collect();
+        sessions.sort_unstable();
+        sessions
+    };
+    assert_eq!(sessions("/a", Project), ["background", "original"]);
+    assert_eq!(
+        sessions("/a", Global),
+        ["background", "original", "selected"]
+    );
+}
+
+#[test]
 fn parked_settings_apply_keeps_its_owner_and_blocks_restart_and_removal_until_settled() {
     use RestartDecision::*;
     let mut host = SessionHost::default();

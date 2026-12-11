@@ -587,6 +587,116 @@ fn an_abandoned_attempt_is_not_the_response_fallback_and_unrelated_replies_are_i
 }
 
 #[test]
+fn post_inference_suffix_merges_into_the_closing_assistant_answer() {
+    let mut view = Conversation::new();
+    view.push_turn("build it", 0, RequestId(7));
+    feed(
+        &mut view,
+        vec![
+            json!({"event":"tool_call","seq":1,"call_id":"c1","name":"edit","summary":"edit a.rs"}),
+            json!({"event":"tool_result","seq":2,"call_id":"c1","name":"edit","text":"ok","is_error":false}),
+            json!({"event":"reasoning","seq":3,"delta":"checking results"}),
+            json!({"event":"text","seq":4,"delta":"Implemented the verified action primitive."}),
+            json!({"event":"inference_done","seq":5,"id":"inf-1"}),
+            json!({"event":"notice","seq":6,"kind":"status","message":"Changed a.rs"}),
+            json!({"event":"text","seq":7,"delta":"\n\nVisual inspection was not completed for the latest result."}),
+        ],
+    );
+    let final_text = "Implemented the verified action primitive.\n\nVisual inspection was not completed for the latest result.";
+    view.apply(&Message::Response {
+        id: RequestId(7),
+        method: "send".into(),
+        result: Ok(json!({"text": final_text, "playback_started": true})),
+    });
+
+    let answers: Vec<_> = view
+        .entries()
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Assistant(a) => Some((a.text.as_str(), a.reasoning.as_str(), a.speech_queued)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [(final_text, "checking results", true)]);
+}
+
+#[test]
+fn post_inference_suffix_merges_across_a_completion_gate_check() {
+    // The completion gate can run a check after the answer and before the suffix arrives; the
+    // check is the engine's, not a model call, so it must not leave the answer folded as a note.
+    let mut view = Conversation::new();
+    view.push_turn("build it", 0, RequestId(9));
+    feed(
+        &mut view,
+        vec![
+            json!({"event":"tool_call","seq":1,"call_id":"c1","name":"edit","summary":"edit a.rs"}),
+            json!({"event":"tool_result","seq":2,"call_id":"c1","name":"edit","text":"ok","is_error":false}),
+            json!({"event":"text","seq":3,"delta":"Implemented it."}),
+            json!({"event":"inference_done","seq":4,"id":"inf-1"}),
+            json!({"event":"tool_call","seq":5,"call_id":"focused-check:cargo check: .","name":"bash","summary":"cargo check"}),
+            json!({"event":"tool_result","seq":6,"call_id":"focused-check:cargo check: .","name":"bash","text":"ok","is_error":false}),
+            json!({"event":"text","seq":7,"delta":"\n\nVisual inspection was not completed for the latest result."}),
+        ],
+    );
+    let final_text =
+        "Implemented it.\n\nVisual inspection was not completed for the latest result.";
+    view.apply(&Message::Response {
+        id: RequestId(9),
+        method: "send".into(),
+        result: Ok(json!({"text": final_text})),
+    });
+    let kinds: Vec<_> = view
+        .entries()
+        .iter()
+        .map(|e| match e {
+            Entry::Assistant(a) => format!("answer:{}", a.text),
+            Entry::Tool(t) => format!("tool:{}", t.call_id),
+            Entry::User(_) => "user".into(),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "user".to_owned(),
+            "tool:c1".into(),
+            "tool:focused-check:cargo check: .".into(),
+            format!("answer:{final_text}"),
+        ]
+    );
+}
+
+#[test]
+fn unstreamed_final_answer_after_earlier_tool_narration_is_still_shown() {
+    let mut view = Conversation::new();
+    view.push_turn("do it", 0, RequestId(8));
+    feed(
+        &mut view,
+        vec![
+            json!({"event":"text","seq":1,"delta":"Checking files."}),
+            json!({"event":"inference_done","seq":2,"id":"inf-1"}),
+            json!({"event":"tool_call","seq":3,"call_id":"c1","name":"read","summary":"read a.rs"}),
+            json!({"event":"tool_result","seq":4,"call_id":"c1","name":"read","text":"ok","is_error":false}),
+        ],
+    );
+    view.apply(&Message::Response {
+        id: RequestId(8),
+        method: "send".into(),
+        result: Ok(json!({"text": "All done."})),
+    });
+
+    let answers: Vec<_> = view
+        .entries()
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Assistant(a) => Some(a.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, ["Checking files.", "All done."]);
+}
+
+#[test]
 fn same_name_tool_output_and_progress_route_by_call_id() {
     let mut view = Conversation::new();
     feed(

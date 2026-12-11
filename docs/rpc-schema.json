@@ -15,6 +15,20 @@
     }
   ],
   "$defs": {
+    "wakeChats": {
+      "type": "array",
+      "description": "Named wake destinations. Mark the selected chat current to keep its requests on this engine.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "title": {"type": "string", "minLength": 1, "maxLength": 80},
+          "current": {"type": "boolean", "default": false}
+        },
+        "required": ["id", "title"],
+        "additionalProperties": false
+      }
+    },
     "manual_compaction_params": {
       "type": "object",
       "properties": {
@@ -2392,6 +2406,7 @@
                   "default": false,
                   "description": "Requires listen: true and a local recognizer. Only admit requests following a leading ‘Hey Dial’ or ‘Hey <active identity name>’. A bare wake phrase opens a five-second follow-up window. Ambient audio is never sent to a remote recognizer. Disables talk-over and per-utterance identity address lookup."
                 },
+                "wake_chats": {"$ref": "#/$defs/wakeChats"},
                 "client_context": {
                   "$ref": "#/$defs/clientContext",
                   "description": "Applied to every turn started from heard speech."
@@ -2450,7 +2465,7 @@
         },
         {
           "type": "object",
-          "description": "End the live session: close its microphone, discard speech not yet sent, and stop progress and final playback. A running turn and other sessions continue.",
+          "description": "End the live session: close its microphone, discard speech not yet sent, and stop progress and final playback. A running turn and other sessions continue. capture_released is true only when the standby recorder was joined before replying.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -2549,14 +2564,17 @@
         },
         {
           "type": "object",
-          "description": "Replace the Identity for future turns from the session microphone without restarting capture. A turn already admitted keeps its Identity.",
+          "description": "Replace the Identity or wake chat aliases for future microphone input without restarting capture. A turn already admitted keeps its Identity.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "live_identity"},
             "params": {
               "type": "object",
-              "properties": {"identity_context": {"$ref": "#/$defs/identityContext"}},
-              "required": ["identity_context"],
+              "properties": {
+                "identity_context": {"$ref": "#/$defs/identityContext"},
+                "wake_chats": {"$ref": "#/$defs/wakeChats"}
+              },
+              "minProperties": 1,
               "additionalProperties": false
             }
           },
@@ -4457,6 +4475,8 @@
           "additionalProperties": false
         },
         {"type": "object", "description": "Computer use as /computer status reports it: whether the saved configuration enables it (turn it on or off with set_setting key integrations, then apply_settings), the screenshot size limit, and the native backend's probe, capabilities {backend, capturePermission, inputPermission, axPermission, ...}, or unavailable with the reason. Read-only; runs off the agent. Result: {enabled, max_width, max_height, capabilities?, unavailable?}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "computer_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Screen replay (setting replay.enabled, off by default): applies the saved replay settings now, starting or stopping the in-memory recorder, and reports the buffer. Result: {enabled, recording, seconds, frames, span_secs, error, audio, audio_secs, audio_error, microphone, microphone_secs, microphone_error}. Capture errors are null when there is no current error.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Save the screen replay: a labelled contact sheet of distinct frames from the last seconds (default and maximum 600) of the replay buffer, for attaching to the next message. Nothing is written to disk by this RPC. Refused with not_found when replay is off or holds no frames. Result: {media_type: image/jpeg, data (base64), frames, span_secs, labels, audio?: {media_type: audio/wav, data (base64), secs}}. The optional WAV includes whichever audio sources were enabled and captured.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_save"}, "params": {"type": "object", "properties": {"seconds": {"type": "integer", "minimum": 1, "maximum": 600}}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
         {
           "type": "object",
           "description": "Tool reliability for this session, as /reliability shows it: whether it is enabled, measured results, the route, this session's counters and the contract-failure limit. Read-only; answered on the agent actor. Result: {enabled, measured, route, session, max_contract_failures, strict_tools}.",
@@ -5288,6 +5308,7 @@
                 "live_listen_images": {"type": "boolean", "description": "Accepts attachments on live_listen and staged images for regular and barge-in voice turns."},
                 "live_identity_address": {"type": "boolean", "description": "Accepts live_start.resolve_voice_identity for a per-utterance Identity lookup."},
                 "live_wake_word": {"type": "boolean", "description": "Accepts live_start.wake_word for opt-in local-only standby."},
+                "live_wake_chats": {"type": "boolean", "description": "Accepts wake_chats on live_start and live_identity and emits destination fields on live_wake."},
                 "prepare_local_model": {"type": "boolean"},
                 "require_slash_command": {"type": "boolean", "description": "Accepts strict custom command or skill admission on send."},
                 "shared_service": {"type": "boolean", "deprecated": true, "description": "Historical marker emitted by older shared transports; current stdio connections do not emit it."},
@@ -6274,13 +6295,16 @@
         },
         {
           "type": "object",
-          "description": "Wake-word standby: a bare wake phrase opened the follow-up window (active=true) or the window closed (active=false). An inline request proceeds directly to normal voice turn events.",
+          "description": "Wake-word standby: the local follow-up window opened or closed. For a different chat, includes the destination and inline text (empty for a bare wake); the source engine does not start a turn.",
           "properties": {
             "event": {"const": "live_wake"},
             "seq": {"type": "integer", "minimum": 1},
             "session_id": {"type": "string"},
             "request_id": {"type": ["string", "integer", "null"]},
-            "active": {"type": "boolean"}
+            "active": {"type": "boolean"},
+            "chat_id": {"type": "string"},
+            "chat_title": {"type": "string"},
+            "text": {"type": "string"}
           },
           "required": ["event", "active"],
           "additionalProperties": true

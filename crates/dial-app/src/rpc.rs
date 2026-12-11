@@ -557,7 +557,8 @@ impl Admin {
             | "get_schema"
             | "list_hooks"
             | "ssh_hosts"
-            | "computer_status" => Some(Settings),
+            | "computer_status"
+            | "replay_status" => Some(Settings),
             "list_sessions" | "resolve_session" | "search_sessions" | "session_messages" => {
                 Some(Sessions)
             }
@@ -577,6 +578,7 @@ impl Admin {
             | "import_candidates"
             | "get_available_commands"
             | "platform_capabilities"
+            | "replay_save"
             | "training_status" => Some(General),
             _ => None,
         }
@@ -775,6 +777,8 @@ impl Admin {
             "import_candidates" => integrations::import_candidates(&layout, params),
             "import_session" => integrations::import_session(&layout, params),
             "computer_status" => Ok(integrations::computer_status(&self.saved_config()?)),
+            "replay_status" => Ok(integrations::replay_status(&self.saved_config()?)),
+            "replay_save" => integrations::replay_save(params),
             "get_available_commands" => Ok(available_commands(&layout)),
             "platform_capabilities" => {
                 serde_json::to_value(dial_core::platform::capabilities::probe()).map_err(Into::into)
@@ -950,6 +954,7 @@ struct LiveState {
     /// The user closed the microphone (`live_mute` with `microphone: false`).
     mic_closed: bool,
     wake_word: Option<voice_stream::WakeWord>,
+    wake_chats: Vec<voice_stream::WakeChat>,
     /// Changes when a live session starts or stops, so late transcripts of an ended session
     /// are discarded.
     session_seq: u64,
@@ -1986,6 +1991,16 @@ fn run_control(
                             identity_context::parse(params)
                                 .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
                         }
+                        let wake_chats = match params.get("wake_chats") {
+                            None => vec![],
+                            Some(value) if wake_word => voice_stream::WakeChat::parse(value)?,
+                            Some(_) => {
+                                return Err(coded(
+                                    ErrorCode::InvalidParams,
+                                    "wake_chats requires wake_word",
+                                ));
+                            }
+                        };
                         // Voice settings can be saved in a different Desktop tab/engine.
                         let voice_env = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
                         let mut session = crate::voice::live::start(
@@ -2029,6 +2044,7 @@ fn run_control(
                         state.mic_closed = false;
                         state.listen_params = voice_stream::listen_params(&request["params"]);
                         state.wake_word = wake_word.then(voice_stream::WakeWord::default);
+                        state.wake_chats = wake_chats;
                         if wake_word {
                             // The wake gate uses the active name and strips the lead-in. The
                             // request body must not be interpreted as a second address.
@@ -2047,13 +2063,22 @@ fn run_control(
                 "live_identity" if !acp => {
                     let result = (|| -> Result<Value> {
                         let params = &request["params"];
-                        let identity = params
-                            .as_object()
-                            .filter(|fields| fields.len() == 1)
-                            .and_then(|fields| fields.get("identity_context"))
-                            .ok_or_else(|| {
-                                coded(ErrorCode::InvalidParams, "expected params.identity_context")
-                            })?;
+                        if !params.as_object().is_some_and(|fields| {
+                            !fields.is_empty()
+                                && fields.keys().all(|key| {
+                                    matches!(key.as_str(), "identity_context" | "wake_chats")
+                                })
+                        }) {
+                            return Err(coded(
+                                ErrorCode::InvalidParams,
+                                "expected identity_context or wake_chats",
+                            ));
+                        }
+                        let identity = params.get("identity_context");
+                        let wake_chats = params
+                            .get("wake_chats")
+                            .map(voice_stream::WakeChat::parse)
+                            .transpose()?;
                         identity_context::parse(params)
                             .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
                         let mut state = live_state(&live);
@@ -2061,12 +2086,19 @@ fn run_control(
                         if updated {
                             // Only queued/future utterances see this change; admission snapshots
                             // listen_params and does not touch the recorder or running turn.
-                            if state.listen_params["identity_context"] != *identity
-                                && let Some(wake) = &mut state.wake_word
-                            {
+                            let changed = wake_chats.is_some()
+                                || identity.is_some_and(|identity| {
+                                    state.listen_params["identity_context"] != *identity
+                                });
+                            if let Some(chats) = wake_chats {
+                                state.wake_chats = chats;
+                            }
+                            if changed && let Some(wake) = &mut state.wake_word {
                                 wake.reset(&out);
                             }
-                            state.listen_params["identity_context"] = identity.clone();
+                            if let Some(identity) = identity {
+                                state.listen_params["identity_context"] = identity.clone();
+                            }
                         }
                         Ok(json!({"updated":updated}))
                     })();
@@ -2147,6 +2179,18 @@ fn run_control(
                 "live_stop" => {
                     let mut state = live_state(&live);
                     stop_capture(&mut state);
+                    // Standby handoffs await a physical release, not just a stop flag.
+                    // Join outside LiveState: listener callbacks also take this lock.
+                    let mic = if state.wake_word.is_some() {
+                        state.mic.take()
+                    } else {
+                        None
+                    };
+                    if mic.is_some() {
+                        out.emit(
+                            json!({"event":"live_listening","listening":false,"reason":"stopped"}),
+                        );
+                    }
                     if state.reply_surface.speaker_toggle()
                         && request["params"]["keep_playback"] == true
                     {
@@ -2160,7 +2204,12 @@ fn run_control(
                     state.pending_images.clear();
                     state.accepted_image_ids.clear();
                     drop(state);
-                    out.result(&id, Ok(json!({"live":false,"stopped":stopped})));
+                    let capture_released = mic.is_some_and(voice_stream::Mic::cancel_and_wait);
+                    out.result(
+                        &id,
+                        Ok(json!({"live":false,"stopped":stopped,
+                        "capture_released":capture_released})),
+                    );
                 }
                 "live_speak" => {
                     let result = (|| -> Result<Value> {
@@ -2492,6 +2541,8 @@ fn run_control(
                 | "import_candidates"
                 | "import_session"
                 | "computer_status"
+                | "replay_status"
+                | "replay_save"
                 | "read_image_artifact"
                 | "get_available_commands"
                 | "platform_capabilities"

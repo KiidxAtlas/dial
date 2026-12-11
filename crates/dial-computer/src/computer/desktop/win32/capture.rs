@@ -1,7 +1,11 @@
-use std::{collections::HashSet, ffi::c_void};
+use std::{collections::HashSet, mem::size_of};
 
 use image::{Rgba, RgbaImage};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+    UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsIconic},
+};
 use xcap::{Monitor, Window};
 
 use super::{
@@ -10,7 +14,7 @@ use super::{
         frame::{FrameGeometry, compose},
         types::{DesktopDisplay, DesktopWindow, DisplaySelector, Target},
     },
-    geometry::PhysicalLayout,
+    geometry::{PhysicalLayout, WindowAnchor},
 };
 
 const MAX_LISTED_WINDOWS: usize = 48;
@@ -113,16 +117,46 @@ pub(super) fn displays() -> CoreResult<Vec<DesktopDisplay>> {
     Ok(displays)
 }
 
-const fn hwnd_from_id(id: u32) -> *mut c_void {
-    std::ptr::with_exposed_provenance_mut(id as usize)
+fn window_anchor(id: u32) -> CoreResult<WindowAnchor> {
+    let hwnd: HWND = std::ptr::with_exposed_provenance_mut(id as usize);
+    let mut pid = 0;
+    // SAFETY: These queries accept a possibly stale HWND and report failure without dereferencing it.
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
+        return Err(DesktopError::window_not_found(format!(
+            "target window '{id}' is gone or minimized; refresh windows()"
+        )));
+    }
+    let mut rect = RECT::default();
+    // SAFETY: This attribute writes a single RECT into the supplied, correctly sized buffer.
+    let status = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            std::ptr::from_mut(&mut rect).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    if status < 0 {
+        return Err(metadata_error(
+            "window bounds",
+            format_args!("HRESULT {status:#x}"),
+        ));
+    }
+    WindowAnchor::new(pid, rect.left, rect.top, rect.right, rect.bottom)
 }
 
-fn process_id(id: u32) -> Option<u32> {
-    let mut pid = 0;
-    // SAFETY: The HWND comes from xcap's current top-level window enumeration;
-    // this call only reads its owning process id and tolerates a teardown race.
-    unsafe { GetWindowThreadProcessId(hwnd_from_id(id), &mut pid) };
-    (pid != 0).then_some(pid)
+fn describe(window: &Window, id: u32, anchor: WindowAnchor) -> DesktopWindow {
+    DesktopWindow {
+        id: id.to_string(),
+        title: window.title().unwrap_or_default(),
+        app: window.app_name().unwrap_or_default(),
+        pid: Some(anchor.pid),
+        x: anchor.x,
+        y: anchor.y,
+        width: anchor.width,
+        height: anchor.height,
+        focused: window.is_focused().unwrap_or(false),
+    }
 }
 
 pub(super) fn windows() -> CoreResult<Vec<DesktopWindow>> {
@@ -141,33 +175,20 @@ fn window_snapshots(focused_only: bool, limit: usize) -> CoreResult<Vec<DesktopW
             continue;
         }
         let Ok(id) = window.id() else { continue };
-        if !seen.insert(id) || window.is_minimized().unwrap_or(true) {
+        if !seen.insert(id) {
             continue;
         }
-        let (Ok(physical_x), Ok(physical_y), Ok(physical_width), Ok(physical_height)) =
-            (window.x(), window.y(), window.width(), window.height())
-        else {
+        let Ok(anchor) = window_anchor(id) else {
             continue;
         };
-        if physical_width < MIN_WINDOW_EDGE || physical_height < MIN_WINDOW_EDGE {
+        if anchor.width < MIN_WINDOW_EDGE || anchor.height < MIN_WINDOW_EDGE {
             continue;
         }
-        let title = window.title().unwrap_or_default();
-        let app = window.app_name().unwrap_or_default();
-        if title.is_empty() && app.is_empty() {
+        let descriptor = describe(&window, id, anchor);
+        if descriptor.title.is_empty() && descriptor.app.is_empty() {
             continue;
         }
-        result.push(DesktopWindow {
-            id: id.to_string(),
-            title,
-            app,
-            pid: process_id(id),
-            x: physical_x,
-            y: physical_y,
-            width: physical_width,
-            height: physical_height,
-            focused: focused_only || window.is_focused().unwrap_or(false),
-        });
+        result.push(descriptor);
         if focused_only {
             break;
         }
@@ -247,6 +268,7 @@ fn capture_window(id: &str) -> CoreResult<(RgbaImage, FrameGeometry)> {
             "target window '{id}' was not found; refresh windows()"
         ))
     })?;
+    let before = window_anchor(numeric_id)?;
     let image = window.capture_image().map_err(|error| {
         DesktopError::capture_failed(format!("capture of window '{id}' failed: {error}"))
     })?;
@@ -255,12 +277,8 @@ fn capture_window(id: &str) -> CoreResult<(RgbaImage, FrameGeometry)> {
             "capture of window '{id}' returned an empty image"
         )));
     }
-    let descriptor = window_snapshots(false, usize::MAX)?
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| {
-            DesktopError::window_not_found(format!("target window '{id}' disappeared"))
-        })?;
+    before.validate_capture(window_anchor(numeric_id)?, id)?;
+    let descriptor = describe(&window, numeric_id, before);
     let geometry = FrameGeometry::for_window(&descriptor, image.width(), image.height());
     Ok((image, geometry))
 }

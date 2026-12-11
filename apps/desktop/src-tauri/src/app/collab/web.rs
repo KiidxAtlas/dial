@@ -553,7 +553,7 @@ pub(super) fn chat_catalog(
 }
 
 #[tauri::command]
-pub(in crate::app) fn collab_widget_chat_change(
+pub(in crate::app) async fn collab_widget_chat_change(
     webview: Webview,
     app: AppHandle,
     generation: u32,
@@ -573,6 +573,7 @@ pub(in crate::app) fn collab_widget_chat_change(
         chat_id.as_deref(),
         title.as_deref(),
     )
+    .await
 }
 
 #[tauri::command]

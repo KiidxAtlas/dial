@@ -67,6 +67,13 @@ pub const DESKTOP_METHODS: MethodPolicies = &[
     ("ref", Read),
     ("clipboard.read", Read),
     ("clipboard.write", Exec),
+    ("task.start", Exec),
+    ("task.get", Read),
+    ("task.list", Read),
+    ("task.recordStep", Exec),
+    ("task.block", Exec),
+    ("task.resume", Exec),
+    ("task.complete", Exec),
 ];
 
 /// Display handles expose only capture and input, never window-specific AX or activation.
@@ -107,6 +114,9 @@ pub const WINDOW_METHODS: MethodPolicies = &[
     ("ax", Read),
     ("find", Read),
     ("ref", Read),
+    ("act.press", Exec),
+    ("act.fill", Exec),
+    ("act.saveExport", Exec),
 ];
 
 /// Helpers callable on an AX element handle resolved through `desktop.ref(ref)`.

@@ -49,10 +49,11 @@ objc2-core-graphics = { workspace = true, optional = true }
 objc2-foundation = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+cpal = { workspace = true, optional = true }
 enigo = { workspace = true, optional = true }
 uiautomation = { workspace = true, optional = true }
 windows = { workspace = true, optional = true }
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Graphics_Dwm"] }
 winreg.workspace = true
 
 [features]
@@ -63,7 +64,7 @@ desktop = [
     "dep:block2", "dep:core-graphics", "dep:foreign-types", "dep:objc2", "dep:objc2-app-kit",
     "dep:objc2-application-services", "dep:objc2-core-foundation", "dep:objc2-core-graphics",
     "dep:objc2-foundation", "dep:windows", "dep:enigo", "dep:uiautomation",
-    "dep:unicode-segmentation", "dep:xxhash-rust",
+    "dep:unicode-segmentation", "dep:xxhash-rust", "dep:cpal",
 ]
 # Linux Wayland screencast (PipeWire); off by default.
 wayland-pipewire = ["desktop", "dep:pipewire"]

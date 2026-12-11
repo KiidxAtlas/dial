@@ -5,8 +5,12 @@ pub mod desktop;
 #[cfg(any(target_os = "linux", test))]
 mod linux_display;
 pub mod protocol;
+pub mod replay;
 pub mod rpc;
 pub mod supervisor;
+pub mod task_record;
+pub mod verified;
+pub mod workflow;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

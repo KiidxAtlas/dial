@@ -391,6 +391,8 @@ impl<'a> Agent<'a> {
         let image_input_supported = backend.accepts_image_input();
         let session_review =
             crate::agent::behavior::session_review::Review::restore(&session.control_state());
+        // The screen replay recorder is process-wide; each full agent build applies its setting.
+        crate::computer::replay::reconcile(config);
         let mut agent = Self {
             cancellation: Default::default(),
             step_probe: None,
@@ -833,6 +835,11 @@ impl<'a> Agent<'a> {
                         if !lean {
                             runtimes.push_str(&tools::fs::system::session_inventory().compact());
                         }
+                    }
+                    if !self.hermetic && self.config.replay.enabled && self.tool_eligible("read") {
+                        runtimes.push_str(
+                            "- Screen replay is on: use `read` `sys://screen/last/<secs>` for recent screen activity or captured audio. Match speech with sampled window focus and frames, then use `sys://screen/around/<anchor>` for the lead-up and replies or `sys://screen/at/<anchor>` for frame detail (`sys://screen/ocr/<anchor>` for visible text). Distinguish what the replay shows from inferred references. Never identify a person from an audio source, anonymous speaker label, or visible name alone; only attribute speech with corroborating evidence such as a contemporaneous, unambiguous active-speaker indicator.\n",
+                        );
                     }
                     if !self.hermetic && !self.lean_tools && !self.parts.workspace_map.is_empty() {
                         runtimes.push_str(&self.parts.workspace_map);

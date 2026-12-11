@@ -413,8 +413,10 @@ fn environment_prompt(
     out.push_str("- Tools: supplied schemas define the callable set.\n");
     out.push_str("- When a tool groups operations, call the group name with its `action` argument, not the dotted label.\n");
     out.push_str(&i.runtimes);
-    out.push_str(crate::agent::window::file_handles::GUIDANCE);
-    out.push('\n');
+    if !i.lean {
+        out.push_str(crate::agent::window::file_handles::GUIDANCE);
+        out.push('\n');
+    }
     let offered = |name: &str| i.tools.iter().any(|tool| tool == name);
     // Use the eligible tool inventory, not third-party MCP instructions or server configuration.
     const PANEL_OPEN: &str = "mcp__dial_desktop__browser_open";

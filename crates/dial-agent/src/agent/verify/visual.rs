@@ -195,7 +195,11 @@ impl Review {
 
     pub fn summary(&self, text: String, revision: Revision) -> String {
         if self.missing(revision) {
-            format!("{text}\n\nVisual inspection was not completed for the latest result.")
+            if text.trim().is_empty() {
+                "Visual inspection was not completed for the latest result.".to_owned()
+            } else {
+                format!("{text}\n\nVisual inspection was not completed for the latest result.")
+            }
         } else {
             text
         }

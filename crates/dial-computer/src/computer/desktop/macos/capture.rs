@@ -1,4 +1,5 @@
 mod screen_capture_kit;
+pub(crate) use screen_capture_kit::spawn_audio;
 
 use std::ptr;
 

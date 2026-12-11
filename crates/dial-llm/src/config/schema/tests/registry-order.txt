@@ -374,6 +374,10 @@ image.base_url
 image.model
 image.timeout_secs
 image.api
+replay.enabled
+replay.seconds
+replay.audio
+replay.microphone
 web.timeout_secs
 web.search_provider
 web.jina_reader

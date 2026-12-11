@@ -188,6 +188,8 @@ pub const METHODS: &[Method] = &[
     write("import_session", "session_admin"),
     write("share_session", "session_admin"),
     read("computer_status", "settings"),
+    read("replay_status", "settings"),
+    read("replay_save", "settings"),
     read("list_skills", "skills"),
     write("skill_action", "skills"),
     read("get_modes", "workflows"),

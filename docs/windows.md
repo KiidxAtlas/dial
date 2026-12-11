@@ -156,6 +156,14 @@ Enabling the tool does not elevate Dial or grant control over UAC prompts. To ch
 open a disposable text document in a non-elevated app and ask Dial to type a short phrase
 there. Review the approval before allowing it and check the text in that window.
 
+If a window moves or resizes while Dial is taking its screenshot, Dial rejects that frame
+instead of using it to aim a click. Let the window settle, then take a fresh screenshot before
+using its coordinates.
+
+For side-by-side windows, Dial can use their positions to pick the intended window, then use
+that window's own screenshot for clicks. Window screenshots identify the app, title and target ID
+so two windows from the same app can be distinguished.
+
 ## Terminal and Administrator shells
 
 Dial's interface uses virtual terminal sequences. Windows Terminal supports them by default, and

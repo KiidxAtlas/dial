@@ -305,7 +305,7 @@ impl Agent<'_> {
         {
             message["dial_exploration_result"] = json!(true);
         }
-        if !self.hermetic && !output.is_error {
+        if !self.hermetic && !self.local_profile_active() && !output.is_error {
             let model = crate::agent::window::file_handles::model_result(
                 &self.workspace,
                 call,

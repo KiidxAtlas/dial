@@ -1,25 +1,52 @@
 <script setup lang="ts">
 // The background behind the conversation pane: built-in artwork painted to the pane's size (or
 // animated), or the user's image, under a scrim that darkens it while a conversation is on screen.
-import { onBeforeUnmount, ref, watch } from "vue";
-import { background, customUrl, motionChanged, preset, show } from "../backgrounds";
+// A reactive preset (Dial Live) follows the session: what the agent is doing tunes it.
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { background, customUrl, motionAllowed, motionChanged, preset, show, windowTheme } from "../backgrounds";
+import { resolvedTheme } from "../appearance";
+import { LiveSignal, type SignalSource } from "../liveSignal";
 
-const props = defineProps<{ /** A conversation is on screen; darken for legibility. */ dimmed: boolean }>();
+const props = defineProps<{
+  /** A conversation is on screen; darken for legibility. */
+  dimmed: boolean;
+  /** The session on screen, for backgrounds that react to it. */
+  snap?: SignalSource | null;
+}>();
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 let stop = () => {};
 
+const live = new LiveSignal();
+// A new object per change is not guaranteed, so follow the fields the signal reads.
+const observed = ref(0);
 watch(
-  [canvas, preset, () => background.motion, motionChanged],
+  () => {
+    const s = props.snap;
+    const last = s?.entries[s.entries.length - 1];
+    return [s?.sessionId, s?.engineId, s?.turnRunning, s?.entries.length, last?.kind, last && "state" in last ? last.state : null,
+      last?.kind === "assistant" && !!last.text.trim(), s?.approvals?.length, !!s?.question];
+  },
+  () => {
+    live.observe(props.snap ?? null, performance.now());
+    observed.value++;
+  },
+  { immediate: true },
+);
+const feed = (now: number, still: boolean) => live.sample(now, windowTheme(), still);
+// Still pictures repaint when the station changes; moving ones pick it up on the next frame.
+const stillKey = computed(() => (observed.value, preset.value?.reactive && !(background.motion && motionAllowed()) ? live.still : ""));
+
+watch(
+  [canvas, preset, () => background.motion, motionChanged, resolvedTheme, stillKey],
   ([el, p]) => {
     stop();
-    stop = el && p ? show(el, p) : () => {};
+    stop = el && p ? show(el, p, false, p.reactive ? feed : undefined) : () => {};
   },
   { flush: "post" },
 );
 onBeforeUnmount(() => stop());
 </script>
-
 <template>
   <div class="backdrop" aria-hidden="true">
     <canvas v-if="preset" ref="canvas" />
@@ -64,7 +91,8 @@ img {
   height: 180px;
   background: linear-gradient(to top, rgb(0 0 0 / 35%), transparent);
 }
-:global(:root[data-theme="light"] .conversing) .floor {
+:global(:root[data-theme="light"] .conversing) .floor,
+:global(:root[data-theme="light"] .paper-art) .floor {
   background: linear-gradient(to top, rgb(250 249 245 / 45%), transparent);
 }
 @keyframes fade {

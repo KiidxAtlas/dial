@@ -1,40 +1,56 @@
 //! Match a leading wake phrase in local STT output without changing the request that follows it.
 
-/// `Some("")` is a bare wake phrase; `None` means no wake phrase was spoken.
-pub(super) fn request<'a>(heard: &'a str, name: Option<&str>) -> Option<&'a str> {
+/// Returns the optional destination and the untouched request. An empty request is a bare wake.
+pub(super) fn request<'a, 'title, T: PartialEq>(
+    heard: &'a str,
+    name: Option<&str>,
+    chats: impl IntoIterator<Item = (T, &'title str)>,
+) -> Option<(Option<T>, &'a str)> {
     let mut heard_words = words(heard);
     let (hey, _) = heard_words.next()?;
     if !matches!(hey.as_str(), "hey" | "hay") {
         return None;
     }
-
-    // Prefer the longer match (an Identity might be called "Dial Assistant"). Match
-    // whole words only: edit-distance guesses can mistake ordinary speech for a wake phrase.
-    let mut end = 0;
-    let mut consider = |name: &str| {
-        let mut candidate = 0;
+    let matched_end = |name: &str| {
+        let mut end = 0;
         let mut heard = heard_words.clone();
         for (expected, _) in words(name) {
             match heard.next() {
-                Some((word, at)) if word == expected => candidate = at,
-                _ => return,
+                Some((word, at)) if word == expected => end = at,
+                _ => return 0,
             }
         }
-        end = end.max(candidate);
+        end
     };
-    for alias in ["dial", "dyal", "dyle", "die al"].into_iter().chain(name) {
-        consider(alias);
+
+    // Preserve built-ins and the active Identity on equal matches. Otherwise, use the
+    // longest whole-word name, refusing ties rather than sending to an arbitrary chat.
+    let local = ["dial", "dyal", "dyle", "die al", "companion"]
+        .into_iter()
+        .chain(name)
+        .map(matched_end)
+        .max()
+        .unwrap_or(0);
+    let (mut end, mut target, mut ambiguous) = (local, None, false);
+    for (id, title) in chats {
+        let candidate = matched_end(title);
+        if candidate > end {
+            (end, target, ambiguous) = (candidate, Some(id), false);
+        } else if candidate == end && candidate > local && target.as_ref() != Some(&id) {
+            ambiguous = true;
+        }
     }
-    (end > 0).then(|| {
+    (end > 0 && !ambiguous).then(|| {
         let rest = heard[end..].trim();
-        if rest.chars().any(char::is_alphanumeric) {
+        let request = if rest.chars().any(char::is_alphanumeric) {
             rest.trim_start_matches(|c: char| {
                 c.is_whitespace()
                     || matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | '-' | '–' | '—')
             })
         } else {
             ""
-        }
+        };
+        (target, request)
     })
 }
 

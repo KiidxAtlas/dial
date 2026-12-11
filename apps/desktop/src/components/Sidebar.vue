@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import type { OpenSnapshot, Session, TranscriptHit, Workspace } from "../types";
-import { collabApi, engine, folders, hiddenSessions, snapshot } from "../bridge";
-import { openCollabChat, startFreshCollab } from "../commands";
+import { engine, folders, hiddenSessions, snapshot } from "../bridge";
+import { changeMainCompanionChat, openCollabChat, startFreshCollab } from "../commands";
 import { commandKey, shortcutLabel } from "../keysGuard";
 import { useTranscriptSearch } from "../transcriptSearch";
 import { hasQueuedFollowUp } from "../queue";
@@ -19,6 +19,7 @@ import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, r
 import Icon from "./Icon.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
+import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
 import type { SidebarView } from "../sidebarView";
 import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
 import { identities } from "../identities";
@@ -27,17 +28,9 @@ const props = defineProps<{ snap: SidebarView }>();
 
 const live = computed(() => props.snap.connection.state === "live");
 const openingId = computed(() => ui.opening?.root === props.snap.workspace.root ? ui.opening.id : null);
-const collabAvailable = ref(false);
-watch(() => props.snap.workspace.root, async (root, _, onCleanup) => {
-  let current = true;
-  onCleanup(() => { current = false; });
-  collabAvailable.value = false;
-  const status = await collabApi.status(root).catch(() => null);
-  if (current) collabAvailable.value = status !== null;
-}, { immediate: true });
 const collabSelected = computed(() => !!props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId && !ui.settingsOpen && !ui.typeOpen);
 function openCollabRow() { void openCollabChat(props.snap.workspace.root); }
-function collabMenu() { if (live.value) void startFreshCollab(props.snap.workspace.root); }
+const collabTitle = computed(() => props.snap.collabChats?.chats.find(chat => chat.id === props.snap.collabChats?.selected)?.title ?? "Companion chat");
 /** Companion's own chat plus the research and delegated sessions it runs, while they work. */
 const collabWorking = computed(() => {
   const id = props.snap.collabSessionId;
@@ -45,8 +38,8 @@ const collabWorking = computed(() => {
   return props.snap.sessions.filter(s => s.running && (s.id === id || owned.has(s.id))).length;
 });
 const collabLabel = computed(() => collabWorking.value
-  ? `Companion chat, ${collabWorking.value} ${collabWorking.value === 1 ? "session" : "sessions"} working`
-  : "Companion chat");
+  ? `${collabTitle.value}, ${collabWorking.value} ${collabWorking.value === 1 ? "session" : "sessions"} working`
+  : collabTitle.value);
 const searchMessages = ref(false);
 const { results, searching, searchError, canExpand, loadMore, searchTranscripts } = useTranscriptSearch(
   () => props.snap.workspace.root, () => ui.sessionFilter, computed(() => searchMessages.value && live.value), engine.searchTranscripts,
@@ -509,18 +502,30 @@ function resizeByKey(event: KeyboardEvent) {
 
     <div class="sidebar-content">
     <!-- Companion and chats lead, followed by Identities and Types. -->
-    <template v-if="sidebarSections.companion && collabAvailable">
-      <button type="button" class="session collab-session" :class="{ selected: collabSelected, busy: collabWorking > 0 }"
-        :aria-current="collabSelected ? 'true' : undefined" :aria-label="collabLabel" :disabled="!live" title="This project's Companion chat · right-click to start fresh"
-        @click="openCollabRow" @contextmenu.prevent.stop="collabMenu">
-        <Icon name="chat" :size="17" class="chat-ico" />
-        <span class="name">
-          <span class="truncate">Companion chat</span>
-          <span v-if="collabWorking" class="doing truncate" aria-hidden="true">Working · {{ collabWorking }}</span>
-        </span>
-        <i v-if="collabWorking" class="activity running" aria-hidden="true" />
-      </button>
-    </template>
+    <CompanionChatControls v-if="sidebarSections.companion && snap.collabChats"
+      :key="snap.workspace.root" class="collab-row" :chats="snap.collabChats" :opening="!live"
+      :change="change => changeMainCompanionChat(snap.workspace.root, change)"
+      :start-fresh="() => void startFreshCollab(snap.workspace.root)">
+      <template #trigger="{ title, manage, switchChats, expanded, unavailable }">
+        <button type="button" class="session collab-session" :class="{ selected: collabSelected, busy: collabWorking > 0 }"
+          :aria-current="collabSelected ? 'true' : undefined" :aria-label="collabLabel" :disabled="!live"
+          :title="`${title} · right-click to manage`"
+          @click="openCollabRow" @contextmenu.prevent.stop="manage($event)">
+          <Icon name="chat" :size="17" class="chat-ico" />
+          <span class="name">
+            <span class="truncate">{{ title }}</span>
+            <span v-if="collabWorking" class="doing truncate" aria-hidden="true">Working · {{ collabWorking }}</span>
+          </span>
+          <i v-if="collabWorking" class="activity running" aria-hidden="true" />
+        </button>
+        <button type="button" class="icon-btn collab-switch" aria-haspopup="menu" :aria-expanded="expanded"
+          :aria-label="`Switch Companion chats: ${title}`" title="Switch Companion chats"
+          :aria-disabled="unavailable || undefined" @click="switchChats"
+          @keydown.down.prevent="!expanded && ($event.currentTarget as HTMLButtonElement).click()">
+          <Icon name="chevronDown" :size="14" />
+        </button>
+      </template>
+    </CompanionChatControls>
 
     <!-- Chats heads its list like Identities and Types: its actions sit on the heading. -->
     <div class="chats-head" data-unfile-drop>
@@ -1257,9 +1262,12 @@ function resizeByKey(event: KeyboardEvent) {
 .rail-spacer { flex: 1 1 0; min-height: 8px; }
 /* Companion, Chats and the Identities/Types tray read as three separate blocks: Companion and
    the tray sit on raised panels, and Chats owns the open space between them. */
+.collab-row { margin-bottom: var(--space-md-lg); }
+.collab-switch { flex: none; }
+.collab-switch[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .collab-session {
-  width: 100%;
-  margin-bottom: var(--space-md-lg);
+  flex: 1;
+  min-width: 0;
   text-align: left;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 70%, transparent);

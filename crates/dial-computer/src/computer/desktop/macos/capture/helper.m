@@ -1,7 +1,13 @@
 // Persistent capture-only worker: one JSON request line, then a JSON header and
 // tightly packed premultiplied RGBA bytes for each requested image. AppKit owns
 // the main run loop; no window is created and no temporary image file is used.
+//
+// `dial-capture-helper audio` instead streams what the computer plays (system
+// audio, never the microphone) as raw 16 kHz mono signed 16-bit little-endian
+// PCM on stdout until stdout closes or the parent exits. Failures go to stderr
+// with exit status 77 (permission) or 70 (anything else).
 #import <AppKit/AppKit.h>
+#import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreVideo/CoreVideo.h>
 #include <errno.h>
@@ -10,6 +16,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static BOOL WriteAll(const void *bytes, size_t count) {
@@ -143,7 +150,105 @@ static void Request(NSDictionary *request, dispatch_block_t done) {
 	}
 }
 
-int main(void) {
+API_AVAILABLE(macos(13.0))
+@interface DialAudioOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@end
+
+static void AudioFailure(NSString *message, int status) {
+	fprintf(stderr, "%s\n", (message ?: @"System audio capture failed").UTF8String);
+	_exit(status);
+}
+
+@implementation DialAudioOutput
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
+	if (type != SCStreamOutputTypeAudio || !CMSampleBufferIsValid(buffer)) return;
+	const AudioStreamBasicDescription *format =
+		CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(buffer));
+	if (!format || format->mFormatID != kAudioFormatLinearPCM || !(format->mFormatFlags & kAudioFormatFlagIsFloat) ||
+		format->mBitsPerChannel != 32 || format->mChannelsPerFrame == 0) return;
+	size_t listSize = 0;
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(buffer, &listSize, NULL, 0, NULL, NULL, 0, NULL) != noErr || !listSize) return;
+	AudioBufferList *list = malloc(listSize);
+	if (!list) return;
+	CMBlockBufferRef block = NULL;
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(buffer, NULL, list, listSize, NULL, NULL,
+			kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &block) == noErr) {
+		CMItemCount frames = CMSampleBufferGetNumSamples(buffer);
+		BOOL interleaved = !(format->mFormatFlags & kAudioFormatFlagIsNonInterleaved);
+		UInt32 channels = interleaved ? format->mChannelsPerFrame : list->mNumberBuffers;
+		BOOL sized = frames > 0 && frames <= 1 << 20 && channels > 0;
+		for (UInt32 b = 0; sized && b < list->mNumberBuffers; b++) {
+			size_t need = (size_t)frames * sizeof(float) * (interleaved ? channels : 1);
+			if (!list->mBuffers[b].mData || list->mBuffers[b].mDataByteSize < need) sized = NO;
+		}
+		int16_t *out = sized ? malloc((size_t)frames * sizeof(int16_t)) : NULL;
+		if (out) {
+			for (CMItemCount i = 0; i < frames; i++) {
+				float sum = 0;
+				for (UInt32 c = 0; c < channels; c++) {
+					sum += interleaved ? ((const float *)list->mBuffers[0].mData)[i * channels + c]
+						: ((const float *)list->mBuffers[c].mData)[i];
+				}
+				float value = sum / (float)channels;
+				if (!isfinite(value)) value = 0;
+				value = fmaxf(-1.0f, fminf(1.0f, value));
+				out[i] = (int16_t)(value < 0 ? value * 32768.0f : value * 32767.0f);
+			}
+			BOOL written = WriteAll(out, (size_t)frames * sizeof(int16_t));
+			free(out);
+			if (!written) _exit(0);
+		}
+	}
+	if (block) CFRelease(block);
+	free(list);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+	AudioFailure(error.localizedDescription, error.code == -3801 || error.code == -3803 ? 77 : 70);
+}
+@end
+
+static void StartAudio(void) API_AVAILABLE(macos(14.0)) {
+	if (!CGPreflightScreenCaptureAccess()) AudioFailure(@"Screen Recording permission is not granted", 77);
+	[SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
+		if (error || content.displays.count == 0) {
+			AudioFailure(error.localizedDescription ?: @"No display to capture audio with",
+				error.code == -3801 || error.code == -3803 ? 77 : 70);
+		}
+		SCDisplay *display = content.displays.firstObject;
+		for (SCDisplay *candidate in content.displays) {
+			if (candidate.displayID == CGMainDisplayID()) { display = candidate; break; }
+		}
+		SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+		SCStreamConfiguration *configuration = [SCStreamConfiguration new];
+		configuration.capturesAudio = YES;
+		configuration.excludesCurrentProcessAudio = YES;
+		configuration.sampleRate = 16000;
+		configuration.channelCount = 1;
+		// Audio rides on a display stream; keep its video as small and rare as allowed.
+		configuration.width = 2;
+		configuration.height = 2;
+		configuration.minimumFrameInterval = CMTimeMake(1, 1);
+		configuration.showsCursor = NO;
+		static DialAudioOutput *output;
+		static SCStream *stream;
+		output = [DialAudioOutput new];
+		stream = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:output];
+		NSError *addError = nil;
+		dispatch_queue_t queue = dispatch_queue_create("dial.replay.audio", DISPATCH_QUEUE_SERIAL);
+		if (![stream addStreamOutput:output type:SCStreamOutputTypeAudio sampleHandlerQueue:queue error:&addError]) {
+			AudioFailure(addError.localizedDescription, 70);
+		}
+		[stream startCaptureWithCompletionHandler:^(NSError *startError) {
+			if (startError) {
+				AudioFailure(startError.localizedDescription,
+					startError.code == -3801 || startError.code == -3803 ? 77 : 70);
+			}
+		}];
+	}];
+}
+
+int main(int argc, char **argv) {
 	@autoreleasepool {
 		signal(SIGPIPE, SIG_IGN);
 		[NSApplication sharedApplication];
@@ -153,6 +258,13 @@ int main(void) {
 		__attribute__((objc_precise_lifetime)) dispatch_source_t death = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)parent,
 			DISPATCH_PROC_EXIT, dispatch_get_main_queue());
 		if (death) { dispatch_source_set_event_handler(death, ^{ _exit(0); }); dispatch_resume(death); }
+		if (argc > 1 && strcmp(argv[1], "audio") == 0) {
+			if (@available(macOS 14.0, *)) {
+				dispatch_async(dispatch_get_main_queue(), ^{ StartAudio(); });
+				[NSApp run];
+			}
+			AudioFailure(@"System audio capture requires macOS 14 or later", 70);
+		}
 		dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 			char *line = NULL;
 			size_t capacity = 0;

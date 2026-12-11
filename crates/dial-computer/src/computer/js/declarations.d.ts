@@ -136,6 +136,8 @@ interface CaptureRegion {
 /** Saved screenshot frame; `width`/`height` are the emitted image size. */
 interface ComputerScreenshotResult {
 	path: string;
+	/** Target ID for this frame: a window ID, `desktop`, or a `display:…` selector. */
+	target: string;
 	width: number;
 	height: number;
 	/** Full screenshot dimensions used by subsequent input, unchanged by zoom. */
@@ -255,6 +257,14 @@ interface ComputerWindow extends ComputerInputTarget {
 		/** Select one enabled command in this exact window. Omission follows task control; false stays background. */
 		select(path: string[], options?: ComputerInputOptions): Promise<void>;
 	};
+	readonly act: {
+		/** Verified press with explicit precondition and postcondition; returns verified, not_applied, or unknown. */
+		press(options: Record<string, unknown>): Promise<ComputerVerifiedActionResult>;
+		/** Verified fill with live value read-back; returns verified, not_applied, or unknown. */
+		fill(options: Record<string, unknown>): Promise<ComputerVerifiedActionResult>;
+		/** Verified save/export with duplicate-export guard and disk/PDF verification. */
+		saveExport(options: Record<string, unknown>): Promise<ComputerVerifiedActionResult>;
+	};
 	/** Formatted accessibility tree as one string, one node per line with `[ref=eN]` tags. */
 	ax(options?: ComputerAxOptions): Promise<string>;
 	find(query: ComputerAxQuery): Promise<ComputerElement[]>;
@@ -293,6 +303,53 @@ interface ComputerDesktop extends ComputerInputTarget {
 		read(): Promise<string>;
 		write(text: string): Promise<void>;
 	};
+	readonly task: {
+		start(taskId: string, goal: string): Promise<ComputerTaskRecord>;
+		get(taskId: string): Promise<ComputerTaskRecord | null>;
+		list(): Promise<ComputerTaskRecord[]>;
+		recordStep(taskId: string, step: Record<string, unknown>): Promise<ComputerTaskRecord>;
+		block(req: Record<string, unknown>): Promise<ComputerTaskRecord>;
+		resume(taskId: string, answer: string): Promise<ComputerTaskRecord>;
+		complete(taskId: string, evidence?: unknown): Promise<ComputerTaskRecord>;
+	};
+}
+
+/** Result of a verified desktop action (`press`, `fill`, or `saveExport`). */
+interface ComputerVerifiedActionResult {
+	outcome: "verified" | "not_applied" | "unknown";
+	action: string;
+	reason: string;
+	staleReason?: string;
+	inputSent: boolean;
+	preconditionEvidence?: unknown;
+	postconditionEvidence?: unknown;
+	recoveryHint?: string;
+}
+
+/** Session-scoped task record for recovery across modals, app switches, and handoffs. */
+interface ComputerTaskRecord {
+	taskId: string;
+	goal: string;
+	status: "in_progress" | "blocked" | "completed" | "failed";
+	steps: Array<{
+		stepId: string;
+		description: string;
+		outcome: "verified" | "not_applied" | "unknown";
+		inputSent: boolean;
+		evidence?: unknown;
+		timestampMs: number;
+	}>;
+	blocker?: {
+		stepId: string;
+		kind: string;
+		completedSummary: string[];
+		question: string;
+		options: string[];
+		resumeHint: string;
+		formattedMessage: string;
+	};
+	resolutions?: Array<{ stepId: string; answer: string; timestampMs: number }>;
+	completionEvidence?: unknown;
 }
 
 /** Scope object passed as the first argument to a computer run function. */

@@ -197,7 +197,7 @@ watch(open, (isOpen, _, cleanup) => {
               ref="nameInput"
               v-model="newName"
               class="create-input"
-              placeholder="Identity name…"
+              placeholder="Identity title…"
               maxlength="60"
               :disabled="busy"
             />

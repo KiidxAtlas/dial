@@ -348,6 +348,7 @@ export type CompanionChats = { selected: string; chats: { id: string; title: str
 export type CompanionChatChange = { expected: string } & (
   | { action: 'create' }
   | { action: 'select'; chatId: string }
+  | { action: 'delete'; chatId: string; title: string }
   | { action: 'rename'; chatId: string; title: string }
 );
 

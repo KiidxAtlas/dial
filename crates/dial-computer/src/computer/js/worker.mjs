@@ -154,6 +154,16 @@ function createNativeSession() {
 		axSetValue: (reference, value) => native("axSetValue", { reference, value }),
 		axFocus: reference => native("axFocus", { reference }),
 		axClick: (reference, opts) => native("axClick", { reference, opts }),
+		verifiedPress: req => native("verifiedPress", req),
+		verifiedFill: req => native("verifiedFill", req),
+		verifiedSaveExport: req => native("verifiedSaveExport", req),
+		taskStart: (taskId, goal) => native("taskStart", { taskId, goal }),
+		taskGet: taskId => native("taskGet", { taskId }),
+		taskList: () => native("taskList"),
+		taskRecordStep: (taskId, step) => native("taskRecordStep", { taskId, step }),
+		taskBlock: req => native("taskBlock", req),
+		taskResume: (taskId, answer) => native("taskResume", { taskId, answer }),
+		taskComplete: (taskId, evidence) => native("taskComplete", { taskId, evidence }),
 	};
 }
 
@@ -1312,7 +1322,7 @@ class ComputerRuntime {
 // Desktop object model exposed to scripts
 // ---------------------------------------------------------------------------
 
-async function captureScreenshot(session, getContext, target, options, region) {
+async function captureScreenshot(session, getContext, target, options, region, window) {
 	const context = getContext();
 	const caps = {
 		maxWidth: context.snapshot.captureMaxWidth,
@@ -1321,16 +1331,17 @@ async function captureScreenshot(session, getContext, target, options, region) {
 	const frame = await nativeCall(context.signal, () =>
 		region === undefined ? session.capture(target, caps) : session.captureRegion(target, region, caps),
 	);
-	return await emitScreenshot(context, frame, options);
+	return await emitScreenshot(context, frame, options, window);
 }
 
-async function emitScreenshot(context, frame, options) {
+async function emitScreenshot(context, frame, options, window) {
 	const bytes = frameBytes(frame.data);
 	const destination = path.join(os.tmpdir(), `dial-computer-${randomUUID()}.png`);
 	await fsp.writeFile(destination, bytes);
 	throwIfAborted(context.signal);
 	const result = {
 		path: destination,
+		target: frame.target,
 		width: frame.width,
 		height: frame.height,
 		coordinateWidth: frame.coordinateWidth,
@@ -1342,16 +1353,18 @@ async function emitScreenshot(context, frame, options) {
 		...result,
 		sourceWidth: frame.sourceWidth,
 		sourceHeight: frame.sourceHeight,
-		target: frame.target,
 	});
 	if (!options?.silent) {
 		const dimensions = `${frame.width}×${frame.height}${scaled ? ` (scaled from ${frame.sourceWidth}×${frame.sourceHeight})` : ""}`;
 		const coordinates = `coordinateWidth=${frame.coordinateWidth} coordinateHeight=${frame.coordinateHeight}`;
+		const label = window && window.id === frame.target && window.id !== "desktop" && !window.id.startsWith("display:")
+			? `${frame.target} (app=${JSON.stringify(window.app)}, title=${JSON.stringify(window.title)})`
+			: frame.target;
 		context.output.push({
 			type: "text",
 			text: frame.region
-				? `zoom ${frame.target} ${dimensions}; region=${JSON.stringify(frame.region)}; ${coordinates}; use the base full screenshot coordinates for input, not zoom pixels → ${destination}`
-				: `screenshot ${frame.target} ${dimensions}; ${coordinates} → ${destination}`,
+				? `zoom ${label} ${dimensions}; region=${JSON.stringify(frame.region)}; ${coordinates}; use the base full screenshot coordinates for input, not zoom pixels → ${destination}`
+				: `screenshot ${label} ${dimensions}; ${coordinates} → ${destination}`,
 		});
 		context.output.push({
 			type: "image",
@@ -1500,14 +1513,14 @@ class Win {
 	}
 
 	screenshot(options) {
-		return captureScreenshot(this.#session, this.#getContext, this.id, options);
+		return captureScreenshot(this.#session, this.#getContext, this.id, options, undefined, this);
 	}
 
 	zoom(region, options) {
 		if (!region || typeof region !== "object" || Array.isArray(region)) {
 			throw new ToolError("zoom requires a region { x, y, width, height } in the last full screenshot's pixels");
 		}
-		return captureScreenshot(this.#session, this.#getContext, this.id, options, region);
+		return captureScreenshot(this.#session, this.#getContext, this.id, options, region, this);
 	}
 
 	locate(description) {
@@ -1592,7 +1605,7 @@ class Win {
 				options && { all: options.all, maxDepth: options.maxDepth },
 			),
 		);
-		const screenshot = await emitScreenshot(context, result.capture, options);
+		const screenshot = await emitScreenshot(context, result.capture, options, this);
 		if (!options?.silent) context.output.push({ type: "text", text: result.accessibility.text });
 		return {
 			...screenshot,
@@ -1615,6 +1628,35 @@ class Win {
 				guardRun(context, "menu.select");
 				validateKeys(path, "menu path");
 				await nativeCall(context.signal, () => this.#session.menuSelect(this.id, path, options));
+			},
+		};
+	}
+
+	get act() {
+		return {
+			press: async options => {
+				const context = this.#getContext();
+				guardRun(context, "act.press");
+				if (!options || typeof options !== "object" || Array.isArray(options)) {
+					throw new ToolError("act.press requires an options object");
+				}
+				return await nativeCall(context.signal, () => this.#session.verifiedPress({ ...options, target: this.id }));
+			},
+			fill: async options => {
+				const context = this.#getContext();
+				guardRun(context, "act.fill");
+				if (!options || typeof options !== "object" || Array.isArray(options)) {
+					throw new ToolError("act.fill requires an options object");
+				}
+				return await nativeCall(context.signal, () => this.#session.verifiedFill({ ...options, target: this.id }));
+			},
+			saveExport: async options => {
+				const context = this.#getContext();
+				guardRun(context, "act.saveExport");
+				if (!options || typeof options !== "object" || Array.isArray(options)) {
+					throw new ToolError("act.saveExport requires an options object");
+				}
+				return await nativeCall(context.signal, () => this.#session.verifiedSaveExport({ ...options, target: this.id }));
 			},
 		};
 	}
@@ -2125,6 +2167,41 @@ class ComputerWorkerCore {
 					const context = getContext();
 					guardRun(context, "clipboard.write");
 					await nativeCall(context.signal, () => native("clipboardWrite", { text }));
+				},
+			},
+			task: {
+				start: async (taskId, goal) => {
+					const context = getContext();
+					guardRun(context, "task.start");
+					return await nativeCall(context.signal, () => session.taskStart(taskId, goal));
+				},
+				get: async taskId => {
+					const { signal } = getContext();
+					return await nativeCall(signal, () => session.taskGet(taskId));
+				},
+				list: async () => {
+					const { signal } = getContext();
+					return await nativeCall(signal, () => session.taskList());
+				},
+				recordStep: async (taskId, step) => {
+					const context = getContext();
+					guardRun(context, "task.recordStep");
+					return await nativeCall(context.signal, () => session.taskRecordStep(taskId, step));
+				},
+				block: async req => {
+					const context = getContext();
+					guardRun(context, "task.block");
+					return await nativeCall(context.signal, () => session.taskBlock(req));
+				},
+				resume: async (taskId, answer) => {
+					const context = getContext();
+					guardRun(context, "task.resume");
+					return await nativeCall(context.signal, () => session.taskResume(taskId, answer));
+				},
+				complete: async (taskId, evidence = null) => {
+					const context = getContext();
+					guardRun(context, "task.complete");
+					return await nativeCall(context.signal, () => session.taskComplete(taskId, evidence));
 				},
 			},
 		});

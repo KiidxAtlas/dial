@@ -109,6 +109,8 @@ spoken replies, or leave it blank for the built-in spoken style. This page also 
 replies** and a shortcut to the project's **Companion Memory** tab. Restart voice mode after
 changing the voice settings.
 
+Use **+** next to the sidebar’s Companion row or the Companion header picker to start a separate chat in this project. Open the header picker to switch chats. Right-click the sidebar row, current chat title, or any chat in the picker to rename or delete it. Deletion asks for confirmation and removes that chat’s history and memory; deleting the last chat opens a fresh one.
+
 ### Wake-word standby in Companion
 
 **Settings → Companion → Wake word** is off by default and applies to Companion on this
@@ -117,11 +119,18 @@ Companion arms again when reopened. The operating system’s microphone permissi
 Use the microphone control to stop standby without changing the saved preference, or turn the
 setting off to stop all Companion wake-word capture immediately.
 
-When you see **Wake word standby**, start your request with **“Hey Dial”** or **“Hey”** followed by
-the active Identity’s name. Say the request in the same breath or within five seconds after the
-wake phrase; **Listening for your request…** means the follow-up window is open. Companion ignores
-speech without a wake phrase outside that window. Changing the Identity changes the name it listens
-for. Wake-word mode does not accept triggers during Dial’s own spoken playback or its echo tail.
+When you see **Wake word standby**, say **“Hey Dial,” “Hey Companion,”** or **“Hey”** followed by
+the active Identity’s name or the current Companion chat’s title. Say your request in the same
+breath or within five seconds after the wake phrase. **Listening for your request…** means that
+window is open. Outside it, Companion ignores speech without a wake phrase. Wake-word mode does
+not accept triggers during Dial’s own spoken playback or its echo tail.
+
+To switch chats, say **“Hey”** followed by another Companion chat’s title in the current project.
+Include the request in the same breath to send it to that chat as a text message. If you say the
+title alone, wait for the new chat to show **Wake word standby**, then use another wake phrase
+with your request. Duplicate spoken titles do not select a chat, and names that match a built-in
+phrase or the active Identity still wake the current chat. Named chat switching requires a
+compatible Dial engine.
 
 Wake-word standby requires a working **whisper.cpp** or **MLX Whisper** recognizer and
 **Dictation** enabled in **Settings → Voice**. You can select the recognizer explicitly or leave

@@ -4,6 +4,7 @@ import { displayModelName } from "../../modelName";
 import type { CollabFinding, CompanionChatChange, ModelOption } from '../../types';
 import Icon from "../../components/Icon.vue";
 import ContextMenu from '../../components/ContextMenu.vue';
+import ConfirmationDialog from '../../components/ConfirmationDialog.vue';
 import CompanionChatControls from './CompanionChatControls.vue';
 import ModelPicker from "../../components/ModelPicker.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
@@ -789,6 +790,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       </div>
     </div>
     <ContextMenu />
+    <ConfirmationDialog />
   </main>
 
   <main v-else-if="status" class="widget" aria-label="Dial Companion">

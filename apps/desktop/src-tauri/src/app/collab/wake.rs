@@ -3,10 +3,210 @@
 use super::{
     Inner, Request, Shared, home_of, is_active, load_prefs, route_locked, save_prefs, web,
 };
-use tauri::{AppHandle, State, Webview};
+use tauri::{AppHandle, Manager, State, Webview};
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn attach_names(
+    command: &mut crate::engine::Command,
+    model: &crate::model::Model,
+    catalog: &super::chats::Catalog,
+) {
+    if model.live_wake_chats_supported
+        && let crate::engine::Command::LiveStart {
+            wake_word: true,
+            wake_chats,
+            ..
+        } = command
+    {
+        *wake_chats = catalog.wake_chats();
+    }
+}
+
+pub(super) fn refresh_names(
+    chats: &super::chats::Chats,
+    tabs: &crate::tabs::Tabs,
+) -> Result<(), String> {
+    if let Some(engine) = tabs
+        .iter()
+        .find(|tab| {
+            chats.matches(tab) && tab.model.live_wake_chats_supported && tab.model.voice.wake_word
+        })
+        .and_then(|tab| tab.engine.as_ref())
+    {
+        engine.rpc(
+            "live_identity",
+            serde_json::json!({"wake_chats":chats.catalog().wake_chats()}),
+        )?;
+    }
+    Ok(())
+}
+
+pub(in crate::app) struct Destination {
+    catalog: super::chats::Catalog,
+    tab: u64,
+    session: String,
+    capture_generation: u64,
+    id: String,
+    text: String,
+}
+
+pub(in crate::app) fn destination(
+    chats: &super::chats::Chats,
+    tab: &crate::tabs::Tab,
+    update: &crate::engine::Update,
+) -> Option<Destination> {
+    use crate::engine::Update;
+    let Update::Message(dial_client::Message::Event(event)) = update else {
+        return None;
+    };
+    let session = tab.session()?;
+    if event.kind != "live_wake"
+        || event.session_id() != Some(session)
+        || !tab.model.live_wake_chats_supported
+        || !tab.model.voice.wake_standby()
+        || !chats.matches(tab)
+    {
+        return None;
+    }
+    let id = event.body["chat_id"].as_str()?;
+    let title = event.body["chat_title"].as_str()?;
+    let text = event.body["text"].as_str()?;
+    chats
+        .catalog()
+        .wake_destination(id, title)
+        .then(|| Destination {
+            catalog: chats.catalog().clone(),
+            tab: tab.id,
+            session: session.into(),
+            capture_generation: tab.model.voice.capture_generation(),
+            id: id.into(),
+            text: text.into(),
+        })
+}
+
+impl Destination {
+    fn source<'a>(&self, inner: &'a Inner, root: &str) -> Option<&'a crate::tabs::Tab> {
+        let chats = inner.collab_chats.get(root)?;
+        if inner.sessions.root() != Some(root) || chats.catalog() != &self.catalog {
+            return None;
+        }
+        inner.sessions.tabs().iter().find(|tab| {
+            tab.id == self.tab && tab.session() == Some(self.session.as_str()) && chats.matches(tab)
+        })
+    }
+}
+
+/// Keep the current selection until its engine confirms microphone release. If the user
+/// changes projects/chats or resumes capture while the stop is in flight, discard the wake.
+pub(in crate::app) fn begin_handoff(
+    app: &AppHandle,
+    shared: &Shared,
+    inner: &mut Inner,
+    root: &str,
+    wake: Destination,
+) -> Result<(), String> {
+    if !enabled(shared)
+        || !wake.source(inner, root).is_some_and(|tab| {
+            tab.model.voice.wake_standby()
+                && tab.model.voice.capture_generation() == wake.capture_generation
+        })
+    {
+        return Ok(());
+    }
+    let generation = web::generation(app, root);
+    let Some(reply) = yield_capture_locked(inner, root)? else {
+        return Ok(());
+    };
+    let stop_generation = wake.capture_generation.wrapping_add(1);
+    if let Some(chats) = inner.collab_chats.get_mut(root) {
+        chats.wake_handoff = Some(stop_generation);
+    }
+    let (app, root) = (app.clone(), root.to_owned());
+    tauri::async_runtime::spawn(async move {
+        let stopped = super::super::rpc_reply(reply, Some(std::time::Duration::from_secs(5))).await;
+        let shared = app.state::<Shared>();
+        let result = (|| {
+            let mut inner = shared.lock();
+            // Keep a widget's background tab alive until the reply has been checked, even
+            // if the normal model reducer has already consumed the stop acknowledgement.
+            if let Some(source) = inner
+                .collab_chats
+                .get_mut(&root)
+                .and_then(|chats| chats.by_id_mut(wake.catalog.selected_id()))
+                && source.wake_handoff == Some(stop_generation)
+            {
+                source.wake_handoff = None;
+            }
+            if !enabled(&shared)
+                || generation != web::generation(&app, &root)
+                || !wake.source(&inner, &root).is_some_and(|tab| {
+                    !tab.model.voice.active()
+                        && tab.model.voice.capture_generation() == stop_generation
+                })
+                || inner
+                    .sessions
+                    .tabs()
+                    .iter()
+                    .any(|tab| tab.id != wake.tab && tab.model.voice.prevents_restart())
+            {
+                return Ok(());
+            }
+            confirm_release(stopped)?;
+            inner.sessions.allow_work()?;
+            super::change_chat_locked(
+                &app,
+                &shared,
+                &mut inner,
+                &root,
+                false,
+                wake.catalog.selected_id(),
+                super::chats::Action::Select,
+                Some(&wake.id),
+                None,
+                false,
+            )?;
+            let sent = if wake.text.is_empty() {
+                Ok(())
+            } else {
+                let prompt = crate::engine::Command::Send {
+                    text: wake.text,
+                    images: vec![],
+                    inline_images: vec![],
+                    media: vec![],
+                    type_context: None,
+                    client_context: None,
+                    identity_context: None,
+                };
+                let browser = app.state::<crate::browser::Browser>().current();
+                route_locked(
+                    &shared,
+                    &mut inner,
+                    &root,
+                    Request::Send(Box::new(prompt)),
+                    Some((browser, &app.state::<super::Store>())),
+                )
+            };
+            let armed = arm_locked(&shared, &mut inner, &root);
+            sent.and(armed)
+        })();
+        if let Err(error) = result {
+            super::super::toast(&app, &error);
+        }
+        shared.poke();
+    });
+    Ok(())
+}
+
+fn confirm_release(result: Result<serde_json::Value, String>) -> Result<(), String> {
+    let result = result?;
+    if result["live"] == false && result["stopped"] == true && result["capture_released"] == true {
+        Ok(())
+    } else {
+        Err("Dial did not confirm that the previous Companion microphone stopped".into())
+    }
+}
 
 pub(in crate::app) fn enabled(shared: &Shared) -> bool {
     load_prefs(home_of(shared)).wake_word

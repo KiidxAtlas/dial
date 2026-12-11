@@ -90,6 +90,16 @@ export async function addNativeClipboardImage(draft: Draft) {
   }
 }
 
+/** Image bytes from the engine (base64), such as a saved screen replay. */
+export function addImageData(draft: Target, name: string, mime: string, data: string) {
+  append(draft, { key: attachmentKey(), name, url: `data:${mime};base64,${data}`, path: null, data });
+}
+
+/** Non-image bytes from the engine (base64), such as a screen replay's sound. */
+export function addFileData(draft: Target, name: string, data: string) {
+  append(draft, { key: attachmentKey(), name, url: null, path: null, data });
+}
+
 /** Native file-manager copies may not be exposed as DOM files. */
 export async function addNativeClipboardFiles(draft: Draft, platform: string) {
   try {

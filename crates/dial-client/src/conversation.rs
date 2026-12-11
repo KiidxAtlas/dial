@@ -944,24 +944,8 @@ impl Conversation {
                 }
                 _ => self.entries.push(reply),
             }
-        } else if streamed && speech_queued {
-            // Only the final answer was queued, not earlier model notes or discarded attempts.
-            let answer = self
-                .entries
-                .iter_mut()
-                .rev()
-                .take_while(|entry| !matches!(entry, Entry::User(_)))
-                .find_map(|entry| match entry {
-                    Entry::Assistant(answer)
-                        if !answer.abandoned && !answer.text.trim().is_empty() =>
-                    {
-                        Some(answer)
-                    }
-                    _ => None,
-                });
-            if let Some(answer) = answer.filter(|answer| answer.text.trim() == text.trim()) {
-                answer.speech_queued = true;
-            }
+        } else if streamed && !text.is_empty() {
+            self.reconcile_streamed_final_answer(text, speech_queued);
         }
         if result["interrupted"] == true {
             self.entries.push(Entry::Notice(NoticeEntry {
@@ -970,6 +954,86 @@ impl Conversation {
                 lane: Some("alert".into()),
                 speech_queued: false,
             }));
+        }
+    }
+
+    /// Reconcile a streamed turn's trailing assistant rows against the authoritative final `text`.
+    ///
+    /// Post-`inference_done` completion notes (such as visual-inspection or verification suffixes)
+    /// arrive as `text` deltas after the model request closed, which creates a second assistant row
+    /// containing only the suffix. Merging those split fragments back into one closing assistant
+    /// row prevents the desktop work fold from hiding the real answer above the suffix. Checks the
+    /// completion gate runs between the answer and its suffix are the engine's, not model calls, so
+    /// they do not end the answer; they stay above it with the rest of the turn's work.
+    fn reconcile_streamed_final_answer(&mut self, text: &str, speech_queued: bool) {
+        let mut tail_assistants = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate().rev() {
+            match entry {
+                Entry::Tool(tool) if tool.call_id.starts_with("focused-check:") => {}
+                Entry::User(_) | Entry::Tool(_) => break,
+                Entry::Assistant(answer) if !answer.abandoned => tail_assistants.push(index),
+                _ => {}
+            }
+        }
+        tail_assistants.reverse();
+
+        if tail_assistants.len() >= 2 {
+            let combined: String = tail_assistants
+                .iter()
+                .filter_map(|&i| match &self.entries[i] {
+                    Entry::Assistant(a) => Some(a.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if combined.trim() == text.trim() {
+                let mut combined_reasoning = String::new();
+                for &i in &tail_assistants {
+                    if let Entry::Assistant(a) = &self.entries[i]
+                        && !a.reasoning.is_empty()
+                    {
+                        if !combined_reasoning.is_empty() {
+                            combined_reasoning.push('\n');
+                        }
+                        combined_reasoning.push_str(&a.reasoning);
+                    }
+                }
+                let keep = *tail_assistants.last().expect("len >= 2");
+                if let Entry::Assistant(answer) = &mut self.entries[keep] {
+                    answer.text = combined;
+                    answer.reasoning = combined_reasoning;
+                    answer.streaming = false;
+                    if speech_queued {
+                        answer.speech_queued = true;
+                    }
+                }
+                for &remove in tail_assistants[..tail_assistants.len() - 1].iter().rev() {
+                    self.entries.remove(remove);
+                }
+                return;
+            }
+        }
+
+        let last_non_empty = tail_assistants.iter().rev().copied().find(
+            |&i| matches!(&self.entries[i], Entry::Assistant(a) if !a.text.trim().is_empty()),
+        );
+        match last_non_empty {
+            None => {
+                // Earlier steps streamed narration before tool calls, but the final answer was not
+                // streamed after the last tool. Show the authoritative response text in chat.
+                self.entries.push(Entry::Assistant(AssistantEntry {
+                    text: text.to_owned(),
+                    speech_queued,
+                    ..AssistantEntry::default()
+                }));
+            }
+            Some(index) if speech_queued => {
+                if let Entry::Assistant(answer) = &mut self.entries[index]
+                    && answer.text.trim() == text.trim()
+                {
+                    answer.speech_queued = true;
+                }
+            }
+            Some(_) => {}
         }
     }
 

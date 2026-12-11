@@ -375,32 +375,33 @@ impl AxBackend for Win32Ax {
 
     fn props(&mut self, handle: &AxHandle) -> CoreResult<AxProps> {
         let element = Self::element(handle)?;
-        let control_type = element.get_control_type().map_err(ax_error)?;
-        let native_role = control_type.to_string();
         let walker = self.walker()?;
         let child_count = walker
             .get_children(element)
             .map_or(0, |children| children.len().min(u32::MAX as usize) as u32);
-        // UIA rectangles already use physical desktop pixels, the same
-        // native coordinate space as window metadata and capture geometry.
-        let bounds = element.get_bounding_rectangle().ok().map(|rect| AxBounds {
-            x: f64::from(rect.get_left()),
-            y: f64::from(rect.get_top()),
-            width: f64::from(rect.get_right()) - f64::from(rect.get_left()),
-            height: f64::from(rect.get_bottom()) - f64::from(rect.get_top()),
-        });
-        Ok(AxProps {
-            role: normalize_role_uia(&native_role),
-            native_role,
-            title: optional(element.get_name()),
-            value: value(element),
-            description: optional(element.get_help_text()),
-            enabled: element.is_enabled().unwrap_or(false),
-            focused: element.has_keyboard_focus().unwrap_or(false),
-            bounds,
-            actions: actions(element),
-            child_count,
-        })
+        read_props(element, child_count)
+    }
+
+    fn snapshot_props(&mut self, handle: &AxHandle) -> CoreResult<AxProps> {
+        let element = Self::element(handle)?;
+        read_props(element, 0)
+    }
+
+    fn bounded_children(
+        &mut self,
+        handle: &AxHandle,
+        limit: usize,
+    ) -> CoreResult<(Vec<AxHandle>, bool)> {
+        let element = Self::element(handle)?;
+        let walker = self.walker()?;
+        let mut next = walker.get_first_child(element).ok();
+        let mut children = Vec::new();
+        while children.len() < limit {
+            let Some(child) = next else { break };
+            next = walker.get_next_sibling(&child).ok();
+            children.push(uia_handle(child));
+        }
+        Ok((children, next.is_some()))
     }
 
     fn children(&mut self, handle: &AxHandle) -> CoreResult<Vec<AxHandle>> {
@@ -557,6 +558,29 @@ impl AxBackend for Win32Ax {
     fn alive(&mut self, handle: &AxHandle) -> bool {
         Self::element(handle).is_ok_and(|element| element.get_process_id().is_ok())
     }
+}
+
+fn read_props(element: &UIElement, child_count: u32) -> CoreResult<AxProps> {
+    let native_role = element.get_control_type().map_err(ax_error)?.to_string();
+    // UIA rectangles are in the same physical desktop pixels as capture geometry.
+    let bounds = element.get_bounding_rectangle().ok().map(|rect| AxBounds {
+        x: f64::from(rect.get_left()),
+        y: f64::from(rect.get_top()),
+        width: f64::from(rect.get_right()) - f64::from(rect.get_left()),
+        height: f64::from(rect.get_bottom()) - f64::from(rect.get_top()),
+    });
+    Ok(AxProps {
+        role: normalize_role_uia(&native_role),
+        native_role,
+        title: optional(element.get_name()),
+        value: value(element),
+        description: optional(element.get_help_text()),
+        enabled: element.is_enabled().unwrap_or(false),
+        focused: element.has_keyboard_focus().unwrap_or(false),
+        bounds,
+        actions: actions(element),
+        child_count,
+    })
 }
 
 #[cfg(test)]

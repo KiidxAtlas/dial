@@ -103,6 +103,7 @@ fn registration() -> Value {
     let string = json!({"type":"string"});
     let patch = json!({"type":"object","additionalProperties":false,"properties":{
         "name":string, "description":string, "accent":string, "icon":string, "agentsMd":string,
+        "addressName":{"type":"string","description":"Name used in chat and voice; empty uses the display title (name)."},
         "url":string, "title":string, "usage":string, "topic":string, "content":string, "enabled":{"type":"boolean"}
     }});
     let parameters = json!({

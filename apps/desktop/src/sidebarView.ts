@@ -3,7 +3,7 @@
 // from being redrawn for every frame of someone else's text.
 import type { OpenSnapshot } from "./types";
 
-const FIELDS = ["sessions", "workspace", "connection", "model", "sessionId", "collabSessionId", "collabSessions", "approvals", "question", "plan"] as const;
+const FIELDS = ["sessions", "workspace", "connection", "model", "sessionId", "collabSessionId", "collabChats", "collabSessions", "approvals", "question", "plan"] as const;
 
 export type SidebarView = Pick<OpenSnapshot, (typeof FIELDS)[number]>;
 

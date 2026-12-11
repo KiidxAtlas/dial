@@ -59,13 +59,20 @@ fn external_media_reads_are_not_plan_safe_or_parallel_reads() {
         "clip.MOV:01:23",
         "photo.heic",
         "a.pdf:page=2:img",
+        "sys://screen/ocr/47250",
+        "sys://screen/speakers/10",
     ] {
         for args in [json!({"path":path}), json!({"paths":["a.rs",path]})] {
             assert!(!is_read_only(&registry, "read", &args), "{args}");
             assert!(!parallel_read(&registry, "read", &args), "{args}");
         }
     }
-    for path in ["photo.png", "drawing.svg:img", "a.rs:1-20"] {
+    for path in [
+        "photo.png",
+        "drawing.svg:img",
+        "a.rs:1-20",
+        "sys://screen/around/48500",
+    ] {
         assert!(
             is_read_only(&registry, "read", &json!({"path":path})),
             "{path}"

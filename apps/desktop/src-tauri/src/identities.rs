@@ -95,6 +95,9 @@ pub struct IdentityDef {
     pub version: u32,
     pub id: String,
     pub name: String,
+    /// Optional name for typed/voice addressing; `name` remains the display title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address_name: Option<String>,
     pub description: String,
     pub icon: String,
     pub accent: String,
@@ -114,6 +117,8 @@ pub struct IdentityDef {
 pub struct IdentitySummary {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address_name: Option<String>,
     pub description: String,
     pub icon: String,
     pub accent: String,
@@ -156,6 +161,8 @@ pub struct IdentityFull {
 #[serde(default, rename_all = "camelCase")]
 pub struct MetaPatch {
     pub name: Option<String>,
+    /// An empty string clears the address name and falls back to the title.
+    pub address_name: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
     pub accent: Option<String>,
@@ -486,6 +493,7 @@ impl Store {
             summaries.push(IdentitySummary {
                 id: def.id,
                 name: def.name,
+                address_name: def.address_name,
                 description: def.description,
                 icon: def.icon,
                 accent: def.accent,
@@ -566,6 +574,7 @@ impl Store {
             version: VERSION,
             id: id.clone(),
             name,
+            address_name: None,
             description: description.map(|d| clip(d, 400)).unwrap_or_default(),
             icon,
             accent,
@@ -595,6 +604,8 @@ impl Store {
         let now = now_ms();
         def.id = new_id.clone();
         def.name = new_name;
+        // Give the copy its own address rather than making the original name ambiguous.
+        def.address_name = None;
         def.created = now;
         def.updated = now;
         for action in &mut def.actions {
@@ -634,6 +645,10 @@ impl Store {
                 return Err("An identity needs a name".into());
             }
             def.name = name;
+        }
+        if let Some(address_name) = patch.address_name {
+            let address_name = clip(&address_name, 80);
+            def.address_name = (!address_name.is_empty()).then_some(address_name);
         }
         if let Some(description) = patch.description {
             def.description = clip(&description, 400);
@@ -1238,6 +1253,7 @@ impl Store {
         Some(crate::engine::IdentityContext {
             id: full.def.id,
             name: full.def.name,
+            address_name: full.def.address_name,
             description,
             agents_md,
             resources_dir: Some(full.resources_dir),

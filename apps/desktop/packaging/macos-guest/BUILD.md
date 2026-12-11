@@ -8,7 +8,7 @@ npm run build -- --debug --bundles app
 sh packaging/macos-guest/verify-bundle.sh /path/to/Dial.app
 ```
 
-`npm run build` selects `src-tauri/tauri.macos-guest.conf.json` for arm64 macOS builds. The before-build hook compiles `Host*.swift` and signs `Contents/Resources/macos-guest/dial-mac-guest` with `com.apple.security.virtualization`. Only the helper gets this entitlement. Direct Tauri CLI callers building for arm64 must pass `--config src-tauri/tauri.macos-guest.conf.json` themselves. This overlay can coexist with the [QEMU runtime overlay](../../docs/app-runtime-packaging.md).
+`npm run build` selects `src-tauri/tauri.macos-guest.conf.json` for arm64 macOS builds. The before-build hook stages the guest resources for Cargo, and the overlay's before-bundle hook rebuilds them if any are missing (including when bundling an already-compiled app). The host helper is signed with `com.apple.security.virtualization`; the main app does not get this entitlement. Direct Tauri CLI callers building or bundling for arm64 must pass `--config src-tauri/tauri.macos-guest.conf.json` themselves. This overlay can coexist with the [QEMU runtime overlay](../../docs/app-runtime-packaging.md).
 
 Local builds use an ad-hoc helper signature. Distribution requires an installed signing identity (`DIAL_GUEST_SIGN_IDENTITY`), the normal app signing and notarization process, and verification of the **final** signed bundle. A successful local debug build is not a distribution-signing test.
 

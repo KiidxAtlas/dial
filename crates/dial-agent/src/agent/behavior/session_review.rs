@@ -10,6 +10,7 @@ use phrases::Phrases;
 const WINDOW: usize = 10;
 const KEY: &str = "session_review_v1";
 const REASONING_THRESHOLD_MS: u64 = 30_000;
+const REVIEW_RETRY_MAX_REASONING_MS: u64 = 15_000;
 const LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 // Bound transient memory. An incomplete trace is not usable as the full advisor input.
 const ADVISOR_TRACE_MAX_BYTES: usize = 256 * 1024;
@@ -82,6 +83,8 @@ pub(in crate::agent) enum ReasoningNudge {
     Threshold,
     #[error("Visible reasoning kept repeating the same phrase")]
     Repetition,
+    #[error("The review retry is still reasoning without producing an answer or tool call")]
+    ReviewRetry,
 }
 
 impl ReasoningNudge {
@@ -89,6 +92,9 @@ impl ReasoningNudge {
         match self {
             Self::Threshold => "Visible reasoning reached the session review threshold",
             Self::Repetition => "Visible reasoning kept repeating the same phrase",
+            Self::ReviewRetry => {
+                "The review retry is still reasoning without producing an answer or tool call"
+            }
         }
     }
 }
@@ -99,6 +105,7 @@ pub(in crate::agent) struct Live<'a> {
     pub stream: Stream,
     restart_eligible: bool,
     stalled_round: bool,
+    review_retry: bool,
     phrases: Option<Phrases>,
     session_id: &'a str,
     base: &'a Review,
@@ -118,6 +125,7 @@ impl<'a> Live<'a> {
             stream: Stream::default(),
             restart_eligible,
             stalled_round,
+            review_retry: false,
             phrases: (restart_eligible
                 && check_repetition
                 && base.thresholds.reasoning != 0
@@ -128,6 +136,10 @@ impl<'a> Live<'a> {
             last_publish: None,
             advisor_trace: None,
         }
+    }
+
+    pub fn watch_review_retry(&mut self) {
+        self.review_retry = true;
     }
 
     pub fn capture_advisor_trace(&mut self) {
@@ -184,7 +196,11 @@ impl<'a> Live<'a> {
         ui: &mut dyn super::super::Ui,
     ) -> Option<ReasoningNudge> {
         let ms = self.stream.elapsed_ms(now)?;
-        let nudge = if self.restart_eligible && may_interrupt && self.base.reasoning_reached(ms) {
+        let retry_limit =
+            (self.base.thresholds.reasoning * 1000).min(REVIEW_RETRY_MAX_REASONING_MS);
+        let nudge = if self.review_retry && may_interrupt && retry_limit != 0 && ms >= retry_limit {
+            Some(ReasoningNudge::ReviewRetry)
+        } else if self.restart_eligible && may_interrupt && self.base.reasoning_reached(ms) {
             // Shorter phrases are easier to repeat in useful work. Require twice the
             // configured reasoning time before treating them as evidence of a loop.
             if self.phrases.as_ref().is_some_and(|phrases| {
@@ -486,6 +502,14 @@ impl Review {
 
     pub fn note(&self, ask: bool) -> Option<Value> {
         self.render_note(ask, None)
+    }
+
+    pub fn retry_note(action: Option<&str>) -> Value {
+        let next = action.map_or_else(
+            || "Take one concrete, reversible step based on what you know. If you can already answer, answer now. If neither is possible, state the specific blocker.".to_owned(),
+            |action| format!("Execute this exact next action now: {action} If blocked, state the specific blocker."),
+        );
+        json!({"role":"user", "content":format!("Dial interrupted because the review retry is still reasoning without making progress. {next} Do not restart the analysis or compare more approaches."), "dial_transient":true, "dial_session_review":true})
     }
 
     pub fn restart_note(&self, ask: bool, nudge: ReasoningNudge, evidence: &str) -> Option<Value> {

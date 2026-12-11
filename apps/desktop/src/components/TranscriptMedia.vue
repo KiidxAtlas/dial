@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
+import { motionReduced, useOnScreen } from '../autoplay';
 import { files } from '../bridge';
 
 const props = defineProps<{ kind: 'gif' | 'video'; path: string; label: string; workspaceRoot: string }>();
@@ -7,7 +8,21 @@ const playing = ref(false);
 const loading = ref(false);
 const url = ref('');
 const error = ref('');
-
+// A GIF plays by itself once it comes on screen, unless the system asks to reduce motion or the
+// reader stopped it. Videos always wait for the reader.
+const root = ref<HTMLElement | null>(null);
+const onScreen = useOnScreen(root);
+let stopped = false;
+let tried = false;
+watch([onScreen, motionReduced], ([on, reduced]) => {
+  if (props.kind !== 'gif' || !on || reduced || stopped || tried) return;
+  tried = true;
+  void show();
+});
+function stop() {
+  stopped = true;
+  playing.value = false;
+}
 async function show() {
   if (loading.value || playing.value) return;
   error.value = '';
@@ -32,12 +47,12 @@ function unavailable() {
 </script>
 
 <template>
-  <span class="transcript-media" :title="path">
+  <span ref="root" class="transcript-media" :title="path">
     <span class="caption">{{ label }}</span>
     <button v-if="!playing" type="button" class="btn btn-secondary" :disabled="loading" @click.stop.prevent="show">
       {{ loading ? 'Loading…' : kind === 'gif' ? 'Play animation' : 'Load video' }}
     </button>
-    <button v-else-if="kind === 'gif'" type="button" class="btn btn-secondary" @click.stop.prevent="playing = false">Stop animation</button>
+    <button v-else-if="kind === 'gif'" type="button" class="btn btn-secondary" @click.stop.prevent="stop">Stop animation</button>
     <span v-if="error" class="error" role="status">{{ error }}</span>
     <span v-if="playing" class="preview">
       <video v-if="kind === 'video'" :src="url" controls playsinline preload="metadata" :aria-label="label" @error="unavailable" />

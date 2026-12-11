@@ -103,6 +103,24 @@ impl SessionHost {
         std::iter::once(&self.selected).chain(self.parked.values())
     }
 
+    /// Include background workers and use the saved write's original root, not the selected one.
+    pub(super) fn tabs_for_settings_write(
+        &self,
+        root: &str,
+        scope: crate::engine::SettingScope,
+    ) -> impl Iterator<Item = &Tab> {
+        std::iter::once((self.root(), &self.selected))
+            .chain(
+                self.parked
+                    .iter()
+                    .map(|(root, tabs)| (Some(root.as_str()), tabs)),
+            )
+            .filter(move |(project, _)| {
+                matches!(scope, crate::engine::SettingScope::Global) || *project == Some(root)
+            })
+            .flat_map(|(_, tabs)| tabs.iter())
+    }
+
     pub(super) fn active_session_count(&self) -> usize {
         self.projects().map(Tabs::active_session_count).sum()
     }

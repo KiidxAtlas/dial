@@ -66,6 +66,17 @@ fn rich_answer_guidance_distinguishes_static_from_interactive_and_limits_clutter
 }
 
 #[test]
+fn animation_guidance_says_what_plays_by_itself_and_how_demos_stay_valid() {
+    let full = AnswerStyle::default().guidance().unwrap();
+    assert!(full.contains("Playback starts by itself when the card scrolls into view"));
+    assert!(full.contains("starts when the card scrolls into view"));
+    assert!(full.contains("`-x**2` is a syntax error"));
+    assert!(full.contains("prefers-reduced-motion: reduce"));
+    assert!(full.contains("GIFs play inline when scrolled into view"));
+    assert!(!full.contains("The reader explicitly runs"));
+}
+
+#[test]
 fn saved_switches_round_trip_and_bad_files_fall_back() {
     let dir = std::env::temp_dir().join(format!("dial-answer-style-{}", std::process::id()));
     let path = dir.join("answer-style.json");

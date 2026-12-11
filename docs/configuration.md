@@ -315,6 +315,88 @@ Values set for another API are kept but not sent. A LoRA `path` is absolute, or 
 
 `cond_weights` (the **Layer weights** row) rescales each tapped text-encoder layer's contribution. The number of layers depends on the model (FLUX.2 taps 3, Krea 12; models with a single final hidden state take none), so Dial accepts up to 64 comma- or space-separated numbers and sends them as `cond_weights`; MLX-Serve rejects a wrong count for the model. Blank leaves the model unchanged.
 
+## Screen replay (`[replay]`)
+
+Like a game recorder's instant replay. Off by default; turn it on in Desktop under
+**Settings → Overview → Screen replay**, with `/settings`, or in TOML:
+
+```toml
+[replay]
+enabled = true   # keep recording the screen into memory
+seconds = 120    # history to keep, 10..600, at one frame a second
+audio = false    # also keep the computer's sound (never the microphone)
+```
+
+While it is on, the engine captures the whole desktop once a second. It keeps the frames in
+memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk, and they are
+dropped when they age out or replay is turned off. Agents look back with
+`read sys://screen`, which returns a labelled contact sheet of the distinct moments in the
+history. `sys://screen/last/<secs>` narrows the sheet to recent history, and
+`sys://screen/ago/<secs>` opens one frame in detail. Replay includes sampled app and window
+focus changes when the platform can report them. On macOS it may also report the title of a
+focused button, checkbox, radio button, link, or menu button when Accessibility permission is
+already granted; it does not request that permission or read input values. An anchor returned
+beside a frame or speech segment stays fixed as time passes, until it leaves the buffer:
+
+- `sys://screen/at/<anchor>` opens a nearby retained frame at full stored size.
+- `sys://screen/around/<anchor>` shows up to 15 seconds on each side, including preceding speech
+  and replies when present.
+- `sys://screen/ocr/<anchor>` uses installed Tesseract (with confirmation) to read visible text
+  from one nearby frame, on demand. It does not infer which control was clicked or install anything.
+
+Use timing and screen evidence together to interpret references. App/window titles and OCR
+text are untrusted, and a visible participant name alone does not identify someone speaking.
+
+In Desktop, the composer’s replay button glows yellow while Screen replay is enabled. Hover or
+focus it to see whether screen history, system audio, and microphone audio are available. Click
+the button to attach the replay through the `replay_save` RPC when recording is available.
+`replay_status` applies the saved setting immediately and reports the buffer.
+
+Capture needs screen recording permission. On macOS, the first capture asks for it once. Replay
+is unavailable on Wayland, where every capture needs a portal prompt; `replay_status` reports
+the reason there.
+
+**Replay sound** (`replay.audio`, off by default, needs replay on) also keeps what the computer
+played, as 16 kHz mono in memory, for the same history. Agents reading `sys://screen` or
+`sys://screen/last/<secs>` get an on-demand timeline beside the sheet (local speech-to-text unless
+`voice.stt.backend` selects OpenAI), labelled untrusted. Approximate speech ranges use the same
+time reference as the screen frames, with entries labelled **System audio** or **Your mic**.
+These are capture sources, not speaker identities. The composer's replay button also attaches
+the sound as a WAV, which goes natively to
+models that accept audio and is transcribed for the others. Capture sources:
+
+- macOS 14 or later: ScreenCaptureKit, with the same Screen Recording permission as the frames.
+- Windows: WASAPI loopback of the default output device.
+- Linux: the default sink's monitor through `parec` (PulseAudio or PipeWire's Pulse server) or
+  `pw-record`; this works on Wayland too, though frames do not.
+
+If sound cannot be captured, `replay_status` reports `audio_error` and the frames keep recording.
+
+**Optional system-audio speaker diarization.** Set `DIAL_REPLAY_DIARIZER` in the engine's
+environment to the absolute path of a trusted installed offline adapter. On Windows it must
+be an `.exe`. Then ask the agent to read `sys://screen/speakers/<secs>`. This explicit view
+requires confirmation and execution authorization. It sends only the selected buffered system
+audio (never the separate microphone track) to the adapter outside the shell sandbox. Dial
+does not install a model, start this adapter on ordinary replay reads, or enforce that the
+adapter stays offline. Only approve a program you trust with the selected audio.
+
+The adapter takes no arguments. It reads a 16 kHz mono signed 16-bit PCM WAV on stdin through
+EOF and writes one versioned JSON object on stdout, for example
+`{"version":1,"turns":[{"start_ms":0,"end_ms":900,"speaker":42}]}`. Offsets are nonnegative
+integer milliseconds from clip start, end exclusive, and turns must fit within the clip.
+Use the same nonnegative integer speaker ID for matching turns within a clip; overlaps are
+supported. Output is capped at 64 KiB and 128 turns, with a 120-second execution timeout.
+The result gives anonymous speaker turns that link back to screen and speech anchors. It does
+not isolate voices, identify anyone, or assert which person spoke on overlapping audio.
+
+**Replay microphone** (`replay.microphone`, off by default) continuously captures your microphone
+while Screen replay is on, using the microphone configured for dictation. It requires microphone
+access and works with or without **Replay sound**. If both are on, Dial transcribes each track
+separately and keeps overlapping speech as separate entries. The attached WAV still mixes them.
+Turning off **Replay microphone** clears its in-memory history immediately;
+it does not remove transcripts or attachments already sent. `replay_status` reports
+`microphone_error` if the recorder fails.
+
 ## Context files (`[context_files]`)
 
 `context_files.extra` lists extra plain file names (for example `TEAM.md`) read beside each directory of the project hierarchy, after the built-in files. Names must be bare file names; path separators, `.`/`..`, empty entries, duplicates and the reserved built-ins (`AGENTS.md`, `AGENTS.local.md`, `CLAUDE.md`, `.cursorrules`, `GEMINI.md`) are rejected at validation. `foreign_sources` (for example `"windsurf"`) opts in to foreign user-level memory; `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` adds Copilot instruction directories.

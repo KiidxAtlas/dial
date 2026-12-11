@@ -79,19 +79,21 @@ impl Agent<'_> {
                 turn.notices.push_raw(message);
                 return Ok(Tick::Again);
             }
+            let initial_len = text.len();
             let verification = self.unrun_verification_note();
             if !verification.is_empty() {
                 text.push_str(&verification);
-                if !persist_and_stream_all {
-                    ui.text_delta(&verification);
-                }
             }
             let note = turn.coach_turn.completion_note();
             if !note.is_empty() {
                 text.push_str(&note);
-                if !persist_and_stream_all {
-                    ui.text_delta(&note);
-                }
+            }
+            text = self
+                .step_checks
+                .visual
+                .summary(text, self.step_checks.revision());
+            if !persist_and_stream_all && text.len() > initial_len {
+                ui.text_delta(&text[initial_len..]);
             }
             self.disclose_turn_changes(ui);
             if self.capture_training_requests()
@@ -104,14 +106,6 @@ impl Agent<'_> {
                     target,
                     reply.wire_form,
                 );
-            }
-            let before_visual = text.len();
-            text = self
-                .step_checks
-                .visual
-                .summary(text, self.step_checks.revision());
-            if !persist_and_stream_all && text.len() > before_visual {
-                ui.text_delta(&text[before_visual..]);
             }
         }
 

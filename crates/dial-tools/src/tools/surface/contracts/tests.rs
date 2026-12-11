@@ -329,6 +329,34 @@ fn bash_history_before_pty_stays_valid_with_or_without_the_session_property() {
     }
 }
 
+#[test]
+fn bash_history_before_the_command_length_limit_stays_valid_without_rewriting_calls() {
+    let registry = Registry::new();
+    let current = crate::tools::schema("bash", crate::config::types::EditMode::Replace).unwrap();
+    let mut before = current.clone();
+    before["function"]["parameters"]["properties"]["command"] = json!({"type":"string"});
+    let old = identities(std::slice::from_ref(&before), &registry)["bash"].clone();
+    assert_ne!(
+        old,
+        identities(std::slice::from_ref(&current), &registry)["bash"]
+    );
+    let history = vec![
+        json!({"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}],"dial_tool_contracts":{"call":old,"callback:bash":old}}),
+        json!({"role":"tool","tool_call_id":"call","content":"recorded output"}),
+    ];
+    assert!(
+        project_history(&history, std::slice::from_ref(&current), &registry)
+            .unwrap()
+            .is_none()
+    );
+
+    before["function"]["parameters"]["properties"]["command"]["maxLength"] = json!(1024);
+    let mut incompatible = history;
+    incompatible[0]["dial_tool_contracts"] =
+        json!({"call":identities(&[before], &registry)["bash"]});
+    assert!(project_history(&incompatible, &[current], &registry).is_err());
+}
+
 /// `edit` gained the optional `allow_syntax_errors`; sessions recorded before it resume in every
 /// edit grammar.
 #[test]

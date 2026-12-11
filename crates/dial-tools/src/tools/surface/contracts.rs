@@ -925,6 +925,20 @@ fn native_identities(name: &str, legacy: bool) -> Vec<Identity> {
         // Optional properties can be introduced in separate releases. Preserve intermediate
         // identities too, not only the schema with every additive property removed.
         let mut variants = vec![schema];
+        if name == "bash" {
+            // Before the command length bound was advertised, the command was an unbounded
+            // string. Accept that exact historical shape (including additive variants) without
+            // changing the current schema or reinterpreting settled calls.
+            let mut historical = variants[0].clone();
+            if let Some(command) = historical
+                .pointer_mut("/function/parameters/properties/command")
+                .and_then(Value::as_object_mut)
+                .filter(|command| command.get("maxLength") == Some(&json!(65536)))
+            {
+                command.remove("maxLength");
+                variants.push(historical);
+            }
+        }
         for property in additive {
             for index in 0..variants.len() {
                 let mut variant = variants[index].clone();

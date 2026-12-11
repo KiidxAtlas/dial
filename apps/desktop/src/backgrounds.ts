@@ -2,10 +2,18 @@
 // or the user's own image. The choice is a preference of this computer, kept in local storage.
 
 import { computed, reactive, ref, watch } from "vue";
-import { PRESETS, type Painter, type Preset } from "@kiidxatlas/dial-backgrounds";
+import { demoSignal, PRESETS, type Painter, type Preset, type Signal } from "@kiidxatlas/dial-backgrounds";
 import { files, showToast } from "./bridge";
 
-export { PRESETS, type Painter, type Preset };
+export { PRESETS, type Painter, type Preset, type Signal };
+
+/** Supplies a reactive background's signal at a frame time; `still` asks for the settled picture. */
+export type SignalFeed = (now: number, still: boolean) => Signal;
+
+/** The light or dark theme on the window now. */
+export function windowTheme(): "light" | "dark" {
+  return typeof document !== "undefined" && document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
 
 export type Placement = "always" | "empty";
 
@@ -110,9 +118,10 @@ export function motionAllowed() {
 
 /**
  * Paint `p` onto `canvas` at its displayed size, as at `time`. Moving backgrounds render at one
- * pixel per point (they are soft, and repainted every frame); still ones at full sharpness.
+ * pixel per point (they are soft, and repainted every frame); still ones at full sharpness. A
+ * reactive background without a signal shows a sample one (thumbnails).
  */
-export function paintCanvas(canvas: HTMLCanvasElement, p: Preset, time = STILL_TIME) {
+export function paintCanvas(canvas: HTMLCanvasElement, p: Preset, time = STILL_TIME, signal?: Signal) {
   const scale = p.moving ? 1 : Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.round(canvas.clientWidth * scale);
   const h = Math.round(canvas.clientHeight * scale);
@@ -121,15 +130,16 @@ export function paintCanvas(canvas: HTMLCanvasElement, p: Preset, time = STILL_T
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext("2d");
-  if (ctx) p.paint(ctx, w, h, time);
+  if (ctx) p.paint(ctx, w, h, time, p.reactive ? (signal ?? demoSignal(windowTheme())) : undefined);
 }
 
 /**
  * Keep `canvas` showing `p`: animated at about 30 frames a second when it moves and motion is
  * allowed, else painted once and again after resizing. `still` holds a moving background still.
- * Nothing is scheduled while the window is hidden. Returns the function that stops it.
+ * `feed` gives a reactive background its signal each frame. Nothing is scheduled while the
+ * window is hidden. Returns the function that stops it.
  */
-export function show(canvas: HTMLCanvasElement, p: Preset, still = false): () => void {
+export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?: SignalFeed): () => void {
   const ready = p.prepare?.().catch(() => { /* Keep the printed layout if an asset cannot load. */ });
   if (p.moving && !still && motionAllowed()) {
     const start = performance.now() - STILL_TIME * 1000;
@@ -139,7 +149,7 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false): () =>
       frame = requestAnimationFrame(tick);
       if (now - last < FRAME_MS) return;
       last = now;
-      paintCanvas(canvas, p, (now - start) / 1000);
+      paintCanvas(canvas, p, (now - start) / 1000, feed?.(now, false));
     };
     const run = () => {
       cancelAnimationFrame(frame);
@@ -153,7 +163,7 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false): () =>
     };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const repaint = () => paintCanvas(canvas, p);
+  const repaint = () => paintCanvas(canvas, p, STILL_TIME, feed?.(performance.now(), true));
   // While resizing the old picture stretches; it is repainted once resizing pauses.
   const observer = new ResizeObserver(() => {
     clearTimeout(timer);

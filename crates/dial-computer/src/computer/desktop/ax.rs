@@ -300,6 +300,7 @@ struct WalkState {
     skipped: u32,
     max_nodes: u32,
     max_depth: u32,
+    snapshot_only: bool,
     truncated: bool,
 }
 
@@ -314,7 +315,12 @@ fn walk_raw(
         return Ok(None);
     }
     state.visited += 1;
-    let props = match backend.props(&handle) {
+    let props = if state.snapshot_only {
+        backend.snapshot_props(&handle)
+    } else {
+        backend.props(&handle)
+    };
+    let props = match props {
         Ok(props) => props,
         Err(_) if depth > 0 => {
             state.skipped = state.skipped.saturating_add(1);
@@ -322,7 +328,12 @@ fn walk_raw(
         }
         Err(error) => return Err(error),
     };
-    let child_handles = match backend.children(&handle) {
+    let limit = if depth == state.max_depth {
+        0
+    } else {
+        (state.max_nodes - state.visited) as usize
+    };
+    let (child_handles, more) = match backend.bounded_children(&handle, limit) {
         Ok(children) => children,
         Err(_) if depth > 0 => {
             state.skipped = state.skipped.saturating_add(1);
@@ -330,6 +341,7 @@ fn walk_raw(
         }
         Err(error) => return Err(error),
     };
+    state.truncated |= more;
     let mut children = Vec::new();
     for child in child_handles {
         if let Some(child) = walk_raw(backend, child, depth + 1, state)? {
@@ -552,6 +564,7 @@ pub fn snapshot(
         skipped: 0,
         max_nodes: options.max_nodes.unwrap_or(800).max(1),
         max_depth: options.max_depth.unwrap_or(24),
+        snapshot_only: true,
         truncated: false,
     };
     let root = walk_raw(backend, root, 0, &mut state)?
@@ -607,6 +620,7 @@ pub fn query(
         skipped: 0,
         max_nodes: 5_000,
         max_depth: 24,
+        snapshot_only: false,
         truncated: false,
     };
     let Some(root) = walk_raw(backend, root, 0, &mut state)? else {

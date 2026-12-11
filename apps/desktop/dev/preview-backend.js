@@ -226,7 +226,10 @@ export async function startPreview() {
         transcripts.set(catalog.selected, snap.entries);
       }
       Object.assign(snap, chatFields(root, catalog));
-    } else if (saved) snap.collabSessionId = saved.selected;
+    } else {
+      snap.collabChats = saved ?? defaultChats(root);
+      snap.collabSessionId = snap.collabChats.selected;
+    }
   }
   const ready = (capabilities, evidence = 'probe') => ({ state: 'ready', evidence, capabilities });
   const setup = detail => ({ state: 'needs_setup', evidence: 'runtime', detail });
@@ -318,6 +321,9 @@ export async function startPreview() {
       settings: [
         row('ui.show_turn_stats', 'Show turn stats', 'Common', 'Common', true, true),
         row('ui.show_thinking', 'Show reasoning', 'Appearance', 'Transcript', false, true),
+        row('replay.enabled', 'Screen replay', 'Appearance', 'Screen replay', false, false),
+        row('replay.audio', 'Replay sound', 'Appearance', 'Screen replay', false, false),
+        row('replay.microphone', 'Replay microphone', 'Appearance', 'Screen replay', false, false),
         { ...row('voice.live.barge_in', 'Talk over replies', 'Appearance', 'Live voice', true, true),
           description: "Stop Companion's speech when you start talking. Restart voice mode after changing this setting." },
         { ...row('voice.live.instructions', 'Live voice instructions', 'Appearance', 'Live voice', '', '',
@@ -402,15 +408,18 @@ export async function startPreview() {
         const root = args.workspaceRoot;
         if (root !== snap.workspace?.root) throw new Error('The project changed');
         const before = snap.collabChats ?? savedCatalog(root) ?? defaultChats(root);
-        if (cmd === 'collab_chat_change' && !snap.collabChats) throw new Error('The Companion chat changed');
         const catalog = cmd === 'collab_chat_change' ? changePreviewCompanionChats(before, args) : before;
-        if (snap.sessionId === catalog.selected && snap.collabChats) {
-          patch({ collabChats: catalog, title: catalog.chats.find(chat => chat.id === catalog.selected).title });
+        const active = snap.sessionId === snap.collabSessionId;
+        if (cmd === 'collab_chat_change' && before.selected === catalog.selected) {
+          patch({ collabChats: catalog, ...(active ? { title: catalog.chats.find(chat => chat.id === catalog.selected).title } : {}) });
+        } else if (active && snap.sessionId === catalog.selected) {
+          return null;
         } else {
           saveCollab();
           settingsRevision = 0;
           patch({ ...chatFields(root, catalog), engineId: snap.engineId + 1 });
         }
+        store?.setItem(catalogKey(root), JSON.stringify(catalog));
         saveCollab();
         return null;
       }
@@ -419,14 +428,16 @@ export async function startPreview() {
         const selected = snap.collabSessionId != null && snap.sessionId === snap.collabSessionId;
         if (args.scope === 'transcript' && (!selected || args.sessionId !== snap.sessionId)) throw new Error('The Companion chat changed');
         const root = args.workspaceRoot;
-        const id = selected ? snap.collabSessionId : null;
+        const id = snap.collabChats?.selected;
         if (args.scope === 'all') store?.setItem(resetMindKey(root), '1');
-        if (!selected) store?.removeItem(catalogKey(root));
-        const { collabSessionId } = snap;
-        patch({ collabSessionId: id,
-          ...(selected ? { sessionId: id, engineId: snap.engineId + 1, entries: [], plan: [], approvals: [], question: null } : { collabChats: null }),
-          ...(args.scope === 'all' ? { collabMind: selected ? emptyMind() : null } : {}),
-          sessions: snap.sessions.filter(s => s.id !== collabSessionId),
+        if (id) {
+          transcripts.delete(id);
+          minds.delete(id);
+          store?.removeItem(entriesKey(id));
+        }
+        patch({
+          ...(selected ? { engineId: snap.engineId + 1, entries: [], plan: [], approvals: [], question: null } : {}),
+          ...(args.scope === 'all' && selected ? { collabMind: emptyMind() } : {}),
         });
         saveCollab();
         return null;
@@ -548,7 +559,6 @@ export async function startPreview() {
         saveCollab();
         snap.sessions.forEach((s) => (s.selected = s.id === args.sessionId));
         snap.sessionId = args.sessionId;
-        snap.collabChats = null;
         snap.title = snap.sessions.find(s => s.id === args.sessionId)?.title ?? 'Untitled session';
         publish();
         return 'local';
@@ -573,12 +583,22 @@ export async function startPreview() {
         const title = 'Untitled session';
         const sessions = [{ id: sessionId, title, empty: true, selected: true },
           ...snap.sessions.map(s => ({ ...s, selected: false }))];
-        patch({ sessionId, title, sessions, collabChats: null, entriesFrom: 0, turnRunning: false, historyLoading: false,
+        patch({ sessionId, title, sessions, entriesFrom: 0, turnRunning: false, historyLoading: false,
           startupDraftKey: null, approvals: [], question: null, plan: [] });
         return args.confirmCreated ? sessionId : null;
       }
       if (cmd === 'engine_call') {
         if (args.expectSession) checkDestination(args);
+        if (args.method === 'replay_status') {
+          // Synthetic status only: the preview never has access to the screen or microphone.
+          const project = projectLayer();
+          const isOn = key => (project.get(key) ?? globalSettings.get(key)) === true;
+          const enabled = isOn('replay.enabled');
+          const audio = enabled && isOn('replay.audio');
+          const microphone = enabled && isOn('replay.microphone');
+          return { enabled, recording: enabled, seconds: 120, span_secs: enabled ? 12 : 0, frames: enabled ? 6 : 0,
+            audio, audio_secs: audio ? 12 : 0, microphone, microphone_secs: microphone ? 10 : 0 };
+        }
         if (args.method === 'set_session_review_threshold') {
           checkDestination(args);
           if (snap.turnRunning) throw { code: 'busy', message: 'Agent busy' };

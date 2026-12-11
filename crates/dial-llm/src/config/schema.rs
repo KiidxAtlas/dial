@@ -451,6 +451,7 @@ pub use memory::{EMBEDDING_MODEL_PATH, EMBEDDING_URL_PATH, memory_needs};
 mod message_routing;
 mod model;
 mod preparation;
+mod replay;
 mod sources;
 mod tools;
 pub use sources::{
@@ -798,6 +799,7 @@ const GROUPS: &[&[SettingDef]] = &[
     voice::DECLARATIONS,
     ida::DECLARATIONS,
     image::DECLARATIONS,
+    replay::DECLARATIONS,
     web::DECLARATIONS,
     tools::INTEGRATIONS,
     model::EFFICIENCY,
@@ -836,6 +838,7 @@ const _: () = assert!(
             + voice::DECLARATIONS.len()
             + ida::DECLARATIONS.len()
             + image::DECLARATIONS.len()
+            + replay::DECLARATIONS.len()
             + web::DECLARATIONS.len()
 );
 
@@ -1076,6 +1079,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "Browser",
             "JavaScript code mode",
             "Image generation",
+            "Screen replay",
             "IDA",
             "Subagents",
             "Session coordination",

@@ -739,8 +739,8 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.collab_sessions.sort_unstable();
         snapshot.collab_sessions.dedup();
         snapshot.collab_session_id.clone_from(&chats.session);
+        snapshot.collab_chats = Some(chats.catalog().clone());
         if chats.matches(tab) {
-            snapshot.collab_chats = Some(chats.catalog().clone());
             snapshot.voice.spoken_replies = chats.spoken_replies();
             snapshot.title = chats.title().into();
             snapshot.collab_mind = chats.last_mind_view();
@@ -809,6 +809,14 @@ fn register_identity_tools(tab: &Tab, is_research: bool) {
     }
 }
 
+type ProjectDrain = (
+    Option<collab::wake::Destination>,
+    Vec<String>,
+    Vec<Tab>,
+    Vec<crate::tabs::SessionNotice>,
+    Option<collab::Update>,
+);
+
 /// Run the same reducer and follow-up commands for visible and hidden projects.
 fn drain_project(
     host: &collab::Host<'_>,
@@ -818,14 +826,10 @@ fn drain_project(
     identity_host: Option<(&AppHandle, &str)>,
     mut chats: Option<&mut collab::chats::Chats>,
     deliver_collab_notices: bool,
-) -> (
-    Vec<String>,
-    Vec<Tab>,
-    Vec<crate::tabs::SessionNotice>,
-    Option<collab::Update>,
-) {
+) -> ProjectDrain {
     let before = tabs.busy_states();
     let mut messages = Vec::new();
+    let mut wake = None;
     let summaries: Vec<_> = chats
         .as_deref()
         .into_iter()
@@ -839,6 +843,13 @@ fn drain_project(
             let is_companion = chats
                 .as_deref()
                 .is_some_and(|chats| chats.iter().any(|chat| chat.matches(tab)));
+            if deliver_collab_notices
+                && host.allow_work
+                && wake.is_none()
+                && let Some(chats) = chats.as_deref()
+            {
+                wake = collab::wake::destination(chats, tab, &update);
+            }
             if let Some((app, root)) = identity_host {
                 if !is_companion {
                     crate::identities::address_voice(app, tab, &update);
@@ -918,9 +929,9 @@ fn drain_project(
     }
     let reply = chats.as_deref_mut().and_then(|chats| {
         let slot = chats.selected_id().to_owned();
-        let (selected, parked) = chats.selected_and_parked();
-        let mut observe = |chat: &mut collab::Chat, deliver| match chat
-            .observe_with_delivery(tabs, host, deliver)
+        let (catalog, selected, parked) = chats.selected_and_parked();
+        let mut observe = |chat: &mut collab::Chat, deliver, catalog| match chat
+            .observe_with_catalog(tabs, host, deliver, catalog)
         {
             Ok(update) => update,
             Err(error) => {
@@ -929,9 +940,9 @@ fn drain_project(
             }
         };
         for chat in parked {
-            observe(chat, false);
+            observe(chat, false, None);
         }
-        observe(selected, deliver_collab_notices).map(|mut update| {
+        observe(selected, deliver_collab_notices, Some(catalog)).map(|mut update| {
             update.chat_id = Some(slot);
             update
         })
@@ -957,7 +968,7 @@ fn drain_project(
     {
         messages.push(error);
     }
-    (messages, closed, notices, reply)
+    (wake, messages, closed, notices, reply)
 }
 
 type SessionDrain = (
@@ -995,7 +1006,7 @@ impl Shared {
         let chat = root
             .as_ref()
             .and_then(|root| inner.collab_chats.get_mut(root));
-        let (mut messages, mut closed, alerts, reply) = drain_project(
+        let (wake, mut messages, mut closed, alerts, reply) = drain_project(
             &host,
             inner.sessions.tabs_mut(),
             ui_focus,
@@ -1004,6 +1015,11 @@ impl Shared {
             chat,
             true,
         );
+        if let (Some(app), Some(root), Some(wake)) = (app, root.as_deref(), wake)
+            && let Err(error) = collab::wake::begin_handoff(app, self, inner, root, wake)
+        {
+            messages.push(error);
+        }
 
         let mut notices = Vec::new();
         let reply = reply
@@ -1023,7 +1039,7 @@ impl Shared {
                 allow_work,
                 identity_scope: identities.map(|store| (store, root)),
             };
-            let (news, idle, alerts, _) = drain_project(
+            let (_, news, idle, alerts, _) = drain_project(
                 &host,
                 tabs,
                 None,
@@ -1259,6 +1275,13 @@ async fn write_setting(
     workspace_root: String,
     expect_session: SessionScope,
 ) -> Result<serde_json::Value, engine::RpcFailure> {
+    let is_replay_capture_key = |key: &str| matches!(key, "replay.enabled" | "replay.microphone");
+    let refresh_replay = match &write {
+        engine::SettingsWrite::Set { key, linked, .. } => {
+            is_replay_capture_key(key) || linked.keys().any(|key| is_replay_capture_key(key))
+        }
+        engine::SettingsWrite::Reset { key } => is_replay_capture_key(key),
+    };
     let reply = {
         let mut inner = shared.lock();
         check_settings_destination(&inner, &workspace_root, &expect_session)?;
@@ -1268,9 +1291,25 @@ async fn write_setting(
             .active_mut()
             .write_settings(write, scope)?
     };
-    tauri::async_runtime::spawn_blocking(move || setting_write_reply(reply))
+    let saved = tauri::async_runtime::spawn_blocking(move || setting_write_reply(reply))
         .await
-        .map_err(|_| engine::unconfirmed_settings_write())?
+        .map_err(|_| engine::unconfirmed_settings_write())??;
+    if refresh_replay
+        && (saved["saved"].as_bool() == Some(true) || saved["removed"].as_bool() == Some(true))
+    {
+        // Each worker owns a recorder. Ask it to reconcile the saved config now, including
+        // parked workers, instead of waiting for the Settings page or the end of its turn.
+        let inner = shared.lock();
+        for tab in inner
+            .sessions
+            .tabs_for_settings_write(&workspace_root, scope)
+        {
+            if let Some(engine) = &tab.engine {
+                let _ = engine.rpc("replay_status", serde_json::json!({}));
+            }
+        }
+    }
+    Ok(saved)
 }
 
 /// Re-read the saved settings and apply them to the session, after several `set_setting` writes
@@ -2199,6 +2238,8 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("session_tree", 20),
     ("tree_navigate", 60),
     ("computer_status", 30),
+    ("replay_status", 20),
+    ("replay_save", 30),
     // Held-out evaluation of a learned candidate: unloads the model and can run for a long time.
     ("research_action", 3600),
 ];
@@ -3570,6 +3611,39 @@ fn sync_live_identity(
             serde_json::json!({"identity_context":context}),
         )
         .map(Some)
+}
+
+/// A renamed Identity can already be listening for its old name. Refresh the
+/// affected live sessions without changing their selection or restarting capture.
+pub(crate) fn sync_live_identity_name(app: &AppHandle, store: &crate::identities::Store, id: &str) {
+    let shared = app.state::<Shared>();
+    let mut inner = shared.lock();
+    let mut live = Vec::new();
+    let mut collect = |root: &str, tabs: &Tabs| {
+        live.extend(tabs.iter().filter_map(|tab| {
+            let session = tab.session()?;
+            (tab.model.voice.active()
+                && tab.model.live_identity_supported
+                && store
+                    .selected_identity(root, session)
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .as_deref()
+                    == Some(id))
+            .then(|| (root.to_owned(), session.to_owned()))
+        }));
+    };
+    if let Some(root) = inner.sessions.root() {
+        collect(root, inner.sessions.tabs());
+    }
+    for (root, tabs) in inner.sessions.parked_mut() {
+        collect(root, tabs);
+    }
+    for (root, session) in live {
+        // A disconnected engine can ignore this best-effort update; the next start reads disk.
+        let _ = sync_live_identity(&mut inner, store, &root, &session);
+    }
 }
 
 /// Send the last unanswered prompt of the session on screen again.

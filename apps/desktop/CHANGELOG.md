@@ -8,6 +8,16 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-10
+
+- The composer’s Screen replay icon glows yellow when replay is enabled. Hover or focus it to see what Dial can access: screen history, system audio, and microphone audio.
+- Apple Silicon packaging restages missing virtual Mac resources before bundling `Dial.app`.
+- **Dial Live**, a background that follows your session, is available in **Settings → Appearance → Background**. It matches the Dial website: a paper faceplate in your light or dark theme with a tuning band and a signal trace. The band tunes to what Dial is doing (thinking, reading, editing, running, browsing, answering, or waiting for you). The trace crackles when a call starts and pulses when a turn finishes, and the needle turns red when a turn fails. It replaces the earlier Dial Signal background, so if you chose that one you now get Dial Live.
+- Animations in answers now play by themselves: walkthroughs play when they scroll into view (and pause while scrolled away), project GIFs play inline, and demo cards start on their own. With the system’s reduce-motion setting on, they wait for you as before. A demo whose script fails shows the error inside the card instead of a blank frame.
+- In **Settings → Companion → Wake word**, opt in to on-device standby. Say “Hey” followed by a Companion chat’s title to wake it, or “Hey Dial” to wake the current chat.
+- Create Companion chats with **+** and right-click their names to rename or delete them from the sidebar or Companion header. Use the Identity pencil editor to set a name for `@` mentions and voice without changing the display title.
+- Switch Companion chats using the chevron in the main sidebar. New Companion chats reuse the lowest available number without renaming existing chats.
+
 ## [0.4.7] - 2026-12-08
 
 - Right-click an Identity in the sidebar and choose **Show only in this project** to hide it from other projects’ sidebar and Identity picker. **Show in all projects** undoes it. **Settings → Identities** lists every Identity, including ones shown only in other projects, and can change where each one appears.
@@ -357,7 +367,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.7...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.8...main
+[0.4.8]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.8
 [0.4.7]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.7
 [0.4.6]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.6
 [0.4.5]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.5

@@ -309,6 +309,41 @@ struct ClipboardWriteArgs {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskStartArgs {
+    task_id: String,
+    goal: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskIdArgs {
+    task_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskRecordStepArgs {
+    task_id: String,
+    step: crate::computer::task_record::RecordedStep,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskResumeArgs {
+    task_id: String,
+    answer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskCompleteArgs {
+    task_id: String,
+    #[serde(default)]
+    evidence: Value,
+}
+
 #[cfg(target_os = "macos")]
 fn clipboard_candidates(write: bool) -> Vec<(&'static str, Vec<&'static str>)> {
     vec![if write {
@@ -695,6 +730,51 @@ pub fn dispatch(session: &DesktopSession, method: &str, args: Value) -> Computer
         "clipboardWrite" => {
             let a: ClipboardWriteArgs = parse(method, args)?;
             clipboard_write(&a.text)
+        }
+        "verifiedPress" => {
+            let req: crate::computer::verified::VerifiedPressRequest = parse(method, args)?;
+            out(session.verified_press(&req))
+        }
+        "verifiedFill" => {
+            let req: crate::computer::verified::VerifiedFillRequest = parse(method, args)?;
+            out(session.verified_fill(&req))
+        }
+        "verifiedSaveExport" => {
+            let req: crate::computer::verified::VerifiedSaveExportRequest = parse(method, args)?;
+            out(session.verified_save_export(&req))
+        }
+        "taskStart" => {
+            let a: TaskStartArgs = parse(method, args)?;
+            out(session
+                .task_start(a.task_id, a.goal)
+                .map_err(ComputerError::tool)?)
+        }
+        "taskGet" => {
+            let a: TaskIdArgs = parse(method, args)?;
+            out(session.task_get(&a.task_id))
+        }
+        "taskList" => out(session.task_list()),
+        "taskRecordStep" => {
+            let a: TaskRecordStepArgs = parse(method, args)?;
+            out(session
+                .task_record_step(&a.task_id, a.step)
+                .map_err(ComputerError::tool)?)
+        }
+        "taskBlock" => {
+            let req: crate::computer::task_record::TaskBlockRequest = parse(method, args)?;
+            out(session.task_block(req).map_err(ComputerError::tool)?)
+        }
+        "taskResume" => {
+            let a: TaskResumeArgs = parse(method, args)?;
+            out(session
+                .task_resume(&a.task_id, a.answer)
+                .map_err(ComputerError::tool)?)
+        }
+        "taskComplete" => {
+            let a: TaskCompleteArgs = parse(method, args)?;
+            out(session
+                .task_complete(&a.task_id, a.evidence)
+                .map_err(ComputerError::tool)?)
         }
         other => Err(ComputerError::tool(format!(
             "Unknown computer native method: {other}"
