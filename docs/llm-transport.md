@@ -17,6 +17,7 @@ starting at no more than two seconds, with up to 25% positive jitter; the doubli
 seconds per attempt, and every wait is capped by `retry.max_delay_secs`. Explicit `retry-after`, `retry-after-ms`, and `x-ratelimit-reset[-ms]`
 delays replace the automatic interval instead of being inflated to five minutes. A hint beyond
 the configured cap stops the request rather than silently retrying earlier than requested.
+Provider retry notices distinguish a provider hint from automatic backoff; the reported delay is scheduled, not elapsed time.
 Window-reset headers remain quota information, not mandatory waits. A throttle (including HTTP
 529) remains distinct from account quota exhaustion. Configured failover retains its shorter
 wait policy. Incomplete/truncated streams are discarded and retried within the same attempt

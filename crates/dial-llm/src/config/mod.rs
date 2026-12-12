@@ -900,7 +900,7 @@ impl Config {
             {
                 pins.insert(id.to_owned());
             }
-            for key in ["model_roles", "model_favorites"] {
+            for key in ["model_roles", "model_favorites", "vision"] {
                 let values: Vec<&toml::Value> = match global.get(key) {
                     Some(toml::Value::Table(rows)) => rows.values().collect(),
                     Some(toml::Value::Array(rows)) => rows.iter().collect(),
@@ -1482,6 +1482,35 @@ impl Config {
             .unwrap_or_default();
         config.context_window = config.resolve_context_window();
         config
+    }
+
+    /// A picker can return the active subscription as an exact catalog route even
+    /// when the operator never pinned an account. Verify that identity locally,
+    /// without granting project settings or stale catalog rows the same authority.
+    pub fn with_runtime_selection(
+        &self,
+        selection: &crate::llm::model_config::ModelSelection,
+    ) -> Result<Self> {
+        let mut next = self.with_selection(selection);
+        if selection.provider == crate::llm::chatgpt::PROVIDER
+            && let Some(id) = &selection.account_id
+        {
+            ensure!(
+                self.chatgpt_allowed_accounts
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(id)),
+                "ChatGPT account is restricted by private global policy"
+            );
+            if !self.chatgpt_pinned_accounts.contains(id) {
+                let dir = paths::subscription_auth_dir(&self.user_dir)?;
+                ensure!(
+                    crate::llm::chatgpt::resolve_account(&dir, None)? == *id,
+                    "ChatGPT account no longer matches the active sign-in; refresh the model picker or select the account in /providers"
+                );
+                next.chatgpt_pinned_accounts.insert(id.clone());
+            }
+        }
+        Ok(next)
     }
 
     /// Bind the current model to an account without turning its estimated window into a cap.

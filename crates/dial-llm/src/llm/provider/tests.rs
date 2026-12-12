@@ -3115,6 +3115,8 @@ fn manual_retry_skips_automatic_and_explicit_waits_without_leaking_into_other_at
     assert_eq!(phases, [true, false, true, false]);
     assert_eq!(server.requests().len(), 3);
     assert_eq!(notices.len(), 2);
+    assert!(notices[0].contains("(automatic backoff): "), "{notices:?}");
+    assert!(notices[1].contains("(provider hint): "), "{notices:?}");
     let automatic_delay: f64 = notices[0]
         .split("retrying in ")
         .nth(1)

@@ -1,4 +1,5 @@
 //! Local d1-Omni typed decisions via llama.cpp System One. This is never a chat route.
+pub mod runtime;
 use crate::config::{omni, types::Config};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
@@ -123,6 +124,10 @@ pub fn choose(
     }
     if !media.audio.is_empty() {
         body["files"] = json!(media.audio);
+    }
+    if runtime::managed(config) {
+        runtime::verify_default(&cancel)
+            .context("Expected d1-Omni-2B on port 8080; check dial omni start")?;
     }
     let agent = super::agent_with(
         if timeout_secs == 0 {

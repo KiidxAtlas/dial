@@ -669,8 +669,11 @@ pub(super) fn set_role_model_for_scan(
                 "This role model does not offer a thinking level",
             ));
         }
-        crate::config::thinking::apply_role_thinking(config.with_selection(&selection), &level)
-            .map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+        crate::config::thinking::apply_role_thinking(
+            config.with_runtime_selection(&selection)?,
+            &level,
+        )
+        .map_err(|e| coded(ErrorCode::InvalidParams, e))?;
         selection.thinking = Some(level);
     }
     use crate::config::settings_store::Scope;

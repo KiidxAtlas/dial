@@ -8,6 +8,33 @@ fn resolve(text: &str) -> Result<Config> {
 }
 
 #[test]
+fn chatgpt_global_vision_pins_respect_policy_and_project_boundaries() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let empty = toml::Table::new();
+    for feature in ["grounding", "image_embedding"] {
+        let mut settings: toml::Table = toml::from_str(&format!(
+            "[vision.{feature}]\nprovider='chatgpt'\nmodel='gpt-5'\naccount_id='workspace'\n"
+        ))
+        .unwrap();
+        let check = |global: &toml::Table, project: &toml::Table| {
+            Config::from_layers(&layout, global, project, &empty)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(check(&empty, &settings).contains("private global policy"));
+        // ChatGPT uses Responses, not the vision tools' chat-completions protocol.
+        assert!(check(&settings, &empty).contains("chat-completions"));
+        settings.insert(
+            "chatgpt_accounts".into(),
+            toml::from_str::<toml::Value>("allowed=[]").unwrap(),
+        );
+        assert!(check(&settings, &empty).contains("private global policy"));
+    }
+}
+
+#[test]
 fn bundled_provider_ids_resolve_without_user_endpoint_configuration() {
     let together =
         resolve("provider='together'\nmodel='meta-llama/Llama-3.3-70B-Instruct-Turbo'\n").unwrap();

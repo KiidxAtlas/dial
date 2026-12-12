@@ -456,6 +456,7 @@ pub(crate) enum Decision {
     Retry {
         delay: Duration,
         reason: &'static str,
+        delay_source: &'static str,
     },
     /// Give up; the text explains why for the error context.
     Stop(Option<String>),
@@ -542,7 +543,15 @@ pub(crate) fn decide(
             policy.max_delay.as_secs()
         )));
     }
-    Decision::Retry { delay, reason }
+    Decision::Retry {
+        delay,
+        reason,
+        delay_source: if minimum.is_some() {
+            "provider hint"
+        } else {
+            "automatic backoff"
+        },
+    }
 }
 
 #[cfg(test)]

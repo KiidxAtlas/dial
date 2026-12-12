@@ -364,8 +364,18 @@ impl Backend {
                 .downcast_ref::<llm::TransportError>()
                 .is_some_and(|transport| transport.connection)
         });
-        let delay = match llm::retry::decide(&class, hinted, attempt, connection, retry_policy) {
-            llm::retry::Decision::Retry { delay, reason } => {
+        let (delay, reason, delay_source) = match llm::retry::decide(
+            &class,
+            hinted,
+            attempt,
+            connection,
+            retry_policy,
+        ) {
+            llm::retry::Decision::Retry {
+                delay,
+                reason,
+                delay_source,
+            } => {
                 if error
                     .downcast_ref::<llm::stream::IncompleteStream>()
                     .is_some()
@@ -377,12 +387,11 @@ impl Backend {
                         "Provider stream disconnected or was incomplete; discarding the partial reply and retrying. No partial tool calls will execute.",
                     );
                 }
-                (delay, reason)
+                (delay, reason, delay_source)
             }
             llm::retry::Decision::Stop(Some(message)) => return Err(error.context(message)),
             llm::retry::Decision::Stop(None) => return Err(error),
         };
-        let (delay, reason) = delay;
         // Waiting out this budget cannot produce a useful retry or help a ready fallback.
         if retry_policy
             .remaining(request_started.elapsed())
@@ -409,7 +418,7 @@ impl Backend {
             attempt_started.elapsed().as_secs_f64()
         );
         on_notice(&format!(
-            "{reason}: {cause}; retrying in {:.1}s (attempt {}/{})",
+            "{reason} ({delay_source}): {cause}; retrying in {:.1}s (attempt {}/{})",
             delay.as_secs_f64(),
             attempt + 1,
             retry_policy.attempts(&class)

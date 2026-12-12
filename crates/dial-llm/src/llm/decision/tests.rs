@@ -12,6 +12,24 @@ fn config(url: &str) -> Config {
 const OPTIONS: &[(&str, &str)] = &[("blue", "blue"), ("triangle", "triangle")];
 
 #[test]
+fn omni_startup_requires_implicit_endpoint_and_respects_cancellation() {
+    let mut cfg = Config::default();
+    assert!(!runtime::managed(&cfg));
+    assert!(!runtime::managed(&config(omni::DEFAULT_ENDPOINT)));
+    cfg.model_roles
+        .insert("decision".into(), omni::selection(&cfg));
+    assert!(runtime::managed(&cfg));
+    let cancelled = Arc::new(AtomicBool::new(true));
+    assert_eq!(
+        runtime::Runtime::default()
+            .prepare(&cfg, &cancelled)
+            .unwrap_err()
+            .to_string(),
+        "cancelled"
+    );
+}
+
+#[test]
 fn omni_limits_route_and_payload() {
     for base in [
         "https://localhost:8080",
