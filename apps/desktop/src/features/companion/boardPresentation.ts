@@ -9,13 +9,13 @@ export function inProgress(item: CollabDelegation) {
 }
 
 export function finished(state: string) {
-  return ['done', 'failed', 'idle', 'cancelled'].includes(state);
+  return ['done', 'failed', 'cancelled'].includes(state);
 }
 
 export const stateLabel: Record<string, string> = {
   queued: 'Queued', running: 'Running', needs_approval: 'Needs approval',
-  needs_answer: 'Needs answer', done: 'Done', failed: 'Failed', idle: 'Interrupted',
-  stopping: 'Stopping', cancelled: 'Cancelled',
+  needs_answer: 'Needs answer', done: 'Done', failed: 'Failed', idle: 'Stalled',
+  stopping: 'Stopping', cancelled: 'Cancelled', unknown: 'Unknown',
 };
 
 /** The colour family of a state chip; the label always carries the meaning as text too. */

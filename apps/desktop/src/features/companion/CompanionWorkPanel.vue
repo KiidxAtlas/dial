@@ -17,6 +17,8 @@ const recent = computed(() => props.mind.delegations.filter(item => finished(ite
 const groups = computed(() => [
   { id: 'waiting', title: 'Needs you', rows: props.mind.delegations.filter(needsYou), more: 0 },
   { id: 'active', title: 'Running & queued', rows: props.mind.delegations.filter(inProgress), more: 0 },
+  { id: 'idle', title: 'Stalled', rows: props.mind.delegations.filter(item => item.state === 'idle'), more: 0 },
+  { id: 'unknown', title: 'Status unknown', rows: props.mind.delegations.filter(item => item.state === 'unknown'), more: 0 },
   { id: 'recent', title: 'Recent', rows: showAll.value ? recent.value : recent.value.slice(0, RECENT), more: recent.value.length - RECENT },
 ]);
 </script>
@@ -34,7 +36,7 @@ const groups = computed(() => [
             <div class="companion-row-head">
               <span :id="`companion-delegation-${item.id}`" class="companion-title" :title="item.goal">{{ item.goal }}</span>
               <span class="companion-meta">
-                <span class="companion-chip" :data-tone="stateTone(item.state)">{{ stateLabel[item.state] ?? item.state }}</span>
+                <span class="companion-chip" :data-tone="stateTone(item.state)">{{ item.state === 'running' && item.startedAt === null ? 'Starting' : stateLabel[item.state] ?? item.state }}</span>
                 <time :datetime="isoTime(item.updatedAt)" :title="`Started ${boardTime(item.startedAt)} · Last activity ${boardTime(item.updatedAt)}`">{{ shortTime(item.updatedAt) }}</time>
               </span>
             </div>

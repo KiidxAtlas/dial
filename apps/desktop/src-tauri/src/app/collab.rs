@@ -259,7 +259,7 @@ pub(super) struct Chat {
     /// Status lines shown after recent replies in the Companion chat, keyed by raw reply text.
     shown_status: Vec<(String, Vec<String>)>,
     /// Short announcements waiting for the mic and playback to be free.
-    unspoken_status: VecDeque<String>,
+    unspoken_status: VecDeque<(String, Vec<serde_json::Value>)>,
     /// The check-in a wake-up is already scheduled for.
     wake_for: Option<u64>,
     wake_for_delegation_notice: Option<u64>,
@@ -440,22 +440,27 @@ impl DelegatedRunner {
                 }
                 Ok(Ok(result)) => {
                     self.launch = Accepted;
+                    if result["session_id"]
+                        .as_str()
+                        .is_some_and(|id| Some(id) != tab.session())
+                        || result["run_id"]
+                            .as_str()
+                            .zip(tab.model.conversation.turn_run_id())
+                            .is_some_and(|(reply, live)| reply != live)
+                    {
+                        return Ok(true);
+                    }
                     let phase = if result["interrupted"] == true {
                         "interrupted"
+                    } else if result["step_limit"] == true {
+                        "incomplete"
                     } else {
                         result["outcome"].as_str().unwrap_or_default()
                     };
                     let report = result["text"]
                         .as_str()
                         .filter(|text| !text.trim().is_empty());
-                    // The journal is the durable outcome. A matching receipt can fill in its report.
-                    if let Some(result) = delegation_outcome(phase, report)
-                        && (outcome.is_none()
-                            || (report.is_some()
-                                && outcome
-                                    .as_ref()
-                                    .is_some_and(|journal| journal.0 == result.0)))
-                    {
+                    if let Some(result) = delegation_outcome(phase, report) {
                         *outcome = Some(result);
                     }
                 }
@@ -619,9 +624,17 @@ impl Chat {
         true
     }
 
-    fn queue_status_speech(&mut self, text: String) {
-        if self.voice.speak_replies {
-            self.unspoken_status.push_back(text);
+    fn notice_current(&self, facts: &[serde_json::Value]) -> bool {
+        facts.is_empty()
+            || self
+                .mind
+                .as_ref()
+                .is_some_and(|mind| mind.notice_current(facts).unwrap_or(false))
+    }
+
+    fn queue_status_speech(&mut self, text: String, facts: Vec<serde_json::Value>) {
+        if self.voice.speak_replies && !text.is_empty() {
+            self.unspoken_status.push_back((text, facts));
         }
     }
 
@@ -803,7 +816,13 @@ impl Chat {
                 unreported.contains(&item.id)
                     || matches!(
                         item.state.as_str(),
-                        "queued" | "running" | "needs_approval" | "needs_answer" | "stopping"
+                        "queued"
+                            | "running"
+                            | "unknown"
+                            | "idle"
+                            | "needs_approval"
+                            | "needs_answer"
+                            | "stopping"
                     )
             })
             .collect();
@@ -937,7 +956,7 @@ impl Chat {
                     // Delegation failures already have a durable automatic notice.
                     if matches!(work, Work::Research(_)) && matches!(start, StartStatus::Failed(_))
                     {
-                        self.queue_status_speech(delegation_speech(&goal, "not_started"));
+                        self.queue_status_speech(delegation_speech(&goal, "not_started"), vec![]);
                     }
                     status.lines.push(line);
                     fresh = true;
@@ -1051,7 +1070,7 @@ impl Chat {
             } => identity_context,
             _ => return vec![],
         };
-        let (identity, reported) = self.turn_identity(live_summary, identity_scope);
+        let (identity, reported) = self.turn_identity(live_summary, identity_scope, slot.take());
         *slot = Some(identity);
         reported
     }
@@ -1060,6 +1079,7 @@ impl Chat {
         &mut self,
         live_summary: Option<String>,
         identity_scope: Option<(&Store, &str)>,
+        addressed: Option<crate::engine::IdentityContext>,
     ) -> (crate::engine::IdentityContext, Vec<i64>) {
         use crate::engine::{IdentityContext, IdentityDocRef};
         use dial_desktop_companion::mind::{PERSONA, PROTOCOL};
@@ -1108,7 +1128,8 @@ impl Chat {
                 cache_path: None,
             })
             .collect();
-        let selected = identity_scope.and_then(|(store, root)| {
+        let selected = addressed.or_else(|| {
+            let (store, root) = identity_scope?;
             let id = store
                 .selected_identity(root, self.session.as_deref()?)
                 .ok()
@@ -1176,6 +1197,7 @@ impl Chat {
     /// Compact summary of the user's other open Dial sessions in this project so Companion has
     /// real-time awareness of what's running, idle, or waiting for approval/answers.
     pub(super) fn live_sessions_summary(&self, tabs: &Tabs) -> Option<String> {
+        let board = self.mind.as_ref().and_then(|mind| mind.delegations().ok());
         let active_id = tabs.active().id;
         let worker_tab = self.worker.as_ref().map(|w| w.tab);
         let mut lines = Vec::new();
@@ -1211,20 +1233,33 @@ impl Chat {
                         .filter(|t| !t.is_empty())
                 })
                 .unwrap_or("Untitled session");
-            let status = if let Some(pending) = tab.model.conversation.pending_approvals().first() {
-                format!("waiting for approval ({})", pending.request.tool)
-            } else if tab.model.conversation.question().is_some() {
-                "waiting for user answer".to_owned()
-            } else if tab.protects_work() {
-                let live = session::Live::of(&tab.model, true);
-                match live.activity {
-                    Some(act) => format!("working ({act})"),
-                    None => "working".to_owned(),
+            use crate::tabs::ActivityState::*;
+            let status = match self.session_activity(tab, board.as_deref()) {
+                NeedsApproval => tab
+                    .model
+                    .conversation
+                    .pending_approvals()
+                    .first()
+                    .map_or_else(
+                        || "waiting for approval".to_owned(),
+                        |pending| format!("waiting for approval ({})", pending.request.tool),
+                    ),
+                NeedsAnswer => "waiting for user answer".to_owned(),
+                Queued => "starting".to_owned(),
+                Unknown => "outcome unknown".to_owned(),
+                Done => "last turn completed".to_owned(),
+                Failed => "last turn failed or incomplete".to_owned(),
+                Cancelled => "last turn cancelled".to_owned(),
+                WaitingForBackground => "waiting for background work".to_owned(),
+                Running => {
+                    let live = session::Live::of(&tab.model, true);
+                    match live.activity {
+                        Some(act) => format!("working ({act})"),
+                        None => "working".to_owned(),
+                    }
                 }
-            } else if tab.id == active_id {
-                "open on screen (idle)".to_owned()
-            } else {
-                "idle".to_owned()
+                Idle if tab.id == active_id => "open on screen (idle)".to_owned(),
+                Idle => "idle".to_owned(),
             };
             let mut tags = Vec::new();
             if tab.id == active_id {
@@ -1328,7 +1363,8 @@ impl Chat {
 
     /// Advance active delegated Dial sessions and spawn newly queued ones.
     fn drive_delegations(&mut self, tabs: &mut Tabs, host: &Host) {
-        self.reconcile_delegation_journals(host);
+        self.reconcile_delegation_journals(tabs, host);
+        let mut turns = HashMap::new();
         let mut updates: Vec<DelegationUpdate> = Vec::new();
         // Companion asked to stop these: interrupt the turn but keep the session to inspect.
         let stopping = self
@@ -1336,18 +1372,29 @@ impl Chat {
             .and_then(|mind| mind.stopping_delegations().ok())
             .unwrap_or_default();
         for id in stopping {
-            if let Some(runner) = self.delegations.iter().find(|r| r.delegation_id == id)
-                && let Some(tab) = tabs
-                    .position(|tab| tab.id == runner.tab)
-                    .and_then(|index| tabs.get_mut(index))
+            let runner = self.delegations.iter().find(|r| r.delegation_id == id);
+            let unsent = runner.is_some_and(|r| !r.prompt_submitted());
+            if let Some(runner) = runner.filter(|r| r.prompt_submitted())
+                && let Some(tab) = tabs.iter().find(|tab| {
+                    tab.id == runner.tab && tab.session() == runner.session_id.as_deref()
+                })
                 && let Some(engine) = &tab.engine
             {
                 engine.send(Command::Abort);
             }
+            // Sending abort does not confirm interruption. Keep following the
+            // linked session for an actual terminal receipt, without retrying.
             updates.push((
                 id,
                 None,
-                Some(("cancelled".into(), Some("Stopped by Companion".into()))),
+                Some(if unsent {
+                    ("cancelled".into(), Some("Stopped before dispatch".into()))
+                } else {
+                    (
+                        "unknown".into(),
+                        Some("Stop requested; outcome unconfirmed".into()),
+                    )
+                }),
                 true,
             ));
         }
@@ -1374,7 +1421,15 @@ impl Chat {
                 updates.push((
                     runner.delegation_id,
                     None,
-                    Some(("failed".into(), Some("the delegated session closed".into()))),
+                    Some((
+                        if runner.prompt_submitted() {
+                            "unknown"
+                        } else {
+                            "failed"
+                        }
+                        .into(),
+                        Some("the delegated session closed".into()),
+                    )),
                     true,
                 ));
                 continue;
@@ -1396,7 +1451,12 @@ impl Chat {
                     runner.delegation_id,
                     None,
                     Some((
-                        "failed".into(),
+                        if runner.prompt_submitted() {
+                            "unknown"
+                        } else {
+                            "failed"
+                        }
+                        .into(),
                         Some("the delegated session changed".into()),
                     )),
                     true,
@@ -1422,7 +1482,7 @@ impl Chat {
                 .map(|id| self.journals.observe(id))
                 .unwrap_or_default();
             let was_accepted = runner.accepted();
-            let mut outcome = facts.snapshot.outcome;
+            let mut outcome = None;
             let result =
                 runner.advance_launch(tab, host, facts.snapshot.user_turns != 0, &mut outcome);
             if !was_accepted && runner.accepted() {
@@ -1433,7 +1493,15 @@ impl Chat {
                     updates.push((
                         runner.delegation_id,
                         None,
-                        Some(("failed".into(), Some(disconnected.unwrap_or(error)))),
+                        Some((
+                            if disconnected.is_some() && runner.prompt_submitted() {
+                                "unknown"
+                            } else {
+                                "failed"
+                            }
+                            .into(),
+                            Some(disconnected.unwrap_or(error)),
+                        )),
                         true,
                     ));
                     continue;
@@ -1442,7 +1510,15 @@ impl Chat {
                     updates.push((
                         runner.delegation_id,
                         None,
-                        Some(("failed".into(), disconnected)),
+                        Some((
+                            if runner.prompt_submitted() {
+                                "unknown"
+                            } else {
+                                "failed"
+                            }
+                            .into(),
+                            disconnected,
+                        )),
                         true,
                     ));
                     continue;
@@ -1450,13 +1526,13 @@ impl Chat {
                 Ok(false) => {
                     if runner.prompt_submitted()
                         && runner.since.elapsed() >= DELEGATION_STARTUP
-                        && runner.last_state != "failed"
+                        && runner.last_state != "unknown"
                     {
-                        runner.last_state = "failed".into();
+                        runner.last_state = "unknown".into();
                         updates.push((
                             runner.delegation_id,
                             None,
-                            Some(("failed".into(), Some(NO_DELEGATION_FIRST_TURN.into()))),
+                            Some(("unknown".into(), Some(NO_DELEGATION_FIRST_TURN.into()))),
                             false,
                         ));
                     }
@@ -1470,7 +1546,7 @@ impl Chat {
                     continue;
                 }
                 Ok(true) if !was_accepted => {
-                    if runner.last_state == "failed"
+                    if runner.last_state == "unknown"
                         || runner.since.elapsed() >= DELEGATION_STARTUP_HINT
                     {
                         runner.last_state = "running".into();
@@ -1485,20 +1561,45 @@ impl Chat {
                 }
                 Ok(true) => {}
             }
-            if let Some((state, summary)) =
-                outcome.or_else(|| disconnected.map(|reason| ("failed".into(), reason)))
-            {
-                updates.push((
-                    runner.delegation_id,
-                    None,
-                    Some((state, Some(summary))),
-                    true,
-                ));
-                continue;
+            let live = self.journals.current_tab(tab);
+            let observation = facts.resolve(live, outcome.filter(|_| disconnected.is_none()));
+            if let Some(observed) = &observation {
+                if let Some(turn) = &observed.turn {
+                    turns.insert(runner.delegation_id, turn.clone());
+                    if !was_accepted
+                        && observed.state == "running"
+                        && !updates
+                            .iter()
+                            .any(|(id, _, state, _)| *id == runner.delegation_id && state.is_some())
+                    {
+                        updates.push((
+                            runner.delegation_id,
+                            None,
+                            Some(("running".into(), None)),
+                            false,
+                        ));
+                    }
+                }
+                if matches!(observed.state, "done" | "failed" | "cancelled")
+                    || disconnected.is_some()
+                    || (observed.state == "needs_answer"
+                        && !tab.model.conversation.turn_running()
+                        && tab.model.conversation.question().is_none())
+                {
+                    updates.push((
+                        runner.delegation_id,
+                        None,
+                        Some((
+                            observed.state.into(),
+                            observed.detail.clone().or(disconnected),
+                        )),
+                        true,
+                    ));
+                    continue;
+                }
             }
-            let conversation = &tab.model.conversation;
-            let working = tab.protects_work();
-            runner.step = session::Live::of(&tab.model, working).activity;
+            runner.step =
+                session::Live::of(&tab.model, tab.model.conversation.turn_running()).activity;
             // Any journal or sidecar write after launch is activity, even when no stream event
             // arrived. A write within the same timestamp still grows the files.
             if let Some(written) = facts.modified {
@@ -1517,44 +1618,20 @@ impl Chat {
                 runner.journal_seen = Some(seen);
             }
             let previous_waiting = runner.waiting.take();
-            if let Some(pending) = conversation.pending_approvals().first() {
-                runner.waiting = Some(format!(
-                    "approval for {}: {}",
-                    pending.request.tool, pending.request.summary
-                ));
-                if runner.last_state != "needs_approval" || previous_waiting != runner.waiting {
-                    runner.last_state = "needs_approval".into();
-                    let note = runner.waiting.clone().unwrap_or_default();
+            if let Some(observed) =
+                observation.filter(|o| matches!(o.state, "needs_approval" | "needs_answer"))
+            {
+                runner.waiting = observed.detail.clone();
+                if runner.last_state != observed.state || previous_waiting != runner.waiting {
+                    runner.last_state = observed.state.into();
                     updates.push((
                         runner.delegation_id,
                         None,
-                        Some(("needs_approval".into(), Some(note))),
+                        Some((observed.state.into(), observed.detail)),
                         false,
                     ));
                 }
                 runner.stalled_at = None;
-                runner.last_activity = None;
-                continue;
-            } else if let Some(question) = conversation.question() {
-                runner.waiting = Some(format!(
-                    "question: {}",
-                    question["questions"][0]["question"]
-                        .as_str()
-                        .unwrap_or("waiting for an answer")
-                ));
-                if runner.last_state != "needs_answer" || previous_waiting != runner.waiting {
-                    runner.last_state = "needs_answer".into();
-                    let text = question["questions"][0]["question"]
-                        .as_str()
-                        .unwrap_or("Waiting for your answer");
-                    // Keep the request visible until it is answered, regardless of inactivity.
-                    updates.push((
-                        runner.delegation_id,
-                        None,
-                        Some(("needs_answer".into(), Some(text.to_owned()))),
-                        false,
-                    ));
-                }
                 runner.last_activity = None;
                 continue;
             } else if runner.last_state != "running" && runner.stalled_at.is_none() {
@@ -1565,31 +1642,6 @@ impl Chat {
                     Some(("running".into(), None)),
                     false,
                 ));
-            }
-            if !working {
-                use dial_client::Entry;
-                let entries = conversation.entries();
-                let outcome = entries
-                    .iter()
-                    .rev()
-                    .take_while(|entry| !matches!(entry, Entry::User(_)))
-                    .find_map(|entry| match entry {
-                        Entry::Error(error) => Some(("failed", error.clone())),
-                        Entry::Notice(notice) if notice.kind.as_deref() == Some("interrupted") => {
-                            Some(("cancelled", notice.message.clone()))
-                        }
-                        _ => None,
-                    })
-                    .or_else(|| final_reply(entries).map(|summary| ("done", summary)));
-                if let Some((state, summary)) = outcome {
-                    updates.push((
-                        runner.delegation_id,
-                        None,
-                        Some((state.into(), Some(summary))),
-                        true,
-                    ));
-                    continue;
-                }
             }
             let instant = std::time::Instant::now();
             if let Some(stalled_at) = runner.stalled_at {
@@ -1659,7 +1711,13 @@ impl Chat {
                     };
                 }
                 if let Some((state, summary)) = state_update {
-                    let _ = mind.update_delegation(id, &state, summary.as_deref(), ts);
+                    let _ = mind.update_delegation_turn(
+                        id,
+                        &state,
+                        summary.as_deref(),
+                        ts,
+                        turns.get(&id).map(String::as_str),
+                    );
                 }
             }
             if done {
@@ -1674,7 +1732,7 @@ impl Chat {
             && self
                 .delegations
                 .iter()
-                .filter(|r| r.last_state != "failed")
+                .filter(|r| r.last_state != "unknown")
                 .count()
                 < MAX_ACTIVE_DELEGATIONS
         {
@@ -1718,37 +1776,35 @@ impl Chat {
 
     /// Desktop cannot recreate an in-flight RPC after restart. Reconcile saved jobs against
     /// their original journal instead of replaying a prompt or guessing from a missing receipt.
-    fn reconcile_delegation_journals(&mut self, host: &Host) {
+    fn reconcile_delegation_journals(&mut self, tabs: &Tabs, host: &Host) {
         let ts = now();
-        if self
+        // Poll parked journals at a bounded rate, but never throttle a live
+        // transition or the final freshness check before delivering an update.
+        let poll = self
             .recheck_detached_delegations_at
-            .is_some_and(|at| at > ts)
-        {
-            return;
-        }
+            .is_none_or(|at| at <= ts);
+        let delivering = self.delegation_wake.is_some()
+            || !self.unspoken_status.is_empty()
+            || self.has_delegation_follow_up();
         let Some(rows) = self.mind().and_then(|mind| mind.delegations().ok()) else {
             return;
         };
         let mut recheck = false;
         for row in rows {
-            let timed_out = row.state == "failed"
-                && row.started_at.is_none()
-                && row.summary.as_deref().is_some_and(|summary| {
-                    summary == NO_DELEGATION_FIRST_TURN
-                        || summary
-                            .starts_with("The job never started: no first turn was acknowledged")
-                        || summary == "The job never confirmed a first turn before Desktop closed."
-                });
-            if !(timed_out
-                || matches!(
-                    row.state.as_str(),
-                    "running" | "needs_approval" | "needs_answer" | "idle"
-                ))
-                || self
-                    .delegations
-                    .iter()
-                    .any(|runner| runner.delegation_id == row.id)
+            if matches!(row.state.as_str(), "queued" | "stopping")
+                || self.delegations.iter().any(|r| r.delegation_id == row.id)
             {
+                continue;
+            }
+            let tab = row
+                .session_id
+                .as_deref()
+                .and_then(|id| tabs.iter().find(|tab| tab.session() == Some(id)));
+            if tab.is_none() && !poll && !delivering {
+                continue;
+            }
+            let terminal = matches!(row.state.as_str(), "done" | "failed" | "cancelled");
+            if terminal && row.session_id.is_none() {
                 continue;
             }
             let journal = row
@@ -1762,8 +1818,42 @@ impl Chat {
                     .and_then(liveness::unix_seconds)
                     .unwrap_or(row.updated_at.max(0) as u64),
             );
-            let started = row.started_at.is_some() || journal.snapshot.user_turns != 0;
-            let outcome = journal.snapshot.outcome;
+            let tab = tab.and_then(|tab| self.journals.current_tab(tab));
+            // A truncated/restored journal may precede the admission already seen
+            // live. A different head must prove that it followed that run.
+            if let (Some(saved), Some(head), Some(session)) = (
+                row.turn.as_deref(),
+                journal.snapshot.admitted.as_deref(),
+                row.session_id.as_deref(),
+            ) && saved != head
+                && !self.journals.superseded(session, saved)
+                && tab.is_none_or(|tab| {
+                    tab.model.conversation.turn_run_id().is_none() && !tab.protects_work()
+                })
+            {
+                recheck = true;
+                if !terminal
+                    && row.state != "unknown"
+                    && let Some(mind) = self.mind.as_mut()
+                {
+                    let _ = mind.update_delegation(row.id, "unknown", None, ts);
+                }
+                continue;
+            }
+            let observation = journal.resolve(tab, None);
+            let turn = observation
+                .as_ref()
+                .and_then(|o| o.turn.as_deref())
+                .or(journal.snapshot.turn.as_deref());
+            let changed = turn.is_some()
+                && row
+                    .turn
+                    .as_deref()
+                    .map_or(journal.snapshot.user_turns > 1, |old| Some(old) != turn);
+            let started = row.started_at.is_some()
+                || journal.snapshot.user_turns != 0
+                || tab.is_some_and(|tab| tab.model.conversation.turn_run_id().is_some());
+            recheck |= row.session_id.is_some() || (!started && row.state == "running");
             let Some(mind) = self.mind.as_mut() else {
                 continue;
             };
@@ -1775,62 +1865,111 @@ impl Chat {
                     recheck = true;
                     continue;
                 }
-                if timed_out {
-                    let _ = mind.update_delegation(
-                        row.id,
-                        "running",
-                        Some(DELEGATION_STARTED_LATE),
-                        ts,
-                    );
-                }
             }
-            if let Some((state, summary)) = outcome {
-                recheck |= mind
-                    .update_delegation(row.id, &state, Some(&summary), ts)
-                    .is_err();
-                // A turn can finish by asking for input, then be continued in its own session.
-                recheck |= state == "needs_answer" && row.session_id.is_some();
-            } else if row.state == "running" && !started && age >= DELEGATION_STARTUP.as_secs() {
-                recheck |= mind
-                    .update_delegation(row.id, "failed", Some(NO_DELEGATION_FIRST_TURN), ts)
-                    .is_err()
-                    || row.session_id.is_some();
-            } else if started && journal.snapshot.progress.pending.is_some() {
-                recheck |= mind
-                    .update_delegation(
-                        row.id,
-                        "needs_answer",
-                        journal.snapshot.progress.pending.as_deref(),
-                        ts,
-                    )
-                    .is_err()
-                    || row.session_id.is_some();
-            } else if journal.snapshot.user_turns > 1
-                && matches!(row.state.as_str(), "needs_answer" | "needs_approval")
+            let (state, detail) = if let Some(ref observed) = observation {
+                // A closed tab does not retract a settled run. Preserve its original
+                // report when attaching an id to a pre-migration terminal row.
+                if terminal
+                    && !changed
+                    && (observed.state == row.state
+                        || (observed.state == "unknown" && !journal.partial))
+                {
+                    (row.state.as_str(), row.summary.as_deref())
+                } else {
+                    (observed.state, observed.detail.as_deref())
+                }
+            } else if !started && row.state == "running" && age >= DELEGATION_STARTUP.as_secs() {
+                ("unknown", Some(NO_DELEGATION_FIRST_TURN))
+            } else if started
+                && (changed
+                    || row.state == "running"
+                    || (row.state == "unknown" && row.started_at.is_none()))
             {
-                recheck |= mind.update_delegation(row.id, "running", None, ts).is_err()
-                    || row.session_id.is_some();
-            } else if started && age >= DELEGATION_STALL.as_secs() && row.state == "running" {
-                let _ = mind.update_delegation(row.id, "idle", Some("Desktop lost its live connection and the journal has no recent activity or final report."), ts);
-                recheck |= row.session_id.is_some();
-            } else if row.state == "idle"
+                if age >= DELEGATION_STALL.as_secs() {
+                    (
+                        "idle",
+                        Some(
+                            "Desktop lost its live connection and the journal has no recent activity or final report.",
+                        ),
+                    )
+                } else {
+                    ("running", None)
+                }
+            } else if matches!(row.state.as_str(), "idle" | "unknown")
                 && started
                 && journal
                     .modified
                     .and_then(liveness::unix_seconds)
                     .is_some_and(|written| written > row.updated_at.max(0) as u64)
             {
-                let _ = mind.update_delegation(row.id, "running", Some(DELEGATION_RESUMED), ts);
-                recheck = true;
+                ("running", Some(DELEGATION_RESUMED))
             } else {
-                recheck |= row.session_id.is_some() || (row.state == "running" && !started);
+                continue;
+            };
+            if state != row.state
+                || detail != row.summary.as_deref()
+                || turn.is_some() && row.turn.as_deref() != turn
+            {
+                recheck |= mind
+                    .update_delegation_turn(row.id, state, detail, ts, turn)
+                    .is_err();
             }
         }
-        if recheck {
+        if recheck && poll {
             let at = ts + DELEGATION_RECHECK.as_secs();
             self.recheck_detached_delegations_at = Some(at);
             (host.wake_at)(at);
         }
+    }
+
+    fn session_activity(
+        &self,
+        tab: &Tab,
+        board: Option<&[Delegation]>,
+    ) -> crate::tabs::ActivityState {
+        let live = tab.activity_state();
+        let Some(id) = tab.session() else { return live };
+        // Use the reconciled board even before the next widget snapshot is published.
+        let Some(item) = board
+            .unwrap_or_else(|| self.shown_delegations())
+            .iter()
+            .find(|item| item.session_id.as_deref() == Some(id))
+        else {
+            return live;
+        };
+        self.project_activity(item, Some(tab), live)
+    }
+
+    pub(super) fn project_activity(
+        &self,
+        item: &Delegation,
+        tab: Option<&Tab>,
+        live: crate::tabs::ActivityState,
+    ) -> crate::tabs::ActivityState {
+        let current = tab.and_then(|tab| self.journals.current_tab(tab));
+        let live = if tab.is_some() && current.is_none() {
+            crate::tabs::ActivityState::Idle
+        } else {
+            live
+        };
+        if item.state == "running"
+            && item.started_at.is_none()
+            && live == crate::tabs::ActivityState::Idle
+        {
+            return crate::tabs::ActivityState::Queued;
+        }
+        super::delegated_activity(
+            &item.state,
+            item.turn.as_deref(),
+            live,
+            current.and_then(|t| t.model.conversation.turn_run_id()),
+        )
+    }
+
+    pub(super) fn shown_delegations(&self) -> &[Delegation] {
+        self.shown_mind
+            .as_ref()
+            .map_or(&[], |view| &view.delegations)
     }
 
     pub(super) fn last_mind_view(&self) -> Option<session::MindView> {
@@ -1925,6 +2064,16 @@ fn step_worker(worker: &mut Worker, tab: &mut Tab) -> Option<Result<String, Stri
             if tab.protects_work() {
                 return None;
             }
+            if let Some(phase) = conversation.turn_outcome()
+                && !matches!(
+                    crate::tabs::ActivityState::from_outcome(phase),
+                    crate::tabs::ActivityState::Done | crate::tabs::ActivityState::Failed
+                )
+            {
+                return Some(Err(format!(
+                    "the research turn ended with outcome: {phase}"
+                )));
+            }
             use dial_client::Entry;
             let entries = conversation.entries();
             // A refused or failed turn can have no report (or only a partial one).
@@ -1939,6 +2088,11 @@ fn step_worker(worker: &mut Worker, tab: &mut Tab) -> Option<Result<String, Stri
             {
                 return Some(Err(error));
             }
+            if tab.activity_state() != crate::tabs::ActivityState::Done {
+                return Some(Err(
+                    "the research turn ended without confirmed success".into()
+                ));
+            }
             Some(
                 final_reply(entries)
                     .ok_or_else(|| "the research worker ended without a report".to_owned()),
@@ -1948,14 +2102,17 @@ fn step_worker(worker: &mut Worker, tab: &mut Tab) -> Option<Result<String, Stri
 }
 
 fn delegation_outcome(phase: &str, detail: Option<&str>) -> Option<(String, String)> {
-    let (state, fallback) = match phase {
-        "completed" | "done" | "answered" => (
+    use crate::tabs::ActivityState;
+    let (state, fallback) = match ActivityState::from_outcome(phase) {
+        ActivityState::Done => (
             "done",
             "The delegated turn finished without a written report.",
         ),
-        "interrupted" | "cancelled" | "canceled" => ("cancelled", "The delegated turn stopped."),
-        "needs_input" => ("needs_answer", "The delegated turn ended requesting input."),
-        "failed" | "blocked" | "incomplete" => ("failed", "The delegated turn did not complete."),
+        ActivityState::Cancelled => ("cancelled", "The delegated turn stopped."),
+        ActivityState::NeedsAnswer => {
+            ("needs_answer", "The delegated turn ended requesting input.")
+        }
+        ActivityState::Failed => ("failed", "The delegated turn did not complete."),
         _ => return None,
     };
     Some((
@@ -2391,7 +2548,7 @@ fn change_chat_locked(
     }
     web::chat_catalog(app, root, chats.catalog(), switched);
     if catalog_edit && !switched {
-        wake::refresh_names(chats, tabs)?;
+        wake::refresh_names(chats, tabs, &app.state::<Store>())?;
     }
     let result = request.map_or(Ok(()), |request| {
         route_locked(shared, inner, root, request, None)
@@ -2974,7 +3131,7 @@ pub(super) fn prepare_active_commands(
     let live_summary = chat.live_sessions_summary(tabs);
     let mut reported = Vec::new();
     for command in commands {
-        wake::attach_names(command, &tabs.active().model, chat.catalog());
+        wake::attach_names(command, chat.catalog(), Some(identities));
         attach_context(command, client_supported);
         reported.extend(chat.attach_identity(
             command,
@@ -3712,18 +3869,16 @@ impl Chat {
                     && (tab.model.voice.prevents_restart() || tab.model.voice.playback_pending())
             });
         let live_turn_states: HashMap<String, &str> = if can_wake && notice_due {
+            let board = self.mind.as_ref().and_then(|mind| mind.delegations().ok());
             tabs.iter()
                 .filter_map(|tab| {
-                    let session = tab.session()?;
-                    let conversation = &tab.model.conversation;
-                    let state = if !conversation.pending_approvals().is_empty() {
-                        "needs_approval"
-                    } else if conversation.question().is_some() {
-                        "needs_answer"
-                    } else if conversation.turn_running() {
-                        "running"
-                    } else {
-                        return None;
+                    use crate::tabs::ActivityState::*;
+                    let session = self.journals.current_tab(tab)?.session()?;
+                    let state = match self.session_activity(tab, board.as_deref()) {
+                        NeedsApproval => "needs_approval",
+                        NeedsAnswer => "needs_answer",
+                        Queued | Running | WaitingForBackground => "running",
+                        _ => return None,
                     };
                     Some((session.to_owned(), state))
                 })
@@ -3751,7 +3906,11 @@ impl Chat {
                 )
             })
         {
-            reply = Ok(self.delegation_wake.take().map(|wake| wake.notice.text));
+            reply = Ok(self
+                .delegation_wake
+                .take()
+                .filter(|wake| self.notice_current(&wake.notice.facts))
+                .map(|wake| wake.notice.text));
         }
         let engine_reply = previous_reply != self.last_reply.as_ref().map(|(index, _)| *index);
         let mut voice_reads_reply = had_wake
@@ -3828,11 +3987,15 @@ impl Chat {
                         if let Some(state) = fact["sessionId"]
                             .as_str()
                             .and_then(|session| live_turn_states.get(session))
+                            // Stalled measures time since activity; an engine can still be busy.
+                            && (fact["currentState"] == **state || fact["currentState"] == "idle")
                         {
                             fact["liveTurnState"] = serde_json::json!(state);
                         }
                     }
                     let speak = self.voice.speak_replies
+                        && !notice.speech.is_empty()
+                        && self.notice_current(&notice.facts)
                         && !tab.as_ref().is_some_and(|tab| tab.model.voice.muted);
                     let input = || {
                         format!(
@@ -3841,6 +4004,8 @@ impl Chat {
                         )
                     };
                     if speak
+                        // Keep historical details in text, never in a model-generated readout.
+                        && !notice.facts.iter().any(|f| f["historical"] == true)
                         && !capture_busy
                         && ready
                         && let Some(tab) = tab.as_deref_mut()
@@ -3857,7 +4022,7 @@ impl Chat {
                     } else {
                         // Preview, an older/disconnected engine, or no saved conversation.
                         if ready && speak {
-                            self.queue_status_speech(notice.speech);
+                            self.queue_status_speech(notice.speech, notice.facts);
                         }
                         reply = Ok(Some(notice.text));
                     }
@@ -3878,7 +4043,14 @@ impl Chat {
             // A simultaneous notice takes precedence; the handoff line is saved for the transcript.
             *shown = Some(text);
         }
-        if let Some(text) = self.unspoken_status.front().cloned()
+        while self
+            .unspoken_status
+            .front()
+            .is_some_and(|(_, facts)| !self.notice_current(facts))
+        {
+            self.unspoken_status.pop_front();
+        }
+        if let Some((text, _)) = self.unspoken_status.front().cloned()
             && let Some(tab) = tab.as_deref_mut()
             && self.announce(
                 tab,
@@ -3896,7 +4068,11 @@ impl Chat {
             host.allow_work && !other_voice_busy && !(can_wake && matches!(&reply, Ok(Some(_)))),
             &mut |command, tab| {
                 if let Some(catalog) = catalog {
-                    wake::attach_names(command, &tab.model, catalog);
+                    wake::attach_names(
+                        command,
+                        catalog,
+                        host.identity_scope.map(|(store, _)| store),
+                    );
                 }
                 attach_context(command, tab.model.client_context_supported);
                 delivered = self.attach_identity(
@@ -4108,6 +4284,11 @@ impl Chat {
             {
                 self.record_reply(reply);
             }
+            if !self.notice_current(&notice.facts) {
+                // The durable history already contains this transition. A later turn
+                // superseded it while Companion was preparing the spoken reply.
+                return Ok(None);
+            }
             // Ignore older replies and partial text from a failed notice turn.
             let text = entries
                 .get(start..)
@@ -4124,7 +4305,7 @@ impl Chat {
                     .as_deref()
                     .and_then(notice_reply_speech)
                     .map_or(notice.speech, str::to_owned);
-                self.queue_status_speech(speech);
+                self.queue_status_speech(speech, notice.facts);
             }
             return Ok(Some(match text {
                 Some(text) => format!("{text}\n\n{}", notice.text),
@@ -4771,13 +4952,15 @@ done
 
         let mut model = Model::starting();
         model.approval = Some(super::READ_ONLY.into());
-        model.conversation.load_history(
-            Some("worker"),
-            &[
-                json!({"role":"user", "content":"Research session recovery"}),
-                json!({"role":"assistant", "content":"See client-contracts.md for recovery.\n\nCompanion note: Found where recovery is documented: client-contracts.md."}),
-            ],
-        );
+        let request = dial_client::RequestId::for_voice_turn(1).unwrap();
+        model
+            .conversation
+            .push_turn("Research session recovery", 0, request);
+        model.conversation.apply(&dial_client::Message::Response {
+            id: request,
+            method: "send".into(),
+            result: Ok(json!({"outcome":"completed", "text":"See client-contracts.md for recovery.\n\nCompanion note: Found where recovery is documented: client-contracts.md."})),
+        });
         let worker_tab = Tab::new(model, None);
         chat.worker = Some(super::Worker {
             tab: worker_tab.id,

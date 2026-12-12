@@ -77,6 +77,12 @@ request. Other chats and Companion keep their own settings.
 In Companion chat, a spoken acknowledgment appears once, even if the speech tool also reports it.
 Distinct spoken updates still appear separately.
 
+Companion keeps earlier reports in history when you continue a delegated session. A new turn
+supersedes an older completion, failure or request for input, even if the update was waiting
+to be spoken. Approval and answer requests are separate from active work. A quiet session can
+be idle, and a lost connection can leave the outcome unknown. Neither a passed check nor a
+pause in output confirms that the job finished.
+
 Use **Duplicate** in an idle saved chat’s menu to open a copy of the whole conversation. You can
 duplicate a saved chat while a different chat is working or waiting for an approval; that chat
 keeps its turn and approval in its original session.

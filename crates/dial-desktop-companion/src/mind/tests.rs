@@ -102,6 +102,10 @@ fn apply_reports_saved_rows_and_start_status_follows_the_record() {
     assert_eq!(record(&mind).start_status(), StartStatus::Pending);
     mind.start_delegation().unwrap();
     assert_eq!(record(&mind).start_status(), StartStatus::Pending);
+    mind.update_delegation(id, "unknown", None, 2).unwrap();
+    assert_eq!(record(&mind).start_status(), StartStatus::Pending);
+    assert_eq!(mind.apply(&plan, 2).unwrap().delegations[0].0, id);
+    assert!(mind.start_delegation().unwrap().is_none());
     mind.bind_delegation_session(id, "s1", 3).unwrap();
     assert_eq!(
         record(&mind).start_status().line("Build tabs").as_deref(),
@@ -808,6 +812,9 @@ fn approval_and_input_are_not_lost_when_a_job_finishes_before_delivery() {
         .find(|fact| fact["reportedState"] == "needs_approval")
         .unwrap();
     assert_eq!(approval["currentState"], "done");
+    assert_eq!(approval["historical"], true);
+    assert_eq!(notice.speech, delegation_speech("Build", "done"));
+    assert!(mind.notice_current(&notice.facts).unwrap());
     let done = notice
         .facts
         .iter()
@@ -829,6 +836,83 @@ fn approval_and_input_are_not_lost_when_a_job_finishes_before_delivery() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn migration_preserves_pending_history_and_only_speaks_the_last_matching_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    Connection::open(&path).unwrap().execute_batch(
+        "CREATE TABLE delegations (id INTEGER PRIMARY KEY, goal TEXT, prompt TEXT, session_id TEXT,
+             state TEXT, summary TEXT, created INTEGER, updated INTEGER, reported INTEGER, started INTEGER);
+         CREATE TABLE delegation_updates (id INTEGER PRIMARY KEY, delegation_id INTEGER, state TEXT,
+             summary TEXT, updated INTEGER, started INTEGER);
+         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+         INSERT INTO meta VALUES ('delegation_updates_migrated', '1');
+         INSERT INTO delegations VALUES (1, 'Build', '', 'a', 'done', 'Built', 1, 3, 0, 1),
+                                        (2, 'Check', '', 'b', 'running', NULL, 1, 3, 0, 1);
+         INSERT INTO delegation_updates VALUES (1, 1, 'done', 'Built', 3, 1),
+                                               (2, 2, 'failed', NULL, 3, 1),
+                                               (3, 1, 'done', 'Built', 3, 1);"
+    ).unwrap();
+    let mut mind = Mind::open(&path).unwrap();
+    mind.update_delegation_turn(1, "done", Some("Built"), 4, Some("first"))
+        .unwrap();
+    drop(mind);
+    let mut mind = Mind::open(&path).unwrap();
+    let notice = mind.take_delegation_notice(5, unknown).unwrap().unwrap();
+    assert_eq!(notice.facts.len(), 3);
+    for (fact, (id, historical)) in notice.facts.iter().zip([(1, true), (2, true), (1, false)]) {
+        assert_eq!(fact["id"], id);
+        assert_eq!(fact["historical"], historical);
+    }
+    assert_eq!(notice.speech, delegation_speech("Build", "done"));
+    assert!(mind.notice_current(&notice.facts).unwrap());
+}
+
+#[test]
+fn notices_track_generations_across_resume_reconnect_and_same_second_updates() {
+    let mut mind = Mind::open(Path::new(":memory:")).unwrap();
+    mind.record_missing_delegation("Build", "Missing", 1)
+        .unwrap();
+    let id = mind.delegations().unwrap()[0].id;
+    let initial = mind.take_delegation_notice(2, unknown).unwrap().unwrap();
+    mind.update_delegation_turn(id, "failed", Some("Missing"), 3, Some("a"))
+        .unwrap();
+    assert!(!mind.notice_current(&initial.facts).unwrap());
+    assert!(mind.unreported_delegations().unwrap().is_empty());
+
+    mind.update_delegation_turn(id, "done", None, 3, Some("b"))
+        .unwrap();
+    mind.update_delegation_turn(id, "running", None, 3, Some("c"))
+        .unwrap();
+    let briefing = mind.briefing(7, unknown).unwrap();
+    assert!(
+        briefing
+            .sections
+            .iter()
+            .any(|(_, body)| body.contains("Historical (now running)"))
+    );
+    let stale = mind.take_delegation_notice(7, unknown).unwrap().unwrap();
+    assert!(stale.speech.is_empty());
+    assert!(stale.text.contains("Historical (now running)"));
+    assert!(!mind.notice_current(&stale.facts).unwrap());
+
+    mind.update_delegation(id, "done", None, 8).unwrap();
+    assert_eq!(mind.delegations().unwrap()[0].turn.as_deref(), Some("c"));
+    let done = mind.take_delegation_notice(12, unknown).unwrap().unwrap();
+    assert!(mind.notice_current(&done.facts).unwrap());
+    mind.update_delegation_turn(id, "done", None, 13, Some("d"))
+        .unwrap();
+    assert!(!mind.notice_current(&done.facts).unwrap());
+    let next = mind.take_delegation_notice(17, unknown).unwrap().unwrap();
+    assert_eq!(next.speech, done.speech);
+    mind.update_delegation(id, "done", Some("Updated report"), 18)
+        .unwrap();
+    assert!(!mind.notice_current(&next.facts).unwrap());
+    mind.update_delegation(id, "unknown", None, 18).unwrap();
+    mind.update_delegation(id, "done", None, 18).unwrap();
+    assert!(mind.unreported_delegations().unwrap().is_empty());
 }
 
 #[test]
@@ -926,10 +1010,12 @@ fn repeated_handoffs_are_deduplicated_and_stop_cancels_or_interrupts() {
                 && body.contains(&format!("[id {}] Build tabs (stopping", running.id)))
     );
 
-    // A stop pending when Dial quits ends cancelled on the next open.
+    // A stop request isn't evidence that the session was cancelled.
     drop(mind);
     let mind = Mind::open(&dir.path().join("mind.sqlite")).unwrap();
     assert!(mind.stopping_delegations().unwrap().is_empty());
+    assert_eq!(mind.delegations().unwrap()[0].state, "unknown");
+    assert!(mind.unreported_delegations().unwrap().is_empty());
 }
 
 #[test]

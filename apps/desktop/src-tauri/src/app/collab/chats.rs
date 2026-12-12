@@ -60,6 +60,7 @@ impl Catalog {
                 id: item.id.clone(),
                 title: item.title.clone(),
                 current: item.id == self.selected,
+                route: None,
             })
             .collect()
     }

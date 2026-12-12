@@ -4,7 +4,7 @@
 
 use dial_desktop_companion::mind::Progress;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// Tool calls kept for the "recent tools" fact and to find the running one.
 const KEPT_TOOLS: usize = 8;
@@ -37,6 +37,13 @@ pub(super) struct JournalProgress {
     files_total: usize,
     last_text: Option<String>,
     user_turns: u64,
+    turn: Option<String>,
+    checkpoint: Option<u64>,
+    session: Option<String>,
+    admitted: Option<String>,
+    awaiting_user: bool,
+    seen_runs: HashSet<String>,
+    children: HashSet<String>,
     report: Option<String>,
     outcome: Option<(String, String)>,
 }
@@ -48,6 +55,10 @@ pub(super) struct Snapshot {
     pub step: Option<String>,
     pub progress: Progress,
     pub user_turns: u64,
+    /// Durable run id, or the original user record id on legacy engines.
+    pub turn: Option<String>,
+    pub admitted: Option<String>,
+    pub children_running: bool,
     pub outcome: Option<(String, String)>,
 }
 
@@ -57,10 +68,17 @@ impl JournalProgress {
         let Ok(text) = std::str::from_utf8(line) else {
             return;
         };
+        // State patches may be large. Only admission and settlement controls carry
+        // lifecycle authority; ordinary restored state can contain older summaries.
+        if text.contains("\"role\":\"dial_state\"")
+            && !text.contains("\"run_start\"")
+            && !text.contains("\"settled_turn\"")
+        {
+            return;
+        }
         let relevant = text.contains("\"runtime\"")
-            || text.contains("\"type\":\"session\"")
-            || text.contains("\"role\":\"user\"")
-            || text.contains("\"role\":\"assistant\"");
+            || text.contains("\"session\"")
+            || text.contains("\"role\"");
         if !relevant {
             return;
         }
@@ -70,16 +88,61 @@ impl JournalProgress {
         self.seq += 1;
         match record["type"].as_str() {
             Some("session") => {
+                self.session = record["id"].as_str().map(str::to_owned);
                 if let Some(cwd) = record["cwd"].as_str() {
                     self.cwd = Some(cwd.to_owned());
                 }
             }
+            Some("message") if record["message"]["role"] == "dial_state" => {
+                let message = &record["message"];
+                let start = &message["run_start"];
+                if let Some(run) = start["run_id"].as_str()
+                    && start["version"] == 1
+                    && start["session_id"].as_str() == self.session.as_deref()
+                    && !run.is_empty()
+                    && !self.seen_runs.contains(run)
+                {
+                    self.begin_turn(run.to_owned());
+                    self.admitted = Some(run.to_owned());
+                    self.awaiting_user = true;
+                }
+                if message["settled_turn"] == true {
+                    let data = message["patch"]
+                        .get("turn_summary")
+                        .unwrap_or(&message["state"]["turn_summary"]);
+                    if data["run_id"].as_str() == self.admitted.as_deref()
+                        && (self.admitted.is_none() || data["run_receipt_version"] == 1)
+                    {
+                        self.complete(data, "");
+                    }
+                }
+            }
             Some("message") if record["message"]["role"] == "user" => {
-                self.user_turns += 1;
-                self.report = None;
-                self.outcome = None;
-                self.turn_end = None;
-                self.activity = None;
+                let message = &record["message"];
+                if message.get("dial_worker_result").is_some()
+                    || [
+                        "dial_transient",
+                        "dial_portable_rules",
+                        "dial_context_notes",
+                        "dial_context_rollover",
+                        "dial_companion_notice",
+                    ]
+                    .iter()
+                    .any(|key| message[*key] == true)
+                {
+                    return;
+                }
+                if !self.awaiting_user {
+                    self.begin_turn(
+                        record["id"].as_str().map_or_else(
+                            || format!("ordinal:{}", self.user_turns + 1),
+                            str::to_owned,
+                        ),
+                    );
+                    self.admitted = None;
+                }
+                self.awaiting_user = false;
+                self.checkpoint = message["dial_checkpoint"]["turn"].as_u64();
             }
             Some("message") if self.user_turns != 0 && record["message"]["role"] == "assistant" => {
                 if let Some(text) = record["message"]["content"]
@@ -94,11 +157,40 @@ impl JournalProgress {
         }
     }
 
+    pub(super) fn superseded(&self, run: &str) -> bool {
+        self.turn.as_deref() != Some(run) && self.seen_runs.contains(run)
+    }
+
+    fn begin_turn(&mut self, id: String) {
+        self.user_turns += 1;
+        self.seen_runs.insert(id.clone());
+        self.turn = Some(id);
+        self.checkpoint = None;
+        self.tools.clear();
+        self.last_text = None;
+        self.verdict = None;
+        self.files.clear();
+        self.files_total = 0;
+        self.report = None;
+        self.outcome = None;
+        self.turn_end = None;
+        self.activity = None;
+    }
+
     fn runtime(&mut self, node: &Value) {
         let result = &node["result"];
         let phase = result["phase"].as_str().unwrap_or("running");
         let running = phase == "running";
         match node["kind"].as_str() {
+            Some("worker") => {
+                if let Some(id) = node["id"].as_str() {
+                    if matches!(phase, "running" | "queued" | "starting") {
+                        self.children.insert(id.to_owned());
+                    } else if super::delegation_outcome(phase, None).is_some() {
+                        self.children.remove(id);
+                    }
+                }
+            }
             Some("tool") => self.tool(node, phase),
             Some("reasoning") => self.activity_step(running, "thinking"),
             Some("inference") => self.activity_step(running, "waiting for the model"),
@@ -111,44 +203,64 @@ impl JournalProgress {
                     }
                 }
             }
-            Some("completion") => {
-                let data = &result["data"];
-                for path in data["changed_files"].as_array().into_iter().flatten() {
-                    if let Some(path) = path.as_str().or_else(|| path["path"].as_str()) {
-                        self.file(path);
-                    }
-                }
-                let outcome = data["changeset"]["outcome"]
-                    .as_str()
-                    .or_else(|| data["outcome"].as_str())
-                    .unwrap_or(phase);
-                let mut end = format!("turn ended ({outcome})");
-                if let Some(error) = data["error"].as_str().filter(|e| !e.trim().is_empty()) {
-                    end.push_str(": ");
-                    end.push_str(&clip(error, 160));
-                }
-                if self.user_turns != 0 && self.outcome.is_none() {
-                    self.outcome = super::delegation_outcome(
-                        outcome,
-                        data["error"]
-                            .as_str()
-                            .filter(|s| !s.trim().is_empty())
-                            .or(self.report.as_deref()),
-                    );
-                }
-                self.turn_end = Some((end, self.seq));
-                self.activity = None;
-                // A finished turn runs nothing; a tool still marked running was cut off.
-                for tool in &mut self.tools {
-                    if tool.phase == "running" || tool.phase == "needs_input" {
-                        tool.phase = "interrupted".into();
-                    }
-                }
+            // A runtime presentation is only a fallback on journals without durable runs.
+            Some("completion")
+                if self.admitted.is_none() && node["result"]["data"]["run_id"].is_null() =>
+            {
+                self.complete(&node["result"]["data"], phase)
             }
             _ => {}
         }
     }
 
+    fn complete(&mut self, data: &Value, phase: &str) {
+        if self.outcome.is_some() {
+            return;
+        }
+        if self
+            .checkpoint
+            .zip(data["checkpoint_turn"].as_u64())
+            .is_some_and(|(current, end)| current != end)
+        {
+            return;
+        }
+        for path in data["changed_files"].as_array().into_iter().flatten() {
+            if let Some(path) = path.as_str().or_else(|| path["path"].as_str()) {
+                self.file(path);
+            }
+        }
+        let outcome = data["outcome"]
+            .as_str()
+            .or_else(|| data["changeset"]["outcome"].as_str())
+            .unwrap_or(phase);
+        let outcome = if data["step_limit"] == true && outcome == "completed" {
+            "incomplete"
+        } else {
+            outcome
+        };
+        let mut end = format!("turn ended ({outcome})");
+        if let Some(error) = data["error"].as_str().filter(|e| !e.trim().is_empty()) {
+            end.push_str(": ");
+            end.push_str(&clip(error, 160));
+        }
+        if self.user_turns != 0 && self.outcome.is_none() {
+            self.outcome = super::delegation_outcome(
+                outcome,
+                data["error"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or(self.report.as_deref()),
+            );
+        }
+        self.turn_end = Some((end, self.seq));
+        self.activity = None;
+        // A finished turn runs nothing; a tool still marked running was cut off.
+        for tool in &mut self.tools {
+            if tool.phase == "running" || tool.phase == "needs_input" {
+                tool.phase = "interrupted".into();
+            }
+        }
+    }
     fn activity_step(&mut self, running: bool, step: &str) {
         if running {
             self.activity = Some((step.to_owned(), self.seq));
@@ -277,7 +389,13 @@ impl JournalProgress {
         Snapshot {
             step,
             user_turns: self.user_turns,
-            outcome: self.outcome.clone(),
+            turn: self.turn.clone(),
+            admitted: self.admitted.clone(),
+            children_running: !self.children.is_empty(),
+            outcome: self
+                .outcome
+                .clone()
+                .filter(|(state, _)| state != "done" || self.children.is_empty()),
             progress: Progress {
                 recent_tools,
                 verdict: self.verdict.clone(),
