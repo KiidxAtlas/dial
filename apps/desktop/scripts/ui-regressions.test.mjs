@@ -1693,6 +1693,29 @@ test(`${browserName}: dragging the sidebar resizes the conversation and preserve
   } finally { await page.close(); }
 });
 
+test(`${browserName}: composer mic shows confirmed Companion wake capture across chats`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const mic = page.locator('button.mic');
+    await mic.waitFor();
+    const glow = () => mic.evaluate(el => getComputedStyle(el).boxShadow !== 'none');
+    const update = fields => page.evaluate(fields => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, ...fields } });
+    }, fields);
+    assert.equal(await glow(), false);
+    await update({ companionWake: 'standby' });
+    assert.match(await mic.getAttribute('title'), /Hey Dial/);
+    assert.equal(await glow(), true);
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    await update({ companionWake: 'active' });
+    assert.match(await mic.getAttribute('title'), /Listening for your request/);
+    await update({ companionWake: null });
+    assert.equal(await glow(), false);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: the composer microphone toggles voice mode during a turn`, async () => {
   const page = await browser.newPage();
   try {

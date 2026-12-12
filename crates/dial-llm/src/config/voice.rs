@@ -76,6 +76,10 @@ pub struct TtsConfig {
     /// Silence in milliseconds played before the first clip after idle playback, so Bluetooth
     /// and other sinks that wake on audio don't swallow the first words. 0 disables it.
     pub lead_in_ms: u32,
+    /// Spoken reply volume in percent of the player's normal level (0..=100). Applies to the
+    /// auto-detected players that take a volume option (`afplay`, `paplay`, `pw-play`,
+    /// `ffplay`); a configured `player` keeps its own options.
+    pub volume: u32,
 }
 
 impl Default for TtsConfig {
@@ -94,6 +98,7 @@ impl Default for TtsConfig {
             auto_speak: false,
             auto_speak_max_chars: 4000,
             lead_in_ms: 250,
+            volume: 100,
         }
     }
 }

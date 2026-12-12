@@ -2131,16 +2131,16 @@ fn run_control(
                                 "push-to-talk is still recording",
                             ));
                         }
-                        let refresh_recognizer = reopen_mic && state.wake_word.is_none();
+                        let refresh_recognizer = reopen_mic;
                         if (refresh_speaker || refresh_recognizer)
                             && let Some(session) = &mut state.session
                         {
                             let saved = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
                             if refresh_speaker {
-                                session.update_speaker(&saved);
+                                session.update_speaker(&saved)?;
                             }
                             if refresh_recognizer {
-                                session.update_recognizer(&saved);
+                                session.update_recognizer(&saved)?;
                             }
                         }
                         let session = state
@@ -2225,10 +2225,9 @@ fn run_control(
                             "cannot play speech while the microphone is recording"
                         );
                         // Asked for explicitly, so it is read even while replies are muted.
-                        let voice = state.session.as_ref().map(|s| s.voice().to_owned());
+                        let voice = state.session.as_ref().and_then(|s| s.voice_override());
                         let voice_env = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
-                        let session =
-                            crate::voice::live::start(&voice_env, voice.as_deref(), None)?;
+                        let session = crate::voice::live::start(&voice_env, voice, None)?;
                         let control = Arc::new(voice_stream::Control::default());
                         let cancel = control.attempt();
                         state.speech = Some(control.clone());

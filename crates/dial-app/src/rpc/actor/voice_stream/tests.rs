@@ -81,18 +81,24 @@ thread_local! {
 }
 
 fn say(live: &Arc<Mutex<LiveState>>, busy: bool, id: u64, text: &str) {
-    event(
+    say_with(live, busy, &sender(), id, text);
+}
+
+fn say_with(live: &Arc<Mutex<LiveState>>, busy: bool, out: &Sender, id: u64, text: &str) {
+    event_with(
         live,
         busy,
+        out,
         ListenEvent::Hearing {
             id,
             over_playback: None,
         },
     );
-    event(live, busy, ListenEvent::Heard { id });
-    event(
+    event_with(live, busy, out, ListenEvent::Heard { id });
+    event_with(
         live,
         busy,
+        out,
         ListenEvent::Transcript {
             id,
             text: Ok(text.into()),
@@ -467,7 +473,7 @@ fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
         let mut state = live_state(&live);
         let wake = state.wake_word.as_mut().unwrap();
         let past = Instant::now() - Duration::from_secs(1);
-        wake.pending = Some(past);
+        wake.pending.as_mut().unwrap().0 = past;
         wake.observe(&out, Instant::now());
         assert!(!wake.active);
     }
@@ -509,26 +515,7 @@ fn standby_named_chat_does_not_enqueue_text_in_the_source_chat() {
     }
     let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
     let out = sender_with(writer);
-    let text = "Hey Project Notes, show the log";
-    event_with(
-        &live,
-        false,
-        &out,
-        ListenEvent::Hearing {
-            id: 1,
-            over_playback: None,
-        },
-    );
-    event_with(&live, false, &out, ListenEvent::Heard { id: 1 });
-    event_with(
-        &live,
-        false,
-        &out,
-        ListenEvent::Transcript {
-            id: 1,
-            text: Ok(text.into()),
-        },
-    );
+    say_with(&live, false, &out, 1, "Hey Project Notes, show the log");
     let bytes = reader.recv_timeout(Duration::from_millis(100)).unwrap();
     let events: Vec<Value> = String::from_utf8(bytes)
         .unwrap()
@@ -544,6 +531,72 @@ fn standby_named_chat_does_not_enqueue_text_in_the_source_chat() {
     say(&live, false, 3, "Hey Current Notes!");
     say(&live, false, 4, "show the current log");
     assert_eq!(queued(&live), ["show the current log"]);
+}
+
+#[test]
+fn standby_routes_selected_chat_requests_without_leaking_to_companion() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    {
+        let mut state = live_state(&live);
+        state.wake_word = Some(WakeWord::default());
+        state.listen_params = listen_params(&json!({"identity_context":{"id":"old","name":"Old"}}));
+        state.wake_chats = WakeChat::parse(&json!([
+            {"id":"dial","title":"Dial","route":"dial"},
+            {"id":"1","title":"Mira","current":true},
+            {"id":"identity:abcd","title":"Mira","route":"identity"},
+            {"id":"identity:2","title":"Companion","route":"identity"},
+            {"id":"identity:3","title":"Dial","route":"identity"},
+            {"id":"identity:4","title":"Sam","route":"identity"},
+            {"id":"identity:5","title":"SAM","route":"identity"}
+        ]))
+        .unwrap();
+    }
+    let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
+    let out = sender_with(writer);
+    out.emit(json!({"event":"active_session","session_id":"source"}));
+    let next = || -> Value {
+        let bytes = reader.recv_timeout(Duration::from_millis(100)).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    assert_eq!(next()["event"], "active_session");
+    for (bare, speech, id, title) in [
+        (None, "Hey Dyle, go", "dial", "Dial"),
+        (None, "Hey Mira, go", "identity:abcd", "Mira"),
+        (Some("Hey Dial"), "go", "dial", "Dial"),
+        (Some("Hey Mira"), "go", "identity:abcd", "Mira"),
+        (Some("Hey Mira"), "Hey Dial, go", "dial", "Dial"),
+    ] {
+        if let Some(bare) = bare {
+            say_with(&live, false, &out, 1, bare);
+            let opened = next();
+            assert_eq!(opened["active"], true);
+            assert!(opened.get("chat_id").is_none());
+        }
+        say_with(&live, false, &out, 2, speech);
+        let event = next();
+        assert_eq!(event["event"], "live_wake");
+        assert_eq!(event["session_id"], "source");
+        assert_eq!(event["active"], false);
+        assert_eq!(event["chat_id"], id);
+        assert_eq!(event["chat_title"], title);
+        assert_eq!(event["text"], "go");
+    }
+    say_with(&live, false, &out, 3, "Hey Old, ignore");
+    say_with(&live, false, &out, 4, "Hey Dial");
+    assert_eq!(next()["active"], true);
+    say_with(&live, false, &out, 5, "Hey Sam, ambiguous");
+    assert!(next().get("chat_id").is_none());
+    say(&live, false, 6, "Hey Mira");
+    live_state(&live)
+        .wake_word
+        .as_mut()
+        .unwrap()
+        .reset(&sender());
+    say_with(&live, false, &out, 7, "stale");
+    say_with(&live, false, &out, 8, "Hey Companion, local");
+    assert_eq!(next()["event"], "live_utterance");
+    assert_eq!(queued(&live), ["local"]);
 }
 
 #[test]
@@ -652,6 +705,26 @@ fn typed_companion_reply_plays_when_speaker_is_enabled_with_mic_off() {
     assert!(stream.finish("Typed reply", &AtomicBool::new(false)));
     assert_eq!(receive.try_recv().unwrap().text, "Typed reply");
     assert!(live_state(&live).mic.is_none());
+}
+
+#[test]
+fn desktop_refreshes_voice_with_an_open_session_and_revalidates_standby() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let mut config = Config::default();
+    config.voice.tts.voice = "updated".into();
+    let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
+    assert_eq!(stream.lane.session.voice(), "updated");
+    let mut state = live_state(&live);
+    let session = state.session.as_mut().unwrap();
+    session.require_local_standby().unwrap();
+    config.voice.stt.enabled = true;
+    config.voice.stt.backend = crate::config::voice::SttBackendChoice::Openai;
+    assert!(
+        session
+            .update_recognizer(&crate::voice::VoiceEnv::from_config(&config))
+            .is_err()
+    );
 }
 
 #[test]

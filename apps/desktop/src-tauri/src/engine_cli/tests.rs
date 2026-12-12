@@ -2,6 +2,27 @@ use super::*;
 
 #[cfg(unix)]
 #[test]
+fn mlx_setup_is_a_confirmed_microphone_choice_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("fake-dial");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+test "$*" = 'doctor --fix desktop-voice-microphone:mlx-whisper --yes' || exit 2
+echo '{"ready":true,"options":[]}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let setup = |kind| voice_setup(&program, dir.path(), None, kind, Some("mlx-whisper"));
+    assert_eq!(setup("microphone").unwrap()["ready"], true);
+    assert_eq!(setup("speaker").unwrap_err(), "Unknown voice setup choice");
+}
+
+#[cfg(unix)]
+#[test]
 fn piper_voice_setup_uses_desktop_doctor_protocol_and_surfaces_plain_error() {
     use std::os::unix::fs::PermissionsExt;
 

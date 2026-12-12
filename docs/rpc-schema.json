@@ -17,13 +17,14 @@
   "$defs": {
     "wakeChats": {
       "type": "array",
-      "description": "Named wake destinations. Mark the selected chat current to keep its requests on this engine.",
+      "description": "Named wake destinations with unique IDs. Longest whole-word match wins; ties favor built-ins, then Identities, then Companion titles. Ambiguous matches are ignored.",
       "items": {
         "type": "object",
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 64},
           "title": {"type": "string", "minLength": 1, "maxLength": 80},
-          "current": {"type": "boolean", "default": false}
+          "current": {"type": "boolean", "default": false, "description": "Keep this Companion chat's requests on this engine. Ignored for explicit routes."},
+          "route": {"enum": ["dial", "identity"], "description": "Omit for a Companion chat. With live_wake_routes, supply one dial item for Hey Dial (including aliases) and identity items titled with their address names. A dial item disables implicit identity_context matching. Explicit routes deliver requests via live_wake, never locally."}
         },
         "required": ["id", "title"],
         "additionalProperties": false
@@ -2404,7 +2405,7 @@
                 "wake_word": {
                   "type": "boolean",
                   "default": false,
-                  "description": "Requires listen: true and a local recognizer. Only admit requests following a leading ‘Hey Dial’ or ‘Hey <active identity name>’. A bare wake phrase opens a five-second follow-up window. Ambient audio is never sent to a remote recognizer. Disables talk-over and per-utterance identity address lookup."
+                  "description": "Requires listen: true and a local recognizer. Admit requests following a leading Hey Dial, Hey Companion, active Identity name (Hey <name>) or configured wake_chats phrase. A bare wake opens a five-second follow-up window except when switching Companion chats. Disables remote recognition, talk-over and per-utterance identity address lookup."
                 },
                 "wake_chats": {"$ref": "#/$defs/wakeChats"},
                 "client_context": {
@@ -5309,6 +5310,7 @@
                 "live_identity_address": {"type": "boolean", "description": "Accepts live_start.resolve_voice_identity for a per-utterance Identity lookup."},
                 "live_wake_word": {"type": "boolean", "description": "Accepts live_start.wake_word for opt-in local-only standby."},
                 "live_wake_chats": {"type": "boolean", "description": "Accepts wake_chats on live_start and live_identity and emits destination fields on live_wake."},
+                "live_wake_routes": {"type": "boolean", "description": "Accepts dial and identity routes in wake_chats on live_start and live_identity."},
                 "prepare_local_model": {"type": "boolean"},
                 "require_slash_command": {"type": "boolean", "description": "Accepts strict custom command or skill admission on send."},
                 "shared_service": {"type": "boolean", "deprecated": true, "description": "Historical marker emitted by older shared transports; current stdio connections do not emit it."},
@@ -6295,7 +6297,7 @@
         },
         {
           "type": "object",
-          "description": "Wake-word standby: the local follow-up window opened or closed. For a different chat, includes the destination and inline text (empty for a bare wake); the source engine does not start a turn.",
+          "description": "Wake-word standby: the follow-up window opened or closed. For a different Companion chat or explicit route, active:false includes destination and text; the source engine does not start a turn. A bare Companion chat switch sends empty text; a bare explicit route waits for a follow-up instead.",
           "properties": {
             "event": {"const": "live_wake"},
             "seq": {"type": "integer", "minimum": 1},

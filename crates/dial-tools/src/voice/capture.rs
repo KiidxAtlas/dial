@@ -58,6 +58,9 @@ impl Capture {
             CaptureChoice::Native => native::start(&config.input_device, cancel),
             CaptureChoice::Command => Self::start_command(config),
             CaptureChoice::Auto => {
+                if !config.input_device.trim().is_empty() && config.capture_command.is_empty() {
+                    return native::start(&config.input_device, cancel);
+                }
                 if config.capture_command.is_empty() && native::AVAILABLE {
                     match native::start(&config.input_device, cancel) {
                         Ok(started) => return Ok(started),
@@ -227,6 +230,9 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
             spec = spec.arg(arg);
         }
         return Ok(spec);
+    }
+    if !config.input_device.trim().is_empty() {
+        bail!("A named microphone needs native capture or an explicit capture command");
     }
     for candidate in recorder_candidates(std::env::consts::OS) {
         if let Some(resolved) = process::which(&candidate.program) {

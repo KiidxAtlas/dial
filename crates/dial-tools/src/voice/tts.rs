@@ -402,7 +402,9 @@ fn play_file(
         .context("playing synthesized speech")?;
         return Ok(());
     }
-    let playback = file_player(configured, audio, |name| process::which(Path::new(name)))?;
+    let playback = file_player(configured, audio, env.voice.tts.volume, |name| {
+        process::which(Path::new(name))
+    })?;
     process::run(&playback, None, cancel, Duration::from_secs(300))
         .context("playing synthesized speech")?;
     Ok(())
@@ -411,6 +413,7 @@ fn play_file(
 fn file_player(
     configured: &[String],
     audio: &Path,
+    volume: u32,
     mut resolve: impl FnMut(&str) -> Option<PathBuf>,
 ) -> Result<CommandSpec> {
     if let Some((program, args)) = configured.split_first() {
@@ -434,10 +437,32 @@ fn file_player(
                 // The playback lane cannot advance until the player exits, even at EOF.
                 playback = playback.arg("-nodisp").arg("-autoexit");
             }
+            for arg in volume_args(name, volume) {
+                playback = playback.arg(arg);
+            }
             return Ok(playback.arg(audio));
         }
     }
     bail!("no audio player installed; configure voice.tts.player")
+}
+
+/// The option that plays at `percent` of normal volume, for players that take one. Full
+/// volume passes nothing, so the default command line is unchanged.
+pub(super) fn volume_args(player: &str, percent: u32) -> Vec<String> {
+    let percent = percent.min(100);
+    if percent == 100 {
+        return Vec::new();
+    }
+    let scale = f64::from(percent) / 100.0;
+    match player {
+        "afplay" => vec!["-v".into(), format!("{scale}")],
+        // PulseAudio's 100% is 65536.
+        "paplay" => vec![format!("--volume={}", (scale * 65536.0).round() as u32)],
+        "pw-play" => vec![format!("--volume={scale}")],
+        "ffplay" => vec!["-volume".into(), percent.to_string()],
+        // aplay has no volume option.
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

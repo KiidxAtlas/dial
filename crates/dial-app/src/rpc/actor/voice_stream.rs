@@ -21,8 +21,18 @@ const WAKE_FOLLOW_UP: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(in crate::rpc) struct WakeWord {
     revision: u64,
-    pending: Option<Instant>,
+    pending: Option<(Instant, Option<WakeChat>)>,
     active: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WakeRoute {
+    #[default]
+    #[serde(skip)]
+    Companion,
+    Dial,
+    Identity,
 }
 
 #[derive(Clone, PartialEq, serde::Deserialize)]
@@ -32,6 +42,8 @@ pub(in crate::rpc) struct WakeChat {
     title: String,
     #[serde(default)]
     current: bool,
+    #[serde(default)]
+    route: WakeRoute,
 }
 
 impl WakeChat {
@@ -68,7 +80,11 @@ impl WakeWord {
     }
 
     fn observe(&mut self, out: &Sender, now: Instant) {
-        if self.pending.is_some_and(|deadline| now > deadline) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(deadline, _)| now > *deadline)
+        {
             // A follow-up that started in time can still finish transcription.
             self.show(
                 |event| {
@@ -97,44 +113,59 @@ impl WakeWord {
         now: Instant,
         onset: WakeOnset,
         text: &'a str,
-        phrase: Option<(Option<&WakeChat>, &'a str)>,
+        phrase: wake_word::Phrase<'a>,
     ) -> Option<&'a str> {
         if onset.revision != self.revision || !text.chars().any(char::is_alphanumeric) {
             return None;
         }
-        match phrase {
-            Some((Some(chat), request)) if !chat.current => {
-                self.reset(out);
-                out.emit(json!({"event":"live_wake","active":false,"chat_id":chat.id,
-                    "chat_title":chat.title,"text":request}));
-                None
-            }
-            Some((_, "")) => {
-                self.pending = Some(now + WAKE_FOLLOW_UP);
-                self.show(
-                    |event| {
-                        out.emit(event);
-                    },
-                    true,
-                );
-                None
-            }
-            request => {
-                let followed = self
-                    .pending
-                    .take()
-                    .is_some_and(|deadline| onset.at <= deadline);
+        let pending = self
+            .pending
+            .take()
+            .filter(|(deadline, _)| onset.at <= *deadline);
+        let (target, request) = match (phrase, pending) {
+            (wake_word::Phrase::Addressed(chat, request), _) => (chat, request),
+            (wake_word::Phrase::Unaddressed, Some((_, target))) => (target, text.trim()),
+            _ => {
                 self.show(
                     |event| {
                         out.emit(event);
                     },
                     false,
                 );
-                request
-                    .map(|(_, text)| text)
-                    .or_else(|| followed.then(|| text.trim()))
+                return None;
             }
+        };
+        // A bare named Companion switches chats now. Desktop routes instead keep
+        // listening here until there is a request to hand off.
+        let remote = target.filter(|chat| chat.route != WakeRoute::Companion || !chat.current);
+        if request.is_empty()
+            && remote
+                .as_ref()
+                .is_none_or(|chat| chat.route != WakeRoute::Companion)
+        {
+            self.pending = Some((now + WAKE_FOLLOW_UP, remote));
+            self.show(
+                |event| {
+                    out.emit(event);
+                },
+                true,
+            );
+            return None;
         }
+        if let Some(chat) = remote {
+            self.revision += 1;
+            self.active = false;
+            out.emit(json!({"event":"live_wake","active":false,"chat_id":chat.id,
+                "chat_title":chat.title,"text":request}));
+            return None;
+        }
+        self.show(
+            |event| {
+                out.emit(event);
+            },
+            false,
+        );
+        Some(request)
     }
 }
 
@@ -691,21 +722,13 @@ fn heard(
                             .as_str()
                             .filter(|name| !name.trim().is_empty())
                             .or_else(|| identity["name"].as_str()),
-                        state
-                            .wake_chats
-                            .iter()
-                            .map(|chat| (chat, chat.title.as_str())),
-                    )
-                    .map(|(chat, text)| (chat.cloned(), text));
-                    let Some(request) = state.wake_word.as_mut().and_then(|wake| {
-                        wake.admit(
-                            out,
-                            now,
-                            onset,
-                            &text,
-                            phrase.as_ref().map(|(chat, text)| (chat.as_ref(), *text)),
-                        )
-                    }) else {
+                        &state.wake_chats,
+                    );
+                    let Some(request) = state
+                        .wake_word
+                        .as_mut()
+                        .and_then(|wake| wake.admit(out, now, onset, &text, phrase))
+                    else {
                         return;
                     };
                     Ok(request.to_owned())
@@ -1113,8 +1136,13 @@ impl Stream {
     ) -> Option<Self> {
         let mut state = live_state(live);
         stop_speech(&mut state);
-        let session = if let Some(session) = state.session.clone() {
-            session
+        let session = if let Some(session) = state.session.as_mut() {
+            if let Some((_, config)) = desktop {
+                session
+                    .update_speaker(&crate::voice::VoiceEnv::from_config(config))
+                    .ok()?;
+            }
+            session.clone()
         } else {
             let (_, config) = desktop?;
             let env = crate::voice::VoiceEnv::from_config(config);

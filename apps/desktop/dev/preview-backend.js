@@ -355,6 +355,10 @@ export async function startPreview() {
         row('voice.tts.backend', 'Speech program', 'Voice', 'Read-aloud', 'auto', 'auto', { type: 'select', options: [
           { value: 'auto', label: 'Automatic' }, { value: 'piper', label: 'Piper' }, { value: 'kokoro', label: 'Kokoro' },
         ] }),
+        row('voice.tts.volume', 'Speech volume', 'Voice', 'Read-aloud', 100, 100,
+          { type: 'number', auto: false, min: 0, max: 100, step: 5, integer: true, unit: '%' }),
+        row('voice.stt.input_device', 'Microphone', 'Voice', 'Dictation', '', '',
+          { type: 'text', hint: 'microphone', suggestions: [] }),
         row('experimental.workers', 'Background workers', 'Experimental', 'Experimental', true, false),
         row('runtime.threads', 'Runtime threads', 'Advanced', 'Runtime', 'auto', 'auto', pick('auto', '4', '8')),
       ],

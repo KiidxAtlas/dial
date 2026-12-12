@@ -358,6 +358,7 @@ coordination.auto_wake
 message_routing.route
 voice.tts.backend
 voice.tts.auto_speak
+voice.tts.volume
 voice.stt.enabled
 voice.stt.backend
 voice.stt.input_mode

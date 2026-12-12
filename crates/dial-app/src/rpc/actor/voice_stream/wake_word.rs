@@ -1,15 +1,20 @@
 //! Match a leading wake phrase in local STT output without changing the request that follows it.
 
-/// Returns the optional destination and the untouched request. An empty request is a bare wake.
-pub(super) fn request<'a, 'title, T: PartialEq>(
-    heard: &'a str,
-    name: Option<&str>,
-    chats: impl IntoIterator<Item = (T, &'title str)>,
-) -> Option<(Option<T>, &'a str)> {
+use super::{WakeChat, WakeRoute};
+
+pub(super) enum Phrase<'a> {
+    Unaddressed,
+    Ambiguous,
+    Addressed(Option<WakeChat>, &'a str),
+}
+
+pub(super) fn request<'a>(heard: &'a str, name: Option<&str>, chats: &[WakeChat]) -> Phrase<'a> {
     let mut heard_words = words(heard);
-    let (hey, _) = heard_words.next()?;
-    if !matches!(hey.as_str(), "hey" | "hay") {
-        return None;
+    if !heard_words
+        .next()
+        .is_some_and(|(hey, _)| matches!(hey.as_str(), "hey" | "hay"))
+    {
+        return Phrase::Unaddressed;
     }
     let matched_end = |name: &str| {
         let mut end = 0;
@@ -23,35 +28,45 @@ pub(super) fn request<'a, 'title, T: PartialEq>(
         end
     };
 
-    // Preserve built-ins and the active Identity on equal matches. Otherwise, use the
-    // longest whole-word name, refusing ties rather than sending to an arbitrary chat.
-    let local = ["dial", "dyal", "dyle", "die al", "companion"]
+    // Prefer the longest name, then built-ins, then Identities, then Companion titles.
+    let dial = ["dial", "dyal", "dyle", "die al"]
         .into_iter()
-        .chain(name)
         .map(matched_end)
         .max()
         .unwrap_or(0);
-    let (mut end, mut target, mut ambiguous) = (local, None, false);
-    for (id, title) in chats {
-        let candidate = matched_end(title);
-        if candidate > end {
-            (end, target, ambiguous) = (candidate, Some(id), false);
-        } else if candidate == end && candidate > local && target.as_ref() != Some(&id) {
+    let mut best = (matched_end("companion"), 2);
+    if !chats.iter().any(|chat| chat.route == WakeRoute::Dial) {
+        best = best.max((dial, 2)).max((name.map_or(0, matched_end), 1));
+    }
+    let mut target = None;
+    let mut ambiguous = false;
+    for chat in chats {
+        let candidate = match chat.route {
+            WakeRoute::Dial => (dial, 2),
+            WakeRoute::Identity => (matched_end(&chat.title), 1),
+            WakeRoute::Companion => (matched_end(&chat.title), 0),
+        };
+        if candidate > best {
+            (best, target, ambiguous) = (candidate, Some(chat), false);
+        } else if candidate == best {
             ambiguous = true;
         }
     }
-    (end > 0 && !ambiguous).then(|| {
-        let rest = heard[end..].trim();
-        let request = if rest.chars().any(char::is_alphanumeric) {
-            rest.trim_start_matches(|c: char| {
-                c.is_whitespace()
-                    || matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | '-' | '–' | '—')
-            })
-        } else {
-            ""
-        };
-        (target, request)
-    })
+    if best.0 == 0 {
+        return Phrase::Unaddressed;
+    }
+    if ambiguous {
+        return Phrase::Ambiguous;
+    }
+    let rest = heard[best.0..].trim();
+    let request = if rest.chars().any(char::is_alphanumeric) {
+        rest.trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | '-' | '–' | '—')
+        })
+    } else {
+        ""
+    };
+    Phrase::Addressed(target.cloned(), request)
 }
 
 fn words(text: &str) -> impl Iterator<Item = (String, usize)> + Clone + '_ {

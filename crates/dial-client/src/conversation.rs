@@ -197,6 +197,9 @@ pub struct Conversation {
     waiting_for_background: bool,
     /// The request whose response settles the running turn, when the frontend tracked one.
     turn_request: Option<RequestId>,
+    turn_run_id: Option<String>,
+    turn_outcome: Option<String>,
+    guest_turn: bool,
     /// Whether assistant text streamed during the current turn. A response's text is shown
     /// only when nothing streamed, so an earlier attempt's partial text never hides it.
     turn_streamed: bool,
@@ -251,9 +254,21 @@ impl Conversation {
         &self.todo
     }
 
-    /// A turn started by [`Conversation::push_user`] has not answered yet.
+    /// A local request or engine-admitted guest turn has not answered yet.
     pub fn turn_running(&self) -> bool {
         self.turn_running
+    }
+
+    /// Journal admission of the active or most recently settled turn on this connection.
+    /// Ephemeral turns and older engines need not provide a receipt.
+    pub fn turn_run_id(&self) -> Option<&str> {
+        self.turn_run_id.as_deref()
+    }
+
+    /// Outcome of the current turn's reply, never inferred from an idle engine, rows or checks.
+    /// `None` before a reply or after connection loss; `unknown` for a reply without an outcome.
+    pub fn turn_outcome(&self) -> Option<&str> {
+        self.turn_outcome.as_deref()
     }
 
     /// When this client observed the active turn start, in Unix milliseconds.
@@ -268,6 +283,10 @@ impl Conversation {
 
     fn set_turn_running(&mut self, running: bool) {
         self.turn_running = running;
+        self.turn_request = None;
+        self.turn_run_id = None;
+        self.turn_outcome = None;
+        self.guest_turn = false;
         self.end_batch();
         self.waiting_for_background = false;
         self.turn_started_at_ms = running.then(|| {
@@ -288,7 +307,11 @@ impl Conversation {
     /// the open question and todo list require an authoritative live snapshot as well.
     pub fn load_history(&mut self, session_id: Option<&str>, messages: &[Value]) {
         if let Some(id) = session_id {
-            self.session_id = Some(id.to_owned());
+            if self.session_id.is_some() {
+                self.switch_session(id);
+            } else {
+                self.session_id = Some(id.to_owned());
+            }
         }
         self.clear_rows();
         for message in messages {
@@ -329,6 +352,9 @@ impl Conversation {
             return false;
         };
         if self.last_seq.is_some_and(|last| seq < last)
+            // A recovery reply queued before a local send can have the same event watermark.
+            // It cannot stand in for that request's response.
+            || (!busy && self.turn_request.is_some())
             || self.session_id.as_deref().is_some_and(|id| id != session)
             || !(question.is_null()
                 || question["question_id"]
@@ -360,13 +386,19 @@ impl Conversation {
         self.approvals = pending;
         self.question = (!question.is_null()).then(|| question.clone());
         self.todo.clone_from(todo);
-        if !busy || !self.turn_running {
+        // A different journal head invalidates our last reply. It may be historical,
+        // however, so do not replay it as a fresh turn or completion.
+        let replaced = !busy
+            && snapshot["latest_run"]["run_id"]
+                .as_str()
+                .zip(self.turn_run_id())
+                .is_some_and(|(latest, here)| latest != here);
+        if replaced || busy != self.turn_running {
             self.set_turn_running(busy);
         } else if self.needs_reload {
             // A dropped event may have ended the wait. Recovery doesn't replay live transitions.
             self.waiting_for_background = false;
         }
-        self.turn_request = None;
         self.turn_streamed = false;
         self.last_seq = Some(seq);
         self.needs_reload = false;
@@ -409,7 +441,6 @@ impl Conversation {
                     .into(),
             ));
         }
-        self.turn_request = None;
         self.turn_streamed = false;
         self.approvals.clear();
         self.question = None;
@@ -438,7 +469,6 @@ impl Conversation {
             identity_name: None,
         }));
         self.set_turn_running(true);
-        self.turn_request = None;
         self.turn_streamed = false;
         self.attempt_rows.clear();
     }
@@ -473,10 +503,16 @@ impl Conversation {
         match message {
             Message::Event(event) => self.apply_event(event),
             Message::Response { id, method, result }
-                if self.turn_request.map_or_else(
-                    || TURN_METHODS.contains(&method.as_str()),
-                    |expected| expected == *id,
-                ) =>
+                if self.turn_running
+                    && !self.guest_turn
+                    && self.turn_request.map_or_else(
+                        || TURN_METHODS.contains(&method.as_str()),
+                        |expected| expected == *id,
+                    )
+                    && result
+                        .as_ref()
+                        .ok()
+                        .is_none_or(|body| self.matches_turn(body)) =>
             {
                 self.settle_turn(result.as_ref().map_err(ToString::to_string));
                 true
@@ -498,6 +534,9 @@ impl Conversation {
     /// Fold one event in. Unknown events are ignored. Returns whether the view changed.
     pub fn apply_event(&mut self, event: &Event) -> bool {
         if let Some(seq) = event.seq() {
+            if self.last_seq.is_some_and(|last| seq <= last) {
+                return false;
+            }
             if self.last_seq.is_some_and(|last| seq != last + 1) {
                 self.needs_reload = true;
             }
@@ -505,10 +544,38 @@ impl Conversation {
         }
         let body = &event.body;
         let text = |key: &str| body[key].as_str().unwrap_or_default();
+        if !matches!(event.kind.as_str(), "ready" | "active_session")
+            && event
+                .session_id()
+                .zip(self.session_id())
+                .is_some_and(|(id, here)| id != here)
+        {
+            return false;
+        }
         match event.kind.as_str() {
             "ready" => {
                 self.session_id = body["session_id"].as_str().map(str::to_owned);
                 false
+            }
+            "run_started" => {
+                let run = text("run_id");
+                if run.is_empty() || !self.matches_turn(body) {
+                    return false;
+                }
+                if let Some(request) = self.turn_request {
+                    if event.request_id() != Some(request) {
+                        return false;
+                    }
+                } else if !self.turn_running {
+                    // Guest turns are admitted by the controller without a local request.
+                    if !body["request_id"].is_null() || self.turn_run_id() == Some(run) {
+                        return false;
+                    }
+                    self.set_turn_running(true);
+                    self.guest_turn = true;
+                }
+                self.turn_run_id = Some(run.to_owned());
+                true
             }
             // A successful top-level model request: `state_node` from a tree-event client,
             // `inference_done` once the client turned tree events off (`Launch::tree_events`).
@@ -657,9 +724,6 @@ impl Conversation {
             "notice" => {
                 if self.turn_running
                     && event
-                        .session_id()
-                        .is_none_or(|id| Some(id) == self.session_id())
-                    && event
                         .request_id()
                         .is_none_or(|id| self.turn_request.is_none_or(|request| request == id))
                 {
@@ -691,7 +755,7 @@ impl Conversation {
                         .to_owned()),
                     _ => return false,
                 };
-                if self.turn_request.is_some() {
+                if !self.guest_turn || !self.matches_turn(&body["result"]) {
                     // The remote completion is not a response to the tracked local request.
                     self.show_turn_result(result, false);
                 } else {
@@ -901,11 +965,38 @@ impl Conversation {
         }
     }
 
+    fn matches_turn(&self, body: &Value) -> bool {
+        body["session_id"]
+            .as_str()
+            .zip(self.session_id())
+            .is_none_or(|(id, here)| id == here)
+            && (!self.turn_running
+                || body["run_id"]
+                    .as_str()
+                    .zip(self.turn_run_id())
+                    .is_none_or(|(id, run)| id == run))
+    }
+
     /// A turn's response: keep its final text when nothing streamed in this turn, report failures.
     fn settle_turn(&mut self, result: Result<&Value, String>) {
         self.finish_streaming();
+        let run = self.turn_run_id.take();
         self.set_turn_running(false);
-        self.turn_request = None;
+        self.turn_run_id = run.or_else(|| {
+            result.as_ref().ok()?["run_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        });
+        self.turn_outcome = Some(
+            match &result {
+                Err(_) => "failed",
+                Ok(body) if body["interrupted"] == true => "interrupted",
+                Ok(body) if body["step_limit"] == true => "incomplete",
+                Ok(body) => body["outcome"].as_str().unwrap_or("unknown"),
+            }
+            .to_owned(),
+        );
         self.attempt_rows.clear();
         let streamed = std::mem::take(&mut self.turn_streamed);
         self.show_turn_result(result, streamed);

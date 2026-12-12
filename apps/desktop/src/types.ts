@@ -49,6 +49,8 @@ export interface Session {
   running: boolean;
   /** An approval or a question in it waits for the user. */
   waiting: boolean;
+  /** Current tab only; absent on history rows with no live owner. */
+  activity?: 'queued' | 'running' | 'waitingForBackground' | 'needsApproval' | 'needsAnswer' | 'done' | 'failed' | 'cancelled' | 'unknown' | 'idle';
 }
 
 export type ToolState = "running" | "succeeded" | "failed" | "unknown";
@@ -271,7 +273,7 @@ export interface CollabDelegation {
   goal: string;
   prompt: string;
   sessionId: string | null;
-  state: "queued" | "running" | "needs_approval" | "needs_answer" | "stopping" | "cancelled" | "done" | "failed" | "idle" | string;
+  state: "queued" | "running" | "needs_approval" | "needs_answer" | "stopping" | "cancelled" | "done" | "failed" | "idle" | "unknown" | string;
   summary: string | null;
   startedAt?: number | null;
   updatedAt?: number;
@@ -486,6 +488,8 @@ export interface VoiceView {
   /** Local wake-word mode is armed; wakeActive means the follow-up window is open. */
   wakeWord?: boolean;
   wakeActive?: boolean;
+  /** The selected Companion's confirmed microphone state, including from a background tab. */
+  companionWake?: 'standby' | 'active' | null;
   /** What the user said that waits, in order, to be sent once Dial is free. */
   queued: string[];
 }

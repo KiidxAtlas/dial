@@ -20,6 +20,19 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
+        "voice.tts.volume",
+        voice.tts.volume,
+        VO,
+        "Read-aloud",
+        "Speech volume (%)",
+        "How loud spoken replies play, including Companion's, as a share of the system volume. Applies to the built-in players (afplay on macOS, paplay, pw-play or ffplay); a custom player keeps its own options.",
+        Kind::Int {
+            min: 0,
+            max: 100,
+            step: 5,
+        },
+    ),
+    field!(
         "voice.stt.enabled",
         voice.stt.enabled,
         VO,
@@ -52,7 +65,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         VO,
         "Dictation",
         "Microphone",
-        "Microphone to record from, by name (or a unique part of it) as System Settings > Sound > Input lists it. Empty uses the system default.",
+        "Microphone for dictation, live voice and Companion, by name (or a unique part of it) as System Settings > Sound > Input lists it. Empty uses the system default.",
         Kind::Text,
     ),
     field!(

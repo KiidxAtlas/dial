@@ -221,6 +221,7 @@ fn a_failed_turn_shows_the_error_and_unrelated_responses_change_nothing() {
         Entry::Error("busy: a turn is running".into())
     );
     assert!(!view.turn_running());
+    assert_eq!(view.turn_outcome(), Some("failed"));
 }
 
 #[test]
@@ -396,6 +397,7 @@ fn a_disconnect_ends_the_turn_and_drops_live_prompts() {
         outstanding: Vec::new(),
     });
     assert!(!view.turn_running());
+    assert_eq!(view.turn_outcome(), None);
     assert!(view.pending_approvals().is_empty());
     assert!(matches!(view.entries().last(), Some(Entry::Error(_))));
 }
@@ -405,6 +407,102 @@ fn unknown_events_are_ignored() {
     let mut view = Conversation::new();
     assert!(!view.apply(&event(json!({"event":"from_the_future","x":1}))));
     assert!(view.entries().is_empty());
+}
+
+#[test]
+fn recovery_does_not_let_an_older_response_settle_the_active_request() {
+    let mut view = Conversation::new();
+    view.new_connection(&ready_frame("s1"));
+    view.push_turn("next", 0, RequestId(2));
+    assert!(view.load_snapshot(&json!({
+        "session_id":"s1", "seq":2, "messages":[], "busy":true,
+        "pending_approvals":[], "question":null, "todo":[]
+    })));
+    view.apply(&response("send", json!({"outcome":"completed"})));
+    assert!(view.turn_running());
+    assert!(!view.load_snapshot(&json!({
+        "session_id":"s1", "seq":2, "messages":[], "busy":false,
+        "pending_approvals":[], "question":null, "todo":[],
+        "latest_run":{"run_id":"old","terminal":{"outcome":"completed"}}
+    })));
+    assert!(view.turn_running());
+    assert_eq!(view.turn_outcome(), None);
+}
+
+#[test]
+fn only_the_correlated_turn_reply_sets_an_outcome() {
+    let mut view = Conversation::new();
+    view.new_connection(&ready_frame("s1"));
+    view.push_turn("work", 0, RequestId(1));
+    feed(
+        &mut view,
+        vec![
+            json!({"event":"run_started","seq":2,"request_id":7,"run_id":"old"}),
+            json!({"event":"run_started","seq":3,"request_id":1,"run_id":"current"}),
+            json!({"event":"check_passed","seq":4}),
+            json!({"event":"turn_files","seq":5,"run_id":"old","run_terminal":{"outcome":"completed"}}),
+            json!({"event":"question","seq":4,"request":{"question_id":"stale"}}),
+        ],
+    );
+    assert!(view.question().is_none());
+    assert_eq!(view.turn_run_id(), Some("current"));
+    for stale in [json!({"session_id":"other"}), json!({"run_id":"old"})] {
+        assert!(!view.apply(&response("send", stale)));
+    }
+    assert!(view.turn_running());
+    assert_eq!(view.turn_outcome(), None);
+    assert!(view.apply(&response("send", json!({"outcome":"completed"}))));
+    assert_eq!(view.turn_run_id(), Some("current"));
+    assert_eq!(view.turn_outcome(), Some("completed"));
+    assert!(!view.apply(&response("send", json!({"outcome":"failed"}))));
+    assert_eq!(view.turn_outcome(), Some("completed"));
+    assert!(view.load_snapshot(&json!({
+        "session_id":"s1", "seq":8, "messages":[], "busy":false,
+        "pending_approvals":[], "question":null, "todo":[],
+        "latest_run":{"run_id":"other","terminal":{"outcome":"failed"}}
+    })));
+    assert_eq!(view.turn_outcome(), None);
+    assert_eq!(view.turn_run_id(), None);
+
+    for (result, outcome) in [
+        (
+            json!({"outcome":"completed","interrupted":true}),
+            "interrupted",
+        ),
+        (json!({"outcome":"incomplete"}), "incomplete"),
+        (
+            json!({"outcome":"completed","step_limit":true}),
+            "incomplete",
+        ),
+        (json!({"outcome":"needs_input"}), "needs_input"),
+        (json!({"text":"done"}), "unknown"),
+    ] {
+        view.expect_turn(RequestId(1));
+        assert_eq!(view.turn_run_id(), None);
+        assert_eq!(view.turn_outcome(), None);
+        view.apply(&response("retry", result));
+        assert_eq!(view.turn_outcome(), Some(outcome));
+    }
+    view.new_connection(&ready_frame("s1"));
+    assert_eq!(view.turn_outcome(), None);
+    assert!(!view.apply(&response("send", json!({"outcome":"completed"}))));
+}
+
+#[test]
+fn guest_turn_uses_the_nested_outcome_not_rpc_success() {
+    let mut view = Conversation::new();
+    view.apply(&event(
+        json!({"event":"run_started","request_id":null,"run_id":"guest"}),
+    ));
+    assert!(!view.apply(&response("send", json!({"outcome":"completed"}))));
+    assert!(view.turn_running());
+    view.apply(&event(
+        json!({"event":"collaboration_turn","outcome":"completed",
+        "result":{"run_id":"guest","outcome":"incomplete"}}),
+    ));
+    assert!(!view.turn_running());
+    assert_eq!(view.turn_outcome(), Some("incomplete"));
+    assert_eq!(view.turn_run_id(), Some("guest"));
 }
 
 #[test]

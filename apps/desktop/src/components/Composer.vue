@@ -197,6 +197,12 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
+const wakeStatus = computed(() => {
+  const voice = props.snap.voice;
+  const state = voice.wakeWord && voice.listening ? (voice.wakeActive ? 'active' : 'standby') : voice.companionWake;
+  if (state === 'active') return 'Listening for your request…';
+  return state === 'standby' ? 'Wake word standby · say “Hey Dial” for this chat' : '';
+});
 const replay = computed(() => props.snap.connection.state === "live"
   ? replayStatus.value[props.snap.workspace.root] : undefined);
 const replayHintId = useId();
@@ -684,6 +690,7 @@ onMounted(focus);
       </section>
       <Transition name="pop">
         <VoicePanel v-if="snap.voice.phase !== 'off'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
+        <span v-else-if="snap.voice.companionWake === 'active'" class="caption" role="status">{{ wakeStatus }}</span>
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
@@ -813,9 +820,11 @@ onMounted(focus);
             v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
             class="attach mic"
+            :class="{ 'wake-listening': wakeStatus }"
+            :aria-description="wakeStatus || undefined"
             aria-label="Voice mode"
             :aria-pressed="voiceActive"
-            :title="voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'"
+            :title="[wakeStatus, voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'].filter(Boolean).join(' — ')"
             @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
           >
             <Icon name="mic" :size="16" />
@@ -1149,7 +1158,7 @@ onMounted(focus);
   opacity: 0.4;
 }
 .replay-control { position: relative; }
-.replay-control .replay {
+.replay-control .replay, .composer .mic.wake-listening {
   color: var(--warning);
   background: rgb(255 204 82 / 12%);
   box-shadow: 0 0 10px rgb(255 204 82 / 30%);

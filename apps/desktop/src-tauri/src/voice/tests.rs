@@ -110,7 +110,16 @@ fn companion_wake_projects_standby_follow_up_and_microphone_mute() {
     assert!(legacy.start_companion_chat_voice(false, true).is_err());
     assert!(!legacy.voice.active(), "never fall back to ungated capture");
 
-    let mut model = connected_with_features(json!({"live_wake_word":true}));
+    let mut old = connected_with_features(json!({"live_wake_word":true,"live_wake_chats":true}));
+    assert!(old.start_companion_chat_voice(false, true).is_err());
+    assert!(
+        !old.voice.active(),
+        "never send Hey Dial to a legacy recorder"
+    );
+
+    let mut model = connected_with_features(json!({
+        "live_wake_word":true,"live_wake_chats":true,"live_wake_routes":true
+    }));
     let start = model
         .start_companion_chat_voice(false, true)
         .unwrap()

@@ -13,7 +13,9 @@ fn safe_backend_args_keep_text_off_argv() {
 #[test]
 fn autodetected_ffplay_exits_after_each_file_clip() {
     let audio = Path::new("a clip.wav");
-    let autodetected = file_player(&[], audio, |name| (name == "ffplay").then(|| name.into()));
+    let autodetected = file_player(&[], audio, 100, |name| {
+        (name == "ffplay").then(|| name.into())
+    });
     assert_eq!(
         autodetected.unwrap().arg_strings(),
         ["-nodisp", "-autoexit", "a clip.wav"]
@@ -21,11 +23,40 @@ fn autodetected_ffplay_exits_after_each_file_clip() {
 }
 
 #[test]
+fn speech_volume_reaches_the_autodetected_player_only() {
+    let audio = Path::new("a clip.wav");
+    let player = |name: &'static str, volume| {
+        file_player(&[], audio, volume, move |found| {
+            (found == name).then(|| found.into())
+        })
+        .unwrap()
+        .arg_strings()
+    };
+    assert_eq!(player("afplay", 40), ["-v", "0.4", "a clip.wav"]);
+    assert_eq!(player("afplay", 100), ["a clip.wav"]);
+    assert_eq!(player("paplay", 50), ["--volume=32768", "a clip.wav"]);
+    assert_eq!(player("pw-play", 25), ["--volume=0.25", "a clip.wav"]);
+    assert_eq!(
+        player("ffplay", 0),
+        ["-nodisp", "-autoexit", "-volume", "0", "a clip.wav"]
+    );
+    assert_eq!(player("aplay", 30), ["a clip.wav"]);
+
+    let custom = ["afplay".into()];
+    let configured = file_player(&custom, audio, 30, |_| {
+        panic!("custom player takes precedence")
+    });
+    assert_eq!(configured.unwrap().arg_strings(), ["a clip.wav"]);
+}
+
+#[test]
 fn configured_ffplay_exits_after_each_file_clip() {
     let audio = Path::new("a clip.wav");
     for program in ["ffplay", "/opt/bin/ffplay", "C:/tools/ffplay.exe"] {
         let custom = [program.into(), "-volume".into(), "30".into()];
-        let configured = file_player(&custom, audio, |_| panic!("custom player takes precedence"));
+        let configured = file_player(&custom, audio, 100, |_| {
+            panic!("custom player takes precedence")
+        });
         let configured = configured.unwrap();
         assert_eq!(configured.program, Path::new(program));
         assert_eq!(
@@ -35,7 +66,9 @@ fn configured_ffplay_exits_after_each_file_clip() {
     }
 
     let custom = ["player-wrapper".into(), "--volume".into(), "30".into()];
-    let configured = file_player(&custom, audio, |_| panic!("custom player takes precedence"));
+    let configured = file_player(&custom, audio, 100, |_| {
+        panic!("custom player takes precedence")
+    });
     assert_eq!(
         configured.unwrap().arg_strings(),
         ["--volume", "30", "a clip.wav"]

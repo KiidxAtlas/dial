@@ -37,7 +37,7 @@ Kokoro uses the Apache-2.0 [hexgrad Kokoro-82M](https://huggingface.co/hexgrad/K
 - On macOS, terminals that send `√` instead of an Alt key event are supported too: Dial treats that key as Option+V while `Alt+V` is bound to speech input. This reserves typed `√` for the shortcut (even when speech recognition is off); bracketed paste still inserts it literally. Remapping away from `Alt+V` disables this fallback. Other layouts can use `F9` or remap in `/hotkeys`.
 - `voice.stt.backend` picks the recognition program: `auto`, `openai`, `whisper-cpp` (whisper-cli), or `mlx-whisper`.
 - `voice.stt.input_device` (**Microphone**) records from a named microphone, matched exactly or by a unique part of the name System Settings → Sound → Input shows; empty uses the system default. An unknown name fails with the list of available microphones.
-- Each recording first measures the room for 300 ms and treats sound at that level as silence, so steady noise such as a fan is not recorded as speech. Speech must also stay clearly above that level for `voice.stt.min_speech_ms` to be kept; short bursts of noise are dropped before recognition.
+- The detector measures background sound during the first 300 ms and uses it to set a speech threshold. Both dictation and live voice ignore broadband noise such as hiss when deciding whether speech has started or ended. Short sounds below `voice.stt.min_speech_ms` are not sent for recognition.
 - For better recognition on Apple Silicon, choose **MLX Whisper** as the recognition program: it uses `whisper-large-v3-turbo` (`voice.stt.mlx_whisper_model`). whisper.cpp uses the model file in `voice.stt.whisper_cpp_model` (setup downloads `ggml-base.en.bin`; point it at a larger ggml model to trade speed for accuracy).
 
 ### Speech key behavior
@@ -71,6 +71,8 @@ audio, check the default input device and microphone level; on macOS, also check
 microphone permission in System Settings → Privacy & Security → Microphone. If you select hold
 mode, keep the key held while speaking. In the default press-to-talk mode, release it and speak.
 
+If other people are talking nearby, use a close-fitting headset mic and select it under **Settings → Voice → Microphone**. The detector can't reliably tell your voice from someone else's, and it doesn't remove background audio from the recording. To catch stray words before they send, use dictation with **Send speech → Never (review first)** instead of hands-free voice.
+
 ## Live voice
 
 On macOS, the Companion panel stays above your work across Spaces and full-screen apps. Click
@@ -84,10 +86,11 @@ announcements. Turn spoken replies off for text only, even while the microphone 
 The widget and the main-window Companion chat share this switch. It is off by default and is
 saved in Companion’s `prefs.json` across restarts.
 
-If either feature needs setup, its button offers setup right there in Companion or in the main
-chat. The microphone can enable an existing recognizer or download Whisper.cpp and a managed model.
-Spoken replies can use an existing voice, or set up Kokoro or Piper with its model. Neither setup
-turns on the other feature. Downloads start only after you select a setup option.
+In Desktop and Companion, microphone and speaker setup follow the selected backend. Only
+**Auto** offers alternatives. If a selected backend is unavailable, repair it or change it in
+**Settings → Voice**. Downloads require confirmation. Speaker setup does not enable dictation.
+New replies use the saved speaker settings. After changing recognition or input settings,
+close and reopen the microphone to apply them, including in wake-word standby.
 
 In Desktop, Companion shows **Microphone listening** while voice mode is on and **Hearing you…**
 while you talk. When you pause and the recognizer finishes, **You said** shows the transcript while
@@ -114,26 +117,33 @@ Use **+** next to the sidebar’s Companion row or the Companion header picker t
 ### Wake-word standby in Companion
 
 **Settings → Companion → Wake word** is off by default and applies to Companion on this
-computer. When you turn it on, an open Companion chat or widget arms its microphone; an opted-in
-Companion arms again when reopened. The operating system’s microphone permission still applies.
-Use the microphone control to stop standby without changing the saved preference, or turn the
-setting off to stop all Companion wake-word capture immediately.
+computer. Enabling it arms Companion in the current project, even when another chat is open.
+Opening a project with the setting on also starts standby. The operating system’s microphone
+permission still applies. The composer microphone glows while Companion is listening; hover
+to check its status. Use the Companion microphone to stop standby without changing the saved
+preference, or turn the setting off to stop all Companion wake-word capture immediately.
 
-When you see **Wake word standby**, say **“Hey Dial,” “Hey Companion,”** or **“Hey”** followed by
-the active Identity’s name or the current Companion chat’s title. Say your request in the same
-breath or within five seconds after the wake phrase. **Listening for your request…** means that
-window is open. Outside it, Companion ignores speech without a wake phrase. Wake-word mode does
-not accept triggers during Dial’s own spoken playback or its echo tail.
+When you see **Wake word standby**, choose where your request goes:
 
-To switch chats, say **“Hey”** followed by another Companion chat’s title in the current project.
-Include the request in the same breath to send it to that chat as a text message. If you say the
-title alone, wait for the new chat to show **Wake word standby**, then use another wake phrase
-with your request. Duplicate spoken titles do not select a chat, and names that match a built-in
-phrase or the active Identity still wake the current chat. Named chat switching requires a
-compatible Dial engine.
+- **“Hey Dial”** sends it to the chat selected when Dial receives the request. No Identity is required.
+- **“Hey” + an Identity’s name** uses that Identity for one reply in the selected chat without
+  changing its saved selection. Use the Identity’s address name if one is set.
+- **“Hey Companion”** goes to the current Companion chat, even from a regular session.
+- **“Hey” + a Companion chat’s title** goes to that Companion chat. Include your request in the
+  same breath when switching chats. A different title alone switches chats; wait for standby
+  and use another wake phrase before speaking your request.
+
+Otherwise, speak in the same breath or within five seconds of the phrase, while **Listening for
+your request…** is shown. The longest matching name wins. For equal names, built-in phrases
+take priority, then Identities, then Companion titles. Duplicate names within a category are
+ambiguous. Standby ignores other speech and does not accept triggers during Dial’s spoken
+playback or its echo tail. Update older engines to use wake routing.
 
 Wake-word standby requires a working **whisper.cpp** or **MLX Whisper** recognizer and
-**Dictation** enabled in **Settings → Voice**. You can select the recognizer explicitly or leave
+**Dictation** enabled in **Settings → Voice**. If standby doesn't start, click the Companion
+microphone to finish setup or enable dictation. On Apple Silicon, selecting **MLX Whisper**
+keeps microphone setup on MLX Whisper rather than switching to whisper.cpp.
+You can select the recognizer explicitly or leave
 the recognition program on **Auto** if a supported local recognizer is installed. Dial keeps the
 microphone open and transcribes speech locally to detect the phrase; it never streams ambient
 audio to a remote speech provider and does not fall back to remote recognition. Only accepted

@@ -184,11 +184,15 @@ impl OpenAiStream {
         let Some(program) = process::which(Path::new("ffplay")) else {
             return Ok(None);
         };
-        let player = CommandSpec::new(program)
+        let mut player = CommandSpec::new(program)
             .arg("-nodisp")
             .arg("-autoexit")
             .arg("-loglevel")
-            .arg("error")
+            .arg("error");
+        for arg in super::volume_args("ffplay", env.voice.tts.volume) {
+            player = player.arg(arg);
+        }
+        let player = player
             .arg("-f")
             .arg("s16le")
             .arg("-sample_rate")

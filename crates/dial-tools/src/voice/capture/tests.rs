@@ -16,6 +16,20 @@ fn a_named_microphone_matches_exactly_or_by_a_unique_part_of_its_name() {
 }
 
 #[test]
+fn named_input_never_uses_a_default_recorder() {
+    let config = SttConfig {
+        input_device: "USB Audio".into(),
+        ..Default::default()
+    };
+    assert!(
+        recorder(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("named microphone")
+    );
+}
+
+#[test]
 fn linux_recorders_emit_raw_16k_mono_s16le() {
     let candidates = recorder_candidates("linux");
     let programs: Vec<_> = candidates

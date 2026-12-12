@@ -460,24 +460,21 @@ fn sessions_show_what_runs_in_other_tabs() {
             listed.clone(),
             Activity {
                 title: "ignored".into(),
-                running: true,
-                waiting: true,
+                state: ActivityState::NeedsAnswer,
             },
         ),
         (
             "fresh".to_owned(),
             Activity {
                 title: "First turn".into(),
-                running: true,
-                waiting: false,
+                state: ActivityState::Running,
             },
         ),
         (
             "idle".to_owned(),
             Activity {
                 title: "Idle".into(),
-                running: false,
-                waiting: false,
+                state: ActivityState::Idle,
             },
         ),
     ]);
@@ -495,6 +492,7 @@ fn sessions_show_what_runs_in_other_tabs() {
     assert!(snap.sessions[0].running && !snap.sessions[0].waiting);
     let row = snap.sessions.iter().find(|s| s.id == listed).unwrap();
     assert!(row.running && row.waiting);
+    assert_eq!(row.activity, Some(ActivityState::NeedsAnswer));
     assert!(!snap.sessions.iter().any(|s| s.id == "idle"));
 }
 

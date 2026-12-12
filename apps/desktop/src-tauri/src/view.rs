@@ -6,7 +6,7 @@
 use crate::engine::QuestionRef;
 use crate::model::{Connection, Model, ModelOption};
 use crate::settings::SettingsView;
-use crate::tabs::Activity;
+use crate::tabs::{Activity, ActivityState};
 use crate::time;
 use dial_client::{Entry, ToolEntry};
 use serde::Serialize;
@@ -148,6 +148,8 @@ pub struct SessionView {
     pub running: bool,
     /// An approval or a question in it waits for the user.
     pub waiting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) activity: Option<ActivityState>,
 }
 
 /// One conversation row.
@@ -980,6 +982,7 @@ pub struct VoiceView {
     pub listening: bool,
     pub wake_word: bool,
     pub wake_active: bool,
+    pub companion_wake: Option<&'static str>,
     /// What the user said that waits, in order, to be sent once Dial is free.
     pub queued: Vec<String>,
 }
@@ -1063,6 +1066,7 @@ impl Snapshot {
                     selected: session_id.as_deref() == Some(s.id.as_str()),
                     running: false,
                     waiting: false,
+                    activity: None,
                 }
             })
             .collect();
@@ -1189,6 +1193,7 @@ impl Snapshot {
                 listening: model.voice.listening,
                 wake_word: model.voice.wake_word,
                 wake_active: model.voice.wake_active,
+                companion_wake: None,
                 queued: model.voice.queued.clone(),
             },
         }
@@ -1199,15 +1204,16 @@ impl Snapshot {
         for session in &mut self.sessions {
             if let Some(a) = activity.get(&session.id) {
                 session.open_elsewhere = false; // Owned by a tab in this window.
-                session.running = a.running;
-                session.waiting = a.waiting;
+                session.running = a.running();
+                session.waiting = a.waiting();
+                session.activity = Some(a.state);
             }
         }
         let mut missing: Vec<(&String, &Activity)> = activity
             .iter()
             .filter(|(id, a)| {
                 let selected = self.session_id.as_ref() == Some(*id) && !self.history_loading;
-                (selected || a.running || a.waiting) && !self.sessions.iter().any(|s| &s.id == *id)
+                (selected || a.running()) && !self.sessions.iter().any(|s| &s.id == *id)
             })
             .collect();
         missing.sort_by(|a, b| a.0.cmp(b.0));
@@ -1217,9 +1223,9 @@ impl Snapshot {
                 SessionView {
                     id: id.clone(),
                     title: a.title.clone(),
-                    meta: if a.waiting {
+                    meta: if a.waiting() {
                         "Waiting for you"
-                    } else if a.running {
+                    } else if a.running() {
                         "Running"
                     } else {
                         "Just now"
@@ -1227,10 +1233,11 @@ impl Snapshot {
                     .into(),
                     pinned: false,
                     open_elsewhere: false,
-                    empty: !a.running && !a.waiting && self.entries.is_empty(),
+                    empty: !a.running() && self.entries.is_empty(),
                     selected: self.session_id.as_deref() == Some(id.as_str()),
-                    running: a.running,
-                    waiting: a.waiting,
+                    running: a.running(),
+                    waiting: a.waiting(),
+                    activity: Some(a.state),
                 },
             );
         }

@@ -121,6 +121,100 @@ fn ready_custom_backends_do_not_install_or_change_settings() {
 
 #[cfg(unix)]
 #[test]
+fn inline_setup_rejects_unselected_backends_before_installing() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let changes = [
+        ("voice.tts.backend", "espeak"),
+        ("voice.tts.espeak_program", "missing-test-espeak"),
+        ("voice.stt.backend", "openai"),
+    ]
+    .map(|(path, value)| Change::Set {
+        path: path.into(),
+        value: value.into(),
+    });
+    settings_store::save_config_checked(
+        &layout,
+        Scope::Project,
+        &changes,
+        &toml::Table::new(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let check = |kind, choice| desktop_setup(&layout, kind, choice, &mut |_| panic!());
+    let report = check("speaker", None).unwrap();
+    assert!(!report["ready"].as_bool().unwrap());
+    assert!(
+        report["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["id"] == "espeak")
+    );
+    for (kind, choice) in [
+        ("speaker", "piper:mei"),
+        ("speaker", "kokoro"),
+        ("microphone", "whisper-cpp"),
+        ("microphone", "mlx-whisper"),
+    ] {
+        assert!(
+            check(kind, Some(choice))
+                .unwrap_err()
+                .to_string()
+                .contains("selection changed")
+        );
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn inline_setup_preserves_mlx_for_wake_standby() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let program = home.path().join("mlx_whisper");
+    executable(&program);
+    let model = home.path().join("model");
+    std::fs::create_dir(&model).unwrap();
+    let changes = [
+        ("voice.stt.backend", "mlx-whisper".to_owned()),
+        (
+            "voice.stt.mlx_whisper_program",
+            program.display().to_string(),
+        ),
+        ("voice.stt.mlx_whisper_model", model.display().to_string()),
+    ]
+    .map(|(path, value)| Change::Set {
+        path: path.into(),
+        value: value.into(),
+    });
+    let overlay = toml::Table::new();
+    settings_store::save_config_checked(&layout, Scope::Project, &changes, &overlay, |_| Ok(()))
+        .unwrap();
+    let check = |choice| desktop_setup(&layout, "microphone", choice, &mut |_| panic!());
+    assert_eq!(
+        check(None).unwrap(),
+        serde_json::json!({"ready":false,
+        "options":[{"id":"mlx-whisper","label":"Set up MLX Whisper"}]})
+    );
+    assert!(check(Some("whisper-cpp")).is_err());
+    let mut env = VoiceEnv::from_config(&settings_store::load_config(&layout, &overlay).unwrap());
+    env.voice.stt.enabled = true;
+    let mut standby = crate::voice::live::start(&env, None, None).unwrap();
+    assert!(standby.require_local_standby().is_err());
+    std::fs::write(model.join("config.json"), br#"{"n_mels":80}"#).unwrap();
+    std::fs::write(model.join("weights.npz"), b"weights").unwrap();
+    assert_eq!(check(None).unwrap()["options"][0]["id"], "enable");
+    assert_eq!(check(Some("enable")).unwrap()["ready"], true);
+    let saved = settings_store::load_config(&layout, &overlay).unwrap();
+    assert_eq!(saved.voice.stt.backend, SttBackendChoice::MlxWhisper);
+    let mut live = crate::voice::live::start(&VoiceEnv::from_config(&saved), None, None).unwrap();
+    live.require_local_standby().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn inline_setup_checks_without_writing_and_can_enable_only_dictation() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();

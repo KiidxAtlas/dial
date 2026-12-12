@@ -528,7 +528,7 @@ async function restartEngine() {
             <SidebarSectionSetting section="companion" name="Companion chat" />
           </template>
           <SGroup title="Voice and memory">
-            <SRow label="Live voice and wake word" description="Barge-in, voice instructions and “Hey Dial” are on the Voice page.">
+            <SRow label="Microphone, volume and live voice" description="The microphone, speech volume, barge-in, voice instructions and “Hey Dial” are on the Voice page.">
               <button type="button" class="btn btn-secondary" @click="go('voice')">Voice settings</button>
             </SRow>
             <SRow label="Companion memory" description="Review what Companion remembers for this project.">

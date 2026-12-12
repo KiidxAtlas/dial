@@ -47,12 +47,42 @@ fn desktop_setup_with(
 ) -> Result<serde_json::Value> {
     use crate::config::settings_store::{self, Scope};
     use serde_json::json;
+    let overlay = toml::Table::new();
+    let config = settings_store::load_config(layout, &overlay)?;
     let (section, path, choices): (_, _, &[(&str, &str)]) = match kind {
+        "microphone"
+            if config.voice.stt.backend == SttBackendChoice::MlxWhisper
+                || (config.voice.stt.backend == SttBackendChoice::Auto
+                    && matches!(
+                        stt::resolve_local_backend(&VoiceEnv::from_config(&config)),
+                        Ok(stt::SttBackend::MlxWhisper { .. })
+                    )) =>
+        {
+            (
+                "stt",
+                "voice.stt.backend",
+                &[("mlx-whisper", "MLX Whisper")],
+            )
+        }
+        "microphone" if config.voice.stt.backend == SttBackendChoice::Openai => {
+            ("stt", "voice.stt.backend", &[])
+        }
         "microphone" => (
             "stt",
             "voice.stt.backend",
             &[("whisper-cpp", "Whisper.cpp")],
         ),
+        "speaker" if config.voice.tts.backend == TtsBackendChoice::Espeak => {
+            ("tts", "voice.tts.backend", &[("espeak", "eSpeak NG")])
+        }
+        "speaker"
+            if !matches!(
+                config.voice.tts.backend,
+                TtsBackendChoice::Auto | TtsBackendChoice::Kokoro
+            ) =>
+        {
+            ("tts", "voice.tts.backend", &[])
+        }
         "speaker" => (
             "tts",
             "voice.tts.backend",
@@ -60,8 +90,6 @@ fn desktop_setup_with(
         ),
         _ => anyhow::bail!("Unknown voice setup target"),
     };
-    let overlay = toml::Table::new();
-    let config = settings_store::load_config(layout, &overlay)?;
     let current = if kind == "microphone" {
         serde_json::to_value(config.voice.stt.backend)?
     } else {
@@ -69,7 +97,8 @@ fn desktop_setup_with(
     };
     let current = current.as_str().context("Invalid voice backend")?;
     let mic = kind == "microphone";
-    let working = ready(&config, path, current).is_ok();
+    let readiness = ready(&config, path, current);
+    let working = readiness.is_ok();
     let enable_only = mic && working && !config.voice.stt.enabled;
     let enable = || Change::Set {
         path: "voice.stt.enabled".into(),
@@ -120,6 +149,13 @@ fn desktop_setup_with(
         let id = recipe_for(path, backend).expect("known voice choice");
         let recipe = deps::recipe(id).expect("registered voice recipe");
         let env = deps::Env::current(&layout.user_dir);
+        if id == "mlx-whisper" && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return false;
+        }
+        if id == "mlx-whisper" && process::which(&config.voice.stt.mlx_whisper_program).is_some() {
+            // Preparing the model with the installed runtime doesn't require uv.
+            return true;
+        }
         ready(&config, path, backend).is_ok() || deps::plan::setup_blocker(recipe, &env).is_none()
     };
     if let Some(choice) = choice {
@@ -128,6 +164,10 @@ fn desktop_setup_with(
             .flatten();
         let piper_choice = !mic && (voice.is_some() || choice == "piper");
         let backend_choice = if piper_choice { "piper" } else { choice };
+        ensure!(
+            choice == "enable" || current == "auto" || current == backend_choice,
+            "Voice selection changed; check setup again"
+        );
         let cancel = AtomicBool::new(false);
         let mut changes = if choice == "enable" {
             ensure!(
@@ -143,17 +183,10 @@ fn desktop_setup_with(
                 piper_choice || (choices.iter().any(|(id, _)| *id == choice) && available(choice)),
                 "This voice is not available for automatic setup on this system"
             );
-            let mut candidate = config.clone();
-            // Preserve custom Piper inputs. An explicit Whisper repair can replace broken ones.
-            if choice == "whisper-cpp" && ready(&config, path, choice).is_err() {
-                let defaults = crate::config::voice::VoiceConfig::default();
-                candidate.voice.stt.whisper_cpp_program = defaults.stt.whisper_cpp_program;
-                candidate.voice.stt.whisper_cpp_model = None;
-            }
             let mut changes = if piper_choice {
-                prepare_piper(layout, &candidate, voice, &cancel, progress, piper_setup)?
+                prepare_piper(layout, &config, voice, &cancel, progress, piper_setup)?
             } else {
-                prepare(layout, &candidate, path, choice, &cancel, progress)?
+                prepare(layout, &config, path, choice, &cancel, progress)?
             };
             changes.push(Change::Set {
                 path: path.into(),
@@ -175,7 +208,12 @@ fn desktop_setup_with(
             };
             let backend = backend.as_str().context("Invalid voice backend")?;
             ensure!(
-                choice == "enable" || backend == backend_choice,
+                backend
+                    == if choice == "enable" {
+                        current
+                    } else {
+                        backend_choice
+                    },
                 "The selected voice backend is overridden"
             );
             if let Some(voice) = voice {
@@ -203,8 +241,15 @@ fn desktop_setup_with(
         for (id, name) in choices.iter().copied().filter(|(id, _)| available(id)) {
             options.push(json!({"id": id, "label": format!("Set up {name}")}));
         }
-        if !mic {
+        if !mic && current == "auto" {
             options.extend(piper_options());
+        }
+        if options.is_empty()
+            && current != "auto"
+            && let Err(error) = readiness
+        {
+            return Ok(json!({"ready":false, "options":[],
+                "problem":format!("Check {current} in Settings → Voice: {error}")}));
         }
     }
     Ok(json!({"ready": working && !enable_only, "options": options}))
@@ -262,8 +307,7 @@ fn backend_ready(env: &VoiceEnv, id: &str) -> bool {
                     .is_some_and(nonempty)
         }
         "mlx-whisper" => {
-            stt::resolve_backend(env).is_ok()
-                && mlx_model_ready(&env.voice.stt.mlx_whisper_model, hf_cache().as_deref())
+            stt::resolve_backend(env).is_ok() && mlx_weights_ready(&env.voice.stt.mlx_whisper_model)
         }
         _ => false,
     }
@@ -286,7 +330,16 @@ pub fn ready(config: &Config, path: &str, value: &str) -> Result<()> {
                     || cfg!(all(target_os = "macos", target_arch = "aarch64")),
                 "mlx-whisper requires macOS on Apple Silicon"
             );
-            stt::resolve_backend(&env)?;
+            if matches!(
+                stt::resolve_backend(&env)?,
+                stt::SttBackend::MlxWhisper { .. }
+            ) {
+                ensure!(
+                    mlx_weights_ready(&env.voice.stt.mlx_whisper_model),
+                    "MLX Whisper model setup is incomplete"
+                );
+                return Ok(());
+            }
         }
         _ => anyhow::bail!("not a voice backend setting"),
     }
@@ -345,6 +398,14 @@ pub fn prepare(
         ),
         _ => unreachable!(),
     };
+    if id == "whisper-cpp"
+        && let Some(model) = &env.voice.stt.whisper_cpp_model
+    {
+        ensure!(
+            nonempty(model) || model == &deps::whisper_model_path(&layout.user_dir),
+            "The configured Whisper.cpp model is missing or empty. Check Settings → Voice."
+        );
+    }
     let location = if let Some(location) = process::which(program) {
         location
     } else {
@@ -680,6 +741,10 @@ fn hf_cache() -> Option<PathBuf> {
                 })
                 .map(|p| p.join("hub"))
         })
+}
+
+pub(crate) fn mlx_weights_ready(model: &str) -> bool {
+    mlx_model_ready(model, hf_cache().as_deref())
 }
 
 fn mlx_model_ready(model: &str, cache: Option<&Path>) -> bool {

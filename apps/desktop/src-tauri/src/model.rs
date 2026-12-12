@@ -568,7 +568,7 @@ pub struct Model {
     pub live_identity_supported: bool,
     pub live_identity_address_supported: bool,
     pub live_wake_word_supported: bool,
-    pub live_wake_chats_supported: bool,
+    pub live_wake_routes_supported: bool,
     /// Image IDs acknowledged by accepted voice transcripts, including after a late stop.
     pub accepted_voice_images: Vec<String>,
     /// Automatic speech is opt-in and bound to this model's current chat, not to the mic.
@@ -811,8 +811,8 @@ impl Model {
         if !matches!(self.connection(), Connection::Live { .. }) {
             return Err("Dial is not connected".into());
         }
-        if wake_word && !self.live_wake_word_supported {
-            return Err("Update the Dial engine to use Companion's wake word".into());
+        if wake_word && !(self.live_wake_word_supported && self.live_wake_routes_supported) {
+            return Err("Update the Dial engine to route wake words to the selected chat".into());
         }
         // The session microphone is independent of the running turn; unlike one-shot
         // live_listen, starting it does not submit a turn.
@@ -1363,7 +1363,8 @@ impl Model {
         self.live_identity_address_supported =
             ready.raw["features"]["live_identity_address"] == true;
         self.live_wake_word_supported = ready.raw["features"]["live_wake_word"] == true;
-        self.live_wake_chats_supported = ready.raw["features"]["live_wake_chats"] == true;
+        self.live_wake_routes_supported = ready.raw["features"]["live_wake_chats"] == true
+            && ready.raw["features"]["live_wake_routes"] == true;
         self.companion_notice_supported = ready.raw["features"]["companion_notice"] == true;
         self.companion_ack_supported = ready.raw["features"]["companion_ack"] == true;
         self.spoken_replies_supported = ready.raw["features"]["spoken_replies"] == true;
