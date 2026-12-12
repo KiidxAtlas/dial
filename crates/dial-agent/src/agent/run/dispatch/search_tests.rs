@@ -540,6 +540,38 @@ fn grouped_discovery_exposes_and_loads_only_eligible_owners() {
 }
 
 #[test]
+fn shared_discovery_help_is_local_to_one_result_and_keeps_action_contracts() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent;
+    with_default_agent("[assistance]\nlean_local=true", |agent| {
+        let query = "select:jobs.wait,jobs.output,jobs.kill";
+        let result = dispatch_discovery(agent, json!({"query":query,"load":false}));
+        assert!(!result.is_error);
+        let rows: Vec<Value> = serde_json::from_str(&result.text).unwrap();
+        eprintln!("shared discovery: {} bytes", result.text.len());
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            let single = dispatch_discovery(
+                agent,
+                json!({"query":format!("select:{}",row["name"].as_str().unwrap()),"load":false}),
+            );
+            let original: Value = serde_json::from_str(&single.text).unwrap();
+            assert_eq!(original[0]["description"], rows[0]["description"]);
+            let mut expanded = row.clone();
+            expanded["description"] = rows[0]["description"].clone();
+            assert_eq!(expanded, original[0]);
+        }
+        assert!(
+            rows[1]["description"]
+                .as_str()
+                .unwrap()
+                .contains("jobs.wait")
+        );
+        assert_ne!(rows[1]["description"], rows[0]["description"]);
+        assert!(!agent.offered().contains(&"bg".to_owned()));
+    });
+}
+
+#[test]
 fn qualified_discovery_loads_shared_owners_and_refuses_partial_unloads_atomically() {
     use crate::agent::run::tool_exposure::default_offer_tests::{load_tools, with_default_agent};
 

@@ -388,6 +388,23 @@ fn a_dial_tool_name_shadowed_by_a_shell_builtin_gets_tool_load_guidance() {
 }
 
 #[test]
+fn missing_python_prefers_equivalent_consumer_not_another_probe() {
+    let output = missing_with(
+        "bash: python3: command not found\n[exit code: 127]\n",
+        |_| {},
+    );
+    let advice =
+        missing_program_recovery(&shell("python3 check.py"), &output, || Some("py")).unwrap();
+    assert!(advice.contains("language=py") && advice.contains("dial.read"));
+    assert!(!advice.contains("command -v") && !advice.contains("language `js`"));
+    assert!(advice.contains("required shell check"));
+    let other = missing_with("python3-config: command not found", |_| {});
+    let hint =
+        missing_program_recovery(&shell("python3-config"), &other, || unreachable!()).unwrap();
+    assert!(!hint.contains("language=py"));
+}
+
+#[test]
 fn missing_python_without_an_eval_launcher_preserves_the_validation_gap() {
     let output = missing_with("python3: command not found", |_| {});
     let advice = missing_program_recovery(&shell("python3 check.py"), &output, || None).unwrap();

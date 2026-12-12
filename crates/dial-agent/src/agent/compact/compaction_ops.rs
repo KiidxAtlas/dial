@@ -838,27 +838,58 @@ fn artifact_reference(text: &str) -> bool {
 }
 
 fn recent_read_evidence(messages: &[Value]) -> String {
+    // Newest observation per path; a later write supersedes a stale snapshot.
+    let mut seen = std::collections::HashSet::new();
     messages
         .iter()
         .rev()
         .take(128)
-        .find_map(|message| {
-            if message["role"] != "tool" || message["dial_evidence"]["is_error"] != false {
-                return None;
-            }
+        .filter(|message| {
+            message["role"] == "tool" && message["dial_evidence"]["is_error"] == false
+        })
+        .filter_map(|message| {
             let evidence = &message["dial_evidence"];
             let reference = evidence["artifact"]
                 .as_str()
                 .filter(|text| artifact_reference(text))?;
-            let path = evidence["source"]["path"].as_str()?;
-            let sha = evidence["source"]["sha"].as_str()?;
+            Some((evidence, reference))
+        })
+        .flat_map(|(evidence, reference)| {
+            let reads = evidence.get("source").into_iter().map(|row| ("read", row));
+            let writes = evidence["writes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(4)
+                .map(|row| ("write", row));
+            reads
+                .chain(writes)
+                .map(move |(kind, row)| (kind, row, reference))
+        })
+        .filter_map(|(kind, row, reference)| {
+            let path = row["path"].as_str()?;
+            let sha = row["sha"].as_str()?;
+            if path.is_empty()
+                || path.len() > 96
+                || path.chars().any(char::is_control)
+                || sha.len() != 64
+                || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let scope = match (kind, row["structure_valid"].as_bool()) {
+                ("write", Some(true)) => " (structure only: OK)",
+                ("write", Some(false)) => " (structure check failed)",
+                _ => "",
+            };
             let line = format!(
-                "Historical read: {} SHA256 {sha}; {reference}\n",
+                "Historical {kind}: {} SHA256 {sha}{scope}; {reference}\n",
                 Value::String(path.into())
             );
-            (line.len() <= 260).then_some(line)
+            (line.len() <= 300 && seen.insert(path)).then_some(line)
         })
-        .unwrap_or_default()
+        .take(3)
+        .collect()
 }
 
 /// Carry observations, not freshness claims. No check reruns or workspace reads here.

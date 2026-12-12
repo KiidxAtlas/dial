@@ -54,8 +54,70 @@ pub struct CallObservation<'a> {
     pub reused: bool,
 }
 
+/// Main generation windows are serial. Never add sibling tool durations (or streamed reads)
+/// to these intervals. Missing reply usage poisons only the affected total, not the others.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq, Default)]
+pub struct RecoveryWindow {
+    pub requests: u64,
+    pub elapsed_us: u64,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub estimated_cost_nano_usd: Option<u64>,
+    pub tool_attempts: u64,
+}
+
+impl RecoveryWindow {
+    fn observe(
+        &mut self,
+        elapsed: std::time::Duration,
+        reply: Option<&crate::llm::Reply>,
+        cost: Option<f64>,
+    ) {
+        let add = |total: Option<u64>, amount: Option<u64>| {
+            if self.requests == 0 {
+                amount
+            } else {
+                total?.checked_add(amount?)
+            }
+        };
+        self.input_tokens = add(self.input_tokens, reply.and_then(|r| r.prompt_tokens));
+        self.output_tokens = add(self.output_tokens, reply.and_then(|r| r.completion_tokens));
+        self.reasoning_tokens = add(
+            self.reasoning_tokens,
+            reply.and_then(|r| r.reasoning_tokens),
+        );
+        let nanos = cost
+            .map(|usd| (usd * 1e9).round())
+            .filter(|n| *n >= 0.0 && *n < u64::MAX as f64);
+        self.estimated_cost_nano_usd = add(self.estimated_cost_nano_usd, nanos.map(|n| n as u64));
+        self.elapsed_us = self
+            .elapsed_us
+            .saturating_add(elapsed.as_micros().try_into().unwrap_or(u64::MAX));
+        self.requests += 1;
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct RecoveryCounts {
+    pub constrained_repair: RecoveryWindow,
+    pub after_tool_error: RecoveryWindow,
+    pub local_corrections: u64,
+    pub corrected_successes: u64,
+    pub withheld_repeats: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Window {
+    Repair,
+    Adjacent,
+}
+
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct ToolTraceCounts {
+    pub recovery: RecoveryCounts,
+    #[serde(skip)]
+    active: Option<Window>,
     /// Main-agent replies received, including text-only and portable-guidance-discarded replies.
     /// Stream failures, pre-reply regenerations and reasoning interceptions are outside this count.
     pub successful_requests: u64,
@@ -76,6 +138,33 @@ pub struct ToolTraceCounts {
 }
 
 impl ToolTraceCounts {
+    fn window(&mut self) -> Option<&mut RecoveryWindow> {
+        match self.active? {
+            Window::Repair => Some(&mut self.recovery.constrained_repair),
+            Window::Adjacent => Some(&mut self.recovery.after_tool_error),
+        }
+    }
+
+    pub(in crate::agent) fn generation(
+        &mut self,
+        repairing: bool,
+        adjacent: bool,
+        elapsed: std::time::Duration,
+        reply: Option<&crate::llm::Reply>,
+        price: impl FnOnce(&crate::llm::Reply) -> Option<f64>,
+    ) {
+        self.active = if repairing {
+            Some(Window::Repair)
+        } else if adjacent {
+            Some(Window::Adjacent)
+        } else {
+            None
+        };
+        if let Some(window) = self.window() {
+            window.observe(elapsed, reply, reply.and_then(price));
+        }
+    }
+
     pub fn record_offered(&mut self, schemas: &[Value]) {
         self.successful_requests += 1;
         let names: BTreeSet<&str> = schemas
@@ -109,6 +198,9 @@ impl ToolTraceCounts {
     }
 
     pub fn record_call(&mut self, observation: CallObservation<'_>) {
+        if let Some(window) = self.window() {
+            window.tool_attempts += 1;
+        }
         if self.calls.len() >= MAX_CALL_RECORDS {
             self.calls_omitted += 1;
             return;

@@ -417,6 +417,7 @@ pub struct Agent<'a> {
     cancellation: crate::runtime::cancellation::SessionCancellation,
     config: &'a Config,
     auth_config: Config,
+    omni_runtime: crate::llm::decision::runtime::Runtime,
     /// Owned so a turn can move it into `run_loop` without conflicting with `&mut self`.
     backend: Option<Backend>,
     /// Cached local backend and the model it serves, for a role that has its own model.
@@ -444,8 +445,10 @@ pub struct Agent<'a> {
     /// Running `bash` jobs an unattended run already waited on for its bound. No user can steer
     /// that run, so later completion waits skip them instead of parking until the run deadline.
     unattended_wait_noticed: std::collections::BTreeSet<String>,
-    /// How long an unattended run awaits a running `bash` job before asking the model to act.
-    unattended_job_wait: std::time::Duration,
+    /// Attended jobs already handed back for inspection; still block verified completion.
+    attended_wait_noticed: std::collections::BTreeSet<String>,
+    /// Maximum automatic park before asking the model to inspect a running job.
+    background_job_wait: std::time::Duration,
     /// Bounded `additional_context` notes from lifecycle hooks, delivered once as transient
     /// notes in the next request (see `queue_hook_context`).
     hook_context: Vec<String>,

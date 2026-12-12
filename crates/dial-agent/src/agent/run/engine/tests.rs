@@ -16,6 +16,110 @@ fn failing(name: &str) -> ToolCall {
 }
 
 #[test]
+fn probe_convergence_is_advisory_and_preserves_actual_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    let mut notices = Vec::new();
+    for n in 0..6 {
+        let mut call = failing("eval");
+        call.id = format!("probe-{n}");
+        call.arguments = serde_json::json!({"code":format!("// diagnostic {n}\nconsole.log( decode('sample.bin') )")});
+        let mut result = ToolOutput::structured(serde_json::json!({
+            "backend":"quickjs", "stdout":"mismatch: expected 42, got 41\n", "stderr":"", "error":null, "checks":[]
+        })).with_observation(crate::runtime::execution::ObservationKind::Wait, true);
+        let original = result.text.clone();
+        let (replace, repeat, stop) =
+            engine.settle(&workspace, &call, &mut result, Default::default(), |_| true);
+        assert_eq!((replace, repeat, stop), (None, None, None));
+        assert!(result.text.starts_with(&original) && !result.is_error);
+        assert!(engine.rejection_at(&workspace, &call).is_none());
+        if result.text.contains("probe_stall") {
+            notices.push(n + 1);
+        }
+    }
+    assert_eq!(notices, [3]);
+}
+
+#[test]
+fn probe_streak_resets_on_shell_context_change_and_guard_opt_out() {
+    let mut guard = guard::ProbeGuard::default();
+    let mut call = failing("bash");
+    let mut out = process_error("mismatch: expected 9 got 8", 0);
+    out.is_error = false;
+    for (cwd, flag, warn) in [
+        ("a", "", false),
+        ("a", "--quiet", false),
+        ("b", "", false),
+        ("b", "--verbose", false),
+        ("b", "--quiet", true),
+    ] {
+        call.arguments =
+            serde_json::json!({"command":format!("decoder sample.bin {flag}"),"cwd":cwd});
+        assert_eq!(guard.observe(&call, &out).is_some(), warn);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    for n in 0..5 {
+        let mut result = out.clone();
+        engine.settle(
+            &workspace,
+            &call,
+            &mut result,
+            Settlement {
+                disable_probe_advice: n == 2,
+                ..Default::default()
+            },
+            |_| false,
+        );
+        assert!(!result.text.contains("probe_stall"));
+    }
+}
+
+#[test]
+fn different_inputs_and_mixed_rounds_reset_repeat_guard() {
+    let mut ledger = super::super::turn::progress::ProgressLedger::default();
+    for keys in [
+        vec![Some([1; 32])],
+        vec![Some([2; 32])],
+        vec![Some([2; 32]), None],
+        vec![Some([2; 32])],
+    ] {
+        for key in keys {
+            ledger.observe_barrier(key);
+        }
+        assert!(!ledger.repeated_barrier(true));
+    }
+}
+
+#[test]
+fn identical_withheld_rounds_stop_but_siblings_never_multiply_debt() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let call = failing("custom");
+    let mut engine = Engine::default();
+    let mut first = ToolOutput::err("bad input");
+    engine.settle(&workspace, &call, &mut first, Default::default(), |_| false);
+    engine.finish_tool_round().unwrap();
+    let mut stopped = None;
+    for round in 1..=16 {
+        for _ in 0..2 {
+            let mut withheld = engine.rejection_at(&workspace, &call).unwrap();
+            assert!(withheld.execution.retry_barrier);
+            engine.settle(&workspace, &call, &mut withheld, Default::default(), |_| {
+                false
+            });
+        }
+        if engine.finish_tool_round().is_err() {
+            stopped = Some(round);
+            break;
+        }
+    }
+    assert_eq!(stopped, Some(2));
+}
+
+#[test]
 fn first_failure_preserves_the_diagnostic_and_adds_compact_recovery_for_any_tool() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
@@ -2298,4 +2402,184 @@ fn declared_shell_inputs_ignore_unrelated_mutations_inside_and_outside_git() {
             "external repair releases the matching check (git={git})"
         );
     }
+}
+
+fn process_error(message: &str, code: i32) -> ToolOutput {
+    ToolOutput::err(message).with_process(crate::runtime::execution::ProcessOutcome {
+        started: true,
+        exit_code: Some(code),
+        signal: None,
+        timed_out: false,
+        cancelled: false,
+        output_complete: true,
+    })
+}
+
+#[test]
+fn failure_evidence_distinguishes_presentation_from_a_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    let mut call = failing("bash");
+    call.arguments = serde_json::json!({"command":"missing-tool input"});
+    let mut out = process_error("bash: missing-tool: command not found", 127);
+    engine.settle(&ws, &call, &mut out, Default::default(), |_| false);
+    let mut withheld = 0;
+    for focus in [
+        serde_json::json!({"head":2}),
+        serde_json::json!({"tail":10}),
+    ] {
+        call.arguments["output"] = focus;
+        withheld += usize::from(engine.rejection_at(&ws, &call).is_some());
+    }
+    assert_eq!(withheld, 2);
+    call.arguments["cwd"] = "other".into();
+    assert!(engine.rejection_at(&ws, &call).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn failure_evidence_survives_listing_but_not_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    let mut run = |cmd: &str, mut out: ToolOutput| {
+        let mut call = failing("bash");
+        call.arguments = serde_json::json!({"command":cmd});
+        assert!(engine.rejection_at(&ws, &call).is_none());
+        engine.settle(&ws, &call, &mut out, Default::default(), |_| false);
+        out.text
+    };
+    let error = || process_error("cp: source -> /tmp/a: No such file or directory", 1);
+    assert!(!run("cp source /tmp/a && inspect /tmp/a", error()).contains("Same obstacle"));
+    run("ls -la", ToolOutput::ok("source".into()));
+    assert!(
+        !run("other", process_error("other: command not found", 127)).contains("Same obstacle")
+    );
+    let repeated = run(
+        "cp source /tmp/b && inspect /tmp/b",
+        process_error("cp: source -> /tmp/b: No such file or directory", 1),
+    );
+    assert!(repeated.starts_with("cp: source -> /tmp/b:"));
+    assert!(!repeated.contains("times in a row"), "{repeated}");
+    assert!(
+        repeated.contains("Same obstacle") && repeated.contains("TMPDIR"),
+        "{repeated}"
+    );
+    for (cmd, diagnostic) in [
+        (
+            "cp another /tmp/c",
+            "cp: another -> /tmp/c: No such file or directory",
+        ),
+        (
+            "cp source /tmp/sub/c",
+            "cp: source -> /tmp/sub/c: No such file or directory",
+        ),
+        (
+            "cp source /tmp/d",
+            "cp: source -> /tmp/d: Permission denied",
+        ),
+    ] {
+        let text = run(cmd, process_error(diagnostic, 1));
+        assert!(!text.contains("Same obstacle"), "{text}");
+    }
+    run("mkdir work", ToolOutput::ok(String::new()));
+    assert!(
+        !run(
+            "cp source /tmp/c",
+            process_error("cp: source -> /tmp/c: No such file or directory", 1)
+        )
+        .contains("Same obstacle")
+    );
+}
+
+#[test]
+fn failure_evidence_expires_on_sidecar_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    let mut call = failing("read");
+    call.arguments = serde_json::json!({"path":"store.db"});
+    std::fs::write(dir.path().join("store.db"), b"SQLite format 3\0").unwrap();
+    let mut out = ToolOutput::err("table not found");
+    engine.settle(&ws, &call, &mut out, Default::default(), |_| false);
+    assert!(engine.rejection_at(&ws, &call).is_some());
+    std::fs::write(dir.path().join("store.db-wal"), b"new frames").unwrap();
+    assert!(engine.rejection_at(&ws, &call).is_none());
+}
+
+#[test]
+fn failure_evidence_is_scoped_to_completed_process_and_literal_chain() {
+    let mut edits = Edits::new();
+    let call = edits.call(
+        "bash",
+        serde_json::json!({"command":"cp in out && inspect out"}),
+    );
+    edits.settle(
+        &call,
+        vec![],
+        process_error("inspect: command not found", 127),
+    );
+    let mut variant = call.clone();
+    variant.arguments["command"] = "cp 'in' out&& inspect  \"out\"".into();
+    assert!(barred(&mut edits, &variant));
+    for cmd in [
+        "cp in other && inspect other",
+        "cp in out || inspect out",
+        "cp in out && inspect $out",
+    ] {
+        variant.arguments["command"] = cmd.into();
+        assert!(!barred(&mut edits, &variant));
+    }
+    let mut bad = edits.call(
+        "bash",
+        serde_json::json!({"command":"check", "output":{"pattern":"["}}),
+    );
+    edits.settle(&bad, vec![], ToolOutput::err("invalid pattern"));
+    bad.arguments["output"] = serde_json::json!({"tail":3});
+    assert!(!barred(&mut edits, &bad));
+}
+
+#[test]
+fn failure_evidence_missing_program_is_advisory_and_scoped() {
+    let mut edits = Edits::new();
+    let mut call = edits.call("bash", serde_json::json!({"command":"noexe input"}));
+    let error = || process_error("noexe: command not found", 127);
+    edits.settle(&call, vec![], error());
+    for (cmd, same) in [("noexe other", true), ("different", false)] {
+        call.arguments["command"] = cmd.into();
+        assert!(!barred(&mut edits, &call));
+        let out = if same {
+            error()
+        } else {
+            process_error("different: command not found", 127)
+        };
+        let (text, _) = edits.settle(&call, vec![], out);
+        assert_eq!(text.contains("Same obstacle"), same, "{text}");
+    }
+    call.arguments = serde_json::json!({"command":"noexe input", "session":"other"});
+    assert!(
+        !edits
+            .settle(&call, vec![], error())
+            .0
+            .contains("Same obstacle")
+    );
+}
+
+#[test]
+fn failure_evidence_wal_preflight_expires_after_repair_without_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    let mut call = failing("bash");
+    call.arguments = serde_json::json!({"command":"sqlite3 store.db .schema"});
+    let wal = ws.root().join("store.db-wal");
+    std::fs::write(&wal, b"invalid frames").unwrap();
+    let mut out = ToolOutput::err("preflight").with_effects(Effects::None);
+    out.execution.preflight_input = Some(wal.clone());
+    engine.settle(&ws, &call, &mut out, Default::default(), |_| false);
+    let mut denied = engine.rejection_at(&ws, &call).unwrap();
+    engine.settle(&ws, &call, &mut denied, Default::default(), |_| false);
+    std::fs::write(&wal, b"changed frames").unwrap();
+    assert!(engine.rejection_at(&ws, &call).is_none());
 }

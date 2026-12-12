@@ -187,14 +187,16 @@ impl Agent<'_> {
         // Runtime check receipts record calls that actually executed. They are local algorithm
         // checks, not blanket verification of all workspace edits at the cell's final revision.
         let mut check_ran = false;
-        let mut eval_passed = false;
         if call.name == "eval" {
             let (passed, failed) = self
                 .step_checks
                 .eval_checks
                 .observe(&call.arguments, &output);
             let implicit = if failed == 0 {
-                self.implicit_check_paths(call.arguments["code"].as_str().unwrap_or_default())
+                self.implicit_check_paths(
+                    call.arguments["code"].as_str().unwrap_or_default(),
+                    &output,
+                )
             } else {
                 Vec::new()
             };
@@ -210,13 +212,29 @@ impl Agent<'_> {
                 )
             };
             let passed = passed + u64::from(implicit_bound != 0);
-            turn.reliability.passing_checks += passed;
             turn.reliability.failing_checks += failed;
             check_ran |= passed + failed > 0;
-            eval_passed = passed > 0;
-            if implicit_bound != 0 {
-                // A passing substitute for a validation command that could not launch.
-                self.step_checks.validation_launch_gap = false;
+            let backend = crate::agent::verify::eval_checks::backend(&output);
+            let surrogate = if check_ran {
+                self.requested_check_runtime()
+                    .filter(|target| *target != backend)
+            } else {
+                None
+            };
+            if surrogate.is_none() {
+                turn.reliability.passing_checks += passed;
+            }
+            let notice = self
+                .step_checks
+                .eval_checks
+                .substitute_notice(backend, surrogate);
+            if surrogate.is_some() {
+                if let Some(note) = notice {
+                    output.text.push_str(&note);
+                }
+            } else if implicit_bound != 0 {
+                // Like explicit receipts, this only covers the launch gap while the
+                // checked bytes still match every changed file (see unchecked_artifacts).
                 output
                     .text
                     .push_str(&crate::agent::verify::checks::implicit_check_note(
@@ -256,7 +274,7 @@ impl Agent<'_> {
                 &crate::agent::verify::failed_runs::Run {
                     tool: &call.name,
                     source,
-                    language: call.arguments["language"].as_str(),
+                    language: Some(crate::agent::verify::eval_checks::backend(&output)),
                     failed,
                     output: &output.text,
                 },
@@ -413,6 +431,7 @@ impl Agent<'_> {
             .then(|| crate::agent::verify::verify_tool::post_mutation_verify(&output))
             .flatten();
         let committed = !output.execution.changed_paths.is_empty();
+        let has_attached_check = attached_verify.is_some();
         if let Some(check) = attached_verify {
             outcome.checked = true;
             if check["is_error"] == true {
@@ -539,11 +558,6 @@ impl Agent<'_> {
             if shell_check_passed {
                 // A passing check after a validation command could not launch is its substitute.
                 self.step_checks.validation_launch_gap = false;
-                if let Some(paths) = &implicit {
-                    output
-                        .text
-                        .push_str(&crate::agent::verify::checks::implicit_check_note(paths));
-                }
             }
             if self.modes.launch.unattended
                 && !self.hermetic
@@ -555,6 +569,10 @@ impl Agent<'_> {
                     .push_str(&crate::agent::verify::checks::self_confirming_tool_note(
                         values,
                     ));
+            } else if shell_check_passed && let Some(paths) = &implicit {
+                output
+                    .text
+                    .push_str(&crate::agent::verify::checks::implicit_check_note(paths));
             }
             self.step_checks.self_confirming_check =
                 self_confirming.map(|values| (self.step_checks.revision(), values));
@@ -605,6 +623,8 @@ impl Agent<'_> {
         if committed && let Some(reminder) = self.artifact_check_reminder() {
             output.text.push('\n');
             output.text.push_str(reminder);
+            // The artifact-specific reminder already explains how to qualify.
+            self.step_checks.unattended_check_noted |= self.modes.launch.unattended;
         }
         // Say once, as soon as an unattended run owes verification, what finishing will require,
         // so the model marks its own verification run as the check instead of being sent back.
@@ -618,6 +638,27 @@ impl Agent<'_> {
             output
                 .text
                 .push_str(crate::agent::verify::checks::UNATTENDED_CHECK_HINT);
+        }
+        // Use the existing write result, never a completion retry. Leave batched checks alone.
+        if committed
+            && call.name == "write"
+            && !output.is_error
+            && reply.tool_calls.len() == 1
+            && !has_attached_check
+            && self.modes.launch.unattended
+            && !self.step_checks.unattended_check_noted
+            && self.config.verification.enabled
+            && !self.config.verification.completion_evidence
+            && crate::agent::verify::targets::standalone_data_write(
+                &self.workspace,
+                self.session.control_state()["current_instruction"]
+                    .as_str()
+                    .unwrap_or_default(),
+                &output.execution.changed_paths,
+            )
+        {
+            self.step_checks.unattended_check_noted = true;
+            output.text.push_str("\nIf unchecked, compare saved values on an input where plausible rules disagree; matching totals can hide wrong assignments.");
         }
         // Warn immediately when an unattended run launches a session-scoped background job so the
         // model does not spend minutes configuring state inside a process Dial will kill on exit.
@@ -764,6 +805,7 @@ impl Agent<'_> {
             &mut output,
             crate::agent::run::engine::Settlement {
                 check_failed,
+                disable_probe_advice: !self.config.reliability.enabled,
                 task_changed: todo_before != self.todo.snapshot(),
                 // A recovery-checkpoint refusal is a controller retry barrier, not a call
                 // contract mistake; it keeps its boundary guidance.
@@ -1026,20 +1068,6 @@ impl Agent<'_> {
             ui.event(&crate::agent::ui::ui_event::UiEvent::new(
                 crate::agent::ui::ui_event::EventKind::Recovery,
                 "Repeated edits to one file without a passing check; asking the model to reconsider",
-            ));
-            output.text.push_str("\n\n");
-            output.text.push_str(&advice);
-        }
-        // A committed source change or a passing check is progress; repeated similar cells are not.
-        if !changed.is_empty() || check_passed || shell_check_passed {
-            turn.eval_churn.clear();
-        }
-        if call.name == "eval"
-            && let Some(advice) = turn.eval_churn.observe(&call.arguments, eval_passed)
-        {
-            ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                crate::agent::ui::ui_event::EventKind::Recovery,
-                "Repeated Eval cells with no passing check or source change; asking the model to reconsider",
             ));
             output.text.push_str("\n\n");
             output.text.push_str(&advice);

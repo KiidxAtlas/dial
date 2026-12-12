@@ -936,23 +936,18 @@ impl<'a> ChildTurn<'a> {
                 agent: None,
             },
         );
-        if env.config.efficiency.enabled
+        let fold_repeats = env.config.efficiency.enabled
             && !(crate::config::compaction::CompactionIdentity {
                 provider: &selection.provider,
                 model: &selection.model,
                 agent: None,
             })
-            .preserved_thinking()
-        {
-            crate::agent::workflow::evidence::project_duplicates(
-                &model_request.messages,
-                &mut self.superseded,
-            );
-        }
-        crate::agent::workflow::evidence::project(
+            .preserved_thinking();
+        crate::agent::workflow::evidence::project_request(
             &mut model_request.messages,
             &mut self.superseded,
             &policy,
+            fold_repeats,
         );
         let provider_rewrite = match child_provider_request(&env, &model_request, &observer) {
             Ok(rewrite) => rewrite,
@@ -2427,6 +2422,7 @@ impl<'a> ChildTurn<'a> {
                 call,
                 &mut output,
                 crate::agent::run::engine::Settlement {
+                    disable_probe_advice: !env.config.reliability.enabled,
                     // `call_tool` refuses the same form error before execution.
                     contract_failed: !blocked
                         && (offer_refused

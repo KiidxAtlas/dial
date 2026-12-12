@@ -144,6 +144,22 @@ fn compat_wraps_singletons_converts_read_end_line_and_coerces_case_insensitive_b
     normalize("read", &read_schema, &mut read_singleton);
     assert_eq!(read_singleton, json!({"paths": ["a.rs"]}));
 
+    let mut batch = json!({"path":["x,y.csv:profile", "src/lib.rs:1-5"]});
+    normalize("read", &read_schema, &mut batch);
+    assert_eq!(
+        batch,
+        json!({"paths":["x,y.csv:profile", "src/lib.rs:1-5"]})
+    );
+    for original in [
+        json!({"path":["a"], "paths":["b"]}),
+        json!({"path":["a", 2]}),
+        json!({"path":"a,b"}),
+    ] {
+        let mut args = original.clone();
+        normalize("read", &read_schema, &mut args);
+        assert_eq!(args, original);
+    }
+
     let grep_schema = json!({
         "type": "object",
         "properties": {
@@ -515,4 +531,64 @@ fn a_github_watch_keeps_its_name_as_a_label_not_a_job_source() {
     let mut job = json!({"action":"watch","name":"bg3"});
     normalize("bg", &schema, &mut job);
     assert_eq!(job["job"], "bg3", "{job}");
+}
+
+#[test]
+fn lossless_shapes_before_admission() {
+    let schema = json!({"type":"object","properties":{
+        "rows":{"type":"array","items":{"type":"object","additionalProperties":false,
+          "properties":{"label":{"type":"string"}},"required":["label"]}},
+        "limit":{"type":"integer","maximum":9},"payload":{"type":"string"}
+    }});
+    for public in [false, true] {
+        let repair = if public { normalize_public } else { normalize };
+        let mut accepted = 0;
+        for mut input in [
+            json!({"rows":{"label":"007"}}),
+            json!({"limit":"3.00"}),
+            json!({"payload":"3.00"}),
+        ] {
+            repair("custom", &schema, &mut input);
+            accepted += usize::from(crate::runtime::arguments::validate(&schema, &input).is_ok());
+            assert!(!repair("custom", &schema, &mut input));
+        }
+        eprintln!("public={public}: {accepted}/3 admitted");
+        assert_eq!(accepted, 3);
+        for bad in [
+            json!({"limit":"3.01"}),
+            json!({"limit":"10.0"}),
+            json!({"limit":"1e3"}),
+            json!({"rows":{"label":"x","other":true}}),
+        ] {
+            let mut input = bad;
+            repair("custom", &schema, &mut input);
+            assert!(crate::runtime::arguments::validate(&schema, &input).is_err());
+        }
+    }
+}
+
+#[test]
+fn record_repair_never_guesses_open_maps_or_combines_variants() {
+    for items in [
+        json!({"type":"object"}),
+        json!({"type":"object","additionalProperties":false,"properties":{"value":{"type":"string"}}}),
+        json!({"type":"object","additionalProperties":false,"required":["value"],
+            "properties":{"value":{"type":"string"}}, "anyOf":[{},{}]}),
+    ] {
+        let schema = json!({"properties":{"rows":{"type":"array","items":items}}});
+        let mut args = json!({"rows":{"value":"data"}});
+        assert!(!normalize("external", &schema, &mut args));
+    }
+    assert_eq!(
+        integer_text("9007199254740993.00"),
+        Some(json!(9007199254740993u64))
+    );
+    for invalid in [
+        "1.",
+        "0.5",
+        "1.0000000000000000001",
+        "18446744073709551616.0",
+    ] {
+        assert_eq!(integer_text(invalid), None);
+    }
 }

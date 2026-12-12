@@ -634,7 +634,7 @@ pub(in crate::agent) fn project_with(
             json!({"type":"object","properties":properties,"required":["action"],"oneOf":shapes})
         };
         params["properties"]["action"] = json!({"type":"string", "enum":selected});
-        let mut tool = json!({"type":"function","function":{"name":public,"description":format!("Select a listed action. {}", describe.join("\n")),"parameters":params}, ROUTES: allowed, LEGACY: compatible});
+        let mut tool = json!({"type":"function","function":{"name":public,"description":describe.join("\n"),"parameters":params}, ROUTES: allowed, LEGACY: compatible});
         if let Some(mark) = group_mark {
             tool_offer::mark(&mut tool, mark);
         }
@@ -815,6 +815,7 @@ pub(in crate::agent) fn retain_references(messages: &mut [Value], tools: &[Value
 pub(in crate::agent) struct DecodeRefusal {
     pub reason: String,
     pub route: Option<&'static Route>,
+    pub problem: Option<Value>,
 }
 
 impl From<String> for DecodeRefusal {
@@ -822,6 +823,7 @@ impl From<String> for DecodeRefusal {
         Self {
             reason,
             route: None,
+            problem: None,
         }
     }
 }
@@ -886,15 +888,19 @@ pub(in crate::agent) fn same_grouped_action(original: &ToolCall, rewritten: &Too
 /// Lower a grouped call using the immutable request surface. On refusal, the original call is
 /// unchanged and the caller must not submit it to the owner (including ordinary compat loading).
 pub(in crate::agent) fn decode(call: &mut ToolCall, sent: &[Value]) -> Result<(), String> {
-    decode_routed(call, sent).map_err(|refusal| refusal.reason)
+    decode_routed(call, sent)
+        .map(|_| ())
+        .map_err(|refusal| refusal.reason)
 }
 
 pub(in crate::agent) fn decode_routed(
     call: &mut ToolCall,
     sent: &[Value],
-) -> Result<(), DecodeRefusal> {
+) -> Result<bool, DecodeRefusal> {
     let mut selected = None;
-    decode_inner(call, sent, &mut selected).map_err(|reason| DecodeRefusal {
+    let mut problem = None;
+    decode_inner(call, sent, &mut selected, &mut problem).map_err(|reason| DecodeRefusal {
+        problem,
         reason,
         route: selected,
     })
@@ -904,7 +910,8 @@ fn decode_inner(
     call: &mut ToolCall,
     sent: &[Value],
     selected: &mut Option<&'static Route>,
-) -> Result<(), String> {
+    problem: &mut Option<Value>,
+) -> Result<bool, String> {
     let normalized = super::tool_compat::bare_name_until(&call.name, is_qualified_selector);
     let (public, qualified) = normalized
         .split_once('.')
@@ -925,7 +932,7 @@ fn decode_inner(
                 route.public, route.action
             ));
         }
-        return Ok(());
+        return Ok(false);
     }
     // A custom/native tool with the same name may still be sent on a legacy route. Only an exact
     // grouped schema derived by the engine carries route metadata.
@@ -940,7 +947,7 @@ fn decode_inner(
                 .iter()
                 .any(|schema| name(schema) == Some(public) && tool_offer::mark_of(schema).callable)
         {
-            return Ok(());
+            return Ok(false);
         }
         return Err(format!("{public} is not offered in this request"));
     };
@@ -960,7 +967,7 @@ fn decode_inner(
                     .as_array()
                     .is_some_and(|names| names.iter().any(|name| name == public)) =>
         {
-            return Ok(());
+            return Ok(false);
         }
         (None, None) if public == "shell" && grouped[ROUTES]["run"].as_str() == Some("bash") => {
             Some("run")
@@ -1050,7 +1057,7 @@ fn decode_inner(
         search::resolve_pattern_alias(route, action_params, &mut arguments)
             .map_err(|error| format!("{public}.{selection}: {error}"))?;
     }
-    super::tool_compat::normalize_public(route.owner, action_params, &mut arguments);
+    let repaired = super::tool_compat::normalize_public(route.owner, action_params, &mut arguments);
     crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
     if had_null_sha {
         arguments["expected_sha256"] = Value::Null;
@@ -1065,6 +1072,7 @@ fn decode_inner(
         ));
     }
     crate::runtime::arguments::validate(action_params, &arguments).map_err(|error| {
+        *problem = crate::runtime::arguments::field_problem(action_params, &arguments);
         let mut message = format!("{public}.{selection}: {error}");
         if public == "memory"
             && let Some(hint) = memory::argument_recovery(route, &arguments)
@@ -1107,7 +1115,7 @@ fn decode_inner(
     }
     call.name = owner.to_owned();
     call.arguments = arguments;
-    Ok(())
+    Ok(repaired)
 }
 
 fn recorded_route(owner: &str, args: &Value) -> Option<&'static Route> {

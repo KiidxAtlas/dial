@@ -18,9 +18,8 @@ fn calm() -> Policy {
 }
 
 fn project_early(messages: &[Value], memo: &mut Supersession) -> Vec<Value> {
-    project_duplicates(messages, memo);
     let mut projected = messages.to_vec();
-    project(&mut projected, memo, &calm());
+    project_request(&mut projected, memo, &calm(), true);
     projected
 }
 
@@ -152,6 +151,10 @@ fn only_exact_successful_plain_read_only_pairs_are_eligible() {
 fn frozen_pointers_survive_pressure_and_anchor_removal_without_reclassifying_old_results() {
     let mut history = exchange("first", "grep");
     history.extend(exchange("repeat", "grep"));
+    // Large enough to cross the opt-in prune batch threshold on its own.
+    for index in [1, 3] {
+        history[index]["content"] = json!("unchanged evidence\n".repeat(3000));
+    }
     let mut memo = Supersession::default();
     let early = project_early(&history, &mut memo);
     let mut pressure = history.clone();
@@ -165,6 +168,10 @@ fn frozen_pointers_survive_pressure_and_anchor_removal_without_reclassifying_old
             supersede_reads: true,
             ..calm()
         },
+    );
+    assert_eq!(
+        pressure[1], early[1],
+        "the repeated observation still needs its anchor"
     );
     assert_eq!(
         pressure[3], early[3],
@@ -182,4 +189,88 @@ fn frozen_pointers_survive_pressure_and_anchor_removal_without_reclassifying_old
         later[3], second_alone[1],
         "do not rewrite an already-seen full result"
     );
+}
+
+#[test]
+fn frozen_repeat_never_hides_a_different_record_reusing_the_id() {
+    for case in [
+        "anchor",
+        "result",
+        "error",
+        "call",
+        "duplicate_id",
+        "signed",
+        "media",
+    ] {
+        let mut history = exchange("first", "grep");
+        history.extend(exchange("repeat", "grep"));
+        let mut memo = Supersession::default();
+        project_early(&history, &mut memo);
+        assert!(!memo.holds_full("repeat"));
+        match case {
+            "anchor" => history[1]["content"] = json!("changed anchor"),
+            "result" => history[3]["content"] = json!("different"),
+            "error" => history[3]["is_error"] = json!(true),
+            "call" => history[2]["tool_calls"][0]["function"]["name"] = json!("edit"),
+            "duplicate_id" => history.extend(exchange("repeat", "grep")),
+            "signed" => history[2]["dial_provider_content"] = json!([]),
+            "media" => history[3]["dial_media"] = json!(["media"]),
+            _ => unreachable!(),
+        }
+        let expected: Vec<_> = history
+            .iter()
+            .map(crate::llm::messages::canonical)
+            .collect();
+        project(&mut history, &mut memo, &calm());
+        assert_eq!(history, expected, "{case}");
+        assert!(memo.holds_full("repeat"));
+    }
+}
+
+#[test]
+fn same_text_does_not_replace_a_new_read_witness_or_a_previously_sent_result() {
+    for case in [
+        "changed_sha",
+        "edit",
+        "fresh",
+        "unstamped",
+        "seen",
+        "synthetic",
+        "partial",
+    ] {
+        let mut history = Vec::new();
+        for id in ["first", "repeat"] {
+            if case == "edit" && id == "repeat" {
+                history.extend(exchange("write", "write"));
+            }
+            let mut pair = exchange(id, "read");
+            pair[0]["tool_calls"][0]["function"]["arguments"] =
+                json!({"path":"file","fresh":case=="fresh"});
+            pair[1]["dial_evidence"]["observation"] = json!("file");
+            if case != "unstamped" {
+                let sha = if case == "changed_sha" && id == "repeat" {
+                    "1"
+                } else {
+                    "0"
+                };
+                pair[1]["dial_evidence"]["source"] = json!({"path":"file","sha":sha.repeat(64)});
+            }
+            if case == "synthetic" {
+                pair[1]["dial_result_origin"] = json!("skipped");
+            }
+            if case == "partial" {
+                pair[1]["dial_execution"] = json!({"output":{"presentation":"partial"}});
+            }
+            history.extend(pair);
+        }
+        let mut memo = Supersession::default();
+        if case == "seen" {
+            project(&mut history.clone(), &mut memo, &calm());
+        }
+        let expected: Vec<_> = history
+            .iter()
+            .map(crate::llm::messages::canonical)
+            .collect();
+        assert_eq!(project_early(&history, &mut memo), expected, "{case}");
+    }
 }

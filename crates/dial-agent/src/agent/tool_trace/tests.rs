@@ -7,6 +7,47 @@ fn schema(name: &str) -> serde_json::Value {
 }
 
 #[test]
+fn recovery_windows_are_disjoint_and_do_not_sum_parallel_durations() {
+    let mut trace = ToolTraceCounts::default();
+    let elapsed = std::time::Duration::from_millis(5);
+    let mut reply = crate::llm::Reply {
+        prompt_tokens: Some(42),
+        completion_tokens: Some(7),
+        reasoning_tokens: Some(0),
+        ..Default::default()
+    };
+    trace.generation(false, false, elapsed, Some(&reply), |_| {
+        panic!("no happy path pricing")
+    });
+    trace.generation(true, true, elapsed, Some(&reply), |_| Some(0.001));
+    for _ in 0..2 {
+        trace.record_call(observation("read", &json!({}), &[], false, ""));
+    }
+    assert_eq!(trace.recovery.after_tool_error.requests, 0);
+    let repair = &trace.recovery.constrained_repair;
+    assert_eq!(
+        (repair.requests, repair.tool_attempts, repair.elapsed_us),
+        (1, 2, 5000)
+    );
+    assert_eq!(repair.estimated_cost_nano_usd, Some(1_000_000));
+    assert_eq!(repair.reasoning_tokens, Some(0));
+    reply.reasoning_tokens = None;
+    trace.generation(false, true, elapsed, Some(&reply), |_| None);
+    trace.generation(false, true, elapsed, Some(&reply), |_| Some(0.0));
+    let adjacent = &trace.recovery.after_tool_error;
+    assert_eq!(
+        (adjacent.input_tokens, adjacent.output_tokens),
+        (Some(84), Some(14))
+    );
+    assert_eq!(
+        (adjacent.reasoning_tokens, adjacent.estimated_cost_nano_usd),
+        (None, None)
+    );
+    trace.generation(false, true, elapsed, None, |_| panic!());
+    assert_eq!(trace.recovery.after_tool_error.input_tokens, None);
+}
+
+#[test]
 fn offered_names_count_once_per_request_and_accumulate_across_requests() {
     let mut trace = ToolTraceCounts::default();
     trace.record_offered(&[schema("read"), schema("read"), schema("find")]);
@@ -133,6 +174,8 @@ fn rejected_calls_are_offered_context_but_never_counted_as_invoked() {
     assert!(trace.invoked.is_empty());
     assert!(trace.invoked_actions.is_empty());
     assert_eq!(trace.successful_requests, requests as u64);
+    assert_eq!(trace.recovery.after_tool_error.requests, 1);
+    assert_eq!(trace.recovery.constrained_repair.requests, 0);
 }
 
 #[test]

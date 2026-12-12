@@ -363,7 +363,7 @@ pub(in crate::agent) fn session_auth_control(
         let implicit =
             selection.account_id.is_none() && (remembered.is_none() || old["implicit"] == true);
         let id = llm::chatgpt::resolve_account(
-            &config.user_dir,
+            &crate::config::paths::subscription_auth_dir(&config.user_dir)?,
             remembered
                 .or(selection.account_id.as_deref())
                 .or(backend.account_id()),

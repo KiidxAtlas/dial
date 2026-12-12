@@ -1027,36 +1027,62 @@ fn repeated_failed_edits_to_one_file_add_pressure_without_withholding_writes() {
 }
 
 #[test]
-fn eval_cells_of_one_shape_without_progress_repeat_the_advisory_per_streak() {
-    let cell = |language: &str, code: &str| json!({"language": language, "code": code});
-    // Spacing and literal values vary; the shape does not. Each third cell is one advisory.
-    let mut guard = EvalChurnGuard::default();
-    let advice: Vec<bool> = [
-        cell("py", "print(1)"),
-        cell("py", "print( 2 )  "),
-        cell("py", "print(\n3)"),
-        cell("py", "print(4)"),
-        cell("py", "print(5)"),
-        cell("py", "print(6)"),
+fn probe_churn_compares_observed_evidence_not_just_code_shape() {
+    use crate::runtime::{execution::ObservationKind, tool_output::ToolOutput};
+    let mut guard = ProbeGuard::default();
+    let mut probe = |code: &str, stdout: &str, backend: &str, checks: serde_json::Value| {
+        let call = ToolCall {
+            id: "p".into(),
+            name: "eval".into(),
+            malformed_arguments: false,
+            arguments: json!({"code":code}),
+        };
+        let output =
+            ToolOutput::structured(json!({"backend":backend,"stdout":stdout,"checks":checks}))
+                .with_observation(ObservationKind::Wait, true);
+        guard.observe(&call, &output)
+    };
+    // A repeated ordinary successful observation is not a discrepancy.
+    for _ in 0..6 {
+        assert!(probe("print(total)", "42", "python", json!([])).is_none());
+    }
+    for (index, code) in [
+        "console.log(valid(1))",
+        "console.debug( valid(1) );",
+        "console.log( valid(1) );",
     ]
     .iter()
-    .map(|args| guard.observe(args, false).is_some())
-    .collect();
-    assert_eq!(advice, [false, false, true, false, false, true]);
-    // A passing check is progress and resets the streak.
-    assert!(guard.observe(&cell("py", "print(7)"), true).is_none());
-    assert!(guard.observe(&cell("py", "print(8)"), false).is_none());
-    // A different language or shape is a different attempt.
-    let mut other = EvalChurnGuard::default();
-    other.observe(&cell("py", "x = 1"), false);
-    assert!(other.observe(&cell("js", "x = 1"), false).is_none());
-    other.observe(&cell("js", "x = 1"), false);
-    assert!(other.observe(&cell("js", "y = 1"), false).is_none());
-    // Cells without code text are not evidence of repetition.
-    assert!(guard.observe(&json!({"action": "status"}), false).is_none());
-    let mut committed = EvalChurnGuard::default();
-    committed.observe(&cell("py", "run()"), false);
-    committed.observe(&cell("py", "run()"), false);
-    committed.clear();
-    assert!(committed.observe(&cell("py", "run()"), false).is_none());
+    .enumerate()
+    {
+        assert_eq!(
+            probe(code, "false", "node", json!([])).is_some(),
+            index == 2
+        );
+    }
+    for n in 0..10 {
+        assert!(probe(&format!("print({n})"), "false", "python", json!([])).is_none());
+    }
+    for n in 0..10 {
+        assert!(probe("decode(1)", &format!("mismatch: {n}"), "python", json!([])).is_none());
+    }
+    for (code, backend) in [
+        ("a(1)", "python"),
+        ("a(1)", "quickjs"),
+        ("b(1)", "quickjs"),
+        ("b(2)", "quickjs"),
+    ] {
+        for _ in 0..2 {
+            assert!(probe(code, "false", backend, json!([])).is_none());
+        }
+    }
+    let receipt = |runtime: &str, passed: bool, sha: &str| json!([{"name":"integer precision","runtime":runtime,"passed":passed,"source":{"path":"value.json","sha256":sha.repeat(64)}}]);
+    assert!(probe("b(2)", "false", "quickjs", receipt("quickjs", true, "a")).is_none());
+    assert!(probe("read()", "", "python", receipt("python", false, "b")).is_none());
+    assert!(
+        probe("parse()", "", "node", receipt("node", true, "b"))
+            .unwrap()
+            .contains("runtime_conflict")
+    );
+    assert!(probe("read()", "", "python", receipt("python", false, "b")).is_none());
+    guard.clear();
 }

@@ -2524,6 +2524,10 @@ impl<'a> Agent<'a> {
         self.unchecked_artifacts().map(|(_, reminder)| reminder)
     }
 
+    pub(in crate::agent) fn requested_check_runtime(&self) -> Option<&'static str> {
+        requested_check_runtime(self.session.control_state()["current_instruction"].as_str()?)
+    }
+
     /// Immediate feedback for a passing Eval cell whose assertions still leave the pending
     /// artifacts without a source binding, so recovery happens before the completion gate.
     pub(in crate::agent) fn unbound_eval_check_note(&self) -> Option<String> {
@@ -2588,14 +2592,25 @@ impl<'a> Agent<'a> {
             )
         };
         let revision = self.step_checks.revision();
+        let required = self.requested_check_runtime();
+        let other_check = if let Some(target) = required {
+            self.step_checks
+                .evidence
+                .current_focused_behavior_matching(revision, |command| {
+                    runs_consumer(command, target)
+                })
+        } else {
+            self.step_checks.evidence.passing_behavioral(revision) != 0
+                || !self.current_focused_checks().is_empty()
+        };
         (self.step_checks.shell_check_passed != Some(revision)
-            && self.step_checks.evidence.passing_behavioral(revision) == 0
-            && self.current_focused_checks().is_empty()
+            && !other_check
             && (self.step_checks.effects_unknown
-                || !self
-                    .step_checks
-                    .eval_checks
-                    .covers_artifacts(&self.workspace, &paths)))
+                || !self.step_checks.eval_checks.covers_artifacts(
+                    &self.workspace,
+                    &paths,
+                    required,
+                )))
         .then_some((paths, reminder))
     }
 
@@ -2614,24 +2629,23 @@ impl<'a> Agent<'a> {
         let revision = self.step_checks.revision();
         // An Eval receipt counts only when it is bound to a file this turn changed; a passing
         // assertion about an unrelated input file is not evidence for the delivered work.
-        let eval_pass = match self.step_checks.turn.zip(self.checkpoints.as_ref()) {
-            Some((turn, checkpoints)) => {
-                let changed = checkpoints.changed_files(turn);
-                if changed.is_empty() {
-                    self.step_checks.eval_checks.current_pass(&self.workspace)
-                } else {
-                    self.step_checks
-                        .eval_checks
-                        .current_pass_for(&self.workspace, &changed)
-                }
-            }
-            None => self.step_checks.eval_checks.current_pass(&self.workspace),
-        };
+        let changed = self
+            .step_checks
+            .turn
+            .zip(self.checkpoints.as_ref())
+            .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
+            .filter(|paths| !paths.is_empty());
+        let required = self.requested_check_runtime();
+        let eval_pass = self.step_checks.eval_checks.current_pass(
+            &self.workspace,
+            changed.as_deref(),
+            required,
+        );
         let verified = self.step_checks.shell_check_passed == Some(revision)
             || self
                 .step_checks
                 .evidence
-                .current_focused_behavior_pass(revision)
+                .current_focused_behavior_matching(revision, |command| required.is_none_or(|target| runs_consumer(command, target)))
             || eval_pass
             // A capture can replace generic evidence only under an explicit, satisfied contract.
             || (self
@@ -2673,12 +2687,37 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
-    /// Changed files that a foreground shell command or Eval cell checks by asserting on them.
-    pub(in crate::agent) fn implicit_check_paths(&self, source: &str) -> Vec<String> {
-        if !asserts_on_mismatch(source) {
+    /// Eval only. Never infer a saved-file assertion from a write target, a quoted
+    /// example or a comment. Runtime check callbacks already have their own receipts.
+    pub(in crate::agent) fn implicit_check_paths(
+        &self,
+        source: &str,
+        output: &ToolOutput,
+    ) -> Vec<String> {
+        if output.execution.eval_reads.is_empty() {
+            return Vec::new();
+        }
+        static NON_CODE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?s)/\*.*?\*/|(?:#|//)[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"#).unwrap()
+        });
+        if !asserts_on_mismatch(&NON_CODE.replace_all(source, " ")) {
             return Vec::new();
         }
         self.changed_paths_named(source)
+            .into_iter()
+            .filter(|path| {
+                output.execution.eval_reads.contains_key(path)
+                    && !output
+                        .data
+                        .as_ref()
+                        .and_then(|data| data["checks"].as_array())
+                        .is_some_and(|checks| {
+                            checks.iter().any(|check| {
+                                check["source"]["path"].as_str() == Some(path.as_str())
+                            })
+                        })
+            })
+            .collect()
     }
 
     /// Whether a foreground shell command without `check:true` still checks the current state,
@@ -3189,11 +3228,10 @@ pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended comp
 /// Appended to a tool result that counted as an implicit check of the named saved outputs.
 pub(in crate::agent) fn implicit_check_note(paths: &[String]) -> String {
     if paths.is_empty() {
-        return "\n[Dial] Counted as a check of the current state: it runs tests or fails on mismatch."
-            .into();
+        return "\n[Dial] Implicit check passed; coverage not inferred.".into();
     }
     format!(
-        "\n[Dial] Counted as a check of {}: it names the saved output and fails on mismatch.",
+        "\n[Dial] Implicit check passed; names {}. Coverage not inferred.",
         paths
             .iter()
             .take(4)
@@ -3320,9 +3358,68 @@ fn write_target(prefix: &str) -> bool {
         || lead.ends_with("tee -a")
 }
 
-/// Why a zero-exit check is not counted, or `None` when it is real evidence: it only displays or
-/// lists files, or it excludes a test seen failing earlier in this turn (and not named by the
-/// request). The returned note is appended to the check's result.
+/// Only explicit, single-runtime check directives. Mentioning an implementation language,
+/// describing an earlier check or offering alternative runtimes is not such a directive.
+fn requested_check_runtime(instruction: &str) -> Option<&'static str> {
+    static DIRECTIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?im)(?:^|[.!?;,]|\b(?:and|must)\b)\s*(?:please\s+)?",
+            r"(?:check|verify|validate|test|run|execute)\s+",
+            r"(?:(?:the\s+)?(?:saved\s+)?(?:it|file|artifact|output|result|solution|tests?)\s+)?",
+            r"(?:with|in|on|using|under|against)\s+`?(python3?|node(?:\.js)?|quickjs|bun|deno)\b`?",
+            r"(?:\s+3(?:\.\d+)*)?(?:\s+(?:or|and)\s+`?(python3?|node(?:\.js)?|quickjs|bun|deno)\b)?",
+        ))
+        .unwrap()
+    });
+    let mut directives = DIRECTIVE.captures_iter(instruction);
+    let first = directives.next()?;
+    if first.get(2).is_some() || directives.next().is_some() {
+        return None;
+    }
+    runtime_name(&first[1].to_ascii_lowercase())
+}
+
+fn runtime_name(program: &str) -> Option<&'static str> {
+    match program {
+        "python" | "python3" | "pytest" => Some("python"),
+        name if name
+            .strip_prefix("python3.")
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            Some("python")
+        }
+        "node" | "nodejs" | "node.js" => Some("node"),
+        "bun" => Some("bun"),
+        "deno" => Some("deno"),
+        "quickjs" | "qjs" => Some("quickjs"),
+        _ => None,
+    }
+}
+
+// A chain may probe one interpreter but run its assertions in another, or skip a
+// fallback entirely. Don't attribute its combined status to either consumer.
+fn command_runtime(command: &str) -> Option<&'static str> {
+    let mut runtimes = crate::agent::safety::approval::top_level_segments(command)
+        .unwrap_or_else(|| vec![command])
+        .into_iter()
+        .filter_map(verify::targets::program)
+        .filter_map(runtime_name);
+    let first = runtimes.next()?;
+    runtimes.all(|runtime| runtime == first).then_some(first)
+}
+
+fn runs_consumer(command: &str, target: &str) -> bool {
+    command_runtime(command) == Some(target)
+}
+
+pub(in crate::agent) fn surrogate_note(actual: &str, target: &str) -> String {
+    format!(
+        "\n[Dial check] {actual} is not {target}. Isolate runtime differences on the same input. Check the saved artifact with {target} or report the gap."
+    )
+}
+
+/// Exclude display-only commands, known surrogate runtimes and commands excluding tests that
+/// failed earlier in this turn (unless named by the request). Append the reason to the result.
 pub(in crate::agent) fn uncounted_pass_note(
     command: &str,
     failed_tests: &std::collections::BTreeSet<String>,
@@ -3330,6 +3427,16 @@ pub(in crate::agent) fn uncounted_pass_note(
 ) -> Option<String> {
     if display_only(command) {
         return Some(DISPLAY_ONLY_CHECK.to_owned());
+    }
+    if let Some(target) = requested_check_runtime(instruction) {
+        let Some(actual) = command_runtime(command) else {
+            return Some(format!(
+                "\n[Dial check] Cannot attribute this result to {target}. Check the saved artifact directly with {target} or report the gap."
+            ));
+        };
+        if actual != target {
+            return Some(surrogate_note(actual, target));
+        }
     }
     let excluded: Vec<String> = excluded_tests(command)
         .into_iter()
@@ -3600,7 +3707,7 @@ pub(in crate::agent) fn self_confirming_values(
 /// Told once, in an unattended run, when the only passing check is self-confirming.
 pub(in crate::agent) fn self_confirming_reason(values: &[String]) -> String {
     format!(
-        "The passing check only tests for specific values ({}); it does not independently establish correctness. Before finishing, compare the deliverable with independent evidence: the input itself, the task's own examples or tests, a worked case, or a second method. If the request asks for all qualifying results, independently enumerate candidates and compare the full set to the saved output. If correctness is already established, finish again.",
+        "Specific values ({}) matched. Unless already established, compare against independent evidence from inputs, examples, tests or a second method. For exhaustive requests, enumerate candidates and compare the full set with the saved result.",
         values.join(", ")
     )
 }
@@ -3609,7 +3716,7 @@ pub(in crate::agent) fn self_confirming_reason(values: &[String]) -> String {
 /// so the model can run an independent check right away instead of spending a completion bounce.
 pub(in crate::agent) fn self_confirming_tool_note(values: &[String]) -> String {
     format!(
-        "\n[Dial check] Warning: this check only tests for specific values ({}); it does not independently prove correctness or completeness. Before finishing, verify independently against the input or enumerate all candidates with code.",
+        "\n[Dial check] Matched literals ({}); their independence is unknown.",
         values.join(", ")
     )
 }
@@ -3698,7 +3805,7 @@ pub(in crate::agent) fn unread_input_reason(inputs: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "The passing check never reads {list}, which the request names, so it only confirms what this run already assumed about the input. Before finishing, open a few raw records and state which field or position carries each requested value (the same word elsewhere in a record is not that field). Then recompute at least one delivered value from the input by reading only that field, and compare it with the saved deliverable in a check:true command. If this is already established, finish again."
+        "The check never reads {list} directly by name. Unless already covered, identify the relevant fields in raw records and compare a value recomputed from them against the saved result with check:true."
     )
 }
 

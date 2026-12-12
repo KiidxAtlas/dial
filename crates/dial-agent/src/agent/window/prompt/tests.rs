@@ -203,6 +203,9 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
             policy.contains("calls with known arguments in one response"),
             !one_call
         );
+        assert!(policy.contains("preserve exit status"));
+        assert_eq!(policy.contains("Batch independent probes"), !one_call);
+        assert_eq!(policy.contains("Wait for results that decide"), !one_call);
     }
 }
 
@@ -266,8 +269,36 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             let policy = messages[0]["content"].as_str().unwrap();
             assert_eq!(policy.matches(grounding).count(), 1, "{policy}");
             assert!(policy.contains("sample only as needed"), "{policy}");
+            assert!(policy.contains("Identify fields from real records"));
+            assert_eq!(
+                policy.matches("independently derived expectations").count(),
+                1
+            );
+            assert_eq!(policy.matches("plausible rules disagree").count(), 1);
+            assert!(policy.contains("near miss"));
+            let choice = policy
+                .find("Choose the best solution for the constraints")
+                .unwrap();
+            assert!(policy.find("requirements and input structure").unwrap() < choice);
+            assert!(choice < policy.find(artifact).unwrap());
+            assert!(
+                policy.contains("correctness, robustness, maintainability, performance and scope")
+            );
+            assert!(policy.contains("Cut wasted work, not quality"));
+            assert!(policy.contains("not just structure"));
+            assert!(policy.contains("When practical, compute"));
+            for shortcut in [
+                "simplest solution",
+                "shortest supported path",
+                "cheapest solution",
+                "always recheck",
+            ] {
+                assert!(!policy.to_lowercase().contains(shortcut));
+            }
+            assert!(policy.contains("vary one condition of a valid case"));
             assert!(policy.find(grounding).unwrap() < policy.find(artifact).unwrap());
-            assert!(policy.contains("Read before editing; reuse numbered lines"));
+            assert!(policy.contains("Read before editing"));
+            assert!(policy.contains("Reuse complete numbered rows"));
             assert!(policy.contains("none of this guidance widens your permissions"));
             for messages in [
                 build(Some("OPERATOR POLICY".into()), false),
@@ -318,10 +349,11 @@ fn supported_target_guidance_is_carried_by_every_focused_profile() {
         for phrase in [
             "instead of asking",
             "narrowest useful check first",
-            "smallest discriminating check",
+            "Target material gaps",
             "materially changes correctness, scope or authorization",
             "change course on contradictory evidence",
-            "Test a plausible candidate with a cheap, reversible check before reconsidering",
+            "Diagnose failures before retrying",
+            "supported, reversible choices",
         ] {
             assert!(guidance.contains(phrase), "lean={lean} lost {phrase:?}");
         }
@@ -385,7 +417,7 @@ fn response_format_guidance_applies_to_all_prompt_profiles() {
             "for an exact reply send only that",
             "failed/unverified check or safety gap",
             "Lead with the answer or change",
-            "A sentence or two usually suffices",
+            "Cite evidence (path:line), checks and gaps",
         ] {
             assert!(
                 guidance.contains(phrase),

@@ -135,6 +135,10 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     policy.push_str(DECISION_BOUNDARY);
     // Each optional rule names its tools; it appears only when all of them are offered.
     let mut optional: Vec<&str> = [
+        (
+            &["bash"][..],
+            "Checks: preserve exit status (`output`, not `| tail`).",
+        ),
         (&["skill"][..], SKILL_RULE),
         (&["checkpoint"], CHECKPOINT_RULE),
         (&["codebase_memory"], PROJECT_MAP_RULE),
@@ -187,7 +191,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         rules.push_str(TODO_RULE);
     }
     rules.push_str(if compact {
-        "\n- Ordinary edit: locate the target, change it, check it. No separate plan. Update affected callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first. Broaden for affected interfaces, risks or gates."
+        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first. Broaden for affected interfaces, risks or gates."
     } else {
         CHANGE_RULES
     });

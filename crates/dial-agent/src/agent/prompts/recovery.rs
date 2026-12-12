@@ -164,10 +164,16 @@ pub(crate) fn missing_program(
     eval_language: impl FnOnce() -> Option<&'static str>,
 ) -> String {
     let base = name.rsplit('/').next().unwrap_or(name);
-    let substitute = if base == "python" || base.starts_with("python3") {
+    let substitute = if matches!(base, "python" | "python3" | "python.exe" | "python3.exe")
+        || base
+            .strip_prefix("python3.")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
         match eval_language() {
-            Some("py") => " Offered `eval` (language `py`) can run in-process checks; shell packages may differ.",
-            Some("js") => " Offered `eval` (language `js`) can check language-independent logic, not Python semantics.",
+            Some("py") => return format!(
+                "\n<dial-notice kind=\"missing_program\">`{name}` missing in this shell. Prefer offered `eval` language=py for equivalent checks: use Python on saved bytes, bind dial.check to dial.read. Versions/packages may differ; rerun any required shell check or report it unverified.</dial-notice>"
+            ),
+            Some("js") => " No Python eval resolved. Offered `eval` (language `js`) checks only portable logic; don't change the solution for JS-only discrepancies." ,
             _ => " No launcher-backed eval is offered; loading a schema won't install Python. Report alternatives as partial coverage.",
         }.to_owned()
     } else {

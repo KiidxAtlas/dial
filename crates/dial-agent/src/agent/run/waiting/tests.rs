@@ -262,11 +262,35 @@ fn deadline_stops_suspension_without_marking_running_work_complete() {
 }
 
 #[test]
+fn attended_wait_returns_control_once_without_excusing_unfinished_work() {
+    with_agent("", |agent| {
+        let (_, release) = pending_cell(agent, "finished");
+        agent.modes.launch.unattended = false;
+        agent.background_job_wait = Duration::from_millis(100);
+        let mut ui = ReleaseOnWait {
+            release: None,
+            waits: 0,
+            input: false,
+        };
+        assert!(agent.wait_for_background_event(&mut ui).unwrap());
+        let notices = std::mem::take(&mut agent.background_notices);
+        assert!(
+            notices.iter().any(|n| n.contains("action=output")),
+            "{notices:?}"
+        );
+        assert_eq!(agent.completion_blocking_background_jobs().len(), 1);
+        assert!(!agent.wait_for_background_event(&mut ui).unwrap());
+        assert_eq!(ui.waits, 1);
+        release.send(()).unwrap();
+    });
+}
+
+#[test]
 fn unattended_wait_is_bounded_and_not_repeated_for_a_job_that_keeps_running() {
     with_agent("", |agent| {
         let (_name, release) = pending_cell(agent, "service stopped");
         agent.modes.launch.unattended = true;
-        agent.unattended_job_wait = Duration::from_millis(200);
+        agent.background_job_wait = Duration::from_millis(200);
         let mut ui = ReleaseOnWait {
             release: None,
             waits: 0,
@@ -303,7 +327,7 @@ fn unattended_wait_is_bounded_and_not_repeated_for_a_job_that_keeps_running() {
 fn unattended_run_reports_an_explicitly_backgrounded_job_without_waiting_for_it() {
     with_agent("", |agent| {
         agent.modes.launch.unattended = true;
-        agent.unattended_job_wait = Duration::from_secs(30);
+        agent.background_job_wait = Duration::from_secs(30);
         let mut ui = ReleaseOnWait {
             release: None,
             waits: 0,

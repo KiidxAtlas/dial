@@ -60,9 +60,27 @@ pub(in crate::agent) enum Rung {
 pub(in crate::agent) struct ProgressLedger {
     since_progress: std::collections::BTreeMap<Setback, u32>,
     rounds_without_evidence: u32,
+    withheld: Option<[u8; 32]>,
+    mixed: bool,
+    previous_withheld: Option<[u8; 32]>,
 }
 
 impl ProgressLedger {
+    /// Only controller-confirmed identical retry barriers count. A sibling doing anything
+    /// else (including a real failed check) disqualifies the entire round.
+    pub(in crate::agent) fn observe_barrier(&mut self, key: Option<[u8; 32]>) {
+        self.mixed |= key.is_none() || (self.withheld.is_some() && self.withheld != key);
+        self.withheld = key;
+    }
+
+    pub(in crate::agent) fn repeated_barrier(&mut self, stalled: bool) -> bool {
+        let mixed = std::mem::take(&mut self.mixed);
+        let key = self.withheld.take().filter(|_| stalled && !mixed);
+        let repeated = key.is_some() && self.previous_withheld == key;
+        self.previous_withheld = key;
+        repeated
+    }
+
     /// Productive execution repays the debt; bookkeeping alone never calls this.
     pub(in crate::agent) fn progressed(&mut self) {
         self.since_progress.clear();

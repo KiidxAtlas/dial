@@ -7,6 +7,21 @@ use std::collections::{BTreeMap, VecDeque};
 
 const LIMIT: usize = 32;
 
+/// The JavaScript language selector does not distinguish Node from QuickJS. Use only
+/// the host's backend, never the cell's returned value or the requested language.
+pub(in crate::agent) fn backend(output: &ToolOutput) -> &'static str {
+    match output
+        .data
+        .as_ref()
+        .and_then(|data| data["backend"].as_str())
+    {
+        Some("python") => "python",
+        Some("node") => "node",
+        Some("quickjs") => "quickjs",
+        _ => "unknown",
+    }
+}
+
 struct Receipt {
     runtime: String,
     name: String,
@@ -46,9 +61,23 @@ pub(in crate::agent) struct History {
     omitted: usize,
     /// Trailing source-bound receipts from one successful cell since the latest launch failure.
     recovery_receipts: usize,
+    last_substitute: Option<(&'static str, &'static str)>,
 }
 
 impl History {
+    /// Explain a fallback once, even when several diagnostic checks run in it.
+    pub(in crate::agent) fn substitute_notice(
+        &mut self,
+        backend: &'static str,
+        target: Option<&'static str>,
+    ) -> Option<String> {
+        let pair = target.map(|target| (backend, target));
+        if std::mem::replace(&mut self.last_substitute, pair) == pair {
+            return None;
+        }
+        Some(super::checks::surrogate_note(backend, target?))
+    }
+
     pub(in crate::agent) fn forget_recovery(&mut self) {
         self.recovery_receipts = 0;
     }
@@ -103,8 +132,8 @@ impl History {
         counts
     }
 
-    /// Receipts for a clean Eval cell that asserted on the saved bytes of `paths` without
-    /// binding `dial.check` to them: the cell ran to completion, so every assertion held.
+    /// Infer only a local observation: a clean cell contained an assertion and read these
+    /// saved bytes. This doesn't prove control flow, predicate dependencies or semantics.
     /// Returns how many receipts were recorded. `explicit_passed` keeps the cell's own
     /// source-bound receipts in the same recovery set.
     pub(in crate::agent) fn observe_implicit(
@@ -124,22 +153,25 @@ impl History {
         {
             return 0;
         }
-        let runtime = match args["language"].as_str() {
-            Some("py" | "python") => "python",
-            _ => "node",
-        };
+        let runtime = backend(output);
         let mut bound = 0;
         for path in paths.iter().take(LIMIT) {
+            let Some(read_sha) = output.execution.eval_reads.get(path) else {
+                continue;
+            };
             let Some(sha256) = eval::check_source_digest(workspace, path) else {
                 continue;
             };
+            if &sha256 != read_sha {
+                continue;
+            }
             if self.recent.len() == LIMIT {
                 self.recent.pop_front();
                 self.omitted += 1;
             }
             self.recent.push_back(Receipt {
                 runtime: runtime.into(),
-                name: "implicit assertion".into(),
+                name: "implicit assertion (read observed; coverage unknown)".into(),
                 passed: true,
                 path: path.clone(),
                 sha256,
@@ -163,6 +195,7 @@ impl History {
         &self,
         workspace: &Workspace,
         paths: &[String],
+        required: Option<&str>,
     ) -> bool {
         if paths.is_empty() || paths.len() > self.recovery_receipts {
             return false;
@@ -176,33 +209,30 @@ impl History {
                 .filter(|r| &r.path == path)
                 .peekable();
             receipts.peek().is_some()
-                && eval::check_source_digest(workspace, path)
-                    .is_some_and(|sha| receipts.all(|r| r.passed && r.sha256 == sha))
+                && eval::check_source_digest(workspace, path).is_some_and(|sha| {
+                    receipts.all(|r| {
+                        r.passed
+                            && r.sha256 == sha
+                            && required.is_none_or(|target| target == r.runtime)
+                    })
+                })
         })
     }
 
-    /// Some source's most recent Eval receipt passed and still matches that file's current bytes.
-    pub(in crate::agent) fn current_pass(&self, workspace: &Workspace) -> bool {
-        let mut seen = std::collections::BTreeSet::new();
-        self.recent.iter().rev().any(|r| {
-            seen.insert(r.path.as_str())
-                && r.passed
-                && eval::check_source_digest(workspace, &r.path).is_some_and(|sha| sha == r.sha256)
-        })
-    }
-
-    /// Like [`Self::current_pass`], restricted to receipts bound to one of `paths`: a passing
-    /// assertion about an unrelated input says nothing about the files this turn changed.
-    pub(in crate::agent) fn current_pass_for(
+    /// Latest receipt per source in the requested runtime, restricted to changed paths
+    /// when known. A later diagnostic in another runtime cannot supersede that verdict.
+    pub(in crate::agent) fn current_pass(
         &self,
         workspace: &Workspace,
-        paths: &[String],
+        paths: Option<&[String]>,
+        required: Option<&str>,
     ) -> bool {
         let mut seen = std::collections::BTreeSet::new();
         self.recent.iter().rev().any(|r| {
-            seen.insert(r.path.as_str())
+            required.is_none_or(|target| target == r.runtime)
+                && seen.insert(r.path.as_str())
                 && r.passed
-                && paths.iter().any(|path| path == &r.path)
+                && paths.is_none_or(|paths| paths.contains(&r.path))
                 && eval::check_source_digest(workspace, &r.path).is_some_and(|sha| sha == r.sha256)
         })
     }

@@ -376,17 +376,17 @@ record permits retrieval again. This is exact-record admission, not semantic mer
 ambient byte budget. Automatic semantic/Hindsight recall also admits facts against the latest user
 subject, not arbitrary words from prior assistant discussion; explicit recall remains broad.
 
-With efficiency enabled, foreground and worker requests also replace newly encountered large,
-exact repeats of successful read-only tool results with short artifact pointers before context
-pressure. Tool name, parsed arguments and output text must all match; the earlier full result
-and already-sent prefix stay unchanged. Each pointer retains that call's own archived output
-and states that it is not a fresh verification claim. This is deterministic context hygiene,
-not a model-generated summary or a skipped execution: no extra model request is made and the
-session archive remains intact. Errors, uncertain effects, mutations, images, opaque provider
-replay, explicit artifact retrievals and small outputs are excluded. Resource-tagged reads keep
-their existing supersession policy. New pointers are disabled for preserved-thinking models
-and hermetic foreground requests; existing pointers stay byte-stable across routing/settings
-changes. This does not deduplicate semantically similar results or summarize unique evidence.
+With efficiency enabled, foreground and worker requests can replace a new repeat of a successful
+read-only call (at least 1 KiB) with its own artifact pointer. Tool, parsed arguments and output
+must match; reads also need the same stamped path, source digest and range. For same-length grep
+pages, byte-identical numbered rows in the same positions may instead be folded, retaining new
+file witnesses, changed rows, coverage and continuation. The original result and sent prefix stay
+unchanged. No execution is skipped, no model request added and no verification credit inferred.
+Errors, ambiguous IDs, partial execution records, mutations, explicit refreshes and artifact reads,
+media and opaque replay are excluded. Preserved-thinking models and hermetic foreground requests
+admit no new pointers. A changed call, result or anchor invalidates its projection. If compaction
+removes the anchor, read witnesses and row deltas revert to full output; standalone exact-repeat
+pointers remain retrievable. Pressure pruning is a separate policy.
 
 Ordinary coding tasks no longer carry unrelated `web_search`/`web_fetch` schemas. Explicit web
 research or URL intent routes the relevant tools locally before inference; missing matches remain
@@ -515,8 +515,11 @@ prints (`echo 'assert'`, `printf 'cargo test'`) and `console.assert` do not coun
 does Dial's automatic parse or compile check of a changed file (`python AST:`, `cargo check:`),
 nor a build, lint or type-check run, which shows the code loads but not that it does what was
 asked. Pure lookups owe no post-edit check; diagnostic wording does not waive the gate after an
-effect. Any passing check, explicit or implicit, clears an earlier validation command that
-exited 127.
+effect. A passing shell check or current Eval evidence covering the changed files can resolve an
+earlier validation launch gap (exit 127). For recognized explicit requests such as “Test with
+Python”, a different Eval backend cannot substitute. Shell credit for that consumer requires a
+direct, unambiguous interpreter (Python, Node, QuickJS, Bun or Deno). Mixed-runtime chains may
+skip a branch; run the consumer check separately. Dial does not inspect arbitrary wrapper scripts.
 
 Missing evidence with no failing check does not by itself end a turn `incomplete`. After the one
 verification reminder, or at a stop boundary where no reminder can follow, the completion is
@@ -722,7 +725,9 @@ foreground check, asserting eval cell or fresh passing `verify` run clears the c
 loading a checker, a skipped check or a successful status observation does not. Custom shell
 checks declare `check: true` and must preserve nonzero failure statuses.
 
-Eval cells that repeat one code shape three times in a row, with no passing check or committed source change in between, get an advisory note at each third repeat, as edited files do. Whitespace and digit values do not change the shape, so `print(1)` and `print( 2 )` count as one attempt. A failing cell counts as no progress; a passing eval callback, a passing check or a committed change resets the streak. Nothing is refused. Three failed `edit` or `write` calls to one file that commit nothing also raise the rewrite-pressure signal for the experimental adaptive output-effort setting (`experimental.adaptive_output_effort`, Anthropic reasoning models only); they add no checkpoint and withhold no write.
+With reliability enabled, three consecutive completed Eval or shell probes showing the same discrepancy get one advisory per streak, even if the tool succeeded. Dial compares bounded fingerprints of inputs and results, ignoring some presentation changes. Changed observations, edits and other intervening tools break the streak. Opposite results on the same named assertion and saved bytes in adjacent Eval backends prompt a comparison of harnesses and runtime semantics, not a diagnosis. Neither signal blocks execution or earns verification credit.
+
+Three failed `edit` or `write` calls to one file that commit nothing also raise the rewrite-pressure signal for the experimental adaptive output-effort setting (`experimental.adaptive_output_effort`, Anthropic reasoning models only); they add no checkpoint and withhold no write.
 
 A repeated routine nonzero `bash` exit (the process ran to completion, output is complete, no paths were committed) gets one compact recovery line with its streak count, not the full state block. Uncertain effects, committed work and partial capture keep the full report.
 On repeated correctable failures, Dial asks the model to compare the diagnostics and, if the same problem remains unexplained, make an observation that distinguishes possible causes. The streak counts failures by tool and kind; it does not establish a common cause. The nudge changes neither retry admission nor permission boundaries.
@@ -1073,6 +1078,11 @@ is not rolled back by a later failure.
 An executed failed tool result immediately arms an execution-side **failed-operation retry barrier** in
 the shared parent/worker engine. The same tool with the same normalized arguments is refused
 before execution; changing a call ID, intent annotation or bash timeout does not evade it.
+For a completed nonzero shell exit, changing output focus or re-quoting literal arguments
+in a simple `&&` chain does not change the failed operation. This comparison does not
+grant approval or check credit. Similar missing-program or scratch diagnostics on different
+commands guide recovery without blocking those commands. SQLite reads track sidecars;
+a WAL preflight refusal tracks the log itself. A refusal is not another failed execution.
 Corrected arguments and different diagnostic calls remain available. Todo updates, compaction
 and automatic/directed continuation do not release this barrier, and neither do successful reads,
 with one exception: a successful `read` of a file that a failed `edit` or `write` targeted
@@ -1540,6 +1550,13 @@ unassessed deliverable coverage versus explicitly open obligations, current/stal
 missing/observed/not-required pixels, and effects outside checkpoints. Baseline and latest check
 observations remain separate. Passing checks establish what ran, not independent proof of all
 requirements. A simple answer needs no todo list and is not forced into verification ceremony.
+
+Write receipts identify the saved revision. For supported data files, `saved_structure` reports
+`bytes_match` when read-back succeeds and `scope: structure_only`: `valid` requires both a matching
+revision and a successful format check, not correct values. The completion ledger lists known
+parse/compile-only passes in `checks.passing_syntax_only_checks`, a subset of `passing_checks`.
+Other passes are not automatically behavioral. Check the actual result against the requirements,
+independently derived expectations, and relevant boundaries or exclusions.
 
 Accepted `completed` reports never close execution steps: open steps refuse completion on every route.
 Optional follow-ups stay open and are disclosed in the report/evidence. Missing

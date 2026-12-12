@@ -193,7 +193,6 @@ impl Agent<'_> {
             }
             state["current_instruction"] = json!(user_text);
         }
-        state["turn_outcome"] = Value::Null;
         state["steering_active"] = json!(false);
         self.session.set_control_state(state)?;
         if origin == TurnOrigin::User {

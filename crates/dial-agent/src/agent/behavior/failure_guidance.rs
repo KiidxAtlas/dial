@@ -114,6 +114,7 @@ impl<'a> Advisory<'a> {
             "category": bounded(self.category, 128),
             "source_call_id": bounded(self.source_call_id, 256),
             "evidence_ref": self.evidence_ref,
+            "recovery": output.recovery(),
             "required_observation": bounded(self.required_observation, 2048),
             "candidates": self.candidates.iter().take(3).collect::<Vec<_>>(),
         });
@@ -201,6 +202,7 @@ pub(in crate::agent) fn report(
     };
     let commits = match recovery.committed_paths {
         n if n > 0 => format!("{n} committed path(s); preserve them. "),
+        _ if recovery.effects == Effects::None => String::new(),
         _ if recovery.retry == Retry::AfterCorrection && recovery.status != ToolStatus::Skipped => {
             NO_COMMITS.into()
         }
@@ -445,10 +447,17 @@ pub(in crate::agent) fn missing_program_recovery(
         return None;
     }
     let process = output.execution.process.as_ref()?;
-    if !process.started || process.exit_code != Some(127) || !process.output_complete {
+    if !process.completed_failure() || process.exit_code != Some(127) {
         return None;
     }
-    let program = output.text.lines().find_map(|line| {
+    Some(policy::missing_program(
+        &missing_program(&output.text)?,
+        eval_language,
+    ))
+}
+
+fn missing_program(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
         let line = line.trim();
         // bash `NAME: command not found`, zsh `command not found: NAME`, dash `sh: 1: NAME: not found`.
         let name = match line.strip_suffix(": command not found") {
@@ -467,8 +476,54 @@ pub(in crate::agent) fn missing_program_recovery(
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._+-/".contains(c));
         valid.then(|| name.to_owned())
-    })?;
-    Some(policy::missing_program(&program, eval_language))
+    })
+}
+
+/// Diagnostic equivalence is advisory only. Scope evidence to the same execution
+/// context and hash subjects rather than retaining additional paths or scripts.
+pub(in crate::agent) fn obstacle(
+    root: &std::path::Path,
+    call: &ToolCall,
+    output: &ToolOutput,
+) -> Option<([u8; 32], &'static str)> {
+    use sha2::{Digest, Sha256};
+    let args = &call.arguments;
+    let (subject, pivot) = match call.name.as_str() {
+        "bash" => {
+            let process = output.execution.process.as_ref()?;
+            if !process.completed_failure() {
+                return None;
+            }
+            if process.exit_code == Some(127) {
+                let program = missing_program(&output.text)?;
+                (
+                    program,
+                    "Same obstacle: changing arguments cannot supply a missing executable. Use an available equivalent for inspection; keep required checks unverified until run.",
+                )
+            } else {
+                (
+                    crate::tools::exec::shell::scratch_obstacle(root, &output.text)?,
+                    "Same obstacle: changing only a scratch filename may not help. Check both operands; for temporary output use \"$TMPDIR\".",
+                )
+            }
+        }
+        "eval" => {
+            let error = output.data.as_ref()?["error"].as_str()?;
+            (
+                crate::tools::exec::shell::scratch_obstacle(root, error)?,
+                "Same obstacle: inspect earlier effects; use the runtime's TMPDIR for temporary output, not another hard-coded path.",
+            )
+        }
+        _ => return None,
+    };
+    let scope = json!([
+        call.name,
+        args["cwd"],
+        args["session"],
+        args["language"],
+        subject
+    ]);
+    Some((Sha256::digest(scope.to_string()).into(), pivot))
 }
 
 /// Command-shape facts a model routinely misreads, for `bash`, `browser` and `eval` results: a

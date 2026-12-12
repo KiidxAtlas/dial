@@ -410,6 +410,13 @@ impl Agent<'_> {
                 },
             )
         };
+        self.metrics.tool_trace.generation(
+            repairing,
+            std::mem::take(&mut engine.after_tool_error),
+            review_started.elapsed(),
+            result.as_ref().ok(),
+            |reply| backend.reply_cost(reply),
+        );
         if let Some(stream) = streamed.as_mut() {
             stream.end_reply();
         }

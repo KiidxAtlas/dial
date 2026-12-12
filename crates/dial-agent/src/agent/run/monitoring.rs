@@ -2,7 +2,7 @@
 use crate::agent::run::turn_draft::TurnOrigin;
 use crate::agent::*;
 
-const POLL: Duration = Duration::from_secs(1);
+const POLL: Duration = Duration::from_millis(250);
 const COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_WAKES: u8 = 8;
 const MAX_PENDING: usize = 8;

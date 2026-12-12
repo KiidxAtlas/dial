@@ -217,6 +217,7 @@ impl<'a> Agent<'a> {
             .cloned();
         control["completion_evidence"] = Value::Null;
         control["turn_summary"] = Value::Null;
+        control["turn_outcome"] = Value::Null;
         control["reliability"] = json!({
             "stats":crate::reliability::Stats::default(),
             "verification":"no checks recorded this turn",

@@ -154,6 +154,7 @@ fn durable_run_receipts_survive_restart_without_replaying_or_inheriting_outcomes
 
     assert!(session.settle_run(terminal("different run")).is_err());
     session.settle_run(terminal(&first)).unwrap();
+    assert_eq!(session.control_state()["turn_outcome"], "incomplete");
     let before = fs::read(&path).unwrap();
     assert!(session.settle_run(terminal(&first)).is_err());
     let receipt = Session::read(&path).unwrap().latest_run().unwrap();
@@ -171,6 +172,9 @@ fn durable_run_receipts_survive_restart_without_replaying_or_inheriting_outcomes
     assert_ne!(next, first);
     drop(session);
     let mut session = Session::open(&path).unwrap();
+    let control = session.control_state();
+    assert!(control["turn_summary"].is_null());
+    assert!(control["turn_outcome"].is_null());
     let receipt = session.latest_run().unwrap();
     assert_eq!(receipt.run_id, next);
     assert!(receipt.terminal.is_none());

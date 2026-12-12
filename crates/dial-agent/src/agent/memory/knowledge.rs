@@ -219,6 +219,22 @@ impl<'a> Agent<'a> {
         let config = self.config;
         let parent = self.interrupt.clone();
         let input = &*message;
+        let runtime = &self.omni_runtime;
+        let managed = llm::decision::runtime::managed(config);
+        if managed {
+            let ready =
+                blocking_with_heartbeat(ui, || runtime.prepare(config, &parent)).and_then(|r| r);
+            if let Err(error) = ready {
+                if !parent.load(Ordering::SeqCst) {
+                    let summary =
+                        "Offline · check llama.cpp and run `dial omni install`, then retry";
+                    ui.omni_activity(summary);
+                    message["dial_omni"] = json!(summary);
+                    ui.diagnostic(&format!("Omni startup failed: {error:#}"));
+                }
+                return None;
+            }
+        }
         let result = thread::scope(|scope| -> Result<_> {
             let (tx, rx) = mpsc::sync_channel(1);
             scope.spawn(move || {
@@ -266,9 +282,13 @@ impl<'a> Agent<'a> {
                 "project" => "project sources",
                 _ => "no extra context suggested",
             },
-            Err(_) => "unavailable · continuing without advice",
+            Err(_) if managed => {
+                "unavailable · check the model on port 8080 with `dial omni check`"
+            }
+            Err(_) => "unavailable · check the configured server with `dial omni check`",
         };
-        let summary = format!("{purpose}: {outcome}");
+        let status = if result.is_ok() { "Online · " } else { "" };
+        let summary = format!("{status}{purpose}: {outcome}");
         ui.omni_activity(&summary);
         message["dial_omni"] = json!(summary);
         match result {
@@ -293,7 +313,7 @@ impl<'a> Agent<'a> {
     }
 
     pub fn laya_status(&mut self, _probe: bool, _start: bool, _ui: &mut dyn Ui) -> Result<String> {
-        Ok("Laya is retired. Run `dial omni install`, then `dial omni start` in a separate terminal. Verify with `dial omni check` and select Omni for the decision role. Laya checkpoints are not used.\n".into())
+        Ok("Laya is retired. Run `dial omni install` and select Omni for the decision role. Dial starts it on first use. Laya checkpoints are not used.\n".into())
     }
 
     pub(in crate::agent) fn codebase_context(

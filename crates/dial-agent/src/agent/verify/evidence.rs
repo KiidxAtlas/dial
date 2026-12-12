@@ -39,6 +39,12 @@ impl Observation {
     fn current(&self, revision: Revision) -> bool {
         !self.invalidated && self.validated_revision.unwrap_or(self.revision) == revision
     }
+
+    fn syntax_only(&self) -> bool {
+        self.call_id
+            .strip_prefix(FOCUSED_CHECK_CALL)
+            .is_some_and(is_syntax_only_check)
+    }
 }
 
 /// Controller-run history of one registered reproduction. Model `bash` runs of the same text are
@@ -539,12 +545,20 @@ impl Ledger {
     /// declared-check receipt; conventional runner names alone can inform diagnostics but cannot
     /// satisfy unattended verification.
     pub fn current_focused_behavior_pass(&self, revision: Revision) -> bool {
-        self.latest.values().any(|o| {
-            o.call_id
-                .strip_prefix(FOCUSED_CHECK_CALL)
-                .is_some_and(|name| !is_syntax_only_check(name))
+        self.current_focused_behavior_matching(revision, |_| true)
+    }
+
+    pub fn current_focused_behavior_matching(
+        &self,
+        revision: Revision,
+        matches: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.latest.iter().any(|(command, o)| {
+            o.call_id.starts_with(FOCUSED_CHECK_CALL)
+                && !o.syntax_only()
                 && o.current(revision)
                 && o.status == CheckStatus::Passed
+                && matches(command)
         })
     }
     pub fn snapshot(&self, revision: Revision) -> serde_json::Value {
@@ -568,6 +582,7 @@ impl Ledger {
             "revision": revision,
             "current_checks": current.len(),
             "passing_checks": current.iter().filter(|o| o.status == CheckStatus::Passed).count(),
+            "passing_syntax_only_checks": current.iter().filter(|o| o.status == CheckStatus::Passed && o.syntax_only()).count(),
             "stale_checks": self.latest.len() - current.len(),
             "passing_behavioral_checks": self.passing_behavioral(revision),
             "reproductions": reproductions,

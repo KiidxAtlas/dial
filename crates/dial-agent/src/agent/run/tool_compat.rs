@@ -369,6 +369,21 @@ fn normalize_in_place(name: &str, schema: &Value, args: &mut Value, public_route
             *language = Value::from(canonical);
         }
     }
+    // A literal path array is an unambiguous batch. Never split a string (filenames
+    // may contain commas), merge conflicting requests or bypass normal admission.
+    if name == "read"
+        && effective_schema["properties"]["path"]["type"] == "string"
+        && effective_schema["properties"]["paths"]["type"] == "array"
+        && effective_schema["properties"]["paths"]["items"]["type"] == "string"
+        && let Some(object) = args.as_object_mut()
+        && !has_non_null(object, "paths")
+        && let Some(paths) = object.get("path").and_then(Value::as_array)
+        && !paths.is_empty()
+        && paths.iter().all(Value::is_string)
+        && let Some(batch) = object.remove("path")
+    {
+        object.insert("paths".into(), batch);
+    }
     // Convert `read` `{start_line/offset, end_line/endLine}` into `{offset, limit}` when unambiguous.
     if name == "read"
         && let Some(object) = args.as_object_mut()
@@ -651,7 +666,41 @@ fn scalar_kind(kind: &Value) -> Option<&str> {
         .filter(|k| matches!(*k, "number" | "integer" | "boolean"))
 }
 
+/// Never round through floating point: only a literal all-zero fraction is redundant.
+fn integer_text(text: &str) -> Option<Value> {
+    let text = text.trim();
+    let digits = match text.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => text,
+    };
+    digits
+        .parse::<i64>()
+        .ok()
+        .map(Value::from)
+        .or_else(|| digits.parse::<u64>().ok().map(Value::from))
+}
+
 fn normalize_scalars(schema: &Value, value: &mut Value, public_route: bool) {
+    // A single complete closed record needs only its array brackets. Never reinterpret a
+    // dictionary as a batch or combine this with field pruning or payload coercion.
+    if value.is_object() && schema["type"] == "array" && schema["items"]["type"] == "object" {
+        let item = &schema["items"];
+        if item["additionalProperties"] == false
+            && item["required"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty())
+            && !["oneOf", "anyOf", "allOf", "$ref", "prefixItems"]
+                .iter()
+                .any(|key| schema.get(*key).is_some() || item.get(*key).is_some())
+            && crate::runtime::arguments::validate(item, value).is_ok()
+        {
+            *value = Value::Array(vec![value.take()]);
+        }
+        return;
+    }
     if public_route {
         // Decode JSON-encoded containers and bracketless string lists without pruning
         // undeclared fields or rewriting selector spellings.
@@ -698,12 +747,7 @@ fn normalize_scalars(schema: &Value, value: &mut Value, public_route: bool) {
                     )
                 })
                 .map(Value::from),
-            Some("integer") => text
-                .trim()
-                .parse::<i64>()
-                .ok()
-                .map(Value::from)
-                .or_else(|| text.trim().parse::<u64>().ok().map(Value::from)),
+            Some("integer") => integer_text(text),
             Some("number") => serde_json::from_str::<Value>(text.trim())
                 .ok()
                 .filter(Value::is_number),

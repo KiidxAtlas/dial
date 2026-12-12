@@ -421,7 +421,8 @@ impl<'a> Agent<'a> {
             background_notices: Vec::new(),
             exit_bound_jobs_noticed: Default::default(),
             unattended_wait_noticed: Default::default(),
-            unattended_job_wait: crate::agent::run::waiting::UNATTENDED_JOB_WAIT,
+            attended_wait_noticed: Default::default(),
+            background_job_wait: crate::agent::run::waiting::BACKGROUND_JOB_WAIT,
             hook_context: Vec::new(),
             peer_state: Default::default(),
             monitor_state: Default::default(),
@@ -450,6 +451,7 @@ impl<'a> Agent<'a> {
             context_notes_reminder_boundary: None,
             active_side_namespace: None,
             context_rule_catalog,
+            omni_runtime: Default::default(),
             hermetic: false,
             domain_override: None,
             trajectory: None,
@@ -594,7 +596,8 @@ impl<'a> Agent<'a> {
             background_notices: Vec::new(),
             exit_bound_jobs_noticed: Default::default(),
             unattended_wait_noticed: Default::default(),
-            unattended_job_wait: crate::agent::run::waiting::UNATTENDED_JOB_WAIT,
+            attended_wait_noticed: Default::default(),
+            background_job_wait: crate::agent::run::waiting::BACKGROUND_JOB_WAIT,
             hook_context: Vec::new(),
             peer_state: Default::default(),
             monitor_state: Default::default(),
@@ -624,6 +627,7 @@ impl<'a> Agent<'a> {
             context_rule_catalog: None,
             interrupt: Arc::new(AtomicBool::new(false)),
             wrap_up_thinking: Arc::new(AtomicBool::new(false)),
+            omni_runtime: Default::default(),
             hermetic: true,
             domain_override: domain,
             trajectory: None,
@@ -860,7 +864,7 @@ impl<'a> Agent<'a> {
                             self.config,
                         ));
                         if eval_in_policy && self.config.eval.portable_helpers {
-                            runtimes.push_str("- Counterexample search in eval: `dial.search(prop, {gen})` and `dial.compare(f, g, {gen})` try edge cases and seeded random inputs from `dial.gen` (int, float, string, array, tuple, record, pick, oneOf, bool) and shrink a failure; compare a tricky implementation (a regex, a parser) against a plain reference.\n");
+                            runtimes.push_str("- Counterexample search in eval: `dial.search(prop,{gen})` / `dial.compare(f,reference,{gen})` shrink seeded dial.gen cases. `dial.contrast(name,path,accepts,nearMissText)` checks a predicate accepts saved text but rejects a plausible wrong result.\n");
                         }
                     }
                     runtimes
@@ -996,7 +1000,7 @@ impl<'a> Agent<'a> {
             Approval::Auto | Approval::Yolo => {}
         }
         if self.modes.launch.unattended {
-            lines.push("Unattended: no human approvals or answers; report blockers.".to_owned());
+            lines.push("Unattended: no human approvals or answers; report results or blockers, not a mode acknowledgment.".to_owned());
         }
         if let Some(instruction) = self.external_thinking_instruction() {
             lines.push(instruction.to_owned());

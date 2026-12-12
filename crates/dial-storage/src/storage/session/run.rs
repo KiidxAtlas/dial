@@ -107,7 +107,10 @@ impl Session {
             );
             marker["submission"] = json!({"key":submission.key,"digest":submission.digest});
         }
-        self.append(json!({"role":"dial_state", "patch":{}, "run_start":marker}))?;
+        self.append(json!({
+            "role":"dial_state", "run_start":marker,
+            "patch":{"turn_summary":null,"turn_outcome":null}
+        }))?;
         self.sync_journal_boundary(sync)?;
         self.live_run = Some(run_id.clone());
         Ok(Some(run_id))

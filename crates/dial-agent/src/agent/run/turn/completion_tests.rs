@@ -1149,6 +1149,79 @@ fn with_launch<R>(unattended: bool, run: impl FnOnce(&mut crate::agent::Agent<'_
 }
 
 #[test]
+fn saved_contrast_settles_in_one_cell_without_generic_reminders() {
+    if let Err(reason) = crate::tools::exec::eval::prepare_containment() {
+        eprintln!("skipping: eval cells need OS containment: {reason}");
+        return;
+    }
+    let server = llm::fake::serve(vec![
+        response(
+            "",
+            Some((
+                "eval",
+                json!({"language":"js","background":false,"code":
+            "await dial.writeText('result.csv','7,3'); await dial.contrast('split','result.csv',s=>s==='7,3','3,7')"}),
+            )),
+        ),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response("Saved result.csv.", None),
+    ]);
+    with_launch(true, |agent| {
+        connect(agent, &server.url);
+        agent.activate_tools(&["eval".into()]).unwrap();
+        let report = agent
+            .turn("Split ten 70:30 into result.csv and check it", &mut NullUi)
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert!(agent.step_checks.eval_checks.current_pass(
+            &agent.workspace,
+            Some(&["result.csv".into()]),
+            None,
+        ));
+        assert_eq!(
+            std::fs::read_to_string(agent.workspace.root().join("result.csv")).unwrap(),
+            "7,3"
+        );
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 2);
+    let text = requests[1]["messages"].to_string();
+    assert!(!text.contains("Unattended completion needs") && !text.contains("If unchecked,"));
+}
+
+#[test]
+fn standalone_write_advice_rides_the_result_without_a_completion_retry() {
+    for (unattended, checked) in [(true, false), (true, true), (false, false)] {
+        let mut args = json!({"path":"price.tsv","content":"net\t6\n"});
+        if checked {
+            args["acceptance"] = json!({"name":"price","command":"test \"$(cat price.tsv)\" = \"$(printf 'net\\t6')\""});
+        }
+        let server = llm::fake::serve(vec![
+            response("", Some(("write", args))),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response("Saved price.tsv.", None),
+        ]);
+        with_agent("[compaction]\nenabled=false", |agent| {
+            agent.modes.launch.unattended = unattended;
+            agent.set_approval(crate::config::types::Approval::Auto);
+            connect(agent, &server.url);
+            let report = agent
+                .turn("Write net price 8 minus 2 to price.tsv", &mut NullUi)
+                .unwrap();
+            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            assert_eq!(
+                std::fs::read_to_string(agent.workspace.root().join("price.tsv")).unwrap(),
+                "net\t6\n"
+            );
+        });
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), 2);
+        let messages = requests[1]["messages"].to_string();
+        assert_eq!(messages.contains("If unchecked"), unattended && !checked);
+    }
+}
+
+#[test]
 fn an_unattended_shell_deliverable_needs_a_passing_check_before_completion() {
     let server = llm::fake::serve(vec![
         response("", Some(("bash", json!({"command":WRITE_RESULT})))),
@@ -1219,6 +1292,9 @@ fn an_unattended_snapshot_of_one_result_prompts_an_independent_check() {
     });
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 4, "expected a completion deferral");
+    let receipt = requests[2]["messages"].to_string();
+    assert_eq!(receipt.matches("Matched literals").count(), 1);
+    assert!(!receipt.contains("Implicit check passed"));
     let messages = requests[3]["messages"].to_string();
     assert!(messages.contains("independent evidence"));
     assert!(messages.contains("compare the full set"));
