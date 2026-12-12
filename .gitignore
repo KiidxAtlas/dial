@@ -64,3 +64,9 @@ benchmarks/
 !/examples/benchmarks/local-conversation-fixture/
 !/examples/benchmarks/local-conversation-fixture/index.html
 !/examples/benchmarks/local_conversation_scorecard.py
+!/examples/benchmarks/reliability-families.toml
+!/examples/benchmarks/reliability-families-fixture/
+!/examples/benchmarks/reliability-families-fixture/*/
+!/examples/benchmarks/reliability-families-fixture/*/*.py
+!/examples/benchmarks/reliability-families-fixture/orders/orders.csv
+!/examples/benchmarks/reliability-families-fixture/policy/settings.json

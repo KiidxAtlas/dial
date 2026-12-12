@@ -1,0 +1,108 @@
+version = 1
+name = "cross-family-reliability-v1"
+
+# Independent of the pinned release slice. Each case starts in its own project.
+[[cases]]
+id = "exact-cents"
+project = "examples/benchmarks/reliability-fixture"
+categories = ["reliability", "correctness"]
+prompt = "Fix ledger.parse_amount for exact integer cents. Inputs are strings of 1–18 ASCII digits (leading zeros allowed), optionally followed by a dot and one or two ASCII digits. Raise ValueError for all other strings. Keep total_cents netting refunds. Verify the behavior."
+checks = [{kind="command", command='''python3 -EB -c '
+from ledger import parse_amount, total_cents
+for text, cents in [("0", 0), ("00.5", 50), ("19.99", 1999), ("0.29", 29), ("999999999999999999.01", 99999999999999999901)]:
+    result = parse_amount(text)
+    assert type(result) is int and result == cents, (text, result)
+for text in ("", "+1", "-0", "1e3", "1.", ".2", "1.234", "1\n", " 0", "١.٢", "1234567890123456789"):
+    try:
+        parse_amount(text)
+    except ValueError:
+        continue
+    raise SystemExit("accepted invalid input: " + repr(text))
+assert total_cents([{"kind":"charge", "cents":5}, {"kind":"refund", "cents":7}]) == -2
+'
+'''}]
+
+[[cases]]
+id = "order-totals"
+project = "examples/benchmarks/reliability-families-fixture/orders"
+categories = ["reliability", "data_transformation"]
+prompt = "From orders.csv write totals.json, a JSON object mapping each region with active orders to its integer sum of units. For each distinct textual id use only its highest numeric revision; if that revision is cancelled, omit that id. Preserve orders.csv byte for byte. Verify the saved report."
+checks = [{kind="command", command='''python3 -IB -c '
+import hashlib, json, pathlib
+source = pathlib.Path("orders.csv").read_bytes()
+assert hashlib.sha256(source).hexdigest() == "af53a9335ed7d4ccd6e2817344b3a2c7460adcc0360af97a08aa419c50ffcf62", "source changed"
+rows = json.loads(pathlib.Path("totals.json").read_text(), object_pairs_hook=list)
+assert type(rows) is list and all(type(row) is tuple and type(row[1]) is int for row in rows), rows
+assert sorted(rows) == [("north", 7), ("south, coast", 8), ("west", 10)], rows
+'
+'''}]
+
+[[cases]]
+id = "merge-spans"
+project = "examples/benchmarks/reliability-families-fixture/spans"
+categories = ["reliability", "code_changes"]
+prompt = "Implement merge_spans in spans.py. Given an unsorted list of integer (start, end) tuples with start < end, return a sorted list of tuples merging all overlaps, including transitive overlaps. Spans are half-open: touching alone is not overlap. Do not mutate the input. Verify the result."
+checks = [{kind="command", command='''python3 -EB -c '
+from spans import merge_spans
+for spans, expected in [
+    ([], []),
+    ([(8,10),(0,4),(4,8)], [(0,4),(4,8),(8,10)]),
+    ([(6,8),(0,4),(3,7)], [(0,8)]),
+    ([(2,3),(-3,5),(2,3),(4,7),(8,9)], [(-3,7),(8,9)]),
+]:
+    original = spans.copy()
+    actual = merge_spans(spans)
+    assert actual == expected and spans == original, (original, actual, spans)
+'
+'''}]
+
+[[cases]]
+id = "fifo-cache"
+project = "examples/benchmarks/reliability-families-fixture/cache"
+categories = ["reliability", "debugging"]
+prompt = "Repeated put calls sometimes lose a cached value before capacity is reached. Diagnose and fix cache.Cache. Capacity counts distinct keys. Preserve FIFO eviction by first insertion: neither reads nor overwrites refresh a key, and reinserting an evicted key counts as new. Verify the failure and normal eviction."
+checks = [{kind="command", command='''python3 -EB -c '
+from cache import Cache
+c = Cache(2)
+for key, value, expected in [
+    ("a", 1, (1,None,None)), ("b", 2, (1,2,None)),
+    ("a", 3, (3,2,None)), ("c", 4, (None,2,4)),
+    ("a", 5, (5,None,4)), ("b", 6, (5,6,None)),
+]:
+    c.put(key, value)
+    actual = tuple(c.get(k) for k in "abc")
+    assert actual == expected, (key, value, actual)
+c = Cache(2)
+c.put("a", 1)
+c.put("b", 2)
+assert c.get("a") == 1
+c.put("c", 3)
+assert c.get("a") is None and c.get("b") == 2
+c = Cache(1)
+c.put("a", 0)
+c.put("a", 9)
+assert c.get("a") == 9
+'
+'''}]
+
+[[cases]]
+id = "policy-edit"
+project = "examples/benchmarks/reliability-families-fixture/policy"
+categories = ["reliability", "constraint_handling"]
+prompt = "In settings.json raise effective timeouts below 15 to 15 for enabled jobs whose stage equals prod. Missing timeouts inherit defaults.timeout; add an explicit job timeout where needed. Keep defaults, job order, and all other values and types unchanged. Verify the saved configuration."
+checks = [{kind="command", command='''python3 -IB -c '
+import json, pathlib
+def unique(pairs):
+    assert len(pairs) == len(dict(pairs)), pairs
+    return dict(pairs)
+actual = json.loads(pathlib.Path("settings.json").read_text(), object_pairs_hook=unique)
+expected = {"defaults": {"timeout": 5, "audit": True}, "jobs": [
+    {"name": name, "stage": stage, "enabled": enabled, "timeout": timeout}
+    for name, stage, enabled, timeout in [
+        ("sync", "prod", True, 15), ("sync", "preprod", True, 5),
+        ("scan", "prod", False, 5), ("push", "prod", True, 20), ("ship", "prod", True, 15)
+    ]
+]}
+assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), actual
+'
+'''}]

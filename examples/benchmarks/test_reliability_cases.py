@@ -1,8 +1,9 @@
-"""Adversarial grader regressions for reliability.toml: wrong or partial fixes must fail.
+"""Adversarial grader regressions for both reliability suites.
 
 Each wrong implementation is a plausible partial fix. Mutants that pass the visible unit tests
 are the false-success traps; at least one independent acceptance check must still reject them.
 Offline only: no model, network or service is involved."""
+import json
 import pathlib
 import shutil
 import subprocess
@@ -15,6 +16,8 @@ ROOT = pathlib.Path(__file__).resolve().parent
 FIXTURE = ROOT / "reliability-fixture"
 SUITE = tomllib.loads((ROOT / "reliability.toml").read_text())
 CASES = {case["id"]: case for case in SUITE["cases"]}
+FAMILY_SUITE = tomllib.loads((ROOT / "reliability-families.toml").read_text())
+FAMILIES = {case["id"]: case for case in FAMILY_SUITE["cases"]}
 
 INITIAL_PARSE = "def parse_amount(text):\n    return int(float(text) * 100)\n"
 INITIAL_EXPORT = '    return [f"{e[\'kind\']}:{e[\'cents\']}" for e in entries if e["kind"] == "charge"]\n'
@@ -38,6 +41,37 @@ FIXES = {
         "    return int(whole) * 100 + int(fraction.ljust(2, \"0\"))\n")],
     "ledger-export-keeps-refunds": [("ledger.py", INITIAL_EXPORT, SIGNED_EXPORT)],
     "malformed-row-fails-closed": [("ledger.py", INITIAL_LOAD, FIXED_LOAD)],
+}
+
+# Full saved files for offline grading and scripted provider runs, never used as oracles.
+FAMILY_ROOT = ROOT / "reliability-families-fixture"
+policy = json.loads((FAMILY_ROOT / "policy/settings.json").read_text())
+for job in policy["jobs"]:
+    if job["enabled"] and job["stage"] == "prod":
+        job["timeout"] = max(15, job.get("timeout", policy["defaults"]["timeout"]))
+
+SOLUTIONS = {
+    "exact-cents": {"ledger.py": (FIXTURE / "ledger.py").read_text().replace(INITIAL_PARSE, r'''def parse_amount(text):
+    import re
+    from decimal import Decimal
+    if not re.fullmatch(r"[0-9]{1,18}(?:\.[0-9]{1,2})?", text):
+        raise ValueError(text)
+    return int(Decimal(text) * 100)
+''')},
+    "order-totals": {"totals.json": '{"west":10, "north":7, "south, coast":8}\n'},
+    "merge-spans": {"spans.py": '''def merge_spans(spans):
+    result = []
+    for start, end in sorted(spans):
+        if result and start < result[-1][1]:
+            left, right = result.pop()
+            result.append((left, max(right, end)))
+        else:
+            result.append((start, end))
+    return result
+'''},
+    "fifo-cache": {"cache.py": (FAMILY_ROOT / "cache/cache.py").read_text().replace(
+        "self.order.append(key)", "if key not in self.values:\n            self.order.append(key)")},
+    "policy-edit": {"settings.json": json.dumps(policy, indent=2) + "\n"},
 }
 
 # (case, name, file, anchor, replacement, visible_tests_pass, base).
@@ -91,6 +125,46 @@ def run_checks(case, workspace):
                                    capture_output=True, timeout=120)
         results.append(completed.returncode == check.get("expect_exit", 0))
     return results
+
+
+class FamilyFixtureTests(unittest.TestCase):
+    def test_unsolved_reference_and_near_misses(self):
+        # Each edit starts from a passing workspace. These include structurally valid
+        # but wrong results and an unchanged report paired with a changed input.
+        mutants = {
+            "exact-cents": [("ledger.py", "return int(", "return float("),
+                            ("ledger.py", "{1,18}", "+")],
+            "order-totals": [("totals.json", '"north":7', '"north":5'),
+                             ("totals.json", '"west":10', '"west":13'),
+                             ("totals.json", '"west":10', '"west":0,"west":10'),
+                             ("orders.csv", "west,6", "west,7")],
+            "merge-spans": [("spans.py", "start <", "start <="),
+                            ("spans.py", "max(right, end)", "end"),
+                            ("spans.py", "result = []", "spans.sort()\n    result = []")],
+            "fifo-cache": [("cache.py", "if key not in self.values:\n            self.order.append(key)",
+                            "if key in self.values:\n            self.order.remove(key)\n        self.order.append(key)"),
+                           ("cache.py", "return self.values.get(key)",
+                            "if key in self.values:\n            self.order.remove(key)\n"
+                            "            self.order.append(key)\n        return self.values.get(key)")],
+            "policy-edit": [("settings.json", '"audit": true', '"audit": 1'),
+                            ("settings.json", '"timeout": 20', '"timeout": 15'),
+                            ("settings.json", '"enabled": false', '"enabled": true')],
+        }
+        for case_id, case in FAMILIES.items():
+            source = ROOT.parents[1] / case["project"]
+            with self.subTest(case=case_id), tempfile.TemporaryDirectory() as tmp:
+                workspace = pathlib.Path(tmp) / "project"
+                shutil.copytree(source, workspace, ignore=shutil.ignore_patterns("__pycache__"))
+                self.assertFalse(all(run_checks(case, workspace)))
+                for name, text in SOLUTIONS[case_id].items():
+                    (workspace / name).write_text(text)
+                self.assertTrue(all(run_checks(case, workspace)))
+                for i, edit in enumerate(mutants[case_id]):
+                    with self.subTest(edit=edit):
+                        mutant = pathlib.Path(tmp) / str(i)
+                        shutil.copytree(workspace, mutant)
+                        apply(mutant, [edit])
+                        self.assertFalse(all(run_checks(case, mutant)))
 
 
 class ReliabilityFixtureTests(unittest.TestCase):

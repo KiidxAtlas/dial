@@ -37,6 +37,78 @@ def summarize_input_cases(payload):
 
 
 class ReliabilityTests(unittest.TestCase):
+    def test_family_metrics_use_complete_ledger_coverage_and_all_attempts(self):
+        payload = machine((True, False, True))
+        cases = summarize_input_cases(payload)
+        for case in cases:
+            case["metrics"].update(
+                runtime_usage={"all": {"requests": 2, "reported_responses": 2,
+                                       "cache_reported_responses": 2, "cache_write": 4,
+                                       "reasoning_reported_responses": 2}},
+                cached_tokens=5, reasoning_tokens=3, observed_cost_usd=0.125,
+                observed_cost_complete=True, stall={"complete": True, "reasoning_ms": 12})
+        cases[1]["metrics"].update(elapsed_ms=1600, tool_errors=1)
+        config = summarize(payload)["configurations"][0]
+        card = config["families"]["debugging"]
+        self.assertEqual(card, config["tasks"][0]["scorecard"])
+        self.assertEqual(card, config["scorecard"])
+        self.assertEqual((card["median_ms"], card["p95_ms"]), (100, 1600))
+        self.assertEqual(card["cost_usd_per_success"], 0.1875)
+        self.assertEqual(card["totals"], dict(elapsed_ms=1800, tool_calls=9, tool_errors=1,
+                         model_requests=6, reasoning_ms=36, reasoning_tokens=9, input_tokens=60,
+                         output_tokens=30, cache_read_tokens=15, cache_write_tokens=12, estimated_cost_usd=.375))
+        missing = cases[1]["metrics"]
+        missing.update(observed_cost_complete=False, stall={"complete": False, "reasoning_ms": 2},
+                       reasoning_tokens=0, requests=0)
+        missing["runtime_usage"]["all"] = {"reported_responses": 2, "cache_reported_responses": 1}
+        card = summarize(payload)["configurations"][0]["scorecard"]
+        self.assertIsNone(card["cost_usd_per_success"])
+        for name in ("estimated_cost_usd", "model_requests", "reasoning_ms", "reasoning_tokens",
+                     "cache_read_tokens", "cache_write_tokens"):
+            self.assertIsNone(card["totals"][name])
+            self.assertEqual(card["missing_trials"][name], 1)
+        self.assertEqual(card["totals"]["input_tokens"], 60)
+
+    def test_unscored_and_inert_trial_are_not_scored_failures(self):
+        payload = machine((True, False, False, False))
+        _, failed, unscored, skipped = summarize_input_cases(payload)
+        failed["metrics"].update(agent_error=True, inflight_progress={"phase": "running"},
+                                token_usage_observed=False, prompt_tokens=0, output_tokens=0, tool_calls=0)
+        unscored["evidence"]["unavailable_check_indices"] = [0]
+        skipped["metrics"].update(agent_error=True, token_usage_observed=False,
+                                  prompt_tokens=0, output_tokens=0, tool_calls=0)
+        result = summarize(payload)
+        task = result["configurations"][0]["tasks"][0]
+        self.assertEqual(task["trial_outcomes"], ["passed", "failed", "unscored", "skipped"])
+        self.assertEqual(task["scorecard"]["scored_pass_rate"], .5)
+        self.assertEqual(task["checked_success_rate"], .25)
+        self.assertEqual(task["scorecard"]["attempted_trials"], 3)
+        self.assertIsNone(result["comparisons"][0]["observed_correctness_nonregressing"])
+        payload = machine((False,))
+        summarize_input_cases(payload)[0]["evidence"]["unavailable_check_indices"] = [0]
+        result = summarize(payload)
+        self.assertIsNone(result["configurations"][0]["scorecard"]["scored_pass_rate"])
+        self.assertIsNone(result["comparisons"][0]["observed_correctness_nonregressing"])
+
+    def test_cross_build_requires_frozen_settings_sources_policy_and_verification(self):
+        before, after = machine(), machine((True, False, True))
+        after["configurations"][0]["report"]["contract"]["executable_sha256"] = "f" * 64
+        comparison = summarize({"report": {"machine_benchmark": after}}, before)["comparisons"][0]
+        self.assertEqual(comparison["observed_regressed_tasks"], ["repair"])
+        self.assertEqual(comparison["baseline_scorecard"]["scored_pass_rate"], 1)
+        self.assertEqual(comparison["candidate_scorecard"]["scored_pass_rate"], 2 / 3)
+        for field in ("source_sha256", "suite_sha256", "configuration_sha256", "case_timeout_secs", "verifier"):
+            changed = copy.deepcopy(after)
+            if field == "case_timeout_secs":
+                changed["policy"][field] = 60
+            elif field == "verifier":
+                for case in summarize_input_cases(changed):
+                    case["evidence"]["contract_sha256"] = "e" * 64
+            else:
+                changed["configurations"][0]["report"]["contract"][field] = "a1" * 32
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "unmatched"):
+                summarize(changed, before)
+
     def test_false_completions_report_trial_ids_and_unknown_coverage(self):
         payload = machine((True, False, False))
         cases = summarize_input_cases(payload)

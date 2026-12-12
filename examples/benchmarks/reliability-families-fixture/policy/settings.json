@@ -1,0 +1,10 @@
+{
+  "defaults": {"timeout": 5, "audit": true},
+  "jobs": [
+    {"name": "sync", "stage": "prod", "enabled": true, "timeout": 5},
+    {"name": "sync", "stage": "preprod", "enabled": true, "timeout": 5},
+    {"name": "scan", "stage": "prod", "enabled": false, "timeout": 5},
+    {"name": "push", "stage": "prod", "enabled": true, "timeout": 20},
+    {"name": "ship", "stage": "prod", "enabled": true}
+  ]
+}

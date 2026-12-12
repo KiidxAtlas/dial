@@ -7,6 +7,7 @@ provider, a disposable project/home, real tools, and verified benchmark reports.
 No network model, credentials, training, or generated success reports are used.
 """
 import argparse
+import contextlib
 import hashlib
 import http.server
 import json
@@ -66,12 +67,14 @@ def wire_arguments(action, arguments):
 
 
 class ScriptedProvider(http.server.ThreadingHTTPServer):
-    def __init__(self, handler=None):
-        super().__init__(("127.0.0.1", 0), handler or Handler)
+    def __init__(self, handler=None, *, port=0):
+        super().__init__(("127.0.0.1", port), handler or Handler)
         self.requests = []
+        self.request_bytes = []
         self.lock = threading.Lock()
         self.truncated = set()
         self.errors = []
+        self.scenarios = {}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -94,6 +97,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise ValueError("scripted smoke supports OpenAI chat completions only")
             with self.server.lock:
                 self.server.requests.append(request)
+                self.server.request_bytes.append(length)
                 index = len(self.server.requests)
             try:
                 message, finish = self.reply(request, index)
@@ -148,11 +152,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Runtime reminders repeat the latest prompt after tool results. They are
         # context, not a new scenario boundary: keep the actual turn's evidence. Harness
         # markers are stripped from the wire, so recognize the note by its text.
-        user = next((message for message in reversed(messages) if message["role"] == "user" and "[Latest admitted user request" not in str(message.get("content", "")) and "BENCH_CASE=" in str(message.get("content", ""))), None)
-        if user is None:
+        scenarios = getattr(getattr(self, "server", None), "scenarios", {})
+        for user in reversed(messages):
+            prompt = str(user.get("content", ""))
+            if user["role"] != "user" or "[Latest admitted user request" in prompt:
+                continue
+            if scenarios:
+                matched = [key for key in scenarios if key in prompt]
+                if len(matched) == 1:
+                    case = matched[0]
+                    break
+            elif marker := re.search(r"BENCH_CASE=([\w-]+)", prompt):
+                case = marker[1]
+                break
+        else:
             raise ValueError("no benchmark scenario in current conversation")
-        prompt = str(user["content"])
-        case = re.search(r"BENCH_CASE=([\w-]+)", prompt).group(1)
         user_index = messages.index(user)
         calls = {}
         outputs = []
@@ -169,6 +183,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if "write" in names:
                 return self.text("Completed the verified requested write."), "stop"
             return call("write", {"path": path, "content": content})
+        if scenarios:
+            path, content, overwrite = scenarios[case]
+            if overwrite and not outputs:
+                return call("read.file", {"path": path})
+            return write(path, content)
         if case == "offer-read":
             if not outputs:
                 schema = next(item["function"]["parameters"] for item in request["tools"]
@@ -453,32 +472,55 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dial", required=True, type=pathlib.Path)
     parser.add_argument("--report", type=pathlib.Path, help="persist the observed report outside the disposable workspace")
+    parser.add_argument("--port", type=int, default=0, help="fixed loopback port for matched scripted runs (default: ephemeral)")
+    parser.add_argument("--scratch", type=pathlib.Path, help="new private directory for a stable scripted run path; retained after exit")
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--profiles", type=pathlib.Path, help="operator profile-comparison file; copied unchanged, configurations must exist")
     variants.add_argument("--machine-repetitions", type=int, choices=range(1, 11), help="exercise repeated baseline/compact-tool configurations against the local scripted provider")
-    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction", "engine-tools"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
+    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction", "engine-tools", "reliability-families"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
     args = parser.parse_args()
+    families = args.suite == "reliability-families"
+    if families and not args.machine_repetitions:
+        parser.error("reliability-families requires --machine-repetitions")
+    if args.report and args.report.exists():
+        parser.error("choose a fresh raw report path")
     binary = args.dial.resolve(strict=True)
     fixtures = pathlib.Path(__file__).resolve().parent
     suite_source = (fixtures / (args.suite + ".toml")).read_text(encoding="utf-8")
     suite_data = tomllib.loads(suite_source)
     engine_tools = args.suite == "engine-tools"
-    server = ScriptedProvider()
+    if args.port and not 1024 <= args.port <= 65535:
+        parser.error("choose a nonprivileged loopback port")
+    server = ScriptedProvider(port=args.port)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="dial-benchmark-smoke-") as temporary:
+        if args.scratch is not None:
+            args.scratch.mkdir(mode=0o700, exist_ok=False)
+        workspace = (contextlib.nullcontext(args.scratch.resolve()) if args.scratch is not None
+                     else tempfile.TemporaryDirectory(prefix="dial-benchmark-smoke-"))
+        with workspace as temporary:
             root = pathlib.Path(temporary)
             project = root / "project"
             fixture = {"capabilities": "project", "engine-tools": "engine-tools-fixture"}.get(args.suite, "efficiency-fixture")
-            shutil.copytree(fixtures / fixture, project)
+            if families:
+                # Only copy the declared projects, never the repository or oracle. Keep the
+                # real suite (including prompts and graders) byte-for-byte unchanged.
+                from test_reliability_cases import SOLUTIONS
+                for case in suite_data["cases"]:
+                    source = fixtures.parents[1] / case["project"]
+                    shutil.copytree(source, project / case["project"], ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    ((path, content),) = SOLUTIONS[case["id"]].items()
+                    server.scenarios[case["prompt"]] = (path, content, (source / path).exists())
+            else:
+                shutil.copytree(fixtures / fixture, project)
             expected_cases = len(suite_data["cases"])
             if args.suite == "capabilities":
                 goal_case = next(case for case in suite_data["cases"] if case["id"] == "goal-compaction")
                 archival = (project / "context.txt").read_text()
                 seeded_context = goal_case["context_messages"] + [archival[offset:offset + 8000] for offset in range(0, len(archival), 8000)]
                 suite_source = re.sub(r"(?m)^context_messages = .*?$", lambda _: "context_messages = " + json.dumps(seeded_context), suite_source, count=1)
-            else:
+            elif not families:
                 # CLI --dir points at the copied fixture; keep the original checks/prompts.
                 suite_source = re.sub(r"(?m)^project = .*?\n", "", suite_source)
             manifest = root / (args.suite + "-smoke.toml")
@@ -522,7 +564,7 @@ def main():
             environment = dict(os.environ, DIAL_HOME=str(home))
             for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):
                 environment.pop(name, None)
-            if engine_tools:
+            if engine_tools or families:
                 system_home = root / "system-home"
                 system_home.mkdir(mode=0o700)
                 cargo_home = system_home / ".cargo"
@@ -531,6 +573,7 @@ def main():
                 environment.update(HOME=str(system_home), USERPROFILE=str(system_home), CARGO_HOME=str(cargo_home),
                                    XDG_CACHE_HOME=str(system_home / ".cache"), XDG_CONFIG_HOME=str(system_home / ".config"),
                                    XDG_DATA_HOME=str(system_home / ".local/share"), TMPDIR=str(scratch), NO_PROXY="127.0.0.1")
+            if engine_tools:
                 subprocess.run([sys.executable, str(project / "setup.py"), str(project), str(cargo_home)],
                                env=environment, check=True, timeout=20)
                 server.engine_raw = (project / "raw.txt").read_bytes()
@@ -540,7 +583,8 @@ def main():
             # remain inspectable after the disposable project has been removed.
             observed = json.loads(report_path.read_text()) if report_path.exists() else None
             if args.report and observed is not None:
-                args.report.resolve().write_text(json.dumps(observed, indent=2) + "\n")
+                with args.report.open("xb") as raw:
+                    raw.write(report_path.read_bytes())
             if result.returncode:
                 raise RuntimeError("benchmark process failed:\n" + result.stdout + result.stderr
                                    + "\nScripted provider errors: " + repr(server.errors[:8]))
@@ -571,6 +615,10 @@ def main():
             if not server.requests:
                 raise RuntimeError("no provider requests were exercised")
             summary = {"kind": "scripted-harness-regression", "exercised_cases": sum(len(profile["cases"]) for profile in reports), "passed_cases": sum(case["passed"] for profile in reports for case in profile["cases"]), "provider_requests": len(server.requests), "model_quality_evidence": False}
+            if families:
+                # Record lengths only, never the model-facing workspace state.
+                summary["request_bytes"] = server.request_bytes
+                summary["script_sha256"] = hashlib.sha256(json.dumps(server.scenarios, sort_keys=True).encode()).hexdigest()
             if reliability is not None:
                 summary["repeated_checked_tasks"] = sum(item["checked_tasks"] for item in reliability["configurations"])
                 if any(item["observed_all_trials_passed_fraction"] != 1 for item in reliability["configurations"]):
