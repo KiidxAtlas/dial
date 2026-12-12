@@ -36,14 +36,16 @@ function openCollabRow() {
 }
 const collabTitle = computed(() => props.snap.collabChats?.chats.find(chat => chat.id === props.snap.collabChats?.selected)?.title ?? "Companion chat");
 /** Companion's own chat plus the research and delegated sessions it runs, while they work. */
-const collabWorking = computed(() => {
-  const id = props.snap.collabSessionId;
+const collabActivity = computed(() => {
   const owned = new Set(props.snap.collabSessions ?? []);
-  return props.snap.sessions.filter(s => s.running && (s.id === id || owned.has(s.id))).length;
+  const sessions = props.snap.sessions.filter(s => s.id === props.snap.collabSessionId || owned.has(s.id));
+  const waiting = sessions.filter(s => s.waiting).length;
+  const queued = sessions.filter(s => s.activity === 'queued').length;
+  const working = sessions.filter(s => s.running && !s.waiting && s.activity !== 'queued').length;
+  const counts = [waiting && `Needs you · ${waiting}`, working && `Working · ${working}`, queued && `Queued · ${queued}`].filter(Boolean);
+  return { counts, label: counts.join(' · '), waiting: waiting > 0 };
 });
-const collabLabel = computed(() => collabWorking.value
-  ? `${collabTitle.value}, ${collabWorking.value} ${collabWorking.value === 1 ? "session" : "sessions"} working`
-  : collabTitle.value);
+const collabLabel = computed(() => [collabTitle.value, collabActivity.value.label].filter(Boolean).join(', '));
 const searchMessages = ref(false);
 const { results, searching, searchError, canExpand, loadMore, searchTranscripts } = useTranscriptSearch(
   () => props.snap.workspace.root, () => ui.sessionFilter, computed(() => searchMessages.value && live.value), engine.searchTranscripts,
@@ -511,16 +513,18 @@ function resizeByKey(event: KeyboardEvent) {
       :change="change => changeMainCompanionChat(snap.workspace.root, change)"
       :start-fresh="() => void startFreshCollab(snap.workspace.root)">
       <template #trigger="{ title, manage, switchChats, expanded, unavailable }">
-        <button type="button" class="session collab-session" :class="{ selected: collabSelected, busy: collabWorking > 0 }"
+        <button type="button" class="session collab-session" :class="{ selected: collabSelected, busy: !!collabActivity.label, waiting: collabActivity.waiting }"
           :aria-current="collabSelected ? 'true' : undefined" :aria-label="collabLabel" :disabled="!live"
           :title="`${title} · right-click to manage`"
           @click="openCollabRow" @contextmenu.prevent.stop="manage($event)">
           <Icon name="chat" :size="17" class="chat-ico" />
           <span class="name">
             <span class="truncate">{{ title }}</span>
-            <span v-if="collabWorking" class="doing truncate" aria-hidden="true">Working · {{ collabWorking }}</span>
+            <span v-if="collabActivity.label" class="doing" aria-hidden="true">
+              <span v-for="count in collabActivity.counts" :key="count">{{ count }}</span>
+            </span>
           </span>
-          <i v-if="collabWorking" class="activity running" aria-hidden="true" />
+          <i v-if="collabActivity.label" class="activity" :class="collabActivity.waiting ? 'waiting' : 'running'" aria-hidden="true" />
         </button>
         <button type="button" class="icon-btn collab-switch" aria-haspopup="menu" :aria-expanded="expanded"
           :aria-label="`Switch Companion chats: ${title}`" title="Switch Companion chats"
@@ -650,7 +654,7 @@ function resizeByKey(event: KeyboardEvent) {
             <Icon name="chat" :size="17" class="chat-ico" />
             <span class="name">
               <span class="truncate">{{ s.title }}</span>
-              <span v-if="s.running || s.waiting" class="doing truncate">{{ sessionStatus(s, snap) }}</span>
+              <span v-if="sessionStatus(s, snap)" class="doing truncate">{{ sessionStatus(s, snap) }}</span>
             </span>
             <small v-if="hasQueuedFollowUp(snap.workspace.root, s.id)" title="Follow-up queued for this session">Queued</small>
             <kbd v-if="ui.jumpHints && jumpNumber.has(s.id)" class="jump-hint">{{ mod }}{{ jumpNumber.get(s.id) }}</kbd>
@@ -1293,7 +1297,9 @@ function resizeByKey(event: KeyboardEvent) {
   background: color-mix(in srgb, var(--surface) 70%, transparent);
   color: var(--text);
 }
-.collab-session.busy .doing { color: var(--accent); font-weight: 500; }
+.collab-session.busy { height: auto; min-height: 50px; padding-block: 7px; }
+.collab-session.busy .doing { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--accent); font-weight: 500; }
+.collab-session.busy .doing > span { white-space: nowrap; }
 .rail-tray {
   flex: none;
   display: flex;

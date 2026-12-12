@@ -47,11 +47,15 @@ const elapsedLabel = computed(() => {
       :aria-valuenow="measured ? Math.round((fraction ?? 0) * 100) : undefined"
       :aria-label="measured ? label : undefined">
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <circle cx="10" cy="10" r="8" opacity=".24" />
+        <circle v-if="waiting || measured" cx="10" cy="10" r="8" opacity=".24" />
         <path v-if="waiting" d="M8 7v6m4-6v6" stroke-linecap="round" />
         <circle v-else-if="fraction !== undefined" class="prefill-fill" cx="10" cy="10" r="8" transform="rotate(-90 10 10)"
           pathLength="100" stroke-dasharray="100" :stroke-dashoffset="100 * (1 - fraction)" />
-        <path v-else class="needle" d="M10 10l4-4M10 2a8 8 0 0 1 8 8" stroke-linecap="round" />
+        <g v-else class="dots" fill="currentColor" stroke="none">
+          <circle cx="2.5" cy="10" r="2.25" />
+          <circle cx="10" cy="10" r="2.25" />
+          <circle cx="17.5" cy="10" r="2.25" />
+        </g>
       </svg>
     </span>
     <span ref="statusText" class="label" role="status">{{ label }}</span>
@@ -92,9 +96,14 @@ const elapsedLabel = computed(() => {
   color: var(--text);
   font-weight: 500;
 }
-.needle { transform-origin: center; }
+@keyframes pulse-dot {
+  0%, 60%, 100% { opacity: .35; }
+  30% { opacity: 1; }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .needle { animation: spin 1.6s linear infinite; }
+  .dots circle { animation: pulse-dot 1.5s ease-in-out infinite; }
+  .dots circle:nth-child(2) { animation-delay: -1.3s; }
+  .dots circle:nth-child(3) { animation-delay: -1.1s; }
   .prefill-fill { transition: stroke-dashoffset var(--dur-base) var(--ease); }
   .glyph, .label { transition: color var(--dur-base) var(--ease); }
 }

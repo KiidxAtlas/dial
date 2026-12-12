@@ -103,6 +103,13 @@ test('a busy session row says what it is doing; the one on screen says what exac
   assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, snap), 'Write tests');
   assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, idle), 'Working');
   assert.equal(sessionStatus({ running: true, waiting: false, selected: false }, snap), 'Working');
+  for (const [activity, label] of [
+    ['needsApproval', 'Needs approval'], ['needsAnswer', 'Has a question for you'],
+    ['queued', 'Queued'], ['waitingForBackground', 'Waiting for background work'],
+    ['done', 'Turn completed'], ['failed', 'Turn failed'], ['cancelled', 'Turn cancelled'], ['unknown', 'Status unknown'],
+  ]) {
+    assert.equal(sessionStatus({ activity, selected: activity !== 'needsApproval' }, snap), label);
+  }
 });
 
 test('switching selection keeps the same rows in Recents, including around a blank session', async t => {
