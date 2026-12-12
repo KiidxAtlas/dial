@@ -8,6 +8,9 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+- Wake word starts on project open when enabled. The microphone glows while listening. “Hey Dial” targets the selected chat, “Hey” plus an Identity’s name uses it for one reply there, and “Hey Companion” or a Companion chat’s name targets Companion.
+- Three softly pulsing dots replace the spinning dial while a reply is in progress. They stay still with Reduce Motion enabled.
+
 ## [0.4.9] - 2026-12-11
 
 - Streaming replies appear in small groups without a typing backlog. Scroll up to read, then choose **Return to live** to follow the latest output. Reduced motion skips fades and gliding.
