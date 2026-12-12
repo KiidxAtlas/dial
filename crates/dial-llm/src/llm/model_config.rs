@@ -764,6 +764,10 @@ pub const ROLES: &[(&str, &str)] = &[
         "Image generation; unassigned follows the main model when it supports image output",
     ),
     (
+        LISTEN,
+        "Hearing: listens to tool audio such as replay sound clips when the main model cannot take audio input, and reports what is audible; needs an audio-capable model such as Gemini",
+    ),
+    (
         TURN_DRAFTER,
         "Turn optimizer (experimental): rewrites each user message into a structured prompt with diagrams; the main model sees only the draft; unassigned follows main",
     ),
@@ -771,6 +775,9 @@ pub const ROLES: &[(&str, &str)] = &[
 
 /// Role key of the experimental turn optimizer's drafting model.
 pub const TURN_DRAFTER: &str = "turn_drafter";
+
+/// Role key of the model that hears tool audio for a main model without audio input.
+pub const LISTEN: &str = "listen";
 
 /// Human-facing role name; persisted keys remain stable and are shown separately by editors.
 pub fn role_label(role: &str) -> &str {
@@ -785,6 +792,7 @@ pub fn role_label(role: &str) -> &str {
         "decision" => "Decisions",
         "embedding" => "Semantic recall",
         "image" => "Image generation",
+        LISTEN => "Hearing",
         TURN_DRAFTER => "Turn drafter",
         other => other,
     }

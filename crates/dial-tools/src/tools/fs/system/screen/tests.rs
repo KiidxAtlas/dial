@@ -245,16 +245,21 @@ fn replay_timeline_preserves_overlapping_sources_and_screen_time() {
     let frames = buffer.last(3, now);
     assert_eq!(ago_label(frames[0].at, now), (3, "-0:03".into()));
     let tracks = tracks_between(&buffer, now - Duration::from_secs(3), now);
-    let text = format_timeline(&tracks, now, |samples| {
-        // Phrases carry a little quiet padding; the sound itself must come from one track only.
-        let sound: Vec<f32> = samples.iter().copied().filter(|&s| s != 0.0).collect();
-        assert!(sound.iter().all(|&sample| sample == sound[0]));
-        match sound[0] * 32768.0 {
-            8000.0 => "a mic phrase".into(),
-            4000.0 => "computer playback".into(),
-            _ => panic!("tracks were mixed"),
-        }
-    });
+    let text = format_timeline(
+        &tracks,
+        now,
+        |_| None,
+        |samples| {
+            // Phrases carry a little quiet padding; the sound itself must come from one track only.
+            let sound: Vec<f32> = samples.iter().copied().filter(|&s| s != 0.0).collect();
+            assert!(sound.iter().all(|&sample| sample == sound[0]));
+            match sound[0] * 32768.0 {
+                8000.0 => "a mic phrase".into(),
+                4000.0 => "computer playback".into(),
+                _ => panic!("tracks were mixed"),
+            }
+        },
+    );
     assert_eq!(
         text.lines().skip(1).collect::<Vec<_>>(),
         [
@@ -501,7 +506,9 @@ fn phrases_keep_short_pauses_and_skip_blips() {
     clip.extend(vec![0; 20 * block]);
     let end = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
     let chunks = audible_chunks(&clip, end, end);
-    assert_eq!(chunks.len(), 1, "one phrase; the click is not speech");
+    assert_eq!(chunks.len(), 2, "one phrase and the click");
+    assert_eq!(chunks[1].voiced, 1, "the click is too brief to be speech");
+    assert!(chunks[0].voiced >= MIN_VOICED_BLOCKS);
     let chunk = &chunks[0];
     assert_eq!(chunk.from - chunk.to, Duration::from_millis(1900));
     // Quiet padding reaches the recognizer after the phrase (it starts at the clip's first sample).
@@ -564,13 +571,18 @@ fn mic_echo_of_system_audio_is_labelled() {
         state.microphone.push(&vec![8000; 2 * rate], now, 10 * rate);
     }
     let tracks = tracks_between(&buffer, now - Duration::from_secs(3), now);
-    let text = format_timeline(&tracks, now, |samples| {
-        if samples.iter().any(|&s| s * 32768.0 == 8000.0) {
-            "the meeting starts at noon".into()
-        } else {
-            "The meeting starts at noon.".into()
-        }
-    });
+    let text = format_timeline(
+        &tracks,
+        now,
+        |_| None,
+        |samples| {
+            if samples.iter().any(|&s| s * 32768.0 == 8000.0) {
+                "the meeting starts at noon".into()
+            } else {
+                "The meeting starts at noon.".into()
+            }
+        },
+    );
     let mic = text.lines().find(|l| l.contains("Your mic")).unwrap();
     assert!(
         mic.contains("likely the speakers' sound picked up by the mic"),
@@ -578,4 +590,105 @@ fn mic_echo_of_system_audio_is_labelled() {
     );
     let system = text.lines().find(|l| l.contains("System audio (")).unwrap();
     assert!(!system.contains("picked up"), "{system}");
+}
+
+#[test]
+fn classified_sounds_are_named_not_transcribed() {
+    let buffer = local(30);
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let rate = AUDIO_RATE as usize;
+    buffer.set_audio(true);
+    {
+        // 1 s chime (4000), 3 s quiet, 2 s speech (8000), 3 s quiet, a 100 ms click (9000).
+        let mut clip = vec![4000i16; rate];
+        clip.extend(vec![0; 3 * rate]);
+        clip.extend(vec![8000; 2 * rate]);
+        clip.extend(vec![0; 3 * rate]);
+        clip.extend(vec![9000; rate / 10]);
+        clip.extend(vec![0; rate]);
+        buffer.lock().audio.push(&clip, now, 30 * rate);
+    }
+    let tracks = tracks_between(&buffer, now - Duration::from_secs(20), now);
+    let mut classified = 0;
+    let mut recognized = Vec::new();
+    let text = format_timeline(
+        &tracks,
+        now,
+        |samples| {
+            classified += 1;
+            // Only the sounds reach the classifier; everything else is silenced, and a
+            // second of silence is appended.
+            assert_eq!(samples.len(), 101 * rate / 10 + rate);
+            let ms = |index: usize| index as u64 * 1000 / rate as u64;
+            let window = |start: usize, end: usize, labels: &[(&str, f32)]| sound::LabelWindow {
+                start_ms: ms(start),
+                end_ms: ms(end),
+                labels: labels.iter().map(|(id, c)| (id.to_string(), *c)).collect(),
+            };
+            Some(Ok(vec![
+                window(0, rate, &[("door_bell", 0.81), ("music", 0.45)]),
+                window(4 * rate, 6 * rate, &[("speech", 0.95), ("music", 0.5)]),
+            ]))
+        },
+        |samples| {
+            recognized.push(samples.len());
+            "the build is green".into()
+        },
+    );
+    assert_eq!(classified, 1, "one classifier run per track");
+    assert_eq!(
+        recognized.len(),
+        1,
+        "only speech reaches the recognizer: {text}"
+    );
+    let lines: Vec<_> = text.lines().filter(|l| l.starts_with('[')).collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(
+        lines[0].contains("(sound: door bell 0.81, music 0.45; 1.0 s; one continuous sound"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].ends_with("the build is green (also heard: music 0.50)"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("(sound: no confident label; 0.1 s; a single click or tap"),
+        "{}",
+        lines[2]
+    );
+    assert!(text.contains("Sound names come from"), "{text}");
+
+    // Without a classifier the click is still listed, measured, and never transcribed.
+    let mut recognized = 0;
+    let text = format_timeline(
+        &tracks,
+        now,
+        |_| None,
+        |_| {
+            recognized += 1;
+            "(sound, no speech)".into()
+        },
+    );
+    assert_eq!(recognized, 2, "{text}");
+    assert!(
+        text.contains("(sound: unclassified; 0.1 s; a single click or tap"),
+        "{text}"
+    );
+    assert!(
+        text.contains("(sound, no speech; 1.0 s; one continuous sound"),
+        "{text}"
+    );
+    assert!(text.contains("No sound classifier ran here"), "{text}");
+}
+
+#[test]
+fn sound_view_is_parsed_and_needs_approval() {
+    assert!(matches!(
+        view("sys://screen/sound/1234"),
+        Ok(View::Sound(1234))
+    ));
+    assert!(needs_approval("sys://screen/sound/1234"));
+    assert!(!needs_approval("sys://screen/burst/1234"));
 }

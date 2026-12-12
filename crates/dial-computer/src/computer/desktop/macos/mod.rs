@@ -1,6 +1,6 @@
 mod ax;
 mod capture;
-pub(crate) use capture::spawn_audio;
+pub(crate) use capture::{classify_sound, spawn_audio};
 mod date;
 mod input;
 mod process;

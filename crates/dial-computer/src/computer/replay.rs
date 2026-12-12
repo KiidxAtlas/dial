@@ -93,6 +93,12 @@ pub fn reconcile(config: &Config) {
         Recorder::stop_and_join(&mut slots.microphone);
         return;
     }
+    // Name replay sounds with the system's on-device classifier where there is one.
+    #[cfg(dial_desktop_macos)]
+    screen::sound::set_classifier(
+        crate::computer::desktop::macos_sound_classifier,
+        "Apple's on-device sound classifier",
+    );
     screen::buffer().set_rate(replay.fps);
     screen::buffer().set_recording(true, replay.seconds);
     if !Recorder::running(&slots.screen) {

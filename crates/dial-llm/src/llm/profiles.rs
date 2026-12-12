@@ -85,6 +85,12 @@ pub struct ModelCapabilities {
     pub strict_tools: bool,
     pub parallel_tool_calls: Option<bool>,
     pub vision: Option<bool>,
+    /// Native audio input for this exact model, for models the catalog does not describe
+    /// (for example a new Gemini release or a local omni model). Only Chat Completions and
+    /// Gemini-family wires carry it.
+    pub audio: Option<bool>,
+    /// Native video input, declared like `audio`.
+    pub video: Option<bool>,
     /// Image-output protocol for this exact model; independent of image input (`vision`).
     pub image_generation: Option<ImageGenerationApi>,
     pub reasoning: ReasoningApi,

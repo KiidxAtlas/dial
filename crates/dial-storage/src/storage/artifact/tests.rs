@@ -204,3 +204,40 @@ fn finalized_integrity_counts_payload_not_truncation_marker() {
             .contains("ARTIFACT TRUNCATED")
     );
 }
+
+#[test]
+fn tool_audio_is_retained_as_media_and_bad_clips_are_dropped() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::new(dir.path()).unwrap();
+    let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+    wav.resize(64, 1);
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut output = ToolOutput::structured(json!({
+        "audio": [
+            {"label":"System audio replay audio","media_type":"audio/wav","encoding":"base64","data":encode(&wav),"seconds":2.5},
+            {"label":"fake","media_type":"audio/wav","encoding":"base64","data":encode(b"not a wav file at all, just text padding......")},
+        ]
+    }));
+    output.text = "replay sound".into();
+    let media = capture_audio(Some(&store), &mut output);
+    assert_eq!(media.len(), 1);
+    let reference = &media[0];
+    assert_eq!(reference["kind"], "audio");
+    assert_eq!(reference["mime"], "audio/wav");
+    assert_eq!(reference["label"], "System audio replay audio");
+    assert_eq!(reference["seconds"], 2.5);
+    assert_eq!(crate::llm::media::verified_bytes(reference).unwrap(), wav);
+    let data = output.data.unwrap();
+    assert!(data["audio"][0]["data"].is_null() && data["audio"][0]["uri"].is_string());
+    assert!(data["audio"][1]["data"].is_null() && data["audio"][1]["unavailable"].is_string());
+    assert!(
+        output
+            .text
+            .contains("[Attached audio not kept: fake: audio data is not a WAV file]")
+    );
+    // Nothing to capture leaves the output alone.
+    let mut plain = ToolOutput::ok("text".into());
+    assert!(capture_audio(Some(&store), &mut plain).is_empty());
+    assert_eq!(plain.text, "text");
+}

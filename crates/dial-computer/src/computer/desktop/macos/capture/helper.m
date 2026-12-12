@@ -6,9 +6,17 @@
 // audio, never the microphone) as raw 16 kHz mono signed 16-bit little-endian
 // PCM on stdout until stdout closes or the parent exits. Failures go to stderr
 // with exit status 77 (permission) or 70 (anything else).
+//
+// `dial-capture-helper classify` reads raw 16 kHz mono s16le PCM on stdin
+// through EOF and writes one JSON object with Apple's built-in on-device sound
+// classifier results per one-second window (half overlapping):
+// {"version":1,"windows":[{"start_ms":0,"end_ms":1000,"labels":[{"id":"door_bell","confidence":0.6}]}]}
+// Failures go to stderr with exit status 65 (bad input) or 70.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <SoundAnalysis/SoundAnalysis.h>
 #import <CoreVideo/CoreVideo.h>
 #include <errno.h>
 #include <math.h>
@@ -248,9 +256,101 @@ static void StartAudio(void) API_AVAILABLE(macos(14.0)) {
 	}];
 }
 
+static const double kClassifyRate = 16000;
+/// Longest clip classified: the longest replay history plus padding.
+static const size_t kClassifyMaxSamples = 16000 * 620;
+
+@interface DialSoundObserver : NSObject <SNResultsObserving>
+@property(nonatomic, strong) NSMutableArray *windows;
+@property(nonatomic, strong) NSString *failure;
+@property(nonatomic, strong) dispatch_semaphore_t done;
+@end
+
+@implementation DialSoundObserver
+- (void)request:(id<SNRequest>)request didProduceResult:(id<SNResult>)result {
+	if (![result isKindOfClass:SNClassificationResult.class]) return;
+	SNClassificationResult *classified = (SNClassificationResult *)result;
+	NSMutableArray *labels = [NSMutableArray array];
+	for (SNClassification *item in classified.classifications) {
+		if (labels.count == 5) break;
+		if (item.confidence < 0.05) continue;
+		[labels addObject:@{ @"id": item.identifier, @"confidence": @(round(item.confidence * 1000) / 1000) }];
+	}
+	CMTimeRange range = classified.timeRange;
+	double start = CMTimeGetSeconds(range.start), length = CMTimeGetSeconds(range.duration);
+	if (!isfinite(start) || !isfinite(length) || length <= 0) return;
+	[self.windows addObject:@{ @"start_ms": @((uint64_t)llround(fmax(0, start) * 1000)),
+		@"end_ms": @((uint64_t)llround(fmax(0, start + length) * 1000)), @"labels": labels }];
+}
+- (void)request:(id<SNRequest>)request didFailWithError:(NSError *)error {
+	self.failure = error.localizedDescription ?: @"Sound classification failed";
+	dispatch_semaphore_signal(self.done);
+}
+- (void)requestDidComplete:(id<SNRequest>)request {
+	dispatch_semaphore_signal(self.done);
+}
+@end
+
+static int Classify(void) {
+	NSMutableData *pcm = [NSMutableData data];
+	uint8_t chunk[65536];
+	ssize_t got;
+	while ((got = read(STDIN_FILENO, chunk, sizeof chunk)) != 0) {
+		if (got < 0) {
+			if (errno == EINTR) continue;
+			fprintf(stderr, "could not read audio\n");
+			return 70;
+		}
+		[pcm appendBytes:chunk length:(NSUInteger)got];
+		if (pcm.length > kClassifyMaxSamples * 2) { fprintf(stderr, "audio exceeds the classifier limit\n"); return 65; }
+	}
+	AVAudioFrameCount frames = (AVAudioFrameCount)(pcm.length / 2);
+	if (frames == 0) { fprintf(stderr, "no audio on stdin\n"); return 65; }
+	AVAudioFormat *format = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+		sampleRate:kClassifyRate channels:1 interleaved:NO];
+	NSError *error = nil;
+	SNClassifySoundRequest *request = [[SNClassifySoundRequest alloc]
+		initWithClassifierIdentifier:SNClassifierIdentifierVersion1 error:&error];
+	if (!request) { fprintf(stderr, "%s\n", (error.localizedDescription ?: @"no sound classifier").UTF8String); return 70; }
+	request.windowDuration = CMTimeMakeWithSeconds(1.0, 1000);
+	request.overlapFactor = 0.5;
+	SNAudioStreamAnalyzer *analyzer = [[SNAudioStreamAnalyzer alloc] initWithFormat:format];
+	DialSoundObserver *observer = [DialSoundObserver new];
+	observer.windows = [NSMutableArray array];
+	observer.done = dispatch_semaphore_create(0);
+	if (![analyzer addRequest:request withObserver:observer error:&error]) {
+		fprintf(stderr, "%s\n", (error.localizedDescription ?: @"could not start the sound classifier").UTF8String);
+		return 70;
+	}
+	const int16_t *samples = pcm.bytes;
+	const AVAudioFrameCount block = 8192;
+	for (AVAudioFrameCount at = 0; at < frames; at += block) {
+		@autoreleasepool {
+			AVAudioFrameCount count = MIN(block, frames - at);
+			AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:count];
+			buffer.frameLength = count;
+			float *out = buffer.floatChannelData[0];
+			for (AVAudioFrameCount i = 0; i < count; i++) out[i] = samples[at + i] / 32768.0f;
+			[analyzer analyzeAudioBuffer:buffer atAudioFramePosition:at];
+		}
+	}
+	[analyzer completeAnalysis];
+	if (dispatch_semaphore_wait(observer.done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC))) {
+		fprintf(stderr, "sound classification timed out\n");
+		return 70;
+	}
+	if (observer.failure) { fprintf(stderr, "%s\n", observer.failure.UTF8String); return 70; }
+	NSData *json = [NSJSONSerialization dataWithJSONObject:@{ @"version": @1, @"windows": observer.windows }
+		options:0 error:NULL];
+	if (!json || !WriteAll(json.bytes, json.length) || !WriteAll("\n", 1)) return 74;
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		signal(SIGPIPE, SIG_IGN);
+		// Classification needs no window server, capture permission or run loop.
+		if (argc > 1 && strcmp(argv[1], "classify") == 0) return Classify();
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
 		(void)CGMainDisplayID();

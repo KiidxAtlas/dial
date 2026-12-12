@@ -680,6 +680,97 @@ pub fn capture_image(
     Ok(Some(store.image_reference(&uri)?))
 }
 
+/// Largest single tool audio clip retained for a model (the native media request limit).
+const MAX_TOOL_AUDIO_BYTES: u64 = crate::llm::media::MAX_MEDIA_BYTES;
+
+/// Retain each WAV clip a tool attached in `data.audio` (`[{label, media_type: "audio/wav",
+/// encoding: "base64", data, seconds}]`) and return `dial_media` references to them. The inline
+/// data is replaced by `{label, uri, media_type, bytes, seconds}`. A clip that is malformed,
+/// mislabelled or too large is dropped with a note in the text, never sent.
+pub fn capture_audio(store: Option<&ArtifactStore>, output: &mut ToolOutput) -> Vec<Value> {
+    use base64::Engine;
+    let Some(clips) = output
+        .data
+        .as_mut()
+        .and_then(|data| data.get_mut("audio"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Vec::new();
+    };
+    let mut references = Vec::new();
+    let mut failures = Vec::new();
+    for clip in clips.iter_mut() {
+        let Some(data) = clip["data"].as_str() else {
+            continue;
+        };
+        let label: String = clip["label"]
+            .as_str()
+            .unwrap_or("tool audio")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        let retained = (|| -> Result<Value> {
+            ensure!(clip["encoding"] == "base64", "unsupported audio encoding");
+            ensure!(
+                clip["media_type"] == "audio/wav",
+                "only WAV audio is supported"
+            );
+            ensure!(
+                data.len() as u64 <= MAX_TOOL_AUDIO_BYTES.div_ceil(3) * 4,
+                "audio exceeds the media size limit"
+            );
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .context("decoding audio")?;
+            ensure!(
+                bytes.len() as u64 <= MAX_TOOL_AUDIO_BYTES,
+                "audio exceeds the media size limit"
+            );
+            ensure!(
+                bytes.len() > 44 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
+                "audio data is not a WAV file"
+            );
+            let store = store.context("audio artifact storage is unavailable")?;
+            let uri = store.retain_exact_bytes(&bytes)?;
+            let mut reference = store.image_reference(&uri)?;
+            reference["kind"] = json!("audio");
+            reference["mime"] = json!("audio/wav");
+            reference["bytes"] = json!(bytes.len());
+            reference["label"] = json!(label);
+            if let Some(seconds) = clip["seconds"]
+                .as_f64()
+                .filter(|s| s.is_finite() && *s >= 0.0)
+            {
+                reference["seconds"] = json!(seconds);
+            }
+            Ok(reference)
+        })();
+        match retained {
+            Ok(reference) => {
+                *clip = json!({
+                    "label": label,
+                    "uri": reference["uri"],
+                    "media_type": "audio/wav",
+                    "bytes": reference["bytes"],
+                    "seconds": clip["seconds"],
+                });
+                references.push(reference);
+            }
+            Err(error) => {
+                failures.push(format!("{label}: {error:#}"));
+                *clip = json!({"label": label, "unavailable": format!("{error:#}")});
+            }
+        }
+    }
+    for failure in failures {
+        output
+            .text
+            .push_str(&format!("\n[Attached audio not kept: {failure}]"));
+    }
+    references
+}
+
 pub fn uris(text: &str) -> Vec<&str> {
     text.match_indices("artifact://")
         .filter_map(|(at, _)| {

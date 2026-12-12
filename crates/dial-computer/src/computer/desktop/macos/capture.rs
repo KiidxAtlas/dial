@@ -1,5 +1,5 @@
 mod screen_capture_kit;
-pub(crate) use screen_capture_kit::spawn_audio;
+pub(crate) use screen_capture_kit::{classify_sound, spawn_audio};
 
 use std::ptr;
 

@@ -176,3 +176,111 @@ fn mp4_length_comes_from_the_movie_header() {
         None
     );
 }
+
+#[test]
+fn tool_media_follows_its_tool_results_in_one_user_message() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("clip"), b"RIFF0000WAVEdata").unwrap();
+    let reference = json!({
+        "root": dir.path(), "path": "clip", "kind": "audio", "mime": "audio/wav", "bytes": 16,
+        "sha256": format!("{:x}", Sha256::digest(b"RIFF0000WAVEdata")),
+        "label": "System audio replay audio",
+    });
+    let messages = vec![
+        json!({"role":"user","content":"what was that sound?"}),
+        json!({"role":"assistant","content":null,"tool_calls":[]}),
+        json!({"role":"tool","tool_call_id":"a","content":"labels","dial_media":[reference]}),
+        json!({"role":"tool","tool_call_id":"b","content":"other"}),
+        json!({"role":"assistant","content":"done"}),
+    ];
+    let prepared = prepare(
+        &chat(messages.clone()),
+        MediaInput {
+            audio: true,
+            video: false,
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    let roles: Vec<_> = prepared
+        .messages
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        roles,
+        ["user", "assistant", "tool", "tool", "user", "assistant"]
+    );
+    assert_eq!(
+        prepared.messages[2]["content"], "labels",
+        "tool text stays text"
+    );
+    assert!(prepared.messages[2].get("dial_media").is_none());
+    let user = &prepared.messages[4];
+    assert_eq!(user["dial_generated_user"], true);
+    assert_eq!(
+        user["content"][0]["text"],
+        "[audio from the tool result above: \"System audio replay audio\"]"
+    );
+    assert_eq!(user["content"][1]["type"], "input_audio");
+
+    // A model without audio input gets a note in place of the clip, still after the tool run.
+    let prepared = prepare(&chat(messages), MediaInput::default(), &mut |_| {}).unwrap();
+    assert_eq!(
+        prepared.messages[4]["content"],
+        "[Tool audio \"System audio replay audio\" not sent: this model does not take audio input]"
+    );
+}
+
+#[test]
+fn tool_images_and_audio_share_one_generated_user_message() {
+    let png = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4cAAAAASUVORK5CYII=")
+        .unwrap();
+    let image = crate::llm::images::inline_attachment(&png).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("clip"), b"RIFF0000WAVEdata").unwrap();
+    let audio = json!({
+        "root": dir.path(), "path": "clip", "kind": "audio", "mime": "audio/wav", "bytes": 16,
+        "sha256": format!("{:x}", Sha256::digest(b"RIFF0000WAVEdata")), "label": "replay",
+    });
+    let req = chat(vec![
+        json!({"role":"user","content":"what was that?"}),
+        json!({"role":"assistant","content":null,"tool_calls":[]}),
+        json!({"role":"tool","tool_call_id":"a","content":"sound view","dial_images":[image],"dial_media":[audio]}),
+        json!({"role":"assistant","content":"a chime"}),
+    ]);
+    // The provider runs media first, then images, on the same request copy.
+    let media = prepare(
+        &req,
+        MediaInput {
+            audio: true,
+            video: false,
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    let prepared = crate::llm::images::prepare(
+        &media,
+        true,
+        &crate::llm::images::NoticeTracker::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let roles: Vec<_> = prepared
+        .messages
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "user", "assistant"]);
+    let types: Vec<_> = prepared.messages[3]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["type"].as_str().unwrap())
+        .collect();
+    assert!(
+        types.contains(&"image_url") && types.contains(&"input_audio"),
+        "{types:?}"
+    );
+}
