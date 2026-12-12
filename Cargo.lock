@@ -2683,6 +2683,7 @@ version = "0.4.9"
 dependencies = [
  "base64 0.23.1",
  "block2",
+ "cpal",
  "dial-client",
  "dial-desktop-companion",
  "libc",
@@ -2891,6 +2892,7 @@ dependencies = [
  "serde_norway",
  "sevenz-rust2",
  "sha2 0.10.9",
+ "shlex 2.0.1",
  "similar",
  "tar",
  "tempfile",

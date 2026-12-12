@@ -42,6 +42,9 @@ fn parquet_schema_and_pages_of_rows() {
     );
     assert!(out.contains("\n3  | 3  | NULL\n"), "{out}");
     assert!(out.contains("[more rows: :rows=100+100]"), "{out}");
+    let stats = parquet(&bytes, Some("profile")).unwrap();
+    assert!(stats.contains("name: null=36 text=214"), "{stats}");
+    assert!(!stats.contains("row-0"));
 
     let tail = parquet(&bytes, Some("rows=240+50")).unwrap();
     assert!(tail.contains("[rows 240..250 of 250]\n"), "{tail}");
@@ -73,6 +76,9 @@ fn arrow_ipc_files_and_streams_read_the_same_rows() {
         writer.write(&batch).unwrap();
         writer.finish().unwrap();
     }
+    let stats = arrow(&stream, Some("profile")).unwrap();
+    assert!(stats.contains("id: int=250 distinct=250 peak=1"), "{stats}");
+    assert!(!stats.contains("row-0"));
     let from_file = arrow(&file, Some("rows=11+2")).unwrap();
     assert!(
         from_file.starts_with("Arrow IPC file: 250 rows; 1 record batches"),

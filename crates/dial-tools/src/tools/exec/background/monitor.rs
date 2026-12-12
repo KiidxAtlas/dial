@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -21,10 +21,53 @@ const MAX_WATCHES: usize = 8;
 const MAX_READ: usize = 32 * 1024;
 const MAX_LINE: usize = 8 * 1024;
 const MAX_CONTEXT: usize = 2048;
-const DEFAULT_PATTERN: &str = r"(?i)\b(error|exception|traceback|panic|fatal|failed|failure)\b";
 const MAX_NOTE: usize = 500;
-
 const PID_RECHECK: Duration = Duration::from_secs(5);
+
+// Shared by the live ring, plain waits and default watches. Keep matches on one line even
+// when scanning a multiline buffer, and prefer diagnostic signatures over isolated words.
+pub(super) static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?m)^[\t ]*(?:",
+        r"FAILED\b|(?:--- )?FAIL(?:[:\t ]|$)|BUILD (?:FAILED|FAILURE)\b",
+        r"|(?i:error(?:\[E[0-9]{4}\])?:|fatal(?: error)?:|panic:)",
+        r"|\[(?:ERROR|FATAL)\]|ERROR[\t ]|Traceback \(most recent call last\)",
+        r"|(?:Uncaught )?[A-Z][A-Za-z0-9_.]*(?:Error|Exception):|Exception in thread\b",
+        r"|npm (?:ERR!|error\b)|\u{2009}?(?:ERR_PNPM_|ELIFECYCLE\b))",
+        r"|\.\.\. FAILED\b|\b[1-9][0-9]* failed\b|\bpanicked at\b",
+        r"|\*\*\* \[[^\]\n]*\] Error [0-9]+",
+        r"|: (?:fatal )?error:|\berror (?:TS|CS|MSB)[0-9]+:",
+        r"|(?i:: (?:command not found|permission denied|address already in use|no space left on device)\b)",
+        r"|\b(?:Segmentation fault\b|Killed: 9\b|Out of memory:)",
+    ))
+    .expect("failure-line pattern")
+});
+
+// Application logs also have severity labels, less structured messages and interactive
+// prompts. A prompt can wake a watch, but isn't evidence of a failed command.
+static DEFAULT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    let logs = concat!(
+        r"(?i)\b(?:error|exception|traceback|panic|fatal|failed|failure)\b",
+        r"|\b(?:ok to proceed\? \(y\)|press enter to continue\b)|\? *\[y/n\]",
+    );
+    Regex::new(&format!("(?:{})|(?:{logs})", FAILURE_LINE.as_str()))
+        .expect("default monitor pattern")
+});
+
+fn default_match(text: &str) -> Option<regex::Match<'_>> {
+    DEFAULT_PATTERN.find_iter(text).find(|found| {
+        // A Rust test path or a zero failure count must not spend a one-shot watch.
+        let before = &text[..found.start()];
+        let after = &text[found.end()..];
+        !before.ends_with("::")
+            && !after.starts_with("::")
+            && !(found.as_str().ends_with(':') && after.starts_with(':'))
+            && !matches!(
+                before.split_whitespace().next_back(),
+                Some("0" | "no" | "No")
+            )
+    })
+}
 
 mod process;
 mod saved;
@@ -37,7 +80,7 @@ pub(super) struct Monitor {
 struct Watch {
     name: String,
     source: Source,
-    pattern: Regex,
+    pattern: Option<Regex>,
     expires: Instant,
     pending: Vec<u8>,
     context: String,
@@ -158,15 +201,20 @@ impl Monitor {
             }
             note => note.map(plain_terminal),
         };
-        let pattern = opt_str(args, "pattern")?.unwrap_or(DEFAULT_PATTERN);
-        if pattern.is_empty() || pattern.len() > MAX_PATTERN {
-            return Err(format!("pattern must be 1..={MAX_PATTERN} bytes"));
-        }
-        let pattern = RegexBuilder::new(pattern)
-            .size_limit(1 << 20)
-            .multi_line(true)
-            .build()
-            .map_err(|e| format!("invalid monitor regex: {e}"))?;
+        let pattern = if let Some(pattern) = opt_str(args, "pattern")? {
+            if pattern.is_empty() || pattern.len() > MAX_PATTERN {
+                return Err(format!("pattern must be 1..={MAX_PATTERN} bytes"));
+            }
+            Some(
+                RegexBuilder::new(pattern)
+                    .size_limit(1 << 20)
+                    .multi_line(true)
+                    .build()
+                    .map_err(|e| format!("invalid monitor regex: {e}"))?,
+            )
+        } else {
+            None
+        };
         let duration = opt_u64(args, "duration_secs")?.unwrap_or(3600);
         if !(1..=86400).contains(&duration) {
             return Err("duration_secs must be in 1..=86400".into());
@@ -575,7 +623,11 @@ impl Watch {
             }
             self.pending.extend_from_slice(segment);
             let text = plain_terminal(&String::from_utf8_lossy(&self.pending));
-            if let Some(found) = self.pattern.find(&text) {
+            let found = match &self.pattern {
+                Some(pattern) => pattern.find(&text),
+                None => default_match(&text),
+            };
+            if let Some(found) = found {
                 let mut preceding = format!("{}{}", self.context, &text[..found.start()]);
                 if preceding.len() > 512 {
                     let start = preceding.ceil_char_boundary(preceding.len() - 512);
@@ -627,7 +679,7 @@ impl Tool for Monitor {
                 "after_secs": {"type":"integer", "minimum":1, "maximum":86400, "description":"start: wake this session once after this many seconds; no pattern"},
                 "on_exit": {"type":"boolean", "description":"start (job/run): also report when output closes without a match"},
                 "note": {"type":"string", "minLength":1, "maxLength":500, "description":"start: why it was armed; echoed when it fires"},
-                "pattern": {"type":"string", "minLength":1, "maxLength":512, "description":"start: regex, default case-insensitive error/exception/traceback/panic/fatal/failed/failure. Matches individual lines including partial lines; max line 8 KiB."},
+                "pattern": {"type":"string", "minLength":1, "maxLength":512, "description":"start: regex replacing default build/test failures, runtime errors, log severity and confirmation prompts. Matches individual lines including partial lines; max line 8 KiB."},
                 "duration_secs": {"type":"integer", "minimum":1, "maximum":86400, "description":"start: expiry in seconds (default 3600); for a timer, how long it stays deliverable after it is due"}
             }),
             &["action"],

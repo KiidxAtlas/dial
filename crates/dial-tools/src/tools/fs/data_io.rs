@@ -14,6 +14,33 @@ const MAX_LINES: u64 = 100_000;
 /// The buffered reader may read ahead by one fixed-size buffer beyond this ceiling.
 const MAX_SCAN_BYTES: usize = 64 * MAX_BYTES;
 
+/// Diagnose only failed strict decodes. Never treat a later page as the file header.
+fn text_error(error: std::string::FromUtf8Error, page: Option<u64>) -> String {
+    let bytes = error.as_bytes();
+    let signature = match bytes {
+        _ if page.is_some_and(|offset| offset != 1) => None,
+        [0xff, 0xfe, 0, 0, ..] => Some("UTF-32LE BOM or UTF-16LE BOM + NUL"),
+        [0, 0, 0xfe, 0xff, ..] => Some("UTF-32BE BOM"),
+        [0xff, 0xfe, ..] => Some("UTF-16LE BOM"),
+        [0xfe, 0xff, ..] => Some("UTF-16BE BOM"),
+        _ => super::binary::identify(bytes).map(|kind| kind.name),
+    };
+    let subject = if page.is_some() {
+        "these lines are"
+    } else {
+        "data is"
+    };
+    let mut message = format!("format=text: {subject} not UTF-8: {}", error.utf8_error());
+    if let Some(name) = signature {
+        message.push_str(&format!("; header resembles {name}"));
+    }
+    message.push_str("; use format=base64 (dial.readBytes(path)) for whole files up to 1 MiB");
+    if page.is_some() {
+        message.push_str(" without offset/limit; inspect larger local files with path:bytes=0+512");
+    }
+    message
+}
+
 /// Structured data is returned to code, while the model-facing text stays a compact receipt.
 pub(in crate::tools) fn read(ws: &Workspace, args: &Value) -> Result<ToolOutput, String> {
     if args.get("paths").is_some_and(|v| !v.is_null()) {
@@ -43,12 +70,17 @@ pub(in crate::tools) fn read(ws: &Workspace, args: &Value) -> Result<ToolOutput,
             .exact_bytes(input, MAX_BYTES)
             .map_err(|error| format!("reading artifact bytes: {error:#}"))?
     } else {
-        crate::tools::knowledge::evidence::source::read_bounded(ws, input, MAX_BYTES as u64)
-            .map_err(|error| {
-                format!(
-                    "reading data: {error:#}; for a larger text file page its lines with offset/limit"
-                )
-            })?
+        use crate::tools::knowledge::evidence::source;
+        source::read_bounded(ws, input, MAX_BYTES as u64).map_err(|error| {
+            let hint = if !error.is::<source::SourceTooLarge>() {
+                ""
+            } else if format == "text" {
+                "; page larger UTF-8 files with offset/limit without retain (dial.readLines)"
+            } else {
+                "; for inspection omit format and retain and use path:bytes=0+512"
+            };
+            format!("reading data: {error:#}{hint}")
+        })?
     };
     if bytes.len() > MAX_BYTES {
         return Err(
@@ -58,7 +90,7 @@ pub(in crate::tools) fn read(ws: &Workspace, args: &Value) -> Result<ToolOutput,
     let content = if format == "base64" {
         STANDARD.encode(&bytes)
     } else {
-        String::from_utf8(bytes.clone()).map_err(|_| "data is not UTF-8; use format=base64")?
+        String::from_utf8(bytes.clone()).map_err(|error| text_error(error, None))?
     };
     let artifact = if args["retain"] == true {
         Some(
@@ -120,6 +152,7 @@ fn read_lines(ws: &Workspace, input: &str, args: &Value) -> Result<ToolOutput, S
             break;
         }
         let before = content.len();
+        let line_start = MAX_SCAN_BYTES - scan_left;
         if !scan_line(&mut reader, Some(&mut content), MAX_BYTES, &mut scan_left)
             .map_err(|error| format!("reading data: {error}"))?
         {
@@ -129,13 +162,12 @@ fn read_lines(ws: &Workspace, input: &str, args: &Value) -> Result<ToolOutput, S
                 break;
             }
             return Err(format!(
-                "line {line_no} alone exceeds 1 MiB; read it with format=base64 or a shell tool"
+                "line {line_no} alone exceeds 1 MiB; omit format and offset/limit to inspect its start with path:bytes={line_start}+512"
             ));
         }
         taken += 1;
     }
-    let content = String::from_utf8(content)
-        .map_err(|_| "these lines are not UTF-8; use format=base64 on a smaller file")?;
+    let content = String::from_utf8(content).map_err(|error| text_error(error, Some(offset)))?;
     let mut data = json!({"path":input,"encoding":"text","offset":offset,"lines":taken,
         "bytes":content.len(),"sha256":format!("{:x}", Sha256::digest(content.as_bytes())),
         "next_offset":next});

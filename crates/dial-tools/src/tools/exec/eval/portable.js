@@ -197,7 +197,8 @@ var dial = (() => {
         offset = page.next_offset;
       }
     },
-    readJson: async path => JSON.parse((await read(path)).content),
+    // RFC 8259 §8.1: ignore one leading BOM only in the parser, never in the read receipt.
+    readJson: async path => JSON.parse((await read(path)).content.replace(/^\uFEFF/, '')),
     readBytes: async path => decode((await read(path, {encoding:'base64'})).content),
     // Overwrites never read implicitly: a file the session has not read whole fails with the write
     // tool's refusal, and the caller reads it and passes that receipt's digest explicitly.
@@ -222,6 +223,14 @@ var dial = (() => {
         throw new TypeError('check source must be a whole-file dial.read receipt');
       }
       return __dial_check__(name, passed, {path:source.path, sha256:source.sha256});
+    },
+    async contrast(name, path, accepts, nearMiss) {
+      if (typeof nearMiss !== 'string' || typeof accepts !== 'function') throw new TypeError('contrast needs a predicate and near-miss text');
+      const source = await read(path);
+      const matches = await accepts(source.content) === true;
+      const separates = matches && nearMiss !== source.content && await accepts(nearMiss) === false;
+      const label = !matches ? 'Saved result mismatch: ' : 'Near miss not rejected: ';
+      return this.check(separates ? name : label + name, separates, source);
     },
     gen,
     search,

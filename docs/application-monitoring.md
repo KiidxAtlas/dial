@@ -185,10 +185,10 @@ Inspect or revoke watches without reading new log content:
 ```
 
 Starting a watch reads from the source's current end; historical errors do not immediately
-trigger it. The default regex matches error, exception, traceback, panic, fatal, failed or
-failure, case-insensitively. It is a heuristic: use a project-specific pattern to avoid
-false positives. Matching is line-oriented, including partial lines, not a language-specific
-stack-trace parser.
+trigger it. Defaults include build and test failures, runtime exceptions, crash messages,
+log severity words and common confirmation prompts such as `Press Enter to continue`.
+A prompt is not a failure. A custom regex replaces these heuristics. Matching is line-oriented,
+including partial lines, not a language-specific stack-trace parser.
 
 ## Live background jobs
 
@@ -202,8 +202,8 @@ An explicitly backgrounded service does not start a new turn without an approved
 ## Wake-up and lifetime
 
 Dial collects approved watch events on the controller's active-turn heartbeat and request
-boundaries, as well as in the idle interactive terminal. Polling is limited to once per second
-(GitHub and PID sources use their own slower schedules). A match, `on_exit` closure, or elapsed
+boundaries, as well as in the idle interactive terminal. Local watches are checked at most
+once every 250 ms (GitHub and PID sources use their own slower schedules). A match, `on_exit` closure, or elapsed
 timer queues bounded context and disarms a one-shot watch. A busy agent sees it at the next
 request boundary, or resumes from a parked background wait; it never starts a competing turn.
 While idle, the main interactive terminal can resume the existing task within its wake budget.

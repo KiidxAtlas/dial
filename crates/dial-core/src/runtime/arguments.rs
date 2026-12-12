@@ -36,6 +36,32 @@ pub fn validate(parameters: &Value, args: &Value) -> Result<(), String> {
     })
 }
 
+/// Diagnostic only, after validation failed. Report declared fields, never copy caller values
+/// or invented keys into structured data. No branch selection or speculative defaulting.
+pub fn field_problem(schema: &Value, args: &Value) -> Option<Value> {
+    let fields = schema["properties"].as_object()?;
+    let supplied = args.as_object()?;
+    let missing = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|key| fields.contains_key(*key) && !supplied.contains_key(*key));
+    if let Some(field) = missing {
+        return Some(serde_json::json!({"field":field,"cause":"missing_required",
+            "expected":fields[field]["type"],"next":"supply_required_field"}));
+    }
+    for (field, value) in supplied {
+        if let Some(expected) = fields.get(field).and_then(|sub| sub["type"].as_str())
+            && !super::schema::is_type(expected, value)
+        {
+            return Some(serde_json::json!({"field":field,"cause":"wrong_type",
+                "expected":expected,"next":"use_declared_json_type"}));
+        }
+    }
+    None
+}
+
 /// Joins the problem to its short argument guide in a [`validate`] error. A caller that shows the
 /// full parameter list instead splits here, so the model reads one field list, not two.
 pub const GUIDE_SEPARATOR: &str = ". Argument guide: ";

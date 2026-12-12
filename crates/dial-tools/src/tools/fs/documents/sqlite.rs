@@ -1,6 +1,88 @@
-use super::table_view;
+use super::{Job, Workspace, cache::Opened, table_view};
+use crate::tools::fs::binary;
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
-use std::{path::Path, time::Duration};
+use std::{fs, path::Path, sync::atomic::AtomicBool, time::Duration};
+
+/// Even SQLITE_OPEN_READ_ONLY can create or modify a WAL index. Give the
+/// worker a private directory owned by the parent (cleanup survives a killed
+/// worker). Copy only admitted data; let SQLite rebuild the disposable index.
+pub(super) fn snapshot(
+    ws: &Workspace,
+    base: &str,
+    main: &Opened,
+    member: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(String, String), String> {
+    let companions = binary::sqlite_companions(ws, &main.path)?;
+    let mut report = String::new();
+    let mut wal = None;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder
+        .tempdir()
+        .map_err(|e| format!("creating SQLite snapshot: {e}"))?;
+    let path = dir.path().join("snapshot.db");
+    fs::write(&path, &main.bytes).map_err(|e| format!("copying SQLite snapshot: {e}"))?;
+    for &(suffix, len) in &companions {
+        let detail = match suffix {
+            "-wal" if len != 0 => {
+                let input = format!("{}-wal", main.path.display());
+                let log = Opened::open(ws, Path::new(&input)).map_err(|e| {
+                    format!("{input}: {e}; preserve the complete pair and use an offline export")
+                })?;
+                fs::write(dir.path().join("snapshot.db-wal"), &log.bytes)
+                    .map_err(|e| format!("copying SQLite WAL: {e}"))?;
+                let detail = binary::wal(&log.bytes).trim_end().replace('\n', " ");
+                wal = Some(log);
+                detail
+            }
+            "-journal" if len != 0 => {
+                return Err(format!(
+                    "{report}SQLite {base}-journal ({len} bytes) may require rollback; no rows shown. Read `{base}-journal` for structure or use a closed offline export; preserve the originals."
+                ));
+            }
+            "-shm" => "index ignored; rebuilt privately".into(),
+            _ => "empty".into(),
+        };
+        report.push_str(&format!(
+            "[sidecar {base}{suffix}: {len} bytes; {detail}]\n"
+        ));
+    }
+    let scope = if wal.is_some() {
+        "main + SQLite-visible WAL commits only; ignored frames can leave results incomplete"
+    } else if main.bytes.get(18..20) == Some(&[2, 2]) {
+        "WAL mode but no nonempty WAL; main file alone may be incomplete"
+    } else {
+        "main file only"
+    };
+    report.push_str(&format!(
+        "[Read-only copy: {scope}; not a transactional backup.]\n"
+    ));
+    let text = super::parse_isolated(
+        "sqlite",
+        Job::Sqlite {
+            path,
+            member: member.map(str::to_owned),
+        },
+        cancel,
+    )
+    .map_err(|e| format!("{report}{e}"))?;
+    main.validate(ws)?;
+    if let Some(log) = wal {
+        log.validate(ws)?;
+    }
+    if companions != binary::sqlite_companions(ws, &main.path)?
+        || ws.resolve_read(base)? != main.path
+    {
+        return Err("SQLite files changed during inspection; use a closed offline export".into());
+    }
+    Ok((report, text))
+}
+
 fn identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -33,8 +115,14 @@ pub(super) fn read(path: &Path, selector: Option<&str>) -> Result<String, String
         .split_once(":key=")
         .map_or((table, None), |(a, b)| (a, Some(b)));
     if !schema.iter().any(|(name, _)| name == table) {
+        let names = schema
+            .iter()
+            .take(16)
+            .map(|(name, _)| table_view::cell(name))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(format!(
-            "SQLite table {table:?} not found (views and arbitrary SQL are not supported)"
+            "SQLite table {table:?} not found (views and arbitrary SQL are not supported). Read the bare path for schema, path:TABLE for rows. Tables (first 16): {names}"
         ));
     }
     let (mut offset, mut limit) = (0usize, 200usize);

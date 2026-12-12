@@ -185,6 +185,21 @@ fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
         "Traceback (most recent call last):",
         "npm ERR! code 1",
         "make: *** [preflight] Error 2",
+        "--- FAIL: TestRead (0.04s)",
+        "src/index.ts(4,9): error TS2322: Type mismatch",
+        "main.c:12:7: fatal error: missing header",
+        "[ERROR] Failed to execute goal",
+        "BUILD FAILED in 4s",
+        "npm error code ERESOLVE",
+        " ERR_PNPM_NO_MATCHING_VERSION  No matching version",
+        "TypeError: Cannot read properties of undefined",
+        "Exception in thread \"main\" java.lang.NullPointerException",
+        "panic: runtime error: index out of range",
+        "fatal: unable to access repository",
+        "bash: line 1: unknown: command not found",
+        "bind: address already in use",
+        "Segmentation fault (core dumped)",
+        "1 failed, 37 passed in 2.31s",
     ] {
         assert!(FAILURE_LINE.is_match(line), "{line}");
     }
@@ -194,6 +209,11 @@ fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
         "0 failed; 12 passed",
         "warning: unused import",
         "handles error: values in docs",
+        "Tests run: 10, Failures: 0, Errors: 0, Skipped: 0",
+        "Found 0 errors. Watching for file changes.",
+        "test runtime::panic::expected ... ok",
+        "warning: error handling is deprecated",
+        "Press Enter to continue",
     ] {
         assert!(!FAILURE_LINE.is_match(line), "{line}");
     }

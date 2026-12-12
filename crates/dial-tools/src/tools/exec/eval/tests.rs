@@ -74,6 +74,36 @@ fn eval_callback_files_are_bounded_deduplicated_and_host_reported() {
     assert_eq!(out.data.unwrap(), json!({"value":42}));
 }
 
+#[test]
+fn whole_read_witnesses_are_private_and_exclude_partial_or_failed_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let mut files = CallbackFiles::default();
+    let sha = "a".repeat(64);
+    let read =
+        |path: &str| json!({"path":path,"sha256":sha,"content":"x","encoding":"text","bytes":1});
+    let mut partial = read("partial");
+    partial["offset"] = json!(1);
+    files.observe(root.path(), true, &[], &ToolOutput::structured(partial));
+    files.observe(
+        root.path(),
+        false,
+        &[0, 1],
+        &ToolOutput::structured(json!([
+            {"is_error":false,"data":read("saved")}, {"is_error":true,"data":read("denied")}
+        ])),
+    );
+    let mut out = code_output(Ok(json!({"value":1})));
+    files.report(&mut out);
+    assert_eq!(out.execution.eval_reads.len(), 1);
+    assert_eq!(out.execution.eval_reads["saved"], sha);
+    assert!(!out.text.contains(&sha));
+    assert!(
+        !serde_json::to_string(&out.execution)
+            .unwrap()
+            .contains(&sha)
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn eval_callback_files_are_visible_after_a_running_cell() {
@@ -252,6 +282,15 @@ fn python_languages(workspace: &std::path::Path, config: &Config) -> Vec<&'stati
 }
 
 #[test]
+fn eval_schema_prefers_explicit_python_and_keeps_javascript_available() {
+    let config = Config::default();
+    let schema = EvalTool::new(config.eval, config.kernel).schema();
+    let description = schema["function"]["description"].as_str().unwrap();
+    assert!(description.contains("Prefer Python 3.8+ (language=py) when available"));
+    assert!(description.contains("JavaScript (language=js)"));
+}
+
+#[test]
 fn control_operations_do_not_start_an_interpreter() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
@@ -353,11 +392,24 @@ fn installed_languages_reports_only_resolvable_operator_runtimes() {
     };
     assert!(guidance.contains(js_state), "{guidance}");
     assert!(guidance.contains("Python not found"), "{guidance}");
+    assert!(!guidance.contains("prefer Python"));
+    assert_eq!(
+        guidance.contains("language=js"),
+        super::embedded_js_available()
+    );
+    assert!(!guidance.contains("language=py"));
     config.kernel.python = python.to_str().unwrap().into();
     assert_eq!(python_languages(dir.path(), &config), ["py"]);
-    assert!(runtime_guidance(dir.path(), &config).contains("Python resolved"));
+    let guidance = runtime_guidance(dir.path(), &config);
+    assert!(guidance.contains("Python resolved") && guidance.contains("language=py"));
     config.eval.node = python.to_str().unwrap().into(); // an operator-owned executable fixture
-    assert!(runtime_guidance(dir.path(), &config).contains("JavaScript resolved: Node"));
+    let guidance = runtime_guidance(dir.path(), &config);
+    assert!(guidance.contains("JavaScript resolved: Node"));
+    assert!(guidance.contains("language=py; prefer Python first"));
+    assert!(guidance.contains("language=js"));
+    assert!(guidance.contains("Use the target runtime for checks"));
+    assert!(guidance.contains("await import('pkg')"));
+    assert!(guidance.contains("installed project packages"));
     // A launcher inside the editable workspace is never an operator-installed runtime.
     let planted = dir.path().join("python-fixture");
     std::fs::copy(&python, &planted).unwrap();
@@ -1034,6 +1086,54 @@ fn eval_cannot_relabel_pixels_from_before_a_later_callback_as_current() {
             assert!(out.execution.captures.is_empty(), "{code}");
             assert!(out.data.unwrap().get("dial_images").is_none(), "{code}");
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn saved_json_precision_is_consumer_specific() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("value.json"), "9007199254740993").unwrap();
+    let workspace = crate::tools::Workspace::new(dir.path())
+        .unwrap()
+        .without_sandbox();
+    let config = Config::default();
+    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    let ctx = context(&workspace, &config);
+    let run = |language, code: &str| {
+        settled(
+            tool.run(
+                &ctx,
+                &json!({"language":language,"code":code,"background":false}),
+                &AtomicBool::new(false),
+                &no_background,
+                &mut |callback| {
+                    let ToolCallback::Call { name, arguments } = callback else {
+                        panic!("unexpected callback: {callback:?}")
+                    };
+                    assert_eq!(name, "read");
+                    crate::tools::execute(&workspace, &name, &arguments, 30)
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap(),
+        )
+    };
+    let native = run(
+        "py",
+        "import json\nwith open('value.json') as f: number = json.load(f)\nassert type(number) is int and number == 9007199254740993\nnumber",
+    );
+    assert!(native["error"].is_null(), "{native}");
+    assert_eq!(native["backend"], "python");
+    assert_eq!(native["value"], "9007199254740993");
+    if installed_languages(dir.path(), &config).contains(&"js") {
+        let js = run(
+            "js",
+            "console.log(JSON.parse(await dial.readText('value.json')))",
+        );
+        assert!(js["error"].is_null(), "{js}");
+        assert!(matches!(js["backend"].as_str(), Some("quickjs" | "node")));
+        assert_eq!(js["stdout"].as_str().unwrap().trim(), "9007199254740992");
     }
 }
 

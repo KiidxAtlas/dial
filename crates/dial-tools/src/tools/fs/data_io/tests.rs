@@ -45,6 +45,24 @@ fn automatic_input_capture_preserves_small_sources_and_excludes_credentials() {
 }
 
 #[test]
+fn scratch_alias_is_stable_before_and_after_shell_setup() {
+    let (_dir, ws) = testkit::workspace();
+    let scratch = ws.root().join(crate::workspace_copy::SCRATCH_DIR);
+    assert!(!scratch.exists());
+    for path in ["$TMPDIR/input.bin", "${TMPDIR}/input.bin"] {
+        assert_eq!(ws.resolve(path).unwrap(), scratch.join("input.bin"));
+    }
+    assert!(!scratch.exists());
+    std::fs::create_dir(&scratch).unwrap();
+    std::fs::write(scratch.join("input.bin"), [0, 255]).unwrap();
+    for path in ["$TMPDIR/input.bin", "${TMPDIR}/input.bin", ".tmp/input.bin"] {
+        let result = read(&ws, &json!({"path":path,"format":"base64"})).unwrap();
+        assert_eq!(result.data.unwrap()["content"], "AP8=");
+    }
+    assert!(ws.resolve_read("$TMPDIR/../../outside").is_err());
+}
+
+#[test]
 fn exact_reads_keep_binary_and_crlf_bytes_out_of_the_summary() {
     let (dir, ws) = testkit::workspace();
     let bytes = b"a\r\n\0\xff";
@@ -72,12 +90,31 @@ fn exact_reads_keep_binary_and_crlf_bytes_out_of_the_summary() {
 }
 
 #[test]
+fn text_errors_use_only_file_header_evidence_and_never_report_payloads() {
+    let (dir, ws) = testkit::workspace();
+    for (prefix, signature) in [
+        (&b"\x1f\x8b"[..], "gzip"),
+        (b"\xff\xfeA\0", "UTF-16LE"),
+        (b"\xff\xfe\0\0", "UTF-32LE BOM or UTF-16LE"),
+        (b"SQLite format 3\0\xff", "SQLite database"),
+    ] {
+        let bytes = [prefix, b"private-data\n", prefix].concat();
+        std::fs::write(dir.path().join("sample"), &bytes).unwrap();
+        for offset in [None, Some(1), Some(2)] {
+            let args = json!({"path":"sample", "format":"text", "offset":offset});
+            let error = read(&ws, &args).unwrap_err();
+            assert_eq!(error.contains(signature), offset != Some(2), "{error}");
+            assert!(error.contains("format=base64") && !error.contains("private-data"));
+        }
+        assert_eq!(std::fs::read(dir.path().join("sample")).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn data_reads_enforce_size_scope_and_representation() {
     let (dir, ws) = testkit::workspace();
     std::fs::write(dir.path().join("big"), vec![0; MAX_BYTES + 1]).unwrap();
     for args in [
-        json!({"path":"big","format":"base64"}),
-        json!({"path":"../outside","format":"text"}),
         json!({"path":"big","format":"base64","offset":1}),
         json!({"path":"big","format":"text","offset":1,"retain":true}),
         json!({"path":"big","format":"text","offset":0}),
@@ -88,6 +125,12 @@ fn data_reads_enforce_size_scope_and_representation() {
     }
     let whole = read(&ws, &json!({"path":"big","format":"text"})).unwrap_err();
     assert!(whole.contains("offset/limit"), "{whole}");
+    let binary = read(&ws, &json!({"path":"big","format":"base64"})).unwrap_err();
+    assert!(binary.contains(":bytes=") && !binary.contains("offset/limit"));
+    for path in ["../outside", "missing"] {
+        let error = read(&ws, &json!({"path":path,"format":"text"})).unwrap_err();
+        assert!(!error.contains("offset/limit") && !error.contains(":bytes="));
+    }
 }
 
 #[test]
@@ -330,7 +373,9 @@ fn line_pages_defer_oversized_lines_and_skip_them_losslessly() {
     let first = page(1).unwrap().data.unwrap();
     assert_eq!(first["content"], "first\r\n");
     assert_eq!(first["next_offset"], 2);
-    assert!(page(2).unwrap_err().contains("line 2 alone exceeds"));
+    let error = page(2).unwrap_err();
+    assert!(error.contains("line 2 alone exceeds"));
+    assert!(error.contains(":bytes=7+512"), "{error}");
     let last = page(3).unwrap().data.unwrap();
     assert_eq!(last["content"], "last");
     assert!(last["next_offset"].is_null());

@@ -100,3 +100,92 @@ pub(super) fn page(
         let _ = writeln!(out, "[more rows: :rows={end}+{count}]");
     }
 }
+
+// Aggregate the source cells, not the escaped/clipped strings used to render a page.
+pub(super) const PROFILE_ROWS: usize = 256;
+pub(super) const PROFILE_COLUMNS: usize = 16;
+
+#[derive(Default)]
+pub(super) struct Column {
+    kinds: std::collections::BTreeMap<&'static str, usize>,
+    frequencies: std::collections::HashMap<(&'static str, String), usize>,
+    numbers: Vec<f64>,
+}
+
+impl Column {
+    pub(super) fn count(&mut self, kind: &'static str) {
+        *self.kinds.entry(kind).or_default() += 1;
+    }
+
+    pub(super) fn scalar(&mut self, kind: &'static str, value: &str) {
+        if value.len() > 256 {
+            self.count("oversize");
+            return;
+        }
+        self.count(kind);
+        *self
+            .frequencies
+            .entry((kind, value.to_owned()))
+            .or_default() += 1;
+        if matches!(kind, "int" | "float")
+            && let Ok(n) = value.parse::<f64>()
+            && n.is_finite()
+        {
+            self.numbers.push(n);
+        }
+    }
+
+    pub(super) fn lexical(&mut self, value: &str) {
+        let value = value.trim();
+        let kind = if value.is_empty() {
+            return self.count("blank");
+        } else if value.len() > 256 {
+            return self.count("oversize");
+        } else if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false") {
+            "bool"
+        } else if value.parse::<i128>().is_ok() {
+            "int"
+        } else if let Ok(n) = value.parse::<f64>() {
+            if n.is_finite() { "float" } else { "nonfinite" }
+        } else {
+            "text"
+        };
+        self.scalar(kind, value);
+    }
+
+    pub(super) fn report(mut self, out: &mut String, name: &str, rows: usize) {
+        let missing = rows - self.kinds.values().sum::<usize>();
+        let label = cell(&name.chars().take(48).collect::<String>());
+        let _ = write!(out, "{label}:");
+        for (kind, count) in self.kinds {
+            let _ = write!(out, " {kind}={count}");
+        }
+        if missing != 0 {
+            let _ = write!(out, " missing={missing}");
+        }
+        if let Some(peak) = self.frequencies.values().max() {
+            let _ = write!(out, " distinct={} peak={peak}", self.frequencies.len());
+        }
+        let numbers = &mut self.numbers;
+        if numbers.len() >= 8 {
+            numbers.sort_unstable_by(f64::total_cmp);
+            let q1 = numbers[numbers.len() / 4];
+            let q3 = numbers[3 * numbers.len() / 4];
+            let fence = 1.5 * (q3 - q1);
+            let tails = numbers
+                .iter()
+                .filter(|&&n| n < q1 - fence || n > q3 + fence)
+                .count();
+            if tails != 0 {
+                let _ = write!(out, " outside_1.5IQR≈{tails}");
+            }
+        }
+        out.push('\n');
+    }
+}
+
+pub(super) fn profile_header(format: &str, rows: usize) -> String {
+    format!(
+        "{format} profile: first {rows} records (cap {PROFILE_ROWS}; not validation); up to {PROFILE_COLUMNS} columns (names clipped to 48 chars). Distinct/peak frequency: scalar values up to 256 bytes only.\n"
+    )
+}

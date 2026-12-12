@@ -249,6 +249,26 @@ fn cp_copies_into_existing_directory() {
 }
 
 #[test]
+fn transfer_failure_names_both_operands_without_touching_source() {
+    let dir = tempdir().unwrap();
+    let d = dir.path();
+    let source = d.join("input.bin");
+    let bytes = [0, 255, 13, 10];
+    fs::write(&source, bytes).unwrap();
+    let dest = d.join("absent").join("output.bin");
+    for transfer in [cp, mv] {
+        let (code, _, err) = run(transfer, d, &["input.bin", dest.to_str().unwrap()], "");
+        assert_eq!(code, 1);
+        assert!(
+            err.contains(&format!("input.bin -> {}:", dest.display())),
+            "{err}"
+        );
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert!(!dest.exists());
+    }
+}
+
+#[test]
 fn ls_hides_dotfiles_unless_all() {
     let dir = tempdir().unwrap();
     let d = dir.path();

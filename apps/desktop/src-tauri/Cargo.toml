@@ -51,6 +51,8 @@ nusb = "0.2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 notify.workspace = true
+# Microphone names for the Voice settings picker, as the engine's capture sees them.
+cpal.workspace = true
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

@@ -24,6 +24,33 @@ fn run(tool: &Background, ws: &Workspace, args: Value) -> ToolOutput {
 }
 
 #[test]
+fn default_wait_yields_while_a_quiet_job_is_still_running() {
+    let (_dir, ws) = workspace();
+    let tool = owner();
+    let (finish, parked) = mpsc::channel();
+    let name = tool
+        .adopt_job(AdoptedJob::Cell(CellJob {
+            command: "quiet capture".into(),
+            network: false,
+            work: Box::new(move |_| {
+                parked
+                    .recv_timeout(Duration::from_secs(30))
+                    .unwrap_or_default()
+            }),
+        }))
+        .unwrap();
+    let status = run(&tool, &ws, json!({"action":"wait", "name":name}));
+    assert!(!status.is_error, "{}", status.text);
+    assert!(
+        !status.execution.observation.as_ref().unwrap().satisfied,
+        "{}",
+        status.text
+    );
+    assert_eq!(status.process_outcome().unwrap().exit_code, None);
+    finish.send(Default::default()).unwrap();
+}
+
+#[test]
 fn live_previews_are_bounded_independent_deltas_or_rendered_screens() {
     let mut ring = Ring::new(4096);
     ring.push(&[b'x'; 2048]);

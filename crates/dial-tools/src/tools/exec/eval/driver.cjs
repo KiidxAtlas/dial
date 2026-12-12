@@ -220,7 +220,8 @@ context.require = function shimRequire(specifier) {
   const key = String(specifier ?? '');
   if (key === 'fs' || key === 'node:fs') return nodeFs;
   if (key === 'path' || key === 'node:path') return nodePath;
-  throw new Error(`require('${key}') is not available in eval cells; use await import('node:${key.replace(/^node:/, '')}') or dial.* helpers.`);
+  const target = require('node:module').isBuiltin(key) ? `node:${key.replace(/^node:/, '')}` : key;
+  throw new Error(`require('${key}') is not available in eval cells; use await import('${target}') or dial.* helpers.`);
 };
 // Under `node -e` the REPL's lazy builtin-module globals (`fs`, `path`, ...) ignore assignment, so
 // `var fs = 1` or `fs = 2` in a cell silently kept the module. Assigning one now replaces it.
@@ -304,10 +305,13 @@ const WITHHELD_GLOBALS = {
   __filename: 'a workspace-relative path', __dirname: 'a workspace-relative path',
 };
 
-// Short guidance for the two cell failures that are features of this namespace, not user bugs.
+// Short guidance for common cell failures.
 // Cell errors come from the vm context's realm, so match by name rather than `instanceof`.
 function evaluationHint(error) {
   const message = String(error?.message ?? '');
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' && message.startsWith('Cannot find package ')) {
+    return '\n[dial] Check the package name and importing directory. Cell imports start at the workspace root. For nested CommonJS dependencies use (await import("node:module")).createRequire(path.resolve("subdir/package.json"))("pkg").';
+  }
   const missing = error?.name === 'ReferenceError' && /^(\w+) is not defined$/.exec(message);
   if (missing && Object.hasOwn(WITHHELD_GLOBALS, missing[1])) {
     return `\n[dial] \`${missing[1]}\` is not a global in eval cells; use ${WITHHELD_GLOBALS[missing[1]]} instead.`;
