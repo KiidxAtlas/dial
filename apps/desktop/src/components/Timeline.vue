@@ -309,8 +309,8 @@ watch(pinned, (now) => {
 let followFrame = 0;
 let followTarget = 0;
 let followTime = 0;
-const motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
-const reducedMotion = () => motionPreference.matches;
+const motionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+const reducedMotion = () => motionPreference?.matches ?? true;
 function stopFollowing() {
   cancelAnimationFrame(followFrame);
   followFrame = 0;
