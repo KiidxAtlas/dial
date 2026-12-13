@@ -571,8 +571,10 @@ fn standby_keyword_audio() {
         let pcm = std::fs::read(root.join(format!("{i}.pcm"))).unwrap();
         let mut audio = silence(600);
         audio.extend(
-            pcm.chunks_exact(2)
-                .map(|b| gain * f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0),
+            pcm.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| gain * f32::from(i16::from_le_bytes(b)) / 32768.0),
         );
         audio.extend(silence(2100));
         let steps = run(&mut p, &audio, Gate::Open);

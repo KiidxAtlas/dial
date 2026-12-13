@@ -1882,11 +1882,10 @@ impl Chat {
             if started
                 && row.started_at.is_none()
                 && let Some(sid) = &row.session_id
+                && mind.bind_delegation_session(row.id, sid, ts).is_err()
             {
-                if mind.bind_delegation_session(row.id, sid, ts).is_err() {
-                    recheck = true;
-                    continue;
-                }
+                recheck = true;
+                continue;
             }
             let (state, detail) = if let Some(ref observed) = observation {
                 // A closed tab does not retract a settled run. Preserve its original
