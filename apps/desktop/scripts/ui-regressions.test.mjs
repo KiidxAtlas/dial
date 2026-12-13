@@ -4017,7 +4017,7 @@ test(`${browserName}: Companion chat shows how many of its sessions are working`
       });
     });
     await companion.getByText('Working · 3', { exact: true }).waitFor();
-    assert.match(await companion.getAttribute('aria-label'), /Companion chat, 3 sessions working/);
+    assert.equal(await companion.getAttribute('aria-label'), 'Companion chat, Working · 3');
     await page.evaluate(() => {
       const preview = window.__preview;
       preview.patch({ sessions: preview.snap.sessions.map(s => ({ ...s, running: false })) });

@@ -375,8 +375,9 @@ export async function questionScenarios() {
 // Mount the same companion component with an isolated transport. No OS picker or IPC runs.
 export async function companionScenarios() {
   assert(location.pathname === '/companion.html', 'Open the Companion browser preview first');
-  const [{ createApp, nextTick }, { default: Widget }, { idle }] = await Promise.all([
+  const [{ createApp, nextTick }, { default: Widget }, { idle }, { appearancePreference }] = await Promise.all([
     import('vue'), import('../src/features/companion/Widget.vue'), import('../src/features/companion/widgetTransport.ts'),
+    import('../src/appearancePrefs.ts'),
   ]);
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;inset:0;z-index:1000;background:var(--bg)';
@@ -406,7 +407,7 @@ export async function companionScenarios() {
     capture: (...args) => pending(captures, ...args),
     cancelCapture: async generation => { controls.push(['cancel', generation]); },
   };
-  const app = createApp(Widget, { transport });
+  const app = createApp(Widget, { transport, prefs: appearancePreference.read() });
   app.mount(host);
   const field = () => host.querySelector('textarea');
   const draft = text => { field().value = text; field().dispatchEvent(new Event('input')); };

@@ -108,7 +108,8 @@ fn lean_local_offers_the_edit_loop_without_loading_specialists() {
                 .any(|(name, _)| name == "git")
         );
         let prompt = format!("{:?}", agent.system_messages());
-        assert!(prompt.contains("locate the target, change it, check it"));
+        assert!(prompt.contains("Ordinary edits need no plan. Update callers and docs."));
+        assert!(prompt.contains("Test settled changes, not after each edit"));
     });
 }
 
