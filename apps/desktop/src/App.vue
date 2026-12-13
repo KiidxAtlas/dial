@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connect, connecting, engine, snapshot, startupError } from "./bridge";
 import { installEngine, needsEngineInstall, updateEngine, updates } from "./updates";
@@ -8,7 +9,7 @@ import { commandKey, escapeStopsTurn, inTerminal, terminalOwnsKey, typingIn } fr
 import { focusComposer, ui, type InspectorTab } from "./ui";
 import { copyText, goToSession, openSession, sessionOrder, startRename, stepSession } from "./sessionActions";
 import { followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
-import { zoomBy } from "./appearance";
+import { appearance, zoomBy } from "./appearance";
 import { openCollabChat, startNewSession } from "./commands";
 import { background, hasBackground, preset, restoreImage } from "./backgrounds";
 import { stopTurn, syncQueue } from "./queue";
@@ -27,6 +28,7 @@ import Welcome from "./components/Welcome.vue";
 // Settings and the Identity editor are large and rarely open: they load when first shown.
 const Settings = defineAsyncComponent(() => import("./components/Settings.vue"));
 import Backdrop from "./components/Backdrop.vue";
+import CafeArtwork from './features/companion/CafeArtwork.vue';
 import ContextMenu from "./components/ContextMenu.vue";
 import Palette from "./components/Palette.vue";
 import Shortcuts from "./components/Shortcuts.vue";
@@ -131,8 +133,10 @@ watch(() => [opened.value?.workspace.root, opened.value?.sessionId] as const, ([
 
 /** No conversation yet: the background shows at full strength. */
 const empty = computed(() => !!opened.value && !opened.value.historyLoading && !opened.value.entries.length && !opened.value.turnRunning);
+const showCafe = computed(() => !showingType.value && appearance.companionCafe !== 'off' &&
+  !!viewed.value?.collabSessionId && viewed.value.sessionId === viewed.value.collabSessionId);
 const showBackdrop = computed(
-  () => hasBackground.value && !showingType.value && (background.placement === "always" || empty.value),
+  () => showCafe.value || (hasBackground.value && !showingType.value && (background.placement === "always" || empty.value)),
 );
 /** A new session on screen: the prompt box sits under the project's name, the starters below it. */
 const fresh = computed(() => {
@@ -284,7 +288,14 @@ function onKeyUp(event: KeyboardEvent) {
   if (event.key === (mac ? "Meta" : "Control")) hideHints();
 }
 
+let islandGeneration: number | null = null;
+let stopIsland: (() => void) | null = null;
 function onKey(event: KeyboardEvent) {
+  if (event.key === "Escape" && !event.isComposing && islandGeneration !== null) {
+    event.preventDefault();
+    if (!event.repeat) void invoke("voice_island_action", { generation: islandGeneration, open: false });
+    return;
+  }
   const s = opened.value;
   if (!s) {
     // The welcome screen has no project: only Settings (⌘,) and closing it with Esc.
@@ -449,6 +460,9 @@ function trackStop(promise: Promise<(() => void) | null>, assign: (stop: (() => 
   });
 }
 onMounted(() => {
+  if (isTauri()) trackStop(listen<number | null>("voice-island", ({ payload }) => {
+    islandGeneration = payload;
+  }), stop => (stopIsland = stop));
   window.addEventListener("keydown", onKey);
   window.addEventListener("keyup", onKeyUp);
   window.addEventListener("blur", hideHints);
@@ -464,6 +478,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   unmounted = true;
+  stopIsland?.();
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("keyup", onKeyUp);
   window.removeEventListener("blur", hideHints);
@@ -489,8 +504,10 @@ onBeforeUnmount(() => {
     </Transition>
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
-    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer">
-      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed" />
+    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer">
+      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed">
+        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated'" />
+      </Backdrop>
       <TopBar :snap="viewed" />
       <UpdateBanner />
       <CompanionTabs

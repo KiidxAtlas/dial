@@ -5,6 +5,7 @@ import { computed } from "vue";
 import { appearance, PALETTES, resolvedTheme, zoomBy, ZOOM_STEPS, type Theme } from "../appearance";
 import Icon from "./Icon.vue";
 import BackgroundSettings from "./BackgroundSettings.vue";
+import SSegmented from './settings/SSegmented.vue';
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 import SSwitch from "./settings/SSwitch.vue";
@@ -94,6 +95,13 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
     </SRow>
     <SRow label="Scrollback" description="Lines each terminal keeps above the screen. More uses more memory.">
       <SNumber v-model="terminalPrefs.scrollback" label="Terminal scrollback" unit="lines" integer :min="TERMINAL_SCROLLBACK.min" :max="TERMINAL_SCROLLBACK.max" :step="TERMINAL_SCROLLBACK.step" />
+    </SRow>
+  </SGroup>
+  <SGroup title="Companion background">
+    <SRow label="Rainy Day Café" description="For Companion chats and the floating widget. Reduce Motion keeps the artwork still.">
+      <SSegmented v-model="appearance.companionCafe" label="Rainy Day Café" :options="[
+        { value: 'off', label: 'Off' }, { value: 'still', label: 'Still' }, { value: 'animated', label: 'Animated' },
+      ]" />
     </SRow>
   </SGroup>
   <BackgroundSettings />

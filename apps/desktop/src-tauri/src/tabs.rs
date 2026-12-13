@@ -25,6 +25,7 @@ pub struct LocalLoadFailure {
 
 #[cfg(test)]
 mod tests;
+mod work;
 
 /// Refusal for a call made for a session that is no longer the one shown.
 pub const SCOPE_CHANGED: &str = "The active session changed while this side answer was in progress; open that session to see it.";
@@ -83,6 +84,8 @@ pub struct Tab {
     pub id: u64,
     /// `None` in the design preview.
     pub engine: Option<Engine>,
+    work: work::Work,
+    pub(crate) companion_private: bool,
     /// The user was told this background tab is waiting for them.
     alerted: bool,
     notified: HashSet<(NoticeKind, String)>,
@@ -127,6 +130,8 @@ impl Tab {
             model,
             id,
             engine,
+            work: Default::default(),
+            companion_private: false,
             alerted: false,
             notified: HashSet::new(),
             turn_ended: false,

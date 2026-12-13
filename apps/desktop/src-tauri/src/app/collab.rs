@@ -17,6 +17,7 @@ use tauri::{AppHandle, State, Webview};
 
 pub(super) mod board_actions;
 pub(crate) mod chats;
+pub(super) mod island;
 mod liveness;
 mod progress;
 pub(crate) mod session;
@@ -1234,16 +1235,33 @@ impl Chat {
                 })
                 .unwrap_or("Untitled session");
             use crate::tabs::ActivityState::*;
-            let status = match self.session_activity(tab, board.as_deref()) {
-                NeedsApproval => tab
-                    .model
-                    .conversation
-                    .pending_approvals()
-                    .first()
-                    .map_or_else(
+            if tab.opening_session()
+                || (tab.companion_private
+                    && delegation.is_none()
+                    && !board.as_ref().is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.session_id.as_deref() == Some(sid))
+                    }))
+            {
+                continue;
+            }
+            let title = session::one_line(title, 100);
+            let activity = self.session_activity(tab, board.as_deref());
+            let mut status = match activity {
+                NeedsApproval => {
+                    let approvals = tab.model.conversation.pending_approvals();
+                    approvals.first().map_or_else(
                         || "waiting for approval".to_owned(),
-                        |pending| format!("waiting for approval ({})", pending.request.tool),
-                    ),
+                        |pending| {
+                            format!(
+                                "waiting for approval ({} pending; first tool: {})",
+                                approvals.len(),
+                                session::one_line(&pending.request.tool, 40)
+                            )
+                        },
+                    )
+                }
                 NeedsAnswer => "waiting for user answer".to_owned(),
                 Queued => "starting".to_owned(),
                 Unknown => "outcome unknown".to_owned(),
@@ -1251,16 +1269,20 @@ impl Chat {
                 Failed => "last turn failed or incomplete".to_owned(),
                 Cancelled => "last turn cancelled".to_owned(),
                 WaitingForBackground => "waiting for background work".to_owned(),
-                Running => {
-                    let live = session::Live::of(&tab.model, true);
-                    match live.activity {
-                        Some(act) => format!("working ({act})"),
-                        None => "working".to_owned(),
-                    }
-                }
+                // Activity cards and progress may contain raw command text or output.
+                Running => "working".to_owned(),
                 Idle if tab.id == active_id => "open on screen (idle)".to_owned(),
                 Idle => "idle".to_owned(),
             };
+            // A completed or idle turn does not imply its background commands exited.
+            if let Some(sample) = tab.work_summary(std::time::Instant::now()) {
+                status.push_str(&sample);
+            } else if matches!(
+                activity,
+                Running | WaitingForBackground | NeedsApproval | NeedsAnswer
+            ) {
+                status.push_str("; agent and command counts unavailable");
+            }
             let mut tags = Vec::new();
             if tab.id == active_id {
                 tags.push("active");
@@ -3550,6 +3572,10 @@ async fn approve(
 /// Show the Companion chat in the project window and bring that window forward.
 fn open_in_desktop(app: &AppHandle, root: &str) -> Result<(), String> {
     open_and_arm(&app.state::<Shared>(), root)?;
+    focus_desktop(app)
+}
+
+fn focus_desktop(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("The project window is closed")?;
@@ -3588,6 +3614,9 @@ fn route_locked(
 ) -> Result<(), String> {
     if inner.sessions.root() != Some(root) {
         return Err("The project changed".into());
+    }
+    if matches!(request, Request::Voice(_)) {
+        super::privacy::allow_capture(shared)?;
     }
     let existing = inner.collab_chats.get(root).and_then(|chat| {
         inner.sessions.tabs().position(|tab| {
@@ -3788,8 +3817,11 @@ impl Chat {
             .find(|runner| runner.tab == tab.id)
         {
             runner.observe_launch(update);
-            // Any engine message is activity, not only stream events (the journal is checked too).
-            if matches!(update, crate::engine::Update::Message(_)) {
+            // The overview's own read-only probes are not evidence of worker progress.
+            if let crate::engine::Update::Message(message) = update
+                && !matches!(message, dial_client::Message::Response { method, .. }
+                    if matches!(method.as_str(), "task_status" | "list_jobs"))
+            {
                 runner.touch(std::time::Instant::now());
             }
         }
@@ -5526,6 +5558,20 @@ done
         tabs.add_background(worker_tab);
         tabs.add_background(starting);
         tabs.add_background(blocked);
+        let mut private = ready_tab("private-session");
+        private.companion_private = true;
+        tabs.add_background(private);
+        let mut approvals = ready_tab("approval-session");
+        for id in ["a", "b"] {
+            approvals
+                .model
+                .conversation
+                .apply(&dial_client::Message::Event(dial_client::Event {
+                    kind: "approval".into(),
+                    body: json!({"approval_id":id, "tool":"shell", "summary":"SECRET"}),
+                }));
+        }
+        tabs.add_background(approvals);
         let chat = Chat {
             session: Some("collab-session".into()),
             worker: Some(super::Worker {
@@ -5545,6 +5591,9 @@ done
         assert!(summary.contains("[active]"));
         assert!(!summary.contains("collab-session"));
         assert!(!summary.contains("worker-session"));
+        assert!(!summary.contains("private-session"));
+        assert!(!summary.contains("SECRET"));
+        assert!(summary.contains("2 pending; first tool: shell"));
         assert!(
             summary.contains("[delegated] Build report: starting"),
             "{summary}"

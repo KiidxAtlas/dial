@@ -699,6 +699,15 @@ pub const RECIPES: &[Recipe] = &[
         artifact: "",
         methods: &[Method::Download(kokoro::RUNTIME)],
     },
+    Recipe {
+        id: "hey-dial",
+        title: "Hey Dial local wake detector",
+        requires: &[],
+        program: "",
+        base: Base::Install,
+        artifact: "",
+        methods: &[Method::Download(kokoro::RUNTIME)],
+    },
 ];
 
 pub fn recipe(id: &str) -> Option<&'static Recipe> {
@@ -838,6 +847,9 @@ pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
 /// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download or
 /// source build.
 fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
+    if recipe.id == "hey-dial" {
+        return crate::voice::keyword::installed(&env.user_dir);
+    }
     if recipe.id == "kokoro" {
         return crate::voice::kokoro::installed(&env.user_dir);
     }

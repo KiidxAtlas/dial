@@ -166,9 +166,10 @@ pub(super) enum Step {
     Hearing(Option<BargeTrigger>),
     /// The pieces of one utterance (long speech commits in segments).
     Utterance(Vec<Vec<f32>>),
+    HeyDial,
 }
 
-/// The pure part of the pipeline: gating, endpointing and utterance assembly.
+/// Gating, endpointing and utterance assembly.
 pub(super) struct Pipeline {
     config: EndpointerConfig,
     endpointer: Endpointer,
@@ -179,6 +180,7 @@ pub(super) struct Pipeline {
     samples: usize,
     limit: usize,
     standby: bool,
+    detector: Option<super::keyword::Detector>,
 }
 
 impl Pipeline {
@@ -204,7 +206,16 @@ impl Pipeline {
             samples: 0,
             limit: limit_ms as usize * wav::SAMPLE_RATE as usize / 1000,
             standby: false,
+            detector: None,
         }
+    }
+
+    fn enable_standby(&mut self) {
+        self.standby = true;
+        // Quiet wake phrases can fall below the dictation floor. Keep the adaptive
+        // room threshold and minimum voiced duration to reject noise and taps.
+        self.config.min_threshold = 0.004;
+        self.endpointer = Endpointer::live(self.config);
     }
 
     fn speaking(&self) -> bool {
@@ -294,6 +305,24 @@ impl Pipeline {
             for EndpointerEvent::Segment(segment) in self.endpointer.push(frame) {
                 self.pieces.push(segment);
             }
+            if self.pieces.is_empty()
+                && let Some(detector) = &mut self.detector
+                && let Some((audio, onset, end, pause)) = self.endpointer.keyword_candidate()
+            {
+                detector.update(audio);
+                if self.hearing && pause >= 270 && detector.bare_address(onset, end) {
+                    self.endpointer.finish_at_limit();
+                    steps.push(Step::HeyDial);
+                    self.hearing = false;
+                    self.finish(steps);
+                    continue;
+                }
+            }
+            if self.standby && self.pieces.is_empty() && self.endpointer.short_address_paused() {
+                for EndpointerEvent::Segment(segment) in self.endpointer.finish_at_limit() {
+                    self.pieces.push(segment);
+                }
+            }
             if !self.endpointer.in_speech() && (was_in_speech || !self.pieces.is_empty()) {
                 // Also close a confirmed talk-over that didn't reach the STT minimum.
                 self.finish(steps);
@@ -315,6 +344,9 @@ impl Pipeline {
     }
 
     fn finish(&mut self, steps: &mut Vec<Step>) {
+        if let Some(detector) = &mut self.detector {
+            detector.reset();
+        }
         if self.hearing || !self.pieces.is_empty() {
             if !self.hearing {
                 steps.push(Step::Hearing(None));
@@ -447,7 +479,9 @@ fn run(
     standby: bool,
 ) {
     let (config, pause_for_playback) = input(&env.voice.stt);
-    let (jobs, queue) = mpsc::channel::<(u64, Vec<Vec<f32>>)>();
+    // Keep fast detections ordered with STT. A delayed background transcript
+    // must never consume a newer wake's authorized follow-up window.
+    let (jobs, queue) = mpsc::channel::<(u64, Option<Vec<Vec<f32>>>)>();
     let transcriber = {
         let (env, events, abort) = (env.clone(), events.clone(), abort.clone());
         thread::spawn(move || {
@@ -455,7 +489,10 @@ fn run(
                 if abort.load(Ordering::SeqCst) {
                     return;
                 }
-                let text = transcribe(&env, &backend, &pieces, &abort);
+                let text = match pieces {
+                    Some(pieces) => transcribe(&env, &backend, &pieces, &abort),
+                    None => Ok("Hey Dial".to_owned()),
+                };
                 if abort.load(Ordering::SeqCst) {
                     return;
                 }
@@ -464,7 +501,11 @@ fn run(
         })
     };
     let mut pipeline = Pipeline::new(&config);
-    pipeline.standby = standby;
+    if standby {
+        pipeline.enable_standby();
+        pipeline.detector = super::keyword::installed(&env.user_dir)
+            .and_then(|root| super::keyword::Detector::open(&root).ok());
+    }
     let mut next_id = 0u64;
     let mut current = None;
     let mut deliver = |steps: Vec<Step>, current: &mut Option<u64>| {
@@ -478,10 +519,15 @@ fn run(
                         over_playback,
                     });
                 }
-                Step::Utterance(pieces) => {
+                Step::HeyDial | Step::Utterance(_) => {
+                    let audio = if let Step::Utterance(pieces) = step {
+                        Some(pieces)
+                    } else {
+                        None
+                    };
                     let id = current.take().expect("hearing precedes an utterance");
                     events(ListenEvent::Heard { id });
-                    let _ = jobs.send((id, pieces));
+                    let _ = jobs.send((id, audio));
                 }
             }
         }

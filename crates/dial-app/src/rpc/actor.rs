@@ -2264,7 +2264,10 @@ impl ActorRuntime<'_> {
         let capture = Arc::new(AtomicBool::new(false));
         let (session, audio) = {
             let mut state = live_state(&self.worker_live);
-            anyhow::ensure!(!self.flag.load(Ordering::SeqCst), "voice capture cancelled");
+            anyhow::ensure!(
+                !self.flag.load(Ordering::SeqCst) && !crate::computer::replay::capture_paused(),
+                "voice capture cancelled"
+            );
             if state.mic.is_some() {
                 return Err(coded(
                     ErrorCode::Refused,

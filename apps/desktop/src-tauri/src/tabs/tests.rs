@@ -45,7 +45,7 @@ fn model(session: &str, busy: bool) -> Model {
     model
 }
 
-fn finish(model: &mut Model) {
+pub(super) fn finish(model: &mut Model) {
     model.apply(Update::Message(Message::Response {
         id: request_id(1),
         method: "send".into(),
@@ -53,7 +53,7 @@ fn finish(model: &mut Model) {
     }));
 }
 
-fn tab(session: &str, busy: bool) -> Tab {
+pub(super) fn tab(session: &str, busy: bool) -> Tab {
     Tab::new(model(session, busy), None)
 }
 

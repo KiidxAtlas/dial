@@ -186,6 +186,23 @@ impl Endpointer {
         self.confirmed && self.voiced_ms > 0
     }
 
+    /// Include pre-roll and measure both speech boundaries on the model clock.
+    pub(super) fn keyword_candidate(&self) -> Option<(&[f32], f32, f32, u32)> {
+        (self.confirmed_speech() && self.speech_ms() <= 1500.0).then(|| {
+            (
+                self.segment.as_slice(),
+                (self.onset_ms / 1000.0) as f32,
+                ((self.segment_ms - self.silence_ms as f64) / 1000.0) as f32,
+                self.silence_ms,
+            )
+        })
+    }
+
+    /// Give a short address a fast endpoint without shortening pauses in longer requests.
+    pub(super) fn short_address_paused(&self) -> bool {
+        self.confirmed_speech() && self.speech_ms() <= 1050.0 && self.silence_ms >= 360
+    }
+
     pub(super) fn finish_at_limit(&mut self) -> Vec<EndpointerEvent> {
         let mut events = Vec::new();
         self.finalize_segment(&mut events);

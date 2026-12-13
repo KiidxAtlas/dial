@@ -17,6 +17,12 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-12
+
+- [Wake standby](docs/voice.md#wake-word-standby-in-companion) responds faster to short addresses and supports a local streaming detector for standalone “Hey Dial” via `/setup hey-dial`.
+- In continuous [live voice](docs/voice.md#interrupting-a-spoken-reply), “Stop” silences playback without cancelling work. Resume a spoken clip with “Continue”, hear a shorter version with “Short version”, or dismiss it with “Never mind”.
+- Desktop can pause replay and microphone capture across its engine sessions without changing saved preferences. Replay status reports the active Hearing fallback for privacy guidance.
+- Companion work summaries include project session activity, outstanding approvals, recent delegated outcomes and available agent and background command counts. Exited commands are not assumed to have passed.
 - Eval now recommends Python first when available and shows both Python and JavaScript selectors. Existing calls without a language still run JavaScript.
 - Eval guidance favors installed libraries over reimplementing complex logic. Node import hints distinguish project packages from built-ins and explain nested dependency resolution.
 - SQLite inspection reads private copies with matching WAL data and flags incomplete snapshots. Embedded JavaScript handles binary files directly, failed transfers name both operands, and recovery distinguishes repeated obstacles from changed inputs.
@@ -28,9 +34,6 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Desktop [wake words](docs/voice.md#wake-word-standby-in-companion) route “Hey Dial” and named Identities to the selected chat. “Hey Companion” and named Companion chats still go to Companion.
 - Selecting [Omni for Decision](docs/model-routing.md#local-d1-omni-2b) starts the installed local model on the first user turn. The transcript shows successful decisions or how to recover if unavailable.
 - Desktop voice setup respects selected recognizers, speakers and custom Whisper.cpp paths. Reopening [Companion standby](docs/voice.md#wake-word-standby-in-companion) rechecks the current local recognizer, and new replies use saved speech settings.
-
-## [0.4.9] - 2026-12-11
-
 - Screen replay captures up to 10 frames a second (`replay.fps`, default 4, previously a fixed 1), shares memory between identical frames and thins history older than a minute. Replay sheets favour the biggest and briefest changes, outline what changed and say where; `sys://screen/burst/<anchor>` shows every frame of a fast moment. Replay transcripts send whole phrases with padding to the recognizer, ignore steady background hum and short clicks, flag stock phrases recognizers invent for short sounds and repeated loops, and mark microphone lines that are the speakers' sound picked up again. [Screen replay](docs/configuration.md#screen-replay-replay)
 - Agents can now tell what a replay sound was. On macOS, Apple's built-in on-device classifier names non-speech sounds in the replay timeline (door bell, dog bark, typing, music…), with confidences and measurements such as length, pulses, pitch and onset, instead of passing them to speech-to-text; brief clicks are listed too. The new `sys://screen/sound/<anchor>` view adds labels over time, the frames on screen, and the audio itself for models that take audio input, after confirmation. Other platforms can plug in an offline classifier with `DIAL_REPLAY_SOUND_CLASSIFIER`. Tool results can now carry audio to audio-capable models. [Screen replay](docs/configuration.md#screen-replay-replay)
 - A new **Hearing** (`listen`) model role lets any conversation model hear replay sound: when the main model cannot take audio input, the Hearing model (for example Gemini) listens to the clips from `sys://screen/sound/<anchor>` and its account joins the result. Model profiles can now declare `audio` and `video` input for models the catalog does not describe. [Model routing](docs/model-routing.md)

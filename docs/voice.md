@@ -114,6 +114,22 @@ changing the voice settings.
 
 Use **+** next to the sidebar’s Companion row or the Companion header picker to start a separate chat in this project. Open the header picker to switch chats. Right-click the sidebar row, current chat title, or any chat in the picker to rename or delete it. Deletion asks for confirmation and removes that chat’s history and memory; deleting the last chat opens a fresh one.
 
+### Desktop capture privacy
+
+Open the lock in the composer to check this project’s screen replay, system audio,
+replay and voice microphones, wake standby, recognition settings, Hearing destination
+and computer use. Automatic recognition can use a remote service; wake standby requires
+local recognition. A setting is not proof that a device is recording.
+
+**Pause all capture** stops Desktop voice (including dictation), wake standby and replay
+in open and parked projects and clears their replay buffers. Each Desktop window
+checks for changes separately; confirmation covers only this window. The pause persists across
+Desktop restarts. **Resume capture** reapplies saved replay and wake preferences; start
+ordinary voice again manually. An older or disconnected engine may not confirm the pause;
+quit Desktop if a stop cannot be verified. This switch doesn't cancel running tasks,
+disable computer tools (including screenshots), remove attachments, retract sent data,
+or control standalone terminal or other independent Dial processes.
+
 ### Wake-word standby in Companion
 
 **Settings → Companion → Wake word** is off by default and applies to Companion on this
@@ -122,6 +138,13 @@ Opening a project with the setting on also starts standby. The operating system�
 permission still applies. The composer microphone glows while Companion is listening; hover
 to check its status. Use the Companion microphone to stop standby without changing the saved
 preference, or turn the setting off to stop all Companion wake-word capture immediately.
+
+A small floating voice indicator appears after a wake phrase, even when Desktop is in
+another app’s background. It shows **Listening** during the follow-up window, then the
+receiving chat or Identity and **Thinking**, **Working** or **Speaking**. Click to open
+the conversation. It disappears when finished; click **×** or press **Escape** in the main
+Dial window to hide it without stopping the task or microphone. Dial does not register a
+global Escape shortcut.
 
 When you see **Wake word standby**, choose where your request goes:
 
@@ -138,6 +161,13 @@ your request…** is shown. The longest matching name wins. For equal names, bui
 take priority, then Identities, then Companion titles. Duplicate names within a category are
 ambiguous. Standby ignores other speech and does not accept triggers during Dial’s spoken
 playback or its echo tail. Update older engines to use wake routing.
+
+For a faster standalone **“Hey Dial”**, preview `/setup hey-dial`, then confirm with
+`/setup hey-dial yes` and restart standby. This downloads a checksum-verified CPU model
+and runtime (about 40–47 MB), without enabling the microphone. Standby keeps the detector
+warm and checks incoming speech locally. Pause after “Hey Dial” to open the follow-up
+window without starting Whisper. Longer requests, named addresses and uncertain matches
+still use local transcription, as does standby without the detector.
 
 Wake-word standby requires a working **whisper.cpp** or **MLX Whisper** recognizer and
 **Dictation** enabled in **Settings → Voice**. If standby doesn't start, click the Companion
@@ -161,6 +191,28 @@ works, while it reads a reply or a worker update, or several times in a row. Onc
 transcribed, Dial sends it when idle or steers the running turn when possible. If it has to wait,
 it appears as **Queued** and keeps its place in the order it was spoken. See the
 [decision record](adr-voice-continuous-capture.md) for the design.
+
+### Interrupting a spoken reply
+
+With continuous listening, say a control on its own. It doesn't go to the chat model, answer an
+approval, cancel a task, or delete queued requests. Recognition and playback still use your
+configured voice providers. Wake standby still requires a wake phrase and ignores speech during
+playback; use ordinary continuous listening to talk over a reply.
+
+- **Stop** silences the current read-out. A running task can still speak its final answer.
+- **Wait, actually, use the other file** interrupts playback and sends your full correction
+  through normal steering or the turn queue. **Wait, actually** alone just pauses the read-out.
+- **Continue** resumes the last read-out near the interrupted sentence, or from the beginning
+  if playback finished or timing isn't available. The position is approximate.
+- **Short version** reads a brief extract from the opening and conclusion, without a model call.
+- **Never mind** dismisses this read-out, including pending speech in its lane, and forgets its
+  place. The microphone stays in its existing mode.
+
+Continue and Short version use the latest read-out when available and respect speaker mute.
+Without a previous read-out they are ordinary requests. The bookmark holds only the latest
+spoken clip in memory and is cleared when listening ends or you switch chats.
+
+### Speech timing
 
 Hands-free voice waits for about **1.8 seconds of silence** by default before submitting. A
 continuation during that pause stays in the same recording and goes to the agent as one request.
@@ -332,7 +384,7 @@ speaking) and no earlier speech is waiting:
    already said so it does not repeat it.
 5. The turn's final reply still plays afterwards, read whole as one clip.
 
-Only Stop, mute, or abort cancel a turn; speech never does. When muted, the side reply is shown as
+Spoken **Stop** is a playback control, not a task cancellation. When muted, the side reply is shown as
 text only. If the turn ends before reading the words, they become the next turn, ahead of anything
 heard later. Speech heard while a final reply is already playing, or while no turn runs, is queued
 as before.

@@ -208,13 +208,24 @@ pub(super) fn computer_status(config: &Config) -> Value {
     })
 }
 
+// Use the running role, not pending settings. Do not expose endpoint URLs or account IDs.
+fn hearing_role(config: &Config) -> Option<Value> {
+    use crate::llm::model_config::LISTEN;
+    let selection = config.role_selection(LISTEN)?;
+    Some(json!({
+        "model": selection.model_name(),
+        "local": config.for_role(LISTEN).local_main_model(),
+    }))
+}
+
 /// `replay_status`: apply the saved `replay` settings (starting or stopping the recorder now
 /// rather than at the next agent build) and report what the screen replay buffer holds.
-pub(super) fn replay_status(config: &Config) -> Value {
+pub(super) fn replay_status(config: &Config, running: &Config) -> Value {
     crate::computer::replay::reconcile(config);
     let status = crate::tools::fs::system::screen::buffer().status();
     json!({
         "enabled": config.replay.enabled,
+        "capture_paused": crate::computer::replay::capture_paused(),
         "recording": status.recording,
         "seconds": status.seconds,
         "frames": status.frames,
@@ -226,6 +237,7 @@ pub(super) fn replay_status(config: &Config) -> Value {
         "microphone": status.microphone,
         "microphone_secs": status.microphone_secs,
         "microphone_error": status.microphone_error,
+        "hearing_role": hearing_role(running),
     })
 }
 

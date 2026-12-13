@@ -1,6 +1,9 @@
-//! Verified, Python-free Kokoro setup. Publish the native runtime and model together.
+//! Verified, Python-free sherpa-onnx setup. Publish each runtime and model together.
 use super::prebuilt::{Asset, Format, Prebuilt};
-use crate::{runtime::fingerprint::sha256_file, voice::kokoro};
+use crate::{
+    runtime::fingerprint::sha256_file,
+    voice::{keyword, kokoro},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -64,6 +67,24 @@ const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download
 const MODEL_SHA256: &str = "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd";
 const MODEL_BYTES: u64 = 103_248_205;
 
+// https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/checksum.txt
+const KWS_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2";
+const KWS_SHA256: &str = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a";
+const KWS_BYTES: u64 = 17_626_723;
+
+pub(super) fn keyword_preview(home: &Path) -> String {
+    let Some((runtime, bytes)) = runtime_asset() else {
+        return "No Hey Dial runtime for this platform.".into();
+    };
+    format!(
+        "Local Hey Dial detector (GigaSpeech Zipformer and sherpa-onnx CPU runtime)\nDownloads about {} MB into {}. Both archives are SHA-256 checked.\n{}\n{}\nDoes not enable the microphone. Confirm with: /setup hey-dial yes",
+        (bytes + KWS_BYTES).div_ceil(1_000_000),
+        keyword::destination(home).display(),
+        runtime.url,
+        KWS_URL
+    )
+}
+
 fn runtime_asset() -> Option<(&'static Asset, u64)> {
     let platform = super::prebuilt::current_platform()?;
     RUNTIME
@@ -98,9 +119,12 @@ fn unpack(
     super::run::download_to(url, archive, bytes, cancel, progress)?;
     ensure!(
         fs::metadata(archive)?.len() == bytes && sha256_file(archive)? == sha,
-        "Kokoro archive size or SHA-256 mismatch: {url}"
+        "sherpa-onnx archive size or SHA-256 mismatch: {url}"
     );
-    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    ensure!(
+        !cancel.load(Ordering::Acquire),
+        "sherpa-onnx setup cancelled"
+    );
     super::prebuilt::extract_tar_bz2(archive, dest)?;
     fs::remove_file(archive)?;
     Ok(())
@@ -111,11 +135,50 @@ pub(super) fn install(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
-    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    install_model(home, cancel, progress, Model::Kokoro)
+}
+
+pub(super) fn install_keyword(
+    home: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf> {
+    install_model(home, cancel, progress, Model::Keyword)
+}
+
+enum Model {
+    Kokoro,
+    Keyword,
+}
+
+fn install_model(
+    home: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+    kind: Model,
+) -> Result<PathBuf> {
+    let (name, dest, url, sha, bytes) = match kind {
+        Model::Kokoro => (
+            "Kokoro",
+            kokoro::destination(home),
+            MODEL_URL,
+            MODEL_SHA256,
+            MODEL_BYTES,
+        ),
+        Model::Keyword => (
+            "Hey Dial",
+            keyword::destination(home),
+            KWS_URL,
+            KWS_SHA256,
+            KWS_BYTES,
+        ),
+    };
+    ensure!(!cancel.load(Ordering::Acquire), "{name} setup cancelled");
     let (runtime, runtime_bytes) =
-        runtime_asset().context("Kokoro has no prebuilt runtime for this platform")?;
-    let dest = kokoro::destination(home);
-    let parent = dest.parent().context("Kokoro has no install directory")?;
+        runtime_asset().context("No prebuilt sherpa-onnx runtime for this platform")?;
+    let parent = dest
+        .parent()
+        .context("Missing sherpa-onnx install directory")?;
     fs::create_dir_all(parent)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -124,8 +187,12 @@ pub(super) fn install(
         .open(parent.join("setup.lock"))?;
     lock.try_lock()
         .map_err(std::io::Error::from)
-        .context("locking Kokoro setup")?;
-    if let Some(root) = kokoro::installed(home) {
+        .with_context(|| format!("locking {name} setup"))?;
+    let installed = match kind {
+        Model::Kokoro => kokoro::installed(home),
+        Model::Keyword => keyword::installed(home),
+    };
+    if let Some(root) = installed {
         return Ok(root);
     }
     let temp = tempfile::tempdir_in(parent)?;
@@ -143,31 +210,31 @@ pub(super) fn install(
         cancel,
         progress,
     )?;
-    progress("Downloading and verifying the Kokoro-82M model");
-    unpack(
-        MODEL_URL,
-        MODEL_SHA256,
-        MODEL_BYTES,
-        &archive,
-        &model,
-        cancel,
-        progress,
-    )?;
-    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    progress(&format!("Downloading and verifying the {name} model"));
+    unpack(url, sha, bytes, &archive, &model, cancel, progress)?;
+    ensure!(!cancel.load(Ordering::Acquire), "{name} setup cancelled");
     // Probe at the final path: sherpa-onnx remembers its first eSpeak data path. Keep
     // the old cache intact until staging is complete and restore it if the probe fails.
     let previous = temp.path().join("previous");
     let had_previous = dest.try_exists()?;
     if had_previous {
-        fs::rename(&dest, &previous).context("moving incomplete Kokoro setup")?;
+        fs::rename(&dest, &previous).context("moving incomplete sherpa-onnx setup")?;
     }
     let mut published = false;
     let result = (|| -> Result<()> {
-        fs::rename(&root, &dest).context("moving Kokoro into place")?;
+        fs::rename(&root, &dest).context("moving sherpa-onnx into place")?;
         published = true;
-        progress("Testing local Kokoro synthesis");
-        kokoro::probe(&dest, &temp.path().join("probe.wav"), cancel)?;
-        ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+        match kind {
+            Model::Kokoro => {
+                progress("Testing local Kokoro synthesis");
+                kokoro::probe(&dest, &temp.path().join("probe.wav"), cancel)?;
+            }
+            Model::Keyword => {
+                progress("Testing local Hey Dial recognition");
+                keyword::Detector::probe(&dest)?;
+            }
+        }
+        ensure!(!cancel.load(Ordering::Acquire), "{name} setup cancelled");
         fs::File::create_new(dest.join("verified"))?;
         Ok(())
     })();
@@ -184,7 +251,7 @@ pub(super) fn install(
         if let Err(rollback) = rollback {
             let kept = temp.keep();
             return Err(error.context(format!(
-                "Could not restore the previous Kokoro cache ({rollback}); staging kept at {}",
+                "Could not restore the previous {name} cache ({rollback}); staging kept at {}",
                 kept.display()
             )));
         }

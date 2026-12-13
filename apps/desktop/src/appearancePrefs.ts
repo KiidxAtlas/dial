@@ -16,9 +16,10 @@ export interface AppearancePrefs {
   cards: boolean;
   /** Draw `mermaid` blocks as diagrams and charts; off shows their source. */
   diagrams: boolean;
+  companionCafe: 'off' | 'still' | 'animated';
 }
 
-const DEFAULTS: AppearancePrefs = { theme: 'system', palette: 'graphite', zoom: 1, cards: true, diagrams: true };
+const DEFAULTS: AppearancePrefs = { theme: 'system', palette: 'graphite', zoom: 1, cards: true, diagrams: true, companionCafe: 'off' };
 
 function parseAppearance(raw: string | null): AppearancePrefs {
   try {
@@ -30,6 +31,7 @@ function parseAppearance(raw: string | null): AppearancePrefs {
       zoom: ZOOM_STEPS.includes(value?.zoom) ? value.zoom : DEFAULTS.zoom,
       cards: typeof value?.cards === 'boolean' ? value.cards : DEFAULTS.cards,
       diagrams: typeof value?.diagrams === 'boolean' ? value.diagrams : DEFAULTS.diagrams,
+      companionCafe: value?.companionCafe === 'animated' || value?.companionCafe === 'still' ? value.companionCafe : 'off',
     };
   } catch {
     return { ...DEFAULTS };

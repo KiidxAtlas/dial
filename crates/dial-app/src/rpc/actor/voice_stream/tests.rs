@@ -376,6 +376,65 @@ fn speech_during_a_turn_steers_it_instead_of_waiting_and_nothing_is_aborted() {
 }
 
 #[test]
+fn spoken_controls_only_affect_playback_and_corrections_keep_their_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), false);
+    let stream = Stream::start(&live, &sender(), None).unwrap();
+    let steering = running_turn(&live, Some(&stream));
+    let (send, clips) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    live_state(&live).bookmark = Some(Bookmark {
+        text: "Build done. Résumé checked. Tests failed.".into(),
+        started: Instant::now(),
+        duration: Some(Duration::from_secs(10)),
+        elapsed: Some(Duration::from_secs(5)),
+    });
+    let current = stream.lane.control.attempt();
+    say(&live, true, 1, "STOP!");
+    assert!(current.load(Ordering::SeqCst));
+    assert!(stream.audible());
+    say(&live, true, 2, "Continue.");
+    assert_eq!(
+        clips.try_recv().unwrap().text,
+        "Résumé checked. Tests failed."
+    );
+    say(&live, true, 3, "Short version");
+    assert_eq!(clips.try_recv().unwrap().text, "Build done. Tests failed.");
+    say(&live, true, 4, "Wait, actually...");
+    say(&live, true, 5, "Wait, actually, change the file.");
+    say(&live, true, 6, "Never mind.");
+    assert!(live_state(&live).bookmark.is_none());
+    assert!(!stream.audible());
+    assert_eq!(
+        live_state(&steering).spoken,
+        ["Wait, actually, change the file."]
+    );
+    assert!(queued(&live).is_empty());
+}
+
+#[test]
+fn ordinary_requests_are_not_controls_and_standby_still_requires_a_wake_phrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), false);
+    let requests = [
+        "Continue",
+        "stop the build",
+        "Never mind the warning",
+        "short version of what?",
+    ];
+    for (id, text) in requests.iter().enumerate() {
+        say(&live, false, id as u64, text);
+    }
+    let playback = playing(&live);
+    live_state(&live).wake_word = Some(WakeWord::default());
+    say(&live, false, 5, "Never mind");
+    assert!(playback.playing());
+    say(&live, false, 6, "Hey Dial, never mind.");
+    assert!(!playback.playing());
+    assert_eq!(queued(&live), requests);
+}
+
+#[test]
 fn addressed_speech_waits_for_its_own_turn() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), true);
@@ -560,6 +619,12 @@ fn standby_routes_selected_chat_requests_without_leaking_to_companion() {
         serde_json::from_slice(&bytes).unwrap()
     };
     assert_eq!(next()["event"], "active_session");
+    say_with(&live, false, &out, 1, "Hey Dial");
+    assert_eq!(next()["active"], true);
+    say_with(&live, false, &out, 2, "Never mind!");
+    let dismissed = next();
+    assert_eq!(dismissed["active"], false);
+    assert!(dismissed.get("chat_id").is_none());
     for (bare, speech, id, title) in [
         (None, "Hey Dyle, go", "dial", "Dial"),
         (None, "Hey Mira, go", "identity:abcd", "Mira"),

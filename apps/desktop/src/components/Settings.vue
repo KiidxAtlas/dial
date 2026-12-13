@@ -213,8 +213,8 @@ const QUICK: Record<string, { label: string; description: string }> = {
   "sandbox.mode": { label: "Sandbox", description: "Off, project writes only (Dev), or project only with no network (Strict)." },
   "ui.show_thinking": { label: "Preview reasoning", description: "Show a short preview in folded reasoning rows. Click a row to read the full reasoning either way." },
   "replay.enabled": { label: "Screen replay", description: "Keep the last few minutes of your screen in memory, never on disk, so you can ask an agent about something that already happened. Needs screen recording permission." },
-  "replay.audio": { label: "Replay sound", description: "Also keep what the computer played. Agents can use a transcript, and a saved replay attaches the sound." },
-  "replay.microphone": { label: "Replay microphone", description: "Records your microphone continuously while Screen replay is on and includes it in replay audio. Turning this off clears microphone history." },
+  "replay.audio": { label: "Replay sound", description: "Keep computer audio in memory. Ask “What was that sound?” or attach the replay with sound. Sending it shares audio or a transcript with your model." },
+  "replay.microphone": { label: "Replay microphone", description: "Record nearby voices continuously during Screen replay, including in replay attachments. Get permission first. Turning this off clears microphone history." },
 };
 const quick = computed(() =>
   Object.entries(QUICK).flatMap(([key, words]) => {
@@ -246,6 +246,7 @@ const replayNote = computed(() => {
   const root = project.value?.workspace.root;
   const status = root ? replayStatus.value[root] : undefined;
   if (!status?.enabled) return "";
+  if (status.capture_paused) return "Paused in Capture privacy. Resume from the composer lock button.";
   if (status.error) return `Screen replay: ${status.error}`;
   if (!status.recording) return "";
   const sound = !status.audio ? "" : status.audio_error ? ` Sound: ${status.audio_error}` : ` With sound (${status.audio_secs ?? 0}s).`;

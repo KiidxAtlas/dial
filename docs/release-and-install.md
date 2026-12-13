@@ -192,6 +192,10 @@ otherwise `~/.profile`), once; `DIAL_NO_MODIFY_PATH=1` prints the line instead. 
 version, pass a tag such as `v0.2.2`: `curl -fsSL https://dial.rootatlas.dev/install | sh -s -- v0.2.2`. Release archives include
 `LICENSE`, `THIRD_PARTY_NOTICES`, and the Silver/Unscii font notices.
 
+In Dial Desktop 0.4.9, **What’s new** appears above an idle conversation. Choose a highlight
+to open its settings, or dismiss the overview for this version on this device. Revisit it in
+**Settings → Updates**. Opening a highlight does not enable capture or download a model.
+
 `dial update` (or `/update` inside the interactive terminal, followed by `/restart`) updates Dial the way it was installed. For installer copies it checks the GitHub latest release (or `dial update --version 0.1.1`, `/update 0.1.1`). If you already run that release it says so and stops; an explicit `--version` can reinstall or downgrade. The updater verifies the signed manifest and asset digest, stages the candidate on the install filesystem, and checks its `--version` before activation. It holds `.dial-update.lock` until the installed executable passes a second `--version` check or recovery finishes.
 
 On Unix, the updater saves a digest-verified rollback copy, renames the candidate over the active executable, and syncs the directory. On Windows, it requests a filesystem replacement with a backup rather than scheduling a PowerShell swap after exit. If Windows denies replacement because a file is in use, close programs holding the executable or backup and retry. On either platform, a failed post-install check triggers rollback. If restoration also fails, the error names the backup for manual recovery.

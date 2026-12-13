@@ -371,6 +371,15 @@ focus it to see whether screen history, system audio, and microphone audio are a
 the button to attach the replay through the `replay_save` RPC when recording is available.
 `replay_status` applies the saved setting immediately and reports the buffer.
 
+When replay has audio, open **Capture privacy** in the composer to try “What was that sound?”
+or “Did someone just say something?” With frames available you can also ask “What happened on
+my screen when that error sound played?” Choosing a question adds text to the draft without
+attaching a recording or sending anything. The **Hearing** section shows which model would
+receive a confirmed sound clip. A local-network endpoint may be on another device. Remote
+models receive clips off-device, and a remote conversation model can receive transcripts or
+the Hearing model’s description even if the sound was processed locally. Attaching and sending
+a replay shares sound or a transcript separately from a confirmed sound lookup.
+
 Capture needs screen recording permission. On macOS, the first capture asks for it once. Replay
 is unavailable on Wayland, where every capture needs a portal prompt; `replay_status` reports
 the reason there.

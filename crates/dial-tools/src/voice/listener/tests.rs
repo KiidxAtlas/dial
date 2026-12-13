@@ -38,6 +38,36 @@ fn utterances(steps: &[Step]) -> usize {
         .count()
 }
 
+#[test]
+fn standby_short_address_is_ready_after_a_brief_pause() {
+    for amplitude in [0.06, 0.011] {
+        let mut pipeline = pipeline();
+        pipeline.enable_standby();
+        let mut mic = silence(600);
+        mic.extend(voiced(16 * 180, amplitude));
+        mic.extend(silence(120));
+        mic.extend(voiced(16 * 270, amplitude));
+        mic.extend(silence(360));
+        let steps = run(&mut pipeline, &mic, Gate::Open);
+        assert_eq!(utterances(&steps), 1, "amplitude {amplitude}");
+        assert!(pipeline.flush().is_empty());
+    }
+}
+
+#[test]
+fn standby_keeps_long_requests_together_and_ignores_taps() {
+    let mut pipeline = pipeline();
+    pipeline.enable_standby();
+    let mut mic = silence(600);
+    mic.extend(voiced(16 * 90, 0.06));
+    mic.extend(silence(2100));
+    mic.extend(voiced(16 * 1500, 0.06));
+    mic.extend(silence(900));
+    mic.extend(voiced(16 * 300, 0.06));
+    mic.extend(silence(2100));
+    assert_eq!(utterances(&run(&mut pipeline, &mic, Gate::Open)), 1);
+}
+
 const PLAYING: Gate = Gate::Playback {
     threshold: 0.165, // a 0.30 peak clip
     voice: true,
@@ -267,7 +297,7 @@ fn speech_mixed_with_louder_playback_still_barges_in_once() {
 #[test]
 fn standby_discards_speech_during_playback_and_its_echo_tail() {
     let (mut pipeline, playback, start, mut mic) = fake_speaker();
-    pipeline.standby = true;
+    pipeline.enable_standby();
     for sample in &mut mic[6_400..19_200] {
         *sample += 0.2; // A signal even more prominent than the playback reference.
     }
@@ -423,7 +453,7 @@ fn speech_longer_than_the_recording_cap_is_split_without_loss() {
         .iter()
         .filter_map(|step| match step {
             Step::Utterance(pieces) => Some(pieces.iter().map(Vec::len).sum::<usize>()),
-            Step::Hearing(_) => None,
+            Step::Hearing(_) | Step::HeyDial => None,
         })
         .sum();
     assert!(total >= 16_000 * 5 - FRAME * 2, "{total}");
@@ -522,4 +552,47 @@ fn one_capture_hears_consecutive_utterances_and_closes_on_stop() {
         .any(|event| event == ListenEvent::Closed { error: None });
     assert!(closed, "stop reports the microphone closed");
     assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), 1);
+}
+
+/// DIAL_KWS_FIXTURE contains the pinned lib/ and model/ plus mono 16 kHz
+/// signed little-endian PCM clips in the order below. No microphone needed.
+#[test]
+#[ignore = "requires local sherpa-onnx and synthesized speech fixtures"]
+fn standby_keyword_audio() {
+    let root = std::path::PathBuf::from(std::env::var_os("DIAL_KWS_FIXTURE").unwrap());
+    let mut p = pipeline();
+    p.enable_standby();
+    p.detector = Some(super::super::keyword::Detector::open(&root).unwrap());
+    // Hey Dial, Hey Dial show my calendar, Hey Daniel, Hey Dale, Hey Dial
+    // (two more voices), Hey Dial stop, I said hey dial, Hey Companion.
+    let mut fast = Vec::new();
+    for (index, i) in [0, 1, 2, 3, 4, 5, 6, 7, 8, 0].into_iter().enumerate() {
+        let gain = if index == 9 { 0.15 } else { 1.0 };
+        let pcm = std::fs::read(root.join(format!("{i}.pcm"))).unwrap();
+        let mut audio = silence(600);
+        audio.extend(
+            pcm.chunks_exact(2)
+                .map(|b| gain * f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0),
+        );
+        audio.extend(silence(2100));
+        let steps = run(&mut p, &audio, Gate::Open);
+        let hits = steps.iter().filter(|s| matches!(s, Step::HeyDial)).count();
+        assert_eq!(hits + utterances(&steps), 1, "clip {i}");
+        if hits == 1 {
+            fast.push(i);
+        }
+    }
+    assert_eq!(fast, [0, 4, 5, 0]);
+}
+
+#[test]
+#[ignore = "downloads pinned keyword model and runtime into a temporary home"]
+fn standby_keyword_setup() {
+    use crate::setup::deps::{Env, run};
+    let home = tempfile::tempdir().unwrap();
+    let env = Env::current(home.path());
+    let cancel = AtomicBool::new(false);
+    let root = run::install("hey-dial", &env, &cancel, &mut |_| {}).unwrap();
+    assert_eq!(super::super::keyword::installed(home.path()), Some(root));
+    assert!(super::super::kokoro::installed(home.path()).is_none());
 }

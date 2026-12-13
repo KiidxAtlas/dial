@@ -4,6 +4,8 @@ import { computed } from "vue";
 import { bannerKey, engineUpdateAvailable, installApp, updateEngine, updates } from "../updates";
 import { ui } from "../ui";
 import Icon from "./Icon.vue";
+import WhatsNew from "./WhatsNew.vue";
+import { snapshot } from "../bridge";
 
 const engineLatest = computed(() =>
   updates.engine?.state === "checked" && engineUpdateAvailable() ? updates.engine.status : null,
@@ -40,6 +42,7 @@ function openUpdates() {
       <Icon name="cross" :size="12" />
     </button>
   </div>
+  <WhatsNew v-else-if="snapshot && !snapshot.turnRunning && !snapshot.approvals.length && !snapshot.question" />
 </template>
 
 <style scoped>

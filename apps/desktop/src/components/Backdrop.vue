@@ -49,8 +49,10 @@ onBeforeUnmount(() => stop());
 </script>
 <template>
   <div class="backdrop" aria-hidden="true">
-    <canvas v-if="preset" ref="canvas" />
-    <img v-else-if="customUrl" :src="customUrl" alt="" />
+    <slot>
+      <canvas v-if="preset" ref="canvas" />
+      <img v-else-if="customUrl" :src="customUrl" alt="" />
+    </slot>
     <div class="scrim" :style="{ '--dim': props.dimmed ? background.dim : 0 }" />
     <div class="reading-mask" :style="{ opacity: props.dimmed ? background.dim * 0.6 : 0 }" />
     <div class="floor" />

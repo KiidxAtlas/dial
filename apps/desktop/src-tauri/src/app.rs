@@ -11,6 +11,7 @@ pub(crate) mod collab;
 mod commands_workspace;
 #[cfg(not(target_os = "windows"))]
 mod demo;
+mod privacy;
 mod pump;
 mod session_host;
 #[cfg(test)]
@@ -130,6 +131,8 @@ impl SelectedEngine {
 }
 
 struct Inner {
+    capture_paused: bool,
+    island: collab::island::Island,
     sessions: SessionHost,
     recents: Recents,
     /// The on-screen tab's transcript rows, reused by the next snapshot where unchanged.
@@ -176,6 +179,8 @@ mod project_tests {
     pub(super) fn test_shared(source: Source) -> Shared {
         Shared {
             inner: Mutex::new(Inner {
+                capture_paused: false,
+                island: Default::default(),
                 sessions: SessionHost::default(),
                 recents: Recents::load(None),
                 entry_views: EntryViews::default(),
@@ -579,6 +584,10 @@ impl Shared {
             .current_dir(path)
             .diagnostics(Diagnostics::Inherit)
             .interactive(true);
+        let launch = match privacy::marker(self) {
+            Some(path) => launch.env("DIAL_DESKTOP_CAPTURE_PAUSE", path.as_os_str()),
+            None => launch,
+        };
         let launch = match &self.dial_home {
             Some(home) => launch.env("DIAL_HOME", home.as_os_str()),
             None => launch,
@@ -917,11 +926,15 @@ fn drain_project(
     browser_state: Option<&crate::browser::BrowserState>,
     identity_host: Option<(&AppHandle, &str)>,
     mut chats: Option<&mut collab::chats::Chats>,
-    deliver_collab_notices: bool,
+    mut island: Option<&mut collab::island::Island>,
 ) -> ProjectDrain {
+    let deliver_collab_notices = island.is_some();
     let before = tabs.busy_states();
     let mut messages = Vec::new();
     let mut wake = None;
+    if let Some(chats) = chats.as_deref() {
+        chats.prepare_work(tabs, deliver_collab_notices);
+    }
     let summaries: Vec<_> = chats
         .as_deref()
         .into_iter()
@@ -935,11 +948,12 @@ fn drain_project(
             let is_companion = chats
                 .as_deref()
                 .is_some_and(|chats| chats.iter().any(|chat| chat.matches(tab)));
-            if deliver_collab_notices
+            if let Some(island) = island.as_deref_mut()
                 && host.allow_work
                 && wake.is_none()
                 && let Some(chats) = chats.as_deref()
             {
+                island.observe(chats, tab, &update);
                 wake = collab::wake::destination(chats, tab, &update);
             }
             if let Some((app, root)) = identity_host {
@@ -1020,6 +1034,8 @@ fn drain_project(
         messages.extend(tab.model.toast.take());
     }
     let reply = chats.as_deref_mut().and_then(|chats| {
+        // Newly connected sessions and turns can now contribute to the overview.
+        chats.prepare_work(tabs, deliver_collab_notices);
         let slot = chats.selected_id().to_owned();
         let (catalog, selected, parked) = chats.selected_and_parked();
         let mut observe = |chat: &mut collab::Chat, deliver, catalog| match chat
@@ -1114,7 +1130,7 @@ impl Shared {
             browser,
             app.zip(root.as_deref()),
             chat,
-            true,
+            Some(&mut inner.island),
         );
         if let (Some(app), Some(root), Some(wake)) = (app, root.as_deref(), wake)
             && let Err(error) = collab::wake::begin_handoff(app, self, inner, root, wake)
@@ -1147,7 +1163,7 @@ impl Shared {
                 None,
                 app.map(|app| (app, root)),
                 inner.collab_chats.get_mut(root),
-                false,
+                None,
             );
             messages.extend(news.into_iter().map(|message| format!("{root}: {message}")));
             closed.extend(idle);
@@ -1163,7 +1179,7 @@ impl Shared {
 /// Fold queued engine updates into the models and publish the tab on screen.
 fn publish(app: &AppHandle) {
     let shared = app.state::<Shared>();
-    let (snapshot, messages, closed, notices, collab_reply) = {
+    let (snapshot, messages, closed, notices, collab_reply, island) = {
         let mut inner = shared.lock();
         let browser_state = app.state::<crate::browser::Browser>().current();
         let ui_focus = inner.last_ui_focus.clone();
@@ -1210,8 +1226,12 @@ fn publish(app: &AppHandle) {
             closed,
             notices,
             collab_reply,
+            collab::island::refresh(&mut inner),
         )
     };
+    if let Some(view) = island {
+        collab::island::present(app, view);
+    }
     collab::deliver(app, collab_reply);
     retire(closed, &shared);
     for (root, alerts) in notices {
@@ -1231,7 +1251,7 @@ fn publish(app: &AppHandle) {
 }
 
 fn pump(app: &AppHandle, wake: &Receiver<()>) {
-    pump::pump_loop(wake, FRAME, TICK, || publish(app));
+    pump::pump_loop(wake, FRAME, TICK, || publish(app), || privacy::sync(app));
 }
 
 /// Queue one request for the engine on screen.
@@ -3969,6 +3989,9 @@ async fn voice_start(
     }
     inner.sessions.allow_work()?;
     check_scope(&inner, &workspace_root, &expect_session).map_err(|error| error.to_string())?;
+    if !update_only {
+        privacy::allow_capture(&shared)?;
+    }
     inner.last_ui_focus = ui_focus.clone();
     let identity_id = session_identity(
         &identities,
@@ -4832,6 +4855,8 @@ fn run_app(
             collab::collab_set_autonomy,
             collab::collab_research,
             collab::board_actions::collab_manage,
+            collab::island::voice_island_subscribe,
+            collab::island::voice_island_action,
             collab::web::collab_widget_subscribe,
             collab::web::collab_widget_chat_change,
             collab::web::collab_widget_image,
@@ -4979,6 +5004,8 @@ fn run_app(
             voice_cancel,
             voice_mute,
             voice_stop,
+            privacy::capture_paused,
+            privacy::set_capture_paused,
             read_aloud,
             refresh_sessions,
             search_transcripts,
@@ -5105,6 +5132,8 @@ fn run_app(
                 .map(|dir| dir.join("background-schedules.json"));
             app.manage(Shared {
                 inner: Mutex::new(Inner {
+                    capture_paused: false,
+                    island: Default::default(),
                     sessions: SessionHost::default(),
                     recents,
                     entry_views: EntryViews::default(),
@@ -5209,6 +5238,9 @@ fn run_app(
             }
             if let Err(error) = collab::web::install(app) {
                 eprintln!("Could not initialize the Companion widget: {error}");
+            }
+            if let Err(error) = collab::island::install(app) {
+                eprintln!("Could not initialize the voice island: {error}");
             }
             webview.show()?;
             Ok(())

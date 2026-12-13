@@ -718,6 +718,19 @@ fn delegations_lifecycle_and_briefing() {
         "Fix login race: done. Patched lock ordering [last activity: unknown; current step: unknown; journal lines: unknown]"
     );
     assert!(mind.unreported_delegations().unwrap().is_empty());
+    let later = mind.briefing(1170, unknown).unwrap();
+    let history = later
+        .sections
+        .iter()
+        .find(|(_, body)| body.contains("Fix login race (done; 2 min ago)"))
+        .unwrap();
+    assert!(!history.1.contains("Investigate"));
+    assert!(!history.1.contains("Patched"));
+    assert!(
+        mind.take_delegation_notice(1170, unknown)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

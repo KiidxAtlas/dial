@@ -228,6 +228,13 @@ pub(in crate::app) fn begin_handoff(
             .active_mut()
             .submit_prompt(command)?;
         super::mark_active_delivered(inner, &reported);
+        let tab = inner.sessions.tabs().active();
+        let title = if wake.id == "dial" {
+            tab.model.title()
+        } else {
+            wake.title
+        };
+        inner.island.accept(tab, title);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(error) = super::super::rpc_reply(reply, None).await {
@@ -283,13 +290,17 @@ pub(in crate::app) fn begin_handoff(
             } else {
                 let prompt = super::text_command(wake.text);
                 let browser = app.state::<crate::browser::Browser>().current();
-                route_locked(
+                let result = route_locked(
                     &shared,
                     &mut inner,
                     &root,
                     Request::Send(Box::new(prompt)),
                     Some((browser, &app.state::<super::Store>())),
-                )
+                );
+                if result.is_ok() {
+                    super::island::accept_chat(&mut inner, &root);
+                }
+                result
             };
             let armed = arm_locked(&shared, &mut inner, &root);
             sent.and(armed)
@@ -325,7 +336,7 @@ pub(in crate::app) fn arm_locked(
     root: &str,
 ) -> Result<(), String> {
     let prefs = load_prefs(home_of(shared));
-    if !prefs.wake_word {
+    if !prefs.wake_word || super::super::privacy::allow_capture(shared).is_err() {
         return Ok(());
     }
     if inner.sessions.root() != Some(root) {
@@ -374,6 +385,20 @@ pub(in crate::app) fn arm_locked(
         Request::Voice(prefs.speak_replies),
         None,
     )
+}
+
+/// Cancel deferred starts too, including parked Companion chats. The caller stops every
+/// tab directly and waits for the engine replies rather than relying on the selected chat.
+pub(in crate::app) fn clear_requests(inner: &mut Inner) {
+    for chat in inner
+        .collab_chats
+        .values_mut()
+        .flat_map(|chats| chats.iter_mut())
+    {
+        chat.voice.stop_listening(None);
+        chat.voice.wake_word = false;
+        chat.wake_handoff = None;
+    }
 }
 
 /// Stop both pending and running wake standby without interrupting playback or turns.

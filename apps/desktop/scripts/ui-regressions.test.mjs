@@ -22,6 +22,34 @@ after(async () => {
   finally { await server?.close(); }
 });
 
+test(`${browserName}: release highlights match the installed version and remember dismissal`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    const version = value => page.evaluate(async v => {
+      (await import('/src/updates.ts')).updates.appVersion = v;
+    }, value);
+    const notes = page.getByRole('region', { name: 'What’s new' });
+    await version('0.4.8');
+    assert.equal(await notes.count(), 0);
+    await version('0.4.9');
+    await notes.getByRole('button', { name: 'Dismiss what’s new' }).click();
+    await page.reload();
+    await page.locator('.topbar').waitFor();
+    await version('0.4.9');
+    assert.equal(await notes.count(), 0);
+    await page.locator('.sidebar button[aria-label="Settings"]').click();
+    for (const [feature, destination] of [['Wake word', 'Companion'], ['Hearing', 'Roles & presets'], ['Local decisions', 'Model library'], ['Background work', 'Notifications']]) {
+      await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
+      await notes.getByRole('button', { name: new RegExp(feature) }).click();
+      await page.getByRole('button', { name: destination, exact: true }).and(page.locator('[aria-current="page"]')).waitFor();
+      if (feature === 'Local decisions') await page.getByText('Decision models make typed choices', { exact: false }).waitFor();
+    }
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: rename the running chat and a saved chat without switching or stopping`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -246,6 +274,28 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
     await expectItems(['Screen history: Available', 'System audio: Available', 'Microphone: Available']);
     await replay.press('Escape');
     await hint.waitFor({ state: 'hidden' });
+
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('Context');
+    await page.getByRole('button', { name: 'Capture privacy' }).click();
+    const hearing = page.getByRole('region', { name: 'Hearing' });
+    await hearing.getByRole('button').first().waitFor();
+    assert.equal(await hearing.getByRole('button').count(), 3);
+    await hearing.getByRole('button', { name: 'What was that sound?' }).click();
+    await hearing.waitFor({ state: 'hidden' });
+    assert.equal(await prompt.inputValue(), 'Context\n\nWhat was that sound?');
+
+    const privacy = page.getByRole('button', { name: 'Capture privacy' });
+    await privacy.click();
+    await page.getByRole('button', { name: 'Pause all capture' }).click();
+    await replay.waitFor({ state: 'detached' });
+    await hearing.getByRole('button').first().waitFor({ state: 'detached' });
+    await privacy.press('Escape');
+    await privacy.click();
+    await page.getByRole('button', { name: 'Resume capture' }).click();
+    await replay.waitFor();
+    await hearing.getByRole('button', { name: 'What was that sound?' }).waitFor();
+    await privacy.press('Escape');
 
     await settingsButton.click();
     await toggle('Screen replay', true).click();

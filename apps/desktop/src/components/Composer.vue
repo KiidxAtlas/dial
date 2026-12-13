@@ -18,6 +18,7 @@ import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes
 import { activeIdentityId } from "../identities";
 import { canUseTaskRecipes, RECORDING_INVESTIGATION, taskRecipes } from "../taskRecipes";
 import { engineCall, engineCommands, loadEngineCommands } from "../engineTools";
+import { hearingExamples } from "../hearing";
 import { lookBack, refreshReplay, replayStatus } from "../replay";
 import { isManualSlash, matchSlash, slashCommands, type SlashCommand } from "../slashCommands";
 import { runTyped, typedCommand } from "../commandRunner";
@@ -34,6 +35,7 @@ import IdentityPicker from "./identities/IdentityPicker.vue";
 import QuestionCard from "./QuestionCard.vue";
 import ContextMeter from "./ContextMeter.vue";
 import VoicePanel from "./VoicePanel.vue";
+import PrivacyIndicator from "./PrivacyIndicator.vue";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 const input = ref<HTMLTextAreaElement | null>(null);
@@ -205,6 +207,7 @@ const wakeStatus = computed(() => {
 });
 const replay = computed(() => props.snap.connection.state === "live"
   ? replayStatus.value[props.snap.workspace.root] : undefined);
+const replayExample = computed(() => hearingExamples(replay.value)[0]);
 const replayHintId = useId();
 const replayHintDismissed = ref(false);
 function revealReplayHint() {
@@ -799,7 +802,8 @@ onMounted(focus);
             :local="snap.model?.local ?? false"
             @compact="engine.compact(snap)"
           />
-          <div v-if="replay?.enabled" class="replay-control" :class="{ dismissed: replayHintDismissed }"
+          <PrivacyIndicator :snap="snap" />
+          <div v-if="replay?.enabled && !replay.capture_paused" class="replay-control" :class="{ dismissed: replayHintDismissed }"
             @mouseenter="revealReplayHint" @focusin="revealReplayHint">
             <button type="button" class="attach replay" aria-label="Attach screen replay"
               :aria-describedby="replayHintId" :aria-disabled="!replay.recording || savingReplay"
@@ -813,6 +817,7 @@ onMounted(focus);
                 <li>System audio: {{ replayAudioStatus(replay.audio, replay.audio_error, replay.audio_secs) }}</li>
                 <li>Microphone: {{ replayAudioStatus(replay.microphone, replay.microphone_error, replay.microphone_secs) }}</li>
               </ul>
+              <span v-if="replayExample">Try asking “{{ replayExample }}”</span>
               <span v-if="replay.recording">Click to attach the replay.</span>
             </div>
           </div>
@@ -1181,7 +1186,7 @@ onMounted(focus);
 }
 .replay-control:not(.dismissed):is(:hover, :focus-within) .replay-hint { visibility: visible; }
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
-.replay-hint span { color: var(--text-muted); }
+.replay-hint span { display: block; color: var(--text-muted); }
 /* Voice and read-aloud match the other toolbar controls (28px, square); only Send is round. */
 .mic, .speech-toggle {
   margin-right: var(--space-xs);

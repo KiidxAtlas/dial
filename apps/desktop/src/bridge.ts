@@ -317,6 +317,7 @@ function connectionError(error: unknown) {
   else startupError.value = String(error);
 }
 
+export const capturePaused = ref<boolean>();
 let subscribed = false;
 /** Retry only bridge setup. Keep successful listeners across snapshot retries. */
 export async function connect() {
@@ -326,6 +327,7 @@ export async function connect() {
   try {
     if (!subscribed) {
       partial.push(await listen<SnapshotEvent>("snapshot", e => receive(e.payload)));
+      partial.push(await listen<boolean>("capture-privacy", e => { capturePaused.value = e.payload; }));
       partial.push(await listen<string>("toast", ({ payload }) => voiceToast(payload)));
       partial.push(await listen<{ root: string; session: string }>("attach-session", async ({ payload }) => {
         if (snapshot.value?.workspace?.root !== payload.root) return;
@@ -645,6 +647,8 @@ export const engine = {
     return muted ? change() : checkVoiceSetup(snap, 'speaker', change);
   },
   voiceStop: () => call("voice_stop"),
+  capturePaused: () => invoke<boolean>("capture_paused"),
+  setCapturePaused: (paused: boolean) => invoke<void>("set_capture_paused", { paused }),
   /** Read a reply aloud; with no text, stop reading. */
   readAloud: (text: string | null) => {
     const snap = snapshot.value;

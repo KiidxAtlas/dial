@@ -271,6 +271,7 @@ export async function startPreview() {
   const projectSettings = new Map();
   if (params.has('companion-routes')) globalSettings.set('model_roles.companion', { model: 'shared-chat' });
   let settingsRevision = 0;
+  let capturePaused = false;
   function projectLayer() {
     const root = snap.workspace.root;
     if (!projectSettings.has(root)) projectSettings.set(root, new Map());
@@ -591,6 +592,11 @@ export async function startPreview() {
           startupDraftKey: null, approvals: [], question: null, plan: [] });
         return args.confirmCreated ? sessionId : null;
       }
+      if (cmd === 'capture_paused') return capturePaused;
+      if (cmd === 'set_capture_paused') {
+        capturePaused = args.paused;
+        return;
+      }
       if (cmd === 'engine_call') {
         if (args.expectSession) checkDestination(args);
         if (args.method === 'replay_status') {
@@ -598,9 +604,10 @@ export async function startPreview() {
           const project = projectLayer();
           const isOn = key => (project.get(key) ?? globalSettings.get(key)) === true;
           const enabled = isOn('replay.enabled');
-          const audio = enabled && isOn('replay.audio');
-          const microphone = enabled && isOn('replay.microphone');
-          return { enabled, recording: enabled, seconds: 120, span_secs: enabled ? 12 : 0, frames: enabled ? 6 : 0,
+          const recording = enabled && !capturePaused;
+          const audio = recording && isOn('replay.audio');
+          const microphone = recording && isOn('replay.microphone');
+          return { enabled, capture_paused: capturePaused, recording, seconds: 120, span_secs: recording ? 12 : 0, frames: recording ? 6 : 0,
             audio, audio_secs: audio ? 12 : 0, microphone, microphone_secs: microphone ? 10 : 0 };
         }
         if (args.method === 'set_session_review_threshold') {

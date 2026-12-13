@@ -222,6 +222,42 @@ impl Chats {
         std::iter::once(&mut self.selected).chain(self.parked.values_mut())
     }
 
+    /// Only sample live work when Companion is in use. Keep other chats' private tabs
+    /// out of the project overview, including when a worker has no journal binding yet.
+    pub(in crate::app) fn prepare_work(&self, tabs: &mut super::Tabs, foreground: bool) {
+        let sampling = foreground
+            && (self.companion_open
+                || self.matches(tabs.active())
+                || self.voice.retains_tab()
+                || self.pending.is_some());
+        let now = std::time::Instant::now();
+        for tab in tabs.iter_mut() {
+            tab.companion_private = self.iter().any(|chat| {
+                chat.matches(tab)
+                    || chat.is_research_tab(tab.id)
+                    || chat.delegations.iter().any(|d| d.tab == tab.id)
+                    || tab.session().is_some_and(|id| chat.owned.contains(id))
+            });
+            // Jobs can outlive their turn. Include connected idle sessions while Companion
+            // is in use, but never probe another chat's workers or the chat itself.
+            if sampling
+                && (!tab.companion_private
+                    || self.delegations.iter().any(|d| d.tab == tab.id)
+                    || tab.session().is_some_and(|id| {
+                        self.shown_delegations()
+                            .iter()
+                            .any(|d| d.session_id.as_deref() == Some(id))
+                    }))
+                && matches!(
+                    tab.model.connection(),
+                    crate::model::Connection::Live { .. }
+                )
+            {
+                tab.sample_work(now);
+            }
+        }
+    }
+
     pub(in crate::app) fn selected_and_parked(
         &mut self,
     ) -> (&Catalog, &mut Chat, impl Iterator<Item = &mut Chat>) {

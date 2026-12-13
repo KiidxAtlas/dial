@@ -998,6 +998,22 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
     assert!(fixture.tick().is_none());
     assert_eq!(fixture.chat.board().delegations[0].state, "running");
     fixture.chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
+    for method in ["task_status", "list_jobs"] {
+        let worker = fixture.tabs.iter().find(|tab| tab.id == tab_id).unwrap();
+        fixture.chat.engine_update(
+            worker,
+            &Update::Message(Message::Response {
+                id: Event {
+                    kind: "x".into(),
+                    body: json!({"request_id":2}),
+                }
+                .request_id()
+                .unwrap(),
+                method: method.into(),
+                result: Ok(json!({})),
+            }),
+        );
+    }
     fixture.expect_wake("stalled");
     assert!(
         fixture

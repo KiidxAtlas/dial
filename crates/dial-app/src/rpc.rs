@@ -777,7 +777,7 @@ impl Admin {
             "import_candidates" => integrations::import_candidates(&layout, params),
             "import_session" => integrations::import_session(&layout, params),
             "computer_status" => Ok(integrations::computer_status(&self.saved_config()?)),
-            "replay_status" => Ok(integrations::replay_status(&self.saved_config()?)),
+            "replay_status" => Ok(integrations::replay_status(&self.saved_config()?, &config)),
             "replay_save" => integrations::replay_save(params),
             "get_available_commands" => Ok(available_commands(&layout)),
             "platform_capabilities" => {
@@ -945,6 +945,7 @@ struct LiveState {
     /// A legacy one-shot `live_listen` recording.
     capture: Option<Arc<AtomicBool>>,
     speech: Option<Arc<voice_stream::Control>>,
+    bookmark: Option<voice_stream::Bookmark>,
     audio: Arc<Mutex<()>>,
     last_progress: Option<Instant>,
     /// The client asked for continuous listening (`live_start` with `listen: true`).
@@ -2086,10 +2087,13 @@ fn run_control(
                         if updated {
                             // Only queued/future utterances see this change; admission snapshots
                             // listen_params and does not touch the recorder or running turn.
-                            let changed = wake_chats.is_some()
-                                || identity.is_some_and(|identity| {
-                                    state.listen_params["identity_context"] != *identity
-                                });
+                            let identity_changed = identity.is_some_and(|identity| {
+                                state.listen_params["identity_context"] != *identity
+                            });
+                            if identity_changed {
+                                state.bookmark = None;
+                            }
+                            let changed = wake_chats.is_some() || identity_changed;
                             if let Some(chats) = wake_chats {
                                 state.wake_chats = chats;
                             }
@@ -2181,11 +2185,12 @@ fn run_control(
                     stop_capture(&mut state);
                     // Standby handoffs await a physical release, not just a stop flag.
                     // Join outside LiveState: listener callbacks also take this lock.
-                    let mic = if state.wake_word.is_some() {
-                        state.mic.take()
-                    } else {
-                        None
-                    };
+                    let mic =
+                        if state.wake_word.is_some() || crate::computer::replay::capture_paused() {
+                            state.mic.take()
+                        } else {
+                            None
+                        };
                     if mic.is_some() {
                         out.emit(
                             json!({"event":"live_listening","listening":false,"reason":"stopped"}),

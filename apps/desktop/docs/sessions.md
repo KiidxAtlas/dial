@@ -46,6 +46,18 @@ Companion chats for this project. Clicking the sidebar chat name still opens the
 Names and selection are saved across restarts. Each chat keeps its own transcript, Identity,
 research, and delegated work; switching does not stop a turn or move a worker's updates to another chat.
 
+In **Settings → Appearance → Companion background**, set **Rainy Day Café** to **Still** or
+**Animated** for Companion chats and the expanded widget. Reduce Motion or unavailable video
+playback uses the still image. **Off** restores the usual backgrounds.
+
+Ask Companion **“What's going on?”** for a short project update. It can flag pending approvals,
+questions and failures, summarize open sessions and report recent research and delegated outcomes
+(including the last five already announced). It uses session titles and task goals, plus sampled
+counts of workers and background commands where available, not their command lines, output or
+worker transcripts. Counts may lag or be unavailable while a session opens, switches or disconnects.
+This is not a system process list: it excludes detached persistent jobs and doesn't scan closed
+chats or other projects. Open the relevant session to review a request; asking doesn't approve it.
+
 In **Companion chat**, `/clear` deletes only the transcript and keeps saved memory, research, and
 delegated work. Right-click **Companion chat** and confirm **Start fresh** to permanently delete
 its transcript and saved history for the selected Companion chat, including memory, research, and delegated

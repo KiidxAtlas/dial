@@ -10,6 +10,7 @@ import type { Draft } from "./drafts";
 export interface ReplayStatus {
   enabled: boolean;
   recording: boolean;
+  capture_paused?: boolean;
   seconds: number;
   frames: number;
   span_secs: number;
@@ -22,6 +23,8 @@ export interface ReplayStatus {
   microphone?: boolean;
   microphone_secs?: number;
   microphone_error?: string | null;
+  /** Only used when the conversation route cannot accept audio. Missing on older engines. */
+  hearing_role?: { model: string; local: boolean } | null;
 }
 
 interface SavedReplay {
