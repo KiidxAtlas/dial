@@ -282,7 +282,9 @@ tool = ToolProxy()
 
 def helper_hint(error):
     """Suggest local next steps only for recognized interpreter diagnostics."""
-    if type(error) is TypeError and "can't be used in 'await' expression" in str(error):
+    if type(error) is TypeError and str(error).endswith((
+        "can't be used in 'await' expression", "can't be awaited"
+    )):
         # The synchronous helper may already have committed. Match only an actual awaited
         # dial call at the failing user line, not arbitrary await errors or source comments.
         origin = error.__traceback__
