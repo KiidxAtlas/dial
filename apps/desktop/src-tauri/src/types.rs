@@ -1,9 +1,7 @@
 //! Types: collections the user saves things into, each one its own small web app.
 //!
-//! A type is a [`TypeDef`] (a name, an icon, the shape of its items), the app that shows them (a
-//! whole HTML document the agent writes, in `app.html`), its saved [`Item`]s and a JSON `state`
-//! the app keeps for itself (settings, game progress). There are no built-in layouts: a recipe
-//! type becomes a cookbook, a weather type a live forecast, because the agent builds that app.
+//! A [`TypeDef`] describes the fields and either a built-in layout or a custom `app.html`.
+//! Both use the same saved [`Item`]s and JSON state.
 //! The UI runs it in a sandboxed frame from the `dialtype:` scheme ([`custom_page`]), with the
 //! `window.dial` runtime (`types/runtime.js`) injected; the agent designs, edits, opens, inspects
 //! and exercises it through the `types_*` tools (`agent_browser`, `types::live`).
@@ -78,6 +76,24 @@ pub struct Field {
     pub kind: FieldKind,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    Collection,
+    Tracker,
+    Cookbook,
+}
+
+impl Layout {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Collection => "collection",
+            Self::Tracker => "tracker",
+            Self::Cookbook => "cookbook",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypeDef {
@@ -93,6 +109,8 @@ pub struct TypeDef {
     pub updated: i64,
     /// The keys items use, each in its kind's shape. None: items keep any keys (free-form).
     pub fields: Vec<Field>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
     /// The app: a whole HTML document, kept in `app.html` beside `type.json`. Read from a legacy
     /// `customHtml` member once, then moved there.
     #[serde(skip_serializing, alias = "customHtml", alias = "custom_html")]
@@ -104,7 +122,29 @@ pub struct TypeDef {
 
 impl TypeDef {
     pub fn has_app(&self) -> bool {
-        !self.html.trim().is_empty()
+        self.layout.is_some() || !self.html.trim().is_empty()
+    }
+
+    fn page(&self) -> std::borrow::Cow<'_, str> {
+        match self.layout {
+            Some(layout) => include_str!("types/layout.html")
+                .replace("__DIAL_LAYOUT__", layout.name())
+                .into(),
+            None => self.html.as_str().into(),
+        }
+    }
+
+    fn select_layout(&mut self) -> Result<(), String> {
+        if self.layout.is_some() && !self.html.trim().is_empty() {
+            return Err("Choose a built-in layout or custom html, not both".into());
+        }
+        if self.layout.is_some() && self.fields.is_empty() {
+            return Err("A built-in layout needs at least one field".into());
+        }
+        if !self.has_app() && !self.fields.is_empty() {
+            self.layout = Some(Layout::Collection);
+        }
+        Ok(())
     }
 }
 
@@ -450,7 +490,7 @@ fn write_def_in(dir: &Path, def: &TypeDef) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(def).map_err(|e| e.to_string())?;
     write_atomic(&dir.join("type.json"), &bytes)?;
     let app = dir.join("app.html");
-    if def.has_app() {
+    if !def.html.trim().is_empty() {
         write_atomic(&app, def.html.as_bytes())
     } else {
         match std::fs::remove_file(&app) {
@@ -727,7 +767,7 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Full, String> {
         let _guard = self.guard();
         let (mut def, has_app) = self.read_def_with(id, true)?;
-        let app_version = app_version(&def.html);
+        let app_version = app_version(&def.page());
         def.html.clear();
         Ok(Full {
             def,
@@ -742,7 +782,7 @@ impl Store {
     /// Type `id`'s app, its HTML document; empty when it has none yet.
     pub fn app_html(&self, id: &str) -> Result<String, String> {
         let _guard = self.guard();
-        self.read_def(id).map(|def| def.html)
+        self.read_def(id).map(|def| def.page().into_owned())
     }
 
     /// The id of the type named `which` (its id, or its name in any case).
@@ -766,6 +806,7 @@ impl Store {
     pub fn create(&self, def: TypeDef) -> Result<TypeDef, String> {
         let now = crate::time::now();
         let mut def = normalize(def, now)?;
+        def.select_layout()?;
         def.created = now;
         let _guard = self.guard();
         let (_, root) = self.new_root()?;
@@ -809,8 +850,14 @@ impl Store {
             serde_json::from_value(merged).map_err(|e| format!("Not a type: {e}"))?;
         def.id = current.id;
         def.created = current.created;
+        if html.is_some() && !patch.contains_key("layout") {
+            def.layout = None;
+        }
         def.html = html.unwrap_or(current.html);
-        let def = normalize(def, crate::time::now())?;
+        let mut def = normalize(def, crate::time::now())?;
+        if patch.contains_key("fields") || patch.contains_key("layout") {
+            def.select_layout()?;
+        }
         self.write_def(&def)?;
         Ok(def)
     }
@@ -836,8 +883,24 @@ impl Store {
 
     /// Replace the app's own saved state.
     pub fn set_state(&self, id: &str, state: &Value) -> Result<(), String> {
+        self.save_state(id, state, None)
+    }
+
+    // Bound controls change one key under the same lock as whole-state writes.
+    fn save_state(&self, id: &str, state: &Value, key: Option<&str>) -> Result<(), String> {
         let _guard = self.guard();
         self.read_def_with(id, false)?;
+        let mut current;
+        let state = if let Some(key) = key {
+            current = self.read_state(id);
+            let object = current
+                .as_object_mut()
+                .ok_or("Bound controls require an object for Type state")?;
+            object.insert(key.to_owned(), state.clone());
+            &current
+        } else {
+            state
+        };
         let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
         if bytes.len() > MAX_STATE {
             return Err(format!(
@@ -1105,12 +1168,13 @@ fn build_step(def: &TypeDef, patch: &Value) -> Value {
             ),
         );
     }
-    if ["html", "customHtml", "custom_html"]
+    let custom = ["html", "customHtml", "custom_html"]
         .iter()
-        .any(|k| patch.get(*k).is_some())
-        && def.has_app()
-    {
-        choices.insert("app".into(), Value::from(def.html.len().div_ceil(1024)));
+        .any(|key| patch.get(*key).is_some());
+    let builtin =
+        def.layout.is_some() && (patch.get("layout").is_some() || patch.get("fields").is_some());
+    if def.has_app() && (custom || builtin) {
+        choices.insert("app".into(), Value::from(def.page().len().div_ceil(1024)));
     }
     Value::Object(choices)
 }
@@ -1123,7 +1187,7 @@ pub fn follow_project(app: &AppHandle, store: &Store, project: &Path) {
 
 // The agent's side: the `types_*` MCP tools.
 
-/// How to build a Type's app: the `types_guide` tool, and the briefing of a Type with no app yet.
+/// On-demand reference for custom apps (`types_guide`).
 pub const APP_GUIDE: &str = include_str!("types/guide.md");
 
 fn args_object(args: &Value) -> Result<&Map<String, Value>, String> {
@@ -1157,13 +1221,15 @@ fn describe_with(def: &TypeDef, has_app: bool, count: usize) -> String {
         fields.join(", ")
     };
     let app = if has_app {
-        if def.html.is_empty() {
+        if let Some(layout) = def.layout {
+            format!("built-in {}", layout.name())
+        } else if def.html.is_empty() {
             "has its app".to_owned()
         } else {
             format!("app {} KB", def.html.len().div_ceil(1024))
         }
     } else {
-        "NO APP YET: build it (types_guide, then types_update with html)".to_owned()
+        "NO APP YET".to_owned()
     };
     format!(
         "{} {} [id {}] — {app}; {count} item(s). Fields: {fields}.",
@@ -1190,30 +1256,30 @@ fn context(def: &TypeDef, count: usize, scope: Scope) -> String {
         Scope::App => "in the app, shared by every project",
         Scope::Project => "in this project's .dial/types folder",
     };
-    let task = if def.has_app() {
-        "Change the app with types_edit (read it first with types_source) or rewrite it with \
-         types_update; call types_guide if you need the window.dial API, the libraries an app can \
-         load from a CDN (three.js, Vue, maps, charts, physics, audio) or the quality bar."
-            .to_owned()
+    let task = if def.layout.is_some() {
+        "For saves use types_add_item once; report skipped data. Dial handles forms, search, \
+         editing and persistence. To customize, use types_update with layout, accent or the full \
+         fields list (keep existing keys). Don't write HTML unless custom behavior is requested."
+    } else if def.has_app() {
+        "For saves, use types_add_item once (batch with items). The app refreshes itself. \
+         Report skipped data; don't redesign the app. For requested app changes, \
+         use types_source then types_edit, or types_update for a rewrite."
     } else {
-        format!("It has no app yet: build it now, following this guide.\n{APP_GUIDE}")
+        "There's no app yet. Use types_update with changes.fields (e.g. [{\"key\":\"title\"}]) \
+         and optional changes.layout: collection (default), tracker or cookbook. Dial supplies \
+         the UI, forms and storage. Save supplied items with types_add_item. Only for bespoke \
+         apps use changes.html instead (window.dial bindings like <template dial-items> and \
+         dial-state; see types_guide)."
     };
     format!(
         "{CONTEXT_OPEN}\n\
-         The user is inside their Type “{} {}” (id {}), which Dial Desktop shows as its own small web \
-         app that you build and keep improving. This conversation is about that Type, not about the \
-         project's code. Purpose: {purpose}.\n\
-         Now: {}\n\
+         Current Type: {} Purpose: {purpose}.\n\
          {task}\n\
-         Always look at your work: after every visual change take types_screenshot (and use types_run \
-         to click through interactions and read console errors), then fix what is off before you \
-         finish. Kept {kept}; the types_* tools own its files, so never edit them directly. You may use \
-         the web and image generation when the app needs them; leave the project's files alone unless \
-         the user names one. Keep replies to a sentence or two.\n\
+         Use types_guide only for custom apps. For custom visual changes check types_screenshot \
+         and test changed interactions with types_run. Kept {kept}; use only \
+         types_* tools for Type files. Leave project files alone unless the user names one. \
+         Reply in a sentence or two.\n\
          {CONTEXT_CLOSE}",
-        def.icon,
-        def.name,
-        def.id,
         describe(def, count)
     )
 }
@@ -1381,10 +1447,7 @@ pub fn agent_call(
             let def = store.update(&id, &patch)?;
             progress(app, &id, build_step(&def, &patch));
             let count = store.get(&id)?.items.len();
-            Ok(format!(
-                "Updated {}. Look at it with types_screenshot.",
-                describe(&def, count)
-            ))
+            Ok(format!("Updated {}", describe(&def, count)))
         }
         "types_edit" => {
             let id = store.find(arg_str(args, "type")?)?;
@@ -1562,6 +1625,7 @@ pub fn tools() -> Vec<Value> {
     };
     let which = || json!({"type": "string", "description": "The type's name or id"});
     let fields = json!({"type": "array", "description": "The keys items use: [{key, label, kind}]. Kinds: text, longtext, markdown, list, steps, image, images, time, date, datetime, number, url, tags, rating, toggle, json. Omit for free-form items.", "items": {"type": "object"}});
+    let layout = json!({"type":"string", "enum":["collection", "tracker", "cookbook"], "description":"Built-in app from fields. Collection by default; tracker adds completion, cookbook shows recipe steps. Omit for custom HTML."});
     let html = json!({"type": "string", "description": "The whole app: one HTML document"});
     let html_file = json!({"type": "string", "description": "Instead of html: absolute path of an .html file you wrote"});
     vec![
@@ -1569,44 +1633,37 @@ pub fn tools() -> Vec<Value> {
             "types_guide",
             "How to build a Type's app",
             true,
-            "The guide to building a Type's app: the window.dial runtime (items, state, images), what \
-             the sandbox allows (https APIs and CDNs), the quality bar and the build-and-check loop. \
-             Read it before building or substantially changing a Type's app.",
+            "Optional reference for window.dial, sandbox limits, libraries and visual checks.",
             json!({"type": "object", "properties": {}}),
         ),
         tool(
             "types_list",
             "List the user's Types",
             true,
-            "List the user's Types: things they keep (recipes, places, plans, scores) that Dial Desktop \
-             opens as their own small web apps. Check it before creating a type or when the user asks \
-             to save something somewhere.",
+            "Find a Type when the target isn't known, or check for duplicates before creating one.",
             json!({"type": "object", "properties": {}}),
         ),
         tool(
             "types_create",
             "Create a Type",
             false,
-            "Create a Type when the user wants a place to keep or use something (a cookbook, a \
-             weather app for their cities, a reading list, a game). Give it a name, a one-line \
-             description, an emoji icon, an accent (#hex), its fields and, ideally, its app (html or \
-             htmlFile; see types_guide). Then save items with types_add_item, show it with types_open \
-             and check it with types_screenshot.",
+            "Give a name and fields. Dial builds the app with forms, search and editing. Optional \
+             layout, icon and accent. Use html instead of layout only for bespoke experiences.",
             json!({"type": "object", "properties": {
                 "name": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"},
-                "accent": {"type": "string"}, "fields": fields.clone(), "html": html.clone(), "htmlFile": html_file.clone()
+                "accent": {"type": "string"}, "fields": fields.clone(), "layout": layout.clone(), "html": html.clone(), "htmlFile": html_file.clone()
             }, "required": ["name"]}),
         ),
         tool(
             "types_update",
             "Change a Type or replace its app",
             false,
-            "Change a Type: `changes` holds the members to replace (name, description, icon, accent, \
-             fields, html); items and state stay. Pass htmlFile to load the app from a file you wrote. \
-             For small changes to the app prefer types_edit. Take types_screenshot afterwards.",
+            "Pass changes.fields to build a Type without code. Optional layout, name, description, \
+             icon or accent. Fields replace the entire schema; preserve keys. Custom html replaces \
+             a built-in view; field edits alone keep existing HTML. Items and state stay.",
             json!({"type": "object", "properties": {
                 "type": which(),
-                "changes": {"type": "object", "properties": {"name": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"}, "accent": {"type": "string"}, "fields": fields, "html": html}},
+                "changes": {"type": "object", "properties": {"name": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"}, "accent": {"type": "string"}, "fields": fields, "layout": layout, "html": html}},
                 "htmlFile": html_file
             }, "required": ["type"]}),
         ),

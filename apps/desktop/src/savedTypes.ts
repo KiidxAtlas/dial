@@ -33,6 +33,7 @@ export interface TypeDef {
   updated: number;
   /** The keys items use; none for free-form items. */
   fields: Field[];
+  layout?: "collection" | "tracker" | "cookbook";
   /** The type's own conversation per project: workspace root to session id. */
   sessions: Record<string, string>;
 }
@@ -80,7 +81,7 @@ export const typeApi = {
     invoke<Item>("types_update_item", { id, itemId, patch, allowImport }),
   removeItem: (id: string, itemId: string) => invoke<void>("types_remove_item", { id, itemId }),
   moveItem: (id: string, itemId: string, to: number) => invoke<void>("types_move_item", { id, itemId, to }),
-  setState: (id: string, state: unknown) => invoke<void>("types_set_state", { id, state }),
+  setState: (id: string, state: unknown, key?: string) => invoke<void>("types_set_state", { id, state, key }),
   importImageData: (id: string, data: string) => invoke<string>("types_import_image_data", { id, data }),
   openAsset: (path: string) => invoke<void>("types_open_asset", { path }).catch((error) => showToast(String(error))),
   allowNotifications: () => invoke<void>("type_reminders_allow"),
@@ -495,7 +496,7 @@ export function pendingSave(text: string, images: string[], workspace: string | 
 /** What Dial is asked when an answer is saved to `def`. */
 function savePrompt(def: TypeDef, hasApp: boolean, save: PendingSave): string {
   const lines = [
-    `Save this to “${def.name}”.${hasApp ? ' Save it with types_add_item; if the app does not show it well, improve the app and look at it again.' : ' This type has no app yet: choose its fields, save this as its first item with types_add_item, then build its app (types_guide) and look at it with types_screenshot.'}`,
+    `Save this to “${def.name}”. ${hasApp ? 'Use types_add_item only; report anything not saved.' : 'Set fields and an optional built-in layout with types_update, then save with types_add_item.'}`,
     "",
     save.text.trim(),
   ];

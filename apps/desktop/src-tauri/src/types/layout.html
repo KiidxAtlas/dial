@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en" data-layout="__DIAL_LAYOUT__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Type</title>
+<style>
+:root { color-scheme: light dark; --accent:#618879; --line:color-mix(in srgb, CanvasText 14%, Canvas); --muted:color-mix(in srgb, CanvasText 67%, Canvas); font:15px/1.5 system-ui,sans-serif; accent-color:var(--accent) }
+* { box-sizing:border-box }
+body { margin:auto; max-width:1120px; padding:clamp(16px,4vw,48px); overflow-wrap:anywhere }
+header, nav, footer, .row { display:flex; align-items:center; gap:12px }
+header { justify-content:space-between }
+h1,h2,p { margin:0 }
+h1 { font-size:clamp(24px,4vw,36px); line-height:1.2; letter-spacing:-.035em }
+h2 { font-size:19px; line-height:1.3 }
+[data-layout=cookbook] :is(h1,h2) { font-family:Georgia,serif; font-size:1.6em }
+[data-layout=cookbook] h1 { font-size:2.3em }
+p,small { color:var(--muted) }
+#description { margin-top:6px }
+nav { margin:24px 0 16px; flex-wrap:wrap }
+nav input { flex:1; min-width:130px }
+button,input,textarea { font:inherit; color:inherit; background:Canvas; border:1px solid var(--line); padding:8px 12px; border-radius:10px; min-width:0 }
+button { cursor:pointer; font-weight:550; white-space:nowrap }
+button:hover { border-color:currentColor }
+.primary { background:color-mix(in srgb,var(--accent) 30%,Canvas); border-color:transparent }
+input[type=checkbox] { width:19px; height:19px; flex:none; margin:0; cursor:pointer }
+progress { width:100%; margin-bottom:14px }
+main { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(295px,100%),1fr)); gap:16px }
+article { min-width:0; padding:20px; border:1px solid var(--line); border-radius:18px; background:color-mix(in srgb,var(--accent) 4%,Canvas); display:flex; flex-direction:column; gap:14px }
+article img { display:block; width:100%; max-height:230px; object-fit:cover; border-radius:10px }
+article section { white-space:pre-wrap }
+article small { display:block; font-weight:600; margin-bottom:3px }
+article :is(ul,ol) { padding-left:22px; margin:0 }
+article .ingredient { margin:6px 0; flex-direction:row; align-items:center; gap:9px; cursor:pointer }
+.ingredient:has(:checked) { text-decoration:line-through; color:var(--muted) }
+article footer { margin-top:auto; padding-top:8px }
+article button { padding:5px 11px; font-size:14px }
+[data-layout=tracker] main { grid-template-columns:1fr; gap:9px }
+[data-layout=tracker] article { flex-direction:row; flex-wrap:wrap; align-items:center; padding:14px }
+[data-layout=tracker] .row { flex:1 1 190px }
+[data-layout=tracker] footer { padding:0; margin:0 0 0 auto }
+.row:has(:checked) h2 { color:var(--muted); text-decoration:line-through }
+#empty { text-align:center; padding:50px 16px; border:1px dashed var(--line); border-radius:18px }
+dialog { width:min(460px,95vw); padding:24px; border:1px solid var(--line); border-radius:18px; color:inherit; background:Canvas }
+dialog::backdrop { background:#10141566 }
+label { display:flex; flex-direction:column; gap:5px; margin:15px 0 }
+textarea { resize:vertical; min-height:90px }
+dialog footer { margin-top:20px; justify-content:flex-end }
+[role=alert]:not(:empty) { padding:12px; background:color-mix(in srgb,#d44 15%,Canvas); border-radius:8px }
+</style>
+</head>
+<body>
+<header><h1></h1><button class="primary" id="add">+ Add</button></header>
+<p id="description"></p>
+<nav><input type="search" aria-label="Search" placeholder="Search…"><p id="count" aria-live="polite"></p></nav>
+<progress hidden aria-label="Completed"></progress>
+<p id="error" role="alert"></p>
+<main></main>
+<p id="empty" hidden></p>
+<dialog aria-labelledby="heading">
+  <form><h2 id="heading"></h2><div id="controls"></div><p role="alert"></p>
+    <footer><button type="button" id="cancel">Cancel</button><button class="primary" id="submit">Save</button></footer>
+  </form>
+</dialog>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const layout = document.documentElement.dataset.layout;
+const tracker = layout === 'tracker';
+const dialog = $('dialog');
+const form = $('form');
+const search = $('input[type=search]');
+const images = kind => kind === 'image' || kind === 'images';
+const lists = kind => ['list','steps','tags'].includes(kind);
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  return node;
+}
+function title(item) {
+  const field = dial.type.fields.find(f => f.kind === 'text' && item.fields[f.key]);
+  return field ? item.fields[field.key] : null;
+}
+// Ingredient checks belong to this cooking session, not the saved recipe.
+const prepared = new Set();
+function showField(field, value, id) {
+  const block = element('section');
+  if (images(field.kind)) {
+    for (const name of [value].flat()) {
+      const url = dial.image(name);
+      if (!url) continue;
+      const image = element('img');
+      image.src = url;
+      image.alt = field.label;
+      block.append(image);
+    }
+    return block;
+  }
+  block.append(element('small', field.label));
+  if (layout === 'cookbook' && field.kind === 'list' && Array.isArray(value)) {
+    value.forEach((line, index) => {
+      const key = JSON.stringify([id, field.key, index, line]);
+      const label = element('label');
+      label.className = 'ingredient';
+      const check = element('input');
+      check.type = 'checkbox';
+      check.checked = prepared.has(key);
+      check.onchange = () => check.checked ? prepared.add(key) : prepared.delete(key);
+      label.append(check, line);
+      block.append(label);
+    });
+  } else if (lists(field.kind) && Array.isArray(value)) {
+    const list = element(field.kind === 'steps' ? 'ol' : 'ul');
+    for (const line of value) list.append(element('li', line));
+    block.append(list);
+  } else if (field.kind === 'url' && /^https?:\/\//i.test(value)) {
+    const link = element('a', value);
+    link.href = value;
+    block.append(link);
+  } else {
+    block.append(field.kind === 'toggle' ? (value ? 'Yes' : 'No') :
+      field.kind === 'json' ? JSON.stringify(value, null, 2) : String(value));
+  }
+  return block;
+}
+function card(item) {
+  const article = element('article');
+  const heading = element('div');
+  heading.className = 'row';
+  const name = title(item);
+  if (tracker) {
+    const check = element('input');
+    check.type = 'checkbox';
+    check.checked = item.done;
+    check.setAttribute('aria-label', `Complete ${name || 'item'}`);
+    check.onchange = async () => {
+      check.disabled = true;
+      $('#error').textContent = '';
+      try { await dial.update(item.id, { done: check.checked }); }
+      catch (error) { check.checked = item.done; $('#error').textContent = error.message; }
+      finally { check.disabled = false; }
+    };
+    heading.append(check);
+  }
+  if (name) heading.append(element('h2', name));
+  article.append(heading);
+  let usedTitle = false;
+  for (const field of dial.type.fields) {
+    const value = item.fields[field.key];
+    if (value == null) continue;
+    if (!usedTitle && field.kind === 'text' && value === name) { usedTitle = true; continue; }
+    const block = showField(field, value, item.id);
+    if (images(field.kind)) article.prepend(block);
+    else article.append(block);
+  }
+  const actions = element('footer');
+  for (const action of ['Edit','Remove']) {
+    const button = element('button', action);
+    button.onclick = () => edit(item, action === 'Remove');
+    actions.append(button);
+  }
+  article.append(actions);
+  return article;
+}
+function render() {
+  if (!dial.ready) return;
+  const { type, items } = dial;
+  document.documentElement.style.setProperty('--accent', type.accent || (layout === 'cookbook' ? '#c67e44' : '#618879'));
+  $('h1').textContent = `${type.icon} ${type.name}`;
+  $('#description').textContent = type.description;
+  const query = search.value.trim().toLowerCase();
+  const visible = query ? items.filter(item => JSON.stringify(Object.values(item.fields)).toLowerCase().includes(query)) : items;
+  const done = items.filter(item => item.done).length;
+  $('#count').textContent = tracker ? `${done} of ${items.length} complete` : `${visible.length} ${layout === 'cookbook' ? 'recipe' : 'item'}${visible.length === 1 ? '' : 's'}`;
+  const progress = $('progress');
+  progress.hidden = !tracker || !items.length;
+  progress.max = items.length || 1;
+  progress.value = done;
+  $('main').replaceChildren(...visible.map(card));
+  $('#empty').hidden = visible.length > 0;
+  $('#empty').textContent = query ? 'No matches. Try another search.' : `Choose + Add to save your first ${layout === 'cookbook' ? 'recipe' : 'item'}.`;
+}
+
+// Return a reader for each control. Only changed fields are patched on edit.
+function control({ key, kind, label }, value, editing) {
+  const multiline = lists(kind) || ['longtext','markdown','json'].includes(kind);
+  const input = element(multiline ? 'textarea' : 'input');
+  input.dataset.field = key;
+  if (!multiline) input.type = ({ toggle:'checkbox', number:'number', rating:'number', date:'date', time:'time', datetime:'datetime-local', url:'url', image:'file', images:'file' })[kind] || 'text';
+  const wrapper = element('label', label);
+  if (kind === 'rating') { input.min = 0; input.max = 5; }
+  if (kind === 'number') input.step = 'any';
+  if (lists(kind)) input.placeholder = 'One per line';
+  if (images(kind)) {
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    input.multiple = kind === 'images';
+    if (value) wrapper.append(element('small', 'Choose files to replace existing images.'));
+  } else if (kind === 'toggle') input.checked = Boolean(value);
+  else if (value != null) input.value = kind === 'json' ? JSON.stringify(value, null, 2) :
+    Array.isArray(value) ? value.join('\n') : kind === 'datetime' ? String(value).replace(' ', 'T') : value;
+  wrapper.append(input);
+  $('#controls').append(wrapper);
+  const initial = input.value;
+  return async fields => {
+    if (images(kind)) {
+      if (!input.files.length) return;
+      const names = [];
+      for (const file of input.files) names.push(await dial.saveImage(file));
+      fields[key] = input.multiple ? names : names[0];
+    } else if (kind === 'toggle') {
+      if (!editing || input.checked !== Boolean(value)) fields[key] = input.checked;
+    } else if (input.value !== initial) {
+      const raw = input.value.trim();
+      if (!raw) fields[key] = null;
+      else if (kind === 'json') fields[key] = JSON.parse(raw);
+      else if (lists(kind)) fields[key] = raw.split('\n');
+      else if (kind === 'datetime') fields[key] = raw.replace('T', ' ');
+      else fields[key] = raw;
+    }
+  };
+}
+function edit(item, remove = false) {
+  const fields = dial.type.fields;
+  const action = remove ? 'Remove' : item ? 'Edit' : 'Add';
+  $('#heading').textContent = `${action} ${layout === 'cookbook' ? 'recipe' : 'item'}${remove ? '?' : ''}`;
+  $('#submit').textContent = remove ? 'Remove' : 'Save';
+  $('#controls').replaceChildren();
+  $('form [role=alert]').textContent = '';
+  if (remove) $('#controls').textContent = title(item) || 'This cannot be undone.';
+  const readers = remove ? [] : fields.map(field => control(field, item?.fields[field.key], Boolean(item)));
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (form.inert) return;
+    form.inert = true;
+    try {
+      if (remove) await dial.remove(item.id);
+      else {
+        if (JSON.stringify(fields) !== JSON.stringify(dial.type.fields)) throw new Error('Fields changed. Reopen the form.');
+        const patch = Object.create(null);
+        for (const read of readers) await read(patch);
+        if (item) await dial.update(item.id, { fields: patch });
+        else { await dial.add(patch); search.value = ''; render(); }
+      }
+      dialog.close();
+    } catch (error) { $('form [role=alert]').textContent = error.message; }
+    finally { form.inert = false; }
+  };
+  dialog.showModal();
+}
+$('#cancel').onclick = () => dialog.close();
+dialog.oncancel = event => { if (form.inert) event.preventDefault(); };
+$('#add').onclick = () => edit(null);
+$('#add').disabled = !dial.ready;
+search.oninput = render;
+dial.onChange(() => { $('#add').disabled = false; render(); });
+</script>
+</body>
+</html>

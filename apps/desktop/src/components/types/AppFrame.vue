@@ -55,13 +55,15 @@ function post(message: object) {
   frame.value?.contentWindow?.postMessage({ dial: 1, ...message }, "*");
 }
 
+let dataRevision = 0;
 async function sendData() {
   if (!ready) return;
+  const revision = ++dataRevision;
   const { def, items, state } = props.full;
   const type = { id: def.id, name: def.name, description: def.description, icon: def.icon, accent: def.accent, fields: def.fields };
   const data = JSON.parse(JSON.stringify({ kind: "data", type, items, state }));
   data.images = await images();
-  post(data);
+  if (ready && revision === dataRevision) post(data);
 }
 
 watch(() => props.full, () => void sendData());
@@ -101,6 +103,9 @@ async function answer(op: string, args: Record<string, unknown>): Promise<unknow
       return typeApi.moveItem(typeId, args.itemId, Math.max(0, Math.floor(args.to)));
     case "setState":
       return typeApi.setState(typeId, args.state ?? {});
+    case "setStateKey":
+      if (typeof args.key !== "string" || !args.key) throw new Error("Missing Type state key");
+      return typeApi.setState(typeId, args.value, args.key);
     case "saveImage": {
       if (typeof args.data !== "string") throw new Error("dial.saveImage needs an image");
       const name = await typeApi.importImageData(typeId, args.data);

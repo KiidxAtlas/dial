@@ -242,6 +242,28 @@ fn ids_never_leave_the_store() {
 }
 
 #[test]
+fn bound_controls_change_only_their_own_state_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(Some(dir.path().to_path_buf()));
+    let id = store.create(blueprint(json!({"name":"Books"}))).unwrap().id;
+    store.set_state(&id, &json!({"page":3})).unwrap();
+    store
+        .save_state(&id, &json!(true), Some("compact"))
+        .unwrap();
+    assert_eq!(
+        store.get(&id).unwrap().state,
+        json!({"page":3,"compact":true})
+    );
+    store.set_state(&id, &json!([1])).unwrap();
+    assert!(
+        store
+            .save_state(&id, &json!(false), Some("compact"))
+            .is_err()
+    );
+    assert_eq!(store.get(&id).unwrap().state, json!([1]));
+}
+
+#[test]
 fn a_named_type_has_no_app_and_its_sessions_are_replaced_whole() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(Some(dir.path().to_path_buf()));
@@ -287,6 +309,46 @@ fn claiming_a_type_chat_preserves_other_projects_and_refuses_replacement() {
             .is_err()
     );
     assert_eq!(store.list().unwrap()[0].sessions, ["one", "two"]);
+}
+
+#[test]
+fn fields_build_a_live_app_without_overwriting_custom_html() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(Some(dir.path().to_path_buf()));
+    let fields = json!([{"key":"title"}]);
+    let def = store
+        .create(blueprint(json!({"name":"Books","fields":fields})))
+        .unwrap();
+    let id = &def.id;
+    assert_eq!(def.layout, Some(Layout::Collection));
+    assert!(!dir.path().join(id).join("app.html").exists());
+    let original = store.get(id).unwrap();
+    assert!(original.has_app && store.list().unwrap()[0].has_app);
+    store.set_state(id, &json!({"page":2})).unwrap();
+    store
+        .add_item(id, Map::from_iter([("title".into(), json!("Atlas"))]), None)
+        .unwrap();
+    store.update(id, &json!({"layout":"tracker"})).unwrap();
+    let tracker = store.get(id).unwrap();
+    assert_ne!(original.app_version, tracker.app_version);
+    assert_eq!(tracker.items[0].fields["title"], "Atlas");
+    assert_eq!(tracker.state["page"], 2);
+    let page = custom_page(&store, id);
+    assert_eq!(page.status(), 200);
+    let body = std::str::from_utf8(page.body()).unwrap();
+    assert!(body.contains("data-layout=\"tracker\"") && body.contains("window.dial"));
+    assert!(store.update(id, &json!({"layout":"other"})).is_err());
+    assert!(store.update(id, &json!({"fields":[]})).is_err());
+    store.update(id, &json!({"html":"<p>Mine</p>"})).unwrap();
+    store.update(id, &json!({"fields":fields})).unwrap();
+    assert!(store.update(id, &json!({"layout":"tracker"})).is_err());
+    assert_eq!(store.app_html(id).unwrap(), "<p>Mine</p>");
+    let fresh = store.create(blueprint(json!({"name":"Recipes"}))).unwrap();
+    let recipe = store
+        .update(&fresh.id, &json!({"fields":fields,"layout":"cookbook"}))
+        .unwrap();
+    assert!(recipe.page().contains("data-layout=\"cookbook\""));
+    assert!(context(&recipe, 0, Scope::App).contains("built-in cookbook"));
 }
 
 #[test]
@@ -499,6 +561,14 @@ fn a_type_prompt_carries_what_the_type_is() {
     assert!(sent.starts_with(&format!("[[type:{}]]\n{CONTEXT_OPEN}", def.id)));
     assert!(sent.contains("Image board") && sent.contains("Pictures that set a mood"));
     assert!(sent.ends_with("make it warmer"));
+    assert!(!sent.contains(APP_GUIDE));
+    assert!(sent.contains("changes.fields") && sent.contains("changes.layout"));
+    assert!(sent.contains("changes.html") && sent.contains("<template dial-items>"));
+    assert!(sent.contains("dial-state") && !sent.contains("dial.onChange"));
+    let mut built = def.clone();
+    built.html = "<main>Board</main>".into();
+    let existing = context(&built, 1, Scope::App);
+    assert!(existing.contains("types_add_item") && !existing.contains("dial-items"));
     // A modern engine gets the Type beside the user's own text.
     match type_scope(&store, Some(def.id.as_str()), true) {
         Some(crate::engine::TypeScope::Typed(context)) => {

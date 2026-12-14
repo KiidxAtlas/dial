@@ -2270,6 +2270,36 @@ test(`${browserName}: updates stay between activities during and after work, wit
   } finally { await page.close(); }
 });
 
+test(`${browserName}: monitor popup offers session and project Always allow`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  try {
+    await page.goto(`${origin}/dev/ui-preview.html?state=idle`);
+    await page.locator('.scroller .row').first().waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      window.decisions = [];
+      ipc.invoke = (cmd, args) => {
+        if (cmd !== 'approve') return invoke(cmd, args);
+        window.decisions.push([args.approvalId, args.decision]);
+        window.__preview.patch({ approvals: [] });
+        return Promise.resolve();
+      };
+    });
+    const card = page.locator('.approval');
+    for (const [scope, decision] of [['session', 'always'], ['project', 'project']]) {
+      await page.evaluate(approvalId => {
+        const matcher = 'Every monitor call, with any arguments and paths.';
+        window.__preview.patch({ turnRunning: true, approvals: [{ approvalId, tool: 'monitor',
+          summary: 'Watch site.log for runtime errors.', preview: { session: matcher, project: matcher } }] });
+      }, scope);
+      await card.getByRole('button', { name: 'Always allow…' }).click();
+      await card.getByRole('button', { name: `For this ${scope}` }).click();
+      await card.waitFor({ state: 'hidden' });
+      assert.deepEqual(await page.evaluate(() => window.decisions.at(-1)), [scope, decision]);
+    }
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: background wait and turn age survive reopening a running chat`, async () => {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   try {
@@ -3233,6 +3263,110 @@ test(`${browserName}: an untracked file pill opens its turn diff in the Changes 
     assert.equal(await inspector.getByText('-old model', { exact: true }).count(), 0);
     await pill.click();
     await inspector.getByText('-old model', { exact: true }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Type runtime builds searchable forms and views from fields alone`, async () => {
+  const asset = name => readFile(new URL(`../src-tauri/src/types/${name}`, import.meta.url), 'utf8');
+  const html = (await asset('layout.html')).replace('<head>', `<head><script>${await asset('runtime.js')}</script>`);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent('<iframe width="360" height="600" sandbox="allow-scripts allow-forms"></iframe>');
+    await page.evaluate(html => {
+      const frame = document.querySelector('iframe');
+      const type = { name: 'Lunch', icon: '✦', fields: [
+        { key: 'name', label: 'Name', kind: 'text' }, { key: 'food', label: 'Ingredients', kind: 'list' },
+        { key: 'method', label: 'Method', kind: 'steps' },
+      ] };
+      const items = [];
+      const send = data => frame.contentWindow.postMessage({ dial: 1, ...data }, '*');
+      window.openLayout = layout => { frame.srcdoc = html.replace('__DIAL_LAYOUT__', layout); };
+      window.addEventListener('message', ({ data }) => {
+        if (data.kind === 'call') {
+          const { op, args } = data;
+          if (op === 'add') items.push({ id: 'a', fields: args.fields, done: false });
+          else if (op === 'remove' && args.itemId === 'a') items.pop();
+          else if (op === 'update' && args.itemId === 'a') {
+            Object.assign(items[0].fields, args.fields);
+            if (args.done !== undefined) items[0].done = args.done;
+          } else throw new Error(`Unexpected ${op}`);
+          send({ kind: 'reply', id: data.id, ok: true });
+        }
+        if (['ready', 'call'].includes(data.kind)) send({ kind: 'data', type, items });
+      });
+      window.openLayout('collection');
+    }, html);
+    const app = page.frameLocator('iframe');
+    await app.locator('#add:enabled').click();
+    await app.getByLabel('Name', { exact: true }).fill('<b>Toast</b>');
+    await app.getByLabel('Ingredients').fill('Bread\nSalt');
+    await app.getByLabel('Method').fill('Toast\nSeason');
+    await app.locator('#submit').click();
+    assert.equal(await app.locator('article h2').textContent(), '<b>Toast</b>');
+    await app.getByRole('searchbox').fill('unmatched');
+    await app.locator('#empty').waitFor();
+    await app.getByRole('searchbox').fill('salt');
+    await app.getByText('Edit', { exact: true }).click();
+    await app.getByLabel('Name', { exact: true }).fill('Toast');
+    await app.locator('#submit').click();
+    await app.getByRole('heading', { name: 'Toast', exact: true }).waitFor();
+    await page.evaluate(() => window.openLayout('cookbook'));
+    await app.getByLabel('Bread').check();
+    assert.deepEqual(await app.locator('ol li').allTextContents(), ['Toast', 'Season']);
+    await page.evaluate(() => window.openLayout('tracker'));
+    await app.getByLabel('Complete Toast').click();
+    await app.getByText('1 of 1 complete').waitFor();
+    await app.locator('article').getByText('Remove').click();
+    await app.locator('#submit').click();
+    await app.locator('#empty').waitFor();
+    assert.equal(await app.locator('article').count(), 0);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Type runtime binds plain HTML to host data and writes`, async () => {
+  const runtime = await readFile(new URL('../src-tauri/src/types/runtime.js', import.meta.url), 'utf8');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent('<iframe sandbox="allow-scripts allow-forms"></iframe>');
+    await page.evaluate(runtime => {
+      const frame = document.querySelector('iframe');
+      window.calls = [];
+      window.snapshot = items => frame.contentWindow.postMessage({ dial: 1, kind: 'data', items, state: { goal: '12' } }, '*');
+      window.addEventListener('message', ({ data }) => {
+        if (data.kind === 'ready') window.snapshot([{ id: 'a', fields: { title: '<b>Book</b>' }, done: false }]);
+        if (data.kind !== 'call') return;
+        window.calls.push([data.op, data.args]);
+        frame.contentWindow.postMessage({ dial: 1, kind: 'reply', id: data.id, ok: data.op !== 'update' || !data.args.done, error: 'Not saved' }, '*');
+      });
+      frame.srcdoc = `<script>${runtime}</script><input dial-state=goal>
+        <form dial-add><input name=title><button>Add</button></form>
+        <template dial-items><article><span dial-field=title></span><input dial-field=title>
+        <input type=checkbox dial-done><button dial-remove>Remove</button></article></template>`;
+    }, runtime);
+    const app = page.frameLocator('iframe');
+    assert.equal(await app.locator('article span').textContent(), '<b>Book</b>');
+    assert.equal(await app.locator('[dial-state]').inputValue(), '12');
+    await app.locator('[dial-state]').fill('15');
+    await app.locator('[name=title]').fill('Another');
+    await app.locator('form button').click();
+    await app.locator('input[name=title]:not([aria-busy])').waitFor();
+    await app.locator('input[dial-field]').fill('Revised');
+    await app.locator('input[dial-field]').blur();
+    await app.locator('[dial-done]').click();
+    assert.equal(await app.getByRole('alert').textContent(), 'Not saved');
+    assert.equal(await app.locator('[dial-done]').isChecked(), false);
+    assert.equal(await app.locator('[name=title]').inputValue(), '');
+    await app.locator('[dial-remove]').click();
+    await page.waitForFunction(() => window.calls.length >= 5);
+    assert.deepEqual(await page.evaluate(() => window.calls), [
+      ['setStateKey', { key: 'goal', value: '15' }], ['add', { fields: { title: 'Another' } }],
+      ['update', { itemId: 'a', fields: { title: 'Revised' }, done: undefined }],
+      ['update', { itemId: 'a', fields: undefined, done: true }], ['remove', { itemId: 'a' }],
+    ]);
+    await page.evaluate(() => window.snapshot([]));
+    await app.locator('article').waitFor({ state: 'detached' });
   } finally { await page.close(); }
 });
 
