@@ -47,7 +47,19 @@ impl CommandSpec {
 
 /// Resolve a program name on `PATH`; a name with a separator must name an executable file.
 pub fn which(program: &Path) -> Option<PathBuf> {
-    crate::platform::fs::find_program(program, std::env::var_os("PATH").as_deref())
+    if program.components().count() > 1 {
+        return crate::platform::fs::executable_candidate(program);
+    }
+    crate::platform::fs::system_program(program.to_str()?)
+}
+
+/// Resolve only built-in defaults through setup. An operator path must stand on its own.
+pub(crate) fn voice_program(home: &Path, id: &str, program: &Path) -> Option<PathBuf> {
+    let recipe = crate::setup::deps::recipe(id)?;
+    if program != Path::new(recipe.program) {
+        return which(program);
+    }
+    crate::setup::deps::locate(recipe, &crate::setup::deps::Env::current(home))
 }
 
 pub struct Finished {

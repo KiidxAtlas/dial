@@ -6,10 +6,11 @@ use super::web::{fetch::parse_url, guard::blocked_reason};
 use crate::config::types::{Config, SandboxMode};
 use crate::platform::procinfo::{ProcId, SIGKILL};
 use crate::runtime::json_transport::{JsonProcess, execution_deadline};
+use crate::setup::deps;
 use crate::tools::exec::kernel::{deadline, remaining_timeout, resolve_operator_executable};
 #[cfg(target_os = "macos")]
 use crate::tools::exec::sandbox::{Sandbox, profile as sandbox_profile};
-use crate::tools::integrations::ext::{Tool, ToolContext};
+use crate::tools::integrations::ext::{InstallProgress, Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, tool_schema};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use parking_lot::Mutex;
@@ -86,16 +87,31 @@ pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
 
 /// An already-installed Chromium for offline page rendering: the configured executable, else a
 /// cached Playwright build or a system Chrome/Chromium/Edge. Inspects files only; never installs.
-pub(crate) fn installed_chromium(config: &BrowserConfig) -> Option<PathBuf> {
+pub(crate) fn installed_chromium(config: &BrowserConfig, workspace: &Path) -> Option<PathBuf> {
     let browsers = runtime::cached()
         .map(|runtime| runtime.browsers)
         .unwrap_or_default();
-    config
-        .chromium_executable
-        .as_ref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_file())
-        .or_else(|| discover::installed_chromium(&discover::playwright_roots(&browsers)))
+    discover::installed_chromium(config, workspace, None, &browsers)
+}
+
+fn browser_node(
+    config: &BrowserConfig,
+    workspace: &Path,
+    env: &deps::Env,
+    install: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    // Keep verified release payloads (including Windows' isolated driver) and
+    // explicit operator executables on their existing trusted launch path.
+    if config.node != "node" || deps::bundled_node::available() {
+        return resolve_operator_executable(workspace, &config.node, "browser.node");
+    }
+    if let Some(cancel) = install.filter(|_| installation_allowed(config)) {
+        return deps::ensure_managed_node_with_progress(env, cancel, progress);
+    }
+    deps::recipe("node")
+        .and_then(|recipe| deps::locate(recipe, env))
+        .ok_or_else(|| "browser.node needs a compatible Node.js; review /setup node".into())
 }
 
 /// Returns an installed Chromium, auto-provisioning Playwright Chromium when allowed by `config`
@@ -105,7 +121,7 @@ pub(crate) fn ensure_chromium(
     workspace: &Path,
     cancel: &AtomicBool,
 ) -> Option<PathBuf> {
-    if let Some(found) = installed_chromium(config) {
+    if let Some(found) = installed_chromium(config, workspace) {
         return Some(found);
     }
     if !installation_allowed(config)
@@ -115,27 +131,26 @@ pub(crate) fn ensure_chromium(
         return None;
     }
     let user_dir = crate::config::paths::user_dir().ok()?;
-    let node = resolve_operator_executable(workspace, &config.node, "browser.node")
-        .or_else(|_| crate::setup::deps::ensure_managed_node(&user_dir, cancel))
-        .ok()?;
+    let env = deps::Env::current(&user_dir).outside_workspace(workspace);
+    let node = browser_node(config, workspace, &env, Some(cancel), &mut |_| {}).ok()?;
     let runtime = runtime::provision(cancel, true, || {
-        let env = crate::setup::deps::Env::current(&user_dir);
-        let bun = crate::setup::deps::recipe("bun").ok_or("bun recipe missing")?;
-        if let Some(found) = crate::setup::deps::locate(bun, &env) {
-            return Ok(found);
+        if let Some(path) = browser_bun(workspace, &env)? {
+            return Ok(path);
         }
         crate::setup::deps::run::install("bun", &env, cancel, &mut |_| {})
             .map_err(|e| format!("installing Bun for browser runtime: {e:#}"))
     })
     .ok()?;
     let _ = runtime::install_chromium(&node, &runtime, cancel);
-    installed_chromium(config)
+    installed_chromium(config, workspace)
 }
 
-/// Cache-only benchmark preflight. A successful result establishes installed files, not a working
+/// No-install benchmark preflight. Checks the launcher and installed files, not a working
 /// browser/service connection; actual runtime failures remain failures, never mocked successes.
 pub fn prerequisites(config: &BrowserConfig, workspace: &Path) -> Result<(), String> {
-    resolve_operator_executable(workspace, &config.node, "browser.node")?;
+    let env =
+        deps::Env::current(&crate::config::types::default_user_dir()).outside_workspace(workspace);
+    browser_node(config, workspace, &env, None, &mut |_| {})?;
     let runtime = runtime::cached()?;
     if !config.playwright_module.trim().is_empty() {
         let entry = Path::new(&config.playwright_module)
@@ -147,18 +162,8 @@ pub fn prerequisites(config: &BrowserConfig, workspace: &Path) -> Result<(), Str
             return Err("browser prerequisite unavailable: Playwright override must be an installed external file".into());
         }
     }
-    let chromium = config.chromium_executable.as_ref().map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_file())
-        .or_else(|| discover::installed_chromium(&discover::playwright_roots(&runtime.browsers)))
-        .ok_or("browser prerequisite unavailable: Chromium is not installed; benchmark installation is disabled")?;
-    if chromium
-        .canonicalize()
-        .is_ok_and(|path| path.starts_with(workspace))
-    {
-        return Err(
-            "browser prerequisite unavailable: Chromium must be external to the workspace".into(),
-        );
-    }
+    discover::installed_chromium(config, workspace, None, &runtime.browsers)
+        .ok_or("browser prerequisite unavailable: external Chromium is not installed; benchmark installation is disabled")?;
     Ok(())
 }
 
@@ -166,22 +171,34 @@ fn installation_allowed(config: &BrowserConfig) -> bool {
     config.allow_install
 }
 
+fn browser_bun(workspace: &Path, env: &deps::Env) -> Result<Option<PathBuf>, String> {
+    match runtime::bun_source(std::env::var_os("DIAL_BUN"), env) {
+        runtime::BunSource::Ready(path) => {
+            let program = path
+                .to_str()
+                .ok_or("Bun executable path is not valid UTF-8")?;
+            resolve_operator_executable(workspace, program, "DIAL_BUN").map(Some)
+        }
+        runtime::BunSource::Install => Ok(None),
+    }
+}
+
 /// Bun for installing the pinned browser dependencies. A missing Bun is installed with the
 /// `bun` setup recipe into Dial's tools directory (never with sudo), gated like any other
 /// native effect of this browser call; a refusal or failure names the manual command.
-fn provision_bun(ctx: &ToolContext, interrupt: &AtomicBool) -> Result<PathBuf, String> {
-    let env = crate::setup::deps::Env::current(&crate::config::types::default_user_dir());
-    match runtime::bun_source(std::env::var_os("DIAL_BUN"), &env) {
-        runtime::BunSource::Ready(path) => Ok(path),
-        runtime::BunSource::Install => {
-            ctx.authorize_mutation("browser", &[], true)
-                .map_err(|error| runtime::bun_unavailable(&error))?;
-            crate::setup::deps::run::install_with_requirements("bun", &env, interrupt, &mut |_| {})
-                .map_err(|error| {
-                    runtime::bun_unavailable(&format!("automatic install failed: {error:#}"))
-                })
-        }
+fn provision_bun(
+    ctx: &ToolContext,
+    env: &deps::Env,
+    interrupt: &AtomicBool,
+    progress: InstallProgress<'_>,
+) -> Result<PathBuf, String> {
+    if let Some(path) = browser_bun(ctx.workspace.root(), env)? {
+        return Ok(path);
     }
+    ctx.authorize_mutation("browser", &[], true)
+        .map_err(|error| runtime::bun_unavailable(&error))?;
+    deps::run::install_with_requirements("bun", env, interrupt, &mut progress.lines("Bun"))
+        .map_err(|error| runtime::bun_unavailable(&format!("automatic install failed: {error:#}")))
 }
 struct BrowserTool {
     config: BrowserConfig,
@@ -331,7 +348,22 @@ impl Tool for BrowserTool {
         }
     }
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
-        match self.run(ctx, args) {
+        self.call_streaming(ctx, args, &|_| {}, &self.interrupt)
+    }
+
+    fn call_streaming(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        on_event: &(dyn Fn(ToolEvent) + Sync),
+        _cancel: &AtomicBool,
+    ) -> ToolOutput {
+        // Browser operations already share self.interrupt with cancel_operation and the driver.
+        let progress = InstallProgress {
+            name: self.name(),
+            emit: on_event,
+        };
+        match self.run(ctx, args, progress) {
             Ok(v) => {
                 let captures = capture::native_receipt(args, &v).into_iter().collect();
                 ToolOutput::structured(v).with_captures(captures)
@@ -513,9 +545,14 @@ const BROWSER_CONTRACTS: &[crate::tools::surface::action_contract::ActionContrac
     },
 ];
 impl BrowserTool {
-    fn run(&self, ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    fn run(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        progress: InstallProgress<'_>,
+    ) -> Result<Value, String> {
         let mut notes = Vec::new();
-        let mut value = self.run_action(ctx, args, &mut notes)?;
+        let mut value = self.run_action(ctx, args, &mut notes, progress)?;
         if !notes.is_empty()
             && let Some(object) = value.as_object_mut()
         {
@@ -529,6 +566,7 @@ impl BrowserTool {
         ctx: &ToolContext,
         args: &Value,
         notes: &mut Vec<String>,
+        progress: InstallProgress<'_>,
     ) -> Result<Value, String> {
         let action = args
             .get("action")
@@ -764,6 +802,7 @@ impl BrowserTool {
                 self.pid.clone(),
                 &self.interrupt,
                 requested_tls.unwrap_or(false),
+                progress,
             )?);
         }
         let remaining = remaining_timeout(end)?;
@@ -833,7 +872,9 @@ impl BrowserTool {
             "har_stop" => {
                 result = requests::write_har(&result, &session._state.path().join("artifacts"))?;
             }
-            "record_stop" => capture::finish_recording(&mut result, &self.interrupt)?,
+            "record_stop" => {
+                capture::finish_recording(&mut result, ctx.workspace.root(), &self.interrupt)?
+            }
             "locate" => capture::finish_locate(
                 &mut result,
                 ctx.config,
@@ -1045,6 +1086,7 @@ fn start(
     pid: Arc<AtomicI32>,
     interrupt: &AtomicBool,
     ignore_https_errors: bool,
+    progress: InstallProgress<'_>,
 ) -> Result<BrowserSession, String> {
     #[cfg(target_os = "macos")]
     Sandbox::detect()
@@ -1090,72 +1132,71 @@ fn start(
         Some(path) => profile::load(path)?,
         None => None,
     };
-    let trusted =
-        match resolve_operator_executable(ctx.workspace.root(), &config.node, "browser.node") {
-            Ok(path) => path,
-            Err(error) if config.node.trim() == "node" && installation_allowed(config) => {
-                crate::setup::deps::ensure_managed_node(&ctx.config.user_dir, interrupt)
-                    .map_err(|_| error)?
-            }
-            Err(error) => return Err(error),
-        };
+    let env = deps::Env::current(&ctx.config.user_dir).outside_workspace(ctx.workspace.root());
+    let trusted = browser_node(
+        config,
+        ctx.workspace.root(),
+        &env,
+        Some(interrupt),
+        &mut progress.lines("Node.js"),
+    )?;
     let runtime = runtime::provision(interrupt, installation_allowed(config), || {
-        provision_bun(ctx, interrupt)
+        let bun = provision_bun(ctx, &env, interrupt, progress)?;
+        progress.phase("Installing pinned browser dependencies…");
+        Ok(bun)
     })?;
     if interrupt.load(Ordering::Acquire) {
         return Err("browser startup cancelled".into());
     }
     let builtin = config.playwright_module.trim().is_empty();
     let browsers = builtin.then_some(runtime.browsers.as_path());
+    progress.phase("Checking browser runtime…");
     let (entry, mut meta) = probe(ctx, &trusted, config, &runtime, &pid, interrupt, end)?;
     let node = PathBuf::from(meta["node"].as_str().ok_or("Node executable missing")?)
         .canonicalize()
         .map_err(|e| format!("Node executable: {e}"))?;
-    if builtin
-        && installation_allowed(config)
-        && config.chromium_executable.is_none()
-        && cdp.is_none()
-        && !chromium_path(config, &meta)?.is_file()
-    {
-        match runtime::install_chromium(&node, &runtime, interrupt) {
-            Ok(()) => (_, meta) = probe(ctx, &trusted, config, &runtime, &pid, interrupt, end)?,
-            // Offline or a failed download still works when another Chromium is installed.
-            Err(error)
-                if discover::installed_chromium(&discover::playwright_roots(&runtime.browsers))
-                    .is_none() =>
-            {
-                return Err(error);
+    let expected = chromium_path(config, &meta)?;
+    let discover = |expected: &Path| {
+        discover::installed_chromium(
+            config,
+            ctx.workspace.root(),
+            Some(expected),
+            &runtime.browsers,
+        )
+    };
+    let executable = if cdp.is_some() {
+        // Attaching never launches Chromium or requires a local installation.
+        expected
+    } else if let Some(found) = discover(&expected) {
+        found
+    } else if config.chromium_executable.is_some() {
+        return Err(format!(
+            "browser.chromium_executable {expected:?} is not usable; point it at an installed Chrome/Chromium outside the workspace or remove it"
+        ));
+    } else if builtin && installation_allowed(config) {
+        progress.phase("Downloading Chromium…");
+        runtime::install_chromium(&node, &runtime, interrupt)?;
+        progress.phase("Checking Chromium installation…");
+        (_, meta) = probe(ctx, &trusted, config, &runtime, &pid, interrupt, end)?;
+        discover(&chromium_path(config, &meta)?)
+            .ok_or("Chromium installation did not produce a usable executable")?
+    } else {
+        let executable_path = expected;
+        let cli = entry.with_file_name("cli.js");
+        return Err(format!(
+            "Chromium is not installed ({executable_path:?}) and no other Chromium, Chrome or Edge was found. Fix: run `{} {} install chromium`, or set browser.chromium_executable to an installed Chrome/Chromium{}",
+            node.display(),
+            cli.display(),
+            if builtin {
+                ""
+            } else {
+                ", or remove browser.playwright_module to use the built-in runtime"
             }
-            Err(_) => {}
-        }
-    }
+        ));
+    };
     if interrupt.load(Ordering::Acquire) {
         return Err("browser startup cancelled".into());
     }
-    let executable_path = chromium_path(config, &meta)?;
-    // Attaching to an operator browser never launches Chromium, so a missing bundled binary must not block it.
-    let executable = match executable_path.canonicalize() {
-        Ok(path) => path,
-        Err(_) if cdp.is_some() => executable_path,
-        Err(e) if config.chromium_executable.is_some() => {
-            return Err(format!(
-                "browser.chromium_executable {executable_path:?} is not usable: {e}; point it at an installed Chrome/Chromium or remove it"
-            ));
-        }
-        // The build this Playwright expects is missing (e.g. a playwright_module whose Chromium
-        // revision was never downloaded): use another installed Chromium before giving up.
-        Err(e) => discover::installed_chromium(&discover::playwright_roots(&runtime.browsers))
-            .and_then(|path| path.canonicalize().ok())
-            .ok_or_else(|| {
-                let cli = entry.with_file_name("cli.js");
-                format!(
-                    "Chromium is not installed ({executable_path:?}: {e}) and no other Chromium, Chrome or Edge was found. Fix: run `{} {} install chromium`, or set browser.chromium_executable to an installed Chrome/Chromium{}",
-                    node.display(),
-                    cli.display(),
-                    if builtin { "" } else { ", or remove browser.playwright_module to use the built-in runtime" }
-                )
-            })?,
-    };
     // Stealth applies to launched headless Chromium only, never to an attached user browser.
     let stealth_request =
         if stealth::enabled_from_config(config.stealth) && config.headless && cdp.is_none() {

@@ -12,7 +12,7 @@ pub(crate) fn run(
     all: bool,
     json: bool,
 ) -> Result<()> {
-    let env = dial::setup::deps::Env::current(&layout.user_dir);
+    let env = dial::setup::deps::Env::for_layout(layout);
     match fix {
         None => {
             let memory = match Config::load(layout, Some(overlay(cli)?)) {
@@ -76,22 +76,29 @@ pub(crate) fn run(
                 );
             }
         }
-        Some(id) if !yes => {
-            let preview = dial::setup::deps::run::preview_text(id, &env);
-            match dial::setup::deps::recipe(id) {
-                None => bail!(
-                    "Unknown capability `{id}`. Run `dial doctor --all` to list them with their ids."
-                ),
-                Some(recipe) if dial::setup::deps::is_ready(recipe, &env) => println!("{preview}"),
-                Some(_) => println!("{preview}\n\nSet it up with: dial doctor --fix {id} --yes"),
-            }
-        }
         Some(id) => {
+            let Some(recipe) = dial::setup::deps::recipe(id) else {
+                bail!(
+                    "Unknown capability `{id}`. Run `dial doctor --all` to list them with their ids."
+                );
+            };
+            if !yes {
+                println!("{}", dial::setup::deps::run::preview_text(id, &env));
+                if !dial::setup::deps::is_ready(recipe, &env) {
+                    println!("\nSet it up with: dial doctor --fix {id} --yes");
+                }
+                return Ok(());
+            }
+            println!("Preparing setup for {id}…");
             let cancel = std::sync::atomic::AtomicBool::new(false);
-            let done =
-                dial::setup::deps::run::install_and_save(layout, id, &cancel, &mut |line| {
-                    println!("{line}")
-                })?;
+            let done = dial::setup::deps::run::install_and_save(layout, id, &cancel, &mut |line| {
+                println!("{line}")
+            })
+            .map_err(|error| {
+                error.context(format!(
+                    "Review with `dial doctor --fix {id}` before retrying"
+                ))
+            })?;
             println!("Set up and saved:\n{}", done.join("\n"));
         }
     }

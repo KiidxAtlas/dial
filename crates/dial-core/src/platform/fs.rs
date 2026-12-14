@@ -1,7 +1,7 @@
 pub use super::FileIdentity;
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod reflink;
 mod rename;
@@ -400,6 +400,54 @@ pub fn find_program(
         return executable_candidate(program);
     }
     std::env::split_paths(search?).find_map(|dir| executable_candidate(&dir.join(program)))
+}
+
+/// Absolute host search path, including package managers often absent in GUI launches.
+/// Does not source a shell profile or change the environment of the process.
+pub fn system_program_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    let extra: &[&str] = match std::env::consts::OS {
+        "macos" => &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+        "linux" => &["/usr/local/bin", "/usr/bin"],
+        _ => &[],
+    };
+    for dir in extra.iter().map(PathBuf::from) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Find host executables, ignoring relative entries and links into the current project.
+/// Keep the original launcher path: resolving a venv's Python symlink changes its imports.
+/// Callers editing a different workspace must also exclude that workspace before probing.
+pub fn system_candidates<'a>(
+    program: &'a str,
+    dirs: &'a [PathBuf],
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let cwd = std::env::current_dir().and_then(std::fs::canonicalize).ok();
+    let bare = Path::new(program).file_name() == Some(program.as_ref());
+    dirs.iter()
+        .filter(move |dir| bare && dir.is_absolute())
+        .filter_map(move |dir| {
+            let cwd = cwd.as_deref()?;
+            let candidate = executable_candidate(&dir.join(program))?;
+            if cwd.parent().is_some()
+                && (dir.canonicalize().ok()?.starts_with(cwd)
+                    || candidate.canonicalize().ok()?.starts_with(cwd))
+            {
+                return None;
+            }
+            Some(candidate)
+        })
+}
+
+/// Resolve a bare system utility without implicitly trusting the working directory.
+pub fn system_program(program: &str) -> Option<PathBuf> {
+    system_candidates(program, &system_program_dirs()).next()
 }
 
 /// The program to hand `std::process::Command::new`. On Windows, `Command` only appends `.exe`,

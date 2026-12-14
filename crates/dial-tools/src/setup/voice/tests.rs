@@ -584,6 +584,9 @@ fn desktop_piper_download_preserves_existing_paths_and_checks_before_writing() {
                 desktop_setup(&layout, "speaker", None, &mut |_| panic!("already ready")).unwrap();
             assert_eq!(ready["ready"], true);
             assert_eq!(ready["options"].as_array().unwrap().len(), 5);
+            assert_eq!(ready["options"][4]["installed"], true);
+            assert_eq!(ready["options"][4]["selected"], true);
+            assert_eq!(ready["options"][2]["installed"], false);
             desktop_setup_with(&layout, "speaker", Some("piper:ryan"), &mut |_| {}, &setup)
                 .unwrap();
             let switched = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
@@ -595,6 +598,28 @@ fn desktop_piper_download_preserves_existing_paths_and_checks_before_writing() {
                 piper_model_ready(&selected),
                 "selection does not delete cached voices"
             );
+            let reopened = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+            let check = || desktop_setup(&reopened, "speaker", None, &mut |_| panic!()).unwrap();
+            let options = &check()["options"];
+            assert_eq!(options[4]["installed"], true);
+            assert_eq!(options[4]["selected"], false);
+            assert_eq!(options[2]["selected"], true);
+            let offline = PiperSetup {
+                download: offline_download,
+                ..PIPER_SETUP
+            };
+            desktop_setup_with(
+                &reopened,
+                "speaker",
+                Some("piper:mei"),
+                &mut |_| {},
+                &offline,
+            )
+            .expect("switching to a cached voice must work offline");
+            assert_eq!(check()["options"][4]["selected"], true);
+            fs::remove_file(selected.with_added_extension("json")).unwrap();
+            assert_eq!(check()["options"][4]["installed"], false);
+            assert_eq!(check()["options"][4]["selected"], false);
         }
     }
 }

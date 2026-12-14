@@ -14,6 +14,36 @@ fn fake_npm(root: &Path, version: &str) {
 }
 
 #[test]
+fn system_runtime_reuse_skips_incompatible_candidates_and_installers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut env = fake_tools(tmp.path(), &["npm", "bun"]);
+    let old = tmp.path().join("fakebin/bun");
+    std::fs::write(&old, "#!/bin/sh\necho 1.2.9\n").unwrap();
+    let bun = recipe("bun").unwrap();
+    assert!(!is_ready(bun, &env));
+    let other = tmp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let good = other.join("bun");
+    std::fs::write(&good, "#!/bin/sh\necho 1.3.14\n").unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.path.push(other);
+    assert_eq!(locate(bun, &env).unwrap(), good);
+    assert_eq!(
+        install_with_requirements("bun", &env, &AtomicBool::new(false), &mut |_| {}).unwrap(),
+        good
+    );
+    assert!(!install_dir(&env.user_dir, "bun").exists());
+    env.path.pop();
+    fake_npm(tmp.path(), "1.3.14");
+    let fallback = install("bun", &env, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(fallback.starts_with(install_dir(&env.user_dir, "bun")));
+    assert_eq!(
+        std::fs::read_to_string(old).unwrap(),
+        "#!/bin/sh\necho 1.2.9\n"
+    );
+}
+
+#[test]
 fn install_runs_fake_npm_into_dial_dir_and_health_checks_bun() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["npm"]);
@@ -88,7 +118,7 @@ fn language_server_install_uses_and_rediscovers_standard_manager_bins() {
         let bin = destination.join(suffix);
         let target = recipe(id).unwrap();
         let script = format!(
-            "#!/bin/sh\nset -eu\ncase \"$*\" in\n'{query}') printf '%s\\n' '{}' ;;\n'env GOBIN') printf '\\n' ;;\n'{install_args}') /bin/mkdir -p '{}'; printf '#!/bin/sh\\necho 1.0.0\\n' > '{}'; /bin/chmod +x '{}' ;;\n*) echo unexpected-arguments >&2; exit 1 ;;\nesac\n",
+            "#!/bin/sh\nset -eu\ncase \"$*\" in\n'--version') echo '{manager} 0.13.1' ;;\n'{query}') printf '%s\\n' '{}' ;;\n'env GOBIN') printf '\\n' ;;\n'{install_args}') /bin/mkdir -p '{}'; printf '#!/bin/sh\\necho 1.0.0\\n' > '{}'; /bin/chmod +x '{}' ;;\n*) echo unexpected-arguments >&2; exit 1 ;;\nesac\n",
             destination.display(),
             bin.display(),
             bin.join(id).display(),
@@ -160,4 +190,25 @@ fn rustup_components_resolve_through_rustup_which() {
             .unwrap();
     assert_eq!(location, program);
     assert_eq!(standard_location(target, &env).unwrap(), Some(program));
+}
+
+#[test]
+fn broken_uv_is_skipped_without_upgrading_the_system_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &["uv", "brew"]);
+    let uv = recipe("uv").unwrap();
+    let system = env.path[0].join("uv");
+    assert_eq!(locate(uv, &env), Some(system.clone()));
+    std::fs::write(&system, "#!/bin/sh\necho unrelated\n").unwrap();
+    assert!(locate(uv, &env).is_none());
+    let fallback = plan(uv, &env).unwrap();
+    assert!(fallback.fetch.is_some());
+    std::fs::create_dir_all(fallback.expected.parent().unwrap()).unwrap();
+    std::fs::write(&fallback.expected, "#!/bin/sh\necho uv 0.13.1\n").unwrap();
+    crate::platform::fs::set_mode(&fallback.expected, 0o755).unwrap();
+    assert_eq!(locate(uv, &env), Some(fallback.expected));
+    assert_eq!(
+        std::fs::read_to_string(system).unwrap(),
+        "#!/bin/sh\necho unrelated\n"
+    );
 }

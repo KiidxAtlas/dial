@@ -73,6 +73,13 @@ impl std::fmt::Display for Blocked {
 /// download is the last resort, and only on platforms that have a pinned archive.
 /// Callers check `requires` themselves, because readiness depends on other recipes.
 pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
+    if let Some(path) = crate::llm::local_format::server_override(recipe.id) {
+        return Err(Blocked::Manual(format!(
+            "Check the configured {} executable at {} or unset the override before installing.",
+            recipe.title,
+            path.display()
+        )));
+    }
     if recipe.id == "whisper-cpp"
         && let Some(expected) = locate(recipe, env)
     {
@@ -109,7 +116,8 @@ pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
                 Some(uv) => return Ok(tool_plan(recipe, package, &uv)),
                 None => missing.push("uv"),
             },
-            Method::Brew(_) if cfg!(windows) => continue,
+            // Never upgrade an incompatible user runtime through its package manager.
+            Method::Brew(_) if cfg!(windows) || env.find(recipe.program).is_some() => continue,
             Method::Brew(formula) => match env.find("brew") {
                 Some(brew) => return Ok(brew_plan(recipe, formula, &brew)),
                 None if cfg!(target_os = "macos") => missing.push("brew"),
@@ -195,7 +203,7 @@ fn program_text(path: &Path) -> String {
 /// `npm` on `PATH`, or the one that comes with a Node.js Dial installed.
 pub(super) fn find_npm(env: &Env) -> Option<PathBuf> {
     env.find("npm").or_else(|| {
-        let node = locate(recipe("node")?, env)?;
+        let node = super::installed(recipe("node")?, env)?;
         let npm = node.parent()?.join("npm");
         crate::platform::fs::executable_candidate(&npm)
     })
@@ -530,6 +538,9 @@ pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> 
 
 /// A local, read-only check of whether setup can run, including declared prerequisites.
 pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
+    if super::is_ready(recipe, env) {
+        return None;
+    }
     if recipe.id == "piper"
         && let Some(blocker) = piper_install_blocker()
     {

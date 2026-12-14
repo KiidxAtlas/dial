@@ -3,7 +3,7 @@
 //! This deliberately does not update Dial, models, project dependencies, or arbitrary PATH tools.
 //! Unknown ownership/version formats fail closed. Scheduling and approval belong to the caller.
 use super::plan::{Plan, Step};
-use super::{Env, Method, RECIPES, Recipe, install_dir, locate, recipe};
+use super::{Env, Method, RECIPES, Recipe, install_dir, recipe};
 use crate::setup::{PYPROJECT, UV_LOCK, write_runtime_manifest};
 use crate::tools::net::browser::{RuntimeUpdate, RuntimeUpdateState, runtime_update_state};
 use anyhow::{Context, Result, bail, ensure};
@@ -17,6 +17,12 @@ use std::time::Duration;
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_BUDGET: Duration = Duration::from_secs(120);
+
+// Update ownership checks must not run a PATH candidate to discover its version,
+// or mistake an interchangeable system Python for a managed Hub environment.
+fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
+    super::candidates(recipe, env).next()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -107,6 +113,16 @@ fn reviewed() -> &'static Mutex<Reviewed> {
 /// Check only installed recipes. Failures are per-tool and never reported as current.
 /// The outer budget bounds a machine with many installed recipes; each subprocess is bounded too.
 pub fn check(env: &Env, cancel: &AtomicBool) -> Result<Report> {
+    check_with_progress(env, cancel, &mut |_| {})
+}
+
+/// Explicit checks can show which installed tool is being queried. Scheduled checks stay quiet.
+pub fn check_with_progress(
+    env: &Env,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Report> {
+    progress("Checking installed runtimes and tools for updates…");
     let started = std::time::Instant::now();
     let mut report = Report::default();
     for recipe in RECIPES {
@@ -119,6 +135,7 @@ pub fn check(env: &Env, cancel: &AtomicBool) -> Result<Report> {
                 "check budget exhausted; retry /setup updates"
             ))
         } else {
+            progress(&format!("Checking {}…", recipe.title));
             inspect(recipe, &path, env, &mut |step| query(step, cancel))
         };
         report.rows.push(match result {
@@ -284,6 +301,7 @@ pub fn update_reviewed(
             .context("no supported browser update is available")?;
         progress("Provisioning Dial's pinned browser runtime");
         browser.apply(cancel).map_err(anyhow::Error::msg)?;
+        progress("Verifying the browser runtime…");
         let verified =
             browser_candidate(env).context("updated browser runtime could not be verified")?;
         ensure!(
@@ -341,6 +359,7 @@ pub fn update_reviewed(
     } else if brew_refresh(&plan) {
         // Refresh only after approval, then prove ownership again before touching a keg.
         super::run::run_step(&plan.steps[0], cancel, progress)?;
+        progress(&format!("Rechecking Homebrew ownership for {id}…"));
         let refreshed =
             inspect_with_brew(recipe, &path, env, &mut |step| query(step, cancel), true)?;
         ensure!(
@@ -371,6 +390,7 @@ pub fn update_reviewed(
         super::run::run_plan(&plan, cancel, progress)?;
     }
     // Re-query instead of claiming a package manager's successful exit means everything is current.
+    progress(&format!("Verifying {id} health and installed version…"));
     let path = locate(recipe, env).context("updated tool could not be located")?;
     if plan.method == "Go module install" {
         query(&step(&path, &["version"], env), cancel)

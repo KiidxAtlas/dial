@@ -116,6 +116,7 @@ fn local_model_checklist_uses_existing_review_and_navigation_without_writes() {
     let install = deps::install_dir(&env.user_dir, runtime.id);
     std::fs::create_dir_all(&install).unwrap();
     std::fs::write(install.join(runtime.artifact), b"fixture").unwrap();
+    crate::platform::fs::set_mode(&install.join(runtime.artifact), 0o755).unwrap();
     let updated = local_model_choices(&env, &Config::default(), None);
     assert!(updated.items[1].detail.starts_with("Ready"));
     assert!(updated.items[4].detail.starts_with("Unknown"));
@@ -224,16 +225,20 @@ fn review_preserves_full_existing_plan_and_skips_installed_targets() {
         path: vec![bin],
         ..env
     };
+    let planned = if cfg!(windows) { "node" } else { "ollama" };
     assert_eq!(
-        review_plan("ollama", &env).unwrap(),
-        run::preview_text("ollama", &env)
+        review_plan(planned, &env).unwrap(),
+        run::preview_text(planned, &env)
     );
+    // A shell script cannot stand in for a PE executable on Windows.
+    let installed = if cfg!(windows) { "llama-cpp" } else { "bun" };
     let artifact =
-        deps::install_dir(&env.user_dir, "bun").join(deps::recipe("bun").unwrap().artifact);
+        deps::install_dir(&env.user_dir, installed).join(deps::recipe(installed).unwrap().artifact);
     std::fs::create_dir_all(artifact.parent().unwrap()).unwrap();
-    std::fs::write(artifact, "").unwrap();
+    std::fs::write(&artifact, "#!/bin/sh\necho 1.3.14\n").unwrap();
+    crate::platform::fs::set_mode(&artifact, 0o755).unwrap();
     assert!(
-        review_plan("bun", &env)
+        review_plan(installed, &env)
             .unwrap_err()
             .contains("already set up")
     );

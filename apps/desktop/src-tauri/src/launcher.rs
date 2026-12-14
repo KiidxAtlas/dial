@@ -14,7 +14,7 @@ use std::time::Duration;
 
 mod probe;
 use probe::run_detailed;
-pub(crate) use probe::{available as pipe_available, run_captured};
+pub(crate) use probe::{available as pipe_available, run_captured, run_observed};
 
 #[cfg(test)]
 mod tests;
@@ -237,6 +237,53 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     {
         true
     }
+}
+
+/// Absolute paths only: do not let the child launcher search the current directory on Windows,
+/// or run a project's own binaries (including through symlinks) as Desktop helpers.
+pub(crate) fn system_candidates(program: &str, workspace: Option<&Path>) -> Vec<PathBuf> {
+    let home = home_dir();
+    let mut dirs = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    dirs.extend(
+        fallback_dirs(std::env::consts::OS)
+            .iter()
+            .map(|dir| expand_home(Path::new(dir), home.as_deref())),
+    );
+    let cwd = std::env::current_dir().ok();
+    let excluded = [
+        workspace,
+        cwd.as_deref().filter(|dir| Some(*dir) != home.as_deref()),
+    ];
+    candidates_in(program, dirs, excluded.into_iter().flatten())
+}
+
+fn candidates_in<'a>(
+    program: &str,
+    dirs: Vec<PathBuf>,
+    excluded: impl Iterator<Item = &'a Path>,
+) -> Vec<PathBuf> {
+    let excluded: Vec<_> = excluded
+        .filter_map(|dir| dir.canonicalize().ok())
+        .filter(|dir| dir.parent().is_some())
+        .collect();
+    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    let mut found = Vec::new();
+    for dir in dirs.into_iter().filter(|dir| dir.is_absolute()) {
+        let path = dir.join(&name);
+        if !is_executable(&path) || found.contains(&path) {
+            continue;
+        }
+        let outside = |path: &Path| {
+            path.canonicalize()
+                .is_ok_and(|real| !excluded.iter().any(|root| real.starts_with(root)))
+        };
+        if outside(&dir) && outside(&path) {
+            found.push(path);
+        }
+    }
+    found
 }
 
 /// Only completed installations are selected; an interrupted install never shadows PATH.

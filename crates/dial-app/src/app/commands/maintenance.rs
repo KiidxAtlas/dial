@@ -362,14 +362,14 @@ fn update(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
     {
         words = vec!["--version".to_owned(), version.clone()];
     }
+    // A successful check (or an already-current installation) is not an upgrade.
+    let read_only = words
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--check" | "--help" | "-h"));
     argv.extend(words);
-    spawn_dial(
-        shell,
-        app,
-        "Update",
-        argv,
-        Some("Run /restart to start the updated binary in this session."),
-    )
+    let tip =
+        (!read_only).then_some("If Dial was updated, run /restart to use it in this session.");
+    spawn_dial(shell, app, "Update", argv, tip)
 }
 
 fn benchmark(shell: &mut Shell, app: &App, args: &str) -> Result<()> {

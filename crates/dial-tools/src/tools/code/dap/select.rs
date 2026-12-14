@@ -30,19 +30,38 @@ pub fn which(program: &Path, root: &Path) -> Option<PathBuf> {
     if program.components().count() > 1 {
         return crate::platform::fs::find_program(&root.join(program), None);
     }
-    if let Some(found) =
-        crate::platform::fs::find_program(program, std::env::var_os("PATH").as_deref())
-    {
-        return Some(found);
-    }
     let name = program.to_str()?;
-    let user_dir = crate::config::paths::user_dir().ok()?;
-    let env = crate::setup::deps::Env::current(&user_dir);
-    crate::setup::deps::recipe(name).and_then(|recipe| crate::setup::deps::locate(recipe, &env))
+    let user_dir = crate::config::types::default_user_dir();
+    let env = crate::setup::deps::Env::current(&user_dir).outside_workspace(root);
+    adapter_program(name, &env)
 }
 
-fn available(config: &DapAdapterConfig, root: &Path) -> bool {
-    !config.address.is_empty() || which(&config.program, root).is_some()
+fn adapter_program(name: &str, env: &crate::setup::deps::Env) -> Option<PathBuf> {
+    match name {
+        "debugpy-adapter" => {
+            crate::setup::deps::locate(crate::setup::deps::recipe("debugpy")?, env)
+        }
+        "dlv" => crate::setup::deps::locate(crate::setup::deps::recipe("dlv")?, env),
+        _ => env.find(name),
+    }
+}
+
+// The built-in Python adapter can also run as a standalone console script.
+fn resolved(config: &DapAdapterConfig, root: &Path) -> Option<DapAdapterConfig> {
+    let mut selected = config.clone();
+    if !config.address.is_empty() {
+        return Some(selected);
+    }
+    if config.program == Path::new("python")
+        && config.args == ["-m", "debugpy.adapter"]
+        && let Some(adapter) = which(Path::new("debugpy-adapter"), root)
+    {
+        selected.program = adapter;
+        selected.args.clear();
+    } else {
+        selected.program = which(&config.program, root)?;
+    }
+    Some(selected)
 }
 
 fn marker_present(dir: &Path, marker: &str) -> bool {
@@ -91,19 +110,15 @@ pub fn select(
                 catalogue.keys().cloned().collect::<Vec<_>>().join(", ")
             )
         })?;
-        if !available(config, root) {
-            return Err(format!(
-                "DAP adapter {name:?} needs `{}` on PATH; install it or configure [dap.{name}] program",
-                config.program.display()
-            ));
-        }
-        return Ok((name.to_owned(), config.clone()));
+        return resolved(config, root).map(|selected| (name.to_owned(), selected)).ok_or_else(|| format!(
+            "DAP adapter {name:?} needs `{}` on PATH; install it or configure [dap.{name}] program",
+            config.program.display()
+        ));
     }
     let candidates = ranked(catalogue, program, root);
-    let installed = candidates
-        .iter()
-        .find(|(_, config)| available(config, root))
-        .map(|(name, config)| ((*name).clone(), (*config).clone()));
+    let installed = candidates.iter().find_map(|(name, config)| {
+        resolved(config, root).map(|selected| ((*name).clone(), selected))
+    });
     installed.ok_or_else(|| {
         if candidates.is_empty() {
             "no DAP adapter matches this program or project; pass `adapter` (e.g. gdb, lldb-dap, debugpy, dlv) or configure [dap.<id>]".to_owned()
@@ -167,11 +182,19 @@ pub fn installable(
         Some(name) => catalogue.get_key_value(name).into_iter().collect(),
         None => ranked(catalogue, program, root),
     };
-    if candidates.iter().any(|(_, config)| available(config, root)) {
+    if candidates
+        .iter()
+        .any(|(_, config)| resolved(config, root).is_some())
+    {
         return None;
     }
     candidates.into_iter().find_map(|(name, config)| {
         let bare = config.program.to_str()?;
+        if (bare == "python" && config.args == ["-m", "debugpy.adapter"])
+            || bare == "debugpy-adapter"
+        {
+            return Some((name.clone(), "debugpy".to_owned()));
+        }
         (config.address.is_empty()
             && config.program.components().count() == 1
             && crate::setup::deps::recipe(bare).is_some())

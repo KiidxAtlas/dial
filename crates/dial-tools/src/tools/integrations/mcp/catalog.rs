@@ -472,9 +472,10 @@ pub fn config_name(name: &str) -> String {
 /// Finds an executable on PATH or in Dial's managed runtime installs without running it.
 /// On Windows a bare name also matches its `PATHEXT` form, so `npx` is found as `npx.cmd`.
 pub fn on_path(program: &str) -> bool {
-    if crate::platform::fs::find_program(Path::new(program), std::env::var_os("PATH").as_deref())
-        .is_some()
-    {
+    if Path::new(program).components().count() > 1 {
+        return crate::platform::fs::executable_candidate(Path::new(program)).is_some();
+    }
+    if crate::platform::fs::system_program(program).is_some() {
         return true;
     }
     crate::config::paths::user_dir()

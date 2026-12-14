@@ -313,6 +313,25 @@ fn dial_is_found_on_path_then_in_install_folders() {
 }
 
 #[test]
+fn helper_search_skips_workspace_and_its_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let user = root.path().join("bin");
+    for dir in [&project, &user] {
+        std::fs::create_dir(dir).unwrap();
+        write_engine(dir);
+    }
+    let link = root.path().join("linked");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let dirs = vec![PathBuf::new(), project.clone(), link, user.clone()];
+    assert_eq!(
+        candidates_in("dial", dirs, std::iter::once(project.as_path())),
+        [user.join(DIAL_NAME)]
+    );
+}
+
+#[test]
 fn engine_origin_names_the_rule_that_chose_it() {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");

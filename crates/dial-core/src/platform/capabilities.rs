@@ -8,21 +8,7 @@ use std::path::{Path, PathBuf};
 mod tests;
 
 fn binary_on_path(name: &str) -> Option<PathBuf> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
+    super::fs::system_program(name)
 }
 
 fn probe_sandbox() -> CapabilityStatus {
@@ -107,6 +93,7 @@ fn probe_local_inference() -> CapabilityStatus {
         ("macos", arch) => {
             if binary_on_path("ollama").is_some()
                 || binary_on_path("llama-server").is_some()
+                || binary_on_path("mlx-serve").is_some()
                 || has_managed_llama
                 || has_managed_mlx_serve
                 || managed_python_installed()

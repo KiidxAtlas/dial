@@ -41,21 +41,25 @@ fn resolve(env: &VoiceEnv, allow_remote: bool) -> Result<SttBackend> {
             "whisper.cpp model {} does not exist",
             model.display()
         );
-        let program = process::which(&stt.whisper_cpp_program).with_context(|| {
-            format!(
-                "{} is not installed (whisper.cpp)",
-                stt.whisper_cpp_program.display()
-            )
-        })?;
+        let program =
+            process::voice_program(&env.user_dir, "whisper-cpp", &stt.whisper_cpp_program)
+                .with_context(|| {
+                    format!(
+                        "{} is not installed (whisper.cpp)",
+                        stt.whisper_cpp_program.display()
+                    )
+                })?;
         Ok(SttBackend::WhisperCpp { program, model })
     };
     let mlx = || -> Result<SttBackend> {
-        let program = process::which(&stt.mlx_whisper_program).with_context(|| {
-            format!(
-                "{} is not installed (pip install mlx-whisper)",
-                stt.mlx_whisper_program.display()
-            )
-        })?;
+        let program =
+            process::voice_program(&env.user_dir, "mlx-whisper", &stt.mlx_whisper_program)
+                .with_context(|| {
+                    format!(
+                        "{} is not installed (pip install mlx-whisper)",
+                        stt.mlx_whisper_program.display()
+                    )
+                })?;
         Ok(SttBackend::MlxWhisper { program })
     };
     match stt.backend {

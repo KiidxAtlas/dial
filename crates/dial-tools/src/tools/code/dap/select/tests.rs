@@ -94,3 +94,20 @@ fn installable_offers_a_missing_adapter_with_a_recipe_only() {
         None
     );
 }
+
+#[test]
+fn standalone_debugpy_uses_its_recipe_launcher() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = crate::setup::deps::Env {
+        user_dir: tmp.path().join("home"),
+        path: vec![],
+    };
+    assert_eq!(adapter_program("debugpy-adapter", &env), None);
+    let executable = crate::setup::deps::install_dir(&env.user_dir, "debugpy")
+        .join(crate::setup::deps::recipe("debugpy").unwrap().artifact);
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    std::fs::write(&executable, "").unwrap();
+    crate::platform::fs::set_mode(&executable, 0o755).unwrap();
+    assert_eq!(adapter_program("debugpy-adapter", &env), Some(executable));
+    assert_eq!(adapter_program("python", &env), None);
+}

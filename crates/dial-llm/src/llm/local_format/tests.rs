@@ -23,13 +23,68 @@ fn inkling_dspark_requires_a_companion_and_a_known_short_window() {
 }
 
 #[test]
+fn server_search_honors_overrides_and_rejects_workspace_binaries() {
+    const EXPECTED: &str = "DIAL_TEST_EXPECTED_SERVER";
+    if let Some(expected) = std::env::var_os(EXPECTED) {
+        assert_eq!(
+            llama_server(),
+            (!expected.is_empty()).then(|| PathBuf::from(expected))
+        );
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    let system = temp.path().join("system");
+    let managed = crate::config::paths::tools_dir(temp.path()).join("llama-cpp");
+    let name = format!("llama-server{}", std::env::consts::EXE_SUFFIX);
+    let executable = |dir: &Path| {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(&name);
+        fs::write(&path, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        path
+    };
+    executable(&workspace);
+    let installed = executable(&system);
+    let check = |explicit: &Path, expected: &Path| {
+        let module = module_path!().split_once("::").unwrap().1;
+        let test =
+            format!("{module}::server_search_honors_overrides_and_rejects_workspace_binaries");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .current_dir(&workspace)
+            .env("DIAL_HOME", temp.path())
+            .env("PATH", std::env::join_paths([&workspace, &system]).unwrap())
+            .env("DIAL_LLAMA_SERVER", explicit)
+            .env(EXPECTED, expected)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "override: {explicit:?}, expected: {expected:?}"
+        );
+    };
+    let empty = Path::new("");
+    check(empty, &installed);
+    check(empty, &executable(&managed));
+    check(&installed, &installed);
+    check(&temp.path().join("missing"), empty);
+}
+
+#[test]
 fn package_fallbacks_are_native_to_the_target() {
-    assert!(package_bin_dirs("windows").is_empty());
-    assert_eq!(package_bin_dirs("linux"), ["/usr/local/bin"]);
-    assert_eq!(
-        package_bin_dirs("macos"),
-        ["/opt/homebrew/bin", "/usr/local/bin"]
-    );
+    let dirs = platform_fs::system_program_dirs();
+    assert!(dirs.iter().all(|dir| dir.is_absolute()));
+    if cfg!(target_os = "macos") {
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+    }
 }
 
 #[test]

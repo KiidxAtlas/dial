@@ -148,7 +148,8 @@ pub(crate) fn plan_audio(duration: f64, limit: u64) -> Result<u32, String> {
 }
 
 fn probe(source: &Path) -> Result<Source, String> {
-    let ffprobe = find_program("ffprobe").ok_or_else(|| "ffprobe is not installed".to_owned())?;
+    let ffprobe =
+        find_program("ffprobe", source).ok_or_else(|| "ffprobe is not installed".to_owned())?;
     let out = run(
         &ffprobe,
         &[
@@ -260,7 +261,8 @@ fn size(path: &Path) -> u64 {
 /// A copy of `source` no larger than `limit` bytes, next to it (`NAME.model.mp4` or `.m4a`).
 /// Rate control can overshoot, so an oversized result is encoded again at a lower bitrate.
 pub(crate) fn fit(source: &Path, kind: Kind, limit: u64) -> Result<Fitted, String> {
-    let ffmpeg = find_program("ffmpeg").ok_or_else(|| "FFmpeg is not installed".to_owned())?;
+    let ffmpeg =
+        find_program("ffmpeg", source).ok_or_else(|| "FFmpeg is not installed".to_owned())?;
     let info = probe(source)?;
     let mib = limit / (1024 * 1024);
     let result = match kind {
@@ -275,7 +277,7 @@ pub(crate) fn fit(source: &Path, kind: Kind, limit: u64) -> Result<Fitted, Strin
                 }
                 kbps = kbps * 2 / 3;
             }
-            let shape = super::probe(&find_program("ffprobe").unwrap_or_default(), &out)
+            let shape = super::probe(&find_program("ffprobe", source).unwrap_or_default(), &out)
                 .map(|p| format!("{}×{}, ", p.width, p.height))
                 .unwrap_or_default();
             let sound = if plan.audio_kbps > 0 {

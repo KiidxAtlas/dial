@@ -129,7 +129,7 @@ fn desktop_setup_with(
         _ if piper_program_found => None,
         _ => deps::plan::setup_blocker(
             deps::recipe("piper").expect("registered Piper"),
-            &deps::Env::current(&layout.user_dir),
+            &deps::Env::for_layout(layout),
         ),
     };
     let piper_options = || {
@@ -147,17 +147,20 @@ fn desktop_setup_with(
         {
             options.push(json!({"id":"piper", "label":"Set up Piper"}));
         }
-        options.extend(
-            PIPER_VOICES
-                .iter()
-                .map(|voice| json!({"id":voice.id, "label":voice.label})),
-        );
+        options.extend(PIPER_VOICES.iter().map(|voice| {
+            let model = voice.model(&layout.user_dir);
+            let installed = piper_model_ready(&model);
+            let selected = installed
+                && current == "piper"
+                && config.voice.tts.piper_model.as_ref() == Some(&model);
+            json!({"id": voice.id, "label": voice.label, "installed": installed, "selected": selected})
+        }));
         options
     };
     let available = |backend| {
         let id = recipe_for(path, backend).expect("known voice choice");
         let recipe = deps::recipe(id).expect("registered voice recipe");
-        let env = deps::Env::current(&layout.user_dir);
+        let env = deps::Env::for_layout(layout);
         if id == "mlx-whisper" && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return false;
         }
@@ -401,7 +404,7 @@ pub fn prepare(
         return Ok(vec![]);
     }
     if id == "kokoro" {
-        run::install(id, &deps::Env::current(&layout.user_dir), cancel, progress)?;
+        run::install(id, &deps::Env::for_layout(layout), cancel, progress)?;
         return Ok(vec![]);
     }
     let (program, default, setting) = match id {
@@ -430,7 +433,7 @@ pub fn prepare(
             "The configured Whisper.cpp model is missing or empty. Check Settings → Voice."
         );
     }
-    let location = if let Some(location) = process::which(program) {
+    let location = if let Some(location) = process::voice_program(&layout.user_dir, id, program) {
         location
     } else {
         ensure!(
@@ -438,13 +441,9 @@ pub fn prepare(
             "configured executable {} is unavailable; fix {setting} or reset it to {default} before installing",
             program.display()
         );
-        let deps_env = deps::Env::current(&layout.user_dir);
-        if let Some(location) = deps::locate(deps::recipe(id).expect("known recipe"), &deps_env) {
-            location
-        } else {
-            // Installation returns its executable without changing any settings layer.
-            run::install_with_requirements(id, &deps_env, cancel, progress)?
-        }
+        let deps_env = deps::Env::for_layout(layout);
+        // Installation returns its executable without changing any settings layer.
+        run::install_with_requirements(id, &deps_env, cancel, progress)?
     };
     let mut changes = Vec::new();
     match id {
@@ -550,13 +549,8 @@ fn prepare_piper(
                 anyhow::bail!(blocker);
             }
             progress("Installing Piper and its runtime");
-            (setup.install)(
-                "piper",
-                &deps::Env::current(&layout.user_dir),
-                cancel,
-                progress,
-            )
-            .context("Could not install Piper. Check your internet connection and try again.")?
+            (setup.install)("piper", &deps::Env::for_layout(layout), cancel, progress)
+                .context("Could not install Piper. Check your internet connection and try again.")?
         }
     };
     let mut changes = Vec::new();

@@ -17,7 +17,11 @@ pub(crate) fn fake_tools(root: &Path, tools: &[&str]) -> Env {
         let path = bin.join(manager_name(tool));
         std::fs::write(
             &path,
-            if cfg!(windows) {
+            if *tool == "uv" && cfg!(windows) {
+                "@echo uv 0.13.1\r\n"
+            } else if *tool == "uv" {
+                "#!/bin/sh\necho uv 0.13.1\n"
+            } else if cfg!(windows) {
                 "@exit /b 0\r\n"
             } else {
                 "#!/bin/sh\nexit 0\n"
@@ -317,8 +321,15 @@ fn private_bun_download_and_piper_launcher_are_discoverable() {
         }
         assert!(locate(recipe, &env).is_none());
         std::fs::create_dir_all(expected.parent().unwrap()).unwrap();
-        std::fs::write(&expected, b"fixture").unwrap();
-        assert_eq!(locate(recipe, &env), Some(expected));
+        std::fs::write(&expected, b"#!/bin/sh\necho 1.3.14\n").unwrap();
+        crate::platform::fs::set_mode(&expected, 0o755).unwrap();
+        assert_eq!(
+            super::super::candidates(recipe, &env).next(),
+            Some(expected.clone())
+        );
+        if cfg!(unix) || id == "piper" {
+            assert_eq!(locate(recipe, &env), Some(expected));
+        }
     }
 }
 
@@ -378,7 +389,7 @@ fn npm_recipes_use_the_npm_of_a_dial_installed_node() {
     let bin = node.parent().unwrap();
     let npm = bin.join(manager_name("npm"));
     std::fs::create_dir_all(bin).unwrap();
-    std::fs::write(&node, b"node fixture").unwrap();
+    std::fs::write(&node, b"#!/bin/sh\necho v22.0.0\n").unwrap();
     std::fs::write(&npm, b"npm fixture").unwrap();
     #[cfg(unix)]
     for path in [&node, &npm] {

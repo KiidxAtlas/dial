@@ -104,6 +104,12 @@ pub fn run_plan(plan: &Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(&str)
 /// Runs a short probe bounded by [`PROBE_TIMEOUT`] and returns its trimmed stdout.
 fn probe(program: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String> {
     let mut command = Command::new(program);
+    if args == ["--version"] {
+        crate::tools::exec::kernel::strip_runtime_injection(&mut command);
+        if let Some(parent) = program.parent().filter(|p| p.is_absolute()) {
+            command.current_dir(parent);
+        }
+    }
     command.args(args);
     let result = process::run(
         command,
@@ -161,6 +167,14 @@ pub(in crate::setup) fn health_with_cancel(
 ) -> Result<String> {
     let probe = |program: &Path, args: &[&str]| probe(program, args, cancel);
     match id {
+        "uv" => {
+            let out = probe(location, &["--version"])?;
+            ensure!(
+                out.strip_prefix("uv ").and_then(parse_version).is_some(),
+                "could not read the uv version"
+            );
+            Ok(out)
+        }
         "bun" => {
             let version = parse_version(&probe(location, &["--version"])?)
                 .context("could not read the Bun version")?;
@@ -255,15 +269,11 @@ pub(in crate::setup) fn health_with_cancel(
         | "ik-llama" | "atomic-engine" => {
             probe(location, &["--help"]).map(|_| format!("{id} CLI available"))
         }
-        crate::llm::download::HUB_HELPER => probe(
-            location,
-            &[
-                "-I",
-                "-c",
-                "from huggingface_hub import list_repo_files, hf_hub_download, snapshot_download",
-            ],
-        )
-        .map(|_| "Hugging Face client imports".into()),
+        crate::llm::download::HUB_HELPER => {
+            let out = probe(location, &["-I", "-c", crate::llm::download::HUB_PROBE])?;
+            ensure!(out == "hub-ready", "incompatible Hugging Face client");
+            Ok("Hugging Face client imports".into())
+        }
         "mlx-runtime" => probe(location, &["-c", "import mlx"]).map(|_| "MLX imports".into()),
         "whisper-cpp" => {
             let model = model.context("whisper.cpp needs its model; run setup again")?;
@@ -396,6 +406,11 @@ pub fn install(
         return super::kokoro::install(&env.user_dir, cancel, progress);
     }
     let target: &Recipe = recipe(id).with_context(|| format!("unknown dependency {id}"))?;
+    ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+    if let Some(path) = super::ready_location(target, env) {
+        progress(&format!("Using {} at {}", target.title, path.display()));
+        return Ok(path);
+    }
     let planned = plan(target, env).map_err(|blocked| anyhow::anyhow!("{blocked}"))?;
     if planned.fetch.is_some() {
         check_runtimes(id, env, cancel, progress)?;
@@ -490,6 +505,10 @@ pub fn install_with_requirements(
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
     let target: &Recipe = recipe(id).with_context(|| format!("unknown dependency {id}"))?;
+    ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+    if let Some(path) = super::ready_location(target, env) {
+        return Ok(path);
+    }
     for required in target.requires {
         let needed = recipe(required).with_context(|| format!("unknown dependency {required}"))?;
         if locate(needed, env).is_none() {
@@ -563,6 +582,9 @@ pub(in crate::setup) fn download_to(
         .get(url)
         .call()
         .with_context(|| format!("GET {url}"))?;
+    // ureq omits Content-Length for chunked and transparently decompressed bodies.
+    // Use it only for display; it is not a trusted size pin.
+    let length = response.body().content_length().filter(|&n| n > 0);
     let mut reader = response.body_mut().as_reader();
     let mut file =
         fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
@@ -571,9 +593,14 @@ pub(in crate::setup) fn download_to(
     let step = if expected > 0 {
         expected / 10
     } else {
-        10_000_000
+        length.map_or(10_000_000, |n| n.div_ceil(20))
     };
     let mut next_report = step;
+    let mut reported = 0;
+    let mut last_report = std::time::Instant::now();
+    if expected == 0 {
+        archive_progress(0, length, progress);
+    }
     loop {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled while downloading {url}");
@@ -590,21 +617,55 @@ pub(in crate::setup) fn download_to(
         );
         file.write_all(&buf[..n])?;
         total += n as u64;
-        if total >= next_report {
-            progress(&if expected > 0 {
-                format!(
+        if total >= next_report
+            || (expected == 0 && last_report.elapsed() >= Duration::from_secs(2))
+        {
+            if expected > 0 {
+                progress(&format!(
                     "downloaded {} of {} MB",
                     total / 1_000_000,
                     expected / 1_000_000
-                )
+                ));
+                next_report += step;
             } else {
-                format!("downloaded {} MB", total / 1_000_000)
-            });
-            next_report += step;
+                archive_progress(total, length, progress);
+                next_report = total.saturating_add(step);
+            }
+            reported = total;
+            last_report = std::time::Instant::now();
         }
     }
     crate::platform::fs::sync_file(&file)?;
+    if expected == 0 && reported != total {
+        archive_progress(total, length, progress);
+    }
     Ok(())
+}
+
+fn archive_progress(bytes: u64, length: Option<u64>, progress: &mut dyn FnMut(&str)) {
+    use dial_core::units::human_bytes;
+    let received = human_bytes(bytes);
+    if let Some(size) = length.filter(|&n| n > 0 && n >= bytes) {
+        let percent = u128::from(bytes) * 100 / u128::from(size);
+        progress(&format!(
+            "Downloading: {percent}% ({received} of {})",
+            human_bytes(size)
+        ));
+    } else {
+        progress(&format!("Downloading: {received}"));
+    }
+}
+
+/// Only forward complete archive counters, never arbitrary installer output, to public events.
+pub fn is_archive_progress(line: &str) -> bool {
+    static TRANSFER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let size = r"[0-9]{1,8}(?:\.[0-9])? (?:B|[KMGT]iB)";
+        regex::Regex::new(&format!(
+            r"\ADownloading: (?:{size}|(?:[0-9]{{1,2}}|100)% \({size} of {size}\))\z"
+        ))
+        .unwrap()
+    });
+    line.starts_with("Downloading: ") && TRANSFER.is_match(line)
 }
 
 /// A mono 16 kHz 16-bit PCM WAV of silence, used as the whisper.cpp health-check clip.
@@ -736,10 +797,14 @@ pub fn setting_offers(
     }
     // Every other row names exactly one program (each LSP server).
     for recipe in super::RECIPES {
-        if VOICE_RECIPES.contains(&recipe.id) || is_ready(recipe, env) {
+        if VOICE_RECIPES.contains(&recipe.id) {
             continue;
         }
-        for (path, _) in settings_for(recipe.id, Path::new("")) {
+        let settings = settings_for(recipe.id, Path::new(""));
+        if settings.is_empty() || is_ready(recipe, env) {
+            continue;
+        }
+        for (path, _) in settings {
             offers.push(offer(&path, recipe, env));
         }
     }
@@ -833,7 +898,7 @@ pub fn install_and_save(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<String>> {
-    let env = Env::current(&layout.user_dir);
+    let env = Env::for_layout(layout);
     if id == "kokoro" {
         use crate::config::settings_store::{self, Scope};
         let project = settings_store::load_layer(layout, Scope::Project)?;
@@ -864,6 +929,19 @@ pub fn install_and_save(
             location.display()
         )]);
     }
+    let target = recipe(id).with_context(|| format!("unknown dependency {id}"))?;
+    if id != "mlx-runtime"
+        && let Some(path) = super::ready_location(target, &env)
+    {
+        return Ok(vec![format!("{}: {}", target.title, path.display())]);
+    }
+    if let Some(path) = crate::llm::local_format::server_override(id) {
+        bail!(
+            "Configured {} executable {} is unavailable; fix or unset the override before installing",
+            target.title,
+            path.display()
+        );
+    }
     if id == "mlx-runtime" {
         let mut done = Vec::new();
         let uv_recipe = recipe("uv").expect("registered uv");
@@ -891,7 +969,7 @@ pub fn install_and_save(
     let mut order = Vec::new();
     while let Some(next) = stack.pop() {
         let target = recipe(next).with_context(|| format!("unknown dependency {next}"))?;
-        if order.contains(&next) || (locate(target, &env).is_some() && next != id) {
+        if order.contains(&next) || (next != id && locate(target, &env).is_some()) {
             continue;
         }
         order.push(next);
@@ -901,7 +979,7 @@ pub fn install_and_save(
     }
     for next in order.into_iter().rev() {
         let target = recipe(next).expect("validated above");
-        if locate(target, &env).is_some() && next != id {
+        if next != id && locate(target, &env).is_some() {
             continue;
         }
         progress(&format!("== {}", target.title));
@@ -918,6 +996,15 @@ pub fn install_and_save(
                 path: "voice.stt.whisper_cpp_model".to_owned(),
                 value: toml::Value::String(whisper_model_path(&env.user_dir).display().to_string()),
             });
+        }
+        if !changes.is_empty() {
+            // Setup fills missing defaults, never replacing an operator's chosen
+            // program or model even if it is temporarily unavailable.
+            let global = crate::config::settings_store::load_layer(
+                layout,
+                crate::config::settings_store::Scope::Global,
+            )?;
+            changes.retain(|change| matches!(change, crate::config::settings_store::Change::Set { path, .. } if crate::config::schema::get(&global, path).is_none()));
         }
         if !changes.is_empty() {
             crate::config::settings_store::save_config(

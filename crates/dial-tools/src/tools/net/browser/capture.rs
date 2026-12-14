@@ -173,7 +173,11 @@ fn css_point(
 
 /// Encode the driver's concat list into an H.264 MP4 at 30 fps and remove the spooled frames.
 /// A missing ffmpeg is an error naming the requirement, never a silent skip.
-pub(super) fn finish_recording(result: &mut Value, cancel: &AtomicBool) -> Result<(), String> {
+pub(super) fn finish_recording(
+    result: &mut Value,
+    workspace: &std::path::Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let concat = result["concat"]
         .as_str()
         .ok_or("browser recording returned no frame list")?
@@ -182,7 +186,21 @@ pub(super) fn finish_recording(result: &mut Value, cancel: &AtomicBool) -> Resul
         .as_str()
         .ok_or("browser recording returned no output path")?
         .to_owned();
-    let mut command = Command::new("ffmpeg");
+    let workspace = workspace
+        .canonicalize()
+        .map_err(|e| format!("browser workspace: {e}"))?;
+    let ffmpeg = crate::platform::fs::system_candidates(
+        "ffmpeg",
+        &crate::platform::fs::system_program_dirs(),
+    )
+    .find(|path| {
+        path.canonicalize()
+            .is_ok_and(|resolved| !resolved.starts_with(&workspace))
+    })
+    .ok_or(
+        "browser recording requires ffmpeg on PATH (install it, for example `brew install ffmpeg`)",
+    )?;
+    let mut command = Command::new(ffmpeg);
     command.args([
         "-hide_banner",
         "-loglevel",

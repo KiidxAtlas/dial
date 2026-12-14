@@ -1035,23 +1035,33 @@ impl Drop for Client {
 /// The executable to start, resolved with `PATHEXT` against the `PATH` the server sees, so `npx`
 /// starts `npx.cmd` on Windows ([`crate::platform::fs::launch_path`]). Falls back to Dial's
 /// managed `node`/`uv`/`bun` runtime directories when not present on system `PATH`.
-fn launch_program(config: &McpServerConfig) -> PathBuf {
+fn launch_program(config: &McpServerConfig, workspace: Option<&Path>) -> Result<PathBuf> {
     let search = config
         .env
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-        .map(|(_, value)| std::ffi::OsString::from(value))
-        .or_else(|| std::env::var_os("PATH"));
-    if let Some(found) = crate::platform::fs::find_program(&config.program, search.as_deref()) {
-        return found;
+        .map(|(_, value)| std::ffi::OsString::from(value));
+    if config.program.components().count() > 1 {
+        return Ok(crate::platform::fs::launch_path(&config.program, None));
     }
-    if let Some(name) = config.program.to_str()
-        && let Ok(user_dir) = crate::config::paths::user_dir()
-        && let Some(managed) = crate::setup::deps::managed_program(&user_dir, name)
-    {
-        return managed;
-    }
-    crate::platform::fs::launch_path(&config.program, search.as_deref())
+    let name = config
+        .program
+        .to_str()
+        .context("invalid MCP program name")?;
+    let dirs = match search {
+        Some(path) => std::env::split_paths(&path).collect(),
+        None => crate::platform::fs::system_program_dirs(),
+    };
+    let root = workspace.map(Path::canonicalize).transpose()?;
+    crate::platform::fs::system_candidates(name, &dirs)
+        .find(|path| {
+            root.as_ref()
+                .is_none_or(|root| path.canonicalize().is_ok_and(|p| !p.starts_with(root)))
+        })
+        .or_else(|| {
+            crate::setup::deps::managed_program(&crate::config::paths::user_dir().ok()?, name)
+        })
+        .with_context(|| format!("MCP program {name:?} not found outside the workspace"))
 }
 
 /// Build the stdio child `Command` for `config`, optionally wrapping it inside Dial's OS sandbox
@@ -1064,7 +1074,7 @@ pub(super) fn build_stdio_command(
     workspace_root: Option<&Path>,
     sandbox_spec: Option<&crate::tools::SandboxSpec>,
 ) -> Result<Command> {
-    let program = launch_program(config);
+    let program = launch_program(config, workspace_root)?;
     if !config.sandbox {
         let mut env_pairs = server_env(
             std::env::vars_os().filter_map(|(name, value)| {

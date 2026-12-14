@@ -10,6 +10,18 @@ checks what is ready. If a step fails, later installs in the batch are skipped. 
 manual prerequisite show what to do first. Recording attachments also offer to set up their missing
 local tools together; you can skip setup and still send the message.
 
+During setup, follow the current tool and phase. Where the downloader reports a size, Dial shows
+bytes and, for known totals, a percentage per transfer. Other installers can show only activity.
+Wait for the readiness check before using the tool. After a failure, review the plan again to retry.
+The Model library tracks the selected download separately from helper setup; use **Cancel** on
+an active model download to stop it. In the App panel, **Show log** retains guest setup output
+after the active meter closes.
+
+When a browser, language server, debugger or local image tool needs a managed component,
+follow setup in the running tool's progress. Browser setup checks complete Playwright caches
+and installed Chrome, Chromium or Edge before downloading a browser. If setup fails, check
+the reported prerequisite before retrying the tool.
+
 ## First launch and model readiness
 
 First launch offers **Hosted provider** and **Local model** explicitly. Hosted opens the existing
@@ -93,6 +105,37 @@ queue requests. Passing this small protocol check is not a coding-quality or uni
   still needs, and each backend's readiness). Select a backend without the TUI with
   `dial config set memory.backend <off|provenance|semantic|local|sharpshooter|hindsight>`.
   `dial doctor --fix <id>` previews and ends with the exact `--yes` command that runs it.
+
+## Reusing installed tools
+
+Run `dial doctor --all --json` to see which executable a recipe found. A working Dial
+installation can still take precedence. Otherwise setup looks for an executable on absolute
+`PATH` entries, including Windows executable suffixes. Graphical launches also check common
+system directories, including `/opt/homebrew/bin` and `/usr/local/bin` on macOS. Don't put
+project-local tools on the host search path. Use an explicit program setting for a custom
+launcher. Fix or unset a broken local-server override rather than installing another copy.
+
+Setup checks Node.js 22+ and Bun 1.3.14+ before counting them as ready. The model downloader
+can reuse Python with the pinned `huggingface_hub==2.4.0` imports in isolated mode; Desktop's
+model library separately checks that `hf download` supports `--revision`. If a compatible
+tool is missing, review `dial doctor --fix <id>` before approving setup. Discovery doesn't
+upgrade the copy you installed. For most server recipes discovery checks the executable,
+not whether a particular model can start on your hardware.
+
+An installed program does not replace model data (for example the Whisper checkpoint),
+the private MLX environment, pinned Playwright packages, verified execution bundles, or
+Kokoro and Hey Dial's native libraries and models.
+
+### Discovery inventory
+
+| Area | What Dial looks for |
+| --- | --- |
+| Runtime and installer commands | `node`, `npm`, `npx`, `bun`, `bunx`, `uv`, `uvx`, Python and `hf`. The installer also uses existing package managers and build tools, such as Homebrew, Go, rustup, Nix and CMake. |
+| Browser | Chromium, Chrome or Edge; FFmpeg for recording. The browser automation packages themselves stay versioned separately. |
+| Audio and video | FFmpeg and ffprobe, eSpeak NG, Piper, `whisper-cli` and `mlx_whisper`. Voice models, pronunciation data and the interpreter needed for MLX Whisper model preparation are separate requirements. |
+| Local inference | Ollama, llama.cpp, stable-diffusion.cpp, MLX-Serve, vLLM-MLX, mistral.rs, ik_llama.cpp, Atomic, vLLM, SGLang and ExLlamaV3/TabbyAPI. These are server programs, not substitutes for the locked MLX Python worker. |
+| Debuggers and integrations | Delve (`dlv`), `debugpy-adapter`, Gitea `tea`, MCP launchers and QEMU. Desktop guest boot also requires a matching architecture, disk utility and firmware; a bare QEMU command does not establish that. Hindsight is a separately configured service. |
+| Language servers | Rust Analyzer, TypeScript, Pyright, gopls, LuaLS, ZLS, Bash, YAML, HTML, CSS, JSON, ESLint, Svelte, Vue, Astro, Intelephense, Docker, Prisma, Vim, GraphQL, Tailwind CSS, Emmet, Biome, pylsp, basedpyright, Ruff, ty, Marksman, TexLab, JDT LS, ElixirLS, Gleam, helm-ls and nixd. |
 
 ## What a setup may do
 
