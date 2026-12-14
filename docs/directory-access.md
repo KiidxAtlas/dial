@@ -1,8 +1,9 @@
 # Agent-requested directory access
 
-In an interactive parent session, Dial pauses a native `read`, `grep`, `glob`, `find`,
-`write`, or `edit` that names an external absolute path with a grantable directory.
-The same applies to an explicit `bash` or `bg start` working directory. The popup names
+Outside Full auto, interactive parent sessions pause before accessing a grantable
+external absolute path through native reads, edits, writes, searches, inspection,
+data, document, language-server or debugger tools. This includes watch logs and
+explicit Git, `bash` or `bg start` working directories. The popup names
 the requested directory and the pending tool. **Yes** continues the original call;
 **No** blocks it before it runs, including a multi-file write. No model retry or
 `/add-dir` is needed. Ordinary action approvals remain separate from directory grants.
@@ -33,12 +34,11 @@ Terminal session changes retain directories explicitly supplied with `--add-dir`
 but replace additional roots granted only to the outgoing session. Sensitive grants are revoked
 even when a normal launch root remains available.
 
-Directory capability requests always require an actual interactive decision,
-including in auto approval modes. There is no “always allow” or “allow project”
-option. Denial, cancellation, or a directory changing during the popup leaves the
-workspace unchanged. Hermetic and unattended surfaces cannot grant access; in those runs a file
-tool's outside-workspace refusal adds a note that `request_directory` cannot be approved, so the
-model reports the missing access instead of requesting it.
+**Full auto** grants ordinary directories without prompting, including in unattended
+sessions. This applies both to explicit requests and to pending calls above. An external
+read can therefore add a writable session root. Hermetic runs cannot grant access.
+Other modes and sensitive requests require an interactive one-time decision.
+Denial, cancellation or a directory changing during approval leaves the workspace unchanged.
 The tool is discoverable through `tool_search` / `tool_load` when not offered.
 `/add-dir`, `--add-dir`, `/remove-dir`, and `/dirs` remain available.
 

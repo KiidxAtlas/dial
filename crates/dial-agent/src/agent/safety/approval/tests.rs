@@ -354,7 +354,7 @@ fn always_allow_is_scoped_and_deny_wins_even_in_auto_mode() {
 }
 
 #[test]
-fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants() {
+fn monitor_start_remembers_only_explicit_reusable_choices() {
     struct Confirm {
         calls: usize,
         decision: Decision,
@@ -375,13 +375,26 @@ fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants()
             json!({"action":"watch", "name":"site", "path":"site.log"}),
         ),
     ] {
-        for mode in [
-            Approval::Auto,
-            Approval::Yolo,
-            Approval::Write,
-            Approval::Ask,
-        ] {
-            let mut rules = vec![rule(Effect::Allow, "monitor", &[])];
+        let mut automatic = Confirm {
+            calls: 0,
+            decision: Decision::Deny,
+        };
+        let mut grants = Vec::new();
+        assert!(matches!(
+            authorize(
+                Approval::Auto,
+                &mut grants,
+                (Path::new("/p"), ShellPolicy::Bash),
+                &call,
+                "",
+                &mut automatic
+            ),
+            Ok(false)
+        ));
+        assert_eq!(automatic.calls, 0);
+        assert!(grants.is_empty());
+        for mode in [Approval::Yolo, Approval::Write, Approval::Ask] {
+            let mut rules = Vec::new();
             let mut ui = Confirm {
                 calls: 0,
                 decision: Decision::AllowAlways,
@@ -399,12 +412,23 @@ fn monitor_start_requires_fresh_confirmation_even_with_auto_or_reusable_grants()
                     Ok(false)
                 ));
             }
-            assert_eq!(ui.calls, 2);
-            assert_eq!(
-                rules.len(),
-                1,
-                "watch approval must not create reusable grants"
-            );
+            assert_eq!(ui.calls, 1);
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].tool, "monitor");
+            rules.clear();
+            ui.decision = Decision::Allow;
+            assert!(matches!(
+                authorize(
+                    mode,
+                    &mut rules,
+                    (Path::new("/p"), ShellPolicy::Bash),
+                    &call,
+                    "",
+                    &mut ui
+                ),
+                Ok(false)
+            ));
+            assert!(rules.is_empty());
             ui.decision = Decision::Deny;
             assert!(matches!(
                 authorize(

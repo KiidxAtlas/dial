@@ -19,6 +19,14 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.9] - 2026-12-12
 
+- CI now shares compiled Rust tests between shards, batches native library checks and routes documentation, Desktop CSS and Python SDK edits to focused checks. Linux push jobs support an optional larger runner.
+- Monitor prompts now support **Always allow…** for the session or project. Desktop uses the same label for all reusable permissions.
+- Dial now offers Allow/Deny for missing directory access on more native tool paths, including Git working directories and code navigation. Full auto grants ordinary paths without a prompt.
+- Full auto now grants ordinary external directories and arms background watches without prompting, including watches on external logs. Protected storage and explicit policy restrictions still apply.
+- Desktop Types now gives models a short runtime summary for new apps and a save-only path for existing apps. The full build guide is available on demand.
+- Type apps can use HTML bindings to render and edit saved items and remember settings without writing JavaScript.
+- Desktop builds searchable Types with generated forms directly from fields. Choose a collection, tracker or cookbook, or supply custom HTML for specialized apps.
+
 - Eliminated first-use setup blockers across TUI, CLI, and tools: wired `setup_blocker` and prerequisite auto-bootstrapping (`uv`, `node`, `model-downloads`) into `/setup`, first-turn local runtimes, `/models`, `/settings`, and npm/uv LSP recipes; resolved and auto-installed Dial-managed `node`/`uv`/`bun` runtimes for MCP servers, browser, and computer-use workers; defaulted Piper TTS voice selection and offered inline dictation enablement/setup on first voice press; added auto-Chromium provisioning for HTML/Markdown page rendering, embedded `rusqlite` fallback for `db_query` SQLite, managed DAP lookup plus `debugpy`/`qemu`/`tea` recipes, `dial omni install` fallback via Dial's downloader, interactive `term.suspend` OAuth prompts for terminal-input providers in `/providers`, automatic Chrome browser-relay extension extraction, macOS Privacy pane deep-links on `/computer on`, inline `/models`/`/roles` and `improve.enabled` transitions for `/setup presets` and the Compute Panel, and `capabilities.rs` detection of Dial-installed local runtimes and `~/.dial/plugins`.
 
 - Fixed false ChatGPT account policy errors when selecting a signed-in model through `--models` or saving project picker choices. Stale account selections and unauthorized explicit pins remain blocked.

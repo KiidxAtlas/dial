@@ -31,11 +31,7 @@ fn approved_application_monitor_wakes_and_repairs_under_existing_permissions() {
         )
         .unwrap();
     assert_eq!(initial.outcome, TurnOutcome::Completed, "{}", ui.text);
-    assert_eq!(
-        ui.approvals,
-        ["monitor"],
-        "Auto mode must still ask before arming"
-    );
+    assert!(ui.approvals.is_empty(), "Full auto must arm without asking");
     assert!(!a.monitor_wake_pending(), "historical error must not wake");
     let before = a.session().control_state();
     let mut log = std::fs::OpenOptions::new()
@@ -77,7 +73,7 @@ fn approved_application_monitor_wakes_and_repairs_under_existing_permissions() {
 }
 
 #[test]
-fn denied_application_monitor_never_arms_in_auto_mode() {
+fn denied_application_monitor_never_arms_in_ask_mode() {
     let server = serve(vec![
         Reply::Call("tools", json!({"action":"load","names":["bg"]})),
         Reply::Call(
@@ -86,7 +82,7 @@ fn denied_application_monitor_never_arms_in_auto_mode() {
         ),
         Reply::Text("Monitoring was declined."),
     ]);
-    let mut e = env(&server.url, "auto");
+    let mut e = env(&server.url, "ask");
     e.config.integrations = vec!["monitor".into()];
     std::fs::write(e.project.path().join("site.log"), "").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -124,12 +120,10 @@ fn application_monitor_is_revoked_before_attached_root_removal() {
     e.config.integrations = vec!["monitor".into()];
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     a.set_skillful(Some(false)).unwrap();
-    a.add_workspace_roots(&[attached.path().to_path_buf()])
-        .unwrap();
     let mut ui = Recorder::default();
     a.turn("Monitor the attached site log for runtime errors.", &mut ui)
         .unwrap();
-    assert_eq!(ui.approvals, ["monitor"]);
+    assert!(ui.approvals.is_empty());
     assert!(a.monitor_wakeup_interval().is_some());
     assert!(a.workspace_mut().remove_root(attached.path()).unwrap());
     std::fs::write(&path, "Error: after access was revoked\n").unwrap();

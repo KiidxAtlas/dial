@@ -16,8 +16,11 @@ Use `bg` with `action: "watch"` (or `monitor` with `action: "start"`) and one so
 `job`, `run`, `path`, `pid`, `after_secs`, or `github_repo` with `head_sha`. `name` is optional;
 the receipt reports the assigned name to use with `bg unwatch` (or `monitor stop`). Sending
 a watch argument with `bg`'s own `start` is refused with a hint naming the `watch` route.
-**Every start/rearm asks for explicit approval**, even in automatic mode or with a reusable
-tool grant. Read-only mode refuses starts; deny rules still apply.
+**Full auto approves starts and rearms without prompting**, including ordinary directory
+access for external logs. In other interactive modes choose **Allow once** or
+**Always allow…** for the session or project. The latter covers all monitor calls,
+including future watches, not background commands or access to new directories.
+Read-only mode refuses starts; deny rules still apply.
 There is no blanket approval of repairs: edits, commands, extra access and process control
 continue to follow existing permissions. Approving observation does not authorize killing
 or restarting an external application.
@@ -58,7 +61,7 @@ To keep receiving failures after the turn ends, arm an approved idle watch:
 
 In an interactive Dial terminal, ask: “Watch the GitHub Actions jobs for PR #138 on its
 current head SHA. Tell me which jobs fail without waiting for the workflow to finish.”
-Dial should look up the PR's repository and full head SHA, then ask for approval to arm:
+Dial should look up the PR's repository and full head SHA, then request the watch:
 
 ```json
 {"action":"watch","name":"pr-138-ci","github_repo":"KiidxAtlas/dial","head_sha":"a5e553b2be5a537a7adaa24e1d572a97667d8feb","duration_secs":7200}
@@ -129,7 +132,7 @@ Omit `--name` to use the stable default name `app`: `dial run -- pnpm start`, th
 watch with `"run":"app"`. Supply distinct names for concurrent wrappers in one project.
 
 In a separate interactive Dial session, ask “Monitor the named run `web` for new errors.”
-After explicit approval the agent can call:
+To request a watch, the agent can call:
 
 ```json
 {"action":"start","name":"web-errors","run":"web","duration_secs":3600}

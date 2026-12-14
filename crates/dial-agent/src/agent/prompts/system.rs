@@ -112,6 +112,6 @@ pub(in crate::agent) const CHILD_FOCUSED_WORK: &str = "Investigate the assigned 
 
 pub(crate) const PREVIEW_RULES: &str = "\n\n# Preview\nOpen the running URL in the preferred browser (else `browser`). Start servers with approval or report blockers.";
 pub(crate) const PREVIEW_SERVER_RULES: &str = " Run temporary servers with `jobs` action=start, await readiness, don't bypass refusals or duplicate services, and stop only your own.";
-pub(crate) const MONITOR_RULES: &str = "\n\n# Application monitoring\nWatch only Dial-owned jobs or logs the project shows exist (`jobs` action=watch). Don't retry a denied watch or poll in chat instead; rearming, restarting, killing or taking over needs fresh approval. Report terminals you cannot watch.";
+pub(crate) const MONITOR_RULES: &str = "\n\n# Application monitoring\nWatch only Dial-owned jobs or logs the project shows exist (`jobs` action=watch). Full auto approves watches and rearms. Don't retry a denied watch or poll in chat instead. Restarting, killing or taking over needs fresh approval. Report terminals you cannot watch.";
 pub(crate) const DELEGATION_RULES: &str = "\n\n# Delegation\nDelegate only clearly independent work via `agent`. Give workers concrete scope, files and checks; verify the combined result.";
 pub(crate) const TESTER_DELEGATION_RULES: &str = " Prefer delegating separable work, including a separate test-runner after inputs settle; give shared checks one owner.";

@@ -1823,9 +1823,6 @@ fn approval_grant(call: &ToolCall, shell: ShellPolicy) -> ApprovalGrant {
                 "Directory access changes require one-time approval for the exact requested scope.",
             );
         }
-        if starts_watch(call) {
-            return Err("Application watches require fresh, one-shot approval.");
-        }
         let command_prefix = if call.name == "bash" {
             if shell == ShellPolicy::Opaque {
                 return Err(
@@ -2079,33 +2076,12 @@ fn authorize_inner(
             cancel,
         );
     }
-    // A watch grants future automatic continuation; never reuse a broad tool grant or Auto mode.
-    if starts_watch(call) {
-        if approval == Approval::Readonly {
-            explain(ui, call, PolicyReason::ReadOnly);
-            return Err(Denial::ReadOnly);
-        }
-        explain(ui, call, PolicyReason::PromptRequired);
-        let summary = format!(
-            "{summary}\nApprove this application watch? Matching output or job failures may wake Dial to investigate within the current task and existing permissions. A GitHub watch polls the specified repository and commit until stopped or expired. No process control or GitHub writes are granted. This approval is not reusable."
-        );
-        let grant = approval_grant(call, shell);
-        let decision = ui.approve_call_with_preview(
-            &call.id,
-            &crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0,
-            &summary,
-            &grant.preview,
-            cancel,
-        );
-        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
-            return Err(Denial::User);
-        }
-        return if decision == Decision::Deny {
-            Err(Denial::User)
-        } else {
-            Ok(false)
-        };
-    }
+    // Only Full auto arms a watch without either consent or a saved monitor rule.
+    let watch = starts_watch(call);
+    let approval = match approval {
+        Approval::Yolo | Approval::Write if watch => Approval::Ask,
+        mode => mode,
+    };
     match approval {
         Approval::Readonly => {
             explain(ui, call, PolicyReason::ReadOnly);
@@ -2127,6 +2103,9 @@ fn authorize_inner(
         }
         Approval::Ask | Approval::Write => {
             let summary = match call.arguments["command"].as_str() {
+                _ if watch => format!(
+                    "{summary}\nMatching output or job failures may wake Dial within the current task and existing permissions. GitHub watches poll the specified repository and commit until stopped or expired. No process control or GitHub writes are granted."
+                ),
                 _ if call.name == "bash" && shell == ShellPolicy::Opaque => {
                     format!(
                         "{summary}\nThe configured shell can run non-Bash syntax; the Bash classifier cannot assess this call."
