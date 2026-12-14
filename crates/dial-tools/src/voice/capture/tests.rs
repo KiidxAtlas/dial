@@ -22,8 +22,10 @@ fn named_input_never_uses_a_default_recorder() {
         ..Default::default()
     };
     match recorder(&config) {
+        Ok(_) if cfg!(any(target_os = "macos", windows)) => {
+            panic!("default-only recorder selected for a named device")
+        }
         Ok(spec) => {
-            assert!(!cfg!(any(target_os = "macos", windows)));
             let args = spec.arg_strings();
             assert!(
                 args.windows(2)
