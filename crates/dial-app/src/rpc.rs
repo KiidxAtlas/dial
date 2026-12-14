@@ -341,6 +341,8 @@ fn live_approval_change(
 
 /// Healthy work has no artificial deadline. Only cancellation/connection teardown has this bound.
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a prompt waits for an idle client request to release the actor slot.
+const TRANSIENT_BUSY_WAIT: Duration = Duration::from_secs(5);
 fn stop_owned_tasks(agent: &mut Agent<'_>, ui: &mut RpcUi) {
     let control = agent.live_task_control();
     for (id, running) in control.list() {
@@ -2681,11 +2683,37 @@ fn run_control(
                     let waiting_for_input = !acp
                         && (pending_approval.lock().is_ok_and(|p| p.is_some())
                             || pending_question.lock().is_ok_and(|p| p.is_some()));
-                    if waiting_for_input
-                        || busy
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_err()
-                    {
+                    let claim = || {
+                        busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    };
+                    // An idle client request (a task poll, tool registration) holds the slot
+                    // only briefly. A prompt that arrives meanwhile waits for it instead of
+                    // being refused; a running or queued turn still refuses at once.
+                    let transient_holder = || {
+                        !acp && !waiting_for_input
+                            && matches!(
+                                request["method"].as_str(),
+                                Some("send" | "send_once" | "retry")
+                            )
+                            && !prompt_queued.load(Ordering::SeqCst)
+                            && !query_cache
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .turn_running
+                    };
+                    let claimed = !waiting_for_input
+                        && (claim() || {
+                            let deadline = Instant::now() + TRANSIENT_BUSY_WAIT;
+                            let mut claimed = false;
+                            while !claimed && Instant::now() < deadline && transient_holder() {
+                                maintenance_control.note_input();
+                                std::thread::sleep(Duration::from_millis(5));
+                                claimed = claim();
+                            }
+                            claimed
+                        });
+                    if !claimed {
                         if let Some(
                             method @ ("task_status" | "task_transcript" | "task_activity"),
                         ) = request["method"].as_str().filter(|_| !acp)
