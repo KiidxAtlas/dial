@@ -96,7 +96,16 @@
       return name;
     },
     /** A data: URL for an image field's value, or null while it loads. */
-    image: (name) => (typeof name === "string" && dial.images[name]) || null,
+    image(name) {
+      if (typeof name !== 'string' || !Object.hasOwn(dial.images, name)) return null;
+      const url = dial.images[name];
+      if (typeof url !== 'string') return null;
+      // Both built-in layouts and dial-field bindings use this as img.src. Only
+      // reconstruct the raster data URLs emitted by the host, never arbitrary URLs.
+      const match = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+      if (!match || match[2].length % 4 !== 0) return null;
+      return `data:image/${match[1]};base64,${match[2]}`;
+    },
     notify: (title, body = "") => call("notify", { title: String(title), body: String(body) }),
     open: (url) => call("open", { url: String(url) }),
   };

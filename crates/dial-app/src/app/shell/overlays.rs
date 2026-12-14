@@ -33,6 +33,56 @@ use crate::ui::status::Phase;
 use crate::ui::theme::ThemeManager;
 use anyhow::Result;
 use crossterm::event::Event;
+use std::io::{self, BufRead, IsTerminal, Write};
+
+// OAuth URLs and device codes belong on the interactive display, not stderr
+// (which can be redirected even while the TUI is running).
+struct CookedUi<W>(W);
+
+impl<W: IsTerminal> CookedUi<W> {
+    fn new(output: W) -> Result<Self> {
+        anyhow::ensure!(output.is_terminal(), "Sign-in requires a terminal display");
+        Ok(Self(output))
+    }
+}
+
+impl<W: Send + Sync> crate::llm::oauth::Interaction for CookedUi<W>
+where
+    for<'a> &'a W: Write,
+{
+    fn auth(&self, url: &str, instructions: Option<&str>) {
+        let mut display = &self.0;
+        if let Some(instructions) = instructions {
+            let _ = writeln!(display, "{instructions}");
+        }
+        let _ = writeln!(display, "Open: {url}");
+    }
+
+    fn progress(&self, message: &str) {
+        let _ = writeln!(&self.0, "{message}");
+    }
+
+    fn prompt(
+        &self,
+        message: &str,
+        placeholder: Option<&str>,
+        allow_empty: bool,
+    ) -> Result<String> {
+        let mut display = &self.0;
+        match placeholder {
+            Some(hint) => write!(display, "{message} [{hint}]: ")?,
+            None => write!(display, "{message}: ")?,
+        }
+        display.flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        let trimmed = line.trim().to_owned();
+        if trimmed.is_empty() && !allow_empty {
+            anyhow::bail!("input cannot be empty");
+        }
+        Ok(trimmed)
+    }
+}
 
 /// History controls share their command translation across idle and busy panels.
 fn history_command(action: &str) -> Option<String> {
@@ -714,39 +764,7 @@ impl Shell {
                 let dir = app.layout.user_dir.clone();
                 let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let login_result = self.term.suspend(|| {
-                    struct CookedUi;
-                    impl crate::llm::oauth::Interaction for CookedUi {
-                        fn auth(&self, url: &str, instructions: Option<&str>) {
-                            if let Some(instructions) = instructions {
-                                eprintln!("{instructions}");
-                            }
-                            eprintln!("Open: {url}");
-                        }
-                        fn progress(&self, message: &str) {
-                            eprintln!("{message}");
-                        }
-                        fn prompt(
-                            &self,
-                            message: &str,
-                            placeholder: Option<&str>,
-                            allow_empty: bool,
-                        ) -> anyhow::Result<String> {
-                            use std::io::{self, BufRead, Write};
-                            match placeholder {
-                                Some(hint) => eprint!("{message} [{hint}]: "),
-                                None => eprint!("{message}: "),
-                            }
-                            let _ = io::stderr().flush();
-                            let mut line = String::new();
-                            io::stdin().lock().read_line(&mut line)?;
-                            let trimmed = line.trim().to_owned();
-                            if trimmed.is_empty() && !allow_empty {
-                                anyhow::bail!("input cannot be empty");
-                            }
-                            Ok(trimmed)
-                        }
-                    }
-                    let ui = CookedUi;
+                    let ui = CookedUi::new(io::stdout())?;
                     crate::llm::oauth::login(&dir, &flow_id, &ui, cancel)
                 })?;
                 match login_result {

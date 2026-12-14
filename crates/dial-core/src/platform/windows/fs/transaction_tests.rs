@@ -90,6 +90,30 @@ fn private_beneath_creation_installs_acl_on_created_handle() {
 }
 
 #[test]
+fn ace_parsing_stays_within_each_declared_entry() {
+    // Allow S-1-1-0, followed by four bytes of application data.
+    let sid = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    let mut ace = [0_u8; 24];
+    ace[2] = 24;
+    ace[8..20].copy_from_slice(&sid);
+    assert!(user_only_aces(&ace, 1, &sid, true));
+    assert!(!user_only_aces(&ace, 2, &sid, false));
+    for end in 0..ace.len() {
+        assert!(!user_only_aces(&ace[..end], 1, &sid, false), "end={end}");
+    }
+    for size in [0, 2, 8, 16, 20, 23, 28] {
+        ace[2] = size;
+        assert!(!user_only_aces(&ace, 1, &sid, false), "size={size}");
+    }
+    // A valid deny header in the next entry must not complete the first entry's SID.
+    let mut overlapping_sid = sid;
+    overlapping_sid[8..].copy_from_slice(&[1, 0, 8, 0]);
+    ace[2] = 16;
+    ace[8..20].copy_from_slice(&overlapping_sid);
+    assert!(!user_only_aces(&ace, 2, &overlapping_sid, false));
+}
+
+#[test]
 fn credential_requires_one_allow_ace_for_the_current_user() {
     let base = tempfile::tempdir().unwrap();
     let root = open_dir_nofollow_write(base.path()).unwrap();
