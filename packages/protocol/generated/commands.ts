@@ -1754,8 +1754,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   },
   {
     "name": "shake",
-    "usage": "[elide|images|thinking]",
-    "description": "drop heavy content (tool results, images, reasoning) from context",
+    "usage": "[elide]",
+    "description": "elide archived tool results from context",
     "category": "modes",
     "aliases": [],
     "during_turn": "after_turn",
@@ -1764,9 +1764,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "everyday": false,
     "expert_workflow": false,
     "subcommands": [
-      "elide",
-      "images",
-      "thinking"
+      "elide"
     ]
   },
   {
