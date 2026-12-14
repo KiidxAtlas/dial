@@ -576,6 +576,8 @@ pub(in crate::app) struct Live {
     pub wake_word: bool,
     /// One line: the tool running, "Thinking…", "Writing…".
     pub activity: Option<String>,
+    #[serde(skip)]
+    pub(super) tool_running: bool,
     /// The answer text streamed so far in this turn.
     pub partial: Option<String>,
     /// The latest recognized utterance while voice mode is active, separate from the reply.
@@ -818,6 +820,7 @@ impl Live {
             working,
             reading: false,
             activity,
+            tool_running: running_tool.is_some(),
             partial,
             transcript,
             accepted_voice_images: model.accepted_voice_images.clone(),

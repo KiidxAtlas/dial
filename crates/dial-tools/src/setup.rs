@@ -74,6 +74,7 @@ pub fn ensure_runtime_with(
         cfg!(target_os = "macos") && cfg!(target_arch = "aarch64"),
         "the Python MLX runtime (for MLX models, training and steering) requires macOS on Apple Silicon; GGUF models run on llama.cpp and need no runtime install. Use /providers to configure a hosted or OpenAI-compatible provider"
     );
+    progress("Preparing the local MLX runtime…");
     let dir = crate::config::paths::python_dir(&layout.user_dir);
     crate::platform::atomic::private_dir(&dir)?;
     settings_store::write_private(&dir.join("dial_worker.py"), WORKER.as_bytes())?;
@@ -82,7 +83,7 @@ pub fn ensure_runtime_with(
     settings_store::write_private(&dir.join("dial_steering.py"), STEERING.as_bytes())?;
     settings_store::write_private(&dir.join("dial_weights.py"), WEIGHTS.as_bytes())?;
     write_runtime_manifest(&dir)?;
-    let env = deps::Env::current(&layout.user_dir);
+    let env = deps::Env::for_layout(layout);
     let uv_recipe = deps::recipe("uv").expect("registered uv");
     let uv = match deps::locate(uv_recipe, &env) {
         Some(path) => path,
@@ -92,6 +93,7 @@ pub fn ensure_runtime_with(
                 .context("installing uv before setting up the MLX runtime")?
         }
     };
+    progress("Installing locked MLX dependencies with uv…");
     let mut command = std::process::Command::new(uv);
     command
         .args(["sync", "--locked", "--no-dev", "--project"])
@@ -116,6 +118,7 @@ pub fn ensure_runtime_with(
         "{}",
         output.failure("installing local MLX runtime", timeout)
     );
+    progress("Checking the installed Python interpreter…");
     ensure!(
         dir.join(".venv/bin/python").is_file(),
         "MLX installation did not produce a Python interpreter"
@@ -159,6 +162,14 @@ pub fn run(
     model: Option<&str>,
     capabilities: impl Fn(&Config) -> Result<serde_json::Value>,
 ) -> Result<()> {
+    let prepare_runtime = || {
+        ensure_runtime_with(layout, &AtomicBool::new(false), &|line| {
+            if !line.trim().is_empty() {
+                eprintln!("{}", line.trim_end());
+            }
+        })
+        .context("MLX runtime setup failed; retry with `dial setup` after resolving the error")
+    };
     let prepare = |config: &Config| {
         use crate::llm::{
             catalog, download,
@@ -170,11 +181,13 @@ pub fn run(
                 if !std::path::Path::new(&config.model).exists()
                     && download::is_repo_id(&config.model) =>
             {
-                let mut python = download::hub_python(&layout.user_dir, &config.python);
+                let env = deps::Env::for_layout(layout);
+                let mut python =
+                    download::hub_python_in(&layout.user_dir, &config.python, &env.path);
                 if !python.is_file() {
                     python = deps::run::install_with_requirements(
                         download::HUB_HELPER,
-                        &deps::Env::current(&layout.user_dir),
+                        &env,
                         &AtomicBool::new(false),
                         &mut |line| eprintln!("{line}"),
                     )?;
@@ -191,8 +204,7 @@ pub fn run(
             Err(error) => return Err(error),
         };
         if local_format::detect(std::path::Path::new(&resolved)) != Some(LocalFormat::Gguf) {
-            eprintln!("preparing local MLX runtime…");
-            ensure_runtime(layout)?;
+            prepare_runtime()?;
         }
         capabilities(config)
     };
@@ -202,7 +214,7 @@ pub fn run(
     } else {
         let config = settings_store::load_config(layout, &toml::Table::new())?;
         if config.model.trim().is_empty() || !config.runs_dial_mlx() {
-            ensure_runtime(layout)?;
+            prepare_runtime()?;
             eprintln!(
                 "MLX environment ready. Run dial and select a model, or dial setup --model <mlx-model-id>."
             );

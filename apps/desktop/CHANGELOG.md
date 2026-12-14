@@ -8,6 +8,12 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-13
+
+- Companion distinguishes an unknown worker status from a stall, checks background work and child agents, and drops outdated stall alerts.
+- Follow app, engine, model, runtime, integration and guest setup progress. Transfers with known totals show percentages, and finishing a download is distinguished from installing it.
+- Desktop 0.4.10 no longer shows the 0.4.9 onboarding in chat or **Settings → Updates**.
+
 ## [0.4.9] - 2026-12-12
 
 - Select All no longer selects the entire window from a chat, avoiding freezes in long conversations.
@@ -384,7 +390,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.9...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.10...main
+[0.4.10]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.10
 [0.4.9]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.9
 [0.4.8]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.8
 [0.4.7]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.7

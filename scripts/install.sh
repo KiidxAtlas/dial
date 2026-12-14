@@ -41,6 +41,7 @@ esac
 
 # Authenticated GitHub CLI also supports private releases without exposing tokens
 # in command arguments, logs, or URLs. Public releases retain the curl path.
+echo "Preparing to install Dial CLI for $target..." >&2
 use_gh=false
 if command -v gh >/dev/null 2>&1 && gh auth status --hostname github.com >/dev/null 2>&1; then
     use_gh=true
@@ -118,6 +119,7 @@ fi
 version=${1:-latest}
 repository=https://github.com/KiidxAtlas/dial
 if [ "$version" = latest ]; then
+    echo "Checking the latest Dial CLI release..." >&2
     if [ "$use_gh" = true ]; then
         version=$(gh release view --repo KiidxAtlas/dial --json tagName --jq .tagName)
     elif [ "$http_tool" = curl ]; then
@@ -156,6 +158,17 @@ trap 'exit 143' TERM
 
 # fetch ASSET: download one release asset into the scratch directory; non-zero when unavailable.
 fetch() {
+    echo "Downloading $1..." >&2
+    # Keep optional signature probes quiet and never log private redirect URLs.
+    if [ "$1" = "$archive" ] && [ -t 2 ]; then
+        if [ "$http_tool" = curl ]; then
+            curl --fail --progress-bar --location --retry 2 "$base/$1" --output "$scratch/$1"
+            return $?
+        elif [ "$http_tool" = wget ] && wget --help 2>&1 | grep -q -e '--show-progress'; then
+            wget -q --show-progress --https-only --tries=2 -O "$scratch/$1" "$base/$1"
+            return $?
+        fi
+    fi
     if [ "$use_gh" = true ]; then
         gh release download "$version" --repo KiidxAtlas/dial --dir "$scratch" --pattern "$1" >/dev/null 2>&1
     elif [ "$http_tool" = curl ]; then
@@ -165,7 +178,7 @@ fetch() {
     fi
 }
 for asset in "$archive" SHA256SUMS; do
-    fetch "$asset" || { echo "Could not download release asset $asset" >&2; exit 1; }
+    fetch "$asset" || { echo "Could not download release asset $asset; check your connection and release access, then retry." >&2; exit 1; }
 done
 # SHA256SUMS.sshsig exists only for releases that publish the OpenSSH signature; without it,
 # fall back to SHA256SUMS.sig with OpenSSL or Python.
@@ -240,6 +253,7 @@ if [ "$actual" != "$expected" ]; then
     exit 1
 fi
 
+echo "Unpacking and installing Dial CLI $version..." >&2
 tar -xzf "$scratch/$archive" -C "$scratch" "$package/dial"
 if [ ! -f "$scratch/$package/dial" ] || [ -L "$scratch/$package/dial" ]; then
     echo 'Release archive did not contain a regular Dial binary.' >&2

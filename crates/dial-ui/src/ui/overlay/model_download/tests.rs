@@ -274,6 +274,26 @@ fn discovered_embedding_models_lead_the_shelf_and_enter_assigns_them() {
 }
 
 #[test]
+fn duplicate_confirm_preserves_live_transfer_and_cancellation_takes_priority() {
+    let mut group = selection_pane(vec![]);
+    let (cancel, _done) = group.fake_download("org/transfer");
+    let Some(Task::Download(download)) = &mut group.task else {
+        unreachable!()
+    };
+    download.expected = 2048;
+    download.last = "weights: 55%".into();
+    group.confirm();
+    let status = group.status_text();
+    assert!(
+        status.contains("55%") && status.contains("selected"),
+        "{status}"
+    );
+    group.escape();
+    assert!(cancel.load(Ordering::SeqCst));
+    assert!(!group.status_text().contains("55%"));
+}
+
+#[test]
 fn escape_cancels_a_running_download_before_it_closes_the_panel() {
     let keys = Keymap::defaults();
     let mut group = ModelDownloads::fixed(dashboard(vec![row("a")]));
@@ -311,6 +331,12 @@ fn a_finished_download_asks_for_a_rescan_once() {
     let (_cancel, done) = group.fake_download("org/model");
     done.send(Ok("/no/such/path".to_owned())).unwrap();
     group.poll();
+    assert!(
+        !group.status_text().contains("Enter"),
+        "{}",
+        group.status_text()
+    );
+    assert_eq!(group.focus, Focus::Query);
     assert!(group.take_rescan());
     assert!(!group.take_rescan());
 }
@@ -581,6 +607,7 @@ fn missing_gguf_client_opens_setup_review_instead_of_downloading() {
         layout,
         settings: Settings::from_config(&Default::default()),
         python: home.path().join("missing"),
+        program_dirs: Vec::new(),
     });
     group.finish_inspect("org/gguf".into(), Family::Gguf, &[("q4.gguf".into(), 2048)]);
     assert_eq!(

@@ -316,8 +316,6 @@ struct DelegatedRunner {
     step: Option<String>,
     /// The approval or question the live session waits on, with what it asks.
     waiting: Option<String>,
-    /// The journal write already counted as activity: modification time and bytes written.
-    journal_seen: Option<(std::time::SystemTime, u64)>,
     stall_check: Option<std::time::Instant>,
     /// When the job was reported idle; any activity after this returns it to running.
     stalled_at: Option<std::time::Instant>,
@@ -549,7 +547,7 @@ const DELEGATION_START_UNCONFIRMED: &str =
 const DELEGATION_STARTED_LATE: &str = "The delegated turn started after the startup check.";
 /// Without an engine message, journal write or final reply for this long, a job is reported idle.
 const DELEGATION_STALL: std::time::Duration = std::time::Duration::from_secs(180);
-/// How often an idle-flagged job's journal is checked again for renewed activity.
+/// Poll detached journals and outstanding waits even without engine traffic.
 const DELEGATION_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
 const DELEGATION_IDLE: &str =
     "No engine messages, journal writes or final reply for 3 minutes after the prompt was accepted";
@@ -793,7 +791,7 @@ impl Chat {
             .or_else(|| runner.and_then(|runner| runner.session_id.clone()));
         let journal = session
             .as_deref()
-            .map(|id| self.journals.observe(id))
+            .map(|id| self.journals.latest(id))
             .unwrap_or_default();
         liveness::liveness(activity_at, step, waiting, journal)
     }
@@ -1274,6 +1272,15 @@ impl Chat {
                 Idle if tab.id == active_id => "open on screen (idle)".to_owned(),
                 Idle => "idle".to_owned(),
             };
+            if matches!(activity, Running | Idle | Unknown)
+                && board.as_ref().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.session_id.as_deref() == Some(sid) && item.state == "idle")
+                })
+            {
+                status = "stalled".into();
+            }
             // A completed or idle turn does not imply its background commands exited.
             if let Some(sample) = tab.work_summary(std::time::Instant::now()) {
                 status.push_str(&sample);
@@ -1508,6 +1515,7 @@ impl Chat {
             let result =
                 runner.advance_launch(tab, host, facts.snapshot.user_turns != 0, &mut outcome);
             if !was_accepted && runner.accepted() {
+                runner.touch(std::time::Instant::now());
                 updates.push((runner.delegation_id, runner.session_id.clone(), None, false));
             }
             match result {
@@ -1583,8 +1591,20 @@ impl Chat {
                 }
                 Ok(true) => {}
             }
+            if matches!(tab.model.connection(), Connection::Live { .. }) {
+                tab.sample_work(std::time::Instant::now());
+            }
             let live = self.journals.current_tab(tab);
             let observation = facts.resolve(live, outcome.filter(|_| disconnected.is_none()));
+            if (live.is_none() || disconnected.is_some()) && observation.is_none() {
+                updates.push((
+                    runner.delegation_id,
+                    None,
+                    Some(("unknown".into(), disconnected)),
+                    true,
+                ));
+                continue;
+            }
             if let Some(observed) = &observation {
                 if let Some(turn) = &observed.turn {
                     turns.insert(runner.delegation_id, turn.clone());
@@ -1604,6 +1624,7 @@ impl Chat {
                 }
                 if matches!(observed.state, "done" | "failed" | "cancelled")
                     || disconnected.is_some()
+                    || live.is_none()
                     || (observed.state == "needs_answer"
                         && !tab.model.conversation.turn_running()
                         && tab.model.conversation.question().is_none())
@@ -1620,24 +1641,10 @@ impl Chat {
                     continue;
                 }
             }
-            runner.step =
-                session::Live::of(&tab.model, tab.model.conversation.turn_running()).activity;
-            // Any journal or sidecar write after launch is activity, even when no stream event
-            // arrived. A write within the same timestamp still grows the files.
-            if let Some(written) = facts.modified {
-                let seen = (written, facts.written);
-                if runner.journal_seen != Some(seen) {
-                    let instant = std::time::Instant::now();
-                    let at = match runner.journal_seen {
-                        // Same timestamp but more bytes: it wrote since the last look.
-                        Some((before, _)) if written <= before => instant,
-                        _ => liveness::instant_of(written, instant),
-                    };
-                    if at > runner.since {
-                        runner.touch(at);
-                    }
-                }
-                runner.journal_seen = Some(seen);
+            let progress = session::Live::of(&tab.model, tab.model.conversation.turn_running());
+            runner.step = progress.activity;
+            if let Some((at, _)) = facts.activity {
+                runner.last_activity = runner.last_activity.max(Some(at));
             }
             let previous_waiting = runner.waiting.take();
             if let Some(observed) =
@@ -1655,6 +1662,11 @@ impl Chat {
                 }
                 runner.stalled_at = None;
                 runner.last_activity = None;
+                let instant = std::time::Instant::now();
+                if runner.stall_check.is_none_or(|check| instant >= check) {
+                    runner.stall_check = Some(instant + DELEGATION_RECHECK);
+                    (host.wake_at)(now() + DELEGATION_RECHECK.as_secs());
+                }
                 continue;
             } else if runner.last_state != "running" && runner.stalled_at.is_none() {
                 runner.last_state = "running".into();
@@ -1666,12 +1678,19 @@ impl Chat {
                 ));
             }
             let instant = std::time::Instant::now();
+            if live.is_some_and(|tab| progress.tool_running || facts.active(tab, instant))
+                || facts.partial
+            {
+                // Positive work protects a quiet turn. Do not report a probe's
+                // receipt time as a journal write or stream event.
+                runner.last_activity = Some(instant);
+            }
             if let Some(stalled_at) = runner.stalled_at {
                 if runner.last_activity.is_none_or(|at| at <= stalled_at) {
                     // Keep watching the journal: a quiet but busy job can still come back.
                     if runner.stall_check.is_none_or(|check| instant >= check) {
-                        runner.stall_check = Some(instant + DELEGATION_RECHECK);
-                        (host.wake_at)(now() + DELEGATION_RECHECK.as_secs());
+                        runner.stall_check = Some(instant + Tab::WORK_INTERVAL);
+                        (host.wake_at)(now() + Tab::WORK_INTERVAL.as_secs());
                     }
                     continue;
                 }
@@ -1685,19 +1704,20 @@ impl Chat {
                     false,
                 ));
             }
-            // An accepted turn can stall even while the engine still says it is busy. Any engine
-            // message or journal write for the session resets this clock.
+            // A busy flag alone cannot keep an accepted turn alive.
             let last = *runner.last_activity.get_or_insert(instant);
             let deadline = last + DELEGATION_STALL;
             if instant < deadline {
                 if runner.stall_check.is_none_or(|check| instant >= check) {
-                    runner.stall_check = Some(deadline);
-                    (host.wake_at)(now() + deadline.duration_since(instant).as_secs() + 1);
+                    let check = deadline.min(instant + Tab::WORK_INTERVAL);
+                    runner.stall_check = Some(check);
+                    (host.wake_at)(now() + check.duration_since(instant).as_secs());
                 }
                 continue;
             }
             runner.stalled_at = Some(instant);
-            runner.stall_check = None;
+            runner.stall_check = Some(instant + Tab::WORK_INTERVAL);
+            (host.wake_at)(now() + Tab::WORK_INTERVAL.as_secs());
             runner.last_state = "idle".into();
             updates.push((
                 runner.delegation_id,
@@ -1747,8 +1767,19 @@ impl Chat {
             }
         }
         if !finished_ids.is_empty() {
+            for runner in &self.delegations {
+                if finished_ids.contains(&runner.delegation_id)
+                    && let Some(id) = &runner.session_id
+                {
+                    self.journals.detach(id);
+                }
+            }
             self.delegations
                 .retain(|r| !finished_ids.contains(&r.delegation_id));
+            // The retired runner may be the last source of wake-ups. Hand
+            // observation to the journal now, even on a silent disconnect.
+            self.recheck_detached_delegations_at = None;
+            self.reconcile_delegation_journals(tabs, host);
         }
         while host.allow_work
             && self
@@ -1788,7 +1819,6 @@ impl Chat {
                 activity_at: None,
                 step: None,
                 waiting: None,
-                journal_seen: None,
                 stall_check: None,
                 stalled_at: None,
             });
@@ -1818,11 +1848,20 @@ impl Chat {
             {
                 continue;
             }
-            let tab = row
-                .session_id
-                .as_deref()
-                .and_then(|id| tabs.iter().find(|tab| tab.session() == Some(id)));
-            if tab.is_none() && !poll && !delivering {
+            let tab = row.session_id.as_deref().and_then(|id| {
+                tabs.iter()
+                    .filter(|tab| tab.session() == Some(id))
+                    .max_by_key(|tab| {
+                        (
+                            matches!(
+                                tab.model.connection(),
+                                crate::model::Connection::Live { .. }
+                            ),
+                            tab.protects_work(),
+                        )
+                    })
+            });
+            if tab.is_none() && !poll && !delivering && row.state != "idle" {
                 continue;
             }
             let terminal = matches!(row.state.as_str(), "done" | "failed" | "cancelled");
@@ -1834,12 +1873,7 @@ impl Chat {
                 .as_deref()
                 .map(|id| self.journals.observe(id))
                 .unwrap_or_default();
-            let age = ts.saturating_sub(
-                journal
-                    .modified
-                    .and_then(liveness::unix_seconds)
-                    .unwrap_or(row.updated_at.max(0) as u64),
-            );
+            let startup_age = ts.saturating_sub(row.updated_at.max(0) as u64);
             let tab = tab.and_then(|tab| self.journals.current_tab(tab));
             // A truncated/restored journal may precede the admission already seen
             // live. A different head must prove that it followed that run.
@@ -1887,43 +1921,57 @@ impl Chat {
                 recheck = true;
                 continue;
             }
-            let (state, detail) = if let Some(ref observed) = observation {
-                // A closed tab does not retract a settled run. Preserve its original
-                // report when attaching an id to a pre-migration terminal row.
-                if terminal
-                    && !changed
-                    && (observed.state == row.state
-                        || (observed.state == "unknown" && !journal.partial))
-                {
-                    (row.state.as_str(), row.summary.as_deref())
+            // Same-turn terminal receipts survive a disconnect, partial append
+            // or stale busy snapshot. A new request can precede its run id.
+            // A refused first send can still look busy until the tab drains
+            // its response. It cannot be a continuation of an admitted turn.
+            let new_request = started
+                && tab.is_some_and(|tab| {
+                    matches!(
+                        tab.activity_state(),
+                        crate::tabs::ActivityState::Queued | crate::tabs::ActivityState::Running
+                    ) && tab.model.conversation.turn_run_id().is_none()
+                });
+            if observation.is_some()
+                && let Some(session) = &row.session_id
+            {
+                self.journals.detach(session);
+            }
+            let (state, detail) = if terminal && !changed && !new_request {
+                (row.state.as_str(), row.summary.as_deref())
+            } else if let Some(ref observed) = observation {
+                let detail = if observed.state == "running" && row.state == "idle" && !changed {
+                    Some(DELEGATION_RESUMED)
+                } else if observed.state == "running" && row.state == "running" && !changed {
+                    row.summary.as_deref()
                 } else {
-                    (observed.state, observed.detail.as_deref())
-                }
-            } else if !started && row.state == "running" && age >= DELEGATION_STARTUP.as_secs() {
+                    observed.detail.as_deref()
+                };
+                (observed.state, detail)
+            } else if !started
+                && row.state == "running"
+                && startup_age >= DELEGATION_STARTUP.as_secs()
+            {
                 ("unknown", Some(NO_DELEGATION_FIRST_TURN))
             } else if started
-                && (changed
-                    || row.state == "running"
-                    || (row.state == "unknown" && row.started_at.is_none()))
+                && (changed || matches!(row.state.as_str(), "running" | "idle" | "unknown"))
             {
-                if age >= DELEGATION_STALL.as_secs() {
-                    (
-                        "idle",
-                        Some(
-                            "Desktop lost its live connection and the journal has no recent activity or final report.",
-                        ),
+                let state = row.session_id.as_deref().map_or("unknown", |session| {
+                    self.journals.detached_state(
+                        session,
+                        std::time::Instant::now(),
+                        std::time::SystemTime::now(),
                     )
-                } else {
-                    ("running", None)
-                }
-            } else if matches!(row.state.as_str(), "idle" | "unknown")
-                && started
-                && journal
-                    .modified
-                    .and_then(liveness::unix_seconds)
-                    .is_some_and(|written| written > row.updated_at.max(0) as u64)
-            {
-                ("running", Some(DELEGATION_RESUMED))
+                });
+                let detail = match state {
+                    "idle" => Some(
+                        "No activity in the observed session journal for 3 minutes; no final report.",
+                    ),
+                    "running" if row.state == "idle" && !changed => Some(DELEGATION_RESUMED),
+                    _ if state == row.state && !changed => row.summary.as_deref(),
+                    _ => None,
+                };
+                (state, detail)
             } else {
                 continue;
             };
@@ -3816,10 +3864,23 @@ impl Chat {
             .find(|runner| runner.tab == tab.id)
         {
             runner.observe_launch(update);
-            // The overview's own read-only probes are not evidence of worker progress.
+            // Only worker traffic is activity, not disconnects, status probes
+            // or messages from a reused tab's previous session.
             if let crate::engine::Update::Message(message) = update
-                && !matches!(message, dial_client::Message::Response { method, .. }
-                    if matches!(method.as_str(), "task_status" | "list_jobs"))
+                && match message {
+                    dial_client::Message::Event(event) => {
+                        event
+                            .session_id()
+                            .zip(runner.session_id.as_deref())
+                            .is_none_or(|(id, expected)| id == expected)
+                            && event.body["run_id"]
+                                .as_str()
+                                .zip(tab.model.conversation.turn_run_id())
+                                .is_none_or(|(id, current)| id == current)
+                    }
+                    dial_client::Message::Response { method, .. } => method == "send",
+                    _ => false,
+                }
             {
                 runner.touch(std::time::Instant::now());
             }
@@ -5545,7 +5606,6 @@ done
             activity_at: None,
             step: None,
             waiting: None,
-            journal_seen: None,
             stalled_at: None,
         };
         let delegations = vec![

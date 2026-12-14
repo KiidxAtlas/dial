@@ -55,7 +55,7 @@ pub(super) fn run_command(
     }
     match parts.as_slice() {
         [] => {
-            let env = Env::current(&app.layout.user_dir);
+            let env = Env::for_layout(&app.layout);
             let choices = if name == "doctor" {
                 let config = match app.reload() {
                     Ok(config) => config,
@@ -123,7 +123,7 @@ pub(super) fn run_live(
         vision_command(shell, app, &parts);
         return Some(Ok(Step::Done));
     }
-    let env = Env::current(&app.layout.user_dir);
+    let env = Env::for_layout(&app.layout);
     match parts.as_slice() {
         ["choose", "verify-model"] if shell.status.busy() => {
             return Some(shell.verify_selected_model(app, None).map(|()| Step::Done));
@@ -184,21 +184,28 @@ fn runtime_update_command(shell: &mut Shell, app: &App, action: UpdateAction<'_>
             if let Some(report) = shell.take_runtime_update_report() {
                 shell.note("Runtime updates", report);
             } else {
-                spawn_job_streaming(shell, "Runtime updates", move |cancel, _| {
-                    deps::updates::check(&env, &cancel).map(|report| report.text())
+                spawn_job_streaming(shell, "Runtime updates", move |cancel, progress| {
+                    deps::updates::check_with_progress(&env, &cancel, progress)
+                        .map(|report| report.text())
                 });
             }
         }
         UpdateAction::Preview(id) => {
             let id = id.to_owned();
-            spawn_job_streaming(shell, "Runtime updates", move |_, _| {
+            spawn_job_streaming(shell, "Runtime updates", move |_, progress| {
+                progress(&format!("Checking available updates for {id}…"));
                 deps::updates::preview(&id, &env)
             });
         }
         UpdateAction::Apply(id) => {
             let id = id.to_owned();
             spawn_job_streaming(shell, "Runtime updates", move |cancel, progress| {
-                deps::updates::update(&id, &env, &cancel, progress)
+                progress(&format!("Rechecking the reviewed update for {id}…"));
+                deps::updates::update(&id, &env, &cancel, progress).map_err(|error| {
+                    error.context(format!(
+                        "Review again with /setup update {id} before retrying"
+                    ))
+                })
             });
         }
     }
@@ -466,7 +473,7 @@ fn guided_command(
     match *id {
         "presets" => return presets::command(shell, app, agent, &[]),
         "local-model" => {
-            let env = Env::current(&app.layout.user_dir);
+            let env = Env::for_layout(&app.layout);
             let config = app.reload()?;
             let discovery = shell.catalog.get();
             return shell.open(
@@ -506,7 +513,7 @@ fn guided_command(
     if let Some(backend) = id.strip_prefix("memory:") {
         return set_memory_backend(shell, app, agent, backend);
     }
-    let env = Env::current(&app.layout.user_dir);
+    let env = Env::for_layout(&app.layout);
     let preview = match review_plan(id, &env) {
         Ok(preview) => preview,
         Err(message) => {
@@ -539,7 +546,7 @@ fn guided_command(
 }
 
 fn start(shell: &mut Shell, app: &App, id: &str) {
-    let env = Env::current(&app.layout.user_dir);
+    let env = Env::for_layout(&app.layout);
     let Some(target) = recipe(id) else {
         shell.note(TITLE, format!("Unknown capability `{id}`."));
         return;
@@ -551,7 +558,8 @@ fn start(shell: &mut Shell, app: &App, id: &str) {
     let layout = app.layout.clone();
     let id = id.to_owned();
     spawn_job_streaming(shell, "Setup", move |cancel: Arc<AtomicBool>, progress| {
-        let done = run::install_and_save(&layout, &id, &cancel, progress)?;
+        let done = run::install_and_save(&layout, &id, &cancel, progress)
+            .map_err(|error| error.context(format!("Review with /setup {id} before retrying")))?;
         Ok(format!("Set up and saved:\n{}", done.join("\n")))
     });
 }

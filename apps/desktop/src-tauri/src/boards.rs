@@ -33,6 +33,16 @@ pub struct Board {
     hint: Option<&'static str>,
 }
 
+impl Board {
+    // Port names can be recycled while the uploader has the console disconnected.
+    fn same_device(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.transport == other.transport
+            && self.usb_id == other.usb_id
+            && self.serial_number == other.serial_number
+    }
+}
+
 // Model-specific USB IDs come from Arduino's boards.txt and CircuitPython's board
 // mpconfigboard.mk files. The picker reads the same catalog for names and wiring.
 #[derive(serde::Deserialize)]
@@ -268,19 +278,28 @@ fn builder(
         .timeout(Duration::from_millis(100)))
 }
 
-fn open_port(path: &str, baud: u32, framing: &Framing) -> Result<Box<dyn SerialPort>, String> {
+fn open_port(
+    path: &str,
+    baud: u32,
+    framing: &Framing,
+    expected: Option<&Board>,
+) -> Result<(Box<dyn SerialPort>, Board), String> {
     let builder = builder(path, baud, framing)?;
     if live_path().as_deref() == Some(path) {
         return Err("The live console is using this port. Disconnect it first.".into());
     }
-    if !inventory()?.iter().any(|b| b.path == path) {
-        return Err("Serial port is no longer connected".into());
-    }
     // A console that just closed may hold the port for one more read timeout.
     let mut tries = 0;
     loop {
+        let device = inventory()?
+            .into_iter()
+            .find(|b| b.path == path)
+            .ok_or("Serial port is no longer connected")?;
+        if expected.is_some_and(|original| !original.same_device(&device)) {
+            return Err("A different device is using this serial port".into());
+        }
         match builder.clone().open() {
-            Ok(port) => return Ok(port),
+            Ok(port) => return Ok((port, device)),
             Err(_) if tries < 3 => tries += 1,
             Err(e) => return Err(format!("Could not open port: {e}")),
         }
@@ -298,7 +317,7 @@ pub async fn board_capture(
     crate::app::main_only(&webview, "capture serial output")?;
     tauri::async_runtime::spawn_blocking(move || {
         let payload = line.map(SerialLine::encode).transpose()?;
-        let mut port = open_port(&path, baud, &Framing::default())?;
+        let (mut port, _) = open_port(&path, baud, &Framing::default(), None)?;
         if let Some(bytes) = payload {
             port.write_all(&bytes)
                 .map_err(|e| format!("Serial write failed (possibly partially sent): {e}"))?;
@@ -367,7 +386,7 @@ impl Log {
 /// The one open live console. Capture and send refuse its port while it is open.
 struct Live {
     id: u32,
-    path: String,
+    device: Board,
     baud: u32,
     framing: Framing,
     writer: Box<dyn SerialPort>,
@@ -382,11 +401,13 @@ fn live() -> std::sync::MutexGuard<'static, Option<Live>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 fn live_path() -> Option<String> {
-    live().as_ref().map(|l| l.path.clone())
+    live().as_ref().map(|l| l.device.path.clone())
 }
 /// The open console: its id, port and baud rate.
 fn live_info() -> Option<(u32, String, u32)> {
-    live().as_ref().map(|l| (l.id, l.path.clone(), l.baud))
+    live()
+        .as_ref()
+        .map(|l| (l.id, l.device.path.clone(), l.baud))
 }
 /// Console `id`'s output from `offset` on, and the offset just past it.
 fn log_since(id: u32, offset: u64) -> Result<(Vec<u8>, u64), String> {
@@ -427,9 +448,10 @@ fn connect_locked(
     path: String,
     baud: u32,
     framing: Framing,
+    expected: Option<&Board>,
 ) -> Result<u32, String> {
     disconnect(None);
-    let mut reader = open_port(&path, baud, &framing)?;
+    let (mut reader, device) = open_port(&path, baud, &framing, expected)?;
     let writer = reader
         .try_clone()
         .map_err(|e| format!("Could not open port for writing: {e}"))?;
@@ -438,7 +460,7 @@ fn connect_locked(
     let log = Arc::new(Mutex::new(Log::default()));
     let prev = live().replace(Live {
         id,
-        path: path.clone(),
+        device,
         baud,
         framing,
         writer,
@@ -478,7 +500,7 @@ fn connect_locked(
 
 fn connect(app: &AppHandle, path: String, baud: u32, framing: Framing) -> Result<u32, String> {
     let _guard = CONNECT.lock().unwrap_or_else(PoisonError::into_inner);
-    connect_locked(app, path, baud, framing)
+    connect_locked(app, path, baud, framing, None)
 }
 
 #[tauri::command]
@@ -535,22 +557,30 @@ fn disconnect(id: Option<u32>) {
 }
 
 /// Close the console so another program can use its port, keeping what `resume` needs.
-fn suspend() -> Option<(String, u32, Framing)> {
-    let held = live()
-        .as_ref()
-        .map(|l| (l.path.clone(), l.baud, l.framing.clone()))?;
-    disconnect(None);
+fn suspend() -> Option<(Board, u32, Framing)> {
+    let _guard = CONNECT.lock().unwrap_or_else(PoisonError::into_inner);
+    let console = live().take()?;
+    console.stop.store(true, Ordering::Relaxed);
+    drop(console.writer);
     // The reader lets go of the port within one read timeout.
     std::thread::sleep(Duration::from_millis(300));
-    Some(held)
+    Some((console.device, console.baud, console.framing))
 }
 
 /// Reopen a suspended console, waiting for a board that restarts after flashing to come back.
-fn resume(app: &AppHandle, (path, baud, framing): (String, u32, Framing)) {
+fn resume(app: &AppHandle, (device, baud, framing): (Board, u32, Framing)) {
     for _ in 0..40 {
         let connected = {
             let _guard = CONNECT.lock().unwrap_or_else(PoisonError::into_inner);
-            live().is_some() || connect_locked(app, path.clone(), baud, framing.clone()).is_ok()
+            live().is_some()
+                || connect_locked(
+                    app,
+                    device.path.clone(),
+                    baud,
+                    framing.clone(),
+                    Some(&device),
+                )
+                .is_ok()
         };
         if connected {
             return;
@@ -716,6 +746,9 @@ pub async fn board_put(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[cfg(test)]
+mod resume_tests;
 
 #[cfg(test)]
 mod tests {

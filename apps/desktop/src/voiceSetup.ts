@@ -3,7 +3,7 @@ import { ref } from 'vue';
 export type VoiceTarget = 'microphone' | 'speaker';
 export type VoiceSetupReport = {
   ready: boolean;
-  options: { id: string; label: string }[];
+  options: { id: string; label: string; installed?: boolean; selected?: boolean }[];
   problem?: string;
   setupBlocker?: string | null;
 };
@@ -56,7 +56,8 @@ export function useVoiceSetup() {
     busy.value = true;
     error.value = '';
     try {
-      if (!(await request(kind, choice)).ready) throw new Error('Voice is not ready yet.');
+      const report = await request(kind, choice);
+      if (!report.ready) throw new Error(report.setupBlocker || report.problem || 'Voice is not ready yet.');
       if (expected !== revision) return;
       await resume();
       if (expected === revision) clear();

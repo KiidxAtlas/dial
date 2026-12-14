@@ -6,7 +6,7 @@ use crate::config::tools::dap::DapTransport;
 
 use crate::runtime::tool_output::ToolOutput;
 use crate::tools::exec::shell::ProcessGroup;
-use crate::tools::integrations::ext::{Tool, ToolContext, ToolEvent};
+use crate::tools::integrations::ext::{InstallProgress, Tool, ToolContext, ToolEvent};
 use crate::tools::{Workspace, tool_schema};
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -190,17 +190,25 @@ impl Tool for DapTool {
     }
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
-        self.execute(ctx, args, &AtomicBool::new(false))
+        self.call_streaming(ctx, args, &|_| {}, &AtomicBool::new(false))
     }
 
     fn call_streaming(
         &self,
         ctx: &ToolContext,
         args: &Value,
-        _on_event: &(dyn Fn(ToolEvent) + Sync),
+        on_event: &(dyn Fn(ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
-        self.execute(ctx, args, cancel)
+        self.execute(
+            ctx,
+            args,
+            cancel,
+            InstallProgress {
+                name: self.name(),
+                emit: on_event,
+            },
+        )
     }
 }
 
@@ -420,6 +428,7 @@ impl DapTool {
         ctx: &ToolContext,
         args: &Value,
         cancel: &AtomicBool,
+        progress: InstallProgress<'_>,
     ) -> Result<Option<String>, String> {
         if !matches!(
             args.get("action").and_then(Value::as_str),
@@ -444,7 +453,8 @@ impl DapTool {
             return Ok(None);
         };
         ctx.authorize_mutation(&self.name, &[], true)?;
-        let env = crate::setup::deps::Env::current(&crate::config::types::default_user_dir());
+        let env = crate::setup::deps::Env::current(&crate::config::types::default_user_dir())
+            .outside_workspace(root);
         let recipe = crate::setup::deps::recipe(&recipe_id)
             .ok_or_else(|| format!("no install recipe for {recipe_id}"))?;
         let location = crate::setup::deps::run::standard_location(recipe, &env)
@@ -454,8 +464,8 @@ impl DapTool {
                     &recipe_id,
                     &env,
                     cancel,
-                    &mut |_| {},
-                ),
+                    &mut progress.lines(recipe.id),
+                ).inspect(|_| progress.phase("Debug adapter installed; preparing session…")),
             })
             .map_err(|error| {
                 format!("DAP adapter {adapter} is not installed; automatic install of {recipe_id} failed: {error:#}")
@@ -511,7 +521,13 @@ impl DapTool {
         }
     }
 
-    fn execute(&self, ctx: &ToolContext, args: &Value, cancel: &AtomicBool) -> ToolOutput {
+    fn execute(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        cancel: &AtomicBool,
+        progress: InstallProgress<'_>,
+    ) -> ToolOutput {
         // Do not erase a cancellation delivered just before this call entered.
         if self.interrupted.swap(false, Ordering::AcqRel) {
             return ToolOutput::err("DAP operation cancelled before entry; no adapter started");
@@ -530,7 +546,7 @@ impl DapTool {
             interrupted: &self.interrupted,
             cancel,
         };
-        let installed = match self.install_missing_adapter(ctx, args, cancel) {
+        let installed = match self.install_missing_adapter(ctx, args, cancel, progress) {
             Ok(note) => note,
             Err(error) => return ToolOutput::err(error),
         };

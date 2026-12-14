@@ -127,7 +127,7 @@ fn bun_source_prefers_override_then_dial_install_then_path_else_installs() {
     let path_dir = dir.path().join("path");
     let fake = |path: &Path| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::write(path, "#!/bin/sh\necho 1.3.14\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
     let env = Env {
@@ -140,6 +140,9 @@ fn bun_source_prefers_override_then_dial_install_then_path_else_installs() {
         bun_source(Some("/opt/bun".into()), &env),
         BunSource::Ready("/opt/bun".into())
     );
+    fake(&path_dir.join("bun"));
+    std::fs::write(path_dir.join("bun"), "#!/bin/sh\necho 1.2.0\n").unwrap();
+    assert_eq!(bun_source(None, &env), BunSource::Install);
     fake(&path_dir.join("bun"));
     assert_eq!(
         bun_source(None, &env),
@@ -189,6 +192,7 @@ fn update_reprovisions_only_the_private_manifest_with_its_existing_owners() {
         "bun",
         &format!(
             r#"#!/bin/sh
+[ "$1" = '--version' ] && {{ echo 1.3.14; exit 0; }}
 [ "$*" = 'install --frozen-lockfile --ignore-scripts' ] || exit 2
 [ -f package.json ] && [ -f bun.lock ] || exit 3
 /bin/mkdir -p node_modules/playwright-core node_modules/@mozilla/readability
@@ -202,6 +206,7 @@ printf '%s' '{browser_manifest}' > node_modules/playwright-core/browsers.json
     fake(
         "node",
         r#"#!/bin/sh
+[ "$1" = '--version' ] && { echo v22.0.0; exit 0; }
 [ "$2 $3" = 'install chromium' ] || exit 2
 /bin/mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1234"
 : > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1234/INSTALLATION_COMPLETE"

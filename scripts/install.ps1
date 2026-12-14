@@ -10,7 +10,6 @@ function Install-DialRelease {
     )
 
     $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue'
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
@@ -335,6 +334,7 @@ public static class DialInstallerEd25519V1
         throw 'DIAL_RELEASE_BASE_URL is for tests only and must be an http://127.0.0.1 or localhost URL.'
     }
 
+    Write-Host "Preparing to install Dial CLI for $target..."
     $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue
     $useGh = $false
     if (-not $baseOverride -and $gh) {
@@ -384,14 +384,18 @@ public static class DialInstallerEd25519V1
         $signature = Join-Path $work 'SHA256SUMS.sig'
 
         if ($useGh) {
+            Write-Host "Downloading $archiveName and release signatures with gh..."
             $fetch = Invoke-DialNative $gh.Source @('release', 'download', $tag, '--repo', $repository, '--dir', $work, '--clobber', '--pattern', $archiveName, '--pattern', 'SHA256SUMS', '--pattern', 'SHA256SUMS.sig')
             if ($fetch.ExitCode -ne 0) { throw "gh release download failed: $($fetch.Output)" }
         } else {
+            Write-Host "Downloading $archiveName..."
             Save-DialAsset "$base/$archiveName" $archive
+            Write-Host "Downloading the release manifest and signature..."
             Save-DialAsset "$base/SHA256SUMS" $manifest
             Save-DialAsset "$base/SHA256SUMS.sig" $signature
         }
 
+        Write-Host "Verifying Dial CLI $tag..."
         $signatureText = [IO.File]::ReadAllText($signature) -replace '\s', ''
         $signatureBytes = [Convert]::FromBase64String($signatureText)
         if ($signatureBytes.Length -ne 64) { throw 'SHA256SUMS.sig does not hold a 64-byte Ed25519 signature; nothing was installed.' }
@@ -418,6 +422,7 @@ public static class DialInstallerEd25519V1
         $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $expected) { throw 'Release archive digest mismatch; nothing was installed.' }
 
+        Write-Host "Unpacking and installing Dial CLI $tag..."
         $unpack = Join-Path $work 'unpack'
         Expand-Archive -LiteralPath $archive -DestinationPath $unpack
         $binary = Join-Path (Join-Path $unpack $package) 'dial.exe'

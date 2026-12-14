@@ -69,6 +69,44 @@ pub struct ToolEvent {
     pub artifact: Option<String>,
 }
 
+/// Adapt setup's diagnostic lines to the existing, public tool-progress channel. Installer
+/// output can contain private paths, URLs, credentials or arbitrary package-manager text.
+#[derive(Clone, Copy)]
+pub(crate) struct InstallProgress<'a> {
+    pub name: &'a str,
+    pub emit: &'a (dyn Fn(ToolEvent) + Sync),
+}
+
+impl InstallProgress<'_> {
+    pub fn phase(self, text: &str) {
+        (self.emit)(ToolEvent {
+            kind: "progress".into(),
+            name: self.name.into(),
+            text: text.into(),
+            artifact: None,
+        });
+    }
+
+    pub fn lines(self, component: &'static str) -> impl FnMut(&str) {
+        // A managed runtime lookup can hit the cache without ever starting an install.
+        let mut started = false;
+        move |line| {
+            if !started {
+                self.phase(&format!("Installing {component}…"));
+                started = true;
+            }
+            let phase = match line {
+                "Verifying archive checksum…" => "Verifying download…",
+                "Archive verified (SHA-256). Unpacking…" => "Unpacking…",
+                "checking that it works" => "Checking installation…",
+                line if crate::setup::deps::run::is_archive_progress(line) => line,
+                _ => return,
+            };
+            self.phase(&format!("{component} · {phase}"));
+        }
+    }
+}
+
 /// Code-mode requests return to the execution owner's controller. A tool never
 /// receives direct registry access or an approval-bypassing executor.
 #[derive(Debug, Clone)]

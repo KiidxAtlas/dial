@@ -1,5 +1,63 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn installer_streams_both_pipes_without_publishing_raw_output_or_masking_failure() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let channel = tauri::ipc::Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+            tx.send(serde_json::from_str::<String>(&json).unwrap())
+                .unwrap();
+        }
+        Ok(())
+    });
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "echo '[ 42%] Building source'; echo 'private output' >&2; echo 'pulling abc: 25% (1 of 4 MB)' >&2; exit 1"]);
+    let result = run_install(&mut command, Duration::from_secs(5), Some(channel)).unwrap();
+    assert!(!result.success);
+    assert!(result.stderr.contains("private output"));
+    let mut messages: Vec<_> = rx.try_iter().collect();
+    messages.sort();
+    assert_eq!(
+        messages,
+        ["Building runtime: 42%", "Pulling layer: 25% (1 of 4 MB)"]
+    );
+}
+
+#[test]
+fn install_progress_keeps_split_lines_and_only_reports_public_transfer_data() {
+    let mut lines = Lines::default();
+    let data = "Checking…\r\nDownloading: 25% (2.0 MiB of 8.0 MiB)\n";
+    let mut seen = Vec::new();
+    for end in 0..=data.len() {
+        lines.visit(&data.as_bytes()[..end], |line| seen.push(line.to_owned()));
+    }
+    assert_eq!(seen, ["Checking…", "Downloading: 25% (2.0 MiB of 8.0 MiB)"]);
+    assert_eq!(install_status(&seen[1]).as_deref(), Some(seen[1].as_str()));
+    assert_eq!(
+        install_status("  2.0 MiB of 4.0 MiB (50%)").as_deref(),
+        Some("Downloading: 2.0 MiB of 4.0 MiB (50%)")
+    );
+    assert_eq!(
+        install_status("pulling abc123: 25% (1 of 4 MB)").as_deref(),
+        Some("Pulling layer: 25% (1 of 4 MB)")
+    );
+    assert_eq!(
+        install_status("Downloading https://example.invalid/private").as_deref(),
+        Some("Downloading…")
+    );
+    assert_eq!(
+        install_status("[ 42%] Building private/file").as_deref(),
+        Some("Building runtime: 42%")
+    );
+    assert_eq!(install_status("[142%] Building invalid"), None);
+    assert_eq!(
+        install_status("pulling abc: 25% (private of 4 MB)").as_deref(),
+        Some("Pulling model layers…")
+    );
+    assert_eq!(install_status("$ installer --flag 22 MB"), None);
+}
+
 fn ran(success: bool, stdout: &str, stderr: &str) -> Result<RunOutput, String> {
     Ok(RunOutput {
         success,

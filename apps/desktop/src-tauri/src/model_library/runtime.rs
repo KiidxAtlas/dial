@@ -6,7 +6,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -17,8 +17,6 @@ pub(crate) struct RuntimeSpec {
     pub label: &'static str,
     pub recipe_id: &'static str,
     pub env_var: &'static str,
-    pub install_dir: &'static str,
-    pub binary: &'static str,
 }
 
 const SPECS: &[RuntimeSpec] = &[
@@ -27,88 +25,66 @@ const SPECS: &[RuntimeSpec] = &[
         label: "MLX",
         recipe_id: "mlx-runtime",
         env_var: "",
-        install_dir: "",
-        binary: "",
     },
     RuntimeSpec {
         id: "mlx-serve",
         label: "MLX-Serve",
         recipe_id: "mlx-serve",
         env_var: "DIAL_MLX_SERVE",
-        install_dir: "mlx-serve",
-        binary: "mlx-serve",
     },
     RuntimeSpec {
         id: "sd-cpp",
         label: "stable-diffusion.cpp",
         recipe_id: "sd-cpp",
         env_var: "DIAL_SD_SERVER",
-        install_dir: "sd-cpp",
-        binary: "sd-server",
     },
     RuntimeSpec {
         id: "vllm-mlx",
         label: "vLLM-MLX",
         recipe_id: "vllm-mlx",
         env_var: "DIAL_VLLM_MLX_SERVER",
-        install_dir: "vllm-mlx",
-        binary: "vllm-mlx",
     },
     RuntimeSpec {
         id: "llama-cpp",
         label: "llama.cpp",
         recipe_id: "llama-cpp",
         env_var: "DIAL_LLAMA_SERVER",
-        install_dir: "llama-cpp",
-        binary: "llama-server",
     },
     RuntimeSpec {
         id: "atomic",
         label: "Atomic Engine",
         recipe_id: "atomic-engine",
         env_var: "DIAL_ATOMIC_SERVER",
-        install_dir: "atomic-engine",
-        binary: "atomic-llama-server",
     },
     RuntimeSpec {
         id: "ik-llama",
         label: "ik_llama.cpp",
         recipe_id: "ik-llama",
         env_var: "DIAL_IK_LLAMA_SERVER",
-        install_dir: "ik-llama",
-        binary: "ik-llama-server",
     },
     RuntimeSpec {
         id: "mistral-rs",
         label: "mistral.rs",
         recipe_id: "mistral-rs",
         env_var: "DIAL_MISTRALRS_SERVER",
-        install_dir: "mistral-rs",
-        binary: "mistralrs-server",
     },
     RuntimeSpec {
         id: "vllm",
         label: "vLLM",
         recipe_id: "vllm",
         env_var: "DIAL_VLLM_SERVER",
-        install_dir: "vllm",
-        binary: "vllm",
     },
     RuntimeSpec {
         id: "sglang",
         label: "SGLang",
         recipe_id: "sglang",
         env_var: "DIAL_SGLANG_SERVER",
-        install_dir: "sglang",
-        binary: "sglang",
     },
     RuntimeSpec {
         id: "exl3",
         label: "ExLlamaV3",
         recipe_id: "exl3",
         env_var: "DIAL_EXL3_SERVER",
-        install_dir: "exl3",
-        binary: "exllamav3-server",
     },
 ];
 
@@ -129,51 +105,6 @@ fn dial_home() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-fn is_installed_on_disk(spec: RuntimeSpec) -> bool {
-    if spec.id == "mlx" {
-        return dial_home().is_some_and(|home| {
-            let venv = home.join("python").join(".venv");
-            let py = if cfg!(windows) {
-                venv.join("Scripts").join("python.exe")
-            } else {
-                venv.join("bin").join("python")
-            };
-            py.is_file()
-        });
-    }
-    if !spec.env_var.is_empty()
-        && let Some(path) = env::var_os(spec.env_var).filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(path).is_file();
-    }
-    let name = format!("{}{}", spec.binary, std::env::consts::EXE_SUFFIX);
-    if let Some(home) = dial_home() {
-        let root = home.join("tools").join(spec.install_dir);
-        for candidate in [
-            root.join(&name),
-            root.join("bin").join(&name),
-            root.join("Scripts").join(&name),
-        ] {
-            if candidate.is_file() {
-                return true;
-            }
-        }
-    }
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            if dir.join(&name).is_file() {
-                return true;
-            }
-        }
-    }
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        if Path::new(dir).join(&name).is_file() {
-            return true;
-        }
-    }
-    false
-}
-
 /// Returns `true` if the preview describes an automatic install (`Method:` line present) or
 /// `false` when it is manual-only on this host.
 pub(crate) fn preview_is_automatic(preview: &str) -> bool {
@@ -182,7 +113,36 @@ pub(crate) fn preview_is_automatic(preview: &str) -> bool {
         .any(|line| line.trim_start().starts_with("Method:"))
 }
 
-async fn setup_ik_llama(app: tauri::AppHandle) -> Result<bool, String> {
+/// Both private builds run only after approval, in the locked staging directory.
+pub(super) fn build_server(
+    work: &Path,
+    script: &str,
+    name: &str,
+    progress: crate::updates::Progress,
+) -> Result<(), String> {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", script])
+        .env_clear()
+        .env("HOME", work)
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .current_dir(work);
+    let result = crate::updates::run_install(&mut command, std::time::Duration::MAX, progress)?;
+    if !result.success {
+        let start = result.stderr.len().saturating_sub(2048);
+        let tail = String::from_utf8_lossy(&result.stderr.as_bytes()[start..]);
+        return Err(format!("Could not build {name}: {}", tail.trim()));
+    }
+    Ok(())
+}
+
+async fn setup_ik_llama(
+    app: tauri::AppHandle,
+    progress: crate::updates::Progress,
+) -> Result<bool, String> {
     if cfg!(windows) {
         return Err(
             "Automatic ik_llama.cpp builds are supported on macOS and Linux. Build https://github.com/ikawrakow/ik_llama.cpp and set DIAL_IK_LLAMA_SERVER."
@@ -190,16 +150,10 @@ async fn setup_ik_llama(app: tauri::AppHandle) -> Result<bool, String> {
         );
     }
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(path) = env::var_os("DIAL_IK_LLAMA_SERVER").filter(|p| !p.is_empty()) {
-            return PathBuf::from(path)
-                .is_file()
-                .then_some(true)
-                .ok_or_else(|| "The configured DIAL_IK_LLAMA_SERVER was not found".to_owned());
-        }
         let home = dial_home().ok_or("Cannot locate Dial's private tools directory")?;
         let root = home.join("tools/ik-llama");
         let binary = root.join("ik-llama-server");
-        if binary.is_file() {
+        if crate::launcher::is_executable(&binary) {
             return Ok(true);
         }
         if !app
@@ -225,31 +179,16 @@ async fn setup_ik_llama(app: tauri::AppHandle) -> Result<bool, String> {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|_| "ik_llama.cpp setup is already running in another window")?;
-        if binary.is_file() {
+        if crate::launcher::is_executable(&binary) {
             return Ok(true);
         }
         let work = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
-        let result = Command::new("/bin/sh")
-            .args(["-c", include_str!("build-ik-llama.sh")])
-            .env_clear()
-            .env("HOME", work.path())
-            .env(
-                "PATH",
-                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            )
-            .current_dir(work.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !result.status.success() {
-            let start = result.stderr.len().saturating_sub(2048);
-            return Err(format!(
-                "Could not build ik_llama.cpp: {}",
-                String::from_utf8_lossy(&result.stderr[start..]).trim()
-            ));
-        }
+        build_server(
+            work.path(),
+            include_str!("build-ik-llama.sh"),
+            "ik_llama.cpp",
+            progress,
+        )?;
         fs::rename(work.path().join("build/bin/llama-server"), binary)
             .map_err(|e| e.to_string())?;
         Ok(true)
@@ -266,6 +205,7 @@ pub(super) async fn setup(
     program: PathBuf,
     cwd: Option<PathBuf>,
     runtime: String,
+    progress: crate::updates::Progress,
 ) -> Result<bool, String> {
     if runtime == "auto" {
         return Ok(true);
@@ -273,27 +213,32 @@ pub(super) async fn setup(
     let Some(spec) = spec(&runtime) else {
         return Err(format!("Unknown local inference runtime `{runtime}`"));
     };
-    if spec.id == "atomic" {
-        return super::atomic::setup(app).await;
-    }
-    if spec.id == "ik-llama" {
-        return setup_ik_llama(app).await;
-    }
-    if is_installed_on_disk(spec) {
-        return Ok(true);
-    }
+    // Ask the selected engine before offering even Desktop-only builds. File existence does
+    // not establish compatibility, and the engine can also use a system installation.
     let preview = {
         let program = program.clone();
         let cwd = cwd.clone();
         let recipe_id = spec.recipe_id;
         tauri::async_runtime::spawn_blocking(move || {
-            crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, false)
+            crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, false, None)
         })
         .await
         .map_err(|e| e.to_string())??
     };
     if preview.contains("is already set up.") {
         return Ok(true);
+    }
+    if !spec.env_var.is_empty() && env::var_os(spec.env_var).is_some_and(|path| !path.is_empty()) {
+        return Err(format!(
+            "Check the configured {} before setting up {}",
+            spec.env_var, spec.label
+        ));
+    }
+    if spec.id == "atomic" {
+        return super::atomic::setup(app, progress).await;
+    }
+    if spec.id == "ik-llama" {
+        return setup_ik_llama(app, progress).await;
     }
     if !preview_is_automatic(&preview) {
         return Err(format!(
@@ -324,7 +269,7 @@ pub(super) async fn setup(
     }
     let recipe_id = spec.recipe_id;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, true)
+        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, true, progress)
     })
     .await
     .map_err(|e| e.to_string())??;

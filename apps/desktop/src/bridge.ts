@@ -8,7 +8,7 @@ import { ask } from "./confirmation";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { check as checkAppUpdate, type Update } from "@tauri-apps/plugin-updater";
+import { check as checkAppUpdate, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 import { computed, reactive, ref, shallowRef, watch } from "vue";
 import { alreadyDeleted, readTrash, trashKey, updateTrash, type Deletable } from './deferredDelete';
 import { attachmentPayload, voiceImagePayload } from './attachmentFormats';
@@ -128,8 +128,20 @@ export interface CachedModel { repo: string; bytes: number; files: CachedModelFi
 export interface HubModel { id: string; downloads: number; likes: number; pipeline_tag: string | null; params?: number | null; contextLength?: number | null; lastModified?: string | null }
 export type HubSort = 'downloads' | 'trending' | 'likes' | 'recent';
 export interface HubFile { path: string; size: number; split: boolean }
+type ModelHelperProgress =
+  | { phase: 'prepare' | 'verify' | 'install' }
+  | { phase: 'download'; receivedBytes: number; totalBytes: number | null };
+export const modelHelper = ref<ModelHelperProgress | null>(null);
 export const modelDownloads = {
-  setup: () => invoke<boolean>('model_hub_setup'),
+  async setup() {
+    if (modelHelper.value) throw new Error('Model helper setup is already running.');
+    modelHelper.value = { phase: 'prepare' };
+    try {
+      return await withProgress<boolean, ModelHelperProgress>('model_hub_setup', {}, event => { modelHelper.value = event; });
+    } finally {
+      modelHelper.value = null;
+    }
+  },
   status: () => invoke<DownloadStatus>('model_download_status'),
   cancel: () => invoke<DownloadStatus>('model_download_cancel'),
   cached: () => invoke<CachedModel[]>('model_cache_list'),
@@ -431,6 +443,17 @@ function currentUiFocus() {
 
 type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: OpenSnapshot['engineId']; typeId?: string | null };
 
+/** Each native invocation owns its channel. Late messages cannot update a retry. */
+async function withProgress<T, Event = string>(command: string, args: Record<string, unknown>, report?: (event: Event) => void) {
+  if (!report || !isTauri()) return invoke<T>(command, args);
+  const progress = new Channel<Event>(report);
+  try { return await invoke<T>(command, { ...args, progress }); }
+  finally { progress.onmessage = () => {}; }
+}
+
+export const runtimeSetup = ref("");
+export const runtimeProgress = ref("");
+
 export const engine = {
   async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } }) {
     await settleIdentitySelection();
@@ -496,7 +519,15 @@ export const engine = {
   searchTranscripts: (workspaceRoot: string, query: string, limit: number) =>
     invoke<import("./types").TranscriptResults>("search_transcripts", { workspaceRoot, query, limit }),
   setupAtomic: () => invoke<boolean>('atomic_engine_setup'),
-  setupRuntime: (runtime: string) => invoke<boolean>('runtime_setup', { runtime }),
+  async setupRuntime(runtime: string) {
+    if (runtimeSetup.value) throw new Error(`Already setting up ${runtimeSetup.value}. Wait for it to finish.`);
+    runtimeSetup.value = runtime;
+    try {
+      return await withProgress<boolean>('runtime_setup', { runtime }, line => { runtimeProgress.value = line; });
+    } finally {
+      runtimeSetup.value = runtimeProgress.value = "";
+    }
+  },
   localModelDetails: (workspaceRoot: string, model: string) =>
     invoke<import("./types").LocalModelRemoval>("local_model_removal", { workspaceRoot, model, dryRun: true }),
   async removeLocalModel(workspaceRoot: string, model: string, preview: import("./types").LocalModelRemoval) {
@@ -807,7 +838,9 @@ export async function restartForSettings(snap: OpenSnapshot) {
 }
 
 export const desktopVoiceSetup = useVoiceSetup();
-export const piperSetupBusy = ref(false);
+type PiperProgress = { done: number; total: number } | null;
+export const piperJob = shallowRef<{ root: string; choice: string; progress: PiperProgress; error?: string }>();
+export const piperSetupBusy = computed(() => !!piperJob.value && !piperJob.value.error);
 export const piperSetupRevision = ref(0);
 let piperSetupOffer: number | undefined;
 
@@ -825,23 +858,35 @@ export function piperSetupProgress(problem?: string, choice?: string) {
 }
 
 export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget | 'wake', choice?: string) {
-  const installingPiper = kind === 'speaker' && (choice === 'piper' || isPiperModelChoice(choice));
+  const installingPiper = kind === 'speaker' && choice && (choice === 'piper' || isPiperModelChoice(choice));
+  let progress: ((event: PiperProgress) => void) | undefined;
   if (installingPiper) {
     if (piperSetupBusy.value) throw new Error('Piper setup is already running.');
-    piperSetupBusy.value = true;
+    const job = { root: snap.workspace.root, choice, progress: null };
+    piperJob.value = job;
+    progress = value => { piperJob.value = { ...job, progress: value }; };
     if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
     piperSetupOffer = undefined;
   }
   try {
-    const report = await invoke<VoiceSetupReport>('voice_setup', { ...sessionDestination(snap), kind, choice });
+    const report = await withProgress<VoiceSetupReport, PiperProgress>('voice_setup', { ...sessionDestination(snap), kind, choice }, progress);
+    if (installingPiper && !report.ready) throw new Error(report.setupBlocker || report.problem || 'Piper is not ready yet.');
     if (installingPiper && report.ready && sameSessionWorker(snapshot.value, snap)) {
       const outcome = await applySettingsChange({ ...snap, turnRunning: snapshot.value.turnRunning });
       showToast(`Piper voice is ready.${settingsApplyNote(outcome)}`);
-      piperSetupRevision.value++;
     }
     return report;
+  } catch (cause) {
+    if (installingPiper && piperJob.value) {
+      piperJob.value = { ...piperJob.value, error: String(cause) || 'Piper setup failed.' };
+    }
+    throw cause;
   } finally {
-    if (installingPiper) piperSetupBusy.value = false;
+    if (installingPiper) {
+      if (!piperJob.value?.error) piperJob.value = undefined;
+      // Even a failed settings write may have published a verified model.
+      piperSetupRevision.value++;
+    }
   }
 }
 
@@ -973,7 +1018,8 @@ export interface CliLink { engine: string; link: string; linked: boolean; manage
 export const setupApi = {
   doctor: () => invoke<DoctorReport>("doctor_report"),
   /** What setting `id` up would run; with `apply`, run it. Returns the command's output. */
-  fix: (id: string, apply: boolean, workspaceRoot?: string) => invoke<string>("doctor_fix", { id, apply, workspaceRoot }),
+  fix: (id: string, apply: boolean, workspaceRoot?: string, report?: (line: string) => void) =>
+    withProgress<string>("doctor_fix", { id, apply, workspaceRoot }, report),
   accounts: (provider: string, action?: "select" | "remove", key?: string) =>
     invoke<StoredAccount[]>("auth_accounts", { provider, action: action ?? null, key: key ?? null }),
   cliLink: () => invoke<CliLink>("cli_link_status"),
@@ -1098,22 +1144,12 @@ export const updatesApi = {
     title: "Close terminals and restart Dial Desktop?", okLabel: "Close terminals and restart", cancelLabel: "Keep working", kind: "warning",
   }),
   /** Download and verify now; install only once no turns are running. */
-  async downloadApp(update: Update, progress: (fraction: number | null) => void) {
-    let total = 0;
-    let done = 0;
-    await update.download((event) => {
-      if (event.event === "Started") total = event.data.contentLength ?? 0;
-      else if (event.event === "Progress") {
-        done += event.data.chunkLength;
-        progress(total ? Math.min(done / total, 1) : null);
-      }
-    });
-  },
+  downloadApp: (update: Update, progress: (event: DownloadEvent) => void) => update.download(progress),
   installApp: (update: Update) => update.install(),
   restartApp: relaunch,
   checkEngine: () => invoke<EngineUpdateView>("engine_update_check"),
   /** Run `dial update`; resolves to its output. */
-  updateEngine: () => invoke<string>("engine_update"),
+  updateEngine: (report: (line: string) => void) => withProgress<string>("engine_update", {}, report),
   /** Install and select a separate signed release; existing connections stay intact. */
-  installEngine: () => invoke<string>("engine_install"),
+  installEngine: (report: (line: string) => void) => withProgress<string>("engine_install", {}, report),
 };

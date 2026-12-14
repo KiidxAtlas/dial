@@ -7,9 +7,9 @@ import WakePreview from "./WakePreview.vue";
 
 const props = defineProps<{ voice: VoiceView; turnRunning: boolean }>();
 const emit = defineEmits<{ edit: [text: string] }>();
-// Background Companion capture is visible, but this tab doesn't own its controls or words.
-const background = computed(() => props.voice.phase === "off" && props.voice.companionWake === "active");
-const followingUp = computed(() => background.value || props.voice.wakeActive);
+// Display the shared listener without taking control of its microphone session.
+const background = computed(() => props.voice.phase === "off");
+const followingUp = computed(() => background.value ? props.voice.companionWake === "active" : props.voice.wakeActive);
 
 /** Dial is working on what it heard, so a misheard request can still be stopped. */
 const misheardChance = computed(() => !followingUp.value && props.voice.phase === "thinking" && props.turnRunning && !!props.voice.heard);
@@ -21,11 +21,19 @@ function editHeard() {
   emit("edit", text);
 }
 
-const wakeStandby = computed(() => !!props.voice.wakeWord && props.voice.listening && !props.voice.wakeActive);
-const wakeStatus = computed(() => wakeStandby.value ? "Wake word standby · say “Hey Dial”" : "Listening for your request…");
+const wakeStandby = computed(() => background.value
+  ? props.voice.companionWake === "standby"
+  : !!props.voice.wakeWord && props.voice.listening && !props.voice.wakeActive);
+const panelPhase = computed(() => {
+  if (followingUp.value) return "listening";
+  if (!background.value) return props.voice.phase;
+  return wakeStandby.value ? "listening" : "paused";
+});
+const wakeStatus = computed(() => wakeStandby.value ? "Wake word standby · say “Hey Dial”" : "Wake word heard · Listening for your request…");
 
 const status = computed(() => {
   if (followingUp.value) return wakeStatus.value;
+  if (background.value) return wakeStandby.value ? wakeStatus.value : "Wake word enabled · Not listening";
   switch (props.voice.phase) {
     case "starting": return "Starting voice…";
     case "listening": return props.voice.wakeWord ? wakeStatus.value : props.voice.hearing ? "Hearing you…" : "Listening…";
@@ -52,7 +60,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
 </script>
 
 <template>
-  <section class="voice" :class="[followingUp ? 'listening' : voice.phase, { 'wake-standby': wakeStandby }]" :style="{ '--level': voice.level / 100 }" aria-label="Voice mode" aria-live="polite">
+  <section class="voice" :class="[panelPhase, { 'wake-standby': wakeStandby }]" :style="{ '--level': voice.level / 100 }" aria-label="Voice mode" aria-live="polite">
     <button
       class="orb"
       :disabled="!action"
@@ -63,17 +71,18 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
       <span class="halo" aria-hidden="true" />
       <span class="ring" />
       <span class="bars" aria-hidden="true"><i /><i /><i /><i /></span>
-      <Icon v-if="followingUp || voice.phase === 'listening' || voice.phase === 'paused' || voice.phase === 'starting'" name="mic" :size="20" />
+      <Icon v-if="background || followingUp || voice.phase === 'listening' || voice.phase === 'paused' || voice.phase === 'starting'" name="mic" :size="20" />
     </button>
     <div class="text">
       <div class="status" :class="{ problem: voice.phase === 'paused' && voice.problem }">{{ status }}</div>
-      <WakePreview v-if="voice.wakeActive && voice.wakePreview" class="heard" :text="voice.wakePreview" />
+      <WakePreview v-if="followingUp && voice.wakePreview" class="heard" :text="voice.wakePreview" />
       <div v-else-if="followingUp" class="heard hint">Dial sends your request when you finish speaking.</div>
+      <div v-else-if="background && !wakeStandby" class="heard hint">Check capture privacy and Settings → Companion → Wake word.</div>
       <div v-else-if="voice.queued.length" class="heard queued truncate" :title="queuedText">
         Queued{{ voice.queued.length > 1 ? ` (${voice.queued.length})` : "" }}: {{ queuedText }} · sent in order when Dial is free
       </div>
       <div v-else-if="voice.heard" class="heard truncate" :title="voice.heard">“{{ voice.heard }}”</div>
-      <div v-else-if="voice.wakeWord" class="heard hint">Wake word uses your local speech recognizer.</div>
+      <div v-else-if="wakeStandby || voice.wakeWord" class="heard hint">Wake word uses your local speech recognizer.</div>
       <div v-else class="heard hint">{{ voice.muted ? 'Just talk; Dial replies in the chat.' : 'Just talk; Dial answers out loud. Talk over a reply to stop it.' }}</div>
     </div>
     <button v-if="needsSetup" class="btn btn-secondary" @click="repairDesktopMicrophone">Set up voice…</button>

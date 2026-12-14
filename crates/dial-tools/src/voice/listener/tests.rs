@@ -488,7 +488,7 @@ fn speech_longer_than_the_recording_cap_is_split_without_loss() {
         .iter()
         .filter_map(|step| match step {
             Step::Utterance(pieces) => Some(pieces.iter().map(Vec::len).sum::<usize>()),
-            Step::Hearing(_) | Step::HeyDial => None,
+            Step::Hearing(_) | Step::HeyDial | Step::WakeHeard => None,
         })
         .sum();
     assert!(total >= 16_000 * 5 - FRAME * 2, "{total}");

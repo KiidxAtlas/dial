@@ -1,3 +1,4 @@
+import { reactive } from "vue";
 import { ask } from "./confirmation";
 import { setupApi, snapshot } from "./bridge";
 import { applySaved, engineCall, readable } from "./engineTools";
@@ -41,11 +42,12 @@ export function isOllamaModelListed(name: string, rows: EmbeddingModel[]) {
   return rows.some((m) => m.provider === "ollama" && untag(m.model_id) === untag(name));
 }
 
-let setupInProgress = false;
+export const embeddingSetup = reactive({ name: "", phase: "" });
 export async function setupEmbeddingModel(name: string, root = snapshot.value?.workspace?.root): Promise<string | null> {
   if (!root) throw new Error("Open a folder first");
-  if (setupInProgress) throw new Error("Another embedding model setup is already running.");
-  setupInProgress = true;
+  if (embeddingSetup.name) throw new Error("Another embedding model setup is already running.");
+  embeddingSetup.name = name;
+  embeddingSetup.phase = "Reviewing Ollama setup…";
   const origin = snapshot.value;
   const scope = { sessionId: origin?.sessionId ?? null, engineId: origin?.engineId };
   const stillHere = () => {
@@ -57,17 +59,19 @@ export async function setupEmbeddingModel(name: string, root = snapshot.value?.w
     const id = `embeddings:${name}`;
     const plan = await setupApi.fix(id, false, root);
     if (!await ask(plan, { title: `Download and use ${name}?`, okLabel: "Download and use", cancelLabel: "Cancel" }) || !stillHere()) return null;
-    const result = await setupApi.fix(id, true, root);
+    embeddingSetup.phase = "Setting up the Ollama model…";
+    const result = await setupApi.fix(id, true, root, line => { embeddingSetup.phase = line; });
     // The pull and saved default survive navigation. Only queue a live reload for the original
     // chat; the native settings queue applies it at a turn boundary.
     if (!stillHere()) return result;
     try {
+      embeddingSetup.phase = "Applying embedding settings…";
       await applySaved(root, scope);
     } catch (error) {
       return `${result}\nSaved, but couldn't reload the session settings: ${readable(error)}`;
     }
     return result;
   } finally {
-    setupInProgress = false;
+    embeddingSetup.name = embeddingSetup.phase = "";
   }
 }

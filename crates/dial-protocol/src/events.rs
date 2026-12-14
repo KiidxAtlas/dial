@@ -64,6 +64,7 @@ pub const EVENTS: &[&str] = &[
     "auth_progress",
     "auth_prompt",
     "extension_progress",
+    "runtime_update_progress",
     "side_state",
     "collaboration_state",
     "collaboration_turn",

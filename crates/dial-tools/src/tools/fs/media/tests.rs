@@ -424,11 +424,11 @@ fn page_targets_render_only_with_the_img_selector() {
 #[test]
 fn rendered_pages_show_inline_content_and_block_local_files() {
     let browser = crate::config::tools::browser::BrowserConfig::default();
-    if crate::tools::net::browser::installed_chromium(&browser).is_none() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    if crate::tools::net::browser::installed_chromium(&browser, ws.root()).is_none() {
         eprintln!("skipped: no installed Chromium");
         return;
     }
-    let (dir, ws) = crate::tools::testkit::workspace();
     let red = image::RgbImage::from_pixel(4, 4, image::Rgb([255, 0, 0]));
     red.save(dir.path().join("red.png")).unwrap();
     let local = url::Url::from_file_path(dir.path().join("red.png")).unwrap();

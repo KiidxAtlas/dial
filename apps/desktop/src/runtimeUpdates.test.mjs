@@ -77,12 +77,15 @@ test("the plan shown omits the terminal's confirm line and a finished row drops 
 });
 
 test('one confirmation installs every reviewed runtime, reviewing each later one again just before it', async () => {
-  const s = available(), host = fakeHost();
+  const s = available(), phases = [];
+  const record = () => { phases.push([s.reviewing, s.updating]); };
+  const host = fakeHost({ review: record, apply: record });
   await reviewRuntimes(s, host, ['mlx', 'llama']);
   assert.deepEqual(s.pending.map(p => p.id), ['mlx', 'llama']);
   assert.deepEqual(host.calls, ['review mlx', 'review llama'], 'nothing is installed by a review');
   await confirmRuntimes(s, host);
   assert.deepEqual(host.calls.slice(2), ['apply mlx', 'review llama', 'apply llama']);
+  assert.deepEqual(phases, [['mlx', ''], ['llama', ''], ['', 'mlx'], ['llama', ''], ['', 'llama']]);
   assert.deepEqual(s.rows, [{ id: 'mlx', status: 'Current', detail: 'now current' }, { id: 'llama', status: 'Current', detail: 'now current' }]);
   assert.deepEqual([s.updated, s.pending, s.batch, s.error, s.notice, s.updating], [['mlx', 'llama'], null, null, '', '', '']);
 });
@@ -202,6 +205,7 @@ test('a typed review conflict requires a new review, without claiming the instal
 test('a review does nothing while busy or not idle, and a scope left mid-review keeps no plan', async () => {
   const busy = { ...available(), updating: 'mlx' }, host = fakeHost();
   await reviewRuntimes(busy, host, ['llama']);
+  await checkRuntimes(busy, host);
   await checkRuntimes({ ...available(), checking: true }, host);
   host.idle = false;
   await reviewRuntimes(available(), host, ['llama']);
@@ -225,6 +229,16 @@ test('a review does nothing while busy or not idle, and a scope left mid-review 
   assert.deepEqual([failed.rows[0], failed.error, failed.pending.map(p => p.id)], [{ id: 'mlx', status: 'Failed', detail: 'tool is not installed' }, 'mlx: tool is not installed', ['llama']]);
 });
 
+test('failed check drops stale current results until retry succeeds', async () => {
+  const s = { ...newRuntimeState(), rows: [{ id: 'mlx', status: 'Current', detail: '1' }] };
+  await checkRuntimes(s, fakeHost({ check: () => { throw new Error('offline'); } }));
+  assert.equal(s.rows, null);
+  assert.equal(s.error, 'offline');
+  await checkRuntimes(s, fakeHost());
+  assert.equal(s.error, '');
+  assert.equal(s.rows[0].status, 'Available');
+});
+
 // The real store and page against a fake snapshot. Rendering on the server runs no check, so no IPC is needed.
 test('the page shows the state of the session on screen, which outlives the page until its engine stops', async t => {
   const server = await createServer({ configFile: false, plugins: [vue()], server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
@@ -243,6 +257,7 @@ test('the page shows the state of the session on screen, which outlives the page
   Object.assign(runtimeState(a), {
     rows: [{ id: 'mlx', status: 'Current', detail: '2' }, { id: 'llama', status: 'Available', detail: '1.0 → 1.1' }, { id: 'whisper', status: 'Available', detail: '1 → 2' }],
     updated: ['mlx'], updating: 'llama',
+    progressId: 4,
     pending: [{ id: 'whisper', detail: 'whisper: Available — 1 → 2\nOnly if approved: /setup update whisper yes', receipt: 'r' }],
   });
   const other = runtimeState({ root: '/elsewhere', sessionId: 'A' });
@@ -253,10 +268,20 @@ test('the page shows the state of the session on screen, which outlives the page
     assert.match(html, /Updated mlx/);
     assert.match(html, /Restart engine/);
     assert.match(html, /Updating llama…/);
+    assert.match(html, /<progress aria-label="Updating llama[^>]*><\/progress>/);
     assert.match(html, /whisper: Available — 1 → 2/);
     assert.ok(!html.includes('/setup update'), 'no terminal instruction in the confirmation');
   }
   assert.equal(runtimeHost(a).ready(), true);
+  const phase = 'Downloading: 50% (8.5 MiB of 17.0 MiB)';
+  snapshot.value = { ...snapshot.value, runtimeProgress: { id: 3, phase } };
+  assert.ok(!(await render()).includes(phase), 'a previous attempt is ignored');
+  snapshot.value = { ...snapshot.value, runtimeProgress: { id: 4, phase } };
+  const transferring = await render();
+  assert.ok(transferring.includes(phase));
+  assert.match(transferring, /<progress [^>]*value="50"[^>]*max="100"/);
+  snapshot.value = { ...snapshot.value, runtimeProgress: { id: 4, phase: 'Verifying…' } };
+  assert.doesNotMatch(await render(), /<progress [^>]*value=/);
 
   // Another session has its own state; the plan reviewed in the session left is dropped, its result is not.
   await show('/work', 'B');
@@ -320,6 +345,7 @@ test('the page shows the state of the session on screen, which outlives the page
     await reviewRuntimes(paused, host, ['mlx', 'llama']);
     interrupt = true;
     await confirmRuntimes(paused, host);
+    assert.doesNotMatch(await render(), /<progress/);
     assert.deepEqual(fake.calls, ['review mlx', 'review llama', 'apply mlx', 'review llama'], kind);
     await show('/work', 'C', 'live', true, 5);
     assert.match(await render(), /Runtime updates paused.*Completed: mlx\. Remaining: llama\..*<button[^>]+disabled[^>]*>Resume updates/s);

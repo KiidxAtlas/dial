@@ -11,7 +11,7 @@ const LABEL_CHARS: usize = 160;
 const OCR_WORDS: usize = 200;
 
 /// Metadata sampled near one capture. All names are untrusted; absent metadata is not inferred.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct FocusContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     app: Option<String>,

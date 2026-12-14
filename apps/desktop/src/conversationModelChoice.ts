@@ -74,7 +74,7 @@ export function useConversationModelChoice(active: () => OpenSnapshot | null) {
       const apply = snap.turnRunning || !isCurrentConversationModel(m, snap.model) || m.local || m.provider === 'mlx';
       const pending = apply ? engine.setModel(snap, m.provider, m.modelId, m.roleReadiness !== undefined) : Promise.resolve(true);
       afterDispatch?.();
-      return pending; // The worker confirms the choice, even if the user navigates away.
+      return await pending; // Keep the guard until the original worker confirms or rejects the choice.
     } catch (error) {
       showToast(String(error));
       return false;

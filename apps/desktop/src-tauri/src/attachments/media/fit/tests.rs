@@ -89,7 +89,10 @@ fn audio_gets_the_bitrate_its_length_allows() {
 /// every way the plan says. Skipped where FFmpeg isn't installed.
 #[test]
 fn a_large_clip_is_shrunk_under_the_limit() {
-    let (Some(ffmpeg), Some(_)) = (find_program("ffmpeg"), find_program("ffprobe")) else {
+    let (Some(ffmpeg), Some(_)) = (
+        find_program("ffmpeg", Path::new("")),
+        find_program("ffprobe", Path::new("")),
+    ) else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();

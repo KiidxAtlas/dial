@@ -32,6 +32,7 @@ pub(super) fn run_detailed(command: &mut Command, timeout: Duration) -> Result<V
         timeout,
         MAX_OUTPUT,
         |error| format!("could not start: {error}"),
+        |_, _| {},
     )?;
     if !output.status.success() {
         return Err(format!("exited with {}", output.status));
@@ -45,6 +46,17 @@ pub(crate) fn run_captured(
     max_output: u64,
     spawn_error: impl FnOnce(io::Error) -> String,
 ) -> Result<Output, String> {
+    run_observed(command, timeout, max_output, spawn_error, |_, _| {})
+}
+
+/// Observe captured output without changing pipe, timeout or process-group ownership.
+pub(crate) fn run_observed(
+    command: &mut Command,
+    timeout: Duration,
+    max_output: u64,
+    spawn_error: impl FnOnce(io::Error) -> String,
+    observe: impl FnMut(&[u8], &[u8]),
+) -> Result<Output, String> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     run_configured(
@@ -52,6 +64,7 @@ pub(crate) fn run_captured(
         timeout,
         max_output,
         spawn_error,
+        observe,
     )
 }
 
@@ -61,13 +74,14 @@ fn run_configured(
     timeout: Duration,
     max_output: u64,
     spawn_error: impl FnOnce(io::Error) -> String,
+    observe: impl FnMut(&[u8], &[u8]),
 ) -> Result<Output, String> {
     let mut child = super::without_console(command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(spawn_error)?;
-    let result = capture(&mut child, timeout, max_output);
+    let result = capture(&mut child, timeout, max_output, observe);
     if result.is_err() && matches!(child.try_wait(), Ok(None)) {
         #[cfg(unix)]
         {
@@ -81,7 +95,12 @@ fn run_configured(
     result
 }
 
-fn capture(child: &mut Child, timeout: Duration, limit: u64) -> Result<Output, String> {
+fn capture(
+    child: &mut Child,
+    timeout: Duration,
+    limit: u64,
+    mut observe: impl FnMut(&[u8], &[u8]),
+) -> Result<Output, String> {
     let start = Instant::now();
     let mut stdout = child.stdout.take().ok_or("has no output")?;
     let mut stderr = child.stderr.take();
@@ -101,6 +120,9 @@ fn capture(child: &mut Child, timeout: Duration, limit: u64) -> Result<Output, S
             .as_mut()
             .map_or(Ok(0), |p| drain(p, &mut err, limit))
             .map_err(read_error)?;
+        if ready != 0 || err_ready != 0 {
+            observe(&out, &err);
+        }
         if let Some(status) = status {
             return Ok(Output {
                 status,

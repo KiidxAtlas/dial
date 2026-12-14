@@ -24,6 +24,7 @@ Use **Read aloud** on a message to synthesize it again, or **Stop reading** duri
 - In Desktop, go to **Settings → Health & setup → Local voice** and click **Download and use** to select Kokoro-82M. Dial downloads and verifies about 130 MB, then tests synthesis before switching speech output. No Python, terminal, or API key is needed. This English voice runs offline after setup; microphone recognition is separate. An already-open hands-free session keeps its original voice settings until restarted.
 - In the Desktop composer, open the **model picker → Voice** to change the speech program for the project or choose a Piper voice. This does not change the model that answers or the microphone settings.
 - In Desktop, select **Piper** under **Settings → Voice → Speech program**, then choose **Jarvis**, **Hfc Male**, **Ryan**, **Cori**, or **Mei**. Dial installs Piper if needed, verifies the selected ONNX model and its matching JSON, and tests speech before switching. Piper runs offline afterward. Lessac is no longer offered; existing models stay on disk, and your current voice keeps working until you switch. Failed downloads leave your settings unchanged.
+  - **Selected** marks the saved voice. Choose **Use voice** for an installed model or **Download and use** for a new one. The progress bar shows reported transfer progress and stays indeterminate during setup and verification. If setup fails, correct the reported problem and choose **Retry**.
   - Sources: [Jarvis Medium](https://huggingface.co/jgkawell/jarvis), [Hfc Male, Ryan, and Cori Medium](https://huggingface.co/rhasspy/piper-voices), and [Mei High](https://huggingface.co/VINUK/piper-gpl-revamped-voices/tree/main/en/en_US/mei/high_extened). Dial downloads each voice directly from its upstream repository.
   - In the terminal UI, supply a local `.onnx` and matching `.onnx.json` through `voice.tts.piper_model` before installing or selecting Piper in `/settings`.
 - Automatic Piper installation supports macOS on Apple Silicon and Intel, glibc Linux on arm64 and x64, and Windows on x64. Where Dial cannot install Piper automatically, you can use an existing compatible Piper program or choose another speech program.
@@ -135,19 +136,20 @@ quit Desktop if a stop cannot be verified. This switch doesn't cancel running ta
 disable computer tools (including screenshots), remove attachments, retract sent data,
 or control standalone terminal or other independent Dial processes.
 
-### Wake-word standby in Companion
+### Wake-word standby across Desktop chats
 
 **Settings → Companion → Wake word** is off by default and applies to Companion on this
 computer. Turning it on enables an installed local recognizer and opens the microphone in
 the current project, even when another chat is open. If a recognizer is missing, choose
 one in the setup prompt. Allow microphone access if your operating system asks. Wait for
 **Microphone on · Listening for “Hey Dial”** before speaking. Opening a project with the
-setting on also starts standby. The composer microphone glows while Companion is listening; hover
-to check its status. Use the Companion microphone to stop standby without changing the saved
+setting on also starts standby. Every chat shows the shared listener above the composer.
+**Not listening** means the setting is enabled but the microphone has not confirmed capture.
+Use the Companion microphone to stop standby without changing the saved
 preference, or turn the setting off to stop all Companion wake-word capture immediately.
 
-Say **“Hey Dial”** and pause. The voice panel and floating indicator show **Listening**.
-As you speak, a local draft updates in place. Recognition speed depends on your machine;
+Say **“Hey Dial”** and pause. The panel shows **Wake word heard** and the microphone pulses.
+As you speak, a local draft updates in place in the open chat and floating indicator. Recognition speed depends on your machine;
 short requests may finish before a draft appears. Stop speaking to send the final transcript
 automatically. Drafts are not sent to the chat. The floating indicator also works while
 Desktop is in the background and shows the receiving chat or Identity and **Thinking**,
@@ -178,8 +180,10 @@ Enabling wake-word standby automatically prepares the fast **“Hey Dial”** de
 supported platforms. The first use downloads a checksum-verified CPU model and runtime
 (about 40–47 MB) in the background. No setup command or restart is needed. Until it is
 ready, or if the download fails, standby still works with the local speech recognizer.
-The detector runs locally; longer requests, named addresses and uncertain matches still
-use local transcription.
+The detector runs locally. It shows **Listening for your request…** as soon as it hears
+“Hey Dial”, even when you keep talking, and the floating indicator appears. The local
+transcript still decides where the request goes and clears the cue if it was not addressed.
+Longer requests, named addresses and uncertain matches still use local transcription.
 
 Wake-word standby requires a working **whisper.cpp** or **MLX Whisper** recognizer and
 **Dictation** enabled in **Settings → Voice**. If standby doesn't start, click the Companion
@@ -303,11 +307,18 @@ Desktop Companion stays available for conversation while its workers run. Ask fo
 An opening acknowledgment queued for speech appears once in the Companion timeline; distinct spoken progress updates appear separately.
 Each delegated job runs in a separate Dial session. After ten seconds without evidence of a first
 turn, **Working on** shows that the start is unconfirmed, not failed. Dial keeps the same request
-and never resends it. If there is still no activity after 90 seconds, or Dial cannot start the
-session or submit its turn, Companion reports a start failure. If a submitted turn later shows
-activity, it is marked working and Companion reports the recovery. A working session is marked
-stalled after three minutes of inactivity, but Dial keeps watching; waiting for approval or an
-answer does not count as inactivity.
+and never resends it. If a submitted request remains unconfirmed after 90 seconds, its
+status is unknown. A failure to launch or an explicit refusal is reported as a failure. If a submitted turn later shows
+activity, it is marked working and Companion reports the recovery.
+
+After a turn starts, **Stalled** means three minutes of observed inactivity, not a lost
+connection. Approval and answer requests pause the check. Running tools, child agents,
+background commands and writes to the journal or its stream file count as work. Desktop
+checks the original session after a disconnect. Recent writes show work; missing or
+incomplete evidence shows **Status unknown**. An old journal alone cannot trigger a
+warning: Desktop must observe it staying quiet, with no outstanding tool or child.
+Desktop keeps watching without restarting the job and drops pending stall alerts if
+work resumes before delivery. The status update time is separate from last activity.
 
 Companion automatically reports approval and answer requests, completion, failure, stops, stalls,
 and recoveries with the details available from the job. Nearby updates can appear together, and

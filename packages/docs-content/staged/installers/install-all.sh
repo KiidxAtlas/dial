@@ -200,20 +200,34 @@ desktop_exec_arg() {
   printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/["`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
 }
 
+download_required() {
+  download_file "$1" "$2" || die "could not download ${2##*/}; check your connection and retry"
+}
+
 download_file() {
   url="$1"
   out="$2"
+  printf '    Downloading %s...\n' "${out##*/}" >&2
+  # Native meters only on interactive terminals. Avoid wget's verbose redirect URLs.
+  curl_flags=-fsSL
+  set --
+  if [ -t 2 ]; then
+    curl_flags='-fL#'
+    if ! command -v curl >/dev/null 2>&1 && wget --help 2>&1 | grep -q -e '--show-progress'; then
+      set -- --show-progress
+    fi
+  fi
   case "$url" in
     https://*)
       if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' --tlsv1.2 -H "User-Agent: dial-installer" -o "$out" "$url"
+        curl "$curl_flags" --proto '=https' --tlsv1.2 -H "User-Agent: dial-installer" -o "$out" "$url"
       elif command -v wget >/dev/null 2>&1; then
         # GNU wget can refuse a redirect off HTTPS. BusyBox wget (Alpine) has
         # no such option and stops on one it does not know.
         if wget --help 2>&1 | grep -q -e '--https-only'; then
-          wget -qO "$out" --https-only --header="User-Agent: dial-installer" "$url"
+          wget "$@" -qO "$out" --https-only --header="User-Agent: dial-installer" "$url"
         else
-          wget -qO "$out" --header="User-Agent: dial-installer" "$url"
+          wget "$@" -qO "$out" --header="User-Agent: dial-installer" "$url"
         fi
       else
         die "curl or wget is required to download Dial"
@@ -225,9 +239,9 @@ download_file() {
         die "refusing insecure URL: $url"
       fi
       if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -H "User-Agent: dial-installer" -o "$out" "$url"
+        curl "$curl_flags" -H "User-Agent: dial-installer" -o "$out" "$url"
       elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$out" --header="User-Agent: dial-installer" "$url"
+        wget "$@" -qO "$out" --header="User-Agent: dial-installer" "$url"
       else
         die "curl or wget is required to download Dial"
       fi
@@ -472,7 +486,7 @@ install_cli() {
   fi
 
   say "==> Installing dial CLI..."
-  download_file "$cli_url" "$TMP_DIR/cli-install.sh"
+  download_required "$cli_url" "$TMP_DIR/cli-install.sh"
 
   # On Apple Silicon under Rosetta 2, invoke the CLI installer under native arm64
   # so the downloaded dial binary matches the native hardware architecture.
@@ -512,9 +526,10 @@ install_desktop_macos() {
   say "==> Installing Dial Desktop for macOS (${HOST_ARCH})..."
   archive_path="$TMP_DIR/${archive_name}"
   sig_path="$TMP_DIR/${archive_name}.sig"
-  download_file "${base}/${archive_name}" "$archive_path"
-  download_file "${base}/${archive_name}.sig" "$sig_path"
+  download_required "${base}/${archive_name}" "$archive_path"
+  download_required "${base}/${archive_name}.sig" "$sig_path"
 
+  say "    Verifying Dial Desktop..."
   verify_rc=0
   verify_minisign "$archive_path" "$sig_path" || verify_rc=$?
   if [ "$verify_rc" -eq 0 ]; then
@@ -528,6 +543,7 @@ install_desktop_macos() {
     exit "$verify_rc"
   fi
 
+  say "    Unpacking Dial Desktop..."
   extract_dir="$TMP_DIR/extract"
   mkdir -p "$extract_dir"
   tar -xzf "$archive_path" -C "$extract_dir"
@@ -706,8 +722,9 @@ install_desktop_linux() {
   appimage_tmp="$TMP_DIR/Dial.AppImage"
   sig_tmp="$TMP_DIR/Dial.AppImage.sig"
   printf '%s' "$asset_sig" > "$sig_tmp"
-  download_file "$asset_url" "$appimage_tmp"
+  download_required "$asset_url" "$appimage_tmp"
 
+  say "    Verifying Dial Desktop..."
   verify_rc=0
   verify_minisign "$appimage_tmp" "$sig_tmp" || verify_rc=$?
   if [ "$verify_rc" -eq 0 ]; then

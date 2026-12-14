@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
 use dial::release::{self, Installation, REPOSITORY, SIGNING_KEY, UpdatePlan};
+use dial_core::units::human_bytes;
 use ring::signature;
 use sha2::{Digest, Sha256};
 use std::process::Command;
@@ -32,19 +33,64 @@ fn target() -> Result<&'static str> {
 /// Release archives are tens of megabytes; ureq's default 10 MB body cap would reject them.
 const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
-fn fetch(url: &str) -> Result<Vec<u8>> {
-    let response = ureq::get(url)
+fn fetch(base: &str, asset: &str) -> Result<Vec<u8>> {
+    eprintln!("Downloading {asset}...");
+    let url = format!("{base}/{asset}");
+    let response = ureq::get(&url)
         .header("User-Agent", "dial-updater")
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(900)))
         .build()
         .call()
-        .with_context(|| format!("download failed: {url}"))?;
+        .with_context(|| format!("download failed: {url}; retry `dial update`"))?;
+    // A Content-Length for a compressed response need not match the decoded body.
+    let total = if response.headers().contains_key("content-encoding") {
+        None
+    } else {
+        response.body().content_length()
+    };
     let mut body = response.into_body();
-    body.with_config()
-        .limit(MAX_DOWNLOAD_BYTES)
-        .read_to_vec()
-        .context("reading download response")
+    let reader = body.with_config().limit(MAX_DOWNLOAD_BYTES).reader();
+    read_download(reader, total, &mut |line| eprintln!("  {line}"))
+        .with_context(|| format!("reading {asset}; retry `dial update`"))
+}
+
+// Keep /update's line-based transcript bounded, including for chunked downloads.
+fn read_download(
+    mut reader: impl std::io::Read,
+    total: Option<u64>,
+    report: &mut dyn FnMut(String),
+) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut buf = vec![0; 64 * 1024];
+    let mut last = 0;
+    let step = total.map_or(4 * 1024 * 1024, |size| size.div_ceil(20));
+    loop {
+        let n = reader.read(&mut buf)?;
+        data.extend_from_slice(&buf[..n]);
+        let bytes = data.len() as u64;
+        if let Some(size) = total {
+            ensure!(
+                bytes <= size && (n != 0 || bytes == size),
+                "expected {size} bytes, received {bytes}"
+            );
+        }
+        if bytes > last && (n == 0 || bytes - last >= step) {
+            let amount = human_bytes(bytes);
+            report(match total {
+                Some(size) => format!(
+                    "{amount} of {} ({}%)",
+                    human_bytes(size),
+                    bytes * 100 / size
+                ),
+                None => amount,
+            });
+            last = bytes;
+        }
+        if n == 0 {
+            return Ok(data);
+        }
+    }
 }
 
 /// The version in a `dial <version> (<build info>)` line printed by `--version`.
@@ -115,6 +161,9 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// object and an unreachable GitHub is reported in its `error` field rather than as a failure, so
 /// a frontend always gets a parseable reply.
 pub fn check(json: bool) -> Result<()> {
+    if !json {
+        eprintln!("Checking for Dial updates...");
+    }
     let installation = Installation::current();
     let status = release::status(
         installation,
@@ -185,7 +234,12 @@ fn run_package_manager(installation: Installation, version: Option<&str>) -> Res
         .context("this installation has no package-manager update command")?;
     println!("Updating Dial with {}.", installation.name());
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-    run_visible(&argv[0], &args, None)
+    run_visible(&argv[0], &args, None)?;
+    println!(
+        "{} finished. Run `dial --version` to check the active version.",
+        installation.name()
+    );
+    Ok(())
 }
 
 /// Whether the build from `revision` (dirty state `dirty`) is already `head`.
@@ -257,6 +311,7 @@ fn install_release(executable: &Path, version: Option<&str>) -> Result<()> {
     let tag = match version {
         Some(version) => release::tag(version)?,
         None => {
+            eprintln!("Checking for Dial updates...");
             let latest = release::latest_tag(Duration::from_secs(30))
                 .context("checking the latest Dial release")?;
             if !release::is_newer(&latest, release::CURRENT) {
@@ -277,11 +332,13 @@ fn install_release(executable: &Path, version: Option<&str>) -> Result<()> {
     let extension = if cfg!(windows) { "zip" } else { "tar.gz" };
     let archive_name = format!("dial-{tag}-{platform}.{extension}");
     let base = format!("https://github.com/{REPOSITORY}/releases/download/{tag}");
-    let sums = fetch(&format!("{base}/SHA256SUMS"))?;
-    let signature_text = fetch(&format!("{base}/SHA256SUMS.sig"))?;
+    let sums = fetch(&base, "SHA256SUMS")?;
+    let signature_text = fetch(&base, "SHA256SUMS.sig")?;
+    eprintln!("Verifying the release signature...");
     verify_signature(&sums, &signature_text)?;
     let expected = checksum(std::str::from_utf8(&sums)?, &archive_name)?;
-    let archive = fetch(&format!("{base}/{archive_name}"))?;
+    let archive = fetch(&base, &archive_name)?;
+    eprintln!("Verifying and unpacking Dial {tag}...");
     let actual = format!("{:x}", Sha256::digest(&archive));
     ensure!(actual == expected, "release archive checksum mismatch");
 
@@ -336,6 +393,7 @@ fn install_release(executable: &Path, version: Option<&str>) -> Result<()> {
         }
     }
     let expected = tag.trim_start_matches('v');
+    eprintln!("Checking and activating Dial {tag}...");
     verify_version(&staged, expected).context("checking downloaded executable")?;
     let backup = executable.with_extension("dial.bak");
     activate(executable, &staged, &backup, temp.path(), &|path| {

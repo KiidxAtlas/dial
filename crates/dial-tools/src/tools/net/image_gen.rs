@@ -33,7 +33,7 @@ use crate::config::image::{ImageConfig, ImageModelSettings, SIZES};
 use crate::config::types::Config;
 use crate::llm::images::sniff_mime;
 use crate::storage::redact::redact_text;
-use crate::tools::integrations::ext::{Tool, ToolContext};
+use crate::tools::integrations::ext::{InstallProgress, Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, tool_schema};
 
 mod comfyui;
@@ -595,6 +595,10 @@ impl Tool for ImageGen {
             ctx,
             args,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            InstallProgress {
+                name: TOOL,
+                emit: &|_| {},
+            },
         )
     }
 
@@ -602,10 +606,20 @@ impl Tool for ImageGen {
         &self,
         ctx: &ToolContext,
         args: &Value,
-        _on_event: &(dyn Fn(crate::tools::integrations::ext::ToolEvent) + Sync),
+        on_event: &(dyn Fn(ToolEvent) + Sync),
         cancel: &std::sync::atomic::AtomicBool,
     ) -> ToolOutput {
-        native::with_cancel(cancel, |cancel| self.execute(ctx, args, cancel))
+        native::with_cancel(cancel, |cancel| {
+            self.execute(
+                ctx,
+                args,
+                cancel,
+                InstallProgress {
+                    name: TOOL,
+                    emit: on_event,
+                },
+            )
+        })
     }
 }
 
@@ -615,9 +629,10 @@ impl ImageGen {
         ctx: &ToolContext,
         args: &Value,
         cancel: Arc<std::sync::atomic::AtomicBool>,
+        progress: InstallProgress<'_>,
     ) -> ToolOutput {
         let mut submitted = false;
-        match generate(ctx, args, cancel, &mut submitted) {
+        match generate(ctx, args, cancel, progress, &mut submitted) {
             Ok(written) => {
                 let similarity = crate::tools::vision::search::prompt_similarity_line(
                     ctx.config,
@@ -993,7 +1008,11 @@ struct Written {
 
 /// Downloaded checkpoints run on stable-diffusion.cpp's `sd-server`. When none is installed, ask
 /// once and install the pinned, checksum-verified build into Dial's own folder (`/setup sd-cpp`).
-fn ensure_sd_server(ctx: &ToolContext, cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
+fn ensure_sd_server(
+    ctx: &ToolContext,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: InstallProgress<'_>,
+) -> Result<()> {
     if crate::llm::local_format::sd_server().is_some() {
         return Ok(());
     }
@@ -1003,7 +1022,12 @@ fn ensure_sd_server(ctx: &ToolContext, cancel: &std::sync::atomic::AtomicBool) -
     ensure!(asked, "{}", crate::llm::server::image::MISSING_RUNTIME);
     let layout = crate::config::paths::Layout::discover(ctx.workspace.root())
         .context("finding Dial's folders to install stable-diffusion.cpp")?;
-    crate::setup::deps::run::install_and_save(&layout, "sd-cpp", cancel, &mut |_| {})?;
+    crate::setup::deps::run::install_and_save(
+        &layout,
+        "sd-cpp",
+        cancel,
+        &mut progress.lines("sd-cpp"),
+    )?;
     ensure!(
         crate::llm::local_format::sd_server().is_some(),
         "stable-diffusion.cpp was installed but its sd-server was not found; {}",
@@ -1015,7 +1039,11 @@ fn ensure_sd_server(ctx: &ToolContext, cancel: &std::sync::atomic::AtomicBool) -
 /// MLX image packs run on MLX-Serve. When none is installed, install the pinned,
 /// checksum-verified build into Dial's own folder (`/setup mlx-serve`) without asking: choosing an
 /// MLX image model is the request to run it, and the download stays inside Dial's tools folder.
-fn ensure_mlx_serve(ctx: &ToolContext, cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
+fn ensure_mlx_serve(
+    ctx: &ToolContext,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: InstallProgress<'_>,
+) -> Result<()> {
     if crate::llm::local_format::mlx_serve().is_some() {
         return Ok(());
     }
@@ -1025,8 +1053,13 @@ fn ensure_mlx_serve(ctx: &ToolContext, cancel: &std::sync::atomic::AtomicBool) -
     );
     let layout = crate::config::paths::Layout::discover(ctx.workspace.root())
         .context("finding Dial's folders to install MLX-Serve")?;
-    crate::setup::deps::run::install_and_save(&layout, "mlx-serve", cancel, &mut |_| {})
-        .context("installing MLX-Serve")?;
+    crate::setup::deps::run::install_and_save(
+        &layout,
+        "mlx-serve",
+        cancel,
+        &mut progress.lines("mlx-serve"),
+    )
+    .context("installing MLX-Serve")?;
     ensure!(
         crate::llm::local_format::mlx_serve().is_some(),
         "MLX-Serve was installed but its mlx-serve was not found; {}",
@@ -1062,6 +1095,7 @@ fn generate(
     ctx: &ToolContext,
     args: &Value,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    progress: InstallProgress<'_>,
     submitted: &mut bool,
 ) -> Result<Written> {
     ensure!(
@@ -1116,10 +1150,11 @@ fn generate(
     }
     if launched_by_dial(&target) {
         if target.wire == Wire::MlxServe {
-            ensure_mlx_serve(ctx, &cancel)?;
+            ensure_mlx_serve(ctx, &cancel, progress)?;
         } else {
-            ensure_sd_server(ctx, &cancel)?;
+            ensure_sd_server(ctx, &cancel, progress)?;
         }
+        progress.phase("Starting local image server…");
     }
     let _server = start_local_route(&mut target, ctx.config.image.timeout_secs, cancel.clone())?;
     let parent = path

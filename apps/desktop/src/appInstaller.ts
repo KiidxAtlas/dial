@@ -1,4 +1,6 @@
 import { computed, ref } from "vue";
+import type { DownloadEvent } from "@tauri-apps/plugin-updater";
+import { formatModelBytes as bytes } from "./modelDownloadProgress.ts";
 import type { Snapshot } from "./types";
 
 /** The selected turn alone isn't enough: restarting also ends background sessions. */
@@ -6,12 +8,12 @@ export function restartBlocked(snap: Snapshot | null) {
   return !snap || snap.turnRunning || snap.sessions.some((s) => s.running);
 }
 
-type Phase = "idle" | "downloading" | "waiting" | "installing" | "restarting";
+type Phase = "idle" | "downloading" | "verifying" | "waiting" | "installing" | "restarting";
 export type RestartDecision = { state: "busy" | "reserved" } | { state: "confirmTerminals"; ids: number[] };
 
 /** Keep the signed download separate from the destructive step (install itself exits on Windows). */
 export function createAppInstaller<T>(blocked: () => boolean, api: {
-  downloadApp(update: T, progress: (fraction: number | null) => void): Promise<void>;
+  downloadApp(update: T, progress: (event: DownloadEvent) => void): Promise<void>;
   tryReserveRestart(confirmed: number[]): Promise<RestartDecision>;
   confirmTerminals(count: number): Promise<boolean>;
   releaseRestart(): Promise<void>;
@@ -20,7 +22,9 @@ export function createAppInstaller<T>(blocked: () => boolean, api: {
 }) {
   const phase = ref<Phase>("idle");
   const error = ref("");
-  const progress = ref<number | null>(null);
+  const received = ref(0), total = ref(0);
+  const progress = computed(() => phase.value === "downloading" && total.value > 0 && received.value <= total.value
+    ? received.value / total.value : undefined);
   const installed = ref(false);
   const label = computed(() => {
     if (installed.value) return blocked() ? "Restart after turns finish" : "Retry restart";
@@ -29,7 +33,12 @@ export function createAppInstaller<T>(blocked: () => boolean, api: {
   });
   const status = computed(() => {
     switch (phase.value) {
-      case "downloading": return progress.value === null ? "Downloading…" : `Downloading… ${Math.round(progress.value * 100)}%`;
+      case "downloading": {
+        const fraction = progress.value;
+        if (fraction !== undefined) return `Downloading… ${Math.floor(fraction * 100)}% · ${bytes(received.value)} of ${bytes(total.value)}`;
+        return received.value ? `Downloading… ${bytes(received.value)} received` : "Downloading…";
+      }
+      case "verifying": return "Verifying Dial Desktop update…";
       case "waiting": return "Waiting to restart: finish active turns and stop voice mode if it is on.";
       case "installing": return "Installing Dial Desktop…";
       case "restarting": return "Restarting Dial Desktop…";
@@ -48,9 +57,16 @@ export function createAppInstaller<T>(blocked: () => boolean, api: {
         needsRelease = false;
       }
       if (!installed.value) {
-        progress.value = null;
+        received.value = total.value = 0;
         phase.value = "downloading";
-        await api.downloadApp(update, (p) => { progress.value = p; });
+        await api.downloadApp(update, (event) => {
+          if (phase.value !== "downloading") return;
+          if (event.event === "Started") {
+            received.value = 0;
+            total.value = event.data.contentLength ?? 0;
+          } else if (event.event === "Progress") received.value += event.data.chunkLength;
+          else phase.value = "verifying";
+        });
       }
       phase.value = "waiting";
       let confirmed: number[] = [];
@@ -87,5 +103,5 @@ export function createAppInstaller<T>(blocked: () => boolean, api: {
       phase.value = "idle";
     }
   }
-  return { phase, installed, error, label, status, run };
+  return { phase, installed, error, label, status, progress, run };
 }

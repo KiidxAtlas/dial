@@ -235,9 +235,7 @@ fn file_name_of(file: &str) -> String {
 /// installed itself (`<user_dir>/tools/*/bin` and `node_modules/.bin`), so an installed server is
 /// found without being on the user's `PATH`.
 pub fn path_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default();
+    let mut dirs = crate::platform::fs::system_program_dirs();
     dirs.extend(installed_dirs(&crate::config::types::default_user_dir()));
     dirs
 }

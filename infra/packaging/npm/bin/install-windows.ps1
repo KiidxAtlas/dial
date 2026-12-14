@@ -95,6 +95,9 @@ foreach ($key in $keys) {
 }
 
 if (-not $entry) {
+  if ($desktopOnly -or $env:DIAL_INSTALL_DESKTOP -eq '1') {
+    throw "No Windows desktop installer is published for $archLabel in this release. Dial Desktop was not installed."
+  }
   Write-Host "    No Windows desktop installer published for $archLabel in this release; skipped desktop app."
   return
 }
@@ -119,7 +122,9 @@ try {
   $setupPath = Join-Path $tmpDir $(if ($isMsi) { 'Dial-setup.msi' } else { 'Dial-setup.exe' })
   $signaturePath = Join-Path $tmpDir 'asset.sig'
   [IO.File]::WriteAllText($signaturePath, [string]$entry.signature)
+  Write-Host '    Downloading the Dial Desktop installer...'
   Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -Headers @{ 'User-Agent' = 'dial-installer' } -OutFile $setupPath
+  Write-Host '    Verifying Dial Desktop...'
 
   & $env:DIAL_NPM_RUNTIME (Join-Path $PSScriptRoot 'verify-desktop.mjs') $setupPath $signaturePath
   if ($LASTEXITCODE -ne 0) { throw 'Dial Desktop installer failed release signature verification.' }
@@ -128,6 +133,7 @@ try {
     throw "Dial Desktop installer failed Authenticode signature check ($($sig.Status))."
   }
 
+  Write-Host '    Running the Dial Desktop installer...'
   if ($isMsi) {
     $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $setupPath, '/qn', '/norestart') -Wait -PassThru
   } else {

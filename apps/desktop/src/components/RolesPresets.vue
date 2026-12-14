@@ -8,7 +8,8 @@ import { ui } from "../ui";
 import { isCurrentConversationModel } from "../conversationModelChoice";
 import { chatRoleChoices, chatRoleLabel, rolePickerOptions, savedRoleRoute, type ChatRoleChoice, type RolePickerOption } from "../modelPicker";
 import { readable } from "../engineTools";
-import { embeddingCatalog, isOllamaModelListed, setupEmbeddingModel } from "../embeddingModels";
+import { embeddingCatalog, embeddingSetup, isOllamaModelListed, setupEmbeddingModel } from "../embeddingModels";
+import { installPercent } from "../modelDownloadProgress";
 import { imageModelLabel, type RoleModel } from "../imageModels";
 import { readinessLabel, roleOffered, roleSelectable, verifyModelRole, withReadiness, type ModelRole, type Readiness } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
@@ -100,7 +101,7 @@ const downloadModel = computed(() => downloadable.value.find(m => m.name === dow
 
 async function downloadEmbedding() {
   const model = downloadModel.value;
-  if (!model || busy.value || loading.value || !live.value) return;
+  if (!model || busy.value || embeddingSetup.name || loading.value || !live.value) return;
   const { sessionId, engineId } = props.snap;
   const project = root.value;
   const here = () => live.value && root.value === project && props.snap.sessionId === sessionId && props.snap.engineId === engineId;
@@ -452,13 +453,15 @@ function inUse(p: Preset) {
         <SRow v-if="!companion" label="Local embedding models" description="Download a model through Ollama and assign it to the Embedding role.">
           <template #below-text>
             <button class="s-link" :disabled="busy === downloadId" @click="browseEmbeddings">Browse embedding models</button>
+            <p v-if="embeddingSetup.name" class="s-desc" role="status">{{ embeddingSetup.name }} · {{ embeddingSetup.phase }}</p>
+            <progress v-if="embeddingSetup.name" aria-label="Embedding model setup" :value="installPercent(embeddingSetup.phase)" max="100" />
             <p v-if="setupReport" class="s-desc setup-report" :class="{ bad: setupReport.failed }" role="status">{{ setupReport.text }}</p>
           </template>
           <template v-if="downloadModel">
             <select class="s-select" :value="downloadModel.name" aria-label="Embedding model to download" :disabled="!!busy || loading" @change="downloadChoice = ($event.target as HTMLSelectElement).value">
               <option v-for="m in downloadable" :key="m.name" :value="m.name">{{ m.name }} · {{ m.dims }} dims · {{ m.sizeMb }} MB</option>
             </select>
-            <button class="btn btn-secondary" :disabled="!!busy || loading || !live" @click="downloadEmbedding">{{ busy === downloadId ? "Setting up…" : "Download & use" }}</button>
+            <button class="btn btn-secondary" :disabled="!!busy || !!embeddingSetup.name || loading || !live" @click="downloadEmbedding">{{ embeddingSetup.name ? "Setting up…" : busy === downloadId ? "Refreshing…" : "Download & use" }}</button>
           </template>
           <span v-else class="s-muted">All suggested models are listed above.</span>
         </SRow>

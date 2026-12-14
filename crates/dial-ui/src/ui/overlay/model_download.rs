@@ -69,6 +69,7 @@ struct Source {
     layout: Layout,
     settings: Settings,
     python: PathBuf,
+    program_dirs: Vec<PathBuf>,
 }
 
 /// The shelves of the group: one Hugging Face weight format, small models for the memory role, a
@@ -304,6 +305,7 @@ impl ModelDownloads {
             layout: layout.clone(),
             settings,
             python,
+            program_dirs: crate::setup::deps::Env::for_layout(layout).path,
         };
         Self::with(dashboard, Some(source))
     }
@@ -426,8 +428,8 @@ impl ModelDownloads {
         self.last_failure.as_ref()
     }
 
-    fn record_failure(&mut self, repo: &str, detail: &str) {
-        self.last_failure = Some(DownloadFailure {
+    fn record_failure(&mut self, repo: &str, detail: &str) -> &DownloadFailure {
+        self.last_failure.insert(DownloadFailure {
             repo: text::one_line(&crate::storage::redact::redact_text(repo))
                 .chars()
                 .take(256)
@@ -436,7 +438,7 @@ impl ModelDownloads {
                 .chars()
                 .take(2048)
                 .collect(),
-        });
+        })
     }
 
     /// Installed MLX and GGUF models, for the group's count.
@@ -700,10 +702,18 @@ impl ModelDownloads {
         }
         if self.picker.is_some() {
             if keys.matches(Action::SelectConfirm, key)
-                && let Some(source) = &self.source
-                && !download::hub_python(&source.layout.user_dir, &source.python).is_file()
+                && let Some(source) = &mut self.source
             {
-                return Step::ReviewSetup(download::HUB_HELPER);
+                let python = download::hub_python_in(
+                    &source.layout.user_dir,
+                    &source.python,
+                    &source.program_dirs,
+                );
+                if !python.is_file() {
+                    return Step::ReviewSetup(download::HUB_HELPER);
+                }
+                // Reuse the selected client when starting this download, without another probe.
+                source.python = python;
             }
             self.picker_key(key, keys);
             return Step::Handled;
@@ -786,6 +796,7 @@ impl ModelDownloads {
                 Some(Pick::Installed(_)) if self.shelf == Shelf::Memory => "use for memory",
                 Some(Pick::Installed(_)) if self.shelf == Shelf::Images => "use for images",
                 Some(Pick::Installed(_)) => "use as main",
+                Some(Pick::Hit(_)) if self.task.is_some() => "",
                 Some(Pick::Hit(_)) => "list files",
                 Some(Pick::Embedding(_)) => "set up",
                 Some(Pick::Discovered(index)) if self.discovered[index].available => {
@@ -795,7 +806,7 @@ impl ModelDownloads {
                 None => "",
             }
         };
-        let back = if self.is_downloading() {
+        let back = if self.task.is_some() {
             "cancel"
         } else if !self.query.is_empty() {
             "clear search"
@@ -882,10 +893,16 @@ impl ModelDownloads {
     /// highlighted row.
     pub fn detail(&self, theme: &Theme) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         let first = vec![Span::styled(
-            format!(" {}", self.status_text()),
+            format!(" {}", text::one_line(&self.status_text())),
             theme.fg(Tok::Warning),
         )];
-        let about = if self.focus == Focus::Query {
+        let about = if let Some(task) = &self.task {
+            let repo = match task {
+                Task::Download(download) => &download.repo,
+                Task::Inspect { repo, .. } => repo,
+            };
+            format!("{} · Esc cancels", text::one_line(repo))
+        } else if self.focus == Focus::Query {
             match self.shelf {
                 Shelf::Hub(_) => {
                     " Enter searches Hugging Face; an empty query browses suggested models."
@@ -1473,12 +1490,17 @@ impl ModelDownloads {
             self.message = "Downloads are unavailable in this view.".into();
             return;
         };
-        let python = download::hub_python(&source.layout.user_dir, &source.python);
+        let python = download::hub_python_in(
+            &source.layout.user_dir,
+            &source.python,
+            &source.program_dirs,
+        );
         let (line_tx, lines) = mpsc::channel();
         let (done_tx, done) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let worker_repo = repo.clone();
+        let baseline = download::cached_bytes(&repo);
         std::thread::spawn(move || {
             let progress = |line: &str| {
                 let _ = line_tx.send(line.to_owned());
@@ -1501,7 +1523,6 @@ impl ModelDownloads {
             };
             let _ = done_tx.send(result.map_err(|error| format!("{error:#}")));
         });
-        let baseline = download::cached_bytes(&repo);
         self.message.clear();
         self.task = Some(Task::Download(Download {
             repo,
@@ -1511,7 +1532,7 @@ impl ModelDownloads {
             started: Instant::now(),
             cancel,
             lines,
-            last: "starting".into(),
+            last: String::new(),
             done,
         }));
     }
@@ -1631,8 +1652,10 @@ impl ModelDownloads {
                     None
                 }
                 Ok(Err(error)) => {
-                    self.message = format!("Could not list {repo}: {error}");
-                    self.record_failure(&repo, &format!("Repository listing failed: {error}"));
+                    let failure =
+                        self.record_failure(&repo, &format!("Repository listing failed: {error}"));
+                    self.message =
+                        format!("Reselect to retry · {} · {}", failure.detail, failure.repo);
                     None
                 }
                 Err(TryRecvError::Empty) => Some(Task::Inspect { repo, family, rx }),
@@ -1647,7 +1670,7 @@ impl ModelDownloads {
             },
             Task::Download(mut download) => {
                 while let Ok(line) = download.lines.try_recv() {
-                    download.last = line;
+                    download.last = text::one_line(&crate::storage::redact::redact_text(&line));
                 }
                 match download.done.try_recv() {
                     Ok(Ok(path)) => {
@@ -1658,8 +1681,11 @@ impl ModelDownloads {
                         self.message = if download.cancel.load(Ordering::SeqCst) {
                             format!("Cancelled the download of {}.", download.repo)
                         } else {
-                            self.record_failure(&download.repo, &error);
-                            format!("Download of {} failed: {error}", download.repo)
+                            let failure = self.record_failure(&download.repo, &error);
+                            format!(
+                                "Download failed · reselect to retry: {} · {}",
+                                failure.detail, failure.repo
+                            )
                         };
                         None
                     }
@@ -1730,22 +1756,21 @@ impl ModelDownloads {
         }
         self.picker = None;
         self.focus = Focus::Results;
-        self.cursor = self
-            .picks()
-            .iter()
-            .position(|pick| match pick {
-                Pick::Installed(index) => self
-                    .dashboard
-                    .models
-                    .get(*index)
-                    .is_some_and(|row| same_model(&row.path, path)),
-                _ => false,
-            })
-            .unwrap_or(0);
-        self.message = if image {
-            format!(
-                "Downloaded {repo}. Enter makes it the image model; Dial runs it on stable-diffusion.cpp and offers to install that on first use."
-            )
+        let installed = self.picks().iter().position(|pick| match pick {
+            Pick::Installed(index) => self
+                .dashboard
+                .models
+                .get(*index)
+                .is_some_and(|row| same_model(&row.path, path)),
+            _ => false,
+        });
+        self.cursor = installed.unwrap_or(0);
+        self.message = if installed.is_none() {
+            // Enter must not start a different download from the first suggestion.
+            self.focus = Focus::Query;
+            format!("Downloaded · not in this list. F5 rescans models: {repo}")
+        } else if image {
+            format!("Downloaded {repo}. Enter checks image compatibility and setup.")
         } else if memory {
             format!("Downloaded {repo}. Enter assigns it to the memory role.")
         } else {
@@ -1758,28 +1783,31 @@ impl ModelDownloads {
     fn status_text(&self) -> String {
         match &self.task {
             Some(Task::Download(download)) => {
-                let done = download::cached_bytes(&download.repo).saturating_sub(download.baseline);
-                let progress = if download.expected > 0 {
-                    format!(
-                        "{} of {}",
-                        human_bytes(done),
-                        human_bytes(download.expected)
-                    )
+                let elapsed = download.started.elapsed().as_secs();
+                if download.cancel.load(Ordering::SeqCst) {
+                    return format!("cancelling · {elapsed}s · {}", download.repo);
+                }
+                // Cache growth excludes reused blobs and can include other files from the
+                // repository. It is not a numerator for the selected files' total size.
+                let growth =
+                    download::cached_bytes(&download.repo).saturating_sub(download.baseline);
+                let mut status = format!("{elapsed}s · ");
+                if download.last.is_empty() {
+                    status.push_str("starting download");
+                } else if let Some(phase) = download.last.strip_suffix(&download.repo) {
+                    status.push_str(phase.trim_end());
                 } else {
-                    human_bytes(done)
-                };
-                let state = if download.cancel.load(Ordering::SeqCst) {
-                    "cancelling"
-                } else {
-                    "downloading"
-                };
-                format!(
-                    "{state} {}: {progress} · {}s · {}",
-                    download.repo,
-                    download.started.elapsed().as_secs(),
-                    download.last
-                )
+                    status.push_str(&download.last);
+                }
+                if growth > 0 {
+                    status.push_str(&format!(" · cache +{}", human_bytes(growth)));
+                }
+                if download.expected > 0 {
+                    status.push_str(&format!(" · selected {}", human_bytes(download.expected)));
+                }
+                status
             }
+            Some(Task::Inspect { repo, .. }) => format!("Listing files · Esc cancels · {repo}"),
             _ if !self.message.is_empty() => self.message.clone(),
             _ if self.shelf.family().is_some() => self.status.clone(),
             _ => String::new(),

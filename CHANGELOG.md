@@ -17,6 +17,19 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Wake word shows that it is listening as soon as the detector hears “Hey Dial”, even when the request follows without a pause, instead of only after the whole sentence is transcribed.
+
+## [0.4.10] - 2026-12-13
+
+- Setup and doctor reuse compatible installed runtimes, including Node.js, Bun and the Python Hub client. Desktop checks for a usable `hf` CLI, and browser setup checks installed browsers before downloading. Explicit launcher paths are preserved.
+- Terminal OAuth sign-in keeps authorization links and device codes out of redirected logs. Desktop Type image fields accept only embedded PNG, JPEG, GIF and WebP data, and Windows credential checks reject malformed access-control entries without reading past their bounds.
+- Publishing an engine release now starts a separate Desktop release from the same commit when both versions match.
+- Desktop Companion no longer treats lost worker telemetry as a stall. It checks journal and live work together and retracts stale stall alerts.
+- Desktop chats share live screen and system-audio replay sources instead of starting a pair per engine. On macOS, replay no longer requests access in the background or relaunches a denied helper on a timer.
+- Desktop and terminal installs now show download sizes, percentages when known, and separate verification and setup steps. A failed engine update no longer triggers a combined Desktop restart.
+- Desktop’s Piper picker now distinguishes installed voices from the saved selection and shows download progress and retry actions.
+- Desktop shows wake-word standby, detection and live request transcription above the composer in regular chats as well as Companion.
+
 ## [0.4.9] - 2026-12-12
 
 - CI now shares compiled Rust tests between shards, batches native library checks and routes documentation, Desktop CSS and Python SDK edits to focused checks. Linux push jobs support an optional larger runner.
@@ -3713,7 +3726,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.9...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.10...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3779,3 +3792,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.7]: https://github.com/KiidxAtlas/dial/tree/v0.4.7
 [0.4.8]: https://github.com/KiidxAtlas/dial/tree/v0.4.8
 [0.4.9]: https://github.com/KiidxAtlas/dial/tree/v0.4.9
+[0.4.10]: https://github.com/KiidxAtlas/dial/tree/v0.4.10

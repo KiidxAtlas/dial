@@ -61,24 +61,12 @@ pub(crate) struct Prepared {
     pub notes: Vec<String>,
 }
 
-/// `program` on PATH, or where Homebrew puts it (a Finder-launched app may lack those on PATH).
-fn find_program(program: &str) -> Option<PathBuf> {
-    let on_path = env::var_os("PATH")
-        .map(|path| env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let extra = if cfg!(target_os = "macos") {
-        vec![
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ]
-    } else {
-        Vec::new()
-    };
-    on_path
+fn find_program(program: &str, source: &Path) -> Option<PathBuf> {
+    // stage_prepared stores each copy under <workspace>/.dial-attachments-*/<file>.
+    let workspace = source.parent().and_then(Path::parent);
+    crate::launcher::system_candidates(program, workspace)
         .into_iter()
-        .chain(extra)
-        .map(|dir| dir.join(program))
-        .find(|candidate| crate::launcher::is_executable(candidate))
+        .next()
 }
 
 /// The whisper.cpp model `dial setup` downloads (`setup::deps::whisper_model_path`).
@@ -379,7 +367,8 @@ fn video_sheets(
     sheets: usize,
     shown: &dyn Fn(&Path) -> String,
 ) -> Result<(Vec<String>, Vec<PathBuf>), String> {
-    let ffprobe = find_program("ffprobe").ok_or_else(|| "ffprobe is not installed".to_owned())?;
+    let ffprobe =
+        find_program("ffprobe", source).ok_or_else(|| "ffprobe is not installed".to_owned())?;
     let probe = probe(&ffprobe, source)?;
     let times = plan_times(
         probe.duration,
@@ -552,7 +541,7 @@ pub(crate) fn prepare(
     dial_home: Option<&Path>,
 ) -> Prepared {
     let mut prepared = Prepared::default();
-    let Some(ffmpeg) = find_program("ffmpeg") else {
+    let Some(ffmpeg) = find_program("ffmpeg", source) else {
         prepared
             .notes
             .push("not prepared: FFmpeg is not installed".into());
@@ -567,7 +556,14 @@ pub(crate) fn prepare(
             Err(problem) => prepared.notes.push(format!("no frames: {problem}")),
         }
     }
-    match (find_program("whisper-cli"), whisper_model(dial_home)) {
+    let whisper = dial_home
+        .map(|home| {
+            home.join("tools/whisper-cpp")
+                .join(format!("whisper-cli{}", env::consts::EXE_SUFFIX))
+        })
+        .filter(|path| crate::launcher::is_executable(path))
+        .or_else(|| find_program("whisper-cli", source));
+    match (whisper, whisper_model(dial_home)) {
         (Some(whisper), Some(model)) => match transcribe(&ffmpeg, &whisper, &model, source) {
             Ok(Some(path)) => prepared.notes.push(format!("speech transcript with timestamps: `{}`", shown(&path))),
             Ok(None) => prepared.notes.push("no speech found to transcribe".into()),

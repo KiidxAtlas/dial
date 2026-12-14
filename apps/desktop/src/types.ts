@@ -382,6 +382,8 @@ export interface Snapshot {
   turnStartedAtMs?: number | null;
   waitingForBackground?: boolean;
   modelProgress?: ModelProgress | null;
+  extensionProgress?: { revision: number; phase: string } | null;
+  runtimeProgress?: { id: number; phase: string } | null;
   lastInference?: ModelProgress | null;
   canSend: boolean;
   sessions: Session[];
@@ -485,6 +487,8 @@ export interface VoiceView {
   reading: boolean;
   /** The session microphone is open: speech is heard at any time, including during a turn or a reply. */
   listening: boolean;
+  /** Saved preference, not evidence of an open microphone. */
+  wakeEnabled?: boolean;
   /** Local wake-word mode is armed; wakeActive means the follow-up window is open. */
   wakeWord?: boolean;
   wakeActive?: boolean;

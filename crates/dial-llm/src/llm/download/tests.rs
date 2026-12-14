@@ -515,6 +515,33 @@ fn a_cancelled_listing_is_reported_as_cancelled() {
 
 #[cfg(unix)]
 #[test]
+fn hub_requires_pinned_isolated_imports_before_selecting_a_system_python() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dirs = [temp.path().join("old"), temp.path().join("current")];
+    let interpreter = |dir: &Path, body: &str| {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join("python3");
+        fs::write(
+            &path,
+            format!("#!/bin/sh\n[ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 1\n{body}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    assert_eq!(system_hub_python(&dirs), None);
+    interpreter(&dirs[0], "exit 1");
+    assert_eq!(system_hub_python(&dirs), None);
+    let path = interpreter(
+        &dirs[1],
+        "case \"$3\" in *2.4.0*) echo hub-ready;; *) exit 1;; esac",
+    );
+    assert_eq!(system_hub_python(&dirs), Some(path));
+}
+
+#[cfg(unix)]
+#[test]
 fn subprocess_plans_gguf_files_and_validates_them_before_caching() {
     use std::{fs, os::unix::fs::PermissionsExt};
     let temp = tempfile::tempdir().unwrap();
@@ -533,21 +560,23 @@ fn subprocess_plans_gguf_files_and_validates_them_before_caching() {
     fs::write(
         &python,
         format!(
-            "#!/bin/sh\n[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 2\ncase \"$HF_HUB_CACHE\" in /*) ;; *) exit 3 ;; esac\ncase \"$3\" in\n*list_repo_files*) printf '%s\\n' '[\"m-Q4_K_M.gguf\",\"README.md\"]' ;;\n*hf_hub_download*) [ \"$4\" = 'org/gguf' ] && [ \"$5\" = 'm-Q4_K_M.gguf' ] && [ $# -eq 5 ] || exit 5; touch '{marker}'; printf '[%s]\\n' '{json}' ;;\n*) exit 4 ;;\nesac\n",
+            "#!/bin/sh\n[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 2\ncase \"$HF_HUB_CACHE\" in /*) ;; *) exit 3 ;; esac\ncase \"$3\" in\n*list_repo_files*) printf '%s\\n' '[\"m-Q4_K_M.gguf\",\"README.md\"]' ;;\n*hf_hub_download*) [ \"$4\" = 'org/gguf' ] && [ \"$5\" = 'm-Q4_K_M.gguf' ] && [ $# -eq 5 ] || exit 5; touch '{marker}'; printf '\\r10%%\\r55%%\\n\\033[A' >&2; printf '[%s]\\n' '{json}' ;;\n*) exit 4 ;;\nesac\n",
             marker = marker.display(),
         ),
     )
     .unwrap();
     fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
     let cancel = AtomicBool::new(false);
+    let lines = std::cell::RefCell::new(Vec::new());
     let resolved = ensure_local_model_with(
         &hub_python(temp.path(), &absent_mlx),
         "org/gguf",
         &Choice::Files(files(&["m-Q4_K_M.gguf"])),
         &cancel,
-        &|_| {},
+        &|line| lines.borrow_mut().push(line.to_owned()),
     )
     .unwrap();
+    assert!(lines.into_inner().iter().any(|line| line == "55%"));
     assert_eq!(
         fs::canonicalize(&resolved).unwrap(),
         fs::canonicalize(&model).unwrap()

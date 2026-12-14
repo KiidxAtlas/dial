@@ -756,7 +756,7 @@ while IFS= read -r line; do
       fi
       result='{"outcome":"completed"}' ;;
     *'"method":"compact"'*)
-      printf '%s\n' "$line" > compact-pending
+      printf '%s\n' "$line" > compact-pending.tmp && mv compact-pending.tmp compact-pending
       while [ ! -f release-compact ]; do sleep 0.01; done
       result='{"compacted":false,"context_reset":true}' ;;
     *'"method":"resume"'*)

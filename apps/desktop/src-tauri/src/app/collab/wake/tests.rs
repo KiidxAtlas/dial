@@ -106,8 +106,17 @@ fn project_open_arms_saved_wake_in_background() {
             tab.model.voice.wake_word = true;
             tab.model.voice.listening = true;
             tab.model.voice.wake_changed(true);
+            tab.model.voice.preview_wake(1, "check the build");
+            tab.model.voice.level = 47;
         }
     }
+    let voice = crate::app::snapshot_of(&mut inner).voice;
+    assert_eq!(voice.companion_wake, Some("active"));
+    assert!(voice.wake_enabled);
+    assert_eq!(voice.wake_preview.as_deref(), Some("check the build"));
+    assert_eq!(voice.level, 47);
+    assert!(!voice.listening && !voice.wake_word && !voice.wake_active);
+    assert!(voice.heard.is_none() && voice.queued.is_empty());
     let source = inner
         .sessions
         .tabs()
@@ -187,6 +196,10 @@ fn project_open_arms_saved_wake_in_background() {
         .model
         .voice
         .stopped();
+    let voice = crate::app::snapshot_of(&mut inner).voice;
+    assert_eq!(voice.companion_wake, None);
+    assert!(voice.wake_enabled);
+    assert_eq!(voice.wake_preview, None);
     let retained = inner.collab_chats[&root].retained_tabs();
     assert_eq!(retained, vec![recorder]);
     assert!(

@@ -15,19 +15,25 @@ mod setup;
 mod snapshots;
 #[tauri::command]
 pub async fn atomic_engine_setup(app: tauri::AppHandle) -> Result<bool, String> {
-    atomic::setup(app).await
+    let (program, cwd) = crate::app::runtime_cli(&app)?;
+    runtime_setup_with(app, program, cwd, "atomic".into(), None).await
 }
 pub(crate) async fn runtime_setup_with(
     app: tauri::AppHandle,
     program: std::path::PathBuf,
     cwd: Option<std::path::PathBuf>,
     runtime: String,
+    progress: crate::updates::Progress,
 ) -> Result<bool, String> {
-    runtime::setup(app, program, cwd, runtime).await
+    runtime::setup(app, program, cwd, runtime, progress).await
 }
 #[tauri::command]
-pub async fn model_hub_setup(app: tauri::AppHandle) -> Result<bool, String> {
-    setup::setup(app).await
+pub async fn model_hub_setup(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<bool, String> {
+    setup::setup(app, progress.map(|id| id.channel_on(webview))).await
 }
 
 const HF_MODELS_API: &str = "https://huggingface.co/api/models";
@@ -579,13 +585,20 @@ pub fn model_download_status(downloads: State<'_, Downloads>) -> Result<Status, 
     Ok(job.status.clone())
 }
 #[tauri::command]
-pub fn model_download_start(
+pub async fn model_download_start(
     app: tauri::AppHandle,
     downloads: State<'_, Downloads>,
     repo: String,
     file: Option<String>,
     expected_bytes: u64,
 ) -> Result<Option<Status>, String> {
+    let handle = app.clone();
+    let Some(program) = tauri::async_runtime::spawn_blocking(move || setup::hf_program(&handle))
+        .await
+        .map_err(|e| e.to_string())??
+    else {
+        return Ok(None);
+    };
     let _start = crate::app::starting_service(&app)?;
     let mut job = downloads
         .0
@@ -597,10 +610,7 @@ pub fn model_download_start(
     }
     let cache = hub_cache().ok_or("No Hugging Face cache folder")?;
     let lock = lock_cache_repo(&cache, &repo)?;
-    // A missing executable is distinct from permission, cache and model errors. Only that case
-    // prompts the GUI to offer setup and retry the exact download that was already confirmed.
-    let (mut command, single_file) =
-        download_command(&setup::hf_program(&app)?, &cache, &repo, file.as_deref())?;
+    let (mut command, single_file) = download_command(&program, &cache, &repo, file.as_deref())?;
     let child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

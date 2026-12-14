@@ -57,11 +57,25 @@ checks that the prior CLI refuses a future-schema journal without truncating eve
 creating another journal, or sending a prompt. Both use disposable state; neither tests package
 installation or downgrade.
 
+### Combined engine and Desktop releases
+
+Push only `vX.Y.Z` for a coordinated release. After publishing the engine, the workflow
+checks `apps/desktop/package.json` at that commit. A different version means engine-only.
+For matching versions, `apps/desktop/packaging/engine/VERSION` must pin `vX.Y.Z`. The job
+creates `desktop-vX.Y.Z` at the same commit and dispatches **Desktop Release** on that tag.
+Check that separate run for signing and publication; dispatch alone does not publish the app.
+The CLI remains GitHub’s latest release.
+
+For Desktop alone, push `desktop-vX.Y.Z` as before. Automation never replaces an existing
+tag. If dispatch fails after tag creation, verify the tag points to the intended commit and
+no Desktop run or published release exists, then run
+`gh workflow run desktop-release.yml --ref desktop-vX.Y.Z -f tag=vX.Y.Z`.
+
 ### Windows publisher signing
 
 CI candidates remain unsigned. On release tags one job in the protected `windows-signing`
 environment signs and verifies both Windows architectures before their ZIPs enter the manifest.
-Restrict that GitHub environment to `v*` tags and configure required reviewers. On the Entra
+Restrict that GitHub environment to `v*` and `desktop-v*` tags and configure required reviewers. On the Entra
 release app add a GitHub federated credential for this repository and that environment;
 assign **Artifact Signing Certificate Profile Signer** on `rootatlas` / `dial-desktop`.
 Set environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
@@ -192,11 +206,17 @@ otherwise `~/.profile`), once; `DIAL_NO_MODIFY_PATH=1` prints the line instead. 
 version, pass a tag such as `v0.2.2`: `curl -fsSL https://dial.rootatlas.dev/install | sh -s -- v0.2.2`. Release archives include
 `LICENSE`, `THIRD_PARTY_NOTICES`, and the Silver/Unscii font notices.
 
-In Dial Desktop 0.4.9, **What’s new** appears above an idle conversation. Choose a highlight
+Only in Dial Desktop 0.4.9, **What’s new** appears above an idle conversation. Choose a highlight
 to open its settings, or dismiss the overview for this version on this device. Revisit it in
 **Settings → Updates**. Opening a highlight does not enable capture or download a model.
 
 `dial update` (or `/update` inside the interactive terminal, followed by `/restart`) updates Dial the way it was installed. For installer copies it checks the GitHub latest release (or `dial update --version 0.1.1`, `/update 0.1.1`). If you already run that release it says so and stops; an explicit `--version` can reinstall or downgrade. The updater verifies the signed manifest and asset digest, stages the candidate on the install filesystem, and checks its `--version` before activation. It holds `.dial-update.lock` until the installed executable passes a second `--version` check or recovery finishes.
+
+**Settings → Updates** separates the Desktop app, engine and managed runtimes. For a combined
+update, resolve any engine failure before retrying; Desktop won't proceed to restart on that failure.
+The app and `dial update` show bytes as they arrive, plus a percentage when the total is known.
+100% means that transfer is complete, not that verification, installation or restart succeeded.
+Package managers can report only the current step; check the active engine with `dial --version`.
 
 On Unix, the updater saves a digest-verified rollback copy, renames the candidate over the active executable, and syncs the directory. On Windows, it requests a filesystem replacement with a backup rather than scheduling a PowerShell swap after exit. If Windows denies replacement because a file is in use, close programs holding the executable or backup and retry. On either platform, a failed post-install check triggers rollback. If restoration also fails, the error names the backup for manual recovery.
 

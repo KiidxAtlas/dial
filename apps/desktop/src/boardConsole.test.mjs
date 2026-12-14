@@ -1,8 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boardDetails, boardName, cleanLog, hexRows, parseHex } from './boardConsole.ts';
+import { boardDetails, boardKey, boardName, cleanLog, findBoard, hexRows, parseHex, serialSettings } from './boardConsole.ts';
 
 const board = (over) => ({ path: '/dev/cu.x', transport: 'usb', product: null, manufacturer: null, serial_number: null, usb_id: null, kind: null, hint: null, ...over });
+
+test('a returning board follows its serial, not an unrelated device reusing the port', () => {
+  const original = board({ usb_id: '1234:5678', serial_number: 'A' });
+  const moved = { ...original, path: 'COM4' };
+  assert.equal(boardKey(original), boardKey(moved));
+  for (const change of [{ serial_number: 'B' }, { usb_id: '4321:8765' }, { serial_number: null }]) {
+    const other = { ...original, ...change };
+    assert.notEqual(boardKey(original), boardKey(other));
+    assert.equal(findBoard([other], original, true), undefined);
+    assert.equal(findBoard([other, moved], original, true), moved);
+  }
+  assert.equal(findBoard([original, moved], original), original);
+  assert.equal(findBoard([original, moved], original, true), undefined);
+  const anonymous = board({ product: 'UART' });
+  assert.equal(findBoard([{ ...anonymous, path: 'COM5' }, board({ product: 'Other' })], anonymous, true), undefined);
+  assert.equal(findBoard([anonymous], anonymous, true), anonymous);
+});
+
+test('custom serial settings override defaults; reset or invalid storage uses a fresh profile', () => {
+  const profile = { baud: 9600, ending: 'crlf' };
+  const custom = { baud: 57600, ending: 'none', framing: { dataBits: 7, parity: 'even', stopBits: 2, flow: 'software' } };
+  assert.deepEqual(serialSettings(JSON.stringify(custom), profile), custom);
+  const defaults = { ...profile, framing: { dataBits: 8, parity: 'none', stopBits: 1, flow: 'none' } };
+  for (const saved of [null, '{', 'null', ...[{ baud: -1 }, { ending: 'constructor' }, { framing: { ...custom.framing, parity: 'bad' } }].map(change => JSON.stringify({ ...custom, ...change }))]) {
+    assert.deepEqual(serialSettings(saved, profile), defaults);
+  }
+  assert.deepEqual(serialSettings(null), { ...defaults, baud: 115200, ending: 'lf' });
+});
 
 test('names a device by its own name, then the guess, then how it is attached', () => {
   const flipper = board({ product: 'Flipper Ana7one', kind: 'Flipper Zero', manufacturer: 'Flipper Devices Inc.', usb_id: '0483:5740', serial_number: 'flip_Ana7one' });

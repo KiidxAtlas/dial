@@ -532,7 +532,9 @@ public static class DialDesktopMinisignV1
   try {
     $isMsi = $entry.url -match '\.msi(\?|$)'
     $setupPath = Join-Path $tmpDir $(if ($isMsi) { 'Dial-setup.msi' } else { 'Dial-setup.exe' })
+    Write-Host '    Downloading the Dial Desktop installer...'
     Invoke-WebRequest -UseBasicParsing -Uri $entry.url -Headers @{ 'User-Agent' = 'dial-installer' } -OutFile $setupPath
+    Write-Host '    Verifying Dial Desktop...'
 
     # The release key signs each installer, so this ties the download to Dial's own release.
     # Authenticode alone only says that some publisher Windows trusts signed the file.
@@ -549,6 +551,7 @@ public static class DialDesktopMinisignV1
       }
     }
 
+    Write-Host '    Running the Dial Desktop installer...'
     if ($isMsi) {
       # Start-Process joins the arguments with spaces, so a path with a space needs its own quotes.
       $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$setupPath`"", '/qn', '/norestart') -Wait -PassThru

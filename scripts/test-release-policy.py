@@ -576,6 +576,41 @@ class CandidatePromotionTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && needs.sign.result == 'success' }}", publish)
         self.assertIn('uses: ./.github/workflows/release-publish.yml', publish)
 
+    def test_desktop_dispatch_after_publication(self):
+        root = SCRIPT.parent.parent
+        workflow = (root / '.github/workflows/release-publish.yml').read_text()
+        job = workflow.split('\n  desktop:\n', 1)[1].split('\n  packaging:\n', 1)[0]
+        self.assertIn('needs: publish', job)
+        command = job.split('run: |\n', 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            desktop = Path(tmp) / 'apps/desktop'
+            (desktop / 'packaging/engine').mkdir(parents=True)
+            (desktop / 'scripts').mkdir()
+            shutil.copy(root / 'apps/desktop/scripts/release-policy.py', desktop / 'scripts')
+            (desktop / 'package.json').write_text('{"version":"1.2.3"}')
+            tag = 'v1.2.3'
+            sha = 'a' * 40
+            create = f'api repos/org/project/git/refs -f ref=refs/tags/desktop-{tag} -f sha={sha} --silent'
+            dispatch = f'workflow run desktop-release.yml --repo org/project --ref desktop-{tag} -f tag={tag}'
+            for engine, pin, conflict, success, calls in [
+                (tag, tag, False, True, [create, dispatch]),
+                ('v1.2.4', tag, False, True, []),
+                (tag, 'v1.2.2', False, False, []),
+                (tag, tag, True, False, [create]),
+            ]:
+                with self.subTest(engine=engine, pin=pin, conflict=conflict):
+                    (desktop / 'packaging/engine/VERSION').write_text(pin + '\n')
+                    log = Path(tmp) / 'calls'
+                    log.write_text('')
+                    result = subprocess.run(
+                        ['bash', '-c', 'gh() { echo "$*" >> calls; return "$FAIL"; }\n' + command],
+                        cwd=tmp, text=True, capture_output=True,
+                        env=dict(os.environ, GITHUB_REPOSITORY='org/project', GITHUB_SHA=sha,
+                                 RELEASE_TAG=engine, FAIL=str(int(conflict))),
+                    )
+                    self.assertEqual(result.returncode == 0, success, result.stderr)
+                    self.assertEqual(log.read_text().splitlines(), calls)
+
     def test_packaging_pull_request_merges_only_after_its_required_checks(self):
         workflows = SCRIPT.parent.parent / '.github/workflows'
         packaging = (workflows / 'release-publish.yml').read_text().split('\n  packaging:\n', 1)[1].split('\n  container:\n', 1)[0]

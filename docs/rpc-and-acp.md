@@ -440,6 +440,9 @@ turn rather than silently queueing a session change behind it.
     update. A new review of the same `id` replaces the previous one.
   - `{action:"apply", id, receipt}` runs the reviewed plan and returns `{detail}` once the tool
     was verified current afterwards. `review` and `apply` run in order on the agent.
+    Optionally supply a fresh `progress_id` (integer 1–9007199254740991) on `apply` to receive
+    `runtime_update_progress` events with the same `progress_id` and a display `message`.
+    Transfer counters describe the current step only; await the response for success or failure.
   - Errors: `invalid_params` for an unknown action or a missing `id` or `receipt`; `not_found` when
     `id` names no registered tool; `conflict` when the receipt does not match the pending review,
     no review is pending (never reviewed, already used, or revoked by a failed review), or the

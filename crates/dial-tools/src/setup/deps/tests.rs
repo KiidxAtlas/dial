@@ -3,7 +3,7 @@ use super::*;
 fn fake_bin(dir: &Path, name: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(&path, "#!/bin/sh\necho 1.3.14\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -69,17 +69,26 @@ fn locate_prefers_dial_install_then_path() {
         user_dir: user.clone(),
     };
     let bun = recipe("bun").unwrap();
-    let from_path = || locate(bun, &env).unwrap().canonicalize().unwrap();
+    // Windows fixtures are not PE images. Test platform-specific artifact selection
+    // separately from the Unix subprocess version tests.
+    let from_path = || {
+        candidates(bun, &env)
+            .next()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+    };
     assert_eq!(from_path(), path_dir.join(program).canonicalize().unwrap());
 
     let private = install_dir(&user, "bun");
     fake_bin(&private.join("node_modules/.bin"), "bun");
     if cfg!(windows) {
         // A leftover POSIX shim alone must not shadow a working Bun on PATH.
+        assert!(installed(bun, &env).is_none());
         assert_eq!(from_path(), path_dir.join(program).canonicalize().unwrap());
         fake_bin(&private.join("node_modules/bun/bin"), "bun.exe");
         assert_eq!(
-            locate(bun, &env),
+            candidates(bun, &env).next(),
             Some(private.join("node_modules/bun/bin/bun.exe"))
         );
     } else {
@@ -149,4 +158,74 @@ fn every_local_engine_recipe_is_registered() {
             "recipe `{id}` for {engine:?} must exist in RECIPES"
         );
     }
+}
+
+#[test]
+fn explicit_runtime_paths_never_trigger_managed_substitution() {
+    assert_eq!(runtime_recipe_for("npx.cmd"), Some("node"));
+    for path in ["./node", "missing/uv", "/custom/bun", "../bin/npx.cmd"] {
+        assert_eq!(runtime_recipe_for(path), None);
+        assert!(managed_program(Path::new("."), path).is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn node_probe_skips_project_aliases_and_uses_a_compatible_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let alias = tmp.path().join("alias");
+    let system = tmp.path().join("host");
+    let home = tmp.path().join("dial");
+    fake_bin(&project, "node");
+    let marker = project.join("ran");
+    std::fs::write(
+        project.join("node"),
+        format!("#!/bin/sh\n: > '{}'\necho v22.0.0\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::create_dir(&alias).unwrap();
+    std::os::unix::fs::symlink(project.join("node"), alias.join("node")).unwrap();
+    fake_bin(&system, "node");
+    let env = Env {
+        user_dir: home.clone(),
+        path: vec![project.clone(), alias, system.clone()],
+    }
+    .outside_workspace(&project);
+    let recipe = recipe("node").unwrap();
+    assert!(!is_ready(recipe, &env));
+    assert!(!marker.exists());
+    std::fs::write(system.join("node"), "#!/bin/sh\necho v22.0.0\n").unwrap();
+    assert_eq!(locate(recipe, &env), Some(system.join("node")));
+    let managed = install_dir(&home, "node").join(prebuilt::NODE.binary);
+    fake_bin(managed.parent().unwrap(), "node");
+    assert_eq!(locate(recipe, &env), Some(system.join("node")));
+    std::fs::write(&managed, "#!/bin/sh\necho v24.0.0\n").unwrap();
+    assert_eq!(locate(recipe, &env), Some(managed));
+}
+
+#[cfg(unix)]
+#[test]
+fn hub_recipe_skips_bootstrap_only_for_compatible_interpreters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = plan::tests::fake_tools(tmp.path(), &["python3"]);
+    let python = env.path[0].join("python3");
+    let recipe = recipe(crate::llm::download::HUB_HELPER).unwrap();
+    assert!(!is_ready(recipe, &env));
+    std::fs::write(
+        &python,
+        "#!/bin/sh\n[ \"$1\" = -I ] && [ \"$HF_HUB_OFFLINE\" = 1 ] && echo hub-ready\n",
+    )
+    .unwrap();
+    assert_eq!(locate(recipe, &env), Some(python.clone()));
+    assert!(plan::setup_blocker(recipe, &env).is_none());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(
+        run::install_with_requirements(recipe.id, &env, &cancel, &mut |_| panic!(
+            "unexpected installer"
+        ))
+        .unwrap(),
+        python
+    );
+    assert!(!env.user_dir.exists());
 }

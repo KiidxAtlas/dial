@@ -74,11 +74,13 @@ export function isEphemeralRunner(argv = process.argv, env = process.env) {
   return Boolean(env.npm_command === 'exec')
 }
 
+function explicitInstall(args) {
+  return args.some(arg => INSTALL_FLAGS.has(arg) || arg === '--desktop-version' || arg.startsWith('--desktop-version='))
+}
+
 export function shouldRunInstaller(argv = process.argv, env = process.env, nativeBinary = null) {
   const args = argv.slice(2)
-  if (args.some(arg => INSTALL_FLAGS.has(arg) || arg === '--desktop-version' || arg.startsWith('--desktop-version='))) {
-    return true
-  }
+  if (explicitInstall(args)) return true
   if (!nativeBinary) return true
   // Bare `bunx @kiidxatlas/dial` or `npx @kiidxatlas/dial` with no CLI subcommand installs/updates Dial.
   if (args.length === 0 && isEphemeralRunner(argv, env)) return true
@@ -93,11 +95,9 @@ async function main() {
     const code = await runInstaller(args)
     if (code !== 0) process.exit(code)
 
-    // If the user explicitly asked for install flags (or ran bare `bunx @kiidxatlas/dial`),
-    // finish cleanly after installation.
-    const hasInstallOnlyArgs = args.length === 0
-      || args.every(a => INSTALL_FLAGS.has(a) || a === '--desktop-version' || a.startsWith('--desktop-version=') || a === '-h' || a === '--help')
-    if (hasInstallOnlyArgs) process.exit(0)
+    // An explicit install can include version arguments. Never forward them to
+    // a native binary (which a Desktop-only install need not even provide).
+    if (!args.length || explicitInstall(args) || args.every(a => a === '-h' || a === '--help')) process.exit(0)
 
     nativeBinary = findNativeDial()
     if (!nativeBinary) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -140,4 +141,33 @@ test('runInstaller invokes only the sibling CLI script with the selected version
   const { runInstaller: runBundled } = await import(pathToFileURL(join(dir, 'install.mjs')).href)
   assert.equal(await runBundled(['--cli', 'v0.4.1'], { PATH: process.env.PATH, RECORD: outFile }), 0)
   assert.equal(readFileSync(outFile, 'utf8').trim(), 'v0.4.1|1|v0.4.1')
+})
+
+test('a pinned Desktop-only install finishes without launching the CLI', { skip: process.platform === 'win32' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dial-npm-pin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const name of ['dial.mjs', 'install.mjs']) {
+    copyFileSync(new URL(`../bin/${name}`, import.meta.url), join(dir, name))
+  }
+  writeFileSync(join(dir, 'install-unix.sh'), '#!/bin/sh\necho "$DIAL_DESKTOP_VERSION"\n')
+  writeFileSync(join(dir, 'dial'), '#!/bin/sh\nexit 42\n', { mode: 0o755 })
+  const result = spawnSync(process.execPath, ['dial.mjs', '--desktop', '--desktop-version', 'desktop-v0.4.4'], {
+    cwd: dir, encoding: 'utf8', env: { DIAL_INSTALL_DIR: dir, HOME: dir, PATH: '/usr/bin:/bin' }
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), 'desktop-v0.4.4')
+})
+
+test('an explicit Desktop install fails visibly when its manifest cannot be fetched', { skip: process.platform === 'win32' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dial-desktop-install-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo Linux;; *) echo x86_64;; esac\n', { mode: 0o755 })
+  writeFileSync(join(dir, 'curl'), '#!/bin/sh\nexit 22\n', { mode: 0o755 })
+  const result = spawnSync('/bin/sh', ['install-unix.sh', '--desktop'], {
+    cwd: new URL('../bin/', import.meta.url), encoding: 'utf8',
+    env: { HOME: dir, TMPDIR: dir, PATH: `${dir}:/usr/bin:/bin` }
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /Downloading latest\.json.*\nerror: .*manifest.*retry/)
+  assert.doesNotMatch(result.stdout, /Installed Dial Desktop/)
 })

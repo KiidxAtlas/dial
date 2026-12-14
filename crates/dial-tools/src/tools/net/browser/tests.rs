@@ -2,6 +2,34 @@ use crate::config::tools::browser::BrowserConfig;
 
 use super::*;
 use std::time::Instant;
+
+#[cfg(unix)]
+#[test]
+fn browser_node_keeps_overrides_and_reuses_compatible_node_without_installing() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let node = dir.path().join("node");
+    std::fs::write(&node, "#!/bin/sh\necho v22.0.0\n").unwrap();
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = deps::Env {
+        user_dir: dir.path().join("user"),
+        path: vec![dir.path().to_owned()],
+    };
+    let resolve =
+        |config: &BrowserConfig| browser_node(config, project.path(), &env, None, &mut |_| {});
+    let mut config = BrowserConfig::default();
+    if !deps::bundled_node::available() {
+        assert_eq!(resolve(&config).unwrap(), node);
+        std::fs::write(&node, "#!/bin/sh\necho v16.0.0\n").unwrap();
+        assert!(resolve(&config).is_err());
+    }
+    config.node = dir.path().join("missing").to_string_lossy().into_owned();
+    assert!(resolve(&config).is_err());
+    config.node = node.to_string_lossy().into_owned();
+    assert_eq!(resolve(&config).unwrap(), node.canonicalize().unwrap());
+}
+
 #[test]
 fn default_browser_operations_have_a_deadline() {
     let config = BrowserConfig::default();
@@ -144,7 +172,7 @@ fn every_browser_action_requires_approval_and_policy_applies_before_startup() {
     ] {
         assert!(tool.needs_approval(&json!({"action":action})));
     }
-    let output = tool.call(
+    let output = tool.call_streaming(
         &ToolContext {
             workspace: &workspace,
             config: &config,
@@ -152,6 +180,8 @@ fn every_browser_action_requires_approval_and_policy_applies_before_startup() {
             confirm: None,
         },
         &json!({"action":"open","url":"https://example.com/"}),
+        &|_| panic!("a refused browser call must not start provisioning"),
+        &AtomicBool::new(false),
     );
     assert!(output.is_error && output.text.contains("network access is disabled"));
 }

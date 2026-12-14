@@ -558,19 +558,18 @@ fn ensure_worker(inner: &Arc<Inner>, cwd: &Path, signal: &AbortSignal) -> Comput
     // A Node install that cannot load (a broken or wrong-architecture node.exe or DLL) would
     // otherwise stop at a Windows popup; this turns it into an exit status reported below.
     crate::platform::process::quiet_error_dialogs();
-    let node = match dial_tools::setup::deps::bundled_node::resolve(cwd, "node", "computer.node") {
-        Ok(path) => path,
-        Err(reason) if reason.starts_with("cannot find computer.node") => {
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            crate::config::paths::user_dir()
-                .ok()
-                .and_then(|user_dir| {
-                    dial_tools::setup::deps::ensure_managed_node(&user_dir, &cancel).ok()
-                })
-                .ok_or_else(|| ComputerError::tool(format!("{reason}. {NODE_HINT}")))?
-        }
-        Err(reason) => return Err(ComputerError::tool(reason)),
-    };
+    let node = if dial_tools::setup::deps::bundled_node::available() {
+        dial_tools::setup::deps::bundled_node::resolve(cwd, "node", "computer.node")
+    } else {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let env = dial_tools::setup::deps::Env::current(&crate::config::types::default_user_dir())
+            .outside_workspace(cwd);
+        dial_tools::setup::deps::ensure_managed_node(&env, &cancel).and_then(|path| {
+            let program = path.to_str().ok_or("invalid Node.js path")?;
+            dial_tools::setup::deps::bundled_node::resolve(cwd, program, "computer.node")
+        })
+    }
+    .map_err(|reason| ComputerError::tool(format!("{reason}. {}", node_hint())))?;
     let mut command = Command::new(&node);
     crate::tools::exec::sandbox::inherit_allowed_env(&mut command);
     command

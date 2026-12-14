@@ -32,7 +32,7 @@ mod text;
 mod workspace_edit;
 
 use crate::config::types::Config;
-use crate::tools::integrations::ext::{Tool, ToolContext, ToolEvent};
+use crate::tools::integrations::ext::{InstallProgress, Tool, ToolContext, ToolEvent};
 use crate::tools::{
     ToolOutput, Workspace, io_message, opt_bool, opt_str, opt_u64, req_str, tool_schema,
 };
@@ -749,6 +749,7 @@ impl LspTool {
         ctx: &ToolContext,
         abs: &Path,
         cancel: &AtomicBool,
+        progress: InstallProgress<'_>,
     ) -> Result<Vec<Resolved>, String> {
         let root = ctx.workspace.root();
         let dirs = self.path_dirs();
@@ -761,7 +762,8 @@ impl LspTool {
             return Err(error);
         }
         ctx.authorize_mutation("lsp", &[], true)?;
-        let env = crate::setup::deps::Env::current(&crate::config::types::default_user_dir());
+        let env = crate::setup::deps::Env::current(&crate::config::types::default_user_dir())
+            .outside_workspace(root);
         let mut failures = Vec::new();
         for program in &wanted {
             check_cancel(cancel)?;
@@ -775,8 +777,11 @@ impl LspTool {
                             program,
                             &env,
                             cancel,
-                            &mut |_| {},
-                        ),
+                            &mut progress.lines(target.id),
+                        )
+                        .inspect(|_| {
+                            progress.phase("Language server installed; locating executable…")
+                        }),
                     }
                 });
             match installed {
@@ -921,6 +926,7 @@ impl LspTool {
         ctx: &ToolContext,
         args: &Value,
         cancel: &AtomicBool,
+        progress: InstallProgress<'_>,
     ) -> Result<String, String> {
         let ws = ctx.workspace;
         let file = req_str(args, "path")?;
@@ -962,7 +968,7 @@ impl LspTool {
             if self.servers.names_for(&source.to_string_lossy()).is_err() {
                 continue;
             }
-            for server in self.select_all_installing(ctx, source, cancel)? {
+            for server in self.select_all_installing(ctx, source, cancel, progress)? {
                 match resolved.iter().position(|known| *known == server) {
                     Some(slot) => routed[slot].push(index),
                     None => {
@@ -1191,6 +1197,7 @@ impl LspTool {
         ctx: &ToolContext,
         args: &Value,
         cancel: &AtomicBool,
+        progress: InstallProgress<'_>,
         effects: &mut Effects,
     ) -> Result<String, String> {
         let ws = ctx.workspace;
@@ -1221,7 +1228,7 @@ impl LspTool {
         }
         let _session = operation_lock(&self.operation, cancel)?;
         if action == Action::RenameFile {
-            return self.rename_file(ctx, args, cancel);
+            return self.rename_file(ctx, args, cancel, progress);
         }
         let file = req_str(args, "path")?;
         let mutating = matches!(
@@ -1312,7 +1319,7 @@ impl LspTool {
                     .to_string(),
             );
         }
-        let selected = self.select_all_installing(ctx, &abs, cancel)?;
+        let selected = self.select_all_installing(ctx, &abs, cancel, progress)?;
         let language = selected
             .first()
             .map(|server| server.language.as_str())
@@ -2187,12 +2194,21 @@ impl Tool for LspTool {
         &self,
         ctx: &ToolContext,
         args: &Value,
-        _on_event: &(dyn Fn(ToolEvent) + Sync),
+        on_event: &(dyn Fn(ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
         let mut effects = Effects::Known;
         let output = match client::with_owner(self.session_id, || {
-            self.run(ctx, args, cancel, &mut effects)
+            self.run(
+                ctx,
+                args,
+                cancel,
+                InstallProgress {
+                    name: self.name(),
+                    emit: on_event,
+                },
+                &mut effects,
+            )
         }) {
             Ok(text) => ToolOutput::ok(text),
             Err(message) => {

@@ -719,6 +719,37 @@ fn terminal_stdio_replies_wait_for_writer_bookkeeping_without_closing_the_server
 }
 
 #[test]
+fn stdio_respects_explicit_paths_and_skips_workspace_launchers() {
+    let project = tempfile::tempdir().unwrap();
+    let host = tempfile::tempdir().unwrap();
+    let mut config = McpServerConfig {
+        program: project.path().join("missing/node"),
+        ..Default::default()
+    };
+    assert_eq!(launch_program(&config, None).unwrap(), config.program);
+    config.program = "sample-mcp".into();
+    let file = if cfg!(windows) {
+        "sample-mcp.cmd"
+    } else {
+        "sample-mcp"
+    };
+    for dir in [project.path(), host.path()] {
+        let path = dir.join(file);
+        std::fs::write(&path, "").unwrap();
+        crate::platform::fs::set_mode(&path, 0o755).unwrap();
+    }
+    let search = std::env::join_paths([project.path(), host.path()]).unwrap();
+    config
+        .env
+        .insert("PATH".into(), search.into_string().unwrap());
+    let found = launch_program(&config, Some(project.path())).unwrap();
+    assert_eq!(
+        found.canonicalize().unwrap(),
+        host.path().join(file).canonicalize().unwrap()
+    );
+}
+
+#[test]
 fn stdio_mcp_sandbox_config_validates_and_wraps_command() {
     let remote_sandboxed = McpServerConfig {
         url: Some("https://mcp.example.com".into()),

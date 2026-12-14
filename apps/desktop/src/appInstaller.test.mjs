@@ -76,3 +76,28 @@ for (const [fail, expected] of [
     assert.equal(updater.error.value, '');
   });
 }
+
+test('app download keeps wire bytes without a total, separates verification and prevents duplicate starts', async () => {
+  const download = Promise.withResolvers();
+  let report, calls = 0;
+  const updater = createAppInstaller(() => false, {
+    downloadApp: (_, progress) => { calls++; report = progress; return download.promise; },
+  });
+  const done = updater.run('release');
+  await updater.run('release');
+  assert.equal(calls, 1);
+  report({ event: 'Started', data: {} });
+  report({ event: 'Progress', data: { chunkLength: 2000000 } });
+  assert.match(updater.status.value, /2 MB/);
+  assert.equal(updater.progress.value, undefined);
+  report({ event: 'Started', data: { contentLength: 8000000 } });
+  report({ event: 'Progress', data: { chunkLength: 2000000 } });
+  assert.equal(updater.progress.value, 0.25);
+  assert.match(updater.status.value, /25%.*2 MB.*8 MB/);
+  report({ event: 'Finished' });
+  assert.match(updater.status.value, /verif/i);
+  download.reject(Error('invalid signature'));
+  await done;
+  assert.match(updater.status.value, /invalid signature/);
+  assert.equal(updater.progress.value, undefined);
+});

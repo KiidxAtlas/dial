@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn small_archive_progress_uses_response_size_only_when_known() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (headers, body, known) in [
+        ("Content-Length: 5", "hello", true),
+        (
+            "Transfer-Encoding: chunked",
+            "5\r\nhello\r\n0\r\n\r\n",
+            false,
+        ),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/archive", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\n{headers}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        });
+        let dest = tmp.path().join("archive");
+        let mut lines = Vec::new();
+        download_to(&url, &dest, 0, &AtomicBool::new(false), &mut |line| {
+            lines.push(line.to_owned())
+        })
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"hello");
+        assert!(
+            lines.last().is_some_and(|line| line.contains("5 B")),
+            "{lines:?}"
+        );
+        assert_eq!(lines.iter().any(|line| line.contains("100%")), known);
+        assert_eq!(lines.iter().any(|line| line.contains('%')), known);
+    }
+}
+
+#[test]
 fn parses_bun_versions() {
     assert_eq!(parse_version("1.3.14"), Some((1, 3, 14)));
     assert_eq!(parse_version("bun 1.2.9\n"), Some((1, 2, 9)));

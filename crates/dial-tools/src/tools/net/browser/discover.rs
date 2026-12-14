@@ -5,6 +5,8 @@
 //! downloaded). Complete Playwright builds in the known browser caches win, newest revision
 //! first; an installed Chrome, Chromium or Edge is the last resort.
 
+use super::BrowserConfig;
+use crate::platform::fs::{is_executable, system_candidates, system_program_dirs};
 use std::path::{Path, PathBuf};
 
 /// Executables inside a `chromium-<rev>/chrome-<platform>` directory, per platform.
@@ -21,13 +23,38 @@ const BUILD_EXECUTABLES: &[&str] = &["chrome"];
 /// Playwright writes this marker once a browser download is fully extracted.
 const COMPLETE_MARKER: &str = "INSTALLATION_COMPLETE";
 
-/// First installed Chromium: the newest complete Playwright build under `roots`, else the first
-/// existing system browser.
-pub(super) fn installed_chromium(roots: &[PathBuf]) -> Option<PathBuf> {
-    find(roots, &system_browsers())
+/// Never silently replace a broken operator override. Prefer Playwright's exact build
+/// when known, then complete cached builds, then a system browser, before downloading.
+pub(super) fn installed_chromium(
+    config: &BrowserConfig,
+    workspace: &Path,
+    preferred: Option<&Path>,
+    browsers: &Path,
+) -> Option<PathBuf> {
+    let workspace = workspace.canonicalize().ok()?;
+    if let Some(path) = &config.chromium_executable {
+        return external(Path::new(path), &workspace);
+    }
+    preferred
+        .and_then(|path| external(path, &workspace))
+        .or_else(|| {
+            find(
+                &playwright_roots(browsers),
+                &system_browsers(&system_program_dirs()),
+                &workspace,
+            )
+        })
 }
 
-fn find(roots: &[PathBuf], system: &[PathBuf]) -> Option<PathBuf> {
+fn external(path: &Path, workspace: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.starts_with(workspace) || !is_executable(path) {
+        return None;
+    }
+    let resolved = path.canonicalize().ok()?;
+    (!resolved.starts_with(workspace)).then_some(resolved)
+}
+
+fn find(roots: &[PathBuf], system: &[PathBuf], workspace: &Path) -> Option<PathBuf> {
     let mut builds = roots
         .iter()
         .flat_map(|root| std::fs::read_dir(root).into_iter().flatten().flatten())
@@ -45,11 +72,11 @@ fn find(roots: &[PathBuf], system: &[PathBuf]) -> Option<PathBuf> {
     builds
         .iter()
         .filter(|(_, dir)| dir.join(COMPLETE_MARKER).is_file())
-        .find_map(|(_, dir)| build_executable(dir))
-        .or_else(|| system.iter().find(|path| path.is_file()).cloned())
+        .find_map(|(_, dir)| build_executable(dir, workspace))
+        .or_else(|| system.iter().find_map(|path| external(path, workspace)))
 }
 
-fn build_executable(build: &Path) -> Option<PathBuf> {
+fn build_executable(build: &Path, workspace: &Path) -> Option<PathBuf> {
     std::fs::read_dir(build)
         .ok()?
         .flatten()
@@ -59,12 +86,12 @@ fn build_executable(build: &Path) -> Option<PathBuf> {
                 .iter()
                 .map(move |exe| entry.path().join(exe))
         })
-        .find(|path| path.is_file())
+        .find_map(|path| external(&path, workspace))
 }
 
 /// Playwright browser caches to search: dial's private runtime, `PLAYWRIGHT_BROWSERS_PATH` and
 /// Playwright's per-user default cache.
-pub(super) fn playwright_roots(runtime_browsers: &Path) -> Vec<PathBuf> {
+fn playwright_roots(runtime_browsers: &Path) -> Vec<PathBuf> {
     let mut roots = vec![runtime_browsers.to_path_buf()];
     if let Some(path) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").filter(|p| p != "0") {
         roots.push(PathBuf::from(path));
@@ -81,12 +108,25 @@ pub(super) fn playwright_roots(runtime_browsers: &Path) -> Vec<PathBuf> {
             .map(|p| p.join("ms-playwright"))
     };
     roots.extend(default);
+    roots.retain(|path| path.is_absolute());
     roots.dedup();
     roots
 }
 
-fn system_browsers() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
+fn system_browsers(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let names = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "chrome",
+        "msedge",
+    ];
+    let mut paths: Vec<_> = names
+        .iter()
+        .flat_map(|name| system_candidates(name, dirs))
+        .collect();
     if cfg!(target_os = "macos") {
         let apps = [
             "Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -109,13 +149,7 @@ fn system_browsers() -> Vec<PathBuf> {
             }
         }
     } else {
-        for name in [
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium",
-            "chromium-browser",
-            "microsoft-edge",
-        ] {
+        for name in names {
             for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
                 paths.push(Path::new(dir).join(name));
             }

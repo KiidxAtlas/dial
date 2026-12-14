@@ -252,63 +252,62 @@ pub fn detect(path: &Path) -> Option<LocalFormat> {
 /// at `tools/llama-cpp` as `setup::deps::install_dir` lays it out), else `PATH` or a common
 /// package-manager location.
 pub fn llama_server() -> Option<PathBuf> {
-    find_server("DIAL_LLAMA_SERVER", "llama-cpp", "llama-server")
+    find_server("llama-cpp", "llama-server")
 }
 
 /// Never fall back to stock `llama-server` for an explicit Atomic selection.
 pub fn atomic_server() -> Option<PathBuf> {
-    find_server("DIAL_ATOMIC_SERVER", "atomic-engine", "atomic-llama-server")
+    find_server("atomic-engine", "atomic-llama-server")
 }
 
 /// stable-diffusion.cpp's `sd-server`, which serves downloaded image checkpoints:
 /// `DIAL_SD_SERVER`, else Dial's own install (`/setup sd-cpp`, at `tools/sd-cpp`), else `PATH` or a
 /// common package-manager location.
 pub fn sd_server() -> Option<PathBuf> {
-    find_server("DIAL_SD_SERVER", "sd-cpp", "sd-server")
+    find_server("sd-cpp", "sd-server")
 }
 
 /// MLX-Serve's `mlx-serve`, which serves downloaded MLX chat models and image packs on Apple
 /// Silicon: `DIAL_MLX_SERVE`, else Dial's own install (`/setup mlx-serve`, at `tools/mlx-serve`),
 /// else `PATH` or a common package-manager location.
 pub fn mlx_serve() -> Option<PathBuf> {
-    find_server("DIAL_MLX_SERVE", "mlx-serve", "mlx-serve")
+    find_server("mlx-serve", "mlx-serve")
 }
 
 /// vLLM-MLX (`vllm-mlx`), a continuous-batching OpenAI-compatible MLX server for Apple Silicon:
 /// `DIAL_VLLM_MLX_SERVER`, else Dial's install under `tools/vllm-mlx`, else `PATH`.
 pub fn vllm_mlx_server() -> Option<PathBuf> {
-    find_server("DIAL_VLLM_MLX_SERVER", "vllm-mlx", "vllm-mlx")
+    find_server("vllm-mlx", "vllm-mlx")
 }
 
 /// ik_llama.cpp's `ik-llama-server` executable (IQK quantization & MoE GGUF fork):
 /// `DIAL_IK_LLAMA_SERVER`, else Dial's install under `tools/ik-llama`, else `PATH`.
 pub fn ik_llama_server() -> Option<PathBuf> {
-    find_server("DIAL_IK_LLAMA_SERVER", "ik-llama", "ik-llama-server")
+    find_server("ik-llama", "ik-llama-server")
 }
 
 /// mistral.rs's `mistralrs-server` executable (Rust Metal/CUDA/CPU server for GGUF & Safetensors):
 /// `DIAL_MISTRALRS_SERVER`, else Dial's install under `tools/mistral-rs`, else `PATH`.
 pub fn mistralrs_server() -> Option<PathBuf> {
-    find_server("DIAL_MISTRALRS_SERVER", "mistral-rs", "mistralrs-server")
+    find_server("mistral-rs", "mistralrs-server")
 }
 
 /// vLLM's `vllm` CLI server (Linux CUDA/ROCm/CPU server for HuggingFace Safetensors + LoRA):
 /// `DIAL_VLLM_SERVER`, else Dial's install under `tools/vllm`, else `PATH`.
 pub fn vllm_server() -> Option<PathBuf> {
-    find_server("DIAL_VLLM_SERVER", "vllm", "vllm")
+    find_server("vllm", "vllm")
 }
 
 /// SGLang's `sglang` server CLI (Linux CUDA RadixAttention server for Safetensors + LoRA):
 /// `DIAL_SGLANG_SERVER`, else Dial's install under `tools/sglang`, else `PATH`.
 pub fn sglang_server() -> Option<PathBuf> {
-    find_server("DIAL_SGLANG_SERVER", "sglang", "sglang")
+    find_server("sglang", "sglang")
 }
 
 /// ExLlamaV3 / TabbyAPI local server executable (NVIDIA CUDA hosts):
 /// `DIAL_EXL3_SERVER`, else Dial's install under `tools/exl3`, else `PATH`.
 pub fn exl3_server() -> Option<PathBuf> {
-    find_server("DIAL_EXL3_SERVER", "exl3", "exllamav3-server")
-        .or_else(|| find_server("DIAL_EXL3_SERVER", "tabbyapi", "tabbyapi"))
+    find_server("exl3", "exllamav3-server")
 }
 
 /// Whether Dial's private Python MLX environment exists under `user_dir`.
@@ -324,7 +323,14 @@ pub fn mlx_python_ready(user_dir: &Path) -> bool {
 /// llama.cpp's `llama-quantize` executable for quantizing exported F16 GGUF checkpoints:
 /// `DIAL_LLAMA_QUANTIZE`, else Dial's install under `tools/llama-cpp`, else `PATH`.
 pub fn llama_quantize() -> Option<PathBuf> {
-    find_server("DIAL_LLAMA_QUANTIZE", "llama-cpp", "llama-quantize")
+    let dirs = platform_fs::system_program_dirs();
+    resolve_server(
+        "DIAL_LLAMA_QUANTIZE",
+        "llama-cpp",
+        "llama-quantize",
+        &crate::config::types::default_user_dir(),
+        &dirs,
+    )
 }
 
 /// llama.cpp's `convert_hf_to_gguf.py` script if installed alongside llama.cpp or via env.
@@ -363,16 +369,80 @@ fn find_helper_script(variable: &str, name: &str) -> Option<PathBuf> {
     find_server_on_path(name)
 }
 
+/// Explicit server executable override for a local inference setup recipe.
+pub fn server_variable(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "llama-cpp" => "DIAL_LLAMA_SERVER",
+        "atomic-engine" => "DIAL_ATOMIC_SERVER",
+        "sd-cpp" => "DIAL_SD_SERVER",
+        "mlx-serve" => "DIAL_MLX_SERVE",
+        "vllm-mlx" => "DIAL_VLLM_MLX_SERVER",
+        "ik-llama" => "DIAL_IK_LLAMA_SERVER",
+        "mistral-rs" => "DIAL_MISTRALRS_SERVER",
+        "vllm" => "DIAL_VLLM_SERVER",
+        "sglang" => "DIAL_SGLANG_SERVER",
+        "exl3" | "tabbyapi" => "DIAL_EXL3_SERVER",
+        _ => return None,
+    })
+}
+
+/// Return even broken overrides for setup diagnostics; never mask them with another install.
+pub fn server_override(id: &str) -> Option<PathBuf> {
+    program_override(server_variable(id)?, &platform_fs::system_program_dirs())
+}
+
+fn program_override(variable: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os(variable).filter(|v| !v.is_empty())?);
+    let resolved = if path.components().count() == 1 {
+        path.to_str()
+            .and_then(|name| platform_fs::system_candidates(name, dirs).next())
+    } else {
+        platform_fs::executable_candidate(&path)
+    };
+    Some(resolved.unwrap_or(path))
+}
+
+fn find_server(install: &str, program: &str) -> Option<PathBuf> {
+    server_in(
+        install,
+        program,
+        &crate::config::types::default_user_dir(),
+        &platform_fs::system_program_dirs(),
+    )
+}
+
+/// Resolve a server recipe against the same environment for setup and inference.
+pub fn server_in(id: &str, program: &str, user_dir: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let variable = server_variable(id)?;
+    if Path::new(program).file_name() != Some(program.as_ref()) {
+        return None;
+    }
+    let program = program
+        .strip_suffix(std::env::consts::EXE_SUFFIX)
+        .unwrap_or(program);
+    let resolved = resolve_server(variable, id, program, user_dir, dirs);
+    if id == "exl3" && resolved.is_none() {
+        return resolve_server(variable, "tabbyapi", "tabbyapi", user_dir, dirs);
+    }
+    resolved
+}
+
 /// A server program: the explicit `variable`, Dial's install under `tools/<install>` (or its
 /// `bin`/`Scripts` venv directory), then `PATH`.
-fn find_server(variable: &str, install: &str, program: &str) -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os(variable).filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(explicit));
+fn resolve_server(
+    variable: &str,
+    install: &str,
+    program: &str,
+    user_dir: &Path,
+    dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(explicit) = program_override(variable, dirs) {
+        return (explicit.components().count() > 1 && platform_fs::is_executable(&explicit))
+            .then_some(explicit);
     }
     let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-    let user_dir = crate::config::types::default_user_dir();
     if !user_dir.as_os_str().is_empty() {
-        let root = crate::config::paths::tools_dir(&user_dir).join(install);
+        let root = crate::config::paths::tools_dir(user_dir).join(install);
         for candidate in [
             root.join(&name),
             root.join("bin").join(&name),
@@ -383,24 +453,11 @@ fn find_server(variable: &str, install: &str, program: &str) -> Option<PathBuf> 
             }
         }
     }
-    find_server_on_path(&name)
+    platform_fs::system_candidates(program, dirs).next()
 }
 /// Search PATH first; graphical launches may omit the package-manager directories.
 pub(super) fn find_server_on_path(name: &str) -> Option<PathBuf> {
-    platform_fs::find_program(Path::new(name), std::env::var_os("PATH").as_deref()).or_else(|| {
-        package_bin_dirs(std::env::consts::OS)
-            .iter()
-            .find_map(|dir| platform_fs::executable_candidate(&Path::new(dir).join(name)))
-    })
-}
-
-/// A slash-rooted Unix path is relative to the current drive on Windows.
-fn package_bin_dirs(os: &str) -> &'static [&'static str] {
-    match os {
-        "macos" => &["/opt/homebrew/bin", "/usr/local/bin"],
-        "linux" => &["/usr/local/bin"],
-        _ => &[],
-    }
+    platform_fs::system_program(name)
 }
 
 /// Whether the local model `model` (a path) is served by a Dial-launched `llama-server`.

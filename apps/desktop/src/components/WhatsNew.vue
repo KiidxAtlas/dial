@@ -5,6 +5,7 @@ import { updates } from "../updates";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ inSettings?: boolean }>();
+// This version belongs to the highlights, not the current app build.
 const version = "0.4.9";
 const key = `dial.whatsNew.${version}`;
 const dismissed = ref(false);

@@ -61,8 +61,32 @@ fn managed(root: &Path) -> Option<PathBuf> {
         .join(format!("hf{}", env::consts::EXE_SUFFIX));
     (root.join("ready").is_file() && cli.is_file()).then_some(cli)
 }
-pub(super) fn hf_program(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(managed(&root(app)?).unwrap_or_else(|| "hf".into()))
+/// Check the CLI contract without contacting the Hub or changing the user's installation.
+fn supports_download(path: &Path) -> bool {
+    let mut cmd = Command::new(path);
+    crate::launcher::without_console(&mut cmd);
+    cmd.current_dir(env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .env("HF_HUB_OFFLINE", "1")
+        .env("NO_COLOR", "1")
+        .args(["download", "--help"]);
+    super::run_bounded(cmd, Duration::from_secs(5)).is_ok_and(|(status, stdout, _)| {
+        status.success() && String::from_utf8_lossy(&stdout).contains("--revision")
+    })
+}
+
+fn resolve(root: &Path, candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    managed(root)
+        .filter(|path| crate::launcher::is_executable(path))
+        .or_else(|| candidates.into_iter().find(|path| supports_download(path)))
+}
+
+pub(super) fn hf_program(app: &AppHandle) -> Result<Option<PathBuf>, String> {
+    let workspace = crate::app::active_workspace(app);
+    Ok(resolve(
+        &root(app)?,
+        crate::launcher::system_candidates("hf", workspace.as_deref()),
+    ))
 }
 
 fn extract_uv(bytes: Vec<u8>, digest: &str, work: &Path) -> Result<PathBuf, Error> {
@@ -83,7 +107,53 @@ fn extract_uv(bytes: Vec<u8>, digest: &str, work: &Path) -> Result<PathBuf, Erro
     Ok(dest)
 }
 
-fn install(root: &Path) -> Result<(), Error> {
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(
+    tag = "phase",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Progress {
+    Download {
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Verify,
+    Install,
+}
+
+fn read_bootstrap(
+    source: impl Read,
+    total_bytes: Option<u64>,
+    report: &impl Fn(Progress),
+) -> Result<Vec<u8>, Error> {
+    let mut source = source.take(MAX_WHEEL + 1);
+    let mut bytes = Vec::new();
+    let mut buf = [0; 16 * 1024];
+    let mut last = None;
+    loop {
+        let n = source.read(&mut buf)?;
+        bytes.extend_from_slice(&buf[..n]);
+        let received_bytes = bytes.len() as u64;
+        if received_bytes > MAX_WHEEL {
+            return Err("Model helper bootstrap exceeds the download limit".into());
+        }
+        if n == 0
+            || last.is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_millis(100))
+        {
+            report(Progress::Download {
+                received_bytes,
+                total_bytes,
+            });
+            last = Some(std::time::Instant::now());
+        }
+        if n == 0 {
+            return Ok(bytes);
+        }
+    }
+}
+
+fn install(root: &Path, report: impl Fn(Progress)) -> Result<(), Error> {
     let (url, digest) = wheel()?;
     fs::create_dir_all(root)?;
     let lock = fs::File::options()
@@ -94,29 +164,31 @@ fn install(root: &Path) -> Result<(), Error> {
         .open(root.join("setup.lock"))?;
     lock.try_lock()
         .map_err(|_| "Model helper setup is already running in another window")?;
-    if managed(root).is_some() {
+    if managed(root).is_some_and(|path| crate::launcher::is_executable(&path)) {
         return Ok(());
     }
     let work = tempfile::tempdir_in(root)?;
-    let mut bytes = Vec::new();
+    report(Progress::Download {
+        received_bytes: 0,
+        total_bytes: None,
+    });
     // Reuse the updater's ring provider, including when setup happens before an update check.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    Client::builder()
+    let response = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(180))
         .build()?
         .get(url)
         .send()?
-        .error_for_status()?
-        .take(MAX_WHEEL + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_WHEEL {
-        return Err("Model helper bootstrap exceeds the download limit".into());
-    }
+        .error_for_status()?;
+    let length = response.content_length();
+    let bytes = read_bootstrap(response, length, &report)?;
+    report(Progress::Verify);
     let uv = extract_uv(bytes, digest, work.path())?;
+    report(Progress::Install);
     // No shell, VIRTUAL_ENV, alternative package indexes, Python startup hooks or project config.
     let mut cmd = Command::new(uv);
     crate::launcher::without_console(&mut cmd);
@@ -176,14 +248,21 @@ fn install(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) async fn setup(app: AppHandle) -> Result<bool, String> {
+pub(super) async fn setup(
+    app: AppHandle,
+    progress: Option<tauri::ipc::Channel<Progress>>,
+) -> Result<bool, String> {
     let dir = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        if managed(&dir).is_some() { return Ok(true); }
+        if hf_program(&app)?.is_some() { return Ok(true); }
         let consent = app.dialog().message("Download a private Python runtime from Astral and the Hugging Face helper and its dependencies from PyPI? They are stored in Dial Desktop’s app data without changing system software. If you just confirmed a model download, it will begin after setup.")
             .title("Set up model downloads?").buttons(MessageDialogButtons::OkCancelCustom("Download helper".into(), "Cancel".into())).blocking_show();
         if !consent { return Ok(false); }
-        install(&dir).map_err(|e| e.to_string())?;
+        install(&dir, |event| {
+            if let Some(channel) = &progress {
+                let _ = channel.send(event);
+            }
+        }).map_err(|e| e.to_string())?;
         Ok(true)
     }).await.map_err(|e| e.to_string())?
 }
@@ -191,6 +270,34 @@ pub(super) async fn setup(app: AppHandle) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn downloads_use_a_compatible_helper_or_request_setup() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let write = |name: &str, help: &str| {
+            let path = root.join(name);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\n[ \"$*\" = 'download --help' ] || exit 2\necho '{help}'\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let old = write("old", "download");
+        let good = write("good", "download --revision");
+        assert_eq!(resolve(root, []), None);
+        assert_eq!(resolve(root, [old.clone()]), None);
+        assert_eq!(resolve(root, [old.clone(), good.clone()]), Some(good));
+        fs::create_dir(root.join("bin")).unwrap();
+        let private = write("bin/hf", "download --revision");
+        fs::write(root.join("ready"), []).unwrap();
+        assert_eq!(resolve(root, [old]), Some(private));
+    }
+
     #[test]
     fn unverified_bootstrap_is_never_materialized() {
         let work = tempfile::tempdir().unwrap();
@@ -204,12 +311,31 @@ mod tests {
         assert_eq!(work.path().read_dir().unwrap().count(), 0);
     }
 
+    #[test]
+    fn bootstrap_reports_measured_bytes_even_without_a_content_length() {
+        for total_bytes in [Some(7), None] {
+            let last = std::cell::RefCell::new(None);
+            let bytes = read_bootstrap(&b"fixture"[..], total_bytes, &|event| {
+                last.replace(Some(event));
+            })
+            .unwrap();
+            assert_eq!(bytes, b"fixture");
+            assert_eq!(
+                last.into_inner(),
+                Some(Progress::Download {
+                    received_bytes: 7,
+                    total_bytes
+                })
+            );
+        }
+    }
+
     /// Explicit network smoke check: all installed programs live in a disposable folder.
     #[test]
     #[ignore = "downloads a private runtime and HF client from the network"]
     fn live_private_model_helper_setup() {
         let root = tempfile::tempdir().unwrap();
-        install(root.path()).unwrap();
+        install(root.path(), |_| {}).unwrap();
         let mut cmd = Command::new(managed(root.path()).unwrap());
         cmd.args(["models", "list", "--help"])
             .env("HF_HOME", root.path().join("hf-cache"));

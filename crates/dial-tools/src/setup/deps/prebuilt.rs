@@ -491,16 +491,18 @@ pub fn fetch(
     let result: Result<()> = (|| {
         progress(&format!("downloading {}", asset.url));
         download_to(asset.url, &archive, 0, cancel, progress)?;
+        progress("Verifying archive checksum…");
         let got = sha256_file(&archive)?;
         ensure!(
             got == asset.sha256,
             "download checksum mismatch: expected {}, got {got}",
             asset.sha256
         );
-        progress("archive verified (sha256 ok)");
+        progress("Archive verified (SHA-256). Unpacking…");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
         unpack(&archive, asset.format, &staging)?;
+        progress(&format!("Installing into {}…", dest.display()));
         let _ = fs::remove_dir_all(dest);
         fs::rename(&staging, dest).with_context(|| format!("installing {}", dest.display()))?;
         Ok(())
@@ -537,11 +539,12 @@ pub(super) fn fetch_update(
     let archive = staging.path().join("download");
     progress(&format!("downloading {url}"));
     download_to(url, &archive, 0, cancel, progress)?;
+    progress("Verifying archive checksum…");
     ensure!(
         sha256_file(&archive)? == digest,
         "download checksum mismatch"
     );
-    progress("archive verified (sha256 ok)");
+    progress("Archive verified (SHA-256). Unpacking and validating update…");
     stage_update(&archive, format, dest, binary, staging, cancel, validate)
 }
 

@@ -268,6 +268,11 @@ impl Detector {
         }
     }
 
+    /// “Hey Dial” opened this utterance, whether or not a request follows it.
+    pub(super) fn leading(&self, onset: f32) -> bool {
+        self.hit.is_some_and(|(first, _)| first <= onset + 0.24)
+    }
+
     /// A keyword inside a sentence or followed by more speech must go to STT.
     pub(super) fn bare_address(&self, onset: f32, end: f32) -> bool {
         self.hit

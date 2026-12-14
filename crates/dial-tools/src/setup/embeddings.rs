@@ -512,13 +512,13 @@ fn ensure_ollama(
         "Ollama is not reachable at {}; start it there and run the setup again",
         server.base_url
     );
-    let program = match Env::current(&layout.user_dir).find("ollama") {
+    let program = match Env::for_layout(layout).find("ollama") {
         Some(program) => program,
         None => {
             ensure!(deps::recipe("ollama").is_some(), "{INSTALL_HINT}");
             progress("installing Ollama");
             deps::run::install_and_save(layout, "ollama", cancel, progress)?;
-            Env::current(&layout.user_dir)
+            Env::for_layout(layout)
                 .find("ollama")
                 .context("Ollama was installed but is not on PATH")?
         }

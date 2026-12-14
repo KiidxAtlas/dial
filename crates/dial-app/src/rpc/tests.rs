@@ -445,6 +445,7 @@ fn emitted_events() -> std::collections::BTreeSet<String> {
         include_str!("identity_context.rs"),
         include_str!("auth.rs"),
         include_str!("extensions.rs"),
+        include_str!("integrations.rs"),
         include_str!("side_control.rs"),
         include_str!("actor/voice_stream.rs"),
     ] {

@@ -137,7 +137,10 @@ fn transcripts_drop_blank_lines_and_stay_bounded() {
 /// Real FFmpeg on a generated clip with one hard cut: skipped where FFmpeg isn't installed.
 #[test]
 fn a_video_yields_labelled_sheets_full_frames_and_notes() {
-    let (Some(ffmpeg), Some(_)) = (find_program("ffmpeg"), find_program("ffprobe")) else {
+    let (Some(ffmpeg), Some(_)) = (
+        find_program("ffmpeg", Path::new("")),
+        find_program("ffprobe", Path::new("")),
+    ) else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -222,7 +225,7 @@ fn a_video_yields_labelled_sheets_full_frames_and_notes() {
 
 #[test]
 fn the_cut_is_among_the_changes_found() {
-    let Some(ffmpeg) = find_program("ffmpeg") else {
+    let Some(ffmpeg) = find_program("ffmpeg", Path::new("")) else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();

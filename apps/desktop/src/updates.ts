@@ -25,6 +25,8 @@ export const updates = reactive({
   app: null as { version: string; notes: string } | null,
   appChecking: false,
   appPhase: installer.phase,
+  appProgress: installer.progress,
+  appInstalled: installer.installed,
   appStatus: installer.status,
   appAction: installer.label,
   appError: "",
@@ -34,6 +36,7 @@ export const updates = reactive({
   engineChanged: false,
   /** What the engine button is doing. */
   engineBusy: "" as "" | "updating" | "installing",
+  engineProgress: "",
   /** Output of the last engine install or update, for the Updates page. */
   engineLog: "",
   engineError: "",
@@ -102,15 +105,27 @@ async function refreshEngineStatus() {
 
 async function finishEngineChange(message: string) {
   updates.engineChanged = true;
+  updates.engineProgress = "Checking the selected engine…";
   // Supersede any check of the previous engine that was still in flight.
   await refreshEngineStatus();
   if (snapshot.value?.workspace) {
+    updates.engineProgress = "Reconnecting this session…";
     if (snapshot.value.turnRunning || !(await engine.reconnect())) {
       showToast(`${message} Use Reconnect this session in Settings › Updates when idle.`);
       return;
     }
   }
   showToast(message);
+}
+
+/** Never restart into an app update on top of a failed engine update. */
+export async function updateAvailable() {
+  if (updates.appChecking || updates.appPhase !== "idle" || updates.engineBusy) return;
+  if (engineUpdateAvailable() && updates.engine?.state === "checked" && updates.engine.status.can_update) {
+    await updateEngine();
+    if (updates.engineError) return;
+  }
+  if (updates.app) await installApp();
 }
 
 /** Run `dial update`, then reconnect so the new engine is used (after a running turn, never during). */
@@ -121,12 +136,14 @@ export async function updateEngine() {
   updates.engineError = "";
   updates.engineLog = "";
   try {
-    updates.engineLog = await updatesApi.updateEngine();
+    updates.engineProgress = "Updating the Dial engine… Source builds can take several minutes.";
+    updates.engineLog = await updatesApi.updateEngine(line => { updates.engineProgress = line; });
     await finishEngineChange("Engine update command finished.");
   } catch (error) {
     updates.engineError = String(error);
     showToast("Could not update the Dial engine; see Settings › Updates.");
   } finally {
+    updates.engineProgress = "";
     updates.engineBusy = "";
   }
 }
@@ -138,16 +155,19 @@ export async function installEngine() {
   updates.engineError = "";
   updates.engineLog = "";
   try {
+    updates.engineProgress = "Waiting for installation approval…";
     const confirmed = await ask("Desktop will install a signed Dial release in its own folder and select it for new connections. Your existing engine will not be replaced. Desktop requests no PATH changes, but older Windows installers may add the folder to your user PATH. An explicit engine override still wins on the next launch.", {
       title: "Install a separate Dial engine?", okLabel: "Install Desktop copy", cancelLabel: "Cancel",
     });
     if (!confirmed) return;
-    updates.engineLog = await updatesApi.installEngine();
+    updates.engineProgress = "Installing the signed Dial engine…";
+    updates.engineLog = await updatesApi.installEngine(line => { updates.engineProgress = line; });
     await finishEngineChange("Dial engine installed for Desktop.");
   } catch (error) {
     updates.engineError = String(error);
     showToast(snapshot.value?.workspace ? "Could not install the Dial engine; see Settings › Updates." : "Could not install the Dial engine. You can retry here.");
   } finally {
+    updates.engineProgress = "";
     updates.engineBusy = "";
   }
 }

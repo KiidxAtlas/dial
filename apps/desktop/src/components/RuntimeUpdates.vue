@@ -6,7 +6,8 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { restartForSettings, snapshot } from '../bridge';
 import { cancelRuntimeUpdate, checkRuntimes, confirmRuntimes, planText, resumeRuntimes, reviewRuntimes, runtimeBusy, runtimeSummary, scopeKey, statusLabel, statusTone } from '../runtimeUpdates';
-import { runtimeCheckReady, runtimeHost, runtimeReady, runtimeState, shownScope } from '../runtimeUpdateStore';
+import { runtimeCheckReady, runtimeHost, runtimePhase, runtimeReady, runtimeState, shownScope } from '../runtimeUpdateStore';
+import { installPercent } from '../modelDownloadProgress';
 import SGroup from './settings/SGroup.vue';
 import SRow from './settings/SRow.vue';
 
@@ -16,14 +17,18 @@ const state = computed(() => runtimeState(scope.value));
 const canCheck = computed(runtimeCheckReady);
 const ready = computed(runtimeReady);
 const busy = computed(() => runtimeBusy(state.value));
+const phase = computed(() => runtimePhase(state.value));
+const percent = computed(() => installPercent(phase.value));
 const availableIds = computed(() => state.value.rows?.filter(r => r.status === 'Available').map(r => r.id) ?? []);
 const batch = computed(() => state.value.batch);
 const remaining = computed(() => batch.value?.remaining.map(p => p.id) ?? []);
+const active = computed(() => state.value.reviewing || state.value.updating);
+const queued = computed(() => remaining.value.filter(id => id !== active.value));
 const forApproval = computed(() => batch.value?.approval.map(p => p.id) ?? []);
 const plans = computed(() => batch.value ? (remaining.value.length ? [] : batch.value.approval) : state.value.pending ?? []);
 const batchProgress = computed(() => [
   batch.value?.completed.length ? `Completed: ${batch.value.completed.join(', ')}.` : '',
-  remaining.value.length ? `Remaining: ${remaining.value.join(', ')}.` : '',
+  queued.value.length ? `${active.value ? 'Queued' : 'Remaining'}: ${queued.value.join(', ')}.` : '',
   forApproval.value.length ? `Needs approval: ${forApproval.value.join(', ')}.` : '',
 ].filter(Boolean).join(' '));
 
@@ -55,7 +60,7 @@ async function restart() {
 // Check when the page opens or a scope becomes usable, unless it already has a batch to resume.
 function autoCheck(onlyUnchecked = false) {
   const s = state.value;
-  if (canCheck.value && !busy.value && !s.batch && (!onlyUnchecked || (s.rows === null && !s.error))) check();
+  if (canCheck.value && !busy.value && !s.batch && !s.pending && !s.error && (!onlyUnchecked || s.rows === null)) check();
 }
 onMounted(() => autoCheck());
 watch(() => scopeKey(scope.value), () => autoCheck());
@@ -64,8 +69,8 @@ watch(canCheck, now => { if (now) autoCheck(true); });
 const summary = computed(() => {
   const s = state.value;
   if (s.checking) return 'Checking installed runtimes…';
-  if (s.reviewing) return 'Reviewing the update…';
-  if (s.updating) return `Updating ${s.updating}… This can take a few minutes.`;
+  if (s.reviewing) return batch.value ? `Rechecking the plan for ${s.reviewing}…` : `Reviewing the update for ${s.reviewing}…`;
+  if (s.updating) return `Updating ${s.updating}… ${phase.value || 'This can take a few minutes.'}`;
   if (remaining.value.length) return ready.value ? 'Resume to recheck the remaining plans and continue.' : 'Return to this conversation with an idle, connected engine to resume.';
   if (plans.value.length) return 'Review the exact plan below, then confirm to install.';
   if (!canCheck.value && s.rows === null) return 'Open a project with a connected engine to check.';
@@ -77,17 +82,23 @@ const planTitle = computed(() => plans.value.length === 1 ? `Install ${plans.val
 <template>
   <SGroup title="Runtime updates" description="Local runtimes and tools Dial uses, such as model runners. These update separately from Dial itself.">
     <SRow label="Installed runtimes" :description="summary">
+      <template #below-text>
+        <progress v-if="busy" :aria-label="summary" :value="percent" max="100" />
+      </template>
       <button v-if="availableIds.length > 1 && !batch" class="btn btn-primary" :disabled="!ready || busy" @click="review(availableIds)">Update all</button>
       <button class="btn btn-secondary" :disabled="!canCheck || busy" @click="check">{{ state.checking ? 'Checking…' : 'Check again' }}</button>
     </SRow>
-    <SRow v-for="row in state.rows ?? []" :key="row.id" :label="row.id" :description="state.updating === row.id ? 'Updating…' : state.reviewing === row.id ? 'Reviewing…' : row.detail" :status="{ text: statusLabel(row.status), kind: statusTone(row.status) }">
-      <button v-if="row.status === 'Available' || row.status === 'Failed'" class="btn" :class="row.status === 'Available' ? 'btn-primary' : 'btn-secondary'" :disabled="!ready || busy || !!batch" @click="review([row.id])">
+    <SRow v-for="row in state.rows ?? []" :key="row.id" :label="row.id" :description="active === row.id && row.status === 'Failed' ? undefined : row.detail"
+      :status="active === row.id ? { text: state.reviewing ? 'Reviewing…' : 'Updating…' } : { text: statusLabel(row.status), kind: statusTone(row.status) }">
+      <button v-if="active !== row.id && (row.status === 'Available' || row.status === 'Failed')" class="btn" :class="row.status === 'Available' ? 'btn-primary' : 'btn-secondary'" :disabled="!ready || busy || !!batch" @click="review([row.id])">
         {{ row.status === 'Failed' ? 'Try again' : 'Update' }}
       </button>
     </SRow>
-    <SRow v-if="batch" :label="state.updating ? 'Updating runtimes' : (remaining.length ? 'Runtime updates paused' : 'Runtime updates need approval')" :description="batchProgress">
-      <button v-if="remaining.length" class="btn btn-primary" :disabled="!ready || busy" @click="resume">Resume updates</button>
-      <button v-if="remaining.length" class="btn btn-secondary" :disabled="busy" @click="cancelRuntimeUpdate(state)">Cancel remaining updates</button>
+    <SRow v-if="batch" :label="active ? 'Updating runtimes' : (remaining.length ? 'Runtime updates paused' : 'Runtime updates need approval')" :description="batchProgress">
+      <template v-if="remaining.length && !busy">
+        <button class="btn btn-primary" :disabled="!ready" @click="resume">Resume updates</button>
+        <button class="btn btn-secondary" @click="cancelRuntimeUpdate(state)">Cancel remaining updates</button>
+      </template>
     </SRow>
     <SRow v-if="plans.length" stacked :label="planTitle" description="These are the exact commands and destination the engine will run. Nothing is installed until you confirm.">
       <pre v-for="plan in plans" :key="plan.id" class="ru-plan">{{ planText(plan.detail) }}</pre>
@@ -106,6 +117,7 @@ const planTitle = computed(() => plans.value.length === 1 ? `Install ${plans.val
   </SGroup>
 </template>
 <style scoped>
+progress { width: 100%; accent-color: var(--accent); }
 .ru-plan { margin: var(--space-xs-sm) 0; padding: var(--space-sm); max-height: 240px; overflow: auto; white-space: pre-wrap; user-select: text; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .ru-actions { display: flex; gap: var(--space-sm); }
 /* One line per runtime that failed in a batch. */

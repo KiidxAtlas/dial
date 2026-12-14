@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn download_reports_actual_bytes_without_inventing_a_total() {
+    let data = vec![42; 128 * 1024];
+    for (total, expected) in [
+        (
+            Some(131_072),
+            vec![
+                "64.0 KiB of 128.0 KiB (50%)",
+                "128.0 KiB of 128.0 KiB (100%)",
+            ],
+        ),
+        (None, vec!["128.0 KiB"]),
+    ] {
+        let mut lines = Vec::new();
+        let bytes = read_download(data.as_slice(), total, &mut |line| lines.push(line)).unwrap();
+        assert_eq!(bytes, data);
+        assert_eq!(lines, expected);
+    }
+    let mut lines = Vec::new();
+    assert!(read_download(data.as_slice(), Some(262_144), &mut |line| lines.push(line)).is_err());
+    assert!(lines.iter().all(|line| !line.contains("100%")));
+}
+
+#[test]
 fn checksum_selects_exact_asset_and_normalizes_hash() {
     let manifest = format!(
         "{}  dial-v1-x.tar.gz\n{}  dial-v1-y.tar.gz\n",

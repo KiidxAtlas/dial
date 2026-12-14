@@ -167,15 +167,29 @@ has_libfuse2() {
   done
   return 1
 }
+download_required() {
+  download_file "$1" "$2" || die "could not download ${2##*/}; check your connection and retry"
+}
+
 download_file() {
   url="$1"
   out="$2"
+  printf '    Downloading %s...\n' "${out##*/}" >&2
+  # Native meters only on interactive terminals. Avoid wget's verbose redirect URLs.
+  curl_flags=-fsSL
+  set --
+  if [ -t 2 ]; then
+    curl_flags='-fL#'
+    if ! command -v curl >/dev/null 2>&1 && wget --help 2>&1 | grep -q -e '--show-progress'; then
+      set -- --show-progress
+    fi
+  fi
   case "$url" in
     https://*)
       if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' --tlsv1.2 -H "User-Agent: dial-installer" -o "$out" "$url"
+        curl "$curl_flags" --proto '=https' --tlsv1.2 -H "User-Agent: dial-installer" -o "$out" "$url"
       elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$out" --https-only --header="User-Agent: dial-installer" "$url"
+        wget "$@" -qO "$out" --https-only --header="User-Agent: dial-installer" "$url"
       else
         die "curl or wget is required to download Dial"
       fi
@@ -186,9 +200,9 @@ download_file() {
         die "refusing insecure URL: $url"
       fi
       if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -H "User-Agent: dial-installer" -o "$out" "$url"
+        curl "$curl_flags" -H "User-Agent: dial-installer" -o "$out" "$url"
       elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$out" --header="User-Agent: dial-installer" "$url"
+        wget "$@" -qO "$out" --header="User-Agent: dial-installer" "$url"
       else
         die "curl or wget is required to download Dial"
       fi
@@ -262,11 +276,13 @@ install_desktop_macos() {
   say "==> Installing Dial Desktop for macOS (${HOST_ARCH})..."
   archive_path="$TMP_DIR/${archive_name}"
   sig_path="$TMP_DIR/${archive_name}.sig"
-  download_file "${base}/${archive_name}" "$archive_path"
-  download_file "${base}/${archive_name}.sig" "$sig_path"
+  download_required "${base}/${archive_name}" "$archive_path"
+  download_required "${base}/${archive_name}.sig" "$sig_path"
 
+  say "    Verifying Dial Desktop..."
   verify_minisign "$archive_path" "$sig_path"
 
+  say "    Unpacking Dial Desktop..."
   extract_dir="$TMP_DIR/extract"
   mkdir -p "$extract_dir"
   tar -xzf "$archive_path" -C "$extract_dir"
@@ -388,11 +404,11 @@ PY
 }
 
 install_desktop_linux() {
-  if is_wsl && [ "${DIAL_INSTALL_DESKTOP:-}" != "1" ]; then
-    say "==> WSL2 detected: skipping Linux desktop app (use the Windows PowerShell installer for Dial Desktop)."
+  if is_wsl && [ "$DESKTOP_EXPLICIT" -eq 0 ]; then
+    say "==> WSL2 detected: skipping Linux desktop app (use the Windows PowerShell installer for Dial Desktop or pass --desktop to force)."
     return 0
   fi
-  if is_musl && [ "${DIAL_INSTALL_DESKTOP:-}" != "1" ]; then
+  if is_musl && [ "$DESKTOP_EXPLICIT" -eq 0 ]; then
     say "==> musl Linux detected: skipping glibc Dial Desktop AppImage (pass DIAL_INSTALL_DESKTOP=1 to force)."
     return 0
   fi
@@ -404,12 +420,18 @@ install_desktop_linux() {
   say "==> Installing Dial Desktop for Linux (${HOST_ARCH})..."
   manifest="$TMP_DIR/latest.json"
   if ! download_file "${base}/latest.json" "$manifest"; then
+    if [ "$DESKTOP_EXPLICIT" -eq 1 ]; then
+      die "could not fetch the Dial Desktop manifest; check your connection and retry --desktop"
+    fi
     warn "could not fetch Dial Desktop manifest; skipping desktop app"
     return 0
   fi
 
   resolved=$(resolve_linux_desktop_from_manifest "$manifest" || true)
   if [ -z "$resolved" ]; then
+    if [ "$DESKTOP_EXPLICIT" -eq 1 ]; then
+      die "no Linux desktop AppImage is published for ${HOST_ARCH} in this release; Dial Desktop was not installed"
+    fi
     say "    No Linux desktop AppImage published for ${HOST_ARCH} in this release; skipped desktop app."
     return 0
   fi
@@ -419,8 +441,9 @@ install_desktop_linux() {
   appimage_tmp="$TMP_DIR/Dial.AppImage"
   sig_tmp="$TMP_DIR/Dial.AppImage.sig"
   printf '%s' "$asset_sig" > "$sig_tmp"
-  download_file "$asset_url" "$appimage_tmp"
+  download_required "$asset_url" "$appimage_tmp"
 
+  say "    Verifying Dial Desktop..."
   verify_minisign "$appimage_tmp" "$sig_tmp"
 
   app_dir="${DIAL_APP_DIR:-$HOME/.local/bin}"

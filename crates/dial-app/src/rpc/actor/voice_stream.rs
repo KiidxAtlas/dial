@@ -89,9 +89,9 @@ impl WakeWord {
             && let Some((deadline, _)) = &self.pending
             && now > *deadline
             && !live_state(ids).values().any(|heard| {
-                heard
-                    .wake
-                    .is_some_and(|onset| onset.revision == self.revision && onset.at <= *deadline)
+                heard.wake.is_some_and(|onset| {
+                    onset.revision == self.revision && (heard.addressed || onset.at <= *deadline)
+                })
             })
         {
             self.show(
@@ -186,6 +186,21 @@ impl WakeWord {
         );
         Some(request)
     }
+
+    /// Clear a detector cue whose utterance produced no wake request or follow-up window.
+    fn settle(&mut self, out: &Sender, onset: Option<WakeOnset>, addressed: bool) {
+        if addressed
+            && self.pending.is_none()
+            && onset.is_some_and(|onset| onset.revision == self.revision)
+        {
+            self.show(
+                |event| {
+                    out.emit(event);
+                },
+                false,
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +213,8 @@ struct HeardUtterance {
     id: u64,
     wake: Option<WakeOnset>,
     previewed: bool,
+    /// The detector heard “Hey Dial” open this utterance before it ended.
+    addressed: bool,
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -826,6 +843,7 @@ fn heard(
                         HeardUtterance {
                             id: utterance,
                             previewed: false,
+                            addressed: false,
                             wake: Some(WakeOnset {
                                 at: now,
                                 revision: wake.revision,
@@ -840,6 +858,7 @@ fn heard(
                 HeardUtterance {
                     id: utterance,
                     previewed: false,
+                    addressed: false,
                     wake: None,
                 },
             );
@@ -866,22 +885,52 @@ fn heard(
                 );
             }
         }
+        ListenEvent::WakeHeard { id } if wake_playback == Some(false) => {
+            // Show at once that Dial heard its name. The transcript still decides the route.
+            let mut ids = live_state(ids);
+            if let Some(wake) = &mut state.wake_word
+                && let Some(heard) = ids.get_mut(&id)
+                && heard
+                    .wake
+                    .is_some_and(|onset| onset.revision == wake.revision)
+            {
+                heard.addressed = true;
+                drop(ids);
+                wake.show(
+                    |event| {
+                        out.emit(event);
+                    },
+                    true,
+                );
+            }
+        }
         ListenEvent::Preview { id, text } if wake_playback == Some(false) => {
             // Only the first outstanding utterance can consume the open window.
             // A later recording could be background speech while final STT is busy.
             let mut ids = live_state(ids);
             if let Some(wake) = &state.wake_word
                 && wake.active()
-                && let Some((deadline, _)) = &wake.pending
                 && let Some((&first, heard)) = ids.iter_mut().min_by_key(|(_, h)| h.id)
                 && first == id
-                && heard
-                    .wake
-                    .is_some_and(|onset| onset.revision == wake.revision && onset.at <= *deadline)
+                && heard.wake.is_some_and(|onset| {
+                    onset.revision == wake.revision
+                        && (heard.addressed
+                            || wake
+                                .pending
+                                .as_ref()
+                                .is_some_and(|(deadline, _)| onset.at <= *deadline))
+                })
             {
                 heard.previewed = true;
-                let utterance = heard.id;
+                let (utterance, addressed) = (heard.id, heard.addressed);
                 drop(ids);
+                // A request spoken with its wake phrase previews without the phrase.
+                let text = match addressed
+                    .then(|| wake_word::request(&text, wake_name(&state), &state.wake_chats))
+                {
+                    Some(wake_word::Phrase::Addressed(_, request)) => request,
+                    _ => text.as_str(),
+                };
                 out.emit(
                     json!({"event":"live_wake_preview", "utterance_id":utterance,"text":text}),
                 );
@@ -892,6 +941,7 @@ fn heard(
                 id: utterance,
                 wake,
                 previewed,
+                addressed,
             }) = live_state(ids).remove(&id)
             else {
                 return;
@@ -902,26 +952,23 @@ fn heard(
             let text = match (wake_playback, wake, text) {
                 (None, _, text) => text,
                 (Some(false), Some(onset), Ok(text)) => {
-                    let identity = &state.listen_params["identity_context"];
-                    let phrase = wake_word::request(
-                        &text,
-                        identity["address_name"]
-                            .as_str()
-                            .filter(|name| !name.trim().is_empty())
-                            .or_else(|| identity["name"].as_str()),
-                        &state.wake_chats,
-                    );
-                    let Some(request) = state
-                        .wake_word
-                        .as_mut()
-                        .and_then(|wake| wake.admit(out, now, onset, &text, phrase))
-                    else {
+                    let phrase = wake_word::request(&text, wake_name(&state), &state.wake_chats);
+                    let Some(wake) = state.wake_word.as_mut() else {
+                        return;
+                    };
+                    let Some(request) = wake.admit(out, now, onset, &text, phrase) else {
+                        wake.settle(out, Some(onset), addressed);
                         return;
                     };
                     Ok(request.to_owned())
                 }
                 // Wake standby reports only accepted speech, not background transcripts.
-                _ => return,
+                (_, onset, _) => {
+                    if let Some(wake) = state.wake_word.as_mut() {
+                        wake.settle(out, onset, addressed);
+                    }
+                    return;
+                }
             };
             match text {
                 Ok(text) if !text.trim().is_empty() => {
@@ -981,6 +1028,14 @@ fn heard(
         }
         _ => {}
     }
+}
+/// The selected Identity's spoken name, which a wake phrase may address.
+fn wake_name(state: &LiveState) -> Option<&str> {
+    let identity = &state.listen_params["identity_context"];
+    identity["address_name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| identity["name"].as_str())
 }
 
 /// The next heard utterance as an engine turn, once the agent is idle and nothing is being

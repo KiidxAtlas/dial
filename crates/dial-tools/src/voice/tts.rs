@@ -71,15 +71,7 @@ pub(crate) fn piper_voice_problem(home: &Path, model: Option<&Path>) -> Option<&
 }
 
 pub(crate) fn piper_program(env: &VoiceEnv) -> Option<PathBuf> {
-    let program = &env.voice.tts.piper_program;
-    process::which(program).or_else(|| {
-        if program != Path::new("piper") {
-            return None;
-        }
-        let deps_env = crate::setup::deps::Env::current(&env.user_dir);
-        let recipe = crate::setup::deps::recipe("piper").expect("registered Piper");
-        crate::setup::deps::locate(recipe, &deps_env).and_then(|path| process::which(&path))
-    })
+    process::voice_program(&env.user_dir, "piper", &env.voice.tts.piper_program)
 }
 
 pub(crate) fn piper_setup_problem(env: &VoiceEnv, program_found: bool) -> Option<&'static str> {
@@ -109,7 +101,7 @@ pub fn resolve_backend(env: &VoiceEnv) -> Result<TtsBackend> {
         Ok(TtsBackend::Piper(program.expect("Piper program ready")))
     };
     let espeak = || {
-        process::which(&tts.espeak_program)
+        process::voice_program(&env.user_dir, "espeak-ng", &tts.espeak_program)
             .map(TtsBackend::Espeak)
             .context("espeak-ng is not installed")
     };

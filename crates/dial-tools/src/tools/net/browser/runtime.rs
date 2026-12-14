@@ -60,7 +60,7 @@ pub(super) enum BunSource {
     Install,
 }
 
-/// Pure decision over the `DIAL_BUN` override and the dependency environment.
+/// Prefer the `DIAL_BUN` override, otherwise use setup's compatible launcher.
 pub(super) fn bun_source(
     override_path: Option<std::ffi::OsString>,
     env: &crate::setup::deps::Env,
@@ -185,8 +185,8 @@ fn update_state_at(
     if !js_needed && !chromium_needed {
         return Some(UpdateState::Current(current.root));
     }
-    let bun = match (js_needed, bun_source(bun_override, env)) {
-        (true, BunSource::Ready(path))
+    let bun = match js_needed.then(|| bun_source(bun_override, env)) {
+        Some(BunSource::Ready(path))
             if path.is_absolute() && crate::platform::fs::is_executable(&path) =>
         {
             path.canonicalize().ok()

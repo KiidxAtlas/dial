@@ -297,6 +297,7 @@ final class OfflinePrepDownloader: NSObject, URLSessionDownloadDelegate, @unchec
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
     private var lastPercent = -1
+    private var lastBytes: Int64 = 0
 
     init(destination: URL) {
         self.destination = destination
@@ -330,11 +331,18 @@ final class OfflinePrepDownloader: NSObject, URLSessionDownloadDelegate, @unchec
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64,
                     totalBytesWritten written: Int64, totalBytesExpectedToWrite total: Int64) {
-        guard total > 0 else { return }
+        let amount = ByteCountFormatter.string(fromByteCount: written, countStyle: .file)
+        guard total > 0 else {
+            guard lastBytes == 0 || written - lastBytes >= 16 * 1024 * 1024 else { return }
+            lastBytes = written
+            OfflinePrepOutput.say("Downloading macOS: \(amount)")
+            return
+        }
         let percent = Int(written * 100 / total)
         guard percent != lastPercent else { return }
         lastPercent = percent
-        OfflinePrepOutput.say("download progress: \(percent)%")
+        let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        OfflinePrepOutput.say("download progress: \(percent)% (\(amount) of \(size))")
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {

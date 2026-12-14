@@ -299,6 +299,7 @@ pub fn doctor_fix(
     cwd: Option<&Path>,
     id: &str,
     apply: bool,
+    progress: crate::updates::Progress,
 ) -> Result<String, String> {
     if !valid_doctor_id(id) {
         return Err(format!("`{id}` is not a capability id"));
@@ -308,7 +309,11 @@ pub fn doctor_fix(
     if apply {
         command.arg("--yes");
     }
-    let output = run_bounded(&mut command, if apply { FIX_TIMEOUT } else { LIST_TIMEOUT })?;
+    let output = if apply {
+        crate::updates::run_install(&mut command, FIX_TIMEOUT, progress)?
+    } else {
+        run_bounded(&mut command, LIST_TIMEOUT)?
+    };
     if !output.success {
         return Err(failed(&output, "dial doctor --fix"));
     }
@@ -324,6 +329,7 @@ pub fn voice_setup(
     home: Option<&Path>,
     kind: &str,
     choice: Option<&str>,
+    mut progress: impl FnMut(serde_json::Value),
 ) -> Result<serde_json::Value, String> {
     let piper_model = choice.is_some_and(|id| {
         id.strip_prefix("piper:").is_some_and(|name| {
@@ -352,12 +358,33 @@ pub fn voice_setup(
     if choice.is_some() {
         command.arg("--yes");
     }
-    let output = run_bounded(
+    let mut downloading = false;
+    let output = crate::updates::run_bounded_with_progress(
         &mut command,
         if choice.is_some() {
             FIX_TIMEOUT
         } else {
             LIST_TIMEOUT
+        },
+        |line| {
+            // Only forward the model transfer, never installer logs or paths. The
+            // small JSON sidecar rounds to zero MB in the engine's byte reports.
+            if piper_model && line.starts_with("Downloading the Piper voice:") {
+                downloading = true;
+            } else if downloading && line == "Verifying the Piper voice" {
+                downloading = false;
+                progress(serde_json::Value::Null);
+            } else if downloading
+                && let Some((done, total)) = line
+                    .strip_prefix("downloaded ")
+                    .and_then(|s| s.strip_suffix(" MB"))
+                    .and_then(|s| s.split_once(" of "))
+                && let (Ok(done), Ok(total)) = (done.parse::<u64>(), total.parse::<u64>())
+                && total > 0
+                && done <= total
+            {
+                progress(serde_json::json!({"done": done, "total": total}));
+            }
         },
     )?;
     let report: Option<serde_json::Value> = serde_json::from_str(&output.stdout).ok();

@@ -164,6 +164,47 @@ fn prompt(text: &str, images: usize) -> Command {
 }
 
 #[test]
+fn runtime_progress_keeps_the_apply_id_and_rejects_raw_output() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let line = |message: &str| {
+        event(json!({"event":"runtime_update_progress", "progress_id":4, "message":message}))
+    };
+    let counter = "Downloading: 50% (8.5 MiB of 17.0 MiB)";
+    model.apply(line(counter));
+    model.apply(line("$ installer private"));
+    let progress = model.runtime_progress.unwrap();
+    assert_eq!(progress.id, 4);
+    assert_eq!(progress.phase, counter);
+}
+
+#[test]
+fn extension_progress_only_publishes_known_phases_and_counts() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let line = |message: &str| event(json!({"event":"extension_progress", "message":message}));
+    model.apply(line("running: program --token private"));
+    assert!(model.extension_progress.is_none());
+    for counter in [
+        "downloaded 12 MB",
+        "Downloading: 8.5 MiB",
+        "Downloading: 50% (8.5 MiB of 17.0 MiB)",
+    ] {
+        model.apply(line(counter));
+        assert_eq!(model.extension_progress.as_ref().unwrap().phase, counter);
+    }
+    let progress = model.extension_progress.clone().unwrap();
+    model.apply(line("Downloading: 25% (private of 16.0 MiB)"));
+    assert_eq!(model.extension_progress.as_ref(), Some(&progress));
+    model.apply(line(
+        "starting the server to check it (first run downloads packages)",
+    ));
+    let checking = model.extension_progress.unwrap();
+    assert!(checking.revision > progress.revision);
+    assert!(!checking.phase.contains('%'));
+}
+
+#[test]
 fn progress_belongs_only_to_the_active_prompt() {
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(ready("s1"))));

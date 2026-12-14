@@ -941,8 +941,13 @@ impl Mind {
                      WHERE ((NEW.state != OLD.state OR (OLD.turn IS NOT NULL AND NEW.turn IS NOT OLD.turn))
                              AND NEW.state IN ('done', 'failed', 'cancelled', 'idle', 'needs_approval', 'needs_answer')
                              AND NOT (NEW.turn IS NOT NULL AND NEW.turn IS OLD.turn AND NEW.state IS OLD.last_terminal))
-                         OR (NEW.state = 'running' AND NEW.summary IS NOT NULL AND NEW.summary IS NOT OLD.summary)
+                        OR (NEW.state = 'running' AND NEW.summary IS NOT NULL AND NEW.summary IS NOT OLD.summary
+                            AND NOT EXISTS (SELECT 1 FROM delegation_updates WHERE delegation_id = NEW.id AND state = 'idle'))
                          OR (NEW.state IN ('needs_approval', 'needs_answer') AND NEW.summary IS NOT OLD.summary);
+                 -- A stall is a provisional warning, not a historical outcome.
+                 -- If it cleared before publication, announce neither half.
+                 DELETE FROM delegation_updates WHERE delegation_id = NEW.id
+                     AND state = 'idle' AND revision != OLD.revision + 1;
                  END;
              -- A pending stop neither proves cancellation nor authorizes interrupting a later turn.
              UPDATE delegations SET state = 'unknown', summary = NULL
@@ -979,7 +984,7 @@ impl Mind {
             let duplicate: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM delegations WHERE goal = ?1
-                     AND state IN ('queued', 'running', 'unknown', 'needs_approval', 'needs_answer', 'stopping')",
+                     AND state IN ('queued', 'running', 'unknown', 'idle', 'needs_approval', 'needs_answer', 'stopping')",
                     [&spec.goal],
                     |row| row.get(0),
                 )
@@ -2090,6 +2095,8 @@ impl Mind {
                         d.goal,
                         if d.state == "running" && d.started_at.is_none() {
                             "starting"
+                        } else if d.state == "idle" {
+                            "stalled"
                         } else {
                             &d.state
                         },

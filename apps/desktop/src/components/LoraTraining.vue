@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ask } from "../confirmation";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openTaskTerminal } from '../commandRunner';
-import { engine, models } from '../bridge';
+import { engine, models, runtimeProgress, runtimeSetup } from '../bridge';
+import { installPercent } from '../modelDownloadProgress';
 import { engineCall, readable, type SessionScope } from '../engineTools';
 import {
   EXL3_BPW_OPTIONS,
@@ -254,18 +255,22 @@ const missingRuntime = computed<{ id: string; label: string } | null>(() => {
 
 async function installMissingRuntime() {
   const target = missingRuntime.value;
-  if (!target || locked.value) return;
+  if (!target || locked.value || runtimeSetup.value) return;
   pending.value = true;
   error.value = '';
   notice.value = '';
   try {
     if (await engine.setupRuntime(target.id) && mounted) {
-      notice.value = `${target.label} is installed and ready.`;
+      notice.value = `${target.label} setup finished. Checking the checkpoint…`;
       await engine.refreshModels();
       await refresh();
+      if (mounted) notice.value = `${target.label} setup finished.`;
     }
   } catch (e) {
-    if (mounted) error.value = readable(e);
+    if (mounted) {
+      notice.value = '';
+      error.value = readable(e);
+    }
   } finally {
     pending.value = false;
   }
@@ -291,7 +296,13 @@ async function installMissingRuntime() {
         <p v-if="loading && !data" role="status">Checking this checkpoint…</p>
         <div v-else-if="data?.unavailable" class="banner">
           <span>{{ data.unavailable }}</span>
-          <button v-if="missingRuntime" class="btn btn-secondary" style="margin-top:8px" :disabled="locked" @click="installMissingRuntime">Download {{ missingRuntime.label }}…</button>
+          <template v-if="missingRuntime">
+            <button class="btn btn-secondary" style="display:block;margin-top:8px" :disabled="locked || !!runtimeSetup" @click="installMissingRuntime">{{ runtimeSetup === missingRuntime.id ? 'Setting up' : 'Set up' }} {{ missingRuntime.label }}…</button>
+            <p v-if="runtimeSetup" role="status">
+              <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
+              {{ runtimeProgress || (runtimeSetup === missingRuntime.id ? 'Checking runtime requirements…' : `Setting up ${runtimeSetup}…`) }}
+            </p>
+          </template>
         </div>
         <template v-if="data?.gguf_file"><button class="btn btn-secondary prepare" :disabled="locked" @click="prepareGguf">Prepare training weights…</button><p>Dequantizes a single unsplit GGUF into a trainable FP16 safetensors folder. After preparation, select the new checkpoint folder above.</p></template>
         <button v-if="!model || data?.unavailable" class="link" @click="emit('library')">Open model library →</button>

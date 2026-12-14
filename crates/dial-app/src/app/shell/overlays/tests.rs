@@ -5,6 +5,12 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
 
 #[test]
+fn oauth_refuses_a_redirected_display_before_login() {
+    let log = tempfile::tempfile().unwrap();
+    assert!(CookedUi::new(log).is_err());
+}
+
+#[test]
 fn unavailable_busy_commands_explain_without_dispatching_or_queueing() {
     let (_home, _project, app, mut shell) = shell();
     shell.git.repository.value = Some(false);

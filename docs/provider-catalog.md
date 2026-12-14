@@ -402,6 +402,10 @@ Remote routes use the declared protocol: OpenAI-compatible chat completions, Res
 Messages, Gemini or Ollama native streaming. Both **ChatGPT subscription** and **Claude subscription**
 have dedicated OAuth sign-in flows and use their respective official inference APIs.
 
+When a provider asks you to finish OAuth sign-in in the terminal, keep standard output connected
+to the terminal. Dial refuses to start this flow with redirected output and does not send the
+authorization link or device code to standard error.
+
 **Antigravity CLI (`agy`).** This separate provider runs `agy` locally over ACP. In **Full auto**
 or **YOLO**, Dial selects `agy`'s native **Auto** mode if the CLI advertises it and the chat is
 not in Plan mode, sandboxed, or subject to Dial deny rules or tool hooks. Auto approves routine

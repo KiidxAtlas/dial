@@ -101,3 +101,25 @@ fn launch_path_keeps_the_name_when_nothing_matches_or_off_windows() {
         PathBuf::from("missing")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn system_search_skips_relative_entries_and_links_into_the_project() {
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = tempfile::Builder::new().tempdir_in(".").unwrap();
+    let local = workspace.path().canonicalize().unwrap();
+    std::fs::write(local.join("example"), "").unwrap();
+    set_mode(&local.join("example"), 0o755).unwrap();
+    std::os::unix::fs::symlink(local.join("example"), outside.path().join("example")).unwrap();
+    let dirs = [
+        workspace.path().to_owned(),
+        local.clone(),
+        outside.path().to_owned(),
+    ];
+    assert!(system_candidates("example", &dirs).next().is_none());
+    assert!(
+        system_candidates(local.join("example").to_str().unwrap(), &dirs)
+            .next()
+            .is_none()
+    );
+}

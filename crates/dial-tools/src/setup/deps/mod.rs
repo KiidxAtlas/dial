@@ -1,8 +1,8 @@
 //! Registry of the external software that optional Dial features depend on.
 //!
 //! Each [`Recipe`] says how to detect a dependency, which install methods exist, and which
-//! settings to save once the install succeeds and the health check passes. Detection and
-//! planning are pure over an [`Env`], so tests can fake the package managers on `PATH`.
+//! settings to save once the install succeeds and the health check passes. Recipes with
+//! minimum runtime versions probe candidates before exposing them to setup.
 
 pub mod bundled_node;
 pub mod bundled_python;
@@ -860,33 +860,92 @@ pub struct Env {
 
 impl Env {
     pub fn current(user_dir: &Path) -> Self {
-        let path = std::env::var_os("PATH")
-            .map(|value| std::env::split_paths(&value).collect())
-            .unwrap_or_default();
+        let path = crate::platform::fs::system_program_dirs();
         Self {
             path,
             user_dir: user_dir.to_path_buf(),
         }
     }
 
+    /// Use the same project boundaries in doctor, previews and installation.
+    pub fn for_layout(layout: &crate::config::paths::Layout) -> Self {
+        Self::current(&layout.user_dir).outside_workspace(&layout.project_root)
+    }
+
+    /// Exclude bootstrap executables under the editable project, including aliases.
+    #[must_use]
+    pub fn outside_workspace(mut self, workspace: &Path) -> Self {
+        let Ok(root) = workspace.canonicalize() else {
+            self.path.clear();
+            return self;
+        };
+        let outside = |path: &Path| path.canonicalize().is_ok_and(|p| !p.starts_with(&root));
+        self.path.retain(|dir| {
+            dir.is_absolute()
+                && outside(dir)
+                && RECIPES
+                    .iter()
+                    .map(|recipe| recipe.program)
+                    .chain([
+                        "npm", "brew", "python3", "python", "go", "rustup", "nix", "tabbyapi",
+                    ])
+                    .filter(|name| !name.is_empty())
+                    .all(|name| {
+                        crate::platform::fs::executable_candidate(&dir.join(name))
+                            .is_none_or(|p| outside(&p))
+                    })
+        });
+        self
+    }
+
     pub fn find(&self, program: &str) -> Option<PathBuf> {
-        if program.is_empty() {
-            return None;
-        }
-        self.path
-            .iter()
-            .find_map(|dir| crate::platform::fs::executable_candidate(&dir.join(program)))
+        crate::platform::fs::system_candidates(program, &self.path).next()
     }
 }
 
 /// Where a recipe's artifact lives under `env`: a Dial install first, then `PATH`.
 pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
-    installed(recipe, env).or_else(|| env.find(recipe.program))
+    if crate::llm::local_format::server_variable(recipe.id).is_some() {
+        return crate::llm::local_format::server_in(
+            recipe.id,
+            recipe.program,
+            &env.user_dir,
+            &env.path,
+        );
+    }
+    if recipe.id == crate::llm::download::HUB_HELPER {
+        let python = crate::llm::download::hub_python_in(&env.user_dir, Path::new(""), &env.path);
+        return (!python.as_os_str().is_empty()).then_some(python);
+    }
+    candidates(recipe, env).find(|path| {
+        // Browser and computer workers require a native Windows image, not a shell shim.
+        if cfg!(windows)
+            && recipe.id == "node"
+            && !path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com")
+            })
+        {
+            return false;
+        }
+        !matches!(recipe.id, "node" | "bun" | "uv") || run::health(recipe.id, path, None).is_ok()
+    })
+}
+
+fn candidates<'a>(recipe: &'a Recipe, env: &'a Env) -> impl Iterator<Item = PathBuf> + 'a {
+    installed(recipe, env)
+        .into_iter()
+        .chain(crate::platform::fs::system_candidates(
+            recipe.program,
+            &env.path,
+        ))
 }
 
 /// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download or
 /// source build.
 fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
+    if env.user_dir.as_os_str().is_empty() {
+        return None;
+    }
     if recipe.id == "hey-dial" {
         return crate::voice::keyword::installed(&env.user_dir);
     }
@@ -900,8 +959,8 @@ fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
             Base::UserDir => env.user_dir.clone(),
         };
         let path = base.join(recipe.artifact);
-        if path.exists() {
-            return Some(path);
+        if let Some(executable) = crate::platform::fs::executable_candidate(&path) {
+            return Some(executable);
         }
     }
     recipe
@@ -912,7 +971,7 @@ fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
             Method::Cmake(source) => Some(dir.join(source.binary)),
             _ => None,
         })
-        .find(|path| path.exists())
+        .find_map(|path| crate::platform::fs::executable_candidate(&path))
 }
 
 /// The default whisper.cpp model (`ggml-base.en.bin`) from whisper.cpp's own download source.
@@ -932,8 +991,12 @@ pub fn whisper_model_path(user_dir: &Path) -> PathBuf {
 
 /// Installed and usable. whisper.cpp also needs its model file, so a program alone is not enough.
 pub fn is_ready(recipe: &Recipe, env: &Env) -> bool {
-    locate(recipe, env).is_some()
-        && (recipe.id != "whisper-cpp" || whisper_model_path(&env.user_dir).is_file())
+    ready_location(recipe, env).is_some()
+}
+
+fn ready_location(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
+    locate(recipe, env)
+        .filter(|_| recipe.id != "whisper-cpp" || whisper_model_path(&env.user_dir).is_file())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -954,29 +1017,27 @@ pub struct Row {
 pub fn report(env: &Env) -> Vec<Row> {
     RECIPES
         .iter()
-        .map(
-            |recipe| match locate(recipe, env).filter(|_| is_ready(recipe, env)) {
-                Some(path) => Row {
-                    id: recipe.id,
-                    title: recipe.title,
-                    status: Status::Ready,
-                    detail: path.display().to_string(),
-                },
-                None => Row {
-                    id: recipe.id,
-                    title: recipe.title,
-                    status: Status::Missing,
-                    detail: recipe
-                        .methods
-                        .iter()
-                        .find_map(|method| match method {
-                            Method::Manual(hint) => Some((*hint).to_owned()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| "not installed".to_owned()),
-                },
+        .map(|recipe| match ready_location(recipe, env) {
+            Some(path) => Row {
+                id: recipe.id,
+                title: recipe.title,
+                status: Status::Ready,
+                detail: path.display().to_string(),
             },
-        )
+            None => Row {
+                id: recipe.id,
+                title: recipe.title,
+                status: Status::Missing,
+                detail: recipe
+                    .methods
+                    .iter()
+                    .find_map(|method| match method {
+                        Method::Manual(hint) => Some((*hint).to_owned()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "not installed".to_owned()),
+            },
+        })
         .collect()
 }
 
@@ -1009,11 +1070,10 @@ fn lsp(name: &str, value: &str) -> Vec<(String, String)> {
 /// Maps a runtime launcher name (`node`, `npm`, `npx`, `uv`, `uvx`, `bun`, `bunx`) to the
 /// dependency recipe id that provides it.
 pub fn runtime_recipe_for(program: &str) -> Option<&'static str> {
-    let base = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
-    match base.to_ascii_lowercase().as_str() {
+    if Path::new(program).file_name()? != program {
+        return None;
+    }
+    match program.to_ascii_lowercase().as_str() {
         "node" | "node.exe" | "npm" | "npm.cmd" | "npx" | "npx.cmd" => Some("node"),
         "uv" | "uv.exe" | "uvx" | "uvx.exe" => Some("uv"),
         "bun" | "bun.exe" | "bunx" | "bunx.exe" => Some("bun"),
@@ -1026,10 +1086,7 @@ pub fn runtime_recipe_for(program: &str) -> Option<&'static str> {
 pub fn managed_program(user_dir: &Path, program: &str) -> Option<PathBuf> {
     let recipe_id = runtime_recipe_for(program)?;
     let env = Env::current(user_dir);
-    let base = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
+    let base = program;
     if recipe_id == "node"
         && let Ok(Some(bundled)) = bundled_node::provision()
     {
@@ -1044,7 +1101,7 @@ pub fn managed_program(user_dir: &Path, program: &str) -> Option<PathBuf> {
         }
     }
     let target = recipe(recipe_id)?;
-    let located = locate(target, &env)?;
+    let located = installed(target, &env)?;
     if located
         .file_name()
         .and_then(|n| n.to_str())
@@ -1056,19 +1113,29 @@ pub fn managed_program(user_dir: &Path, program: &str) -> Option<PathBuf> {
     crate::platform::fs::find_program(Path::new(base), Some(dir.as_os_str()))
 }
 
-/// Returns Dial's managed `node` executable, installing the pinned `node` recipe into
-/// `user_dir/tools/node` if it is not yet present.
+/// Use a compatible Node, provisioning a managed runtime when necessary.
 pub fn ensure_managed_node(
-    user_dir: &Path,
+    env: &Env,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<PathBuf, String> {
-    let env = Env::current(user_dir);
+    ensure_managed_node_with_progress(env, cancel, &mut |_| {})
+}
+
+pub(crate) fn ensure_managed_node_with_progress(
+    env: &Env,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
     if let Some(target) = recipe("node")
-        && let Some(found) = locate(target, &env)
+        && let Some(found) = locate(target, env)
     {
         return Ok(found);
     }
-    run::install("node", &env, cancel, &mut |_| {})
+    if env.user_dir.as_os_str().is_empty() {
+        return Err("Cannot install Node.js without a Dial user directory".into());
+    }
+    progress("Installing Node.js…");
+    run::install("node", env, cancel, progress)
         .map_err(|e| format!("auto-installing Node.js runtime: {e:#}"))
 }
 

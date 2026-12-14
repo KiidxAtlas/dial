@@ -328,6 +328,13 @@ fps = 4          # captures per second, 1..10
 audio = false    # also keep the computer's sound (never the microphone)
 ```
 
+On Windows, Linux and macOS, chats in one Desktop process share one live screen source
+and, when enabled, one system-audio source. Each engine keeps its own history; joining does
+not import earlier recordings. The engine supplying the screen sets the capture rate. If it
+closes, another enabled engine takes over. Microphone capture is separate. On macOS replay checks permissions without
+requesting them. If macOS denies a running helper, grant access in System Settings, then
+turn replay off and back on. macOS can still require periodic reauthorization.
+
 While it is on, the engine captures the whole desktop `fps` times a second (default 4). It keeps
 the frames in memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk,
 and they are dropped when they age out or replay is turned off. A frame identical to the one

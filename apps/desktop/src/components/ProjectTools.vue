@@ -12,12 +12,20 @@ export const PROJECT_TABS: { id: ProjectTab; label: string }[] = [
   { id: "schedules", label: "Schedules" },
   { id: "permissions", label: "Permissions" },
 ];
+
+// Settings pages unmount during navigation. Retain only active work, never form credentials.
+function newOperation() {
+  return { busy: ref(""), skillPhase: ref(""), installPhase: ref(""), skillError: ref(""), mcpError: ref(""),
+    servicePhase: ref(""), serviceError: ref(""), revision: 0, mounted: false };
+}
+const pending = new Map<string, ReturnType<typeof newOperation>>();
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { installPercent } from "../modelDownloadProgress";
 import { ask } from "../confirmation";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { OpenSnapshot } from "../types";
@@ -267,7 +275,21 @@ const shownSkills = computed(() => {
   const q = skillFilter.value.trim().toLowerCase();
   return q ? skills.value.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(q)) : skills.value;
 });
-const busy = ref("");
+const operationKey = `${props.which}:${props.snap.workspace.root}`;
+const operation = pending.get(operationKey) ?? newOperation();
+const { busy, skillPhase, installPhase, skillError, mcpError, servicePhase, serviceError } = operation;
+operation.mounted = true;
+if (!props.embedded) pending.set(operationKey, operation);
+function releaseOperation() {
+  if (!operation.mounted && !busy.value && !servicePhase.value && pending.get(operationKey) === operation) {
+    pending.delete(operationKey);
+  }
+}
+if (busy.value || servicePhase.value) {
+  watch(() => !!busy.value || !!servicePhase.value, active => {
+    if (!active) void (props.which === "schedules" ? refreshRunner(true) : load());
+  }, { once: true });
+}
 const installSpec = ref("");
 interface SkillCatalogRow { id: string; title: string; summary: string; tags: string[] }
 interface SkillCatalog { rows: SkillCatalogRow[]; message?: string; error?: string | null }
@@ -284,6 +306,11 @@ const shownCatalogSkills = computed(() => {
 let skillCatalogRequest = 0;
 watch(() => props.snap.workspace.root, () => {
   ++skillCatalogRequest;
+  savedListings.value.clear();
+  form.value = null;
+  formValues.value = {};
+  catalog.value = null;
+  mcpError.value = skillError.value = "";
   skillCatalogOpen.value = skillCatalogLoading.value = false;
   skillCatalog.value = null;
   skillCatalogError.value = skillCatalogFilter.value = "";
@@ -311,7 +338,8 @@ type SkillAction = "install" | "import" | "update" | "remove" | "enable" | "disa
 async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage, listing?: SkillCatalogRow) {
   if (busy.value || loading.value) return;
   const root = props.snap.workspace.root;
-  busy.value = listing ? `skill:${listing.id}` : action;
+  busy.value = listing ? `skill:${listing.id}` : pkg ? `${action}:${pkg.name}` : action;
+  skillError.value = "";
   try {
     if (action === "import") {
       const path = await openDialog({ directory: true, multiple: false, title: "Choose a folder of skills to import" });
@@ -330,8 +358,11 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
     if (summary && !(await ask(summary, { title: `${label} skills`, kind: "warning", okLabel: label }))) return;
     if (unmounted || props.snap.workspace.root !== root) return;
     const params = action === "import" ? { path: target, scope: "project" } : action === "install" ? { spec: target, scope: "project" } : { name: target };
+    skillPhase.value = action === "install" ? "Installing skill package…" : action === "import" ? "Importing skills…"
+      : action === "update" ? `Updating ${target}…` : "Saving skill changes…";
     const done = await engineCall<{ text: string }>("skill_action", { ...params, action, confirm: true }, root);
     if (action === "install" && !listing) installSpec.value = "";
+    skillPhase.value = "Refreshing installed skills…";
     showToast(done.text);
     if (!unmounted && props.snap.workspace.root === root) {
       await applySaved(root).catch(e => showToast(`Skill change saved, but could not reload the running session: ${readable(e)}`));
@@ -339,8 +370,11 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
       await Promise.all([load(), loadEngineCommands(true)]);
       if (!unmounted && skillCatalogOpen.value && props.snap.workspace.root === root && ["install", "import", "remove"].includes(action)) await browseSkills();
     }
-  } catch (e) { showToast(`Could not ${action} skills: ${readable(e)}`); }
-  finally { busy.value = ""; }
+  } catch (e) {
+    skillError.value = `Could not ${action} skills: ${readable(e)}`;
+    showToast(skillError.value);
+  }
+  finally { busy.value = skillPhase.value = ""; releaseOperation(); }
 }
 
 // ── Extensions ──
@@ -349,50 +383,99 @@ const catalogQuery = ref("");
 const catalog = ref<{ rows: any[]; message?: string; error?: string | null } | null>(null);
 const form = ref<Form | null>(null);
 const formValues = ref<Record<string, string>>({});
-async function act(intent: Record<string, unknown>, what: string) {
-  const reply = await tryEngine<{ ok: boolean; message?: string; apply_settings?: boolean; form?: Form | null; catalog?: any }>(
-    "extension_action", { intent, confirm: true }, `${what} failed`,
-  );
-  if (!reply) return null;
-  if (reply.form) {
-    form.value = reply.form;
+const installForm = ref<HTMLFormElement>();
+const mcpLocked = computed(() => !!busy.value || loading.value || !!form.value);
+// A remote listing's id need not match the local config name. Keep the save receipt while
+// browsing, even if the scheduled reload has not reached list_extensions yet.
+const savedListings = ref(new Set<string>());
+const installedMcp = computed(() => {
+  const ids = new Set(savedListings.value);
+  for (const row of data.value?.mcp ?? []) if (row.origin === "installed") ids.add(row.id);
+  return ids;
+});
+const percent = computed(() => installPercent(skillPhase.value || installPhase.value));
+// The snapshot retains the last phase. Only follow new events during this install.
+watch(() => props.snap.extensionProgress?.revision, () => {
+  const progress = props.snap.extensionProgress;
+  if (progress && progress.revision !== operation.revision && (busy.value.startsWith("install:") || busy.value === "form")) {
+    operation.revision = progress.revision;
+    installPhase.value = progress.phase;
+  }
+}, { immediate: true });
+async function act(intent: Record<string, unknown>, what: string, key: string) {
+  const root = props.snap.workspace.root;
+  operation.revision = props.snap.extensionProgress?.revision ?? 0;
+  busy.value = key;
+  mcpError.value = "";
+  installPhase.value = intent.op === "smithery_key" ? "Checking API key…" : "Installing MCP server…";
+  try {
+    const reply = await engineCall<{ ok: boolean; message?: string; apply_settings?: boolean; form?: Form | null }>(
+      "extension_action", { intent, confirm: true }, root,
+    );
+    if (reply.form) {
+      if (unmounted || root !== props.snap.workspace.root) {
+        mcpError.value = "Setup needs more information. Choose Install again to continue.";
+        showToast(mcpError.value);
+        return;
+      }
+      form.value = reply.form;
+      formValues.value = {};
+      await nextTick();
+      installForm.value?.querySelector("input")?.focus();
+      installForm.value?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (!reply.ok) throw new Error(reply.message || "The engine did not confirm the change.");
+    installPhase.value = "Refreshing servers…";
+    if (reply.message) showToast(reply.message);
+    form.value = null;
     formValues.value = {};
-  } else if (reply.message) showToast(reply.message);
-  if (reply.apply_settings) await applySaved().catch(reloadFailed);
-  return reply;
+    if (reply.apply_settings) {
+      if (root === props.snap.workspace.root) {
+        if (intent.op === "remove_mcp") savedListings.value.clear();
+        else if (key.startsWith("install:") || key === "form") savedListings.value.add(String(intent.id ?? intent.name));
+      }
+      await applySaved(root).catch(reloadFailed);
+    }
+    if (!unmounted && root === props.snap.workspace.root) await load();
+  } catch (error) {
+    mcpError.value = `${what} failed: ${readable(error)}`;
+    showToast(mcpError.value);
+  } finally { busy.value = installPhase.value = ""; releaseOperation(); }
 }
 async function extension(x: any, intent: Record<string, unknown>, verb?: string) {
+  if (mcpLocked.value) return;
   if (verb === "Remove" && !(await ask(`Remove the MCP server ${x.title ?? x.id}?`, { title: "Remove server", kind: "warning", okLabel: "Remove" }))) return;
-  busy.value = x.id;
-  const reply = await act(intent, verb ?? "Change");
-  busy.value = "";
-  if (reply) await load();
+  if (!unmounted && !mcpLocked.value) await act(intent, verb ?? "Change", `change:${x.id}`);
 }
 async function browseCatalog() {
+  if (mcpLocked.value) return;
   busy.value = "catalog";
-  const reply = await tryEngine<{ catalog: any }>("extension_action", { intent: { op: "catalog_browse", tab: "Mcp", query: catalogQuery.value.trim(), page: 0 } }, "Search failed");
+  mcpError.value = "";
+  const reply = await tryEngine<{ catalog: any }>("extension_action", { intent: { op: "catalog_browse", tab: "Mcp", query: catalogQuery.value.trim(), page: 1 } }, "Search failed");
   busy.value = "";
-  if (reply) catalog.value = reply.catalog;
+  releaseOperation();
+  catalog.value = reply?.catalog ?? null;
 }
 async function installCatalog(row: any) {
-  const command = (row.details ?? []).find((d: string) => d.startsWith("install:")) ?? "";
+  if (mcpLocked.value || installedMcp.value.has(row.id)) return;
+  const root = props.snap.workspace.root;
+  const command = (row.details ?? []).find((d: string) => d.startsWith("install:") || d.startsWith("runs:")) ?? "";
   if (!(await ask(`Install ${row.title ?? row.id}?\n\n${command}`, { title: "Install MCP server", okLabel: "Install" }))) return;
-  busy.value = row.id;
-  const reply = await act(row.origin === "curated" ? { op: "install_curated_mcp", id: row.id } : { op: "install_mcp", id: row.id }, "Install");
-  busy.value = "";
-  if (reply && !reply.form) await load();
+  if (unmounted || root !== props.snap.workspace.root || mcpLocked.value) return;
+  const intent = row.origin === "curated" ? { op: "install_curated_mcp", id: row.id }
+    : row.tags?.[0] === "smithery" ? { op: "smithery_install", name: row.id }
+    : { op: "install_mcp", id: row.id };
+  await act(intent, "Install", `install:${row.id}`);
 }
 async function submitForm() {
   const f = form.value;
-  if (!f) return;
+  if (!f || busy.value || loading.value) return;
   const values = Object.fromEntries(Object.entries(formValues.value).filter(([, v]) => v.trim()));
-  busy.value = "form";
-  const reply = await act({ op: f.submit, id: f.target, values }, "Install");
-  busy.value = "";
-  if (reply && !reply.form) {
-    form.value = null;
-    await load();
-  }
+  const intent = f.submit === "smithery_key" ? { op: f.submit, name: f.target, key: values.api_key }
+    : f.submit === "smithery_deploy" ? { op: f.submit, name: f.target, values }
+    : { op: f.submit, id: f.target, values };
+  await act(intent, "Install", "form");
 }
 /** Remote servers are the ones that can need a browser sign-in (`/mcp login`). */
 const remote = (x: any) => (x.details ?? []).some((d: string) => d.includes("remote MCP endpoint"));
@@ -474,6 +557,7 @@ const customTarget = ref("");
 const customSandbox = ref(false);
 /** Save a server that is not in the catalog: a command to run, or a remote address. */
 async function addCustomServer() {
+  if (mcpLocked.value) return;
   const name = customName.value.trim();
   const target = customTarget.value.trim();
   if (!/^[A-Za-z][\w-]*$/.test(name)) return showToast("Name the server with letters, digits, - or _, starting with a letter");
@@ -493,7 +577,10 @@ async function addCustomServer() {
       ? "runs this command inside Dial's OS sandbox"
       : "runs this command on your computer";
   if (!(await ask(`${exists ? "Replace" : "Add"} the MCP server ${name}?\n\n${target}\n\nDial ${what} whenever a session starts, in every project.`, { title: "Add MCP server", kind: "warning", okLabel: exists ? "Replace" : "Add" }))) return;
+  if (unmounted || mcpLocked.value) return;
   busy.value = "custom";
+  mcpError.value = "";
+  installPhase.value = "Adding MCP server…";
   try {
     await engineCall("set_setting", { key: `mcp.${name}`, value, scope: "global" });
     await applySaved().catch(reloadFailed);
@@ -502,9 +589,11 @@ async function addCustomServer() {
     showToast(`Added ${name}`);
     await load();
   } catch (e) {
-    showToast(`Could not add the server: ${readable(e)}`);
+    mcpError.value = `Could not add the server: ${readable(e)}`;
+    showToast(mcpError.value);
   } finally {
-    busy.value = "";
+    busy.value = installPhase.value = "";
+    releaseOperation();
   }
 }
 
@@ -696,15 +785,28 @@ async function offerBackground(root: string) {
 }
 // A scheduler registered with launchd / systemd keeps running after the app quits.
 const service = ref<SchedulerService | null>(null);
+watch(() => props.snap.workspace.root, () => { serviceError.value = servicePhase.value = ""; });
 async function setService(on: boolean) {
+  if (runnerBusy.value || servicePhase.value) return;
   const root = props.snap.workspace.root;
   if (on && !(await ask(`Keep running ${root}'s saved schedules after Dial quits? Dial registers a background service that starts at login and runs due tasks with each schedule's saved tool approvals. A sleeping computer runs nothing; due tasks run when it wakes. Turn this off here to remove the service.`, { title: "Keep running after Dial quits", kind: "warning", okLabel: "Keep running", cancelLabel: "Not now" }))) return;
+  if (runnerBusy.value || servicePhase.value || unmounted || props.snap.workspace.root !== root) return;
+  serviceError.value = "";
+  servicePhase.value = on ? "Installing the scheduler service…" : "Removing the scheduler service…";
   runnerBusy.value = true;
   try {
-    service.value = await invoke<SchedulerService>("scheduler_service_set", { workspaceRoot: root, on });
+    const result = await invoke<SchedulerService>("scheduler_service_set", { workspaceRoot: root, on });
+    if (unmounted || props.snap.workspace.root !== root) return;
+    service.value = result;
+    servicePhase.value = "Checking scheduler status…";
     await refreshRunner(true);
-  } catch (e) { showToast(readable(e)); }
-  finally { runnerBusy.value = false; }
+  } catch (e) {
+    if (props.snap.workspace.root === root) serviceError.value = `Could not ${on ? 'install' : 'remove'} the scheduler service: ${readable(e)}`;
+  } finally {
+    servicePhase.value = "";
+    runnerBusy.value = false;
+    releaseOperation();
+  }
 }
 let timer: ReturnType<typeof setInterval> | undefined;
 let ticks = 0;
@@ -729,6 +831,8 @@ void listen<SchedulerStatus>("scheduler", (e) => {
 watch(() => props.which === "schedules", follow, { immediate: true });
 onBeforeUnmount(() => {
   unmounted = true;
+  operation.mounted = false;
+  releaseOperation();
   follow(false);
   unlisten?.();
   closeSignIn();
@@ -738,9 +842,14 @@ onBeforeUnmount(() => {
 <template>
   <SPage :title="embedded ? '' : TITLES[which][0]" :description="embedded ? undefined : TITLES[which][1]">
     <template v-if="live && !embedded && (which !== 'memory' || memoryView === 'facts')" #actions>
-      <button class="btn btn-secondary" :disabled="loading || (which === 'skills' && !!busy)" @click="load">Refresh</button>
+      <button class="btn btn-secondary" :disabled="loading || !!busy" @click="load">Refresh</button>
     </template>
 
+    <div v-if="skillPhase || busy.startsWith('install:') || busy === 'form' || busy === 'custom'" class="install-status s-card s-row" role="status">
+      <progress v-if="percent != null" :value="percent" max="100" aria-label="Runtime download" />
+      <span v-else class="spinner" aria-hidden="true" />
+      {{ skillPhase || installPhase }}
+    </div>
     <SGroup v-if="!live"><div class="s-empty">{{ snap.connection.state === "preview" ? "The design preview has no engine." : "This page loads once the Dial engine is connected." }}</div></SGroup>
     <template v-else-if="which === 'memory'">
       <SSegmented v-model="memoryView" :options="MEMORY_VIEWS" class="memory-switcher" label="Saved memory view" />
@@ -844,6 +953,7 @@ onBeforeUnmount(() => {
 
       <!-- Skills -->
       <template v-else-if="which === 'skills'">
+        <p v-if="skillError" class="bad small" role="alert">{{ skillError }}</p>
         <SGroup title="Browse skills">
           <div v-if="!skillCatalogOpen" class="s-row">
             <p class="s-desc grow">Find skills from Anthropic, OpenAI, Vercel, and your configured registries.</p>
@@ -882,8 +992,8 @@ onBeforeUnmount(() => {
               <p class="s-desc">{{ [...pkg.skills].join(', ') }}</p>
             </div>
             <div class="s-control">
-              <button class="s-link" :disabled="!!busy || loading" @click="changeSkill('update', pkg.name, pkg)">Update</button>
-              <button class="s-link danger" :disabled="!!busy || loading" @click="changeSkill('remove', pkg.name, pkg)">Remove</button>
+              <button class="s-link" :disabled="!!busy || loading" @click="changeSkill('update', pkg.name, pkg)">{{ busy === `update:${pkg.name}` ? "Updating…" : "Update" }}</button>
+              <button class="s-link danger" :disabled="!!busy || loading" @click="changeSkill('remove', pkg.name, pkg)">{{ busy === `remove:${pkg.name}` ? "Removing…" : "Remove" }}</button>
             </div>
           </div>
         </SGroup>
@@ -903,20 +1013,21 @@ onBeforeUnmount(() => {
       <!-- Extensions -->
       <template v-else-if="which === 'extensions'">
         <template v-for="(list, kind) in data" :key="kind">
-          <SGroup v-if="Array.isArray(list)" :class="{ cap: kind !== 'mcp' }" :title="kind === 'mcp' ? 'MCP servers' : String(kind)">
+          <SGroup v-if="Array.isArray(list) && kind !== 'discovery_paths'" :class="{ cap: kind !== 'mcp' }" :title="kind === 'mcp' ? 'MCP servers' : String(kind)">
             <template #aside><span class="s-muted small">{{ list.length }}</span></template>
             <div v-if="!list.length" class="s-empty">None installed.</div>
             <template v-for="x in list" :key="x.id">
-              <div class="s-row" :class="{ dim: busy === x.id }">
+              <div class="s-row" :class="{ dim: busy === `change:${x.id}` }">
                 <div class="s-row-text">
-                  <div class="s-label"><b>{{ x.title ?? x.id }}</b><span class="s-tag" :class="{ ok: x.state === 'enabled' }">{{ x.state }}</span></div>
+                  <div class="s-label"><b>{{ x.title ?? x.id }}</b><span class="s-tag" :class="{ ok: x.state === 'enabled' }">{{ kind === 'mcp' && x.state === 'available' && savedListings.has(x.id) ? "saved" : x.state }}</span></div>
                   <p class="s-desc">{{ (x.details ?? []).join(" · ") || x.summary }}</p>
                 </div>
-                <div v-if="kind === 'mcp'" class="s-control">
-                  <button v-if="remote(x)" class="s-link" :disabled="!!busy || !!signing" title="Sign in to this server in your browser" @click="signIn(String(x.id))">{{ signing?.server === x.id ? "Signing in…" : "Sign in" }}</button>
-                  <button class="s-link" :disabled="!!busy" @click="extension(x, { op: 'test_mcp', id: x.id }, 'Test')">Test</button>
-                  <button class="s-link danger" :disabled="!!busy" @click="extension(x, { op: 'remove_mcp', id: x.id }, 'Remove')">Remove</button>
-                  <SSwitch :model-value="x.state === 'enabled'" :label="x.title ?? x.id" :disabled="!!busy" :title="x.state === 'enabled' ? 'Turn off' : 'Turn on'" @update:model-value="extension(x, { op: 'toggle_mcp', id: x.id, enable: x.state !== 'enabled' })" />
+                <button v-if="kind === 'mcp' && x.state === 'available'" class="btn btn-secondary" :disabled="mcpLocked || installedMcp.has(x.id)" @click="installCatalog(x)">{{ installedMcp.has(x.id) ? "Installed" : busy === `install:${x.id}` ? "Installing…" : "Install" }}</button>
+                <div v-else-if="kind === 'mcp'" class="s-control">
+                  <button v-if="remote(x)" class="s-link" :disabled="mcpLocked || !!signing" title="Sign in to this server in your browser" @click="signIn(String(x.id))">{{ signing?.server === x.id ? "Signing in…" : "Sign in" }}</button>
+                  <button class="s-link" :disabled="mcpLocked" @click="extension(x, { op: 'test_mcp', id: x.id }, 'Test')">Test</button>
+                  <button class="s-link danger" :disabled="mcpLocked" @click="extension(x, { op: 'remove_mcp', id: x.id }, 'Remove')">Remove</button>
+                  <SSwitch :model-value="x.state === 'enabled'" :label="x.title ?? x.id" :disabled="mcpLocked" :title="x.state === 'enabled' ? 'Turn off' : 'Turn on'" @update:model-value="extension(x, { op: 'toggle_mcp', id: x.id, enable: x.state !== 'enabled' })" />
                 </div>
               </div>
               <form v-if="signing && kind === 'mcp' && signing.server === x.id" class="s-row stacked" @submit.prevent="answerSignIn">
@@ -934,7 +1045,7 @@ onBeforeUnmount(() => {
         <SGroup title="Add an MCP server">
           <form class="s-row" @submit.prevent="browseCatalog">
             <input v-model="catalogQuery" class="s-input grow" aria-label="Search the MCP catalog" placeholder="Search the catalog, e.g. github, postgres, browser" />
-            <button class="btn btn-secondary" :disabled="busy === 'catalog'">{{ busy === "catalog" ? "Searching…" : "Search" }}</button>
+            <button class="btn btn-secondary" :disabled="mcpLocked">{{ busy === "catalog" ? "Searching…" : "Search" }}</button>
           </form>
           <p v-if="catalog?.message" class="s-card-pad s-desc">{{ catalog.message }}</p>
           <p v-if="catalog?.error" class="s-card-pad bad small">{{ catalog.error }}</p>
@@ -943,9 +1054,10 @@ onBeforeUnmount(() => {
               <div class="s-label"><b>{{ row.title ?? row.name ?? row.id }}</b></div>
               <p class="s-desc">{{ row.summary ?? row.description ?? "" }}</p>
             </div>
-            <button class="btn btn-secondary" :disabled="!!busy || !row.id" @click="installCatalog(row)">Install</button>
+            <button class="btn btn-secondary" :disabled="mcpLocked || !row.id || installedMcp.has(row.id)" @click="installCatalog(row)">{{ installedMcp.has(row.id) ? "Installed" : busy === `install:${row.id}` ? "Installing…" : "Install" }}</button>
           </div>
-          <form v-if="form" class="s-row stacked" @submit.prevent="submitForm">
+          <p v-if="mcpError" class="s-card-pad bad small" role="alert">{{ mcpError }}</p>
+          <form v-if="form" ref="installForm" class="s-row stacked" @submit.prevent="submitForm">
             <b class="s-label">{{ form.title }}</b>
             <p v-if="form.note" class="s-desc">{{ form.note }}</p>
             <p v-if="form.error" class="bad small">{{ form.error }}</p>
@@ -954,8 +1066,8 @@ onBeforeUnmount(() => {
               <input v-model="formValues[f.key]" class="s-input" :type="f.secret ? 'password' : 'text'" :placeholder="f.hint ?? ''" :required="f.required" autocomplete="off" />
             </label>
             <div class="inline">
-              <button class="btn btn-primary" :disabled="busy === 'form'">Continue</button>
-              <button type="button" class="btn btn-secondary" @click="form = null">Cancel</button>
+              <button class="btn btn-primary" :disabled="!!busy || loading">{{ busy === "form" ? "Working…" : "Continue" }}</button>
+              <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="form = null; formValues = {}; mcpError = ''">Cancel</button>
             </div>
           </form>
         </SGroup>
@@ -968,7 +1080,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="inline">
               <input v-model="customTarget" class="s-input grow mono" :aria-label="customKind === 'url' ? 'Server address' : 'Command'" required spellcheck="false" :placeholder="customKind === 'url' ? 'https://example.com/mcp' : 'npx -y @scope/server --flag'" />
-              <button class="btn btn-primary" :disabled="busy === 'custom' || !customName.trim() || !customTarget.trim()">{{ busy === "custom" ? "Adding…" : "Add server" }}</button>
+              <button class="btn btn-primary" :disabled="mcpLocked || !customName.trim() || !customTarget.trim()">{{ busy === "custom" ? "Adding…" : "Add server" }}</button>
             </div>
             <label v-if="customKind === 'command'" class="opt">
               <input v-model="customSandbox" type="checkbox" />
@@ -1071,8 +1183,10 @@ onBeforeUnmount(() => {
             <SSwitch :model-value="runner?.background === true" label="Run schedules in the background" :disabled="runnerBusy" @update:model-value="setBackground" />
           </SRow>
           <SRow v-if="service" label="Keep running after Dial quits" :description="[service.detail, service.installed && service.log && `Log: ${service.log}`].filter(Boolean).join(' ')">
-            <SSwitch :model-value="service.installed" label="Keep running after Dial quits" :disabled="runnerBusy || !service.supported || (!service.installed && !schedules.length)" @update:model-value="setService" />
+            <SSwitch :model-value="service.installed" label="Keep running after Dial quits" :disabled="runnerBusy || !!servicePhase || !service.supported || (!service.installed && !schedules.length)" @update:model-value="setService" />
           </SRow>
+          <div v-if="servicePhase" class="s-row" role="status"><span class="spinner" aria-hidden="true" /> {{ servicePhase }}</div>
+          <div v-if="serviceError" class="s-row s-error" role="alert">{{ serviceError }}</div>
           <div class="s-row stacked">
             <div class="inline">
               <button class="s-link" :disabled="!runner?.log.length" @click="showLog = !showLog">{{ showLog ? "Hide log" : "Show log" }}</button>
@@ -1099,6 +1213,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.install-status { position: sticky; top: 0; z-index: 1; overflow-wrap: anywhere; margin-bottom: var(--space-md); }
+.install-status progress { width: 6em; accent-color: var(--accent); }
 /* Layout inside the shared s-* cards and rows (settings.css); controls come from there too. */
 .memory-switcher { margin-bottom: var(--space-lg); }
 .cap :deep(.s-group-head h3) { text-transform: capitalize; }

@@ -336,6 +336,7 @@ pub(in crate::app) fn arm_locked(
     root: &str,
 ) -> Result<(), String> {
     let prefs = load_prefs(home_of(shared));
+    inner.wake_enabled = prefs.wake_word;
     if !prefs.wake_word || super::super::privacy::allow_capture(shared).is_err() {
         return Ok(());
     }
@@ -555,6 +556,7 @@ pub(in crate::app) fn set_companion_wake_word(
                 && let Err(error) = arm_locked(&shared, &mut inner, &root)
             {
                 set(home_of(&shared), false)?;
+                inner.wake_enabled = false;
                 return Err(error);
             }
         } else {
@@ -564,6 +566,7 @@ pub(in crate::app) fn set_companion_wake_word(
             }
         }
     }
+    inner.wake_enabled = enabled;
     drop(inner);
     shared.poke();
     Ok(enabled)

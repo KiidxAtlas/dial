@@ -60,6 +60,7 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
         <button class="btn btn-secondary" title="Settings › Updates › Use a different engine…" @click="ui.settingsTab = 'updates'; ui.settingsOpen = true">
           Already installed? Choose it…
         </button>
+        <p v-if="updates.engineProgress" role="status">{{ updates.engineProgress }}</p>
         <p v-if="updates.engineError" class="error">{{ updates.engineError }}</p>
       </div>
       <div v-if="recent.length" class="recent">

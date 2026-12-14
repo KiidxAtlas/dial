@@ -539,7 +539,7 @@ impl Admin {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        integrations::runtime_update(&self.layout(), &config, params, cancel)
+        integrations::runtime_update(&self.layout(), &config, params, cancel, &mut |_| {})
     }
 
     fn verify_model_role(

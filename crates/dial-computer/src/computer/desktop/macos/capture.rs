@@ -35,7 +35,13 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-pub(super) fn capture_permission() -> bool {
+thread_local! { static REPLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub(crate) fn mark_replay_worker() {
+    REPLAY.set(true);
+}
+
+pub(crate) fn capture_permission() -> bool {
     // SAFETY: This non-prompting TCC preflight has no arguments and is available
     // on supported macOS versions.
     unsafe { CGPreflightScreenCaptureAccess() }
@@ -49,6 +55,11 @@ pub(super) fn require_capture_permission() -> CoreResult<()> {
     static REQUESTED: std::sync::Once = std::sync::Once::new();
     if capture_permission() {
         return Ok(());
+    }
+    if REPLAY.get() {
+        return Err(DesktopError::permission_denied(
+            "macOS Screen Recording permission is not granted",
+        ));
     }
     REQUESTED.call_once(|| {
         // SAFETY: Argument-free TCC request; macOS shows its prompt at most once
