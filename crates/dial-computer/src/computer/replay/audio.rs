@@ -11,25 +11,49 @@
 
 use std::sync::atomic::AtomicBool;
 
-#[cfg(any(dial_desktop_macos, target_os = "linux"))]
-use crate::tools::fs::system::screen;
+#[derive(Debug)]
+pub(super) enum Failure {
+    #[cfg(dial_desktop_macos)]
+    Denied,
+    Other(String),
+}
 
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+#[cfg(dial_desktop_macos)]
+pub(super) fn run(stop: &AtomicBool, emit: &mut dyn FnMut(super::Event)) -> Result<(), Failure> {
+    let (child, _directory) =
+        crate::computer::desktop::macos_audio_helper().map_err(|error| error.to_string())?;
+    process::pump(child, stop, "system audio capture", |samples| {
+        emit(super::Event::Audio(samples.to_vec()))
+    })
+}
+
+#[cfg(not(dial_desktop_macos))]
 /// Capture system audio into the replay buffer until `stop` is set.
-pub(super) fn run(stop: &AtomicBool) -> Result<(), String> {
-    platform::run(stop)
+pub(super) fn run(stop: &AtomicBool, emit: &mut dyn FnMut(super::Event)) -> Result<(), Failure> {
+    platform::run(stop, |samples| emit(super::Event::Audio(samples.to_vec()))).map_err(Into::into)
 }
 
 /// Read raw 16 kHz mono s16le PCM from a capture process into the buffer.
 #[cfg(any(dial_desktop_macos, target_os = "linux"))]
 mod process {
-    use super::screen;
     use std::io::Read;
     use std::process::Child;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    pub(super) fn pump(mut child: Child, stop: &AtomicBool, name: &str) -> Result<(), String> {
+    pub(super) fn pump(
+        mut child: Child,
+        stop: &AtomicBool,
+        name: &str,
+        mut push: impl FnMut(&[i16]),
+    ) -> Result<(), super::Failure> {
         let mut stdout = child
             .stdout
             .take()
@@ -64,7 +88,7 @@ mod process {
                         let (pairs, rest) = chunk.as_chunks::<2>();
                         samples.extend(pairs.iter().map(|&pair| i16::from_le_bytes(pair)));
                         carry = rest.first().copied();
-                        screen::buffer().push_audio(&samples);
+                        push(&samples);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break Err(()),
@@ -78,33 +102,30 @@ mod process {
         });
         let status = {
             let mut child = child.lock().unwrap_or_else(|poison| poison.into_inner());
-            let _ = child.kill();
-            child.wait().ok()
+            if let Ok(Some(status)) = child.try_wait() {
+                Some(status)
+            } else {
+                let _ = child.kill();
+                child.wait().ok()
+            }
         };
         if result.is_ok() || stop.load(Ordering::Acquire) {
             return Ok(());
+        }
+        #[cfg(dial_desktop_macos)]
+        if status.is_some_and(|status| status.code() == Some(77)) {
+            return Err(super::Failure::Denied);
         }
         let mut message = String::new();
         if let Some(stderr) = stderr.as_mut() {
             let _ = stderr.take(4096).read_to_string(&mut message);
         }
         let message = message.trim();
-        Err(match (message.is_empty(), status) {
+        Err(super::Failure::Other(match (message.is_empty(), status) {
             (false, _) => format!("{name}: {message}"),
             (true, Some(status)) => format!("{name} stopped ({status})"),
             (true, None) => format!("{name} stopped"),
-        })
-    }
-}
-
-#[cfg(dial_desktop_macos)]
-mod platform {
-    use std::sync::atomic::AtomicBool;
-
-    pub(super) fn run(stop: &AtomicBool) -> Result<(), String> {
-        let (child, _directory) =
-            crate::computer::desktop::macos_audio_helper().map_err(|error| error.to_string())?;
-        super::process::pump(child, stop, "system audio capture")
+        }))
     }
 }
 
@@ -141,7 +162,7 @@ mod platform {
         ),
     ];
 
-    pub(super) fn run(stop: &AtomicBool) -> Result<(), String> {
+    pub(super) fn run(stop: &AtomicBool, push: impl FnMut(&[i16])) -> Result<(), String> {
         let mut missing = Vec::new();
         for (program, args) in RECORDERS {
             let Ok(path) = which(program) else {
@@ -155,7 +176,8 @@ mod platform {
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|error| format!("could not start {program}: {error}"))?;
-            return super::process::pump(child, stop, program);
+            return super::process::pump(child, stop, program, push)
+                .map_err(|super::Failure::Other(message)| message);
         }
         Err(format!(
             "system audio needs PulseAudio or PipeWire tools; install {} (pulseaudio-utils or pipewire-bin)",
@@ -189,7 +211,7 @@ mod platform {
     }
 
     /// WASAPI loopback: an input stream built on an output device records what it plays.
-    pub(super) fn run(stop: &AtomicBool) -> Result<(), String> {
+    pub(super) fn run(stop: &AtomicBool, mut push: impl FnMut(&[i16])) -> Result<(), String> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -241,7 +263,7 @@ mod platform {
                     resampler.process(&mono, &mut resampled);
                     out.clear();
                     out.extend(resampled.iter().map(|&s| to_i16(s)));
-                    screen::buffer().push_audio(&out);
+                    push(&out);
                 }
                 Ok(Event::Failed(error)) => return Err(error),
                 // Loopback delivers nothing while nothing plays; the buffer fills the gap.
@@ -259,7 +281,10 @@ mod platform {
 mod platform {
     use std::sync::atomic::AtomicBool;
 
-    pub(super) fn run(_: &AtomicBool) -> Result<(), String> {
+    pub(super) fn run(_: &AtomicBool, _: impl FnMut(&[i16])) -> Result<(), String> {
         Err("system audio capture is not available in this build".into())
     }
 }
+
+#[cfg(all(test, dial_desktop_macos))]
+mod tests;

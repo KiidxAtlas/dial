@@ -10,6 +10,8 @@ mod linux;
 #[cfg(dial_desktop_macos)]
 mod macos;
 #[cfg(dial_desktop_macos)]
+pub(crate) use macos::capture_permission;
+#[cfg(dial_desktop_macos)]
 pub(crate) use macos::classify_sound as macos_sound_classifier;
 #[cfg(dial_desktop_macos)]
 pub(crate) use macos::spawn_audio as macos_audio_helper;
@@ -1134,6 +1136,8 @@ struct Lifecycle {
 
 struct SessionCore {
     selector: DisplaySelector,
+    #[cfg(dial_desktop_macos)]
+    replay: bool,
     lifecycle: Mutex<Lifecycle>,
     capabilities: Arc<Mutex<Option<DesktopCapabilities>>>,
     tasks: Mutex<crate::computer::task_record::TaskStore>,
@@ -1146,6 +1150,8 @@ impl SessionCore {
     fn new(selector: DisplaySelector) -> Arc<Self> {
         Arc::new(Self {
             selector,
+            #[cfg(dial_desktop_macos)]
+            replay: false,
             lifecycle: Mutex::new(Lifecycle {
                 tx: None,
                 done: None,
@@ -1197,9 +1203,15 @@ impl SessionCore {
         let (done_tx, done_rx) = flume::bounded(1);
         let selector = self.selector.clone();
         let caps = Arc::clone(&self.capabilities);
+        #[cfg(dial_desktop_macos)]
+        let replay = self.replay;
         let join = thread::Builder::new()
             .name("dial-desktop-session".into())
             .spawn(move || {
+                #[cfg(dial_desktop_macos)]
+                if replay {
+                    macos::mark_replay_worker();
+                }
                 let mut worker = Worker::new(selector, caps);
                 while let Ok(QueuedRequest { request, token }) = rx.recv() {
                     let close = request.is_close();
@@ -1380,6 +1392,19 @@ impl DesktopSession {
             core: SessionCore::new(DisplaySelector::parse(options.and_then(|o| o.display))),
             admitted: None,
         })
+    }
+
+    pub(crate) fn for_replay() -> CoreResult<Self> {
+        let session = Self::new(None)?;
+        #[cfg(dial_desktop_macos)]
+        let session = {
+            let mut session = session;
+            Arc::get_mut(&mut session.core)
+                .expect("new session is unique")
+                .replay = true;
+            session
+        };
+        Ok(session)
     }
 
     #[cfg(test)]

@@ -77,6 +77,30 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Live replay transport: keep the JPEG binary, separate from the small frame metadata.
+    pub fn metadata(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&(
+            self.at,
+            self.width,
+            self.height,
+            &self.focus,
+            self.thumb.as_ref(),
+        ))
+    }
+
+    pub fn from_parts(metadata: &[u8], jpeg: Vec<u8>) -> serde_json::Result<Self> {
+        let (at, width, height, focus, thumb): (_, _, _, _, Vec<u8>) =
+            serde_json::from_slice(metadata)?;
+        Ok(Self {
+            at,
+            width,
+            height,
+            focus,
+            thumb: thumb.into(),
+            jpeg: jpeg.into(),
+        })
+    }
+
     /// Scale `image` to at most [`MAX_EDGE`], encode it and remember a small grey thumbnail.
     pub fn encode(at: SystemTime, image: &RgbaImage) -> Result<Self, String> {
         let (w, h) = image.dimensions();

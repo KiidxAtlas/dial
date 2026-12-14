@@ -25,6 +25,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(100);
 
 mod audio;
+mod shared;
 #[cfg(test)]
 mod tests;
 
@@ -166,17 +167,6 @@ fn record_microphone(config: &SttConfig, stop: &AtomicBool) {
     }
 }
 
-/// Keep system audio flowing into the buffer, retrying after failures, until stopped.
-fn record_audio(stop: &AtomicBool) {
-    while !stop.load(Ordering::Acquire) {
-        let Err(error) = audio::run(stop) else {
-            continue;
-        };
-        screen::buffer().set_audio_error(error);
-        wait_after_audio_error(stop);
-    }
-}
-
 fn wait_after_audio_error(stop: &AtomicBool) {
     // A missing tool or permission will not fix itself within seconds.
     let until = Instant::now() + RETRY_AFTER * 6;
@@ -201,16 +191,60 @@ fn unsupported(session: &DesktopSession) -> Option<String> {
 }
 
 fn record(stop: &AtomicBool) {
+    shared::run(shared::Source::Screen, stop, record_frames);
+}
+
+enum Event {
+    Frame(Frame),
+    Error(String),
+    Audio(Vec<i16>),
+}
+
+fn record_audio(stop: &AtomicBool) {
+    shared::run(shared::Source::Audio, stop, |stop, emit| {
+        while !stop.load(Ordering::Acquire) {
+            #[cfg(dial_desktop_macos)]
+            if !super::desktop::capture_permission() {
+                emit(Event::Error(shared::DENIED.into()));
+                wait_after_audio_error(stop);
+                continue;
+            }
+            match audio::run(stop, emit) {
+                Ok(()) => return,
+                Err(audio::Failure::Other(error)) => emit(Event::Error(error)),
+                #[cfg(dial_desktop_macos)]
+                Err(audio::Failure::Denied) => {
+                    emit(Event::Error(shared::DENIED.into()));
+                    shared::wait_for_restart(stop);
+                    return;
+                }
+            }
+            wait_after_audio_error(stop);
+        }
+    });
+}
+
+fn record_frames(stop: &AtomicBool, emit: &mut dyn FnMut(Event)) {
     let buffer = screen::buffer();
-    let session = match DesktopSession::new(None) {
+    let session = match DesktopSession::for_replay() {
         Ok(session) => session,
         Err(error) => {
-            buffer.set_error(format!("screen capture is unavailable: {error}"));
+            emit(Event::Error(format!(
+                "screen capture is unavailable: {error}"
+            )));
             return;
         }
     };
+    #[cfg(dial_desktop_macos)]
+    while !super::desktop::capture_permission() {
+        emit(Event::Error(shared::DENIED.into()));
+        wait_after_audio_error(stop);
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+    }
     if let Some(reason) = unsupported(&session) {
-        buffer.set_error(reason);
+        emit(Event::Error(reason));
         return;
     }
     let caps = CaptureCaps {
@@ -228,11 +262,15 @@ fn record(stop: &AtomicBool) {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                buffer.push(frame);
+                emit(Event::Frame(frame));
                 buffer.frame_interval()
             }
             Err(error) => {
-                buffer.set_error(error);
+                emit(Event::Error(error.to_string()));
+                if error.code == super::desktop::error::ErrorCode::PermissionDenied {
+                    shared::wait_for_restart(stop);
+                    return;
+                }
                 RETRY_AFTER
             }
         };
@@ -247,15 +285,19 @@ fn record(stop: &AtomicBool) {
     }
 }
 
-fn capture(session: &DesktopSession, caps: &CaptureCaps) -> Result<Frame, String> {
+fn capture(
+    session: &DesktopSession,
+    caps: &CaptureCaps,
+) -> Result<Frame, super::desktop::DesktopError> {
+    let failed = |message| {
+        super::desktop::DesktopError::new(super::desktop::error::ErrorCode::CaptureFailed, message)
+    };
     let at = SystemTime::now();
-    let shot = session
-        .capture("desktop".into(), Some(caps.clone()))
-        .map_err(|error| error.to_string())?;
+    let shot = session.capture("desktop".into(), Some(caps.clone()))?;
     let image = image::load_from_memory_with_format(&shot.data, image::ImageFormat::Png)
-        .map_err(|error| format!("could not decode the screen capture: {error}"))?
+        .map_err(|error| failed(format!("could not decode the screen capture: {error}")))?
         .to_rgba8();
-    Frame::encode(at, &image)
+    Frame::encode(at, &image).map_err(failed)
 }
 
 fn focused_context(session: &DesktopSession) -> FocusContext {
