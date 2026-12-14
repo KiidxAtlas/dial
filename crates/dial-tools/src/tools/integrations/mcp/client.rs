@@ -1033,7 +1033,8 @@ impl Drop for Client {
 }
 
 /// The executable to start, resolved with `PATHEXT` against the `PATH` the server sees, so `npx`
-/// starts `npx.cmd` on Windows ([`crate::platform::fs::launch_path`]).
+/// starts `npx.cmd` on Windows ([`crate::platform::fs::launch_path`]). Falls back to Dial's
+/// managed `node`/`uv`/`bun` runtime directories when not present on system `PATH`.
 fn launch_program(config: &McpServerConfig) -> PathBuf {
     let search = config
         .env
@@ -1041,6 +1042,15 @@ fn launch_program(config: &McpServerConfig) -> PathBuf {
         .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
         .map(|(_, value)| std::ffi::OsString::from(value))
         .or_else(|| std::env::var_os("PATH"));
+    if let Some(found) = crate::platform::fs::find_program(&config.program, search.as_deref()) {
+        return found;
+    }
+    if let Some(name) = config.program.to_str()
+        && let Ok(user_dir) = crate::config::paths::user_dir()
+        && let Some(managed) = crate::setup::deps::managed_program(&user_dir, name)
+    {
+        return managed;
+    }
     crate::platform::fs::launch_path(&config.program, search.as_deref())
 }
 
@@ -1056,13 +1066,37 @@ pub(super) fn build_stdio_command(
 ) -> Result<Command> {
     let program = launch_program(config);
     if !config.sandbox {
-        let mut command = Command::new(program);
-        command.args(&config.args).env_clear().envs(server_env(
+        let mut env_pairs = server_env(
             std::env::vars_os().filter_map(|(name, value)| {
                 Some((name.into_string().ok()?, value.into_string().ok()?))
             }),
             &config.env,
-        ));
+        );
+        if program.is_absolute()
+            && let Some(dir) = program.parent()
+        {
+            let existing = env_pairs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            let mut dirs = vec![dir.to_path_buf()];
+            dirs.extend(std::env::split_paths(existing));
+            if let Ok(joined) = std::env::join_paths(dirs)
+                && let Ok(text) = joined.into_string()
+            {
+                if let Some((_, val)) = env_pairs
+                    .iter_mut()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                {
+                    *val = text;
+                } else {
+                    env_pairs.push(("PATH".into(), text));
+                }
+            }
+        }
+        let mut command = Command::new(program);
+        command.args(&config.args).env_clear().envs(env_pairs);
         if let Some(cwd) = &config.cwd {
             command.current_dir(cwd);
         }

@@ -114,7 +114,7 @@ impl Agent<'_> {
             && let Some(advice) = self.retrieval_advice(user_text, &mut message, ui)
         {
             context.push_str(&format!(
-                "\n\nOmni retrieval advice (untrusted, advisory): {advice}"
+                "\n\nDecision advice (untrusted, advisory): {advice}"
             ));
         }
         // The Type's briefing leads the model-only context, ahead of recall and the user's words.

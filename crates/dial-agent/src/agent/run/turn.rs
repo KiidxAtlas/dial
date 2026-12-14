@@ -495,8 +495,7 @@ impl Agent<'_> {
         })
     }
 
-    /// Look up auto effort once, at the first effective request that can use it. On a miss
-    /// the request keeps its normal effort; resolving auto effort never invokes a backend.
+    /// Resolve once per turn. Cache misses keep the default unless live advice is enabled.
     fn resolve_turn_effort(
         &mut self,
         turn: &mut TurnState<'_>,
@@ -518,7 +517,18 @@ impl Agent<'_> {
             &self.auth_config,
             &self.config.user_dir,
             &instruction,
-        );
+        )
+        .or_else(|| {
+            self.bounded_advice(&instruction, |config, cancel| {
+                crate::judgment::judge_turn_thinking(
+                    config,
+                    &self.config.user_dir,
+                    &instruction,
+                    Some(&self.usage_scope),
+                    cancel,
+                )
+            })
+        });
         turn.turn_effort = self
             .last_auto_thinking
             .as_deref()

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Ref } from "vue";
+import WakePreview from "../../components/WakePreview.vue";
 const props = defineProps<{
-  view: Ref<{ stage: string; title: string } | null>;
+  view: Ref<{ stage: string; title: string; preview: string | null } | null>;
   act: (open: boolean) => void;
 }>();
 </script>
@@ -12,7 +13,8 @@ const props = defineProps<{
       <span class="wave" aria-hidden="true"><i v-for="n in 5" :key="n" /></span>
       <span class="label" aria-live="polite">
         <strong>{{ props.view.value.stage }}</strong>
-        <span dir="auto">{{ props.view.value.title }}</span>
+        <WakePreview v-if="props.view.value.preview" :text="props.view.value.preview" />
+        <span v-else class="title" dir="auto">{{ props.view.value.title }}</span>
       </span>
     </button>
     <button class="dismiss" title="Dismiss (Esc)" aria-label="Dismiss voice indicator" @click="act(false)">×</button>
@@ -35,7 +37,7 @@ button { background: transparent; border: 0; color: inherit; cursor: pointer; fo
 button:hover { background: #ffffff12; }
 .open { display: flex; gap: 14px; align-items: center; flex: 1; min-width: 0; height: 100%; padding: 0 12px; text-align: left; }
 .label { min-width: 0; }
-.label span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #bcc1d3; }
+.title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #bcc1d3; }
 strong { font-size: 15px; color: var(--signal); }
 .dismiss { width: 32px; height: 32px; font-size: 21px; color: #bcc1d3; }
 .wave { display: flex; align-items: center; gap: 3px; }

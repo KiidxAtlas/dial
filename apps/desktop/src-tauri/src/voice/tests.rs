@@ -105,6 +105,16 @@ fn live(model: &mut Model) {
 }
 
 #[test]
+fn companion_wake_never_reports_a_failed_mic_as_listening() {
+    let mut voice = Voice::default();
+    voice.start_with_wake_word(None, true).unwrap();
+    voice.listening_changed(false, Some("error"), Some("microphone permission denied"));
+    voice.started(Ok(&json!({"listening":true})));
+    assert!(!voice.wake_standby());
+    assert!(voice.problem.as_deref().unwrap().contains("permission"));
+}
+
+#[test]
 fn companion_wake_projects_standby_follow_up_and_microphone_mute() {
     let mut legacy = connected();
     assert!(legacy.start_companion_chat_voice(false, true).is_err());
@@ -137,6 +147,11 @@ fn companion_wake_projects_standby_follow_up_and_microphone_mute() {
         method,
         Ok(json!({"listening":true,"muted":true})),
     );
+    assert!(!model.voice.wake_standby());
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
     assert!(model.voice.wake_standby());
 
     for active in [true, false, true] {
@@ -145,6 +160,27 @@ fn companion_wake_projects_standby_follow_up_and_microphone_mute() {
         assert_eq!(model.voice.wake_active, active);
         assert_eq!(model.voice.idle_for_notice(), !active);
     }
+    let preview = |model: &mut Model, session: &str, id: u64, text: &str| {
+        assert!(event(model, json!({"event":"live_wake_preview","session_id":session,"utterance_id":id,"text":text})).is_empty());
+    };
+    for (session, id, text, expected) in [
+        ("s1", 1, "open", Some("open")),
+        ("s1", 1, "open settings", Some("open settings")),
+        ("other", 2, "wrong session", Some("open settings")),
+        ("s1", 2, "", None),
+        ("s1", 1, "late", None),
+        ("s1", 2, "corrected", Some("corrected")),
+    ] {
+        preview(&mut model, session, id, text);
+        assert_eq!(model.voice.wake_preview(), expected);
+        assert!(model.voice.heard.is_none());
+        assert!(model.conversation.entries().is_empty());
+    }
+    event(&mut model, json!({"event":"live_wake","active":false}));
+    preview(&mut model, "s1", 2, "late");
+    assert_eq!(model.voice.wake_preview(), None);
+    event(&mut model, json!({"event":"live_wake","active":true}));
+    preview(&mut model, "s1", 3, "before mute");
     assert!(matches!(
         model.voice_tap(),
         Some(Command::LiveMicrophone(false))
@@ -156,6 +192,7 @@ fn companion_wake_projects_standby_follow_up_and_microphone_mute() {
     event(&mut model, json!({"event":"live_wake","active":true}));
     assert!(!model.voice.wake_standby());
     assert!(!model.voice.wake_active);
+    assert_eq!(model.voice.wake_preview(), None);
     assert!(matches!(
         model.voice_tap(),
         Some(Command::LiveMicrophone(true))

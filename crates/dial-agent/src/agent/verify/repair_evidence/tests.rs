@@ -158,6 +158,32 @@ fn incomplete_checkpoint_cannot_silently_drop_failure_paths() {
 }
 
 #[test]
+fn subdirectory_checks_validate_within_project_root() {
+    let mut tracker = Tracker::default();
+    let mut fail = run(1, 1, CheckKind::Behavioral);
+    fail.cwd = "/repo/crates/sub".into();
+    let mut pass = run(2, 0, CheckKind::Behavioral);
+    pass.cwd = "/repo/crates/sub".into();
+    tracker.observe_in("/repo", fail, vec![]);
+    let record = tracker
+        .observe_in("/repo", pass, vec![change('a', 'b')])
+        .expect("subdirectory repair should validate under /repo");
+    assert_eq!(record.project_root, "/repo");
+    assert_eq!(record.before.cwd, "/repo/crates/sub");
+    assert!(record.valid());
+
+    // A path outside project_root or using parent traversal must still be rejected.
+    let mut escaped = record.clone();
+    escaped.before.cwd = "/other/crates/sub".into();
+    escaped.after.cwd = "/other/crates/sub".into();
+    assert!(!escaped.valid());
+    let mut traversal = record;
+    traversal.before.cwd = "/repo/../other".into();
+    traversal.after.cwd = "/repo/../other".into();
+    assert!(!traversal.valid());
+}
+
+#[test]
 fn retrieval_keeps_complete_provenance_within_budget_and_rejects_forged_pass() {
     let mut tracker = Tracker::default();
     tracker.observe(run(1, 1, CheckKind::SyntaxOnly), vec![]);

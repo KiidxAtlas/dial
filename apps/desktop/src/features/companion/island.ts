@@ -7,6 +7,7 @@ type View = {
   generation: number;
   stage: "Listening" | "Thinking" | "Working" | "Speaking";
   title: string;
+  preview: string | null;
 };
 
 const native = isTauri() && !(import.meta.env.DEV && new URLSearchParams(location.search).has("preview"));
@@ -24,5 +25,5 @@ if (native) {
   const updates = new Channel<View | null>(next => { view.value = next; });
   void invoke("voice_island_subscribe", { updates });
 } else if (import.meta.env.DEV) {
-  view.value = { generation: 1, stage: "Listening", title: "Dial" };
+  view.value = { generation: 1, stage: "Listening", title: "Dial", preview: new URLSearchParams(location.search).get("preview") };
 }

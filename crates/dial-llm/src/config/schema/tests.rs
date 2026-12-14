@@ -248,7 +248,6 @@ fn every_path_is_a_real_key_with_the_real_default() {
                     | "cloudflare_gateway_id"
                     | "image.api"
                     | "image.api_key_env"
-                    | "laya.checkpoint"
             );
             let unset = default == Value::String(String::new())
                 || default == Value::String("auto".into())

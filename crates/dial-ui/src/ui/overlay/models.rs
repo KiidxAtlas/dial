@@ -4362,7 +4362,7 @@ fn thinking_line(theme: &Theme, pick: &ThinkingPick, row: usize, w: usize) -> Li
     let selected = row - 1 == pick.cursor;
     let note = match *level {
         "default" => "the model's own default",
-        "auto" => "cached choice or model default",
+        "auto" => "cache, advice or model default",
         "off" => "no reasoning",
         _ => "",
     };

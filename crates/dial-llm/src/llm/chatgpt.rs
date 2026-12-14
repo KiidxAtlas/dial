@@ -836,7 +836,7 @@ pub fn resolve_account(dir: &Path, selected: Option<&str>) -> Result<String> {
     let account = state
         .accounts
         .get(id)
-        .context("selected ChatGPT account is missing")?;
+        .context("selected ChatGPT account is missing; reconnect it in /providers or select another account in a new chat")?;
     ensure!(
         account.client_id == CLIENT_ID && account.tokens.is_some(),
         "ChatGPT account is signed out or requires migration; sign in from /providers"

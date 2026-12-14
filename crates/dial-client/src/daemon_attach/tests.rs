@@ -41,3 +41,59 @@ fn probe_daemon_handles_disabled_missing_ready_and_version_mismatch() {
         }
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn daemon_connection_round_trips_control_requests_over_unix_socket() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("diald.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 0 {
+            let req: DaemonRequest = serde_json::from_str(line.trim()).unwrap();
+            let resp = match req {
+                DaemonRequest::Ping => DaemonResponse::Pong {
+                    pid: 99,
+                    protocol_version: PROTOCOL_VERSION,
+                },
+                DaemonRequest::Attach {
+                    session_id,
+                    client_id,
+                    ..
+                } => DaemonResponse::Lease(SessionLeaseState {
+                    session_id,
+                    writer_client_id: Some(client_id),
+                    observer_count: 0,
+                    turn_running: false,
+                }),
+                DaemonRequest::Stop => DaemonResponse::Stopping,
+                _ => DaemonResponse::Error {
+                    code: "unsupported".into(),
+                    message: "unexpected op".into(),
+                },
+            };
+            let encoded = serde_json::to_string(&resp).unwrap();
+            writeln!(stream, "{encoded}").unwrap();
+            stream.flush().unwrap();
+            if matches!(resp, DaemonResponse::Stopping) {
+                break;
+            }
+            line.clear();
+        }
+    });
+
+    let mut conn = DaemonConnection::connect(&sock, Duration::from_secs(2)).unwrap();
+    assert_eq!(conn.ping().unwrap(), (99, PROTOCOL_VERSION));
+    let lease = conn.attach("s-1", "desktop", AttachRole::Writer).unwrap();
+    assert_eq!(lease.writer_client_id.as_deref(), Some("desktop"));
+    conn.stop().unwrap();
+    server.join().unwrap();
+}

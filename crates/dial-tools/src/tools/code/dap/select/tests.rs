@@ -1,7 +1,6 @@
 use super::*;
 use crate::config::tools::dap::DapTransport;
 use crate::config::tools::dap::defaults;
-use serde_json::Value;
 
 #[test]
 fn bundled_catalogue_has_all_adapters() {
@@ -12,10 +11,7 @@ fn bundled_catalogue_has_all_adapters() {
     }
     assert!(matches!(all["dlv"].transport, DapTransport::Socket));
     assert!(matches!(all["codelldb"].transport, DapTransport::Tcp));
-    assert_eq!(
-        all["debugpy"].launch_defaults["justMyCode"],
-        Value::Bool(false)
-    );
+    assert_eq!(all["debugpy"].file_types, vec![".py"]);
 }
 
 #[cfg(unix)]

@@ -22,6 +22,7 @@ jobs:
           persist-credentials: false
       - id: select
         env:
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
           PUSH_FORCED: ${{ toJSON(github.event.forced) }}
         run: |

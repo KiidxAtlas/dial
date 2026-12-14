@@ -31,6 +31,35 @@ fn call(name: &str, arguments: Value) -> ToolCall {
 }
 
 #[test]
+fn watch_project_preview_matches_the_monitor_not_background_jobs() {
+    let mut ui = Prompt {
+        decision: Decision::AllowProject,
+        previews: vec![],
+    };
+    let mut rules = vec![];
+    let scope = (Path::new("/project"), ShellPolicy::Bash);
+    let watch = call("bg", json!({"action":"watch", "path":"site.log"}));
+    assert!(matches!(
+        authorize(Approval::Ask, &mut rules, scope, &watch, "", &mut ui),
+        Ok(true)
+    ));
+    let preview = &ui.previews[0];
+    assert!(preview.session.as_deref().unwrap().contains("monitor"));
+    assert!(preview.project.as_deref().unwrap().contains("monitor"));
+    ui.decision = Decision::Deny;
+    let start = call("monitor", json!({"action":"start", "after_secs":60}));
+    assert!(matches!(
+        authorize(Approval::Ask, &mut rules, scope, &start, "", &mut ui),
+        Ok(false)
+    ));
+    let job = call("bg", json!({"action":"start", "command":"cargo test"}));
+    assert!(matches!(
+        authorize(Approval::Ask, &mut rules, scope, &job, "", &mut ui),
+        Err(Denial::User)
+    ));
+}
+
+#[test]
 fn preview_describes_the_saved_matcher_and_its_lifetime() {
     let root = Path::new("/project");
     for (decision, persists) in [
@@ -122,7 +151,6 @@ fn unsupported_scopes_are_absent_and_cannot_be_saved_by_legacy_choices() {
     .map(|command| call("bash", json!({"command":command})))
     .collect();
     calls.push(call("bash", json!({})));
-    calls.push(call("monitor", json!({"action":"start"})));
     calls.push(call("request_directory", json!({"path":"/outside"})));
     calls.push(call(
         "request_sensitive_directory",

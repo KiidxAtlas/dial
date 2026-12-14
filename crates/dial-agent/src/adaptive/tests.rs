@@ -36,6 +36,39 @@ fn experimental_output_effort_raises_on_failure_but_never_overrides_an_explicit_
         None
     );
 }
+
+#[test]
+fn phase_reasoning_selects_effort_across_effort_capable_providers() {
+    let mut cfg = config();
+    cfg.adaptive.enabled = true;
+    cfg.adaptive.reasoning = true;
+    cfg.assistance.local.thinking = crate::config::types::LocalThinking::Phase;
+    let mut state = State::begin(Kind::Editing, "explore");
+    state.phase = Phase::Exploration;
+
+    for (provider, api) in [
+        ("anthropic", ReasoningApi::AnthropicAdaptive),
+        ("gemini", ReasoningApi::GeminiLevel),
+        ("ollama", ReasoningApi::OllamaThink),
+    ] {
+        cfg.provider = Some(provider.into());
+        let mut profile = ModelProfile::minimal(provider, "test");
+        profile.capabilities.reasoning = api;
+        profile.capabilities.reasoning_efforts = vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ];
+        let picked = choose(&cfg, &state, Some(&profile), false, false);
+        let selected = picked.profile.as_ref().expect("profile preserved");
+        assert_eq!(
+            selected.reasoning_effort,
+            Some(ReasoningEffort::High),
+            "{provider}"
+        );
+        selected.validate().expect("selected profile stays valid");
+    }
+}
 fn config() -> AppConfig {
     AppConfig {
         model: "test".into(),

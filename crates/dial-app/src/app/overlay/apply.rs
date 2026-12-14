@@ -74,7 +74,16 @@ impl OverlayEnv<'_> {
             OverlayEvent::Set { path, value, scope } => {
                 *self.scope = scope;
                 if path == "model_favorites" {
-                    let outcome = self.save(&[Change::Set { path, value }], scope);
+                    let outcome = (|| -> Result<Config> {
+                        let config = self.latest.as_ref().unwrap_or(&self.app.config);
+                        let mut favorites: Vec<crate::llm::model_config::ModelSelection> =
+                            value.try_into()?;
+                        for favorite in &mut favorites {
+                            config.prepare_picker_save(favorite, "main", scope)?;
+                        }
+                        let value = toml::Value::try_from(favorites)?;
+                        self.save(&[Change::Set { path, value }], scope)
+                    })();
                     self.report(overlay, outcome.map(|_| "Favorites saved".to_owned()));
                     if let (ActiveOverlay::Models(models), Some(config)) = (overlay, &self.latest) {
                         models.set_favorites(favorite_routes(config));
@@ -114,7 +123,7 @@ impl OverlayEnv<'_> {
             }
             OverlayEvent::AssignModel {
                 role,
-                selection,
+                mut selection,
                 scope,
             } => {
                 *self.scope = scope;
@@ -127,6 +136,7 @@ impl OverlayEnv<'_> {
                 let mut saved = false;
                 let outcome = (|| -> Result<String> {
                     // Selecting a model applies it directly; there is no confirmation screen.
+                    config.prepare_picker_save(&mut selection, &role, scope)?;
                     let mut changes = selection_changes(&config, &selection, &role)?;
                     changes.extend(assignment_thinking_changes(&config, &role, &selection)?);
                     let review = settings_store::review_model_config(
@@ -149,10 +159,27 @@ impl OverlayEnv<'_> {
                     // OS models and Laya's typed service do not use chat-weight acquisition.
                     if crate::config::selection::requires_local_preparation(&config, &selection) {
                         let model = selection.model.clone();
-                        let python =
-                            crate::llm::download::hub_python(&config.user_dir, &config.python);
+                        let layout = self.app.layout.clone();
+                        let config_python = config.python.clone();
                         let started =
                             start_streaming_job(self.auth_job, "Model", move |cancel, progress| {
+                                let mut python = crate::llm::download::hub_python(
+                                    &layout.user_dir,
+                                    &config_python,
+                                );
+                                if !python.is_file() {
+                                    progress("Installing Hugging Face download helper…");
+                                    crate::setup::deps::run::install_and_save(
+                                        &layout,
+                                        crate::llm::download::HUB_HELPER,
+                                        &cancel,
+                                        progress,
+                                    )?;
+                                    python = crate::llm::download::hub_python(
+                                        &layout.user_dir,
+                                        &config_python,
+                                    );
+                                }
                                 let progress = RefCell::new(progress);
                                 crate::llm::download::ensure_local_model_with(
                                     &python,
@@ -246,9 +273,25 @@ impl OverlayEnv<'_> {
                     )?;
                     let message = format!("{path} set to {value}");
                     let model = value.clone();
-                    let python = crate::llm::download::hub_python(&config.user_dir, &config.python);
+                    let layout = self.app.layout.clone();
+                    let config_python = config.python.clone();
                     let started =
                         start_streaming_job(self.auth_job, "Model", move |cancel, progress| {
+                            let mut python =
+                                crate::llm::download::hub_python(&layout.user_dir, &config_python);
+                            if !python.is_file() {
+                                progress("Installing Hugging Face download helper…");
+                                crate::setup::deps::run::install_and_save(
+                                    &layout,
+                                    crate::llm::download::HUB_HELPER,
+                                    &cancel,
+                                    progress,
+                                )?;
+                                python = crate::llm::download::hub_python(
+                                    &layout.user_dir,
+                                    &config_python,
+                                );
+                            }
                             let progress = RefCell::new(progress);
                             crate::llm::download::ensure_local_model_with(
                                 &python,
@@ -600,6 +643,10 @@ impl OverlayEnv<'_> {
                 self.catalog.refresh(self.app);
             }
             OverlayEvent::OAuthLogin { id } => match crate::llm::oauth::flow(&id) {
+                Some(flow) if flow.needs_terminal => {
+                    self.next = Some(format!("oauth_terminal:{}", flow.id));
+                    return true;
+                }
                 Some(flow) => {
                     let dir = self.app.layout.user_dir.clone();
                     self.start_auth(overlay, flow.name, WAITING_FOR_LOGIN, move |cancel| {

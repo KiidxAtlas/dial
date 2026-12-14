@@ -72,6 +72,10 @@ const KWS_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/k
 const KWS_SHA256: &str = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a";
 const KWS_BYTES: u64 = 17_626_723;
 
+pub(crate) fn keyword_supported() -> bool {
+    runtime_asset().is_some()
+}
+
 pub(super) fn keyword_preview(home: &Path) -> String {
     let Some((runtime, bytes)) = runtime_asset() else {
         return "No Hey Dial runtime for this platform.".into();
@@ -138,7 +142,7 @@ pub(super) fn install(
     install_model(home, cancel, progress, Model::Kokoro)
 }
 
-pub(super) fn install_keyword(
+pub(crate) fn install_keyword(
     home: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),

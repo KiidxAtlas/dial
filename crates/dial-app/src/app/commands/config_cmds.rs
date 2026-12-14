@@ -338,7 +338,6 @@ fn capture_setup(config: &Config) -> ModelPreset {
         config.extended_context,
         config.ui.tips,
         config.memory.enabled,
-        config.laya.enabled,
         config.assistance.teacher_enabled,
         config.improve.distill,
         config.escalation.enabled,

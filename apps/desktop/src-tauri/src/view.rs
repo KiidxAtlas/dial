@@ -440,8 +440,8 @@ pub struct ToolView {
     pub images: Vec<String>,
     /// Warnings about the outcome ("status: timeout", "side effects unknown").
     pub facts: Vec<String>,
-    /// What a `speech` (`action: speak`) or `tts` call says aloud, while it plays and once it
-    /// played. The transcript shows it as Dial's own words; a failed call has none.
+    /// Requested utterance, independent of whether playback succeeded. Use `state` and
+    /// `outcome` for the call's status.
     pub spoken: Option<String>,
     /// The model response that requested the call; calls with the same number were batched.
     pub batch: u32,
@@ -537,10 +537,6 @@ impl ToolView {
             .map(|result| line_counts(result, workspace))
             .unwrap_or_default();
         let (outcome, retry_key) = transcript_outcome(tool, &args, activity);
-        let state = ToolState::of(tool);
-        let spoken = matches!(state, ToolState::Running | ToolState::Succeeded)
-            .then(|| spoken_text(&tool.name, &args))
-            .flatten();
         Self {
             key: if tool.call_id.is_empty() {
                 format!("tool:{index}")
@@ -552,7 +548,7 @@ impl ToolView {
             activity,
             check: activity == ToolActivity::Verify,
             tone: card.and_then(|c| c.tone.clone()),
-            state,
+            state: ToolState::of(tool),
             outcome,
             retry_key,
             progress: tool.progress.clone().filter(|_| tool.result.is_none()),
@@ -562,7 +558,7 @@ impl ToolView {
             changed_paths,
             line_counts,
             facts,
-            spoken,
+            spoken: spoken_text(&tool.name, &args),
             batch: tool.batch,
         }
     }
@@ -982,6 +978,7 @@ pub struct VoiceView {
     pub listening: bool,
     pub wake_word: bool,
     pub wake_active: bool,
+    pub wake_preview: Option<String>,
     pub companion_wake: Option<&'static str>,
     /// What the user said that waits, in order, to be sent once Dial is free.
     pub queued: Vec<String>,
@@ -1193,6 +1190,7 @@ impl Snapshot {
                 listening: model.voice.listening,
                 wake_word: model.voice.wake_word,
                 wake_active: model.voice.wake_active,
+                wake_preview: model.voice.wake_preview().map(str::to_owned),
                 companion_wake: None,
                 queued: model.voice.queued.clone(),
             },

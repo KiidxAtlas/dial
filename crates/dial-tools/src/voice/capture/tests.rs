@@ -21,12 +21,21 @@ fn named_input_never_uses_a_default_recorder() {
         input_device: "USB Audio".into(),
         ..Default::default()
     };
-    assert!(
-        recorder(&config)
-            .unwrap_err()
-            .to_string()
-            .contains("named microphone")
-    );
+    match recorder(&config) {
+        Ok(_) if cfg!(any(target_os = "macos", windows)) => {
+            panic!("default-only recorder selected for a named device")
+        }
+        Ok(spec) => {
+            let args = spec.arg_strings();
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["-D", "USB Audio"] || w == ["-i", "USB Audio"])
+                    || args.iter().any(|arg| arg == "--device=USB Audio"),
+                "recorder did not target the requested device: {args:?}"
+            );
+        }
+        Err(error) => assert!(error.to_string().contains("named microphone"), "{error}"),
+    }
 }
 
 #[test]
@@ -50,6 +59,35 @@ fn linux_recorders_emit_raw_16k_mono_s16le() {
     assert!(ffmpeg.windows(2).any(|w| w == ["-f", "pulse"]));
     assert!(ffmpeg.windows(2).any(|w| w == ["-ar", "16000"]));
     assert_eq!(ffmpeg.last().map(String::as_str), Some("-"));
+}
+
+#[test]
+fn linux_named_input_targets_explicit_device_and_omits_default_only_sox() {
+    let candidates = recorder_candidates_for("linux", "hw:1,0");
+    let programs: Vec<_> = candidates
+        .iter()
+        .map(|c| c.program.display().to_string())
+        .collect();
+    assert_eq!(programs, ["arecord", "parecord", "ffmpeg"]);
+    assert!(
+        candidates[0]
+            .arg_strings()
+            .windows(2)
+            .any(|w| w == ["-D", "hw:1,0"])
+    );
+    assert!(
+        candidates[1]
+            .arg_strings()
+            .contains(&"--device=hw:1,0".to_owned())
+    );
+    assert!(
+        candidates[2]
+            .arg_strings()
+            .windows(2)
+            .any(|w| w == ["-i", "hw:1,0"])
+    );
+    assert!(recorder_candidates_for("macos", "USB Audio").is_empty());
+    assert!(recorder_candidates_for("windows", "USB Audio").is_empty());
 }
 
 #[test]

@@ -158,7 +158,7 @@ fn active_profile_name(config: &Config) -> Option<String> {
 }
 
 /// Settings writes for the main model's thinking `level`: `default` drops an explicit level (and
-/// `auto`), `auto` uses a cached choice or the model default, and fixed levels require model support.
+/// `auto`), `auto` uses a per-turn choice or model default, and fixed levels require model support.
 pub(crate) fn main_thinking_changes(config: &Config, level: &str) -> Result<Vec<Change>> {
     if level != "default" {
         return Ok(reasoning_changes(config, level)?.0);

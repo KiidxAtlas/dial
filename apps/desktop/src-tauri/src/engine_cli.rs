@@ -333,7 +333,7 @@ pub fn voice_setup(
     if !matches!(
         (kind, choice),
         (
-            "microphone",
+            "microphone" | "wake",
             None | Some("enable" | "whisper-cpp" | "mlx-whisper")
         ) | ("speaker", None | Some("kokoro" | "piper" | "espeak"))
     ) && !(kind == "speaker" && piper_model)

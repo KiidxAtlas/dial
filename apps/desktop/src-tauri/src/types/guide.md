@@ -1,18 +1,40 @@
 # Building a Type's app
 
-A Type is a small web app made for the things the user keeps in it, not a list of records. You
-build the whole app; there are no built-in layouts. Make it something the user is glad to open:
-- recipes become a cookbook: browse cards with photos, a recipe page with servings, ingredients to
-  tick off and a step-by-step cook mode with timers;
-- weather becomes a real, live weather app: current conditions, hourly and 7-day forecast, the
-  user's saved cities, fetched fresh each time it opens;
-- books become a bookshelf, trips an itinerary with a map-like timeline, habits a streak tracker,
-  workouts a log with charts;
-- a game becomes a game you can actually play, with its best scores kept.
+For saved items, **send fields, not code**. Example `types_create` (for an existing blank Type,
+put the same fields and layout in `types_update` → `changes`):
 
-A list of cards with an "Add" form is the fallback, not the goal: build what the thing is in
-real life (a shelf, a map, a sky, a board, a timeline, a studio), with the interactions that come
-with it, and use real libraries to get there (see "Libraries").
+```json
+{"name":"Recipes","layout":"cookbook","fields":[{"key":"title"},{"key":"ingredients","kind":"list"},{"key":"method","kind":"steps"}]}
+```
+
+Dial supplies search, forms, editing and storage. The first text field is the heading.
+`collection` is the default; `tracker` adds completion and progress; `cookbook` treats lists
+as ingredient checklists (checks last until reload) and steps as numbered instructions.
+Keep field keys stable. Save supplied items with `types_add_item`. No HTML or build loop needed.
+
+## Custom HTML only
+
+For specialized experiences, supply `html` instead of `layout`. It replaces the built-in view,
+not the items. Dial handles loading, rendering, updates and persistence for these attributes:
+
+```html
+<label>Reading goal <input dial-state="goal"></label>
+<form dial-add><input name="title" required aria-label="Book"><button>Add</button></form>
+<template dial-items>
+  <article>
+    <label>Read <input type="checkbox" dial-done></label>
+    <input dial-field="title" aria-label="Title">
+    <button dial-remove>Remove</button>
+  </article>
+</template>
+```
+
+- Use one root per template. `dial-field` on a span displays text, on an img loads an asset,
+  and on a text control edits the field. `dial-done` saves completion; `dial-remove` deletes.
+- `form dial-add` submits named text fields. Match names to saved keys.
+- Outside the template, `dial-state` remembers a text input, textarea, single select or checkbox
+  by key in the app's state object. Controls save on change, as strings or checkbox booleans.
+- For custom interactions use the `window.dial` API below instead of duplicating a binding.
 
 ## How it runs
 
@@ -113,21 +135,11 @@ Let the user add, edit and remove items in the app itself, not only through the 
 
 ## Build and check
 
-1. Design first, in a few lines of your own reply: what this Type is in real life and who opens
-   it, the one screen it is mostly used on, its signature interaction (what makes it more than a
-   list), the visual concept (palette, type, texture, motion) and the libraries it needs. Then
-   build that, not a generic layout.
-2. Choose `fields` and write the app: `types_update` with `changes.html` (or `htmlFile`, a file
-   you wrote with your own tools), or `types_create` for a new Type. Set `icon`, `accent` and a
-   one-line `description` too.
-3. Save what the user gave you with `types_add_item` (images as absolute local paths).
-4. If the Type is not on screen, `types_open` it. Then `types_screenshot`: look at it critically
-   (alignment, overflow, contrast, empty space, broken images) and read the console errors it
-   reports.
-5. Exercise it with `types_run` (click the add button, fill the form, start the game, check what
-   the DOM shows), and look again. Pass `action` (`inspect`, `click`, or `fill`) and a CSS
-   `selector`; `fill` also takes `value`. Scripts are not accepted.
-6. Fix with `types_edit` (exact find/replace, after `types_source`) and repeat 4-6 until it looks
-   finished. Ask yourself whether it looks like a product made for this content or like a
-   template; if a template, push it further. Never end a turn without having looked at the
-   result.
+1. For custom apps send one `types_update` with `changes.html` and any
+   field definitions together (`types_create` if the Type itself doesn't exist).
+2. Save supplied items once with `types_add_item`. For a save to an existing app, skip
+   the build and visual checks: the runtime refreshes the view automatically.
+3. After visual changes, use `types_open` if needed, then inspect `types_screenshot` for
+   layout and console errors. Test changed interactions with `types_run` (`inspect`, `click`
+   or `fill` with a CSS `selector`; `fill` also takes `value`). Fix concrete problems with
+   `types_source` then `types_edit`, and recheck the fix.

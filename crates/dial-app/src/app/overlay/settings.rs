@@ -37,18 +37,6 @@ fn feature_readiness_hints(config: &Config) -> Vec<(&'static str, String)> {
         ("memory.backend", memory_hint.clone()),
         ("memory.enabled", memory_hint),
     ];
-    for path in [
-        "laya.enabled",
-        "laya.auto_start",
-        "laya.endpoint",
-        "laya.checkpoint",
-        "laya.timeout_secs",
-    ] {
-        hints.push((
-            path,
-            "Retired · select d1-Omni-2B in /roles → Decision".to_owned(),
-        ));
-    }
     for (path, enable, value) in [
         (
             "voice.tts.backend",
@@ -213,7 +201,7 @@ fn voice_choices(
                 Err(error) => match crate::setup::voice::recipe_for(def.path, value) {
                     Some(id) => ChoiceAction::Install {
                         preview: format!("{}\n{}", crate::setup::deps::run::preview_text(id, &env), match id {
-                            "piper" => "Keeps your configured voice. Choose a voice in Desktop Voice settings or set voice.tts.piper_model to a local model with a matching JSON file first.",
+                            "piper" => "Keeps your configured voice, or downloads the default Piper voice automatically when none is configured.",
                             "mlx-whisper" => "Also prepares the configured MLX Whisper model in the Hugging Face cache when needed.",
                             _ => "Keeps existing configured models when usable.",
                         }),

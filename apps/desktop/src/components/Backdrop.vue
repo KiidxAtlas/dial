@@ -3,7 +3,8 @@
 // animated), or the user's image, under a scrim that darkens it while a conversation is on screen.
 // A reactive preset (Dial Live) follows the session: what the agent is doing tunes it.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { background, customUrl, motionAllowed, motionChanged, preset, show, windowTheme } from "../backgrounds";
+import { background, CAFE, customUrl, motionAllowed, motionChanged, preset, show, windowTheme } from "../backgrounds";
+import CafeArtwork from "../features/companion/CafeArtwork.vue";
 import { resolvedTheme } from "../appearance";
 import { LiveSignal, type SignalSource } from "../liveSignal";
 
@@ -51,6 +52,7 @@ onBeforeUnmount(() => stop());
   <div class="backdrop" aria-hidden="true">
     <slot>
       <canvas v-if="preset" ref="canvas" />
+      <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion" />
       <img v-else-if="customUrl" :src="customUrl" alt="" />
     </slot>
     <div class="scrim" :style="{ '--dim': props.dimmed ? background.dim : 0 }" />

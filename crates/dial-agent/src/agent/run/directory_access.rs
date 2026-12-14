@@ -1,9 +1,8 @@
-//! Directory access is a capability change, not an ordinary auto-approvable tool call.
-//! The existing Ui approval bridge supplies a binary popup, scoped to the canonical directory.
+//! Directory grants are scoped to canonical paths, including in Full auto.
 use crate::agent::*;
 
 pub(in crate::agent) fn schema() -> Value {
-    json!({"type":"function","function":{"name":"request_directory","description":"Ask the user through a yes/no popup to add an existing directory. No slash command is needed. Normal access preserves all tool approvals, sandbox and protected storage rules. For protected Dial storage, set sensitive=true to request a SECOND, separate native-file-only approval for that exact directory; shell protection and credential secrecy remain. Grants are never automatic, even in auto modes. Sensitive grants last only in this process.","parameters":{"type":"object","properties":{"path":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1},"sensitive":{"type":"boolean","default":false}},"required":["path","reason"],"additionalProperties":false}}})
+    json!({"type":"function","function":{"name":"request_directory","description":"Add an existing directory. Full auto approves ordinary directories automatically. Protected Dial storage requires separate sensitive approval for native files only; sandbox and credential restrictions remain.","parameters":{"type":"object","properties":{"path":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1},"sensitive":{"type":"boolean","default":false}},"required":["path","reason"],"additionalProperties":false}}})
 }
 
 /// Only declared native filesystem targets can open a popup. Never infer a permission
@@ -28,23 +27,38 @@ pub(in crate::agent) fn pending_directories(
             directories.push(request);
         }
     };
-    match name {
-        "read" => {
-            for path in args["path"].as_str().into_iter().chain(
-                args["paths"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str),
-            ) {
+    // Share the native path declarations with file-handle expansion. Git pathspecs
+    // are confined to its repository, so only the repository cwd can add access.
+    for &field in crate::agent::window::file_handles::path_fields(name) {
+        match (name, field) {
+            ("write" | "edit" | "git", "path") => continue,
+            ("bg", "cwd") if args["action"] != "start" => continue,
+            _ => {}
+        }
+        if let Some(path) = args[field].as_str() {
+            if field == "path" && matches!(name, "grep" | "glob" | "find") {
+                for scope in path.split(';') {
+                    add(scope.trim());
+                }
+            } else {
                 add(path);
             }
         }
-        "grep" | "glob" | "find" => {
-            if let Some(scope) = args["path"].as_str() {
-                for path in scope.split(';') {
-                    add(path.trim());
-                }
+    }
+    match name {
+        "read" => {
+            for path in args["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                add(path);
+            }
+        }
+        "lsp" if args["action"] == "rename_file" => {
+            if let Some(path) = args["new_name"].as_str() {
+                add(path);
             }
         }
         "edit" | "write" => {
@@ -59,9 +73,12 @@ pub(in crate::agent) fn pending_directories(
                 }
             }
         }
-        "bash" | "bg" if name == "bash" || args["action"] == "start" => {
-            if let Some(cwd) = args["cwd"].as_str() {
-                add(cwd);
+        "monitor" | "bg"
+            if matches!(args["action"].as_str(), Some("watch" | "start"))
+                && (name == "monitor" || args["action"] == "watch") =>
+        {
+            if let Some(path) = args["path"].as_str() {
+                add(path);
             }
         }
         _ => {}
@@ -114,8 +131,10 @@ impl Agent<'_> {
     }
 
     fn request_directory_inner(&mut self, call: &ToolCall, ui: &mut dyn Ui) -> Result<String> {
+        let sensitive = call.arguments["sensitive"].as_bool().unwrap_or(false);
+        let automatic = self.approval() == Approval::Auto && !sensitive;
         ensure!(
-            !self.hermetic && ui.interactive_input(),
+            !self.hermetic && (automatic || ui.interactive_input()),
             "directory access requires an interactive human approval; unavailable in unattended or hermetic runs"
         );
         ensure!(
@@ -129,13 +148,15 @@ impl Agent<'_> {
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .context("reason is required")?;
-        let sensitive = call.arguments["sensitive"].as_bool().unwrap_or(false);
         let canonical = self
             .workspace
             .directory_request(Path::new(path), sensitive)?;
         // Only an exact one-time Allow grants. A reusable answer ("always"/"project") from a client
         // that offered those buttons is refused too, but says why, so the user can answer again.
         let ask = |ui: &mut dyn Ui, tool, summary: &str, denied: &str| -> Result<()> {
+            if automatic {
+                return Ok(());
+            }
             match ui.approve_call(&call.id, tool, summary, Some(&self.interrupt)) {
                 Decision::Allow => Ok(()),
                 Decision::AllowAlways | Decision::AllowProject => bail!(

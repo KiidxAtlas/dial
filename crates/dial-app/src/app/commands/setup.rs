@@ -447,7 +447,7 @@ fn review_plan(id: &str, env: &Env) -> std::result::Result<String, String> {
     let Some(target) = recipe(id) else {
         return Err(preview);
     };
-    if deps::is_ready(target, env) || plan::plan(target, env).is_err() {
+    if deps::is_ready(target, env) || plan::setup_blocker(target, env).is_some() {
         return Err(preview);
     }
     Ok(preview)
@@ -544,8 +544,8 @@ fn start(shell: &mut Shell, app: &App, id: &str) {
         shell.note(TITLE, format!("Unknown capability `{id}`."));
         return;
     };
-    if let Err(blocked) = plan::plan(target, &env) {
-        shell.note(TITLE, blocked.to_string());
+    if let Some(blocked) = plan::setup_blocker(target, &env) {
+        shell.note(TITLE, blocked);
         return;
     }
     let layout = app.layout.clone();

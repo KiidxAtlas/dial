@@ -813,10 +813,35 @@ fn install_mcp(
         Err(error) => return Ok(failed(format!("{error:#}"))),
     };
     if server.url.is_none() && !catalog::on_path(&server.program.to_string_lossy()) {
-        return Ok(failed(format!(
-            "{} is not on PATH. Install it, then try again.",
-            server.program.display()
-        )));
+        let program_name = server.program.to_string_lossy();
+        if let Some(recipe_id) = crate::setup::deps::runtime_recipe_for(&program_name) {
+            say(
+                progress,
+                format!(
+                    "`{program_name}` is not on PATH; installing Dial's managed `{recipe_id}` runtime…"
+                ),
+            );
+            let env = crate::setup::deps::Env::current(&config.user_dir);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            if let Err(error) =
+                crate::setup::deps::run::install(recipe_id, &env, &cancel, &mut |line| {
+                    if !line.trim().is_empty() {
+                        say(progress, line);
+                    }
+                })
+            {
+                return Ok(failed(format!(
+                    "{} is not on PATH and automatic `{recipe_id}` setup failed: {error:#}",
+                    server.program.display()
+                )));
+            }
+        }
+        if !catalog::on_path(&program_name) {
+            return Ok(failed(format!(
+                "{} is not on PATH. Install it, then try again.",
+                server.program.display()
+            )));
+        }
     }
     say(
         progress,
@@ -1233,10 +1258,35 @@ fn import_mcp(
     }
     if server.enabled {
         if server.url.is_none() && !catalog::on_path(&server.program.to_string_lossy()) {
-            return Ok(failed(format!(
-                "{} is not on PATH. Install it, then try again.",
-                server.program.display()
-            )));
+            let program_name = server.program.to_string_lossy();
+            if let Some(recipe_id) = crate::setup::deps::runtime_recipe_for(&program_name) {
+                say(
+                    progress,
+                    format!(
+                        "`{program_name}` is not on PATH; installing Dial's managed `{recipe_id}` runtime…"
+                    ),
+                );
+                let env = crate::setup::deps::Env::current(&config.user_dir);
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                if let Err(error) =
+                    crate::setup::deps::run::install(recipe_id, &env, &cancel, &mut |line| {
+                        if !line.trim().is_empty() {
+                            say(progress, line);
+                        }
+                    })
+                {
+                    return Ok(failed(format!(
+                        "{} is not on PATH and automatic `{recipe_id}` setup failed: {error:#}",
+                        server.program.display()
+                    )));
+                }
+            }
+            if !catalog::on_path(&program_name) {
+                return Ok(failed(format!(
+                    "{} is not on PATH. Install it, then try again.",
+                    server.program.display()
+                )));
+            }
         }
         say(
             progress,

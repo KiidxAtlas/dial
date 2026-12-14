@@ -30,4 +30,8 @@ fn learn_plugin_probe_detects_plugin_in_directory() {
     fs::write(&bin, b"stub").unwrap();
     let found = probe_learn_plugin(&[dir.path().to_path_buf()]);
     assert_eq!(found.state, CapabilityState::Available);
+    assert_eq!(
+        found.backend.as_deref(),
+        Some(bin.to_string_lossy().as_ref())
+    );
 }

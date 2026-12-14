@@ -55,6 +55,41 @@ fn standby_short_address_is_ready_after_a_brief_pause() {
 }
 
 #[test]
+fn standby_snapshots_only_active_speech_without_consuming_the_final_audio() {
+    let mut pipeline = pipeline();
+    pipeline.enable_standby();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    run(&mut pipeline, &voiced(16 * 600, 0.06), Gate::Open);
+    assert!(pipeline.preview_audio(0).is_none());
+    pipeline.follow_up.store(true, Ordering::Relaxed);
+    let first = pipeline.preview_audio(0).unwrap();
+    let previous = pipeline.samples;
+    assert!(pipeline.preview_audio(previous).is_none());
+    run(&mut pipeline, &voiced(16 * 720, 0.06), Gate::Open);
+    let second = pipeline.preview_audio(previous).unwrap();
+    assert!(second.starts_with(&first) && second.len() > first.len());
+    let steps = run(&mut pipeline, &silence(2100), Gate::Open);
+    let [Step::Utterance(pieces)] = steps.as_slice() else {
+        panic!("expected one final utterance")
+    };
+    assert!(pieces[0].starts_with(&second));
+    assert!(pipeline.preview_audio(0).is_none());
+}
+
+#[test]
+fn standby_follow_up_keeps_a_pause_after_the_first_words() {
+    let mut pipeline = pipeline();
+    pipeline.enable_standby();
+    pipeline.follow_up.store(true, Ordering::Relaxed);
+    let mut mic = silence(600);
+    mic.extend(voiced(16 * 480, 0.06));
+    mic.extend(silence(540));
+    mic.extend(voiced(16 * 1200, 0.06));
+    mic.extend(silence(2100));
+    assert_eq!(utterances(&run(&mut pipeline, &mic, Gate::Open)), 1);
+}
+
+#[test]
 fn standby_keeps_long_requests_together_and_ignores_taps() {
     let mut pipeline = pipeline();
     pipeline.enable_standby();

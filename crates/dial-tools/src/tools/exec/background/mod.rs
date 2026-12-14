@@ -145,7 +145,7 @@ const MAX_LISTED_COMMAND: usize = 80;
 const DEFAULT_WAIT_SECS: u64 = 5;
 const MAX_WAIT_SECS: u64 = 300;
 /// Allow short builds to finish, but surface progress or silence on longer ones.
-const PLAIN_WAIT_SECS: u64 = 15;
+const PLAIN_WAIT_SECS: u64 = 3;
 /// Even exit-only waits need a bound when nobody can steer the run.
 const UNATTENDED_WAIT_SECS: u64 = 60;
 /// Lines of new output a timed-out wait shows; `output` still returns all of it.
@@ -176,7 +176,7 @@ enum WaitFor {
     PtyStartup,
 }
 
-const DESCRIPTION: &str = "bg: run and monitor background jobs or logs. A bounded wait returns live output on timeout; use output for new logs or kill to stop a job.";
+const DESCRIPTION: &str = "bg: run and monitor jobs. Do independent work first. Plain wait returns on exit, failure output or a 3s progress check. Use output for new logs or kill to stop a job.";
 
 /// Owns every background process; dropping it kills them all (each entry kills its process
 /// group when dropped).
@@ -657,6 +657,9 @@ impl Background {
                 cursor: lock(&initial.ring).cursor,
                 ..ReadinessScan::default()
             });
+        // Update the wait card even for quiet jobs without consuming output or waking inference.
+        let started = Instant::now();
+        let mut next_progress = started + Duration::from_secs(1);
         loop {
             let seen = wake::generation();
             if let Some(on_event) = on_event {
@@ -873,7 +876,7 @@ impl Background {
                     } else if snap.shell_launch.as_ref().is_some_and(|launch| launch.stdin == ShellStdin::Pipe) {
                         "\n[hint] Check for a prompt. If stdin is still open, use `input` to respond or `close_stdin` if the job needs EOF."
                     } else {
-                        "\n[hint] Check redirected logs or use `until` for a progress marker. For a finite job use `until_exit: true` for the final result."
+                        "\n[hint] Continue independent work while this runs. When blocked on the final result, use `until_exit: true` with a timeout instead of repeated progress checks."
                     });
                 }
                 if (until.is_some() || (plain && !until_exit && !tool_job))
@@ -920,6 +923,20 @@ impl Background {
                 ));
             }
             let mut wake_at = deadline;
+            if plain && let Some(emit) = on_event {
+                if Instant::now() >= next_progress {
+                    let elapsed = started.elapsed().as_secs();
+                    let bytes = lock(&snap.ring).total;
+                    emit(ToolEvent {
+                        kind: "progress".into(),
+                        name: "bg".into(),
+                        text: format!("Waiting for {name} · {elapsed}s · {bytes} bytes of output"),
+                        artifact: None,
+                    });
+                    next_progress = Instant::now() + Duration::from_secs(1);
+                }
+                wake_at = Some(wake_at.map_or(next_progress, |end| end.min(next_progress)));
+            }
             if port.is_some() {
                 wake_at = Some(wake_at.map_or(next_probe, |end| end.min(next_probe)));
             }
@@ -1781,7 +1798,7 @@ impl Tool for Background {
                 }},
                 "tail": {"type": "integer", "minimum": 1, "description": "output: only the last N lines"},
                 "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
-                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited for session or 300s durable). Default 15s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
+                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited for session or 300s durable). Default 3s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
                 "until_exit": {"type": "boolean", "description": "session wait only: skip early failure-line returns and wait for the exit receipt (still subject to timeout and interruption). Cannot combine with until or ready."},
                 "all": {"type": "boolean", "description": "kill: every job"},

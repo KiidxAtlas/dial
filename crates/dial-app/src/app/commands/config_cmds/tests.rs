@@ -202,13 +202,11 @@ fn working_setup_capture_roundtrips_without_models_secrets_or_paths() {
         "coach".into(),
         crate::llm::model_config::ModelSelection::new("mlx", "/private/model"),
     );
-    config.laya.checkpoint = Some("/private/checkpoint".into());
     let preset = capture_setup(&config);
     let encoded = toml::to_string(&preset).unwrap();
     assert!(!encoded.contains("/private"));
     assert!(preset.roles.is_empty());
     assert!(preset.vision.is_none());
-    assert!(preset.laya_checkpoint.is_none());
     let loaded: ModelPreset = toml::from_str(&encoded).unwrap();
     let changes = presets::apply_changes(&config, &loaded).unwrap();
     let (_home, _project, layout, _) = crate::app::tests::config();
@@ -248,10 +246,6 @@ fn setup_rejects_unsafe_unknown_nested_and_colliding_keys() {
 
 #[test]
 fn legacy_model_presets_keep_the_same_change_plan_and_redact_review_auth() {
-    let preset: ModelPreset =
-        toml::from_str("laya_checkpoint = '/local/checkpoint'\n[roles]").unwrap();
-    let changes = presets::apply_changes(&Config::default(), &preset).unwrap();
-    assert_eq!(written(&changes), ["model_roles", "laya.checkpoint"]);
     let empty: ModelPreset = toml::from_str("").unwrap();
     assert_eq!(
         written(&presets::apply_changes(&Config::default(), &empty).unwrap()),

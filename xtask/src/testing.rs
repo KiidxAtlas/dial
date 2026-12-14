@@ -267,7 +267,8 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
     if run_section("rust") {
         // Locally this fails fast on layering mistakes. In CI the nextest run below includes the
         // same `architecture::` tests, and the extra `-p dial` build cost about four minutes.
-        if !(ci_mode && has_command(&cargo_bin(), &["nextest", "--version"])) {
+        let nextest_available = has_command(&cargo_bin(), &["nextest", "--version"]);
+        if !(ci_mode && nextest_available) {
             let mut arch = Command::new(cargo_bin());
             arch.current_dir(root).args([
                 "test",
@@ -283,8 +284,15 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
             run_cmd(&mut arch, "architecture boundary & layout guard")?;
         }
 
-        let host = ensure_embedded_host(root, profile)?;
-        if has_command(&cargo_bin(), &["nextest", "--version"]) {
+        // Workspace nextest builds the dial binary for the CLI integration target
+        // (CARGO_BIN_EXE_dial) before launching any tests. A separate -p dial build
+        // first compiles a second dependency graph with different unified features.
+        let host = if ci_mode && nextest_available {
+            dial_binary_path(root, profile)
+        } else {
+            ensure_embedded_host(root, profile)?
+        };
+        if nextest_available {
             let mut nextest = Command::new(cargo_bin());
             nextest
                 .current_dir(root)
@@ -560,7 +568,7 @@ fn target_args(target: &TargetKind) -> Vec<String> {
     }
 }
 
-// Keep Cargo in charge of cwd, DLL paths, target runners and package feature resolution.
+// Keep Cargo in charge of cwd, DLL paths and package environment even for grouped builds.
 // libtest ORs positional filters and subtracts each --skip. Overlapping entries therefore
 // run once; validate every original filter *within its own test binary*, not just a total.
 fn validate_batch(
@@ -613,6 +621,124 @@ fn validate_batch(
     Ok(passed.len())
 }
 
+fn run_batch(
+    mut cmd: Command,
+    label: &str,
+    target: &TargetKind,
+    filters: &[&str],
+    skips: &[ContractSkip],
+    host_bin: Option<&Path>,
+) -> Result<usize> {
+    eprintln!("    {target:?}: {} filters", filters.len());
+    cmd.args(["--format=pretty", "--color=never"]);
+    let mut inventory = Command::new(cmd.get_program());
+    if let Some(dir) = cmd.get_current_dir() {
+        inventory.current_dir(dir);
+    }
+    let list = inventory.args(cmd.get_args()).arg("--list").output()?;
+    if !list.status.success() {
+        bail!(
+            "[{label}] listing {target:?}: {}",
+            String::from_utf8_lossy(&list.stderr)
+        );
+    }
+    // Child-process fixtures can print their own harness output to our stdout. The
+    // pinned libtest's result file belongs only to the outer harness.
+    let temp = tempfile::tempdir()?;
+    let log = temp.path().join("tests.log");
+    cmd.arg("--logfile").arg(&log).args(filters);
+    for skip in skips {
+        cmd.args(["--skip", &skip.test_path]);
+    }
+    if let Some(host) = host_bin {
+        cmd.env("DIAL_EMBEDDED_SHELL_HOST", host);
+    }
+    let output = cmd
+        .output()
+        .with_context(|| format!("running {label} {target:?}"))?;
+    if !output.status.success() {
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        bail!("[{label}] {target:?} failed with {}", output.status);
+    }
+    let passed = validate_batch(
+        &String::from_utf8_lossy(&list.stdout),
+        &fs::read_to_string(&log).context("reading libtest result file")?,
+        filters,
+        skips,
+    )
+    .with_context(|| format!("[{label}] {target:?}"))?;
+    eprintln!("    ok ({passed} passed): {target:?}");
+    Ok(passed)
+}
+
+// Cargo's target runner receives one executable per package, in its native test
+// environment. Dispatch by package, not filenames (lib names can be overridden).
+fn run_contract_lib(path: &Path, receipts: &Path, binary: &Path) -> Result<()> {
+    let pkg = env::var("CARGO_PKG_NAME")?;
+    let manifest = parse_contract(path)?;
+    let target = TargetKind::Lib(pkg.clone());
+    let filters: Vec<_> = manifest
+        .entries
+        .iter()
+        .filter(|e| e.target == target)
+        .map(|e| e.filter.as_str())
+        .collect();
+    if filters.is_empty() {
+        bail!("unexpected contract library {pkg}");
+    }
+    let passed = run_batch(
+        Command::new(binary),
+        "behavior",
+        &target,
+        &filters,
+        &manifest.skips,
+        None,
+    )?;
+    fs::write(receipts.join(pkg), passed.to_string())?;
+    Ok(())
+}
+
+fn run_contract_libs(
+    root: &Path,
+    path: &Path,
+    packages: &[&str],
+    host_bin: Option<&Path>,
+) -> Result<usize> {
+    let receipts = tempfile::tempdir()?;
+    // An array keeps spaces and Windows path separators intact in Cargo's TOML.
+    let runner = serde_json::to_string(&[
+        env::current_exe()?,
+        PathBuf::from("test-behavior"),
+        PathBuf::from("--lib-runner"),
+        path.to_owned(),
+        receipts.path().to_owned(),
+    ])?;
+    let mut cmd = Command::new(cargo_bin());
+    cmd.current_dir(root)
+        .args(["test", "--locked", "--profile", "ci", "--lib", "--config"])
+        .arg(format!(r#"target."cfg(all())".runner={runner}"#));
+    for pkg in packages {
+        cmd.args(["-p", pkg]);
+    }
+    if let Some(host) = host_bin {
+        cmd.env("DIAL_EMBEDDED_SHELL_HOST", host);
+    }
+    run_cmd(&mut cmd, "native behavior libraries")?;
+    // A successful Cargo exit alone doesn't prove every runner was invoked.
+    packages
+        .iter()
+        .map(|pkg| {
+            let result = fs::read_to_string(receipts.path().join(pkg))
+                .with_context(|| format!("missing behavior result for {pkg}"))?;
+            Ok(result.parse::<usize>()?)
+        })
+        .sum()
+}
+
 fn execute_contract(
     root: &Path,
     label: &str,
@@ -646,54 +772,28 @@ fn execute_contract(
             .push(&entry.filter);
     }
     let mut total_passed = 0;
+    // Only unify library features for the native CI profile. Keep the CLI
+    // binary/integration graph separate and local target runners untouched.
+    if profile == "ci" {
+        let packages: Vec<_> = batches
+            .keys()
+            .filter_map(|target| match target {
+                TargetKind::Lib(pkg) => Some(pkg.as_str()),
+                _ => None,
+            })
+            .collect();
+        if packages.len() > 1 {
+            total_passed += run_contract_libs(root, path, &packages, host_bin)?;
+            batches.retain(|target, _| !matches!(target, TargetKind::Lib(_)));
+        }
+    }
     for (target, filters) in batches {
-        eprintln!("    {target:?}: {} filters", filters.len());
         let mut cmd = Command::new(cargo_bin());
         cmd.current_dir(root)
             .args(["test", "--locked", "--profile", profile])
             .args(target_args(target))
-            .args(["--", "--format=pretty", "--color=never"]);
-        let mut inventory = Command::new(cmd.get_program());
-        let list = inventory
-            .current_dir(root)
-            .args(cmd.get_args())
-            .arg("--list")
-            .output()?;
-        if !list.status.success() {
-            bail!(
-                "[{label}] listing {target:?}: {}",
-                String::from_utf8_lossy(&list.stderr)
-            );
-        }
-        // Child-process fixtures can print their own harness output to our stdout. The
-        // pinned libtest's result file belongs only to the outer harness.
-        let temp = tempfile::tempdir()?;
-        let log = temp.path().join("tests.log");
-        cmd.arg("--logfile").arg(&log).args(&filters);
-        for skip in &manifest.skips {
-            cmd.args(["--skip", &skip.test_path]);
-        }
-        if let Some(host) = host_bin {
-            cmd.env("DIAL_EMBEDDED_SHELL_HOST", host);
-        }
-        let output = cmd
-            .output()
-            .with_context(|| format!("running {label} {target:?}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() {
-            eprint!("{stdout}{stderr}");
-            bail!("[{label}] {target:?} failed with {}", output.status);
-        }
-        let passed = validate_batch(
-            &String::from_utf8_lossy(&list.stdout),
-            &fs::read_to_string(&log).context("reading libtest result file")?,
-            &filters,
-            &manifest.skips,
-        )
-        .with_context(|| format!("[{label}] {target:?}"))?;
-        total_passed += passed;
-        eprintln!("    ok ({passed} passed): {target:?}");
+            .arg("--");
+        total_passed += run_batch(cmd, label, target, &filters, &manifest.skips, host_bin)?;
     }
     eprintln!("behavior contract [{label}]: {total_passed} tests passed");
     Ok(())
@@ -701,6 +801,12 @@ fn execute_contract(
 
 /// Pillar 2: Native cross-platform behavior verification for CLI and Desktop.
 pub fn run_behavior(root: &Path, args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|mode| mode == "--lib-runner") {
+        let [_, path, receipts, binary] = args else {
+            bail!("expected a contract, results directory and one library test executable");
+        };
+        return run_contract_lib(Path::new(path), Path::new(receipts), Path::new(binary));
+    }
     let surface = flag_value(args, "--surface").unwrap_or("all");
     let os = flag_value(args, "--os").unwrap_or(env::consts::OS);
     let profile = flag_value(args, "--profile").unwrap_or("dev");

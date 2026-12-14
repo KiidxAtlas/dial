@@ -105,7 +105,7 @@ pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
                 Some(npm) => return Ok(global_plan(recipe, packages, &npm, env)),
                 None => missing.push("npm"),
             },
-            Method::UvTool(package) => match env.find("uv") {
+            Method::UvTool(package) => match find_uv(env) {
                 Some(uv) => return Ok(tool_plan(recipe, package, &uv)),
                 None => missing.push("uv"),
             },
@@ -454,42 +454,78 @@ pub fn unmet_requirements(recipe: &Recipe, env: &Env) -> Vec<&'static str> {
         .collect()
 }
 
-/// Plan a preview for a missing tool, accounting for a `uv` that the runner installs first.
+/// Plan a preview for a missing tool, accounting for `uv` or `node` that the runner installs first.
 /// The actual installer always resolves the executable again after the prerequisite is installed.
 pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
     let planned = plan(recipe, env);
-    if planned.is_ok() || !unmet_requirements(recipe, env).contains(&"uv") {
+    if planned.is_ok() {
         return planned;
     }
-    let Some(package) = recipe.methods.iter().find_map(|method| match method {
-        Method::Uv(package) => Some(*package),
-        _ => None,
-    }) else {
-        return planned;
-    };
-    // Piper bootstraps a private copy of uv rather than installing through Homebrew.
-    let uv_env;
-    let env_for_uv = if recipe.id == "piper" {
-        uv_env = Env {
-            path: Vec::new(),
-            user_dir: env.user_dir.clone(),
-        };
-        &uv_env
-    } else {
-        env
-    };
-    let uv = plan(super::recipe("uv").expect("registered uv"), env_for_uv)?;
-    let command = if uv.expected.as_os_str().is_empty() {
-        PathBuf::from("uv")
-    } else {
-        uv.expected
-    };
-    Ok(uv_plan(
-        recipe,
-        &install_dir(&env.user_dir, recipe.id),
-        package,
-        &command,
-    ))
+    let unmet = unmet_requirements(recipe, env);
+    if unmet.contains(&"uv") {
+        let uv_method = recipe.methods.iter().find_map(|method| match method {
+            Method::Uv(package) => Some((false, *package)),
+            Method::UvTool(package) => Some((true, *package)),
+            _ => None,
+        });
+        if let Some((is_tool, package)) = uv_method {
+            // Piper bootstraps a private copy of uv rather than installing through Homebrew.
+            let uv_env;
+            let env_for_uv = if recipe.id == "piper" {
+                uv_env = Env {
+                    path: Vec::new(),
+                    user_dir: env.user_dir.clone(),
+                };
+                &uv_env
+            } else {
+                env
+            };
+            let uv = plan(super::recipe("uv").expect("registered uv"), env_for_uv)?;
+            let command = if uv.expected.as_os_str().is_empty() {
+                PathBuf::from("uv")
+            } else {
+                uv.expected
+            };
+            return Ok(if is_tool {
+                tool_plan(recipe, package, &command)
+            } else {
+                uv_plan(
+                    recipe,
+                    &install_dir(&env.user_dir, recipe.id),
+                    package,
+                    &command,
+                )
+            });
+        }
+    }
+    if unmet.contains(&"node") {
+        let npm_method = recipe.methods.iter().find_map(|method| match method {
+            Method::Npm(packages) => Some((false, *packages)),
+            Method::NpmGlobal(packages) => Some((true, *packages)),
+            _ => None,
+        });
+        if let Some((is_global, packages)) = npm_method {
+            let node = plan(super::recipe("node").expect("registered node"), env)?;
+            let npm_name = if cfg!(windows) { "npm.cmd" } else { "npm" };
+            let command = node
+                .expected
+                .parent()
+                .map(|dir| dir.join(npm_name))
+                .unwrap_or_else(|| PathBuf::from(npm_name));
+            return Ok(if is_global {
+                global_plan(recipe, packages, &command, env)
+            } else {
+                npm_plan(
+                    recipe,
+                    env,
+                    &install_dir(&env.user_dir, recipe.id),
+                    packages,
+                    &command,
+                )
+            });
+        }
+    }
+    planned
 }
 
 /// A local, read-only check of whether setup can run, including declared prerequisites.

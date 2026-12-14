@@ -44,7 +44,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "model" | "switch" => Method("set_model"),
         "effort" => Method("set_thinking"),
         "settings" => Method("get_settings"),
-        "set" | "roles" | "model-settings" => Method("set_setting"),
+        "set" | "roles" | "model-settings" | "profile" => Method("set_setting"),
         "reload" => Method("apply_settings"),
         "new" => Method("new_session"),
         "usage" => Method("usage"),
@@ -68,7 +68,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "retry" => Method("retry"),
         "login" => Method("login"),
         "logout" => Method("logout"),
-        "extensions" => Method("extension_action"),
+        "extensions" | "marketplace" => Method("extension_action"),
         "mcp" => Method("mcp_login"),
         "exit" => Method("shutdown"),
         "checks" => Method("list_checks"),
@@ -85,7 +85,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "move" => Method("move_session"),
         "schedule" => Method("list_schedules"),
         "btw" => Method("side_thread"),
-        "handoff" => Method("compact"),
+        "handoff" | "shake" => Method("compact"),
         "goal" => Method("goal"),
         "seance" => Method("seance"),
         "compute" => Method("compute_status"),
@@ -107,7 +107,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "changelog" => Method("changelog"),
         "setup" => Terminal("interactive repair and setup flows; use `dial doctor`"),
         "update" => Terminal("installs a new binary; use `dial update`"),
-        "providers" => Terminal("provider setup wizard; use set_setting, login and remove_api_key"),
+        "providers" => Method("auth_providers"),
         "commit" | "git" => Method("git_panel"),
         "image" => Terminal(
             "image generation runs in the terminal; saved settings are available via image_settings",
@@ -117,9 +117,11 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "changes" => Method("list_changes"),
         "understanding" => Method("project_understanding"),
         "experience" => Method("project_experience"),
-        "learn" | "improve" | "weights" | "steering" | "autoresearch" | "laya" => {
-            Terminal(LEARNING)
-        }
+        "learn" => Client(
+            "learning navigation hub; use learning_status, research_action and training_action",
+        ),
+        "improve" | "steering" | "laya" => Method("learning_status"),
+        "weights" | "autoresearch" => Terminal(LEARNING),
         "peers" => Method("list_peers"),
         // `/ssh add|remove` and hook edits are `set_setting`/`reset_setting` writes.
         "hooks" => Method("list_hooks"),
@@ -132,8 +134,8 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "fresh" => Method("reset_provider_stream"),
         "plan-review" => Method("review_plan"),
         "review" => Method("review"),
-        "profile" | "security" | "modelpreset" | "loop" | "shake" | "debug" | "gc" | "images"
-        | "marketplace" => Terminal(PANEL),
+        "loop" => Method("loop_condition"),
+        "security" | "modelpreset" | "debug" | "gc" | "images" => Terminal(PANEL),
         "cleanse" => Method("cleanse"),
         "rule" => Method(super::rule_author::METHOD),
         _ => return None,

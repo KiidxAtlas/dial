@@ -12,9 +12,9 @@ import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
+const props = defineProps<{ tool: ToolEntry; openKey: string; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
-const open = computed(() => !!props.occurrence || ui.expanded.has(props.tool.key));
+const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
 const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
 const openDiff = showDiff;
 function askAboutFailure() {
@@ -48,7 +48,7 @@ const result = computed(() => {
 
 <template>
   <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open }]" :data-tool="tool.key">
-    <button class="head" :aria-expanded="open" @click="toggle(tool.key)">
+    <button class="head" :aria-expanded="open" @click="toggle(openKey)">
       <span class="status" :title="interrupted ? 'Interrupted' : outcome?.label ?? tool.state">
         <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
         <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
@@ -97,14 +97,6 @@ const result = computed(() => {
 .search-block pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; user-select: text; cursor: text; }
 .tool {
   --tone: var(--text-faint);
-}
-.tool.flash {
-  border-radius: var(--radius-sm);
-  animation: flash 1.4s var(--ease);
-}
-@keyframes flash {
-  0%, 30% { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent); }
-  100% { background: transparent; box-shadow: 0 0 0 6px transparent; }
 }
 .tool.succeeded {
   --tone: var(--success);

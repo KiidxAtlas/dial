@@ -1562,11 +1562,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
-        subcommands: &["elide", "images", "thinking"],
+        subcommands: &["elide"],
         ..CommandSpec::new(
             "shake",
-            "[elide|images|thinking]",
-            "drop heavy content (tool results, images, reasoning) from context",
+            "[elide]",
+            "elide archived tool results from context",
             Category::Modes,
             Surface::Group,
         )

@@ -393,12 +393,25 @@ impl Default for QueryProjection {
     }
 }
 
-/// Every discoverable slash command, with where its engine operation lives for an RPC client.
+/// Every discoverable slash command, with where its engine operation lives for an RPC client
+/// and its full `dial-commands` descriptor metadata.
 fn available_commands(layout: &Layout) -> Value {
     let mut commands: Vec<Value> = crate::app::discoverable_commands()
         .map(|(name, usage, description)| {
             let rpc = parity::parity(name).map(parity::Parity::json);
-            json!({"name":name,"usage":usage,"description":description,"kind":"builtin","rpc":rpc})
+            let descriptor = crate::ui::command_surface::command_spec(name)
+                .map(crate::ui::command_surface::descriptor);
+            let mut entry = json!({
+                "name": name,
+                "usage": usage,
+                "description": description,
+                "kind": "builtin",
+                "rpc": rpc,
+            });
+            if let Some(desc) = descriptor {
+                entry["descriptor"] = json!(desc);
+            }
+            entry
         })
         .collect();
     // Custom and skill commands are prompt templates that `send` expands.
@@ -407,7 +420,10 @@ fn available_commands(layout: &Layout) -> Value {
             json!({"name":name,"usage":usage,"description":description,"kind":kind,"rpc":{"surface":"method","method":"send"}})
         },
     ));
-    json!({"commands":commands})
+    json!({
+        "commands": commands,
+        "categories": crate::ui::command_surface::category_infos(),
+    })
 }
 
 /// The single `state` projection, used by the worker's `state` arm and by the cached reader reply.

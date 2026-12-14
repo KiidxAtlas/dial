@@ -724,7 +724,7 @@ impl Default for UiConfig {
     }
 }
 
-/// Assignable model roles and their consumers. Unassigned `decision` follows `small`, then `main`.
+/// Assignable model roles and their consumers. Only some consumers allow fallback.
 /// Delegation resolves its purpose-specific helper chain; model-backed memory requires an explicit
 /// assignment. Vision tool models and Laya checkpoints live in feature settings, not chat roles.
 /// `turn_drafter` stays last and is listed only while `experimental.turn_optimizer` is enabled.
@@ -753,7 +753,7 @@ pub const ROLES: &[(&str, &str)] = &[
     ),
     (
         "decision",
-        "Typed choices for judged rules and message routing; auto thinking only looks up cached choices. Unassigned follows small, then main",
+        "Typed choices for judged rules and busy message routing. Assigning this role enables advice by default for auto thinking, retrieval, failure handling, workers, context and verification",
     ),
     (
         "embedding",

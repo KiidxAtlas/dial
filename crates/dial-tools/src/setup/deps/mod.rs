@@ -15,6 +15,8 @@ pub mod run;
 pub mod source_build;
 pub mod updates;
 
+pub(crate) use kokoro::{install_keyword, keyword_supported};
+
 use std::path::{Path, PathBuf};
 
 /// Minimum Bun version that the `bun` recipe accepts.
@@ -101,7 +103,7 @@ macro_rules! uv_lsp {
         Recipe {
             id: $program,
             title: $title,
-            requires: &[],
+            requires: &["uv"],
             program: $program,
             base: Base::Install,
             artifact: concat!("bin/", $program),
@@ -495,6 +497,44 @@ pub const RECIPES: &[Recipe] = &[
         methods: &[
             Method::Go("github.com/go-delve/delve/cmd/dlv@latest"),
             Method::Brew("delve"),
+        ],
+    },
+    Recipe {
+        id: "debugpy",
+        title: "debugpy (Python DAP debugger)",
+        requires: &["uv"],
+        program: "debugpy-adapter",
+        base: Base::Install,
+        artifact: if cfg!(windows) {
+            "bin/debugpy-adapter.exe"
+        } else {
+            "bin/debugpy-adapter"
+        },
+        methods: &[Method::Uv("debugpy")],
+    },
+    Recipe {
+        id: "qemu",
+        title: "QEMU (guest VM hypervisor)",
+        requires: &[],
+        program: "qemu-system-x86_64",
+        base: Base::Install,
+        artifact: "",
+        methods: &[
+            Method::Brew("qemu"),
+            Method::Manual("install QEMU from https://www.qemu.org/download/"),
+        ],
+    },
+    Recipe {
+        id: "tea",
+        title: "Gitea CLI (tea)",
+        requires: &[],
+        program: "tea",
+        base: Base::Install,
+        artifact: "",
+        methods: &[
+            Method::Brew("tea"),
+            Method::Go("code.gitea.io/tea@latest"),
+            Method::Manual("install Gitea CLI (`tea`) from https://gitea.com/gitea/tea/releases"),
         ],
     },
     Recipe {
@@ -964,6 +1004,72 @@ pub fn settings_for(id: &str, location: &Path) -> Vec<(String, String)> {
 
 fn lsp(name: &str, value: &str) -> Vec<(String, String)> {
     vec![(format!("lsp.{name}.program"), value.to_owned())]
+}
+
+/// Maps a runtime launcher name (`node`, `npm`, `npx`, `uv`, `uvx`, `bun`, `bunx`) to the
+/// dependency recipe id that provides it.
+pub fn runtime_recipe_for(program: &str) -> Option<&'static str> {
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    match base.to_ascii_lowercase().as_str() {
+        "node" | "node.exe" | "npm" | "npm.cmd" | "npx" | "npx.cmd" => Some("node"),
+        "uv" | "uv.exe" | "uvx" | "uvx.exe" => Some("uv"),
+        "bun" | "bun.exe" | "bunx" | "bunx.exe" => Some("bun"),
+        _ => None,
+    }
+}
+
+/// Resolves a runtime executable (`node`, `npm`, `npx`, `uv`, `uvx`, `bun`, `bunx`) from Dial's
+/// managed tool installations (or bundled Node) when it is not on the system `PATH`.
+pub fn managed_program(user_dir: &Path, program: &str) -> Option<PathBuf> {
+    let recipe_id = runtime_recipe_for(program)?;
+    let env = Env::current(user_dir);
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    if recipe_id == "node"
+        && let Ok(Some(bundled)) = bundled_node::provision()
+    {
+        if base.eq_ignore_ascii_case("node") || base.eq_ignore_ascii_case("node.exe") {
+            return Some(bundled);
+        }
+        if let Some(dir) = bundled.parent()
+            && let Some(sibling) =
+                crate::platform::fs::find_program(Path::new(base), Some(dir.as_os_str()))
+        {
+            return Some(sibling);
+        }
+    }
+    let target = recipe(recipe_id)?;
+    let located = locate(target, &env)?;
+    if located
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(base))
+    {
+        return Some(located);
+    }
+    let dir = located.parent()?;
+    crate::platform::fs::find_program(Path::new(base), Some(dir.as_os_str()))
+}
+
+/// Returns Dial's managed `node` executable, installing the pinned `node` recipe into
+/// `user_dir/tools/node` if it is not yet present.
+pub fn ensure_managed_node(
+    user_dir: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<PathBuf, String> {
+    let env = Env::current(user_dir);
+    if let Some(target) = recipe("node")
+        && let Some(found) = locate(target, &env)
+    {
+        return Ok(found);
+    }
+    run::install("node", &env, cancel, &mut |_| {})
+        .map_err(|e| format!("auto-installing Node.js runtime: {e:#}"))
 }
 
 #[cfg(test)]

@@ -31,6 +31,9 @@ fn write_runtime_manifest(dir: &std::path::Path) -> Result<()> {
 pub fn refresh_worker(config: &Config) -> Result<()> {
     let python_dir = crate::config::paths::python_dir(&config.user_dir);
     let managed = python_dir.join("dial_worker.py");
+    if config.worker == managed {
+        crate::platform::atomic::private_dir(&python_dir)?;
+    }
     if config.worker == managed
         && std::fs::read(&managed).ok().as_deref() != Some(WORKER.as_bytes())
     {
@@ -79,11 +82,16 @@ pub fn ensure_runtime_with(
     settings_store::write_private(&dir.join("dial_steering.py"), STEERING.as_bytes())?;
     settings_store::write_private(&dir.join("dial_weights.py"), WEIGHTS.as_bytes())?;
     write_runtime_manifest(&dir)?;
-    let uv = deps::locate(
-        deps::recipe("uv").expect("registered uv"),
-        &deps::Env::current(&layout.user_dir),
-    )
-    .context("install uv (or use /setup uv) before setting up the MLX runtime")?;
+    let env = deps::Env::current(&layout.user_dir);
+    let uv_recipe = deps::recipe("uv").expect("registered uv");
+    let uv = match deps::locate(uv_recipe, &env) {
+        Some(path) => path,
+        None => {
+            progress("Installing uv for the local Python runtime…");
+            deps::run::install("uv", &env, cancel, &mut |line| progress(line))
+                .context("installing uv before setting up the MLX runtime")?
+        }
+    };
     let mut command = std::process::Command::new(uv);
     command
         .args(["sync", "--locked", "--no-dev", "--project"])

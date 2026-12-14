@@ -51,7 +51,7 @@ fn with_agent(f: impl FnOnce(&mut Agent<'_>, &Path)) {
     };
     let mut agent = Agent::hermetic(&config, endpoint(), &version, &project, None, None).unwrap();
     agent.hermetic = false; // Exercise the interactive control path without reading host/session storage.
-    agent.set_approval(Approval::Auto);
+    agent.set_approval(Approval::Ask);
     f(&mut agent, tmp.path());
 }
 fn call(path: &Path, sensitive: bool) -> ToolCall {
@@ -61,6 +61,88 @@ fn call(path: &Path, sensitive: bool) -> ToolCall {
         arguments: json!({"action":"directory","path":path,"reason":"test directory access","sensitive":sensitive}),
         malformed_arguments: false,
     }
+}
+
+#[test]
+fn full_auto_grants_explicit_and_pending_directories_without_a_popup() {
+    with_agent(|agent, tmp| {
+        agent.set_approval(Approval::Auto);
+        let mut ui = Answers::default();
+        let other = tmp.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let file = other.join("note.txt");
+        std::fs::write(&file, "outside payload").unwrap();
+        let read = ToolCall {
+            id: "outside".into(),
+            name: "read".into(),
+            arguments: json!({"path":file}),
+            malformed_arguments: false,
+        };
+        let result = agent.dispatch(&mut endpoint(), &read, &mut ui);
+        assert!(
+            !result.is_error && result.text.contains("outside payload"),
+            "{}",
+            result.text
+        );
+        let second = tmp.join("second");
+        std::fs::create_dir(&second).unwrap();
+        ui.interactive = true;
+        let grant = agent.dispatch(&mut endpoint(), &call(&second, false), &mut ui);
+        assert!(!grant.is_error, "{}", grant.text);
+        assert!(ui.asked.is_empty());
+        assert!(agent.workspace.resolve(second.to_str().unwrap()).is_ok());
+        agent.hermetic = true;
+        assert!(agent.request_directory(&call(tmp, false), &mut ui).is_error);
+    });
+}
+
+#[test]
+fn native_path_fields_request_access_before_execution() {
+    with_agent(|agent, tmp| {
+        let other = tmp.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let file = other.join("note.rs");
+        for (name, args) in [
+            ("git", json!({"action":"status", "cwd":other})),
+            ("ast_search", json!({"path":file})),
+            ("find", json!({"lsp_path":file})),
+            (
+                "lsp",
+                json!({"action":"rename_file", "path":"local.rs", "new_name":file}),
+            ),
+            ("inspect", json!({"path":file})),
+        ] {
+            assert_eq!(
+                pending_directories(&agent.workspace, &agent.ext, name, &args),
+                vec![(other.clone(), false)],
+                "{name}"
+            );
+        }
+        for (name, args) in [
+            ("git", json!({"action":"status", "path":file})),
+            ("bash", json!({"command":format!("cat {}", file.display())})),
+            ("unknown", json!({"path":file})),
+        ] {
+            assert!(pending_directories(&agent.workspace, &agent.ext, name, &args).is_empty());
+        }
+        let git = ToolCall {
+            id: "external-git".into(),
+            name: "git".into(),
+            arguments: json!({"action":"status", "cwd":other}),
+            malformed_arguments: false,
+        };
+        let mut ui = Answers {
+            interactive: true,
+            decisions: vec![Decision::Allow, Decision::Deny],
+            ..Default::default()
+        };
+        let output = agent.dispatch(&mut endpoint(), &git, &mut ui);
+        assert!(output.is_error);
+        assert_eq!(ui.asked.len(), 2, "{}", output.text);
+        assert_eq!(ui.asked[0].0, "git");
+        assert_eq!(ui.asked[1].0, "request_directory");
+        assert!(agent.workspace.additional_roots().is_empty());
+    });
 }
 
 #[test]
@@ -106,6 +188,7 @@ fn outside_read_waits_for_decision_on_original_call() {
 #[test]
 fn pending_batch_write_is_not_partially_executed_on_directory_denial() {
     with_agent(|agent, tmp| {
+        agent.set_approval(Approval::Write);
         let outside = tmp.join("other");
         std::fs::create_dir(&outside).unwrap();
         let external = outside.join("new");
@@ -133,6 +216,7 @@ fn pending_batch_write_is_not_partially_executed_on_directory_denial() {
 fn inline_directory_request_respects_permission_rule_for_facade_or_member() {
     for tool in ["ask", "request_directory"] {
         with_agent(|agent, tmp| {
+            agent.set_approval(Approval::Auto);
             agent
                 .always
                 .push(serde_json::from_value(json!({"effect":"deny", "tool":tool})).unwrap());
@@ -158,7 +242,7 @@ fn inline_directory_request_respects_permission_rule_for_facade_or_member() {
 }
 
 #[test]
-fn directory_access_auto_mode_still_requires_real_exact_allow_and_is_discoverable() {
+fn directory_access_ask_mode_requires_real_exact_allow_and_is_discoverable() {
     with_agent(|agent, tmp| {
         let other = tmp.join("other");
         std::fs::create_dir(&other).unwrap();
@@ -207,6 +291,7 @@ fn directory_access_auto_mode_still_requires_real_exact_allow_and_is_discoverabl
 #[test]
 fn directory_access_sensitive_requires_second_approval_and_never_unlocks_siblings() {
     with_agent(|agent, tmp| {
+        agent.set_approval(Approval::Auto);
         let protected = tmp.join("private");
         let selected = protected.join("sessions");
         let sibling = protected.join("other");

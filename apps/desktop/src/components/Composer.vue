@@ -555,6 +555,7 @@ function allowAll() {
 /** Plain words for what a request lets Dial do; tools not listed keep their own name. */
 const TOOL_ACTIONS: Record<string, string> = {
   bash: "run a command", run: "run a command", shell: "run a command", bg: "start a background job",
+  monitor: "start a watch",
   edit: "edit files", write: "write a file", ast_edit: "edit code", delete: "delete files", move: "move files",
   web: "use the web", fetch: "fetch a web page", web_search: "search the web", batch: "run several tools at once",
 };
@@ -664,14 +665,14 @@ onMounted(focus);
               :aria-expanded="scopeOpen"
               @click="toggleScope"
             >
-              Remember permission…
+              Always allow…
             </button>
             <span v-else-if="!approval.preview?.unavailableReason" class="once-note">Applies to this request only</span>
             <button class="btn btn-danger deny" :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" @click="decide('deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
           </div>
-          <div v-if="scopeOpen" class="actions scope-options" aria-label="Remember permission">
-            <button v-if="scopes?.project" class="btn btn-secondary" @click="remember('project')">Remember for this project <small>Saved until revoked</small></button>
-            <button v-if="scopes?.session" class="btn btn-secondary" @click="remember('always')">Remember for this session <small>Not saved</small></button>
+          <div v-if="scopeOpen" class="actions scope-options" aria-label="Always allow">
+            <button v-if="scopes?.session" class="btn btn-secondary" @click="remember('always')">For this session <small>Not saved</small></button>
+            <button v-if="scopes?.project" class="btn btn-secondary" @click="remember('project')">For this project <small>Saved until revoked</small></button>
           </div>
         </section>
       </Transition>
@@ -692,8 +693,7 @@ onMounted(focus);
         <button v-else-if="queue.paused" class="btn btn-secondary" :disabled="queue.loading || queue.saving || queue.sending || snap.connection.state !== 'live'" @click="queue.paused = false; queue.recovered = false">Resume after this turn</button>
       </section>
       <Transition name="pop">
-        <VoicePanel v-if="snap.voice.phase !== 'off'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
-        <span v-else-if="snap.voice.companionWake === 'active'" class="caption" role="status">{{ wakeStatus }}</span>
+        <VoicePanel v-if="voiceActive || snap.voice.companionWake === 'active'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">

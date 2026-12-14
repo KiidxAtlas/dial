@@ -17,8 +17,10 @@ export function windowTheme(): "light" | "dark" {
 
 export type Placement = "always" | "empty";
 
+export const CAFE = { id: "rainy-day-cafe", name: "Rainy Day Café" } as const;
+
 export interface BackgroundPrefs {
-  /** A preset id, `"custom"` for the user's image, or `"none"`. */
+  /** A built-in background id, `"custom"` for the user's image, or `"none"`. */
   id: string;
   /** The user's image file, kept when another background is chosen. */
   path: string | null;
@@ -45,7 +47,7 @@ export function parsePrefs(text: string | null): BackgroundPrefs {
   }
   const path = typeof raw.path === "string" && raw.path ? raw.path : null;
   if (raw.id === "newsprint") raw.id = "orbital-earth";
-  const known = typeof raw.id === "string" && (raw.id === "none" || PRESETS.some((p) => p.id === raw.id));
+  const known = raw.id === "none" || raw.id === CAFE.id || PRESETS.some((p) => p.id === raw.id);
   const id = raw.id === "custom" && path ? "custom" : known ? (raw.id as string) : DEFAULT_PREFS.id;
   const dim = typeof raw.dim === "number" && Number.isFinite(raw.dim) ? Math.min(MAX_DIM, Math.max(0, raw.dim)) : DEFAULT_PREFS.dim;
   const placement = raw.placement === "empty" || raw.placement === "always" ? raw.placement : DEFAULT_PREFS.placement;
@@ -73,11 +75,13 @@ watch(background, (prefs) => {
 /** The user's image as a `data:` URL, once read. */
 export const customUrl = ref<string | null>(null);
 
-/** The chosen preset; `null` for none or the user's image. */
+/** Only canvas backgrounds have a painter. */
 export const preset = computed(() => PRESETS.find((p) => p.id === background.id) ?? null);
 
 /** Whether there is anything to show. */
-export const hasBackground = computed(() => (background.id === "custom" ? customUrl.value !== null : preset.value !== null));
+export const hasBackground = computed(() =>
+  background.id === CAFE.id || preset.value !== null || (background.id === "custom" && customUrl.value !== null),
+);
 
 /** Use the image at `path`; throws a readable message when it cannot be read. */
 export async function useImage(path: string) {

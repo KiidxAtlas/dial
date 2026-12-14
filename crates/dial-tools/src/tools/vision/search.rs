@@ -7,16 +7,19 @@
 
 use super::embedding::{self, Input};
 use crate::config::types::Config;
-use crate::tools::integrations::ext::{Concurrency, Tool, ToolContext};
+use crate::tools::integrations::ext::{Concurrency, Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, opt_str, tool_schema};
 use anyhow::{Context, Result};
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub const TOOL: &str = "image_search";
 const MODES: &[&str] = &["text", "similar", "score"];
@@ -49,7 +52,33 @@ pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
 
 #[derive(Default)]
 struct ImageSearch {
-    interrupt: Arc<AtomicBool>,
+    /// Per-call cancellation tokens for active invocations; `cancel_operation` signals all of them
+    /// without a later concurrent call ever resetting an earlier call's flag.
+    active: Mutex<Vec<Weak<AtomicBool>>>,
+}
+
+impl ImageSearch {
+    fn register_cancel(&self, cancel: &Arc<AtomicBool>) {
+        let mut active = self.active.lock();
+        active.retain(|token| token.strong_count() > 0);
+        active.push(Arc::downgrade(cancel));
+    }
+
+    fn execute(&self, ctx: &ToolContext, args: &Value, cancel: Arc<AtomicBool>) -> ToolOutput {
+        self.register_cancel(&cancel);
+        let index = Index::open(&ctx.config.state_dir.join("image_embeddings.sqlite3"));
+        match index {
+            Ok(index) => run(
+                ctx.workspace,
+                ctx.config,
+                &index,
+                args,
+                &Embedder::Model(cancel),
+            )
+            .map_or_else(ToolOutput::err, ToolOutput::ok),
+            Err(error) => ToolOutput::err(format!("image index: {error:#}")),
+        }
+    }
 }
 
 impl Tool for ImageSearch {
@@ -90,23 +119,30 @@ impl Tool for ImageSearch {
     }
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
-        self.interrupt.store(false, Ordering::Release);
-        let index = Index::open(&ctx.config.state_dir.join("image_embeddings.sqlite3"));
-        match index {
-            Ok(index) => run(
-                ctx.workspace,
-                ctx.config,
-                &index,
-                args,
-                &Embedder::Model(Arc::clone(&self.interrupt)),
-            )
-            .map_or_else(ToolOutput::err, ToolOutput::ok),
-            Err(error) => ToolOutput::err(format!("image index: {error:#}")),
-        }
+        self.execute(ctx, args, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn call_streaming(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        _on_event: &(dyn Fn(ToolEvent) + Sync),
+        cancel: &AtomicBool,
+    ) -> ToolOutput {
+        crate::tools::net::image_gen::native::with_cancel(cancel, |cancel| {
+            self.execute(ctx, args, cancel)
+        })
     }
 
     fn cancel_operation(&self) {
-        self.interrupt.store(true, Ordering::Release);
+        let mut active = self.active.lock();
+        active.retain(|token| {
+            let Some(flag) = token.upgrade() else {
+                return false;
+            };
+            flag.store(true, Ordering::Release);
+            true
+        });
     }
 
     fn fork_session(&self) -> Option<Arc<dyn Tool>> {

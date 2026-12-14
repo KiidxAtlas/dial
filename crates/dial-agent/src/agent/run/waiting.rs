@@ -9,7 +9,7 @@ const HOST_TICK: Duration = crate::agent::ui::chat::HEARTBEAT;
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
 const SETTLE_POLL: Duration = Duration::from_millis(10);
 /// Automated parking gets one bounded observation window, not a recurring inference timer.
-pub(in crate::agent) const BACKGROUND_JOB_WAIT: Duration = Duration::from_secs(15);
+pub(in crate::agent) const BACKGROUND_JOB_WAIT: Duration = Duration::from_secs(3);
 
 impl Agent<'_> {
     /// Returns true when a continuation is needed, including user steering, peer mail or a stop
@@ -131,7 +131,7 @@ impl Agent<'_> {
                         if !self.modes.launch.unattended {
                             self.attended_wait_noticed.extend(running.iter().cloned());
                             self.background_notices.push(format!(
-                                "[Still running after {}s; automatic wait ended]\n{}\nInspect `jobs` action=output for progress, a prompt or a stall. Use action=wait with a timeout for more output. These jobs still need an exit result before reporting success.",
+                                "[Still running after {}s; automatic wait ended]\n{}\nContinue independent work first. Check `jobs` action=output for progress or a prompt. When blocked, use action=wait with a timeout. These jobs still need an exit result before reporting success.",
                                 self.background_job_wait.as_secs(), running.join("\n")
                             ));
                             break "job_wait_bound";

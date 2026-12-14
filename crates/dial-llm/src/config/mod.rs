@@ -275,8 +275,10 @@ pub fn migrate_edit_configuration(table: &mut toml::Table) -> bool {
 /// under `deny_unknown_fields`: the sidecar memory backend's settings and its `memory_edit` tool, memory
 /// role fields that named the embedding role (an embedding model cannot extract or consolidate),
 /// skill install scripts, the browser relay, the automatic reliability check, the runtime
-/// extension plugins (`[extensions]`) and the reasoning guard (`[reasoning_guard]` plus
-/// `assistance.local.reasoning_share`/`time_budget`). The retired `mnemopi` backend is translated to `semantic`,
+/// extension plugins (`[extensions]`), the reasoning guard (`[reasoning_guard]` plus
+/// `assistance.local.reasoning_share`/`time_budget`), the retired `[laya]` table and preset keys,
+/// the unused `[mcp_settings]` table, unused DAP `launch_defaults`/`attach_defaults`, and unused
+/// `bash_interceptor.patterns[].allowSubcommands`. The retired `mnemopi` backend is translated to `semantic`,
 /// its successor, rather than dropped. Settings for the removed Google Antigravity and Google
 /// Gemini CLI providers are dropped too (see [`drop_removed_providers`]). Unrelated values are
 /// preserved. Returns whether anything changed.
@@ -303,6 +305,37 @@ pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
     let mut changed = drop_removed_items(table);
     changed |= drop_removed_providers(table);
     changed |= table.remove("extensions").is_some();
+    changed |= table.remove("mcp_settings").is_some();
+    changed |= table.remove("laya").is_some();
+    if let Some(dap) = table_mut(table, "dap") {
+        for (_, adapter) in dap.iter_mut() {
+            if let Some(adapter) = adapter.as_table_mut() {
+                changed |= adapter.remove("launch_defaults").is_some();
+                changed |= adapter.remove("attach_defaults").is_some();
+            }
+        }
+    }
+    if let Some(patterns) = table_mut(table, "bash_interceptor")
+        .and_then(|bi| bi.get_mut("patterns"))
+        .and_then(toml::Value::as_array_mut)
+    {
+        for rule in patterns.iter_mut() {
+            if let Some(rule) = rule.as_table_mut() {
+                changed |= rule.remove("allowSubcommands").is_some();
+                changed |= rule.remove("allow_subcommands").is_some();
+            }
+        }
+    }
+    if let Some(presets) = table_mut(table, "model_presets") {
+        for (_, preset) in presets.iter_mut() {
+            if let Some(preset) = preset.as_table_mut() {
+                changed |= preset.remove("laya_checkpoint").is_some();
+                if let Some(setup) = table_mut(preset, "setup") {
+                    changed |= setup.remove("laya.enabled").is_some();
+                }
+            }
+        }
+    }
     if let Some(memory) = table_mut(table, "memory") {
         changed |= memory.remove("mnemopi").is_some();
         if memory.get("backend").and_then(toml::Value::as_str) == Some("mnemopi") {
@@ -580,22 +613,14 @@ pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
         .cloned()
     {
         // Before role consolidation a checkpoint and a separate typed judge could coexist.
-        // Keep that judge and archive the checkpoint as before; it never configures Omni.
+        // Drop the retired checkpoint so the typed judge migrates cleanly into `decision`.
         if roles.contains_key("judge")
             && let Some(value) = roles.get("decision")
             && value.get("provider").and_then(toml::Value::as_str) == Some(laya::PROVIDER)
             && let Some(checkpoint) = value.get("model").and_then(toml::Value::as_str)
             && checkpoint != laya::JUDGE_MODEL
         {
-            let checkpoint = checkpoint.to_owned();
-            let laya = table
-                .entry("laya".to_owned())
-                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-            if let Some(laya) = laya.as_table_mut() {
-                laya.entry("checkpoint".to_owned())
-                    .or_insert(checkpoint.into());
-                roles.remove("decision");
-            }
+            roles.remove("decision");
         }
         for feature in ["grounding", "image_embedding"] {
             if let Some(selection) = roles.get(feature).cloned() {
@@ -654,24 +679,13 @@ pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
             if let Some(vision) = preset.remove("vision") {
                 selections.insert("vision".into(), vision);
             }
-            if let Some(checkpoint) = preset.remove("laya_checkpoint") {
-                selections.insert(
-                    "laya".into(),
-                    toml::Value::Table(toml::Table::from_iter([("checkpoint".into(), checkpoint)])),
-                );
-            }
+            preset.remove("laya_checkpoint");
             migrate_model_role_table(&mut selections);
             if let Some(roles) = selections.remove("model_roles") {
                 preset.insert("roles".into(), roles);
             }
             if let Some(vision) = selections.remove("vision") {
                 preset.insert("vision".into(), vision);
-            }
-            if let Some(checkpoint) = selections
-                .get("laya")
-                .and_then(|laya| laya.get("checkpoint"))
-            {
-                preset.insert("laya_checkpoint".into(), checkpoint.clone());
             }
         }
     }
@@ -704,7 +718,6 @@ impl Config {
         self.improve.background = false;
         self.assistance.teacher_enabled = false;
         self.codebase.synthesize_architecture = false;
-        self.laya.enabled = false;
         self.memory.autolearn = false;
         self.memory.autolearn_auto_continue = false;
         self
@@ -1491,7 +1504,44 @@ impl Config {
         &self,
         selection: &crate::llm::model_config::ModelSelection,
     ) -> Result<Self> {
+        let transient = self.transient_chatgpt_account(selection)?;
         let mut next = self.with_selection(selection);
+        if let Some(id) = transient {
+            next.chatgpt_pinned_accounts.insert(id.to_owned());
+        }
+        Ok(next)
+    }
+
+    /// Project settings cannot authorize a catalog account. Follow the sign-in instead,
+    /// unless a helper would inherit a different account from the main model.
+    pub fn prepare_picker_save(
+        &self,
+        selection: &mut crate::llm::model_config::ModelSelection,
+        role: &str,
+        scope: settings_store::Scope,
+    ) -> Result<()> {
+        if let Some(id) = self.transient_chatgpt_account(selection)?
+            && scope == settings_store::Scope::Project
+        {
+            ensure!(
+                role == "main"
+                    || self.provider.as_deref() != Some("chatgpt")
+                    || self
+                        .endpoint
+                        .as_ref()
+                        .and_then(|e| e.account_id.as_deref())
+                        .is_none_or(|main| main == id),
+                "This project role would inherit a different ChatGPT account; select the matching main account or configure the role globally"
+            );
+            selection.account_id = None;
+        }
+        Ok(())
+    }
+
+    fn transient_chatgpt_account<'a>(
+        &self,
+        selection: &'a crate::llm::model_config::ModelSelection,
+    ) -> Result<Option<&'a str>> {
         if selection.provider == crate::llm::chatgpt::PROVIDER
             && let Some(id) = &selection.account_id
         {
@@ -1507,10 +1557,10 @@ impl Config {
                     crate::llm::chatgpt::resolve_account(&dir, None)? == *id,
                     "ChatGPT account no longer matches the active sign-in; refresh the model picker or select the account in /providers"
                 );
-                next.chatgpt_pinned_accounts.insert(id.clone());
+                return Ok(Some(id));
             }
         }
-        Ok(next)
+        Ok(None)
     }
 
     /// Bind the current model to an account without turning its estimated window into a cap.

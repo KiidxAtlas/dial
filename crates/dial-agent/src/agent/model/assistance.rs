@@ -478,7 +478,17 @@ impl Agent<'_> {
             }
         }
         let mut captured = 0usize;
-        if matches!(call.name.as_str(), "write" | "edit" | "ast_edit") {
+        let ast_edit_dry_run = call.name == "ast_edit"
+            && !call
+                .arguments
+                .get("apply_token")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.trim().is_empty())
+            && matches!(
+                call.arguments.get("dry_run"),
+                None | Some(Value::Null) | Some(Value::Bool(true))
+            );
+        if matches!(call.name.as_str(), "write" | "edit" | "ast_edit") && !ast_edit_dry_run {
             self.assistance.mutated = true;
             self.assistance.checks.clear();
             for (path, hash) in &sources {
@@ -497,7 +507,8 @@ impl Agent<'_> {
             if captured == 0 || captured != sources.len() {
                 self.assistance.eligible = false;
             }
-        } else if matches!(call.name.as_str(), "read" | "grep" | "glob" | "ast_search")
+        } else if (matches!(call.name.as_str(), "read" | "grep" | "glob" | "ast_search")
+            || ast_edit_dry_run)
             && !sources.is_empty()
         {
             self.assistance.steps.push(Step {

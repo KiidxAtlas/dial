@@ -331,15 +331,22 @@ pub(super) fn improve_summary(app: &App) -> String {
         summary.push_str(&format!("\n{profiles}"));
     }
     match crate::learn::improve::lesson_proposals(store) {
-        Ok(Value::Array(candidates)) if !candidates.is_empty() => {
-            summary.push_str("\nLesson proposals (review required; not active rules):");
-            for candidate in candidates {
-                summary.push_str(&format!(
-                    "\n- {}: {} Evidence: trajectories {}. Review the evidence before authoring a rule or evaluated harness change.",
-                    candidate["category"].as_str().unwrap_or("unknown"),
-                    candidate["summary"].as_str().unwrap_or(""),
-                    candidate["trajectories"],
-                ));
+        Ok(Value::Array(candidates)) => {
+            let pending: Vec<_> = candidates
+                .into_iter()
+                .filter(|c| c["status"] == "proposed")
+                .collect();
+            if !pending.is_empty() {
+                summary.push_str("\nLesson proposals (review required; not active rules):");
+                for candidate in pending {
+                    summary.push_str(&format!(
+                        "\n- {}: {} Evidence: trajectories {}. Review the evidence before authoring a rule or evaluated harness change, or run /improve dismiss-lesson {}.",
+                        candidate["category"].as_str().unwrap_or("unknown"),
+                        candidate["summary"].as_str().unwrap_or(""),
+                        candidate["trajectories"],
+                        candidate["category"].as_str().unwrap_or("unknown"),
+                    ));
+                }
             }
         }
         Ok(_) => {}

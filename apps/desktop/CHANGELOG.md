@@ -10,6 +10,9 @@ engine are released separately; the engine's notes are in its own
 
 ## [0.4.9] - 2026-12-12
 
+- Select All no longer selects the entire window from a chat, avoiding freezes in long conversations.
+- Choose Rainy Day Café for any chat in **Settings → Appearance → Background**.
+
 - Choose a still or animated Rainy Day Café background for Companion in **Settings → Appearance**.
 - A floating voice indicator follows wake requests. Open the destination chat from the indicator or dismiss it without stopping the task. In continuous voice, say “Stop”, “Continue”, “Short version” or “Never mind” to control read-aloud.
 - Ask Companion “What’s going on?” for work and approvals in the current project, including recent results and available background activity.

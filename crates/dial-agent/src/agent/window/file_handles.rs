@@ -6,7 +6,7 @@ pub(in crate::agent) const GUIDANCE: &str = "File references: use issued @fN han
 
 /// Only fields with native filesystem semantics participate. Arbitrary plugin arguments, source
 /// text, shell scripts and search patterns must never be rewritten.
-fn path_fields(name: &str) -> &'static [&'static str] {
+pub(in crate::agent) fn path_fields(name: &str) -> &'static [&'static str] {
     match name {
         "read" | "write" | "grep" | "glob" | "ast_search" | "ast_edit" | "lsp" | "data"
         | "document" | "evidence" | "inspect" | "dap" => &["path"],

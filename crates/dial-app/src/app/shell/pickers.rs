@@ -300,7 +300,7 @@ impl Shell {
                     .collect();
                 items.push(pick(
                     "auto",
-                    "Use a matching cached choice or the model default",
+                    "Use a cached choice, decision advice or model default",
                     app.config.thinking_auto,
                 ));
                 let now = if app.config.thinking_auto {

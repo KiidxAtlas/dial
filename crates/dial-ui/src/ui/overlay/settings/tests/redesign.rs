@@ -86,7 +86,7 @@ fn contextual_focus_reaches_advanced_and_inactive_rows_without_changing_values()
     o.changed_only = true;
     assert!(!o.focus_path("unknown.setting"));
     assert_eq!(o.search, "missing");
-    for path in ["memory.hindsight.endpoint", "ui.theme", "laya.enabled"] {
+    for path in ["memory.hindsight.endpoint", "ui.theme", "improve.enabled"] {
         assert!(o.focus_path(path));
         assert_eq!(path_at_cursor(&o), path);
         assert_eq!(o.scope, Scope::Project);

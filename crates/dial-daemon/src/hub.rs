@@ -194,6 +194,13 @@ impl SessionHub {
             .map(|s| s.snapshot(session_id))
     }
 
+    pub fn snapshots(&self) -> Vec<SessionLeaseState> {
+        self.sessions
+            .iter()
+            .map(|(id, session)| session.snapshot(id))
+            .collect()
+    }
+
     pub fn active_session_count(&self) -> usize {
         self.sessions.len()
     }

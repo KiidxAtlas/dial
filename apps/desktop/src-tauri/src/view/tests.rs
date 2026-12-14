@@ -1175,7 +1175,7 @@ fn snapshot_cost_on_a_long_session() {
 }
 
 #[test]
-fn speech_calls_report_their_words_only_while_playing_or_played() {
+fn speech_calls_keep_their_words_regardless_of_playback_outcome() {
     let call = |name: &str, arguments: &str, result: Option<Option<bool>>| {
         ToolView::new(
             0,
@@ -1190,21 +1190,22 @@ fn speech_calls_report_their_words_only_while_playing_or_played() {
         )
         .spoken
     };
-    let speak = r#"{"action":"speak","text":"  Adding the limiter now. "}"#;
-    let said = Some("Adding the limiter now.".to_owned());
-    assert_eq!(call("speech", speak, Some(Some(true))), said);
-    assert_eq!(call("speech", speak, None), said, "shown while it plays");
-    assert_eq!(
-        call(
-            "tts",
-            r#"{"text":"Adding the limiter now."}"#,
-            Some(Some(true))
+    for (name, args) in [
+        (
+            "speech",
+            r#"{"action":"speak","text":"  Adding the limiter now. "}"#,
         ),
-        said
-    );
-    // Failed (a rate limit, a missing voice) or unknown outcomes say nothing.
-    assert_eq!(call("speech", speak, Some(Some(false))), None);
-    assert_eq!(call("speech", speak, Some(None)), None);
+        ("speech.speak", r#"{"text":"Adding the limiter now."}"#),
+        ("tts", r#"{"text":"Adding the limiter now."}"#),
+    ] {
+        for result in [None, Some(Some(true)), Some(Some(false)), Some(None)] {
+            assert_eq!(
+                call(name, args, result).as_deref(),
+                Some("Adding the limiter now."),
+                "{name}, result {result:?}"
+            );
+        }
+    }
     // Other actions, other tools, blank text and partial arguments are not speech.
     assert_eq!(
         call(
@@ -1241,7 +1242,7 @@ fn the_session_preview_speaks_one_line_and_rate_limits_another() {
                 json!("succeeded"),
                 json!("I found the router and an existing clock. Adding the limiter now.")
             ),
-            (json!("failed"), Value::Null),
+            (json!("failed"), json!("Checking the build once more.")),
         ]
     );
 }

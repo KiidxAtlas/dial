@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { phaseOf, progressCounts, progressCountsLabel, progressFraction, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
-import { entryKey } from "../ui";
+import { runItemKey } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
 import FindText from "./FindText.vue";
 import Icon from "./Icon.vue";
@@ -15,7 +15,8 @@ import ReasoningDisclosure from './ReasoningDisclosure.vue';
  * arrived among them. A single call or message shows as its own row; several show a summary
  * that updates in place while they run, with the files they changed and the images they made
  * beneath it. Opening the line lists every row. */
-const props = defineProps<{ run: ToolRun; open: boolean; session: string | null; match: number; occurrence?: TextMatch; stalled?: boolean; previewReasoning: boolean; reasoningOpen: (index: number) => boolean }>();
+const props = defineProps<{ run: ToolRun; open: boolean; session: string | null; keyPrefix?: string; match: number; occurrence?: TextMatch; stalled?: boolean; previewReasoning: boolean; reasoningOpen: (index: number) => boolean }>();
+const rowKey = (item: RunItem) => runItemKey(props.session, item, props.keyPrefix);
 const emit = defineEmits<{ toggle: [run: ToolRun, event: MouseEvent]; toggleThought: [index: number] }>();
 
 const raw = computed(() => runActivity(props.run));
@@ -37,8 +38,6 @@ const fraction = computed(() => (activity.value.running ? progressFraction(activ
 /** Test results in that line, so the bar shows passed and failed apart from what is still to run. */
 const counts = computed(() => (activity.value.running && activity.value.current.check ? progressCounts(activity.value.current.progress) : null));
 const pct = (n: number, total: number) => `${(n / total) * 100}%`;
-/** At most this many pips; the rest show as a count. */
-const PIPS = 14;
 const tone = computed(() => (interrupted.value ? "unknown" : activity.value.running ? "running" : outcomes.value.some(o => o.tone === "failed") ? "mixed" : activity.value.unknown || outcomes.value.some(o => o.tone === "neutral") ? "unknown" : "succeeded"));
 const only = computed(() => (props.run.items.length === 1 ? props.run.items[0] : null));
 const messages = computed(() => props.run.items.filter((item) => item.entry.kind === "received").length);
@@ -67,6 +66,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   <ToolRow
     v-if="only?.entry.kind === 'tool' && !activity.running && !interrupted"
     :tool="only.entry"
+    :open-key="rowKey(only)"
     :rerun="run.reruns.has(only.entry.key)"
     :occurrence="hit(only)"
     :data-entry="run.start"
@@ -75,7 +75,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   <ReceivedRow
     v-else-if="only?.entry.kind === 'received'"
     :entry="only.entry"
-    :open-key="entryKey(session, 'received', only.index)"
+    :open-key="rowKey(only)"
     :highlighted="match === run.start"
     :occurrence="hit(only)"
     :data-entry="run.start"
@@ -94,29 +94,21 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         <Icon v-else-if="tone === 'mixed'" name="cross" :size="12" />
         <span v-else class="dot" />
       </span>
-      <span class="summary" aria-live="polite" :title="summary">{{ headline }}</span>
-      <span v-if="!open && reasoning" class="badge">Reasoning</span>
-      <!-- Pips show activity; compact outcome labels summarize settled calls. -->
-      <span v-if="activity.running && fraction === null" class="pips" aria-hidden="true">
-        <span
-          v-for="t in run.tools.slice(-PIPS)"
-          :key="t.key"
-          class="pip"
-          :class="t.state"
-        />
-        <span v-if="run.tools.length > PIPS" class="more">+{{ run.tools.length - PIPS }}</span>
-      </span>
-      <span v-if="activity.running && counts" class="meter results" aria-hidden="true">
-        <span class="passed" :style="{ width: pct(counts.passed, counts.total) }" />
-        <span v-if="counts.skipped" :style="{ width: pct(counts.skipped, counts.total) }" />
-        <span class="failed" :style="{ width: pct(counts.failed, counts.total) }" />
-      </span>
-      <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
-      <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
-      <span v-else-if="activity.running" class="current truncate">{{ activity.current.progress || activity.current.target }}</span>
-      <span v-if="activity.unknown || outcomes.length" class="outcomes">
-        <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
-        <span v-for="outcome in outcomes" :key="outcome.kind" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
+      <span class="details">
+        <span class="summary" aria-live="polite" :title="summary">{{ headline }}</span>
+        <span v-if="activity.running && counts" class="meter results" aria-hidden="true">
+          <span class="passed" :style="{ width: pct(counts.passed, counts.total) }" />
+          <span v-if="counts.skipped" :style="{ width: pct(counts.skipped, counts.total) }" />
+          <span class="failed" :style="{ width: pct(counts.failed, counts.total) }" />
+        </span>
+        <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
+        <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
+        <span v-else-if="activity.running" class="current truncate">{{ activity.current.progress || activity.current.target }}</span>
+        <span v-if="reasoning || activity.unknown || outcomes.length" class="outcomes">
+          <span v-if="reasoning" class="badge">Reasoning</span>
+          <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
+          <span v-for="outcome in outcomes" :key="outcome.kind" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
+        </span>
       </span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
@@ -138,11 +130,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
             :class="{ 'current-match': match === item.index, batched: inBatch(i), 'batch-link': batched.has(i) }"
             :data-entry="item.index"
           >
-            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
             <ReceivedRow
               v-else-if="item.entry.kind === 'received'"
               :entry="item.entry"
-              :open-key="entryKey(session, 'received', item.index)"
+              :open-key="rowKey(item)"
               :highlighted="match === item.index"
               :occurrence="hit(item)"
             />
@@ -161,20 +153,21 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 
 <style scoped>
 .run {
-  --tone: var(--success);
+  --tone: var(--text-muted);
 }
 .run.mixed { --tone: var(--danger); }
 .run.unknown { --tone: var(--text-faint); }
 .run.running { --tone: var(--accent); }
 .line {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
   gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
   padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
-  font-size: var(--text-ui);
+  font-size: var(--text-sm);
   color: var(--text-muted);
   text-align: left;
   transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
@@ -185,7 +178,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .line:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .status {
   display: grid;
-  flex: none;
+  margin-top: max(0px, (1lh - 16px) / 2);
   place-items: center;
   width: 16px;
   height: 16px;
@@ -196,18 +189,19 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 }
 .status .spinner { width: 10px; height: 10px; }
 .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
-/* Keep the live phase intact; let the target or settled headline truncate before outcomes. */
+/* Only the labels wrap; status and disclosure stay beside the first line. */
+.details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+}
 .summary {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   color: var(--text);
   font-weight: 560;
-  white-space: nowrap;
-}
-.run.running .summary {
-  flex: none;
 }
 /* Work that went through is the quiet line between answers; work still running, failed or
    interrupted keeps the weight. */
@@ -215,34 +209,15 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   color: inherit;
   font-weight: 450;
 }
-.pips {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-}
-.pip {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--success) 75%, transparent);
-  animation: pop var(--dur-slow) var(--ease) both;
-}
-.pip.failed { background: var(--danger); }
-.pip.unknown { background: none; box-shadow: inset 0 0 0 1px var(--text-faint); }
-.pip.running { background: var(--accent); }
-.more { font-size: var(--text-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
-@keyframes pop { from { transform: scale(0); opacity: 0; } }
 .outcomes { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
 .badge {
-  flex: none;
+  overflow-wrap: anywhere;
   padding: 0 var(--space-xs-sm);
   border-radius: 999px;
   font-size: var(--text-xs);
   line-height: 17px;
   color: var(--text-muted);
   background: var(--hover);
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .badge.failed {
@@ -262,7 +237,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   font-variant-numeric: tabular-nums;
 }
 .current.failing { color: var(--danger); }
-/* A call that reports "8 of 12" gets a bar in place of the pips. */
+/* Show a bar only when the call reports measurable progress. */
 .meter {
   flex: none;
   width: 48px;
@@ -283,7 +258,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .meter .failed { background: var(--danger); }
 .meter:not(.results) span { background: var(--accent); }
 .chevron {
-  flex: none;
+  margin-top: max(0px, (1lh - 12px) / 2);
   color: var(--text-faint);
   opacity: 0.45;
   transition: opacity var(--dur-base) var(--ease), transform var(--dur-slow) var(--ease);
@@ -365,7 +340,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .expand-enter-from, .expand-leave-to { grid-template-rows: 0fr; opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .status .spinner { animation: none; }
-  .pip, .previews { animation: none; }
+  .previews { animation: none; }
   .expand-enter-active, .expand-leave-active { transition: none; }
 }
 </style>

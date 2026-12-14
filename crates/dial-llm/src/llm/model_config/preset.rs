@@ -17,8 +17,6 @@ pub struct ModelPreset {
     pub thinking: Option<crate::llm::profiles::ReasoningEffort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vision: Option<crate::config::vision::Config>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub laya_checkpoint: Option<String>,
     /// Portable scalar controls only; never model routes, credentials or machine paths.
     #[serde(
         default,
@@ -36,7 +34,6 @@ impl ModelPreset {
         "extended_context",
         "ui.tips",
         "memory.enabled",
-        "laya.enabled",
         "assistance.teacher_enabled",
         "improve.distill",
         "escalation.enabled",

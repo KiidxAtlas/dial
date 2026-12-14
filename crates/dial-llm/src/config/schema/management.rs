@@ -215,13 +215,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         "All improvement options including idle_minutes, require_ac_power, daily_compute_minutes and max_daily_usd."
     ),
     structured!(
-        "laya",
-        "Improvement",
-        "Configuration",
-        "Retired Laya configuration",
-        "Compatibility only; these settings do not control Omni. Use the Decision role."
-    ),
-    structured!(
         "shell",
         "Tools",
         "Configuration",
@@ -304,13 +297,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         "Configuration",
         "MCP server definitions",
         "Named stdio or HTTP servers, programs, arguments, env, OAuth and lifecycle options. Contents are masked; credentials stay private."
-    ),
-    structured!(
-        "mcp_settings",
-        "Tools",
-        "Configuration",
-        "MCP reserved switches",
-        "discover and project_approval are reserved: accepted in config but currently have no runtime effect."
     ),
     structured!(
         "lsp",

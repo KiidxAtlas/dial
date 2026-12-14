@@ -67,7 +67,7 @@ impl Agent<'_> {
                 && crate::llm::decision::selected(&self.auth_config)
                 && let Some(choice) = &self.last_auto_thinking
             {
-                ui.omni_activity(&format!("Thinking effort: {choice} · cached"));
+                ui.omni_activity(&format!("Thinking effort: {choice}"));
             }
             if turn.turn_effort.is_none()
                 && let Some(profile) = profile.as_mut()

@@ -195,15 +195,3 @@ fn feature_hints_follow_prerequisites_without_claiming_remote_health() {
     let hints: BTreeMap<_, _> = feature_readiness_hints(&config).into_iter().collect();
     assert!(hints["voice.tts.auto_speak"].starts_with("Unknown"));
 }
-
-#[test]
-fn retired_laya_settings_do_not_claim_service_health() {
-    let mut config = Config::default();
-    config.laya.checkpoint = Some("org/not-downloaded".into());
-    let hints: BTreeMap<_, _> = feature_readiness_hints(&config).into_iter().collect();
-    for path in ["laya.enabled", "laya.auto_start"] {
-        assert!(hints[path].starts_with("Retired"));
-        assert!(hints[path].contains("/roles"));
-        assert!(!hints[path].starts_with("Ready"));
-    }
-}

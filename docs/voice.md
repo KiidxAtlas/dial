@@ -12,6 +12,11 @@ separate toggles, so installing a backend does not turn on the microphone or aut
 
 ## Read answers aloud
 
+In Desktop, spoken updates appear as searchable messages alongside written replies. An exact
+matching speech receipt and message in the same turn share the first position. A longer answer
+doesn't replace an earlier spoken update. If playback fails, the requested text stays visible.
+Use **Read aloud** on a message to synthesize it again, or **Stop reading** during manual playback.
+
 - In `/settings` → **Voice** → **Spoken replies**, turn on `voice.tts.auto_speak` to hear each final agent answer. It is off by default and independent of microphone input. Answers longer than `voice.tts.auto_speak_max_chars` are cut short.
 - Press the speech key, Esc, or send a new prompt to stop a read-out in progress. Starting microphone capture stops playback so it is not transcribed as your speech.
 - In Desktop chat, the TTS speaker icon appears to the left of an agent message when it is queued to be read aloud. Silent replies do not get the icon.
@@ -133,15 +138,20 @@ or control standalone terminal or other independent Dial processes.
 ### Wake-word standby in Companion
 
 **Settings → Companion → Wake word** is off by default and applies to Companion on this
-computer. Enabling it arms Companion in the current project, even when another chat is open.
-Opening a project with the setting on also starts standby. The operating system’s microphone
-permission still applies. The composer microphone glows while Companion is listening; hover
+computer. Turning it on enables an installed local recognizer and opens the microphone in
+the current project, even when another chat is open. If a recognizer is missing, choose
+one in the setup prompt. Allow microphone access if your operating system asks. Wait for
+**Microphone on · Listening for “Hey Dial”** before speaking. Opening a project with the
+setting on also starts standby. The composer microphone glows while Companion is listening; hover
 to check its status. Use the Companion microphone to stop standby without changing the saved
 preference, or turn the setting off to stop all Companion wake-word capture immediately.
 
-A small floating voice indicator appears after a wake phrase, even when Desktop is in
-another app’s background. It shows **Listening** during the follow-up window, then the
-receiving chat or Identity and **Thinking**, **Working** or **Speaking**. Click to open
+Say **“Hey Dial”** and pause. The voice panel and floating indicator show **Listening**.
+As you speak, a local draft updates in place. Recognition speed depends on your machine;
+short requests may finish before a draft appears. Stop speaking to send the final transcript
+automatically. Drafts are not sent to the chat. The floating indicator also works while
+Desktop is in the background and shows the receiving chat or Identity and **Thinking**,
+**Working** or **Speaking**. Click to open
 the conversation. It disappears when finished; click **×** or press **Escape** in the main
 Dial window to hide it without stopping the task or microphone. Dial does not register a
 global Escape shortcut.
@@ -156,18 +166,20 @@ When you see **Wake word standby**, choose where your request goes:
   same breath when switching chats. A different title alone switches chats; wait for standby
   and use another wake phrase before speaking your request.
 
-Otherwise, speak in the same breath or within five seconds of the phrase, while **Listening for
-your request…** is shown. The longest matching name wins. For equal names, built-in phrases
+Otherwise, speak in the same breath or start within five seconds after **Listening for
+your request…** appears. You can pause briefly after the first words of your request.
+The indicator stays on while Dial finishes recognizing a request that started in time.
+The longest matching name wins. For equal names, built-in phrases
 take priority, then Identities, then Companion titles. Duplicate names within a category are
 ambiguous. Standby ignores other speech and does not accept triggers during Dial’s spoken
 playback or its echo tail. Update older engines to use wake routing.
 
-For a faster standalone **“Hey Dial”**, preview `/setup hey-dial`, then confirm with
-`/setup hey-dial yes` and restart standby. This downloads a checksum-verified CPU model
-and runtime (about 40–47 MB), without enabling the microphone. Standby keeps the detector
-warm and checks incoming speech locally. Pause after “Hey Dial” to open the follow-up
-window without starting Whisper. Longer requests, named addresses and uncertain matches
-still use local transcription, as does standby without the detector.
+Enabling wake-word standby automatically prepares the fast **“Hey Dial”** detector on
+supported platforms. The first use downloads a checksum-verified CPU model and runtime
+(about 40–47 MB) in the background. No setup command or restart is needed. Until it is
+ready, or if the download fails, standby still works with the local speech recognizer.
+The detector runs locally; longer requests, named addresses and uncertain matches still
+use local transcription.
 
 Wake-word standby requires a working **whisper.cpp** or **MLX Whisper** recognizer and
 **Dictation** enabled in **Settings → Voice**. If standby doesn't start, click the Companion
@@ -273,6 +285,9 @@ Protocol clients (not the TUI) run hands-free sessions over the RPC control chan
 
 - `live_start` (optional `voice` and `instructions`) starts a session, replacing any previous one; `[voice.live]` supplies the defaults. With `listen: true` (needs `voice.stt.enabled`) the engine opens one session microphone and keeps it open until `live_mute` with `microphone: false`, `live_stop`, another `live_start`, or shutdown. It hears, endpoints and transcribes every utterance and runs each as a turn, in order: at once when the engine is idle and nothing is being read aloud, otherwise after the running turn and playback end. `client_context` and `identity_context` passed to `live_start` are used for those turns unless updated. The response's `listening` says whether the microphone opened. Clients must not send `live_listen` in this mode; it is refused while the microphone is open. `barge_in_events` is accepted and ignored.
   Set `muted: true` on `live_start` to keep replies silent from the start without closing the microphone.
+  With `wake_word: true`, `live_wake_preview` replaces the draft for the active follow-up
+  (`utterance_id`, `text`). Clear on empty text, wake close or session change. Never turn
+  a preview into a prompt: only the final transcript goes through wake routing.
 - `live_identity` replaces `identity_context` for subsequent turns from the session microphone, including queued utterances that have not started a turn. Pass `{"identity_context":null}` to clear it. It does not restart capture or change a turn already admitted. Clients can check `ready.methods` for support.
 - `live_mute` takes `muted`, `microphone`, or both. `muted` silences spoken replies and stops one being read; the microphone keeps listening. In a Desktop chat or Companion conversation, `muted` changes the session's speaker switch even without an active microphone session. `microphone: false` closes the session microphone (speech already heard is still transcribed and stays queued); `microphone: true` reopens it. The response reports `muted` and `listening`.
 - `live_stop` ends the session: it closes the microphone, discards speech not yet sent, and stops queued or playing audio. It does not abort a turn that has already started or stop any delegated sessions. `abort` stops the running turn and its audio but leaves the session microphone open.

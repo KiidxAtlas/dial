@@ -13,6 +13,42 @@ fn profile() -> ModelProfile {
 }
 
 #[test]
+fn decision_advice_seeds_auto_effort_once_for_an_explicit_role() {
+    let server = llm::fake::serve(vec![llm::fake::json(
+        200,
+        &json!({"answers":{"choice":{"choice":"medium"}}}),
+    )]);
+    let overlay = format!(
+        "thinking_auto=true\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{}'",
+        server.url
+    );
+    with_agent(&overlay, |agent| {
+        let prompt = "Investigate parser failures";
+        agent
+            .session
+            .set_control_state(json!({"current_instruction":prompt}))
+            .unwrap();
+        let mut backend = agent.backend.take().unwrap();
+        let mut turn = agent
+            .begin_turn(&mut backend, &[], 10, prompt, &mut NullUi)
+            .unwrap();
+        agent.resolve_turn_effort(&mut turn, Some(&profile()));
+        assert_eq!(turn.turn_effort, Some(ReasoningEffort::Medium));
+        assert_eq!(
+            crate::judgment::cached_turn_thinking(
+                &agent.auth_config,
+                &agent.config.user_dir,
+                prompt
+            )
+            .as_deref(),
+            Some("medium")
+        );
+        agent.backend = Some(backend);
+    });
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
 fn auto_thinking_miss_never_contacts_the_judge() {
     let reply = json!({"choices":[{"message":{"role":"assistant","content":"{\"choice\":\"medium\"}"},"finish_reason":"stop"}]});
     let server = llm::fake::serve(vec![llm::fake::json(200, &reply)]);

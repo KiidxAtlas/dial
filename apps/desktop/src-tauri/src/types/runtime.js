@@ -102,6 +102,128 @@
   };
   window.dial = dial;
 
+  // Opt-in HTML bindings. Keep real DOM nodes across snapshots so edits retain focus.
+  function bindPage() {
+    const templates = [...document.querySelectorAll('template[dial-items]')];
+    const settings = [...document.querySelectorAll('input[dial-state], textarea[dial-state], select[dial-state]')];
+    const forms = [...document.querySelectorAll('form[dial-add]')];
+    if (!templates.length && !settings.length && !forms.length) return;
+
+    const pending = new WeakSet();
+    const errors = new WeakMap();
+    async function save(el, write, rollback) {
+      if (pending.has(el)) return;
+      pending.add(el);
+      errors.get(el)?.remove();
+      el.setAttribute('aria-busy', 'true');
+      try {
+        await write();
+      } catch (error) {
+        rollback?.();
+        console.error(error);
+        const message = document.createElement('span');
+        message.setAttribute('role', 'alert');
+        message.textContent = error.message;
+        el.after(message);
+        errors.set(el, message);
+      } finally {
+        pending.delete(el);
+        el.removeAttribute('aria-busy');
+      }
+    }
+
+    function bindControl(el, write) {
+      const checkbox = el.type === 'checkbox';
+      const read = () => checkbox ? el.checked : el.value;
+      const initial = read();
+      const display = value => {
+        if (checkbox) el.checked = Boolean(value);
+        else el.value = value ?? '';
+      };
+      let last = initial;
+      el.addEventListener('change', () => {
+        const value = read();
+        el.disabled = true;
+        save(el, () => write(value), () => display(last)).finally(() => { el.disabled = false; });
+      });
+      return value => {
+        last = value ?? initial;
+        if (el !== document.activeElement || checkbox || el.localName === 'select') display(last);
+      };
+    }
+
+    for (const el of settings) {
+      const key = el.getAttribute('dial-state');
+      const refresh = bindControl(el, value => call('setStateKey', { key, value }));
+      dial.onChange(({ state }) => refresh(Object.hasOwn(state, key) ? state[key] : undefined));
+    }
+    for (const form of forms) {
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const fields = Object.fromEntries(new FormData(form));
+        save(form, async () => {
+          await dial.add(fields);
+          const current = Object.fromEntries(new FormData(form));
+          if (JSON.stringify(current) === JSON.stringify(fields)) HTMLFormElement.prototype.reset.call(form);
+        });
+      });
+    }
+
+    function row(template, id) {
+      const root = template.content.firstElementChild.cloneNode(true);
+      const updates = [];
+      for (const el of [root, ...root.querySelectorAll('[dial-field], [dial-done], [dial-remove]')]) {
+        if (el.hasAttribute('dial-done')) {
+          const refresh = bindControl(el, done => dial.update(id, { done }));
+          updates.push(item => refresh(item.done));
+        } else if (el.hasAttribute('dial-remove')) {
+          el.addEventListener('click', event => {
+            event.preventDefault();
+            save(el, () => dial.remove(id));
+          });
+        } else if (el.hasAttribute('dial-field')) {
+          const key = el.getAttribute('dial-field');
+          const refresh = el.matches('input, textarea, select')
+            ? bindControl(el, value => dial.update(id, { fields: { [key]: value } }))
+            : value => {
+              if (el.localName === 'img') {
+                const src = dial.image(value);
+                if (src) el.src = src;
+                else el.removeAttribute('src');
+              } else el.textContent = Array.isArray(value) ? value.join(', ') : value ?? '';
+            };
+          updates.push(item => refresh(item.fields[key]));
+        }
+      }
+      return { root, refresh: item => updates.forEach(update => update(item)) };
+    }
+
+    for (const template of templates) {
+      if (template.content.childElementCount !== 1) {
+        console.error('Use one root element inside <template dial-items>');
+        continue;
+      }
+      let rows = new Map();
+      dial.onChange(({ items }) => {
+        const next = new Map();
+        for (const item of items) {
+          const entry = rows.get(item.id) ?? row(template, item.id);
+          entry.refresh(item);
+          next.set(item.id, entry);
+        }
+        for (const [id, entry] of rows) if (!next.has(id)) entry.root.remove();
+        let anchor = template;
+        for (const { root } of next.values()) {
+          if (anchor.nextSibling !== root) anchor.after(root);
+          anchor = root;
+        }
+        rows = next;
+      });
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindPage);
+  else bindPage();
+
   // Links leave the sandbox through the host, in the user's browser.
   document.addEventListener("click", (event) => {
     const link = event.target instanceof Element && event.target.closest("a[href]");

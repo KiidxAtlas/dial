@@ -3,12 +3,16 @@ import { computed } from "vue";
 import { engine, repairDesktopMicrophone } from "../bridge";
 import type { VoiceView } from "../types";
 import Icon from "./Icon.vue";
+import WakePreview from "./WakePreview.vue";
 
 const props = defineProps<{ voice: VoiceView; turnRunning: boolean }>();
 const emit = defineEmits<{ edit: [text: string] }>();
+// Background Companion capture is visible, but this tab doesn't own its controls or words.
+const background = computed(() => props.voice.phase === "off" && props.voice.companionWake === "active");
+const followingUp = computed(() => background.value || props.voice.wakeActive);
 
 /** Dial is working on what it heard, so a misheard request can still be stopped. */
-const misheardChance = computed(() => props.voice.phase === "thinking" && props.turnRunning && !!props.voice.heard);
+const misheardChance = computed(() => !followingUp.value && props.voice.phase === "thinking" && props.turnRunning && !!props.voice.heard);
 
 function editHeard() {
   const text = props.voice.heard;
@@ -21,6 +25,7 @@ const wakeStandby = computed(() => !!props.voice.wakeWord && props.voice.listeni
 const wakeStatus = computed(() => wakeStandby.value ? "Wake word standby · say “Hey Dial”" : "Listening for your request…");
 
 const status = computed(() => {
+  if (followingUp.value) return wakeStatus.value;
   switch (props.voice.phase) {
     case "starting": return "Starting voice…";
     case "listening": return props.voice.wakeWord ? wakeStatus.value : props.voice.hearing ? "Hearing you…" : "Listening…";
@@ -47,7 +52,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
 </script>
 
 <template>
-  <section class="voice" :class="[voice.phase, { 'wake-standby': wakeStandby }]" :style="{ '--level': voice.level / 100 }" aria-label="Voice mode" aria-live="polite">
+  <section class="voice" :class="[followingUp ? 'listening' : voice.phase, { 'wake-standby': wakeStandby }]" :style="{ '--level': voice.level / 100 }" aria-label="Voice mode" aria-live="polite">
     <button
       class="orb"
       :disabled="!action"
@@ -58,11 +63,13 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
       <span class="halo" aria-hidden="true" />
       <span class="ring" />
       <span class="bars" aria-hidden="true"><i /><i /><i /><i /></span>
-      <Icon v-if="voice.phase === 'listening' || voice.phase === 'paused' || voice.phase === 'starting'" name="mic" :size="20" />
+      <Icon v-if="followingUp || voice.phase === 'listening' || voice.phase === 'paused' || voice.phase === 'starting'" name="mic" :size="20" />
     </button>
     <div class="text">
       <div class="status" :class="{ problem: voice.phase === 'paused' && voice.problem }">{{ status }}</div>
-      <div v-if="voice.queued.length" class="heard queued truncate" :title="queuedText">
+      <WakePreview v-if="voice.wakeActive && voice.wakePreview" class="heard" :text="voice.wakePreview" />
+      <div v-else-if="followingUp" class="heard hint">Dial sends your request when you finish speaking.</div>
+      <div v-else-if="voice.queued.length" class="heard queued truncate" :title="queuedText">
         Queued{{ voice.queued.length > 1 ? ` (${voice.queued.length})` : "" }}: {{ queuedText }} · sent in order when Dial is free
       </div>
       <div v-else-if="voice.heard" class="heard truncate" :title="voice.heard">“{{ voice.heard }}”</div>
@@ -74,7 +81,7 @@ const needsSetup = computed(() => props.voice.phase === "paused" && !!props.voic
       <button class="btn btn-secondary" title="Stop this request; tap the orb to talk again" @click="engine.voiceCancel()">Cancel</button>
       <button class="btn btn-secondary" title="Stop this request and fix the text in the message box" @click="editHeard">Edit</button>
     </div>
-    <button class="end" title="End voice mode" aria-label="End voice mode" @click="engine.voiceStop()">
+    <button v-if="!background" class="end" title="End voice mode" aria-label="End voice mode" @click="engine.voiceStop()">
       <Icon name="cross" :size="15" />
     </button>
   </section>

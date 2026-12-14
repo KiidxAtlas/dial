@@ -386,7 +386,13 @@ impl Voice {
 
 // Project the engine's wake gate, not ordinary audio activity in the room.
 fn wake_status(voice: &crate::voice::Voice) -> &'static str {
-    if voice.wake_standby() {
+    if !voice.listening {
+        if voice.problem.is_some() {
+            "Microphone unavailable"
+        } else {
+            "Waiting for microphone…"
+        }
+    } else if voice.wake_standby() {
         "Wake word standby · say “Hey Dial”"
     } else {
         "Listening for your request…"
@@ -822,6 +828,9 @@ impl Live {
         }
     }
 }
+
+#[cfg(test)]
+mod wake_tests;
 
 #[cfg(test)]
 mod tests {

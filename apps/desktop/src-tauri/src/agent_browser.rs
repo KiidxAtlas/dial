@@ -125,9 +125,9 @@ missing, explain what is needed. Never download a guest or launch the app on the
 fallback. Ordinary non-GUI build and test commands are unchanged. The types_* tools keep the \
 user's Types: things they keep (recipes, cities, books, scores) that Dial Desktop opens as small \
 web apps you build for them: a cookbook, a live weather app, a bookshelf, a game. When the user \
-wants to keep something the conversation produced, check types_list and save it with \
-types_add_item, or offer types_create for a fitting new Type. Read types_guide before building \
-an app, and look at every change with types_screenshot and types_run. The desktop_* tools are \
+wants to keep something, use types_add_item (types_list if the target is unknown), or offer \
+types_create with fields for a built-in app. Only for custom HTML use types_guide as needed, \
+check visuals with types_screenshot and changed interactions with types_run. The desktop_* tools are \
 Dial Desktop itself: desktop_view shows what the window shows (add screenshot for a picture), \
 desktop_commands lists every palette action (sessions, panels, settings pages, theme, zoom, \
 projects) and desktop_run runs one; desktop_settings reads Dial's settings and \

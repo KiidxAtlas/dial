@@ -322,6 +322,13 @@ function onKey(event: KeyboardEvent) {
   const command = commandKey(event, mac);
   const plain = command && !event.shiftKey && !event.altKey;
   const key = event.key.toLowerCase();
+  // Native Select All can stall the webview by selecting every mounted transcript row.
+  // Leave fields, terminals and shortcuts already handled by the sidebar alone.
+  if (key === "a" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+      !event.defaultPrevented && !event.isComposing && !typingIn(event.target)) {
+    event.preventDefault();
+    return;
+  }
   // A modal palette owns navigation; only its own toggle/mode shortcuts belong to the window.
   if (ui.paletteOpen && !(plain && (key === "k" || key === "p"))) return;
   if (plain && /^Digit[1-9]$/.test(event.code)) {

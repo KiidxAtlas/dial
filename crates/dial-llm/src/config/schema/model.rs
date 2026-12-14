@@ -101,7 +101,16 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Requests",
         "Auto thinking",
-        "Reuse a fresh matching cached reasoning choice, clamped to the model's supported efforts. Otherwise keep the model default. No separate model request is made.",
+        "Reuse a fresh matching reasoning choice, clamped to the model's supported efforts. On a cache miss, ask only if decision advice is enabled and the decision role is assigned. Otherwise keep the model default.",
+        Kind::Bool,
+    ),
+    field!(
+        "decision_advice",
+        decision_advice,
+        MO,
+        "Requests",
+        "Decision advice",
+        "On by default when a decision model is assigned. Sends task data to that provider for live auto thinking and advice on retrieval, failures, escalation, workers, context and verification. This can add latency and cost. No advice requests are made without an explicit assignment.",
         Kind::Bool,
     ),
     field!(
@@ -284,58 +293,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         "Cache source outlines and reusable architectural findings per project across sessions. Refresh changed sources and retrieve only relevant bounded context each turn. Stored outside the project; disabled in sealed evaluations.",
         Kind::Bool,
         true
-    ),
-    field!(
-        "laya.enabled",
-        laya.enabled,
-        MO,
-        "Laya",
-        "Decision advice",
-        "Retired. Select d1-Omni-2B under Roles → Decision for local retrieval advice.",
-        Kind::Bool,
-        true
-    ),
-    field!(
-        "laya.auto_start",
-        laya.auto_start,
-        MO,
-        "Laya",
-        "Start managed service",
-        "Retired. Start the Omni service explicitly with dial omni start.",
-        Kind::Bool,
-        true
-    ),
-    field!(
-        "laya.endpoint",
-        laya.endpoint,
-        MO,
-        "Laya",
-        "Local service",
-        "Retired. Omni uses the loopback URL of the Decision role instead.",
-        Kind::Text,
-        true
-    ),
-    field!(
-        "laya.timeout_secs",
-        laya.timeout_secs,
-        MO,
-        "Laya",
-        "Request timeout (s)",
-        "Retired. Does not control Omni timeouts.",
-        Kind::Int {
-            min: 0,
-            max: 86400,
-            step: 1
-        },
-        true
-    ),
-    def!(
-        "laya.checkpoint",
-        MO,
-        "Laya",
-        "Decision checkpoint",
-        "Retired. Legacy checkpoints are not loaded by Omni.",
-        Kind::Text
     ),
     field!(
         "codebase.synthesize_architecture",

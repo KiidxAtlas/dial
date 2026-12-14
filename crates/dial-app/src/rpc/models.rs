@@ -690,6 +690,9 @@ pub(super) fn set_role_model_for_scan(
     } else {
         Scope::Global
     };
+    config
+        .prepare_picker_save(&mut selection, &choice.role, scope)
+        .map_err(|e| coded(ErrorCode::Refused, e))?;
     crate::cli::config_models::set_setting(
         layout,
         &toml::Table::new(),

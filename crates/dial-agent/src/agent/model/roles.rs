@@ -2,6 +2,53 @@
 
 use crate::agent::*;
 
+impl Agent<'_> {
+    /// Unlike judged rules, optional advice must never inherit small or main.
+    pub(in crate::agent) fn decision_advice(
+        &self,
+        question: &crate::judgment::Question<'_>,
+    ) -> Option<String> {
+        self.bounded_advice(question.context, |config, cancel| {
+            crate::judgment::advice(config, question, &self.usage_scope, cancel)
+        })
+    }
+
+    pub(in crate::agent) fn bounded_advice(
+        &self,
+        context: &str,
+        ask: impl FnOnce(&Config, Arc<AtomicBool>) -> Result<crate::judgment::Judgment>,
+    ) -> Option<String> {
+        if !self.config.decision_advice
+            || self.hermetic
+            || self.interrupt.load(Ordering::SeqCst)
+            || self.auth_config.role_selection("decision").is_none()
+            || !crate::judgment::eligible_context(context)
+        {
+            return None;
+        }
+        let mut config = self.auth_config.clone();
+        config.worker_timeout_secs = config.worker_timeout_secs.clamp(1, 2);
+        let started = Instant::now();
+        let result = with_request_deadline(
+            self.interrupt.clone(),
+            Duration::from_secs(config.worker_timeout_secs),
+            |cancel| ask(&config, cancel),
+        )
+        .ok();
+        let _ = self.record(
+            self.cur_step,
+            "decision_advice",
+            json!({
+                "elapsed_ms": started.elapsed().as_millis(),
+                "choice": result.as_ref().map(|r| &r.choice),
+                "cached": result.as_ref().map(|r| r.cached),
+                "cost_usd": result.as_ref().and_then(|r| r.cost_usd),
+            }),
+        );
+        result.map(|r| r.choice)
+    }
+}
+
 /// One auxiliary role request: the role, its usage purpose, the prepared chat, and its budget.
 #[derive(Clone, Copy)]
 pub(in crate::agent) struct RoleChatCall<'a> {

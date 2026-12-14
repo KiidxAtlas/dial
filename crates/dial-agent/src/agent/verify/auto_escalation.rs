@@ -17,10 +17,38 @@ const MAX_GOAL_BYTES: usize = 2000;
 pub(in crate::agent) struct AutoEscalation {
     failed_rounds: u32,
     fired: u32,
+    triaged: bool,
     ledger: VecDeque<String>,
 }
 
 impl AutoEscalation {
+    fn threshold(&self, settings: &EscalationConfig, role_configured: bool) -> Option<u32> {
+        (settings.enabled
+            && role_configured
+            && settings.auto_after_failed_rounds > 0
+            && self.fired < settings.max_auto_per_turn)
+            .then_some(settings.auto_after_failed_rounds)
+    }
+
+    /// Offer one classification per turn, at the first eligible consultation or, without
+    /// automatic coaching, on the second consecutive failure. Never send ledger text.
+    pub(in crate::agent) fn triage(
+        &mut self,
+        settings: &EscalationConfig,
+        role_configured: bool,
+    ) -> Option<FailureTriage> {
+        let threshold = self.threshold(settings, role_configured);
+        let rounds = self.failed_rounds.saturating_add(1);
+        if self.triaged || rounds < threshold.unwrap_or(2) {
+            return None;
+        }
+        self.triaged = true;
+        Some(FailureTriage {
+            rounds,
+            coach_due: threshold.is_some(),
+        })
+    }
+
     /// Records one round outcome and returns true when the coach role should be consulted now.
     /// Successful rounds reset the streak. Each attempt, including one that fails routing,
     /// consumes the per-turn allowance, so a deterministic refusal cannot repeat every round.
@@ -35,10 +63,9 @@ impl AutoEscalation {
             return false;
         }
         self.failed_rounds = self.failed_rounds.saturating_add(1);
-        let active = settings.enabled && role_configured && settings.auto_after_failed_rounds > 0;
-        if !active
-            || self.fired >= settings.max_auto_per_turn
-            || self.failed_rounds < settings.auto_after_failed_rounds
+        if self
+            .threshold(settings, role_configured)
+            .is_none_or(|threshold| self.failed_rounds < threshold)
         {
             return false;
         }
@@ -64,6 +91,53 @@ impl AutoEscalation {
             "evidence": self.ledger.iter().cloned().collect::<Vec<String>>(),
             "rejected_hypotheses": Vec::<String>::new(),
         })
+    }
+}
+
+pub(in crate::agent) struct FailureTriage {
+    rounds: u32,
+    coach_due: bool,
+}
+
+impl FailureTriage {
+    /// A local recommendation can defer a consultation by one round; it cannot request
+    /// extra consultations, change verification state or supply free-form instructions.
+    pub(in crate::agent) fn local_hint(
+        &self,
+        contract: bool,
+        edit: bool,
+        check: bool,
+        execution: bool,
+        decide: impl FnOnce(&crate::judgment::Question<'_>) -> Option<String>,
+    ) -> Option<&'static str> {
+        let context = json!({
+            "failed_rounds": self.rounds, "coach_due": self.coach_due,
+            "contract_failure": contract, "edit_failure": edit,
+            "check_failure": check, "execution_failure": execution,
+        });
+        let choice = decide(&crate::judgment::Question {
+            question: "Which failure recovery is supported by this round's signals?",
+            choices: &["contract", "target", "verification", "default"],
+            criteria: &[
+                "A local tool argument correction is apparent.",
+                "A failed edit or operation warrants inspecting the target locally.",
+                "A failed check warrants isolating a local reproduction.",
+                "Unclear or no clear local correction: consult the coach if due, otherwise retain normal recovery.",
+            ],
+            context: &context.to_string(),
+        })?;
+        match choice.as_str() {
+            "contract" if contract => {
+                Some("Compare the rejected arguments with the offered tool schema before retrying.")
+            }
+            "target" if edit || execution => Some(
+                "Check the current target and prerequisites against the diagnostic before retrying.",
+            ),
+            "verification" if check => Some(
+                "Isolate the failing check and reproduce it before changing the implementation.",
+            ),
+            _ => None,
+        }
     }
 }
 

@@ -208,7 +208,7 @@ pub fn single_call_reasons(
     profile: Option<&Value>,
     stats: &Stats,
 ) -> Vec<&'static str> {
-    if !config.reliability.enabled || !config.reliability.measured_interfaces {
+    if !config.reliability.enabled {
         return Vec::new();
     }
     let mut reasons = Vec::new();
@@ -221,7 +221,7 @@ pub fn single_call_reasons(
     if stats.consecutive_contract_failures >= 2 {
         reasons.push("contract_recovery");
     }
-    if profile.is_some_and(|p| !batch_permitted(p)) {
+    if config.reliability.measured_interfaces && profile.is_some_and(|p| !batch_permitted(p)) {
         reasons.push("saved_reliability_record");
     }
     reasons

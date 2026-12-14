@@ -68,7 +68,8 @@ impl Shell {
                     .filter(|entry| entry.available && entry.supports_chat())
                     .map(|entry| entry.selection.clone()).collect::<Vec<_>>();
                 match next_favorite(&effective, &favorites, &available) {
-                    Some(selection) => {
+                    Some(mut selection) => {
+                        effective.prepare_picker_save(&mut selection, "main", self.scope)?;
                         let changes = selection_changes(&effective, &selection, "main")?;
                         // Keep the explicit main-role persistence used by the idle command.
                         let result = app.save_settings(self.scope, &changes, Some("main"))

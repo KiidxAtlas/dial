@@ -766,7 +766,7 @@ impl Agent<'_> {
         if let Some(notice) =
             crate::agent::behavior::failure_guidance::directory_request_unavailable(
                 &output,
-                !self.hermetic && ui.interactive_input(),
+                !self.hermetic && (self.approval() == Approval::Auto || ui.interactive_input()),
             )
         {
             output.text.push_str(&notice);

@@ -13,7 +13,7 @@ fn valid_declaration_gets_the_default_timeout() {
     let specs = parse_specs(&json!([valid_tool()])).unwrap();
     assert_eq!(specs.len(), 1);
     assert_eq!(specs[0].name, "lookup_ticket");
-    assert_eq!(specs[0].timeout, Duration::from_millis(DEFAULT_TIMEOUT_MS));
+    assert_eq!(specs[0].timeout_ms, Some(DEFAULT_TIMEOUT_MS));
 }
 
 #[test]

@@ -237,15 +237,12 @@ fn request(
             let native = message["dial_provider_content"]
                 .as_array()
                 .and_then(|items| {
-                    items
-                        .iter()
-                        .find(|item| item["type"] == "dial_bedrock_content")
+                    items.iter().find(|item| {
+                        item["type"] == "dial_bedrock_content"
+                            && item["scope"].as_str() == Some(replay_scope)
+                    })
                 });
             if let Some(native) = native {
-                ensure!(
-                    native["scope"].as_str() == Some(replay_scope),
-                    "Bedrock native content belongs to another model/account/endpoint; start a clean chat"
-                );
                 blocks = native["blocks"]
                     .as_array()
                     .context("invalid Bedrock replay blocks")?

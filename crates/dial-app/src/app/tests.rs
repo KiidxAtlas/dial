@@ -98,7 +98,6 @@ fn coherent_runtime_coding_does_not_open_or_schedule_learning() {
     saved.training.enabled = true;
     saved.assistance.teacher_enabled = true;
     saved.codebase.synthesize_architecture = true;
-    saved.laya.enabled = true;
     let path = saved.state_dir.join("state.sqlite3");
     let app = App::new(
         layout,
@@ -115,7 +114,7 @@ fn coherent_runtime_coding_does_not_open_or_schedule_learning() {
         "Coding must not create the learning database"
     );
     assert!(!app.config.improve.enabled && !app.config.improve.background);
-    assert!(!app.config.training.enabled && !app.config.laya.enabled);
+    assert!(!app.config.training.enabled);
     assert!(!app.config.assistance.teacher_enabled && !app.config.codebase.synthesize_architecture);
     assert!(
         saved.improve.enabled && saved.training.enabled,

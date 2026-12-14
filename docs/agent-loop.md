@@ -396,9 +396,7 @@ hermetic offers retain their meaning. Routing does not itself call a model or ex
 With `thinking = "auto"`, Dial looks for a fresh matching cached effort judgment only once per
 turn, when an effective request profile first declares selectable reasoning efforts. A supported
 fallback can trigger the lookup; later steps and repair rounds reuse the result, including a miss.
-On a miss, Dial leaves the effective model's default effort in place. Automatic effort does not
-call a provider or run background inference. External-thinking and hermetic turns skip
-the lookup. This is not a matched live-model latency or quality benchmark.
+On a miss, Dial keeps the model default unless [live decision advice](model-routing.md#optional-live-decision-advice) is enabled with an explicit decision role. Then the first eligible request may obtain and cache an effort choice. External-thinking and hermetic turns skip the lookup. There is no background inference.
 
 Streaming accounting retains the latest provider-reported counters from each failed/retried
 attempt, without adding cumulative snapshots together or counting the accepted final reply twice.

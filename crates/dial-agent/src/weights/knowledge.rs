@@ -67,6 +67,44 @@ fn mapping_timeout_secs(configured: u64) -> u64 {
     }
 }
 
+fn checkpoint_fingerprint(dir: &std::path::Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if !dir.is_dir() {
+        return None;
+    }
+    let config_bytes = std::fs::read(dir.join("config.json")).ok()?;
+    if config_bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"config.json\0");
+    hasher.update((config_bytes.len() as u64).to_le_bytes());
+    hasher.update(&config_bytes);
+    let mut shards: Vec<(String, u64, u128)> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".safetensors") {
+            continue;
+        }
+        let meta = entry.metadata().ok()?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        shards.push((name, meta.len(), mtime));
+    }
+    shards.sort();
+    for (name, len, mtime) in shards {
+        hasher.update(name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(len.to_le_bytes());
+        hasher.update(mtime.to_le_bytes());
+    }
+    Some(crate::hex(&hasher.finalize()))
+}
+
 fn update(
     config: &Config,
     observation: Option<Observation<'_>>,
@@ -80,39 +118,51 @@ fn update(
     } else {
         Value::Null
     };
-    // Header mapping needs no MLX imports or model load. Never provision a Python runtime here,
-    // and bound its latency independently of training/inference worker budgets.
-    ensure!(
-        config.python.is_file(),
-        "model knowledge requires the installed Python worker runtime"
-    );
-    let mut worker_config = config.clone();
-    worker_config.worker_timeout_secs = mapping_timeout_secs(config.worker_timeout_secs);
-    let response = worker::call_controlled(
-        &worker_config,
-        &json!({"op": "weights_map", "model": model, "known_model_id": known}),
-        Some(cancel),
-    )?;
-    if let Some(error) = response["error"].as_str() {
-        bail!("model knowledge map: {error}");
-    }
-    let atlas = if response["unchanged"] == true {
-        ensure!(
-            known.is_string() && response["model_id"] == known,
-            "invalid cached model map identity"
-        );
+    let fingerprint = checkpoint_fingerprint(&model);
+    let atlas = if observation.is_some()
+        && known.is_string()
+        && fingerprint.is_some()
+        && previous["checkpoint_fingerprint"].as_str() == fingerprint.as_deref()
+    {
         previous["atlas"].clone()
     } else {
+        // Header mapping needs no MLX imports or model load. Never provision a Python runtime here,
+        // and bound its latency independently of training/inference worker budgets.
         ensure!(
-            response["op"] == "map"
-                && response["model_id"].is_string()
-                && response["knowledge"].is_object()
-                && response["tensors"].is_array(),
-            "worker returned an incomplete model knowledge map"
+            config.python.is_file(),
+            "model knowledge requires the installed Python worker runtime"
         );
-        bounded(response)
+        let mut worker_config = config.clone();
+        worker_config.worker_timeout_secs = mapping_timeout_secs(config.worker_timeout_secs);
+        let response = worker::call_controlled(
+            &worker_config,
+            &json!({"op": "weights_map", "model": model, "known_model_id": known}),
+            Some(cancel),
+        )?;
+        if let Some(error) = response["error"].as_str() {
+            bail!("model knowledge map: {error}");
+        }
+        if response["unchanged"] == true {
+            ensure!(
+                known.is_string() && response["model_id"] == known,
+                "invalid cached model map identity"
+            );
+            previous["atlas"].clone()
+        } else {
+            ensure!(
+                response["op"] == "map"
+                    && response["model_id"].is_string()
+                    && response["knowledge"].is_object()
+                    && response["tensors"].is_array(),
+                "worker returned an incomplete model knowledge map"
+            );
+            bounded(response)
+        }
     };
-    let value = merge(config, previous, atlas, observation);
+    let mut value = merge(config, previous, atlas, observation);
+    if let Some(fp) = fingerprint {
+        value["checkpoint_fingerprint"] = json!(fp);
+    }
     write_private(
         &directory(config).join("knowledge.json"),
         &serde_json::to_vec(&value)?,

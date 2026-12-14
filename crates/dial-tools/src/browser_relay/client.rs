@@ -138,6 +138,9 @@ pub fn resolve(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     let address = parse_relay_url(relay_url)?;
+    // Always ensure the unpacked Chrome extension directory is extracted on disk so the user
+    // never has to run `dial browser-relay install` separately before loading it in Chrome.
+    let extracted_dir = super::install::install(user_dir, address.port).ok();
     let token = super::load_or_create_token(user_dir).map_err(|error| {
         format!(
             "cannot read or create the browser relay token in {}: {error}",
@@ -175,8 +178,17 @@ pub fn resolve(
                     return Err("waiting for the browser extension was cancelled".to_owned());
                 }
                 if Instant::now() >= deadline {
+                    let folder_note = extracted_dir
+                        .as_ref()
+                        .map(|dir| {
+                            format!(
+                                " Extension folder ready at {} (load unpacked in chrome://extensions).",
+                                dir.display()
+                            )
+                        })
+                        .unwrap_or_default();
                     return Err(format!(
-                        "{reason}. Waited {} seconds for the extension.",
+                        "{reason}. Waited {} seconds for the extension.{folder_note}",
                         WAIT_LIMIT.as_secs()
                     ));
                 }

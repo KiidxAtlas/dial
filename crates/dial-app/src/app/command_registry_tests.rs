@@ -429,10 +429,7 @@ fn one_table_preserves_the_legacy_command_contract() {
             "ask a read-only consultant about a recorded session or worker",
         ),
         ("laya", "migrate retired Laya decisions to local Omni"),
-        (
-            "shake",
-            "drop heavy content (tool results, images, reasoning) from context",
-        ),
+        ("shake", "elide archived tool results from context"),
         (
             "goal",
             "set or manage an ongoing objective for this session",

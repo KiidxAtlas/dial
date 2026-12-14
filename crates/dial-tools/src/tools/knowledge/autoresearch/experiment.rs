@@ -6,8 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::AtomicBool,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Default timeout for sandboxed autoresearch benchmark commands.
+pub const BENCHMARK_TIMEOUT: Duration = Duration::from_secs(600);
+const BENCHMARK_OUTPUT_CAP: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Experiment {
@@ -105,6 +110,10 @@ fn best_ref(name: &str) -> String {
     format!("autoresearch/{}-best", slug(name))
 }
 pub fn parse_metric(output: &str, key: &str) -> Option<f64> {
+    let regex = regex::RegexBuilder::new(key)
+        .size_limit(1 << 20)
+        .build()
+        .ok();
     for line in output.lines().rev() {
         let value = line.strip_prefix("ASI ").unwrap_or(line);
         if let Some((k, v)) = value.split_once('=')
@@ -121,6 +130,30 @@ pub fn parse_metric(output: &str, key: &str) -> Option<f64> {
                 .filter(|n| n.is_finite())
         {
             return Some(n);
+        }
+        if let Some(re) = &regex
+            && let Some(caps) = re.captures(value)
+        {
+            let candidate = caps.get(1).map(|m| m.as_str().trim()).or_else(|| {
+                let full = caps.get(0)?;
+                let matched = full.as_str().trim();
+                if matched.parse::<f64>().is_ok_and(f64::is_finite) {
+                    return Some(matched);
+                }
+                let tail = value[full.end()..]
+                    .trim_start()
+                    .trim_start_matches(['=', ':'])
+                    .trim_start();
+                tail.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
+                    .next()
+                    .filter(|tok| !tok.is_empty())
+            });
+            if let Some(raw) = candidate
+                && let Ok(n) = raw.parse::<f64>()
+                && n.is_finite()
+            {
+                return Some(n);
+            }
         }
     }
     None
@@ -320,23 +353,46 @@ pub fn run(root: &Path, state: &Path) -> Result<Run> {
 }
 /// [`run`] in an existing workspace, so callers with a session keep its shell backend and sandbox.
 pub fn run_in(ws: &crate::tools::Workspace, state: &Path) -> Result<Run> {
+    run_in_with_cancel(ws, state, BENCHMARK_TIMEOUT, &AtomicBool::new(false))
+}
+
+/// [`run_in`] with an explicit timeout and cooperative cancellation flag.
+pub fn run_in_with_cancel(
+    ws: &crate::tools::Workspace,
+    state: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Run> {
     let e = current(state)?.context("no experiment initialized")?;
     ensure_clean(
         ws.root(),
         "a benchmark run needs a clean working tree so the recorded commit is what was measured",
     )?;
     let workspace = ws.root();
-    let mut command = crate::tools::exec::shell::verifier_command(ws, &e.benchmark)
+    let command = crate::tools::exec::shell::verifier_command(ws, &e.benchmark)
         .map_err(anyhow::Error::msg)
         .context("building sandboxed benchmark command")?;
-    let output = command.output().context("running sandboxed benchmark")?;
+    let policy = crate::runtime::process::Policy::bounded(timeout, BENCHMARK_OUTPUT_CAP);
+    let output =
+        crate::runtime::process::run_with_policy(command, None, policy, cancel, &mut |_, _| {})
+            .map_err(anyhow::Error::msg)
+            .context("running sandboxed benchmark")?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    if !output.status.success() {
-        bail!("benchmark failed ({}): {}", output.status, text)
+    if output.cancelled {
+        bail!("benchmark cancelled");
+    }
+    if output.timed_out {
+        bail!("benchmark timed out after {}s: {}", timeout.as_secs(), text);
+    }
+    if !output.success() {
+        let status = output
+            .status
+            .map_or_else(|| "unknown status".to_owned(), |s| s.to_string());
+        bail!("benchmark failed ({status}): {text}")
     }
     let metric = parse_metric(&text, &e.metric).context(
         "benchmark did not emit requested metric; use `metric=value` or ASI metric=value",

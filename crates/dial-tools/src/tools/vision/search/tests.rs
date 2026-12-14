@@ -281,3 +281,22 @@ fn real_model_finds_the_described_image() {
         .unwrap();
     assert!(first_vector_len >= 4 * 256, "{first_vector_len}");
 }
+
+#[test]
+fn concurrent_calls_have_isolated_cancel_tokens() {
+    let tool = ImageSearch::default();
+    let first = Arc::new(AtomicBool::new(false));
+    let second = Arc::new(AtomicBool::new(false));
+    tool.register_cancel(&first);
+    tool.cancel_operation();
+    assert!(first.load(Ordering::Acquire));
+
+    // Registering a subsequent concurrent call must never clear the first call's cancellation.
+    tool.register_cancel(&second);
+    assert!(first.load(Ordering::Acquire));
+    assert!(!second.load(Ordering::Acquire));
+
+    // Cancelling again signals both active calls.
+    tool.cancel_operation();
+    assert!(second.load(Ordering::Acquire));
+}

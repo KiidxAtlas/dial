@@ -4,6 +4,15 @@ fn parses_metrics() {
     assert_eq!(parse_metric("ASI score=3.25", "score"), Some(3.25));
     assert_eq!(parse_metric("{\"score\":4}", "score"), Some(4.0));
     assert_eq!(parse_metric("score=NaN", "score"), None);
+    assert_eq!(
+        parse_metric("epoch 2 val_bpb: 1.234 (best)", r"val_bpb:\s*([0-9.eE+-]+)"),
+        Some(1.234)
+    );
+    assert_eq!(
+        parse_metric("throughput: 42.5 tok/s", "throughput"),
+        Some(42.5)
+    );
+    assert_eq!(parse_metric("[unclosed=1", "[unclosed"), Some(1.0));
 }
 
 #[test]

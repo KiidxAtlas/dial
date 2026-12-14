@@ -108,9 +108,9 @@ fn effort(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &st
     if args.is_empty() {
         if config.thinking_auto {
             let status = match agent.as_ref().map(|agent| agent.last_auto_thinking()) {
-                Some(Some(choice)) => format!("last cached choice: {choice}"),
-                Some(None) => "no cached choice used; model default".to_owned(),
-                None => "cached choice or model default; turn status unavailable".to_owned(),
+                Some(Some(choice)) => format!("last choice: {choice}"),
+                Some(None) => "no choice used; model default".to_owned(),
+                None => "turn status unavailable".to_owned(),
             };
             shell.note(
                 "Thinking",

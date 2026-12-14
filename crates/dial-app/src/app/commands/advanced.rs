@@ -109,13 +109,27 @@ fn computer_command(
                     "Enabled computer use. Each run and input action is approved before it runs; read-only calls such as screenshots and window listings run without approval.",
                 );
             } else {
-                shell.note(
-                    "Computer",
-                    format!(
-                        "Enabled computer use, but {} permission is not granted. Grant it to this terminal app in System Settings > Privacy & Security, then restart dial.",
-                        denied.join(" and ")
-                    ),
+                let message = format!(
+                    "Enabled computer use, but {} permission is not granted. Grant it to this terminal app in System Settings > Privacy & Security, then restart dial.",
+                    denied.join(" and ")
                 );
+                shell.note("Computer", &message);
+                #[cfg(target_os = "macos")]
+                {
+                    let pane_url = if denied.contains(&"Screen Recording") {
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                    } else {
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                    };
+                    if shell.ask(
+                        "Open Privacy & Security?",
+                        &message,
+                        &[("Open System Settings", 'o'), ("Later", 'l')],
+                    ) == Some(0)
+                    {
+                        let _ = std::process::Command::new("open").arg(pane_url).spawn();
+                    }
+                }
             }
             Ok(step)
         }

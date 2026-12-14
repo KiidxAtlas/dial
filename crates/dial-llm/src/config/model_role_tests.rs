@@ -366,6 +366,46 @@ fn removed_settings_migrate_and_the_rest_still_loads() {
 }
 
 #[test]
+fn removed_unused_config_fields_migrate_and_load_cleanly() {
+    let mut table: toml::Table = toml::from_str(
+        "[mcp_settings]\ndiscover = true\nproject_approval = true\n\
+         [laya]\nenabled = true\nauto_start = false\nendpoint = 'http://127.0.0.1:8002'\ntimeout_secs = 30\ncheckpoint = '/old/ckpt'\n\
+         [dap.custom]\nprogram = 'gdb'\nlaunch_defaults = { stopOnEntry = true }\nattach_defaults = { request = 'attach' }\n\
+         [bash_interceptor]\nenabled = true\n\
+         [[bash_interceptor.patterns]]\npattern = '^x'\ntool = 'read'\nmessage = 'use read'\nallowSubcommands = ['a']\n\
+         [model_presets.work]\nlaya_checkpoint = '/old/ckpt'\n\
+         [model_presets.work.setup]\nfast_mode = true\n\"laya.enabled\" = false\n",
+    )
+    .unwrap();
+    assert!(migrate_removed_settings(&mut table));
+    assert!(!migrate_removed_settings(&mut table), "idempotent");
+    assert!(!table.contains_key("mcp_settings"));
+    assert!(!table.contains_key("laya"));
+    let dap = table["dap"]["custom"].as_table().unwrap();
+    assert!(!dap.contains_key("launch_defaults"));
+    assert!(!dap.contains_key("attach_defaults"));
+    let rule = table["bash_interceptor"]["patterns"][0].as_table().unwrap();
+    assert!(!rule.contains_key("allowSubcommands"));
+    let preset = table["model_presets"]["work"].as_table().unwrap();
+    assert!(!preset.contains_key("laya_checkpoint"));
+    let setup = preset["setup"].as_table().unwrap();
+    assert!(!setup.contains_key("laya.enabled"));
+    assert_eq!(setup["fast_mode"].as_bool(), Some(true));
+
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let config = Config::from_table(&layout, table).unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.dap["custom"].program.to_str(), Some("gdb"));
+    assert_eq!(config.bash_interceptor.patterns.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        config.model_presets["work"].setup.get("fast_mode"),
+        Some(&toml::Value::Boolean(true))
+    );
+}
+
+#[test]
 fn task_and_small_coexist_and_current_roles_are_migration_safe() {
     let mut table: toml::Table = toml::from_str(
         "[model_roles.task]\nprovider='mlx'\nmodel='implementation'\n\
@@ -529,6 +569,18 @@ fn unassigned_roles_resolve_to_the_main_selection() {
 }
 
 #[test]
+fn decision_advice_defaults_on_and_respects_opt_out() {
+    let roles = "[model_roles.decision]\nprovider='chatgpt'\nmodel='account-small'\n";
+    for (setting, expected) in [("", true), ("decision_advice=false\n", false)] {
+        let config = resolve(&format!(
+            "provider='chatgpt'\nmodel='account-model'\nthinking_auto=true\n{setting}{roles}"
+        ))
+        .unwrap();
+        assert_eq!(config.decision_advice, expected);
+    }
+}
+
+#[test]
 fn unassigned_decision_is_not_filled() {
     let config = resolve(
         "provider='chatgpt'\nmodel='account-model'\n[model_roles.memory]\nprovider='chatgpt'\nmodel='account-memory'\n",
@@ -589,8 +641,8 @@ fn decision_role_migrates_once_and_clear_survives_reload() {
     fs::write(&path, "model='local'\nprovider='mlx'\n[model_roles.decision]\nprovider='laya'\nmodel='decision'\n[laya]\nenabled=true\ncheckpoint='/models/laya'\n").unwrap();
     let config = Config::load(&layout, None).unwrap();
     assert!(crate::llm::decision::selected(&config));
-    assert_eq!(config.laya.checkpoint.as_deref(), Some("/models/laya"));
     let mut saved: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(!saved.contains_key("laya"));
     assert_eq!(
         saved["model_roles"]["decision"]["provider"].as_str(),
         Some(omni::PROVIDER)
@@ -612,7 +664,6 @@ fn decision_role_migrates_once_and_clear_survives_reload() {
     )
     .unwrap();
     assert_eq!(chat.for_role("decision").model, "m");
-    assert!(chat.laya.checkpoint.is_none());
     let row = chat
         .role_statuses()
         .into_iter()
@@ -648,10 +699,7 @@ fn consolidated_roles_migrate_without_losing_feature_routes() {
     for removed in ["planner", "judge", "grounding", "image_embedding"] {
         assert!(!roles.contains_key(removed), "{removed}");
     }
-    assert_eq!(
-        table["laya"]["checkpoint"].as_str(),
-        Some("/models/checkpoint")
-    );
+    assert!(!table.contains_key("laya"));
     assert_eq!(
         table["vision"]["grounding"]["model"].as_str(),
         Some("ui-model")
@@ -725,7 +773,6 @@ fn saved_presets_migrate_removed_roles_and_keep_feature_selections() {
     assert_eq!(preset.roles["coach"].model, "plan");
     assert_eq!(preset.roles["decision"].model, "judge-chat");
     assert_eq!(preset.roles.len(), 2);
-    assert_eq!(preset.laya_checkpoint.as_deref(), Some("/checkpoint"));
     let vision = preset.vision.as_ref().unwrap();
     assert_eq!(vision.grounding.as_ref().unwrap().model, "locate");
     assert_eq!(vision.image_embedding.as_ref().unwrap().model, "vectors");

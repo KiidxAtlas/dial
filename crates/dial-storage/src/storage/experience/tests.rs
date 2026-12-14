@@ -99,6 +99,21 @@ fn recipes_require_complete_conditions_and_passing_checks() {
     r.steps[0].sources.insert("other.rs".into(), None);
     assert!(store.recipe(&r).is_err());
 }
+
+#[test]
+fn paths_extracts_apply_patch_and_patch_argument_targets() {
+    let apply_patch = json!({
+        "input": "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-old\n+new\n*** Add File: src/b.rs\n+hi\n*** Move to: src/c.rs\n*** Delete File: src/d.rs\n*** End Patch\n"
+    });
+    assert_eq!(
+        paths("edit", &apply_patch),
+        vec!["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]
+    );
+    let patch_arg = json!({
+        "patch": "*** Begin Patch\n*** Update File: lib/x.rs\n@@\n*** End Patch\n"
+    });
+    assert_eq!(paths("edit", &patch_arg), vec!["lib/x.rs"]);
+}
 #[test]
 fn failures_never_store_raw_arguments_and_private_sources_are_excluded() {
     let (_root, _home, ws, store) = fixture();

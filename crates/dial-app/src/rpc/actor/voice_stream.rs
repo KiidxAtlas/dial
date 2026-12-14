@@ -22,7 +22,7 @@ const WAKE_FOLLOW_UP: Duration = Duration::from_secs(5);
 pub(in crate::rpc) struct WakeWord {
     revision: u64,
     pending: Option<(Instant, Option<WakeChat>)>,
-    active: bool,
+    active: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
@@ -72,20 +72,28 @@ impl WakeChat {
 }
 
 impl WakeWord {
+    fn active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+
     fn show(&mut self, emit: impl FnOnce(Value), active: bool) {
-        if self.active != active {
-            self.active = active;
+        if self.active.swap(active, Ordering::Relaxed) != active {
             emit(json!({"event":"live_wake","active":active}));
         }
     }
 
-    fn observe(&mut self, out: &Sender, now: Instant) {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|(deadline, _)| now > *deadline)
+    fn observe(&mut self, out: &Sender, now: Instant, ids: &Mutex<HashMap<u64, HeardUtterance>>) {
+        // The deadline limits when speech can start, not how long it can take to
+        // finish or transcribe. Include speech already underway when STT recognized the wake.
+        if self.active()
+            && let Some((deadline, _)) = &self.pending
+            && now > *deadline
+            && !live_state(ids).values().any(|heard| {
+                heard
+                    .wake
+                    .is_some_and(|onset| onset.revision == self.revision && onset.at <= *deadline)
+            })
         {
-            // A follow-up that started in time can still finish transcription.
             self.show(
                 |event| {
                     out.emit(event);
@@ -165,7 +173,7 @@ impl WakeWord {
                 return None;
             }
             self.revision += 1;
-            self.active = false;
+            self.active.store(false, Ordering::Relaxed);
             out.emit(json!({"event":"live_wake","active":false,"chat_id":chat.id,
                 "chat_title":chat.title,"text":request}));
             return None;
@@ -189,6 +197,7 @@ struct WakeOnset {
 struct HeardUtterance {
     id: u64,
     wake: Option<WakeOnset>,
+    previewed: bool,
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -711,6 +720,9 @@ pub(in crate::rpc) fn open_mic(
             }
         }),
     )?;
+    if let Some(wake) = &mut state.wake_word {
+        wake.active = listener.follow_up_flag();
+    }
     state.mic = Some(Mic { listener, id: mic });
     Ok(true)
 }
@@ -784,7 +796,7 @@ fn heard(
             return;
         }
         if let Some(wake) = &mut state.wake_word {
-            wake.observe(out, now);
+            wake.observe(out, now, ids);
         }
         Some(audible)
     } else {
@@ -813,6 +825,7 @@ fn heard(
                         id,
                         HeardUtterance {
                             id: utterance,
+                            previewed: false,
                             wake: Some(WakeOnset {
                                 at: now,
                                 revision: wake.revision,
@@ -826,6 +839,7 @@ fn heard(
                 id,
                 HeardUtterance {
                     id: utterance,
+                    previewed: false,
                     wake: None,
                 },
             );
@@ -852,14 +866,39 @@ fn heard(
                 );
             }
         }
+        ListenEvent::Preview { id, text } if wake_playback == Some(false) => {
+            // Only the first outstanding utterance can consume the open window.
+            // A later recording could be background speech while final STT is busy.
+            let mut ids = live_state(ids);
+            if let Some(wake) = &state.wake_word
+                && wake.active()
+                && let Some((deadline, _)) = &wake.pending
+                && let Some((&first, heard)) = ids.iter_mut().min_by_key(|(_, h)| h.id)
+                && first == id
+                && heard
+                    .wake
+                    .is_some_and(|onset| onset.revision == wake.revision && onset.at <= *deadline)
+            {
+                heard.previewed = true;
+                let utterance = heard.id;
+                drop(ids);
+                out.emit(
+                    json!({"event":"live_wake_preview", "utterance_id":utterance,"text":text}),
+                );
+            }
+        }
         ListenEvent::Transcript { id, text } => {
             let Some(HeardUtterance {
                 id: utterance,
                 wake,
+                previewed,
             }) = live_state(ids).remove(&id)
             else {
                 return;
             };
+            if previewed && state.wake_word.as_ref().is_some_and(WakeWord::active) {
+                out.emit(json!({"event":"live_wake_preview", "utterance_id":utterance,"text":""}));
+            }
             let text = match (wake_playback, wake, text) {
                 (None, _, text) => text,
                 (Some(false), Some(onset), Ok(text)) => {

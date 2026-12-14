@@ -30,7 +30,7 @@ pub enum CliThinking {
 }
 
 impl CliThinking {
-    /// The reasoning effort a fixed level selects; `None` for cache-only `auto`.
+    /// The reasoning effort a fixed level selects; `None` for per-turn `auto`.
     pub fn reasoning_effort(self) -> Option<ReasoningEffort> {
         Some(match self {
             Self::Off => ReasoningEffort::None,

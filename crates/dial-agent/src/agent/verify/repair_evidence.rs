@@ -23,7 +23,19 @@ impl Tracker {
 
     /// `changes` is a complete checkpoint snapshot taken at this execution, not model-reported paths.
     /// Return one failure-to-pass record; repeated passes cannot duplicate or extend its proof.
+    #[cfg(test)]
     pub fn observe(&mut self, run: CheckRun, changes: Vec<FileChange>) -> Option<RepairRecord> {
+        let project_root = run.cwd.clone();
+        self.observe_in(&project_root, run, changes)
+    }
+
+    /// Like [`Self::observe`], recording `project_root` separately from a subdirectory `run.cwd`.
+    pub fn observe_in(
+        &mut self,
+        project_root: &str,
+        run: CheckRun,
+        changes: Vec<FileChange>,
+    ) -> Option<RepairRecord> {
         if !valid_run(&run) || changes.len() > 128 || !changes.iter().all(valid_change) {
             // Missing snapshots or execution provenance invalidate any earlier matching baseline.
             self.failures
@@ -67,7 +79,7 @@ impl Tracker {
         }
         repaired.sort_by(|a, b| a.path.cmp(&b.path));
         let record = RepairRecord {
-            schema: 1, project_root: run.cwd.clone(), kind: run.kind, before, after: run, changes: repaired,
+            schema: 1, project_root: project_root.to_owned(), kind: run.kind, before, after: run, changes: repaired,
             applicability: "Same project, executable command/objective and failed-state file hashes only. Re-run the check after applying; changed tests or environment can explain a pass. This is not proof of overall task success.".into(),
         };
         record.valid().then_some(record)

@@ -57,8 +57,6 @@ fn tcp_adapter_fixture_exchanges_dap_frames() {
         address: String::new(),
         file_types: Vec::new(),
         root_markers: Vec::new(),
-        launch_defaults: serde_json::Map::new(),
-        attach_defaults: serde_json::Map::new(),
     };
     let active = Mutex::new(None);
     let cancellation = AtomicU64::new(0);

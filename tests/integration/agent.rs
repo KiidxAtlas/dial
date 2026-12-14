@@ -7027,6 +7027,11 @@ fn explicit_browser_and_process_tools_load_without_starting_a_service() {
 
 #[test]
 fn pasted_external_image_attaches_and_rereads_without_a_workspace_copy() {
+    check_external_image_access("ask", false);
+    check_external_image_access("auto", true);
+}
+
+fn check_external_image_access(approval: &str, grants_directory: bool) {
     let outside = tempfile::tempdir().unwrap();
     let image = outside.path().join("pasted image.png");
     let other = outside.path().join("not supplied.png");
@@ -7038,11 +7043,15 @@ fn pasted_external_image_attaches_and_rereads_without_a_workspace_copy() {
     let server = serve(vec![
         Reply::Call("read", json!({"path":image})),
         Reply::Call("read", json!({"path":other})),
-        Reply::Text("Supplied image inspected; unrelated external file unavailable."),
+        Reply::Text("Image reads checked."),
     ]);
-    let e = env(&server.url, "auto");
+    let e = env(&server.url, approval);
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    let mut ui = Recorder::default();
+    // Refuse any additional access. Full auto independently grants ordinary directories.
+    let mut ui = Recorder {
+        deny: true,
+        ..Default::default()
+    };
     let report = a
         .turn(
             &format!("\"{}\" this is what it looks like", image.display()),
@@ -7053,7 +7062,7 @@ fn pasted_external_image_attaches_and_rereads_without_a_workspace_copy() {
     assert_eq!(
         ui.images.len(),
         2,
-        "initial attachment and explicit reread both preview"
+        "initial attachment and explicit reread both preview; identical pixels add no new preview"
     );
     let reads: Vec<_> = ui
         .results
@@ -7061,9 +7070,9 @@ fn pasted_external_image_attaches_and_rereads_without_a_workspace_copy() {
         .filter(|(name, _, _)| name == "read")
         .collect();
     assert!(!reads[0].2, "supplied image may be reread directly");
-    assert!(
-        reads[1].2,
-        "no access to another file with identical pixels"
+    assert_eq!(
+        !reads[1].2, grants_directory,
+        "the sibling requires separate directory access in {approval} mode: {reads:?}"
     );
     let requests = server.requests.lock();
     for request in &requests[..2] {

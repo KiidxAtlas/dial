@@ -41,3 +41,94 @@ pub struct SessionLeaseState {
     pub observer_count: usize,
     pub turn_running: bool,
 }
+
+/// Category of long-lived warm service pool hosted by `diald`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonPoolKind {
+    Mcp,
+    Lsp,
+    CodebaseIndex,
+    LocalInference,
+    Scheduler,
+}
+
+/// Live status snapshot returned by `diald` over local IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub daemon: DaemonInfo,
+    pub active_sessions: usize,
+    pub active_pools: usize,
+    pub sessions: Vec<SessionLeaseState>,
+}
+
+/// Line-delimited JSON control request sent to `diald` over local IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DaemonRequest {
+    Ping,
+    Status,
+    Attach {
+        session_id: String,
+        client_id: String,
+        role: AttachRole,
+    },
+    ClaimWriter {
+        session_id: String,
+        client_id: String,
+        mode: LeaseTransferMode,
+    },
+    ReleaseWriter {
+        session_id: String,
+        client_id: String,
+    },
+    SetTurnRunning {
+        session_id: String,
+        running: bool,
+    },
+    Detach {
+        session_id: String,
+        client_id: String,
+    },
+    DetachAll {
+        client_id: String,
+    },
+    PoolAcquire {
+        workspace_root: PathBuf,
+        kind: DaemonPoolKind,
+        client_id: String,
+    },
+    PoolReleaseClient {
+        client_id: String,
+    },
+    Stop,
+}
+
+/// Line-delimited JSON control response returned by `diald` over local IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DaemonResponse {
+    Pong {
+        pid: u32,
+        protocol_version: u32,
+    },
+    Status(DaemonStatus),
+    Lease(SessionLeaseState),
+    Detached {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease: Option<SessionLeaseState>,
+    },
+    PoolAcquired {
+        newly_opened: bool,
+        ref_count: usize,
+    },
+    PoolReleased {
+        drained_count: usize,
+    },
+    Stopping,
+    Ok,
+    Error {
+        code: String,
+        message: String,
+    },
+}

@@ -24,12 +24,21 @@ const ORDER: &[&str] = &[
     "elixir-ls-debugger",
 ];
 
-/// Resolve a bare command on PATH; paths with separators resolve against `root`, the adapter's spawn cwd.
+/// Resolve a bare command on PATH or in Dial's managed tools directory; paths with separators
+/// resolve against `root`, the adapter's spawn cwd.
 pub fn which(program: &Path, root: &Path) -> Option<PathBuf> {
     if program.components().count() > 1 {
         return crate::platform::fs::find_program(&root.join(program), None);
     }
-    crate::platform::fs::find_program(program, std::env::var_os("PATH").as_deref())
+    if let Some(found) =
+        crate::platform::fs::find_program(program, std::env::var_os("PATH").as_deref())
+    {
+        return Some(found);
+    }
+    let name = program.to_str()?;
+    let user_dir = crate::config::paths::user_dir().ok()?;
+    let env = crate::setup::deps::Env::current(&user_dir);
+    crate::setup::deps::recipe(name).and_then(|recipe| crate::setup::deps::locate(recipe, &env))
 }
 
 fn available(config: &DapAdapterConfig, root: &Path) -> bool {

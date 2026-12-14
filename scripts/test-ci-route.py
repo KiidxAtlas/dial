@@ -6,28 +6,51 @@ import tempfile
 import unittest
 from unittest import mock
 
-from ci_route import check_results, docker_checks, readme_only, route, tested_diff
+from ci_route import check_results, diff_scope, docker_checks, route, tested_diff
 import ci_reuse
+
+
+def change(path, modes=b'100644 100644'):
+    return b':' + modes + b' 1234567 7654321 M\0' + path + b'\0'
 
 
 class RouteTests(unittest.TestCase):
     def test_literal_paths_and_modes(self):
-        def change(path, modes=b'100644 100644'):
-            return b':' + modes + b' 1234567 7654321 M\0' + path + b'\0'
         readme = change(b'README.md')
-        self.assertTrue(readme_only(readme + change(b'docs/images/readme/hero.png')))
-        for path in (b'docs/rpc-schema.json', b'docs/README.md', b'.github/workflows/ci.yml',
+        self.assertEqual(diff_scope(readme + change(b'docs/images/readme/hero.png')), 'readme')
+        self.assertEqual(diff_scope(change(b'.github/workflows/ci.yml')), 'full')
+        for path in (b'docs/rpc-schema.json', b'docs/benchmarks.md',
+                     b'CHANGELOG.md', b'docs/subdir/index.md', b'packages/sdk-python/pyproject.toml',
+                     b'apps/desktop/src/app.ts', b'apps/desktop/src-tauri/style.css',
+                     b'packages/viewers/src/viewer-chrome.css', b'packages/sdk-python/setup.py',
                      b'README.md\n', b'docs/images/readme/x/y.png', b'docs/images/readme/x.svg'):
-            self.assertFalse(readme_only(readme + change(path)), path)
+            self.assertEqual(diff_scope(readme + change(path)), 'full', path)
+            self.assertEqual(docker_checks(change(path)), (True, True), path)
         for modes in (b'100644 120000', b'100644 100755', b'160000 160000'):
-            self.assertFalse(readme_only(change(b'README.md', modes)))
-        for diff in (b'', b'\0', readme[:-1], readme + b'unexpected\0'):
-            self.assertFalse(readme_only(diff))
+            diff = change(b'README.md', modes)
+            self.assertEqual(diff_scope(diff), 'full')
+            self.assertEqual(docker_checks(diff), (True, True))
+        for diff in (None, b'', b'\0', readme[:-1], readme + b'unexpected\0'):
+            self.assertEqual(diff_scope(diff), 'full')
+
+    def test_lightweight_routes_are_disjoint_except_readme_and_docs(self):
+        docs = change(b'docs/README.md') + change(b'docs/quickstart.md')
+        css = change(b'apps/desktop/src/styles.css') + change(b'apps/desktop/src/components/settings/settings.css')
+        sdk = change(b'packages/sdk-python/tests/test_dial_sdk.py') + change(b'packages/sdk-python/dial_sdk/__init__.py')
+        for diff, selected in ((docs, 'docs'), (docs + change(b'README.md'), 'docs'),
+                               (css, 'desktop-css'), (sdk, 'sdk-python')):
+            self.assertEqual(diff_scope(diff), selected)
+            self.assertEqual(docker_checks(diff), (False, False))
+            self.assertEqual(docker_checks(diff + change(b'docker-compose.yml')), (False, True))
+            self.assertEqual(diff_scope(diff + change(b'Cargo.toml')), 'full')
+        for mixed in (docs + css, css + sdk, sdk + docs, css + change(b'README.md')):
+            self.assertEqual(diff_scope(mixed), 'full')
+        for diff, scope in ((css, 'desktop-css'), (sdk, 'sdk-python')):
+            with mock.patch('ci_route.tested_diff', return_value=diff):
+                self.assertEqual(route('pull_request', '', ''), scope)
+                self.assertEqual(route('push', '', ''), 'full')
 
     def test_docker_routes_source_context_and_compose_independently(self):
-        def change(path):
-            return b':100644 100644 1234567 7654321 M\0' + path + b'\0'
-
         compose = change(b'docker-compose.sandbox.yml')
         self.assertEqual(docker_checks(compose), (False, True))
         self.assertEqual(docker_checks(compose + change(b'README.md')), (False, True))
@@ -40,6 +63,7 @@ class RouteTests(unittest.TestCase):
         for diff in (None, b'incomplete', b'\0'):
             self.assertEqual(docker_checks(diff), (True, True))
 
+    @mock.patch.dict(os.environ, {'FULL_CI': 'false'})
     def test_actual_git_comparison_and_event_defaults(self):
         cwd = Path.cwd()
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,6 +84,9 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(route('pull_request', base, docs), 'readme')
                 self.assertEqual(route('push', base, docs), 'readme')
                 self.assertEqual(docker_checks(tested_diff('push', base, docs)), (False, False))
+                with mock.patch.dict(os.environ, {'FULL_CI': 'true'}):
+                    self.assertEqual(route('pull_request', base, docs), 'full')
+                    self.assertEqual(docker_checks(tested_diff('pull_request', base, docs)), (True, True))
                 self.assertEqual(docker_checks(tested_diff('push', base, docs, forced=True)), (True, True))
                 self.assertEqual(docker_checks(tested_diff('push', docs, base)), (True, True))
                 self.assertEqual(route('push', base, docs, forced=True), 'full')
@@ -85,12 +112,16 @@ class RouteTests(unittest.TestCase):
                 os.chdir(cwd)
 
     def test_only_exact_result_vectors_pass(self):
-        expected = {'full': ('success', 'success', 'success', 'success'),
-                    'readme': ('success', 'skipped', 'skipped', 'skipped'),
-                    'reused': ('skipped', 'skipped', 'success', 'skipped'),
-                    'focused': ('skipped', 'skipped', 'success', 'skipped')}
-        for selected in ('full', 'readme', 'focused', 'reused', ''):
-            for results in itertools.product(('success', 'skipped', 'cancelled', 'failure'), repeat=4):
+        ok, skip = 'success', 'skipped'
+        expected = {'full': (ok,) * 7,
+                    'readme': (ok,) + (skip,) * 6,
+                    'docs': (ok,) + (skip,) * 6,
+                    'desktop-css': (ok, ok) + (skip,) * 5,
+                    'sdk-python': (ok, ok) + (skip,) * 5,
+                    'reused': (skip,) * 5 + (ok, skip),
+                    'focused': (skip,) * 5 + (ok, skip)}
+        for selected in (*expected, ''):
+            for results in itertools.product((ok, skip, 'cancelled', 'failure'), repeat=7):
                 self.assertEqual(check_results(selected, results), expected.get(selected) == results)
 
 
@@ -115,11 +146,18 @@ class ReuseTests(unittest.TestCase):
 
         jobs = [job('CI result', 'Report and enforce selected checks', 'Upload tested PR tree'),
                 job('README links and screenshots', 'Check README links and screenshots'),
-                job('Logic & contracts', 'Check the Desktop and CLI compatibility inventory',
-                    'Run web and Python checks', 'Run Pillar 1 (contracts, lint, Rust workspace, web, Python)'),
-                job('Rust tests (2/2)', 'Run Rust tests (2/2)'),
+                job('Web and Python', 'Check the Desktop and CLI compatibility inventory',
+                    'Run web checks', 'Run Python checks'),
+                job('Lint and contracts', 'Check contracts and lint'),
+                job('Compile Rust tests', 'Archive workspace tests', 'Upload compiled tests', 'Run doctests'),
+                job('Rust tests (1/2)', 'Run archived tests (1/2)'),
+                job('Rust tests (2/2)', 'Run archived tests (2/2)'),
                 job('Build check (cross targets)', 'Cross-check Linux CLI targets and slim build'),
                 behavior('linux'), behavior('macos'), job('Behavior (windows)', 'Native windows checks deferred to main')]
+        for missing in jobs:
+            if missing['name'] not in ('Behavior (windows)', 'Behavior (macos)'):
+                with self.subTest(missing=missing['name']):
+                    self.assertIsNone(ci_reuse.coverage([j for j in jobs if j != missing]))
         for case in ('verified', 'stale parent', 'workflow changed', 'cache inputs changed', 'wrong PR', 'fork', 'wrong run',
                      'failed run', 'missing tests', 'missing second test partition', 'wrong receipt tree',
                      'wrong receipt PR', 'wrong commit parents', 'expired receipt'):

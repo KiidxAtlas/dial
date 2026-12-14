@@ -194,8 +194,26 @@ test(`${browserName}: the wake word is opt-in, on the Voice page, and the settin
     const wake = (settings, checked) => settings.getByRole('switch', { name: 'Wake word', exact: true, checked });
     await page.goto(origin + '/dev/ui-preview.html?state=companion');
     const settings = await open();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.wakeCalls = [];
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'voice_setup') {
+          window.wakeCalls.push([args.kind, args.choice ?? null]);
+          return args.choice === 'enable' ? { ready: true, options: [] }
+            : { ready: false, options: [{ id: 'enable', label: 'Enable dictation' }] };
+        }
+        if (cmd === 'set_companion_wake_word') window.wakeCalls.push(['wake', args.enabled]);
+        return invoke(cmd, args);
+      };
+    });
     await wake(settings, false).click();
     await wake(settings, true).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.wakeCalls), [['wake', null], ['wake', 'enable'], ['wake', true]]);
+    await settings.getByText(/Microphone not listening/).waitFor();
+    await page.evaluate(() => window.__preview.patch({ voice: { ...window.__preview.snap.voice, companionWake: 'standby' } }));
+    await settings.getByText(/Microphone on · Listening for/).waitFor();
     await page.reload();
     const reloaded = await open();
     await wake(reloaded, true).click();
@@ -439,7 +457,6 @@ test(`${browserName}: a spoken Companion acknowledgment appears once alongside d
         speech('progress-speech', 'The build is still running.'),
       ] });
     });
-    await page.getByRole('button', { name: /^Worked/ }).click({ timeout: 5000 });
     const acknowledgment = page.getByText('I’ll check the build.', { exact: true });
     await acknowledgment.first().waitFor({ timeout: 5000 });
     assert.equal(await acknowledgment.count(), 1);
@@ -463,11 +480,12 @@ test(`${browserName}: another tool row does not duplicate the spoken Companion a
         { kind: 'assistant', text: 'The build passed.', reasoning: '', streaming: false, abandoned: false },
       ] });
     });
-    await page.getByRole('button', { name: /^Worked/ }).click({ timeout: 5000 });
-    const spokenRows = page.locator('.spoken').filter({ has: page.getByRole('img') });
-    assert.deepEqual((await spokenRows.locator('.spoken-text').allTextContents()).map(text => text.trim()), ['Checking the build now.', 'The build is still running.']);
-    assert.equal(await spokenRows.getByRole('img', { name: 'Queued for speech', exact: true }).count(), 1);
-    assert.equal(await spokenRows.getByRole('img', { name: 'Spoken', exact: true }).count(), 1);
+    const spokenRows = page.locator('.k-assistant:has(.voice-state)');
+    await spokenRows.nth(1).waitFor();
+    assert.deepEqual((await spokenRows.locator('.message-body').allTextContents()).map(text => text.trim()), ['Checking the build now.', 'The build is still running.']);
+    assert.deepEqual((await spokenRows.locator('.voice-state').allTextContents()).map(text => text.trim()), ['Spoken', 'Spoken']);
+    assert.equal(await page.locator('.scroller .answer-mark').count(), 1);
+    assert.equal(await page.locator('.k-run').count(), 1, 'only the workspace check is activity');
   } finally { await page.close(); }
 });
 
@@ -609,6 +627,28 @@ test(`${browserName}: Lantern Watch is removed and defaults to no background`, a
       assert.equal(await backgrounds.getByRole('radio', { name: /Lantern Watch/ }).count(), 0);
     } finally { await page.close(); }
   }
+});
+
+test(`${browserName}: Rainy Day Café persists behind regular conversations`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=session');
+    await page.locator('.sidebar [aria-label="Settings"]').click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('button', { name: 'Appearance', exact: true }).click();
+    const grid = settings.getByRole('radiogroup', { name: 'Background', exact: true });
+    const cafe = grid.getByRole('radio', { name: /Rainy Day Café/ });
+    await cafe.click();
+    assert.equal(await cafe.getAttribute('aria-checked'), 'true');
+    const art = page.locator('main .backdrop .cafe-art');
+    assert.equal(await art.count(), 0); // New sessions only by default.
+    await settings.getByText('Every session', { exact: true }).click();
+    await art.locator('img').waitFor();
+    await page.reload();
+    await art.locator('img').evaluate(img => img.decode());
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await art.locator('video').waitFor({ state: 'attached' });
+  } finally { await page.close(); }
 });
 
 test(`${browserName}: Flowline Library animates only the active shelf and honors reduced motion`, async () => {
@@ -1005,6 +1045,46 @@ test(`${browserName}: select and delete chat folders alongside chats`, async () 
   } finally { await page.close(); }
 });
 
+test(`${browserName}: mixed outcomes fit beside the run disclosure in narrow chat and Activity`, async () => {
+  const page = await browser.newPage({ viewport: { width: 640, height: 840 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.scroller .row').first().waitFor();
+    await page.evaluate(() => {
+      const check = (key, state, outcome = null) => ({
+        kind: 'tool', key, label: 'Verify', activity: 'verify', check: true, state, outcome,
+        target: 'pnpm test', progress: state === 'running' ? '8 of 12 tests passed' : null,
+        images: [], changedPaths: [], facts: [],
+      });
+      window.__preview.patch({ turnRunning: true, entriesFrom: 0, entriesTail: [
+        { kind: 'user', text: 'Check startup', images: 0 },
+        check('a', 'failed', 'checkFailed'), check('b', 'failed', 'timedOut'), check('c', 'succeeded', 'checkPassed'),
+        { kind: 'assistant', text: 'Retrying', reasoning: '', streaming: false, abandoned: false },
+        check('d', 'failed', 'commandFailed'), check('e', 'unknown'), check('f', 'running'),
+      ] });
+    });
+    for (const scope of ['.k-run', '.activity']) {
+      if (scope === '.activity') {
+        await page.setViewportSize({ width: 980, height: 840 });
+        await page.locator('.inspect').last().click();
+      }
+      const lines = page.locator(`${scope} .run > .line`);
+      await lines.nth(1).locator('.outcomes').waitFor();
+      for (const line of await lines.all()) {
+        const fits = await line.evaluate(el => {
+          const summary = el.querySelector('.summary').getBoundingClientRect();
+          const arrow = el.querySelector('.chevron').getBoundingClientRect();
+          const outcomes = el.querySelector('.outcomes');
+          return arrow.top < summary.bottom && arrow.bottom > summary.top &&
+            outcomes.scrollWidth <= outcomes.clientWidth + 1 && outcomes.getBoundingClientRect().right <= arrow.left;
+        });
+        assert.ok(fits, `${scope}: disclosure stays beside the headline, clear of badges`);
+      }
+    }
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: turn summary opens the turn's work timeline with actions on the same row`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(5000);
@@ -1035,7 +1115,7 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     await toggle.press('Enter');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await card.getByRole('region', { name: 'Tool calls' }).count(), 0, 'no separate flat call list');
-    const worked = page.locator('.k-work').last().getByRole('button', { name: /^Worked/ });
+    const worked = page.locator('.k-run .run > .line').last();
     assert.equal(await worked.getAttribute('aria-expanded'), 'true');
     const run = page.locator('.k-run').filter({ hasText: 'src/inputs.ts' });
     await run.getByText('src/inputs.ts', { exact: true }).waitFor();
@@ -1043,6 +1123,9 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     await toggle.click();
     assert.equal(await worked.getAttribute('aria-expanded'), 'false');
     await run.waitFor({ state: 'hidden' });
+    await page.locator('.k-run').last().getByRole('button', { name: 'Open in Activity' }).click();
+    await page.locator('.activity .run.open').getByText('src/inputs.ts', { exact: true }).waitFor();
+    assert.equal(await worked.getAttribute('aria-expanded'), 'false', 'inspection does not reopen the inline list');
     await card.getByRole('button', { name: 'Review changes' }).click();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   } finally { await page.close(); }
@@ -1502,6 +1585,22 @@ test(`${browserName}: goal and mode hubs work without standalone shortcuts`, asy
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Select All never selects the whole chat window but still selects a draft`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle&turns=12');
+    await page.locator('.scroller .row').last().waitFor();
+    await page.locator('.scroller').focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    assert.equal(await page.evaluate(() => getSelection().isCollapsed), true);
+
+    const prompt = page.locator('textarea[data-prompt]');
+    await prompt.fill('keep this draft');
+    await prompt.press('ControlOrMeta+a');
+    assert.deepEqual(await prompt.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, 15]);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: older chat stays outside the scroll range until drawn`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
@@ -1743,6 +1842,17 @@ test(`${browserName}: dragging the sidebar resizes the conversation and preserve
   } finally { await page.close(); }
 });
 
+test(`${browserName}: floating wake preview keeps the newest words visible`, async () => {
+  const page = await browser.newPage({ viewport: { width: 300, height: 60 } });
+  try {
+    const text = 'summarize all the recent changes in this project since last Thursday';
+    await page.goto(origin + '/island.html?preview=' + encodeURIComponent(text));
+    const words = await page.getByText(text, { exact: true }).boundingBox();
+    const dismiss = await page.getByRole('button', { name: 'Dismiss voice indicator' }).boundingBox();
+    assert.ok(words.x < 0 && words.x + words.width <= dismiss.x && words.x + words.width > 180);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: composer mic shows confirmed Companion wake capture across chats`, async () => {
   const page = await browser.newPage();
   try {
@@ -1761,8 +1871,19 @@ test(`${browserName}: composer mic shows confirmed Companion wake capture across
     assert.equal(await mic.getAttribute('aria-pressed'), 'false');
     await update({ companionWake: 'active' });
     assert.match(await mic.getAttribute('title'), /Listening for your request/);
+    const panel = page.getByRole('region', { name: 'Voice mode' });
+    await panel.waitFor();
+    assert.equal(await panel.locator('button:enabled').count(), 0);
     await update({ companionWake: null });
     assert.equal(await glow(), false);
+    await panel.waitFor({ state: 'hidden' });
+    await update({ phase: 'listening', listening: true, wakeWord: true, wakeActive: true, wakePreview: 'first words' });
+    await panel.getByText('first words').waitFor();
+    await update({ wakePreview: 'corrected words' });
+    await panel.getByText('corrected words').waitFor();
+    assert.doesNotMatch(await panel.innerText(), /first words/);
+    await update({ wakeActive: false, wakePreview: null });
+    assert.doesNotMatch(await panel.innerText(), /corrected words/);
   } finally { await page.close(); }
 });
 
@@ -2118,7 +2239,7 @@ test(`${browserName}: transcript glides on growth and holds position through lat
   } finally { await page.close(); }
 });
 
-test(`${browserName}: a turn's work folds under Working/Worked for, with the plan checked off while it runs`, async () => {
+test(`${browserName}: updates stay between activities during and after work, with live plan milestones`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -2134,24 +2255,48 @@ test(`${browserName}: a turn's work folds under Working/Worked for, with the pla
     const at = await page.evaluate(() => window.__preview.snap.entries.length);
     await page.evaluate(({ at, entries }) => window.__preview.patch({ turnRunning: true, turnStartedAtMs: Date.now() - 14000, entriesFrom: at, entriesTail: entries,
       plan: [{ text: 'Restore the batch', status: 'completed' }, { text: 'Run the tests', status: 'in_progress' }, { text: 'Open a PR', status: 'pending' }] }), { at, entries: tail(true) });
-    const live = page.locator('.k-work').last();
-    await live.getByRole('button', { name: /^Working for 1\ds · 1 tool call$/ }).waitFor();
-    const plan = live.getByRole('region', { name: 'Plan' });
+    const plan = page.locator('.transcript-footer').getByRole('region', { name: 'Plan' });
     await plan.getByText('1 of 3', { exact: true }).waitFor();
     assert.equal(await plan.locator('[aria-current="step"]').textContent(), 'Run the tests');
-    assert.equal(await page.getByText('Restoring the batch now.').count(), 0, 'earlier work folds while the turn runs');
+    await page.getByText('Restoring the batch now.').waitFor();
     await page.locator('.k-run, .row', { hasText: 'pnpm test' }).last().waitFor();
 
     await page.evaluate(({ at, entries }) => window.__preview.patch({ turnRunning: false, entriesFrom: at, entriesTail: entries }), { at, entries: tail(false) });
-    const worked = page.locator('.k-work').last().getByRole('button', { name: /^Worked for \d+s · 2 tool calls$/ });
-    await worked.waitFor();
-    assert.equal(await worked.getAttribute('aria-expanded'), 'false');
-    assert.equal(await page.getByRole('region', { name: 'Plan' }).count(), 0, 'the plan leaves with the finished turn');
     await page.getByText('Done, all tests pass.').waitFor();
-    assert.equal(await page.getByText('Restoring the batch now.').count(), 0);
-    await worked.click();
-    assert.equal(await worked.getAttribute('aria-expanded'), 'true');
-    await page.getByText('Restoring the batch now.').waitFor();
+    assert.equal(await page.getByRole('region', { name: 'Plan' }).count(), 0, 'the plan leaves with the finished turn');
+    const sequence = await page.locator('.scroller .column > .row').evaluateAll(rows => rows.slice(-5).map(row => row.classList[1]));
+    assert.deepEqual(sequence, ['k-user', 'k-run', 'k-assistant', 'k-run', 'k-assistant']);
+    assert.equal(await page.getByText('Restoring the batch now.').count(), 1);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: monitor popup offers session and project Always allow`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  try {
+    await page.goto(`${origin}/dev/ui-preview.html?state=idle`);
+    await page.locator('.scroller .row').first().waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      window.decisions = [];
+      ipc.invoke = (cmd, args) => {
+        if (cmd !== 'approve') return invoke(cmd, args);
+        window.decisions.push([args.approvalId, args.decision]);
+        window.__preview.patch({ approvals: [] });
+        return Promise.resolve();
+      };
+    });
+    const card = page.locator('.approval');
+    for (const [scope, decision] of [['session', 'always'], ['project', 'project']]) {
+      await page.evaluate(approvalId => {
+        const matcher = 'Every monitor call, with any arguments and paths.';
+        window.__preview.patch({ turnRunning: true, approvals: [{ approvalId, tool: 'monitor',
+          summary: 'Watch site.log for runtime errors.', preview: { session: matcher, project: matcher } }] });
+      }, scope);
+      await card.getByRole('button', { name: 'Always allow…' }).click();
+      await card.getByRole('button', { name: `For this ${scope}` }).click();
+      await card.waitFor({ state: 'hidden' });
+      assert.deepEqual(await page.evaluate(() => window.decisions.at(-1)), [scope, decision]);
+    }
   } finally { await page.close(); }
 });
 
@@ -3121,6 +3266,110 @@ test(`${browserName}: an untracked file pill opens its turn diff in the Changes 
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Type runtime builds searchable forms and views from fields alone`, async () => {
+  const asset = name => readFile(new URL(`../src-tauri/src/types/${name}`, import.meta.url), 'utf8');
+  const html = (await asset('layout.html')).replace('<head>', `<head><script>${await asset('runtime.js')}</script>`);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent('<iframe width="360" height="600" sandbox="allow-scripts allow-forms"></iframe>');
+    await page.evaluate(html => {
+      const frame = document.querySelector('iframe');
+      const type = { name: 'Lunch', icon: '✦', fields: [
+        { key: 'name', label: 'Name', kind: 'text' }, { key: 'food', label: 'Ingredients', kind: 'list' },
+        { key: 'method', label: 'Method', kind: 'steps' },
+      ] };
+      const items = [];
+      const send = data => frame.contentWindow.postMessage({ dial: 1, ...data }, '*');
+      window.openLayout = layout => { frame.srcdoc = html.replace('__DIAL_LAYOUT__', layout); };
+      window.addEventListener('message', ({ data }) => {
+        if (data.kind === 'call') {
+          const { op, args } = data;
+          if (op === 'add') items.push({ id: 'a', fields: args.fields, done: false });
+          else if (op === 'remove' && args.itemId === 'a') items.pop();
+          else if (op === 'update' && args.itemId === 'a') {
+            Object.assign(items[0].fields, args.fields);
+            if (args.done !== undefined) items[0].done = args.done;
+          } else throw new Error(`Unexpected ${op}`);
+          send({ kind: 'reply', id: data.id, ok: true });
+        }
+        if (['ready', 'call'].includes(data.kind)) send({ kind: 'data', type, items });
+      });
+      window.openLayout('collection');
+    }, html);
+    const app = page.frameLocator('iframe');
+    await app.locator('#add:enabled').click();
+    await app.getByLabel('Name', { exact: true }).fill('<b>Toast</b>');
+    await app.getByLabel('Ingredients').fill('Bread\nSalt');
+    await app.getByLabel('Method').fill('Toast\nSeason');
+    await app.locator('#submit').click();
+    assert.equal(await app.locator('article h2').textContent(), '<b>Toast</b>');
+    await app.getByRole('searchbox').fill('unmatched');
+    await app.locator('#empty').waitFor();
+    await app.getByRole('searchbox').fill('salt');
+    await app.getByText('Edit', { exact: true }).click();
+    await app.getByLabel('Name', { exact: true }).fill('Toast');
+    await app.locator('#submit').click();
+    await app.getByRole('heading', { name: 'Toast', exact: true }).waitFor();
+    await page.evaluate(() => window.openLayout('cookbook'));
+    await app.getByLabel('Bread').check();
+    assert.deepEqual(await app.locator('ol li').allTextContents(), ['Toast', 'Season']);
+    await page.evaluate(() => window.openLayout('tracker'));
+    await app.getByLabel('Complete Toast').click();
+    await app.getByText('1 of 1 complete').waitFor();
+    await app.locator('article').getByText('Remove').click();
+    await app.locator('#submit').click();
+    await app.locator('#empty').waitFor();
+    assert.equal(await app.locator('article').count(), 0);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Type runtime binds plain HTML to host data and writes`, async () => {
+  const runtime = await readFile(new URL('../src-tauri/src/types/runtime.js', import.meta.url), 'utf8');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent('<iframe sandbox="allow-scripts allow-forms"></iframe>');
+    await page.evaluate(runtime => {
+      const frame = document.querySelector('iframe');
+      window.calls = [];
+      window.snapshot = items => frame.contentWindow.postMessage({ dial: 1, kind: 'data', items, state: { goal: '12' } }, '*');
+      window.addEventListener('message', ({ data }) => {
+        if (data.kind === 'ready') window.snapshot([{ id: 'a', fields: { title: '<b>Book</b>' }, done: false }]);
+        if (data.kind !== 'call') return;
+        window.calls.push([data.op, data.args]);
+        frame.contentWindow.postMessage({ dial: 1, kind: 'reply', id: data.id, ok: data.op !== 'update' || !data.args.done, error: 'Not saved' }, '*');
+      });
+      frame.srcdoc = `<script>${runtime}</script><input dial-state=goal>
+        <form dial-add><input name=title><button>Add</button></form>
+        <template dial-items><article><span dial-field=title></span><input dial-field=title>
+        <input type=checkbox dial-done><button dial-remove>Remove</button></article></template>`;
+    }, runtime);
+    const app = page.frameLocator('iframe');
+    assert.equal(await app.locator('article span').textContent(), '<b>Book</b>');
+    assert.equal(await app.locator('[dial-state]').inputValue(), '12');
+    await app.locator('[dial-state]').fill('15');
+    await app.locator('[name=title]').fill('Another');
+    await app.locator('form button').click();
+    await app.locator('input[name=title]:not([aria-busy])').waitFor();
+    await app.locator('input[dial-field]').fill('Revised');
+    await app.locator('input[dial-field]').blur();
+    await app.locator('[dial-done]').click();
+    assert.equal(await app.getByRole('alert').textContent(), 'Not saved');
+    assert.equal(await app.locator('[dial-done]').isChecked(), false);
+    assert.equal(await app.locator('[name=title]').inputValue(), '');
+    await app.locator('[dial-remove]').click();
+    await page.waitForFunction(() => window.calls.length >= 5);
+    assert.deepEqual(await page.evaluate(() => window.calls), [
+      ['setStateKey', { key: 'goal', value: '15' }], ['add', { fields: { title: 'Another' } }],
+      ['update', { itemId: 'a', fields: { title: 'Revised' }, done: undefined }],
+      ['update', { itemId: 'a', fields: undefined, done: true }], ['remove', { itemId: 'a' }],
+    ]);
+    await page.evaluate(() => window.snapshot([]));
+    await app.locator('article').waitFor({ state: 'detached' });
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Type runtime accepts DOM actions, not scripts`, async () => {
   const runtime = await readFile(new URL('../src-tauri/src/types/runtime.js', import.meta.url), 'utf8');
   const page = await browser.newPage();
@@ -3885,8 +4134,6 @@ test(`${browserName}: calls Dial batched are joined by one green line`, async ()
         ],
       };
     });
-    // The finished turn's calls fold under its "Worked" line until opened.
-    await page.locator('.k-work').last().getByRole('button', { name: /^Worked/ }).click();
     const run = page.locator('.run').last();
     await run.locator('.line').click();
     const calls = run.locator('.call');

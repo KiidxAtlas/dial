@@ -571,7 +571,7 @@ fn non_mlx_capabilities(model: &str, engine: LocalEngine) -> Option<Value> {
                     ),
                     None => (
                         false,
-                        "EXL3 server not found; install ExLlamaV3/TabbyAPI or set DIAL_EXL3_SERVER".to_owned(),
+                        "EXL3 server not found; run `/setup exl3` (or `dial doctor --fix exl3`) or set DIAL_EXL3_SERVER".to_owned(),
                     ),
                 }
             }

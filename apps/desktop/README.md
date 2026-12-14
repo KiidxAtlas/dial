@@ -231,13 +231,12 @@ continues. Local builds without the release config do not contact Azure.
   open terminals, App panel connections, a running scheduler, a model download or App host setup.
   The warning lists work in that window, not work in other project windows.
 - **Types**: things you keep, each turned by Dial into its own small web app (a cookbook for
-  recipes, a live weather app for your cities, a bookshelf, a game). There are no built-in
-  layouts: the agent writes the app (one HTML document in the Type's `app.html`), and it runs in a
-  sandboxed `dialtype:` frame with a `window.dial` runtime for items, app state, images,
-  notifications and links, plus https access to CORS APIs and CDNs. Click **Save** under a reply to
-  add it to a Type, or name a **New type** and describe it; while Dial builds the first app, a
-  checklist shows its fields, saved items, app and visual check. The build guide the agent follows
-  is `src-tauri/src/types/guide.md`.
+  recipes, a reading tracker, a collection). Click **Save** under a reply or describe a **New type**.
+  Dial builds a searchable collection with add, edit and remove controls from the fields alone.
+  Trackers add completion and progress; cookbooks add ingredient checklists and numbered steps.
+  For custom experiences like a live weather app or game, Dial can still write `app.html`.
+  Both run in the same sandboxed `dialtype:` frame with the `window.dial` runtime. See
+  `src-tauri/src/types/guide.md` for examples and custom HTML bindings.
 - **Session actions**: right-click a session, use its `…` button, or click the title in the top
   bar to rename (also double-click or <kbd>F2</kbd>), pin to the top, duplicate (a forked copy),
   copy the conversation as Markdown, export it to a Markdown file in the project, undo the last

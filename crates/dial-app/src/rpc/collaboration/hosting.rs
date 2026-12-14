@@ -95,7 +95,8 @@ pub(crate) fn start(
             config.collab.allow_guest_steering,
             !request.read_only,
             session.archived_messages(),
-        )?;
+        )?
+        .with_guest_answers(config.collab.allow_guest_answers);
         if let Err(error) = host.publish(
             &layout.user_dir,
             &layout.project_root.display().to_string(),

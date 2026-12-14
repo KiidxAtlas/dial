@@ -473,9 +473,9 @@ fn standby_only_queues_authorized_speech_and_never_steers_from_background() {
     assert!(live_state(&steering).spoken.is_empty());
     say(&live, true, 3, "HEY, Atlas—review the logs.");
     say(&live, true, 4, "Hey Dial!");
-    assert!(live_state(&live).wake_word.as_ref().unwrap().active);
+    assert!(live_state(&live).wake_word.as_ref().unwrap().active());
     say(&live, true, 5, "Then summarize them.");
-    assert!(!live_state(&live).wake_word.as_ref().unwrap().active);
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active());
     say(&live, true, 6, "But this is background speech again");
     assert_eq!(queued(&live), ["review the logs.", "Then summarize them."]);
     assert_eq!(
@@ -507,6 +507,95 @@ fn standby_matches_the_identity_address_name_instead_of_its_title() {
 }
 
 #[test]
+fn standby_keeps_listening_until_an_in_time_request_is_routed() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    {
+        let mut state = live_state(&live);
+        state.wake_word = Some(WakeWord::default());
+        state.wake_chats = WakeChat::parse(&json!([
+            {"id":"dial","title":"Dial","route":"dial"}
+        ]))
+        .unwrap();
+    }
+    let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
+    let out = sender_with(writer);
+    let next = || -> Value {
+        serde_json::from_slice(&reader.recv_timeout(Duration::from_millis(100)).unwrap()).unwrap()
+    };
+    say_with(&live, false, &out, 1, "Hey Dial");
+    assert_eq!(next()["active"], true);
+    event_with(
+        &live,
+        false,
+        &out,
+        ListenEvent::Hearing {
+            id: 2,
+            over_playback: None,
+        },
+    );
+    let preview = |id, text: &str| {
+        event_with(
+            &live,
+            false,
+            &out,
+            ListenEvent::Preview {
+                id,
+                text: text.into(),
+            },
+        );
+    };
+    for text in ["What", "What time is it"] {
+        preview(2, text);
+        let draft = next();
+        assert_eq!(draft["event"], "live_wake_preview");
+        assert_eq!(draft["utterance_id"], 2);
+        assert_eq!(draft["text"], text);
+        assert!(queued(&live).is_empty());
+    }
+    {
+        let mut state = live_state(&live);
+        let wake = state.wake_word.as_mut().unwrap();
+        let after_timeout = Instant::now() + WAKE_FOLLOW_UP;
+        IDS.with(|ids| wake.observe(&out, after_timeout, ids));
+        assert!(wake.active());
+    }
+    event_with(&live, false, &out, ListenEvent::Heard { id: 2 });
+    assert!(live_state(&live).wake_word.as_ref().unwrap().active());
+    // A second utterance may start before recognition of the first finishes.
+    event_with(
+        &live,
+        false,
+        &out,
+        ListenEvent::Hearing {
+            id: 3,
+            over_playback: None,
+        },
+    );
+    preview(3, "not part of the request");
+    event_with(
+        &live,
+        false,
+        &out,
+        ListenEvent::Transcript {
+            id: 2,
+            text: Ok("What time is it in New York City right now?".into()),
+        },
+    );
+    let cleared = next();
+    assert_eq!(cleared["event"], "live_wake_preview");
+    assert_eq!(cleared["text"], "");
+    let route = next();
+    assert_eq!(route["active"], false);
+    assert_eq!(route["chat_id"], "dial");
+    assert_eq!(route["text"], "What time is it in New York City right now?");
+    preview(2, "late");
+    preview(3, "background");
+    assert!(reader.recv_timeout(Duration::ZERO).is_err());
+    assert!(queued(&live).is_empty());
+}
+
+#[test]
 fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), true);
@@ -516,13 +605,13 @@ fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
     let (playback, _) = begin_playback(&live, |event| {
         out.emit(event);
     });
-    assert!(!live_state(&live).wake_word.as_ref().unwrap().active);
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active());
     say(&live, false, 2, "Hey Dial echo during playback");
     playback.end();
     say(&live, false, 3, "Hey Dial echo in the tail");
     // Real playback is protected before and during recognition; a new fixture clears the tail
     // without sleeping for a real audio route or modifying the clock.
-    assert!(!live_state(&live).wake_word.as_ref().unwrap().active);
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active());
     assert!(queued(&live).is_empty());
 
     let live = live_session(dir.path(), true);
@@ -533,8 +622,8 @@ fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
         let wake = state.wake_word.as_mut().unwrap();
         let past = Instant::now() - Duration::from_secs(1);
         wake.pending.as_mut().unwrap().0 = past;
-        wake.observe(&out, Instant::now());
-        assert!(!wake.active);
+        wake.observe(&out, Instant::now(), &Mutex::default());
+        assert!(!wake.active());
     }
     say(&live, false, 2, "too late");
     say(&live, false, 3, "Hey Dial");
@@ -546,12 +635,12 @@ fn standby_drops_followups_across_playback_mute_identity_change_and_timeout() {
     }
     say(&live, false, 4, "before the Identity switch");
     say(&live, false, 5, "Hey Mira");
-    assert!(live_state(&live).wake_word.as_ref().unwrap().active);
+    assert!(live_state(&live).wake_word.as_ref().unwrap().active());
     {
         let mut state = live_state(&live);
         state.mic_closed = true;
         close_mic(&mut state, &out, "muted");
-        assert!(!state.wake_word.as_ref().unwrap().active);
+        assert!(!state.wake_word.as_ref().unwrap().active());
     }
     say(&live, false, 6, "hey Dial, mic is off");
     live_state(&live).mic_closed = false;

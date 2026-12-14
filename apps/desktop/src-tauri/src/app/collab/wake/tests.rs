@@ -4,8 +4,9 @@ use crate::app::collab::{Prefs, prefs_path};
 #[test]
 fn wake_opt_in_survives_reload_without_changing_other_companion_preferences() {
     let home = tempfile::tempdir().unwrap();
+    let path = prefs_path(&crate::launcher::app_dir(Some(home.path())).unwrap());
+    assert!(path.starts_with(home.path()));
     let home = Some(home.path());
-    let path = prefs_path(&crate::launcher::app_dir(home).unwrap());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     // A Desktop version without wake word wrote just these two fields.
     std::fs::write(path, br#"{"speakReplies":true,"collapsed":true}"#).unwrap();
@@ -141,6 +142,33 @@ fn project_open_arms_saved_wake_in_background() {
     assert!(prompt(&wake.id, "Sam").is_err());
     store.create("Ada", None, None, None).unwrap();
     assert!(prompt(&wake.id, "Ada").is_err());
+
+    // Exercise the same selected-tab send as begin_handoff, through the RPC transport.
+    let command = selected_prompt(
+        &store,
+        &root,
+        &inner,
+        "dial",
+        "Dial",
+        "what time is it".into(),
+    )
+    .unwrap();
+    let reply = inner
+        .sessions
+        .tabs_mut()
+        .active_mut()
+        .submit_prompt(command)
+        .unwrap();
+    let sent = tauri::async_runtime::block_on(crate::app::rpc_reply(
+        reply,
+        Some(std::time::Duration::from_secs(5)),
+    ))
+    .unwrap();
+    assert_eq!(sent["outcome"], "completed");
+    let request = std::fs::read_to_string(dir.path().join("prompt-requests")).unwrap();
+    let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(request["method"], "send");
+    assert_eq!(request["params"]["text"], "what time is it");
 
     // Yielding clears the voice request immediately. Idle collection must still keep the
     // recorder alive, even after the model reducer has processed the stop response.

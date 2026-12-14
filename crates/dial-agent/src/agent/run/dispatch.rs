@@ -1904,7 +1904,7 @@ impl<'a> Agent<'a> {
                     .map(|reference| (path, reference))
             });
         if !self.hermetic
-            && ui.interactive_input()
+            && (self.approval() == Approval::Auto || ui.interactive_input())
             && supplied_image.is_none()
             && image_question(call).is_none()
             && let Err(error) = self.approve_pending_directories(backend, call, ui)

@@ -1,11 +1,18 @@
 //! Standby-only streaming “Hey Dial” recognition. One CPU model per listener;
 //! each candidate gets an independent stream, never shared across utterances.
 use super::kokoro::{LIBRARY, VERSION, load_runtime, sherpa_path};
+use crate::setup::deps;
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{CStr, c_char, c_void},
     path::{Path, PathBuf},
     ptr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
+    time::{Duration, Instant},
 };
 
 const FILES: [&str; 4] = [
@@ -25,6 +32,66 @@ pub(crate) fn installed(home: &Path) -> Option<PathBuf> {
     let root = destination(home);
     (root.join("verified").is_file() && complete(&root)).then_some(root)
 }
+
+/// Keep standby on local STT while the verified detector is being provisioned.
+pub(crate) fn prepare(home: &Path, abort: &Arc<AtomicBool>) -> Option<Receiver<PathBuf>> {
+    if cfg!(test) || !deps::keyword_supported() {
+        return None;
+    }
+    prepare_with(home, abort, |home, abort| {
+        deps::install_keyword(home, abort, &mut |_| {})
+    })
+}
+
+fn prepare_with(
+    home: &Path,
+    abort: &Arc<AtomicBool>,
+    install: impl FnOnce(&Path, &AtomicBool) -> Result<PathBuf> + Send + 'static,
+) -> Option<Receiver<PathBuf>> {
+    if abort.load(Ordering::Acquire) || installed(home).is_some() {
+        return None;
+    }
+    let home = home.to_owned();
+    let abort = Arc::clone(abort);
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("dial-hey-dial-setup".into())
+        .spawn(move || {
+            // Only workers wait. A restarted listener can reuse the first one's result
+            // or retry a cancelled install without racing the installer's file lock.
+            static FAILED: Mutex<Option<(PathBuf, Instant)>> = Mutex::new(None);
+            let Ok(mut failed) = FAILED.lock() else {
+                return;
+            };
+            if abort.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(root) = installed(&home) {
+                let _ = tx.send(root);
+                return;
+            }
+            // Don't retry a broken download on every standby restart.
+            if failed.as_ref().is_some_and(|(path, when)| {
+                path == &home && when.elapsed() < Duration::from_secs(300)
+            }) {
+                return;
+            }
+            let result = install(&home, &abort);
+            if !abort.load(Ordering::Acquire) {
+                match result {
+                    Ok(root) => {
+                        let _ = tx.send(root);
+                    }
+                    Err(_) => *failed = Some((home, Instant::now())),
+                }
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
+#[cfg(test)]
+mod tests;
 
 fn complete(root: &Path) -> bool {
     FILES.into_iter().chain([LIBRARY]).all(|file| {

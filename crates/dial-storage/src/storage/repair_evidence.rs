@@ -77,11 +77,22 @@ pub fn valid_run(run: &CheckRun) -> bool {
         && run.exit_code.is_some_and(|code| (0..124).contains(&code))
 }
 
+fn path_within_root(root: &str, candidate: &str) -> bool {
+    let root = Path::new(root);
+    let candidate = Path::new(candidate);
+    root.is_absolute()
+        && candidate.is_absolute()
+        && !candidate
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+        && candidate.starts_with(root)
+}
+
 impl RepairRecord {
     /// Validate persisted evidence without trusting a model-provided "verified" flag.
     pub fn valid(&self) -> bool {
         self.schema == 1
-            && self.project_root == self.before.cwd
+            && path_within_root(&self.project_root, &self.before.cwd)
             && self.kind == self.before.kind
             && valid_run(&self.before)
             && valid_run(&self.after)

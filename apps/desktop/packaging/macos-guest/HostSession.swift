@@ -37,7 +37,7 @@ final class HostSession {
 
     private var bootTimeoutMessage: String {
         "the guest companion did not accept a connection on vsock port \(HostLimits.guestPort) within \(Int(bootTimeout)) seconds. "
-            + "Make sure the guest signs in and starts the Dial companion (dial-guest --serve) during startup"
+            + "Start the virtual Mac from the App panel to check sign-in. For unattended starts, verify automatic login and the Dial Guest Companion (dial-guest --serve) in the guest image."
     }
 
     private enum Step {
@@ -234,6 +234,11 @@ final class HostSession {
         machine.stop { stopped.signal() }
         _ = stopped.wait(timeout: .now() + 15)
         if let failure {
+            // The runner waits for qmp_capabilities, not stderr. Its private log disappears
+            // with the run, so answer the outstanding handshake before closing the pipe.
+            if !pending.isEmpty {
+                output(qmpError(failure.message))
+            }
             errorOutput(failure.message)
             return failure.exitCode
         }

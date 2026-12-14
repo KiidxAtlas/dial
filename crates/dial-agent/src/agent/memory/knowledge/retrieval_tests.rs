@@ -9,7 +9,7 @@ fn omni_retrieval_is_opt_in_nonhermetic_and_typed() {
             .into(),
     );
     let overlay = format!(
-        "[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{}'\n[laya]\nenabled=false",
+        "decision_advice=false\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{}'",
         service.url
     );
     with_default_agent(&overlay, |agent| {
@@ -61,7 +61,7 @@ fn omni_cold_turn_starts_reuses_and_releases_server() {
     let addr = "127.0.0.1:8080";
     drop(TcpListener::bind(addr).unwrap());
     with_default_agent(
-        "[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'",
+        "decision_advice=false\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'",
         |agent| {
             agent.hermetic = false;
             let home = crate::config::paths::user_dir().unwrap();
@@ -99,4 +99,104 @@ fn omni_cold_turn_starts_reuses_and_releases_server() {
         },
     );
     assert!(std::net::TcpStream::connect(addr).is_err());
+}
+
+#[test]
+fn decision_advice_skips_unassigned_and_nonexact_inputs() {
+    for overlay in [
+        "",
+        "decision_advice=false\n[model_roles.decision]\nprovider='lm-studio'\nmodel='judge'",
+    ] {
+        with_default_agent(overlay, |agent| {
+            assert!(
+                agent
+                    .bounded_advice("test", |_, _| panic!("unexpected inference"))
+                    .is_none()
+            );
+        });
+    }
+    with_default_agent(
+        "decision_advice=true\n[model_roles.decision]\nprovider='lm-studio'\nmodel='judge'",
+        |agent| {
+            for input in [" ", &"é".repeat(4000)] {
+                assert!(
+                    agent
+                        .bounded_advice(input, |_, _| panic!("unexpected inference"))
+                        .is_none()
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn decision_advice_chat_reuses_exact_strategy_without_omni_activity() {
+    let reply = json!({"choices":[{"message":{"role":"assistant","content":"{\"choice\":\"parallel\"}"},"finish_reason":"stop"}]});
+    let service = llm::fake::serve(vec![llm::fake::json(200, &reply)]);
+    let overlay = format!(
+        "[model_roles.decision]\nprovider='lm-studio'\nmodel='judge'\nbase_url='{}/v1'",
+        service.url
+    );
+    with_default_agent(&overlay, |agent| {
+        for _ in 0..2 {
+            let mut message = json!({});
+            let hint = agent
+                .retrieval_advice("Two independent fixes", &mut message, &mut NullUi)
+                .unwrap();
+            assert!(hint.contains("independent") && hint.contains("verify"));
+            assert!(message.get("dial_omni").is_none());
+        }
+    });
+    assert_eq!(service.requests().len(), 1);
+}
+
+#[test]
+#[ignore = "benchmark: requires a running local Omni on port 8080"]
+fn decision_strategy_benchmark() {
+    let cases = [
+        (
+            "Fix the off-by-one in parser.rs:parse_count and its unit test.",
+            "focused",
+        ),
+        (
+            "Rename a shared RPC field in the schema, Rust handler and desktop client together.",
+            "cross_module",
+        ),
+        (
+            "Find which prior change regressed the timeout; compare against the last known good commit.",
+            "history",
+        ),
+        (
+            "Two unrelated tasks with separate checks: fix a CLI typo and independently update the website footer.",
+            "parallel",
+        ),
+        (
+            "Inspect the rendered modal on narrow screens and fix clipped button text.",
+            "visual",
+        ),
+        ("What is two plus two?", "none"),
+    ];
+    with_default_agent(
+        "decision_advice=true\nworker_timeout_secs=2\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='http://127.0.0.1:8080'",
+        |agent| {
+            for pass in ["cold cache", "repeat"] {
+                let mut correct = 0;
+                let mut available = 0;
+                let start = Instant::now();
+                for (task, expected) in cases {
+                    let result = agent.decision_advice(&strategy_question(task));
+                    available += usize::from(result.is_some());
+                    correct += usize::from(result.as_deref() == Some(expected));
+                    eprintln!("{expected}: {result:?}");
+                }
+                eprintln!(
+                    "{pass}: {correct}/{} correct vs 1/{} always-focused; {available} available; {:?} elapsed",
+                    cases.len(),
+                    cases.len(),
+                    start.elapsed()
+                );
+                assert_eq!(available, cases.len(), "unavailable classifications");
+            }
+        },
+    );
 }

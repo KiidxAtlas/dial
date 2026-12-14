@@ -712,11 +712,12 @@ pub(super) mod workers {
         let program = dir.join("dial");
         fs::write(&program, r#"#!/bin/sh
 case "$*" in *--help*) exit 0;; esac
-printf '%s\n' '{"event":"ready","session_id":"s1","model":"fixture","supported_protocol_versions":[1],"methods":["set_setting","get_settings","apply_settings","resume","state","list_models","list_sessions","abort","approve","set_approval","question_presented","question_answer","retry","compact","live_identity","live_stop","shutdown"]}'
+printf '%s\n' '{"event":"ready","session_id":"s1","model":"fixture","supported_protocol_versions":[1],"methods":["send","set_setting","get_settings","apply_settings","resume","state","list_models","list_sessions","abort","approve","set_approval","question_presented","question_answer","retry","compact","live_identity","live_stop","shutdown"]}'
 n=0
 while IFS= read -r line; do
   n=$((n+1))
   case "$line" in
+    *'"method":"send"'*) printf '%s\n' "$line" >> prompt-requests; result='{"outcome":"completed"}' ;;
     *'"method":"set_setting"'*) result='{"saved":true}' ;;
     *'"method":"get_settings"'*) result='{"settings":[]}' ;;
     *'"method":"apply_settings"'*) touch applied; result='{}' ;;

@@ -144,7 +144,9 @@ fn user_prompt(question: &Question<'_>, retry: bool) -> String {
 }
 
 /// Each choice with what it means; a choice without criteria means its own name.
-fn criteria_pairs<'a>(question: &Question<'a>) -> impl Iterator<Item = (&'a str, &'a str)> {
+pub(crate) fn criteria_pairs<'a>(
+    question: &Question<'a>,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
     let criteria = question.criteria;
     question
         .choices
@@ -263,7 +265,7 @@ fn omni_identity(config: &Config) -> Result<String> {
 }
 
 /// Explicitly obtain an effort judgment, using the persistent cache or making a model request on
-/// a miss. The foreground automatic-effort path only reads cached choices.
+/// a miss. Foreground automatic effort requires enabled advice and an assigned decision model.
 pub fn judge_turn_thinking(
     main: &Config,
     user_dir: &std::path::Path,
@@ -350,6 +352,38 @@ fn with_judge(
     with_backend(main, usage, cancel, |backend, model| {
         ask(cache.as_ref(), backend, model)
     })
+}
+
+/// Busy routing depends on transient worker state. Never persist or truncate it.
+pub(crate) fn uncached(
+    config: &Config,
+    question: &Question<'_>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Judgment> {
+    with_backend(config, None, cancel, |backend, model| {
+        judge(None, backend, model, question, now_secs())
+    })
+}
+
+pub(crate) fn advice(
+    config: &Config,
+    question: &Question<'_>,
+    usage: &crate::llm::usage::Scope,
+    cancel: Arc<AtomicBool>,
+) -> Result<Judgment> {
+    with_judge(
+        config,
+        &config.user_dir,
+        RULE_TTL_SECS,
+        Some(usage),
+        cancel,
+        |cache, backend, model| judge(cache, backend, model, question, now_secs()),
+    )
+}
+
+/// Never decide on a shared prefix of longer tasks, including legacy truncated cache entries.
+pub(crate) fn eligible_context(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().nth(MAX_CONTEXT_CHARS - 1).is_none()
 }
 
 /// Select the same production adapter with or without a persistent judgment cache.

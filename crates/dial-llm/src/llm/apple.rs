@@ -238,7 +238,7 @@ fn extract() -> Result<PathBuf> {
 }
 
 /// The request body the helper reads: OpenAI Chat Completions shapes without Dial bookkeeping.
-fn request_body(req: &Chat) -> Value {
+fn request_body(req: &Chat, profile: Option<&llm::profiles::ModelProfile>) -> Value {
     let messages: Vec<Value> = req
         .messages
         .iter()
@@ -255,18 +255,31 @@ fn request_body(req: &Chat) -> Value {
             message
         })
         .collect();
+    let temperature = profile
+        .and_then(|p| p.temperature)
+        .unwrap_or(req.temperature);
+    let max_tokens = profile
+        .and_then(|p| p.max_tokens)
+        .filter(|n| *n > 0)
+        .unwrap_or(req.max_tokens);
     let mut body = json!({
         "messages": messages,
-        "temperature": req.temperature,
+        "temperature": temperature,
     });
+    if let Some(top_p) = profile.and_then(|p| p.top_p) {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(seed) = req.seed {
+        body["seed"] = json!(seed);
+    }
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(req.tools.clone());
         for tool in body["tools"].as_array_mut().into_iter().flatten() {
             llm::tool_offer::strip_bookkeeping(tool);
         }
     }
-    if req.max_tokens > 0 {
-        body["max_tokens"] = json!(req.max_tokens);
+    if max_tokens > 0 {
+        body["max_tokens"] = json!(max_tokens);
     }
     body
 }
@@ -361,9 +374,10 @@ impl Fold<'_, '_> {
 /// Run one chat request on the on-device model. `idle_secs` bounds silence between events.
 pub(crate) fn chat(
     req: &Chat,
+    profile: Option<&llm::profiles::ModelProfile>,
     idle_secs: u64,
     interrupt: &Arc<AtomicBool>,
-    on_text: Option<&mut dyn FnMut(&str) -> bool>,
+    on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
     on_event: &mut dyn FnMut(&llm::StreamEvent) -> bool,
 ) -> Result<Reply> {
     let availability = availability();
@@ -382,7 +396,7 @@ pub(crate) fn chat(
     ))) {
         return Err(llm::Interrupted.into());
     }
-    let body = serde_json::to_vec(&request_body(req))?;
+    let body = serde_json::to_vec(&request_body(req, profile))?;
     let mut child = crate::platform::process::spawn_group(
         Command::new(helper_path()?)
             .arg("chat")
@@ -429,7 +443,9 @@ pub(crate) fn chat(
 
     let mut fold = Fold {
         reply: Reply::default(),
-        on_text,
+        on_text: on_text
+            .as_mut()
+            .map(|cb| &mut **cb as &mut dyn FnMut(&str) -> bool),
         on_event,
         generating: false,
     };

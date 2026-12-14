@@ -67,6 +67,8 @@ pub struct Voice {
     pub wake_word: bool,
     /// A wake phrase without a request opened the engine's follow-up window.
     pub wake_active: bool,
+    /// Tentative local recognition only. Never part of `heard` or the turn queue.
+    wake_preview: Option<(u64, String)>,
     /// Changes when this tab starts, stops or resets a capture session.
     capture_generation: u64,
     /// Heard speech waiting, in order, to be sent once Dial is free.
@@ -106,6 +108,25 @@ impl Voice {
 
     pub fn wake_changed(&mut self, active: bool) {
         self.wake_active = self.wake_word && self.listening && active;
+        self.wake_preview = None;
+    }
+
+    pub fn preview_wake(&mut self, id: u64, text: &str) {
+        if self.wake_active
+            && self
+                .wake_preview
+                .as_ref()
+                .is_none_or(|(last, _)| id >= *last)
+        {
+            self.wake_preview = Some((id, text.trim().to_owned()));
+        }
+    }
+
+    pub fn wake_preview(&self) -> Option<&str> {
+        self.wake_preview
+            .as_ref()
+            .map(|(_, text)| text.as_str())
+            .filter(|text| !text.is_empty())
     }
 
     /// Playback outlives the turn that queued it, including synthesis between clips.
@@ -282,9 +303,13 @@ impl Voice {
         match result {
             Ok(session) => {
                 let engine_muted = session["muted"].as_bool().unwrap_or_default();
-                self.listening = session["listening"].as_bool().unwrap_or_default();
+                // Starting the worker is not proof that the OS opened the microphone.
+                // For wake capture only live_listening confirms it, in either event order.
+                if !self.wake_word {
+                    self.listening = session["listening"].as_bool().unwrap_or_default();
+                }
                 self.muted = self.startup_mute.take().unwrap_or(engine_muted);
-                if !self.listening && self.problem.is_none() {
+                if session["listening"] != true && self.problem.is_none() {
                     self.problem = Some("Update the Dial engine to talk hands-free".into());
                 }
                 self.phase = Phase::Listening;
@@ -297,7 +322,7 @@ impl Voice {
             }
             Err(error) => {
                 self.wake_word = false;
-                self.wake_active = false;
+                self.wake_changed(false);
                 self.phase = Phase::Off;
                 self.problem = Some(hint(&error));
                 Vec::new()
@@ -312,14 +337,18 @@ impl Voice {
         reason: Option<&str>,
         message: Option<&str>,
     ) {
-        if !self.active() || self.phase == Phase::Starting && !listening {
+        if !self.active()
+            || self.phase == Phase::Starting
+                && !listening
+                && !(self.wake_word && reason == Some("error"))
+        {
             return;
         }
         self.listening = listening;
         if listening {
             self.problem = None;
         } else {
-            self.wake_active = false;
+            self.wake_changed(false);
             self.hearing = false;
             self.capturing_utterance = None;
             self.pending_utterances.clear();

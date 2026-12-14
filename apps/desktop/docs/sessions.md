@@ -46,6 +46,10 @@ Companion chats for this project. Clicking the sidebar chat name still opens the
 Names and selection are saved across restarts. Each chat keeps its own transcript, Identity,
 research, and delegated work; switching does not stop a turn or move a worker's updates to another chat.
 
+For all chats, choose **Rainy Day Café** in **Settings → Appearance → Background**.
+Set **Show behind** to **Every session** to keep it visible after the first prompt.
+Turn **Motion** off for the still image.
+
 In **Settings → Appearance → Companion background**, set **Rainy Day Café** to **Still** or
 **Animated** for Companion chats and the expanded widget. Reduce Motion or unavailable video
 playback uses the still image. **Off** restores the usual backgrounds.
@@ -75,6 +79,11 @@ recorded conversation at the time of export, not text that is still streaming.
 **Pack to a file** captures the saved conversation and its recorded companions in a `.dialpack`.
 **Label the latest message…** bookmarks the saved entry selected when you open the label editor;
 new replies do not move the bookmark. Neither action stops the turn.
+
+Written and spoken updates stay in the conversation in order. Only the activity between them
+collapses. Expand a summary inline, or hover or tab to **Open in Activity** to examine that
+group in the inspector. The two views expand independently. When Dial has a plan, its current
+step appears below the conversation while it works.
 
 The transcript follows incoming output while you're at the bottom. Scroll up or expand a
 step to read without being pulled back down. Choose **Return to live** during a turn, or
@@ -130,6 +139,9 @@ provider-reported creation dates first, most recent first. Models without a date
 at the end. Search and provider filters still apply.
 
 ## Rich answers in the transcript
+
+Drag to select part of a message. **Ctrl+A** (**⌘A** on macOS) won't select the entire
+window from the transcript. It still selects your draft when the composer has focus.
 
 - **Animated walkthroughs:** An Explore card can include a `playback` array of Mermaid node IDs.
   Each step highlights a node and shows its explanation in that order. The walkthrough plays once

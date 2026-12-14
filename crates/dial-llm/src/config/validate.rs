@@ -175,7 +175,7 @@ impl Config {
                 );
                 ensure!(
                     self.chatgpt_pinned_accounts.contains(id),
-                    "ChatGPT account_id is not authorized by private global policy"
+                    "ChatGPT account_id is not authorized by private global policy; remove the explicit account_id to follow the default account or ask the operator to authorize it"
                 );
             }
         }
@@ -336,7 +336,6 @@ impl Config {
                 || (1024..=24000).contains(&self.codebase.context_max_bytes),
             "codebase.context_max_bytes must be 0 (unlimited) or 1024..24000"
         );
-        self.laya.validate()?;
         for (name, mode) in [
             ("context_window", self.context_limit),
             ("cloud_context_window", self.cloud_context_window),

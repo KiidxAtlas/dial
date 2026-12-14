@@ -258,7 +258,11 @@ pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Select
         && p.thinking.is_none()
         && matches!(
             p.capabilities.reasoning,
-            ReasoningApi::OpenaiEffort | ReasoningApi::OpenaiResponses
+            ReasoningApi::OpenaiEffort
+                | ReasoningApi::OpenaiResponses
+                | ReasoningApi::AnthropicAdaptive
+                | ReasoningApi::GeminiLevel
+                | ReasoningApi::OllamaThink
         )
     {
         let preferences = match phase {

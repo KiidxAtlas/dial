@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "vue";
 import type { Change, OpenSnapshot, ToolEntry } from "../types";
-import { openMenu, ui, type InspectorTab } from "../ui";
+import { entryKey, openMenu, runItemKey, toggle, ui, type InspectorTab } from "../ui";
 import { addToPrompt, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showPanel, workspace } from "../workspace";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
 import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
@@ -23,7 +23,8 @@ import JobDiscovery from './JobDiscovery.vue';
 import ActivityWatch from './ActivityWatch.vue';
 import ActivityOutcome from './ActivityOutcome.vue';
 import SessionReview from './SessionReview.vue';
-import { toolFiles } from "../toolFolds";
+import ToolRun from "./ToolRun.vue";
+import { conversationEntries, keepRuns, toolFiles, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { codeParts } from "../codeParts";
 
 const props = defineProps<{ snap: OpenSnapshot; open: boolean }>();
@@ -82,12 +83,54 @@ function toggleDock() {
 
 const done = computed(() => props.snap.plan.filter((t) => t.status === "completed").length);
 const progress = computed(() => (props.snap.plan.length ? (done.value / props.snap.plan.length) * 100 : 0));
-/** Activity shows the newest calls first, a page at a time. */
+/** Newest groups first, with calls in each group kept in execution order. */
 const ACTIVITY_PAGE = 50;
 const activityLimit = ref(ACTIVITY_PAGE);
-const allTools = computed(() => props.snap.entries.filter((e): e is ToolEntry => e.kind === "tool").reverse());
-const tools = computed(() => allTools.value.slice(0, activityLimit.value));
-watch(() => props.snap.workspace.root, () => { activityLimit.value = ACTIVITY_PAGE; });
+const activity = ref<HTMLElement>();
+const activityPrefix = computed(() => `activity:${props.snap.sessionId ?? 'new'}:`);
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversationEntries(props.snap.entries), props.snap.sessionId)));
+const groups = computed(() => [...runs.value.values()].reverse());
+const visibleGroups = computed(() => groups.value.slice(0, activityLimit.value));
+const stalled = computed(() => props.snap.connection.state === 'failed' || props.snap.connection.state === 'ended');
+const counts = computed(() => {
+  // Speech is shown as messages, not listed or counted again as calls.
+  const totals = { running: 0, succeeded: 0, failed: 0, unknown: 0 };
+  for (const run of runs.value.values()) for (const tool of run.tools) totals[tool.state]++;
+  return totals;
+});
+const thoughtKey = (index: number) => entryKey(props.snap.sessionId, 'activity-thought', index);
+const reasoningOpen = (index: number) => ui.expanded.has(thoughtKey(index));
+function toggleGroup(run: Run, event: MouseEvent) {
+  const open = !ui.expanded.has(activityPrefix.value + run.key);
+  for (const group of event.altKey ? visibleGroups.value : [run]) {
+    const key = activityPrefix.value + group.key;
+    if (open) ui.expanded.add(key);
+    else ui.expanded.delete(key);
+  }
+}
+watch([() => props.snap.workspace.root, () => props.snap.sessionId], () => { activityLimit.value = ACTIVITY_PAGE; });
+watch(() => ui.activityRequest, async (request) => {
+  if (!request) return;
+  ui.activityRequest = null;
+  const { index } = request;
+  const at = groups.value.findIndex(run => run.start <= index && index <= run.end);
+  if (at < 0) return;
+  activityLimit.value = Math.max(activityLimit.value, at + 1);
+  const run = groups.value[at];
+  ui.expanded.add(activityPrefix.value + run.key);
+  const item = run.items.find(item => item.index === index);
+  if (item && (run.items.length === 1 || index !== run.start)) {
+    const key = runItemKey(props.snap.sessionId, item, activityPrefix.value);
+    if (key) ui.expanded.add(key);
+  }
+  await nextTick();
+  const row = activity.value?.querySelector<HTMLElement>(`[data-entry="${index}"]`);
+  if (!row) return;
+  const header = index === run.start && row.closest('.run')?.querySelector<HTMLButtonElement>('.line');
+  const target = header || row.querySelector('button') || row;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'center' });
+});
 
 /** Git status with +/- counts for the Changes list; refreshed when it is shown or a file changes. */
 const gitFiles = ref<GitFileStatus[]>([]);
@@ -381,23 +424,12 @@ const nestedGroups = computed(() => {
   return [...groups.values()];
 });
 /** Line counts Dial's own calls reported, for rows git has no numbers for (no repository yet). */
-const reported = computed(() => toolFiles([...allTools.value].reverse()));
+const reported = computed(() => toolFiles(props.snap.entries.filter((e): e is ToolEntry => e.kind === "tool")));
 function reportedFor(change: Change) {
   const path = sessionPath(change);
   return reported.value.find((f) => { const p = f.path.replaceAll("\\", "/"); return p === path || p.endsWith(`/${path}`) || path.endsWith(`/${p}`); });
 }
 const width = computed(() => inspectorWidth());
-/** Show a tool call in the conversation, opened, and flash it. */
-async function reveal(key: string) {
-  ui.expanded.add(key);
-  await nextTick();
-  const row = document.querySelector<HTMLElement>(`[data-tool="${CSS.escape(key)}"]`);
-  if (!row) return;
-  row.scrollIntoView({ block: "center", behavior: "smooth" });
-  row.classList.remove("flash");
-  void row.offsetWidth;
-  row.classList.add("flash");
-}
 const expanded = computed(() => shown("changes") && !!ui.diffPath && ui.diffExpanded);
 // Opening a diff restores this project's last Expand/Shrink choice.
 watch(
@@ -755,42 +787,34 @@ function resizeByKey(event: KeyboardEvent) {
         </div>
       </template>
 
-      <template v-else>
-        <ActivityOutcome :running="snap.turnRunning" :history-loading="snap.historyLoading" :turn-files="snap.turnFiles" />
-        <SessionReview :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :snap="snap" />
-        <JobDiscovery v-if="shown('activity') && snap.connection.state === 'live' && snap.sessionId"
-          :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])"
-          :root="snap.workspace.root" :scope="{ sessionId: snap.sessionId, engineId: snap.engineId }" />
-        <!-- The counts are of tool calls, not of the background jobs listed above them. -->
+      <template v-else-if="shown('activity')">
         <div class="head tools-head">
-          <span class="section-label">Tool calls</span>
+          <span class="section-label">Activity</span>
           <span class="stats" aria-label="Tool call counts">
-            <span v-if="snap.stats.running" class="stat"><span class="dot running" />{{ snap.stats.running }} running</span>
-            <span class="stat"><span class="dot ok" />{{ snap.stats.succeeded }} done</span>
-            <span v-if="snap.stats.failed" class="stat bad-text"><span class="dot bad" />{{ snap.stats.failed }} failed</span>
+            <span v-if="counts.running && !stalled" class="stat"><span class="dot running" />{{ counts.running }} running</span>
+            <span class="stat"><span class="dot ok" />{{ counts.succeeded }} done</span>
+            <span v-if="counts.failed" class="stat bad-text"><span class="dot bad" />{{ counts.failed }} failed</span>
+            <span v-if="counts.unknown" class="stat">{{ counts.unknown }} unknown</span>
           </span>
         </div>
-        <div v-if="!tools.length" class="empty">
+        <div v-if="!visibleGroups.length" class="empty">
           <strong>No tool calls yet</strong>
           <span>Every command, edit and search Dial runs is listed here.</span>
         </div>
-        <template v-else>
-          <button v-for="tool in tools" :key="tool.key" class="activity" :title="`Show in conversation: ${tool.target}`" @click="reveal(tool.key)">
-            <span
-              class="dot"
-              :class="{
-                running: tool.state === 'running',
-                ok: tool.state === 'succeeded',
-                bad: tool.state === 'failed',
-              }"
-            />
-            <span class="activity-label">{{ tool.label }}</span>
-            <span class="mono faint truncate">{{ tool.target }}</span>
+        <div v-else ref="activity" class="activity">
+          <ToolRun v-for="run in visibleGroups" :key="run.key" :run="run" :session="snap.sessionId"
+            :key-prefix="activityPrefix" :open="ui.expanded.has(activityPrefix + run.key)" :match="-1"
+            :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen"
+            @toggle="toggleGroup" @toggle-thought="toggle(thoughtKey($event))" />
+          <button v-if="groups.length > visibleGroups.length" class="btn btn-secondary more" @click="activityLimit += ACTIVITY_PAGE">
+            Show more ({{ groups.length - visibleGroups.length }} older)
           </button>
-          <button v-if="allTools.length > tools.length" class="btn btn-secondary more" @click="activityLimit += ACTIVITY_PAGE">
-            Show more ({{ allTools.length - tools.length }} older)
-          </button>
-        </template>
+        </div>
+        <ActivityOutcome :running="snap.turnRunning" :history-loading="snap.historyLoading" :turn-files="snap.turnFiles" />
+        <SessionReview :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :snap="snap" />
+        <JobDiscovery v-if="snap.connection.state === 'live' && snap.sessionId"
+          :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])"
+          :root="snap.workspace.root" :scope="{ sessionId: snap.sessionId, engineId: snap.engineId }" />
         <!-- /watch opens Activity; the two rosters are their own panels, listed like Repository views. -->
         <nav class="git-tools rosters" aria-label="Coordination panels">
           <span class="section-label">Coordination</span>
@@ -1370,24 +1394,17 @@ function resizeByKey(event: KeyboardEvent) {
   background: var(--danger);
 }
 .activity {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  width: calc(100% + 16px);
-  height: 28px;
-  margin: 0 -8px;
-  padding: 0 var(--space-sm);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-  text-align: left;
-  transition: background var(--dur-fast) var(--ease);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xs-sm);
 }
-.activity:hover {
-  background: var(--hover);
+.activity :deep(.run > .line),
+.activity :deep(.tool > .head) {
+  flex-wrap: wrap;
+  row-gap: var(--space-xs);
 }
-.activity-label {
-  white-space: nowrap;
-}
+.activity :deep(.run > .line .summary) { white-space: normal; }
+.activity :deep(.tool > .head .target) { flex: 1 1 8em; }
 .more {
   margin-top: var(--space-xs-sm);
 }
