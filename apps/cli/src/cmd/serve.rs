@@ -3,8 +3,8 @@
 use anyhow::Result;
 use dial::config::paths::Layout;
 use dial_config::DaemonConfig;
-use dial_daemon::{DaemonLockfile, LockCompatibility};
-use dial_protocol::{DaemonInfo, PROTOCOL_VERSION};
+use dial_daemon::{DaemonLockfile, DaemonServer, LockCompatibility, send_request};
+use dial_protocol::{DaemonInfo, DaemonRequest, DaemonResponse, PROTOCOL_VERSION};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,21 +24,35 @@ pub(crate) fn run(
                 let compat =
                     DaemonLockfile::check_compatibility(&info, current_rev, PROTOCOL_VERSION);
                 let compatible = compat == LockCompatibility::Compatible;
+                let live = match send_request(&info.endpoint, &DaemonRequest::Status) {
+                    Ok(DaemonResponse::Status(s)) => Some(s),
+                    _ => None,
+                };
                 if json_output {
                     println!(
                         "{}",
                         json!({
-                            "running": true,
+                            "running": live.is_some(),
+                            "stale_lockfile": live.is_none(),
                             "compatible": compatible,
                             "daemon": info,
+                            "live": live,
                         })
                     );
-                } else {
+                } else if let Some(live) = live {
                     println!(
-                        "diald running (pid {}, rev {}, protocol v{}, endpoint {}, compatible: {compatible})",
+                        "diald running (pid {}, rev {}, protocol v{}, endpoint {}, sessions {}, pools {}, compatible: {compatible})",
                         info.pid,
                         info.build_rev,
                         info.protocol_version,
+                        info.endpoint.display(),
+                        live.active_sessions,
+                        live.active_pools
+                    );
+                } else {
+                    println!(
+                        "diald lockfile present for pid {} ({}) but daemon is not responding",
+                        info.pid,
                         info.endpoint.display()
                     );
                 }
@@ -56,11 +70,23 @@ pub(crate) fn run(
 
     if stop {
         if let Some(info) = lock.read()? {
-            let _ = lock.remove_if_owned(info.pid);
+            let graceful = matches!(
+                send_request(&info.endpoint, &DaemonRequest::Stop),
+                Ok(DaemonResponse::Stopping)
+            );
+            if !graceful {
+                let _ = lock.remove_if_owned(info.pid);
+                let _ = std::fs::remove_file(&info.endpoint);
+            }
             if json_output {
-                println!("{}", json!({ "stopped": true, "pid": info.pid }));
+                println!(
+                    "{}",
+                    json!({ "stopped": true, "graceful": graceful, "pid": info.pid })
+                );
+            } else if graceful {
+                println!("stopped diald (pid {})", info.pid);
             } else {
-                println!("cleared diald lockfile for pid {}", info.pid);
+                println!("cleared stale diald lockfile for pid {}", info.pid);
             }
         } else if json_output {
             println!("{}", json!({ "stopped": false }));
@@ -82,14 +108,14 @@ pub(crate) fn run(
         started_at_epoch: now,
         idle_timeout_secs: idle_timeout.unwrap_or(DaemonConfig::default().idle_timeout_secs),
     };
-    lock.write_atomic(&info)?;
-    println!(
-        "{}",
-        json!({
-            "event": "daemon_ready",
-            "daemon": info,
-        })
-    );
-    let _ = lock.remove_if_owned(info.pid);
-    Ok(())
+    let server = DaemonServer::bind(info, lock)?;
+    server.run(|bound| {
+        println!(
+            "{}",
+            json!({
+                "event": "daemon_ready",
+                "daemon": bound,
+            })
+        );
+    })
 }

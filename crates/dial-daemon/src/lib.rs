@@ -7,6 +7,7 @@
 pub mod hub;
 pub mod lifecycle;
 pub mod pools;
+pub mod server;
 
 #[cfg(test)]
 mod tests;
@@ -14,3 +15,4 @@ mod tests;
 pub use hub::{LeaseError, SessionHub};
 pub use lifecycle::{DaemonLockfile, LockCompatibility};
 pub use pools::{WarmPoolKey, WarmPoolKind, WarmPoolRegistry};
+pub use server::{DaemonServer, DaemonState, send_request};

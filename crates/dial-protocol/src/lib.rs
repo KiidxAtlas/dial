@@ -23,7 +23,10 @@ pub use commands::{
     CommandAliasDescriptor, CommandAvailability, CommandCategoryInfo, CommandDescriptor,
     CommandDuringTurn,
 };
-pub use daemon::{AttachRole, DaemonInfo, LeaseTransferMode, SessionLeaseState};
+pub use daemon::{
+    AttachRole, DaemonInfo, DaemonPoolKind, DaemonRequest, DaemonResponse, DaemonStatus,
+    LeaseTransferMode, SessionLeaseState,
+};
 pub use errors::ErrorCode;
 pub use events::{ENVELOPE_FIELDS, EVENTS};
 pub use host_tools::{HostToolCall, HostToolPackDescriptor, HostToolReply, HostToolSpec};

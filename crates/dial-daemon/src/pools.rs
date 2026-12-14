@@ -1,5 +1,6 @@
 //! Workspace-keyed, reference-counted warm service pools shared across daemon clients.
 
+use dial_protocol::DaemonPoolKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -11,6 +12,18 @@ pub enum WarmPoolKind {
     CodebaseIndex,
     LocalInference,
     Scheduler,
+}
+
+impl From<DaemonPoolKind> for WarmPoolKind {
+    fn from(kind: DaemonPoolKind) -> Self {
+        match kind {
+            DaemonPoolKind::Mcp => Self::Mcp,
+            DaemonPoolKind::Lsp => Self::Lsp,
+            DaemonPoolKind::CodebaseIndex => Self::CodebaseIndex,
+            DaemonPoolKind::LocalInference => Self::LocalInference,
+            DaemonPoolKind::Scheduler => Self::Scheduler,
+        }
+    }
 }
 
 /// Unique key identifying one warm service pool for a workspace.

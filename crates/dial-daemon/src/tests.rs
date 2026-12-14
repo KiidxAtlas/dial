@@ -94,3 +94,141 @@ fn lockfile_round_trips_and_detects_upgrade_mismatch() {
     assert!(lock.remove_if_owned(4242).unwrap());
     assert!(lock.read().unwrap().is_none());
 }
+
+#[test]
+fn daemon_state_dispatches_leases_pools_and_stop() {
+    use dial_protocol::{DaemonPoolKind, DaemonRequest, DaemonResponse};
+
+    let info = DaemonInfo {
+        pid: 77,
+        build_rev: "rev1".into(),
+        protocol_version: PROTOCOL_VERSION,
+        endpoint: PathBuf::from("/tmp/test-diald.sock"),
+        started_at_epoch: 1_700_000_000,
+        idle_timeout_secs: 60,
+    };
+    let mut state = DaemonState::new(info);
+    assert!(state.is_idle());
+
+    let (resp, stop) = state.handle_request(DaemonRequest::Ping);
+    assert!(!stop);
+    assert_eq!(
+        resp,
+        DaemonResponse::Pong {
+            pid: 77,
+            protocol_version: PROTOCOL_VERSION,
+        }
+    );
+
+    let (resp, _) = state.handle_request(DaemonRequest::Attach {
+        session_id: "s1".into(),
+        client_id: "c1".into(),
+        role: AttachRole::Writer,
+    });
+    assert!(
+        matches!(resp, DaemonResponse::Lease(ref l) if l.writer_client_id.as_deref() == Some("c1"))
+    );
+    assert!(!state.is_idle());
+
+    let (resp, _) = state.handle_request(DaemonRequest::PoolAcquire {
+        workspace_root: PathBuf::from("/repo"),
+        kind: DaemonPoolKind::Scheduler,
+        client_id: "c1".into(),
+    });
+    assert_eq!(
+        resp,
+        DaemonResponse::PoolAcquired {
+            newly_opened: true,
+            ref_count: 1,
+        }
+    );
+
+    state.disconnect_client("c1");
+    assert!(state.is_idle());
+
+    let (resp, stop) = state.handle_request(DaemonRequest::Stop);
+    assert!(stop);
+    assert_eq!(resp, DaemonResponse::Stopping);
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_server_serves_unix_ipc_and_stops_cleanly() {
+    use dial_protocol::{DaemonPoolKind, DaemonRequest, DaemonResponse};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = dir.path().join("run").join("diald.sock");
+    let lock = DaemonLockfile::for_dial_home(dir.path());
+    let info = DaemonInfo {
+        pid: std::process::id(),
+        build_rev: "test-rev".into(),
+        protocol_version: PROTOCOL_VERSION,
+        endpoint: endpoint.clone(),
+        started_at_epoch: 1_700_000_000,
+        idle_timeout_secs: 0,
+    };
+    let server = DaemonServer::bind(info.clone(), lock.clone()).unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        server
+            .run(|bound| {
+                let _ = ready_tx.send(bound.clone());
+            })
+            .unwrap();
+    });
+
+    let bound = ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(bound, info);
+
+    let pong = send_request(&endpoint, &DaemonRequest::Ping).unwrap();
+    assert_eq!(
+        pong,
+        DaemonResponse::Pong {
+            pid: std::process::id(),
+            protocol_version: PROTOCOL_VERSION,
+        }
+    );
+
+    // Attach + pool acquire on one short-lived connection; disconnecting releases both.
+    let lease = send_request(
+        &endpoint,
+        &DaemonRequest::Attach {
+            session_id: "sess-ipc".into(),
+            client_id: "cli-1".into(),
+            role: AttachRole::Writer,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(lease, DaemonResponse::Lease(ref l) if l.writer_client_id.as_deref() == Some("cli-1"))
+    );
+
+    let pool = send_request(
+        &endpoint,
+        &DaemonRequest::PoolAcquire {
+            workspace_root: dir.path().to_path_buf(),
+            kind: DaemonPoolKind::Scheduler,
+            client_id: "cli-1".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        pool,
+        DaemonResponse::PoolAcquired {
+            newly_opened: true,
+            ref_count: 1,
+        }
+    );
+
+    let stopping = send_request(&endpoint, &DaemonRequest::Stop).unwrap();
+    assert_eq!(stopping, DaemonResponse::Stopping);
+
+    thread.join().unwrap();
+    assert!(!endpoint.exists(), "socket should be removed on shutdown");
+    assert!(
+        lock.read().unwrap().is_none(),
+        "lockfile should be removed on shutdown"
+    );
+}
