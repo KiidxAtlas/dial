@@ -82,14 +82,39 @@ fn starting_work_a_running_job_already_does_is_flagged() {
 }
 
 #[test]
-fn plain_wait_without_timeout_parks_until_the_job_exits() {
+fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
-    assert!(!start(&tool, &ws, "build", "sleep 6; echo built").is_error);
-    let out = bg(&tool, &ws, json!({"action":"wait", "name":"build"}));
+    assert!(!start(&tool, &ws, "build", "echo compiling; sleep 6; echo built").is_error);
+    let events = Mutex::new(Vec::new());
+    let preview = tool.call_streaming(
+        &ToolContext {
+            workspace: &ws,
+            config: &Config::default(),
+            mutation_authorizer: None,
+            confirm: None,
+        },
+        &json!({"action":"wait", "name":"build"}),
+        &|event| events.lock().unwrap().push(event),
+        &AtomicBool::new(false),
+    );
+    assert!(!preview.is_error, "{}", preview.text);
+    assert!(preview.text.contains("timed out after 3s") && preview.text.ends_with("compiling"));
+    assert!(!preview.execution.observation.as_ref().unwrap().satisfied);
+    let events = events.into_inner().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| { event.kind == "progress" && event.text.contains("Waiting for build") })
+    );
+    let out = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"build", "until_exit":true}),
+    );
     assert!(!out.is_error, "{}", out.text);
     assert!(
-        out.text.contains("exited") && out.text.contains("built"),
+        out.text.contains("exited") && out.text.contains("compiling") && out.text.contains("built"),
         "{}",
         out.text
     );
