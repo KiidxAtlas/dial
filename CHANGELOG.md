@@ -29,6 +29,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Desktop and terminal installs now show download sizes, percentages when known, and separate verification and setup steps. A failed engine update no longer triggers a combined Desktop restart.
 - Desktop’s Piper picker now distinguishes installed voices from the saved selection and shows download progress and retry actions.
 - Desktop shows wake-word standby, detection and live request transcription above the composer in regular chats as well as Companion.
+- RPC prompts no longer fail as `busy` when they arrive while a brief idle request, such as a task status poll or host tool registration, is still running; they wait for it instead.
 
 ## [0.4.9] - 2026-12-12
 

@@ -1282,6 +1282,28 @@ fn rpc_history_pagination_rejects_invalid_input_without_losing_the_snapshot() {
 }
 
 #[test]
+fn rpc_prompt_waits_for_an_idle_request_that_holds_the_actor() {
+    let env = Env::new();
+    let server = Server::new(vec![text("answered after registration")]);
+    let mut rpc = RpcChild::start(&env, &server);
+    // One write, so the prompt reaches the reader while the registration still holds the slot.
+    let tool =
+        json!({"name":"fixture_tool","description":"Fixture","parameters":{"type":"object"}});
+    writeln!(
+        rpc.input,
+        "{}\n{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"set_host_tools","params":{"tools":[tool]}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"send","params":{"text":"hello"}})
+    )
+    .unwrap();
+    rpc.input.flush().unwrap();
+    assert_eq!(rpc.result(1)["tools"], json!(["fixture_tool"]));
+    assert_eq!(rpc.result(2)["text"], "answered after registration");
+    rpc.send(3, "shutdown", json!({}));
+    rpc.result(3);
+}
+
+#[test]
 fn rpc_projects_shared_results_and_exposes_a_resolvable_execution_tree() {
     let env = Env::new();
     let server = Server::new(vec![
