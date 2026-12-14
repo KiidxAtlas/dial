@@ -280,6 +280,28 @@ impl Agent<'_> {
         // coach-model call; completion review below still applies to completed outcomes.
         let continuing = stop.is_none() && boundary.is_none() && finished.is_none();
         if continuing
+            && tool_round_failed
+            && !turn.final_step
+            && let Some(triage) = self
+                .step_checks
+                .auto_escalation
+                .triage(&self.config.escalation, role_configured)
+            && let Some(hint) = triage.local_hint(
+                schema_contract_failed,
+                edit_failed,
+                observed_check_failure,
+                execution_failed,
+                |question| self.decision_advice(question),
+            )
+        {
+            // Hold the streak one round without charging a coach attempt.
+            turn.notices.push_advisory(
+                crate::agent::run::guidance::Priority::Failure,
+                hint.to_owned(),
+            );
+        } else if continuing
+            && !self.interrupt.load(Ordering::SeqCst)
+            && self.stop_boundary().is_none()
             && self.step_checks.auto_escalation.round(
                 tool_round_failed,
                 &self.config.escalation,

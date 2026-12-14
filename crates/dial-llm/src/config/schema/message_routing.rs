@@ -9,6 +9,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[field!(
     IN,
     "Input",
     "Busy message routing",
-    "How a message typed while a turn runs routes when you do not pick an option. steer (default) steers the running task deterministically, with no model call. classify asks the routing judge whether to steer or start an independent worker; a failed or uncertain decision steers. Explicit Follow-up and Independent worker choices are always deterministic.",
+    "When a turn is running, steer (default) directs the message to the current task without a model call. Classify sends the message to a model to choose between steering and starting an independent worker. Failed or uncertain decisions steer. Explicit Follow-up and Independent worker choices are always deterministic.",
     Kind::Enum(ROUTE),
 )];

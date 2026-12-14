@@ -1,18 +1,7 @@
-//! `[mcp_settings]` and MCP server validation.
+//! MCP server validation.
 use crate::config::types::McpServerConfig;
 
 use anyhow::{Context, Result, bail};
-
-/// `[mcp_settings]`. Reserved: both keys load, but nothing reads them yet, so neither discovery nor
-/// project approval exists.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct McpSettings {
-    /// Reserved; no MCP config files of other tools are discovered.
-    pub discover: bool,
-    /// Reserved; project-scoped servers are not gated by it.
-    pub project_approval: bool,
-}
 
 pub fn validate_server(name: &str, server: &McpServerConfig) -> Result<()> {
     if name.trim().is_empty() {

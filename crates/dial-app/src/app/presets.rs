@@ -39,7 +39,7 @@ pub(crate) enum Save {
 }
 
 /// The current Roles tab as a preset: the main model and its thinking level, each assigned helper
-/// role with its level, the vision selection and the Laya checkpoint.
+/// role with its level, and the vision selection.
 pub(crate) fn snapshot(config: &Config) -> ModelPreset {
     let mut main = config.selection();
     main.thinking = crate::config::thinking::main_level(config);
@@ -47,7 +47,6 @@ pub(crate) fn snapshot(config: &Config) -> ModelPreset {
         main: Some(main),
         roles: config.model_roles.clone(),
         vision: Some(config.vision.clone()),
-        laya_checkpoint: config.laya.checkpoint.clone(),
         ..Default::default()
     }
 }
@@ -112,12 +111,6 @@ pub(crate) fn apply_changes(config: &Config, preset: &ModelPreset) -> Result<Vec
         changes.push(Change::Set {
             path: "vision".into(),
             value: toml::Value::try_from(vision)?,
-        });
-    }
-    if let Some(checkpoint) = &preset.laya_checkpoint {
-        changes.push(Change::Set {
-            path: "laya.checkpoint".into(),
-            value: checkpoint.clone().into(),
         });
     }
     // Presets saved before `main` existed carry only the active profile's level.

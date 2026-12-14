@@ -245,7 +245,7 @@ When a provider lists several key variables, Dial reads the first one that is se
 
 **OpenCode Zen and Go.** `opencode-zen` and `opencode-go` serve each model over the wire its upstream speaks. Claude models use Anthropic Messages, GPT models use Responses, Gemini models on Zen use the Gemini API, and the rest use chat completions. The bundled model cards record this per model, and Dial selects it automatically on the bundled endpoint. An explicit `protocol` or a custom base URL overrides it. Every request to `opencode.ai` carries a stable `x-opencode-session` header (the Dial session id) and a `dial/<version>` User-Agent, which OpenCode Go requires.
 
-TypeSafe System One is a judgment-only backend, not a chat provider. Assign it to the `decision` role (`provider = "typesafe"`, `model = "jev-latest"` by default) and set `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL` overrides `https://api.typesafe.ai`. Live judgments POST `{base}/v1/systemone` with a typed `choice` question. A missing key is reported when a live judgment runs; it is never silently replaced by another model. Automatic reasoning effort only reads matching cached answers and does not call TypeSafe.
+TypeSafe System One is a judgment-only backend, not a chat provider. Assign it to the `decision` role (`provider = "typesafe"`, `model = "jev-latest"` by default) and set `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL` overrides `https://api.typesafe.ai`. Live judgments including busy classification POST `{base}/v1/systemone` with a typed `choice` question. A missing key does not substitute another model. Automatic reasoning effort only reads matching cached answers unless [decision advice](model-routing.md#optional-live-decision-advice) is enabled.
 
 **GitLab Duo Agent** (`gitlab-duo-agent`, protocol `gitlab-duo-agent`, `https://gitlab.com`) runs GitLab's Duo Agent Platform workflows over a WebSocket. Authenticate with `GITLAB_TOKEN` (personal access token with `api` scope) or the `gitlab-duo-agent` OAuth sign-in. Set `GITLAB_DUO_PROJECT` to a full project path (`group/subgroup/project`) to choose the project; when unset, Dial uses the first project where the user has Developer or higher access. Nested projects resolve their root group from the namespace's full path. Dial creates a workflow for the conversation and streams the agent's checkpoint text as it arrives. Server-side `runMCPTool` actions become ordinary Dial tool calls, so approvals, sandbox confinement and tool output apply unchanged; results return to the same workflow. Workflow approval statuses that carry a tool action surface as that tool call through the normal approval gate, and a denial is sent back as the tool result. An approval status with no tool action still fails the turn. Workflows are reused across turns of one session. Resetting, cancelling or forgetting a session sends a best-effort REST stop (5-second cap) before closing the socket. Step-limit and transient "Duo Agent Platform" errors restart the workflow with the transcript (at most four step-limit restarts and one transient retry); text already streamed in the turn is not repeated after a restart.
 
@@ -434,6 +434,17 @@ to an API key. A partial or failed response never releases its tool calls. Dial 
 [Sign in with ChatGPT flow](https://developers.openai.com/siwc/token-sharing-open-source). Existing
 accounts created by Dial's older login flow must sign in again. Legacy
 `https://api.openai.com/v1` ChatGPT endpoint settings are migrated to the Codex backend on load.
+
+When no account is pinned, the picker and `--models` verify the catalog account against the
+active sign-in. A project selection follows the default account rather than authorizing a new
+account ID. A ChatGPT helper without a pin inherits the main ChatGPT account. To keep an exact
+account, use a global selection. A private global `chatgpt_accounts.allowed` list takes precedence,
+including an empty list that denies all accounts.
+
+If a picker entry is stale, select the intended account in `/providers` and refresh the picker.
+For an unauthorized `account_id` in older project settings, remove that field to follow the
+default account, or ask the operator to authorize the intended account. Signing in again does
+not override a policy restriction.
 
 Selecting the separate `openai` provider uses API-key authentication, even while a ChatGPT account is
 signed in. Signing into ChatGPT does not change the credentials used by `openai`.

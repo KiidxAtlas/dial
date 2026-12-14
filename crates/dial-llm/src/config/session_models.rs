@@ -29,7 +29,6 @@ impl SessionModels {
         for key in pinned_keys() {
             copy(&mut models.0, merged, key);
         }
-        copy_field(&mut models.0, merged, "laya", "checkpoint");
         models
     }
 
@@ -38,7 +37,6 @@ impl SessionModels {
         for key in pinned_keys() {
             copy(merged, &self.0, key);
         }
-        copy_field(merged, &self.0, "laya", "checkpoint");
     }
 
     /// Adopt the merged values at settings paths this session wrote itself, so its own choices
@@ -56,9 +54,6 @@ impl SessionModels {
                 (Some(ROLES), Some(role)) => copy_field(&mut self.0, merged, ROLES, role),
                 (Some(VISION), None) => copy(&mut self.0, merged, VISION),
                 (Some(VISION), Some(feature)) => copy_field(&mut self.0, merged, VISION, feature),
-                (Some("laya"), None | Some("checkpoint")) => {
-                    copy_field(&mut self.0, merged, "laya", "checkpoint");
-                }
                 _ => {}
             }
         }

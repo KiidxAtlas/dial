@@ -743,6 +743,48 @@ fn omni_live_agent_decisions() {
 }
 
 #[test]
+fn typesafe_busy_routing_uses_typed_choices_without_chat() {
+    // Isolate the TypeSafe adapter's environment from concurrent tests.
+    if std::env::var_os("DIAL_TEST_TYPESAFE_ROUTING").is_none() {
+        let judge = llm::fake::serve(vec![llm::fake::json(
+            200,
+            &json!({"answers":{"choice":{"choice":"split"}}}),
+        )]);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("typesafe_busy_routing_uses_typed_choices_without_chat")
+            .env("DIAL_TEST_TYPESAFE_ROUTING", "1")
+            .env("TYPESAFE_BASE_URL", &judge.url)
+            .env("TYPESAFE_API_KEY", "test")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let requests = judge.requests();
+        assert_eq!(requests.len(), 1);
+        let body = llm::fake::body(&requests[0]);
+        let state: Value = serde_json::from_str(body["state"].as_str().unwrap()).unwrap();
+        assert_eq!(state["incoming_message"], "What is 2 + 2?");
+        for route in ["steer", "split"] {
+            assert!(body["questions"]["choice"]["criteria"][route].is_string());
+        }
+        return;
+    }
+    let main = llm::fake::serve(vec![]);
+    with_agent(
+        "[model_roles.decision]\nprovider='typesafe'\nmodel='jev-latest'",
+        |agent| {
+            let chat = request("Fix the parser", &[], "What is 2 + 2?", true);
+            let mut ui = Input::default();
+            let result = agent
+                .classify_pending_message(&mut backend(&main.url), &chat, &mut ui)
+                .unwrap();
+            assert_eq!(result.route, Route::Split);
+            assert!(!ui.notices.iter().any(|notice| notice.contains("Omni")));
+        },
+    );
+    assert!(main.requests().is_empty());
+}
+
+#[test]
 fn decision_omni_requires_confident_split_and_never_falls_back_to_chat() {
     for (answer, expected) in [
         (

@@ -557,7 +557,9 @@ optimized `local` profile; its first build creates a separate cache in
 The Rust test targets build a matching `dial` executable and set `DIAL_EMBEDDED_SHELL_HOST`
 for the test process, because the default embedded shell re-executes Dial, not the Rust test
 harness. Keep that override when invoking Cargo tests directly; use a freshly built host with
-the same features. The native macOS/Windows contract runner prepares the host in the same way.
+the same features. CI workspace nextest shards use the executable Cargo builds for CLI
+integration tests instead of compiling a separate host first. Native contract runs still
+build the standalone host explicitly.
 This does not install or replace your running Dial binary.
 
 For a Windows Desktop review/restore failure, run just that smoke test on a **pushed**

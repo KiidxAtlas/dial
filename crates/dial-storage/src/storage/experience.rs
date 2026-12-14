@@ -77,6 +77,33 @@ pub fn source_hash(ws: &dyn SourceRoot, path: &str) -> Result<Option<String>> {
         Err(error) => Err(error.into()),
     }
 }
+fn push_patch_paths(text: &str, paths: &mut Vec<String>) {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some((path, _)) = rest.rsplit_once('#')
+            && safe_path(path)
+        {
+            paths.push(path.into());
+            continue;
+        }
+        for prefix in [
+            "*** Update File:",
+            "*** Add File:",
+            "*** Delete File:",
+            "*** Move to:",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let path = rest.trim();
+                if safe_path(path) {
+                    paths.push(path.into());
+                }
+                break;
+            }
+        }
+    }
+}
+
 pub fn paths(tool: &str, args: &Value) -> Vec<String> {
     let mut paths = Vec::new();
     if let Some(path) = args["path"].as_str() {
@@ -85,15 +112,12 @@ pub fn paths(tool: &str, args: &Value) -> Vec<String> {
             paths.push(path.into());
         }
     }
-    if tool == "edit"
-        && let Some(input) = args["input"].as_str()
-    {
-        for line in input.lines().filter(|line| line.starts_with('[')) {
-            if let Some((path, _)) = line.trim_start_matches('[').rsplit_once('#')
-                && safe_path(path)
-            {
-                paths.push(path.into());
-            }
+    if tool == "edit" {
+        if let Some(input) = args["input"].as_str() {
+            push_patch_paths(input, &mut paths);
+        }
+        if let Some(patch) = args["patch"].as_str() {
+            push_patch_paths(patch, &mut paths);
         }
     }
     paths.sort();

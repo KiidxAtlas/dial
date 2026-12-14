@@ -37,6 +37,7 @@ fast_mode
 slow_mode
 extended_context
 thinking_auto
+decision_advice
 harness.temperature
 harness.max_tokens
 harness.max_steps
@@ -52,11 +53,6 @@ efficiency.history_token_cap
 efficiency.task_packet
 efficiency.batch_result_percent
 codebase.enabled
-laya.enabled
-laya.auto_start
-laya.endpoint
-laya.timeout_secs
-laya.checkpoint
 codebase.synthesize_architecture
 codebase.ambient_context
 codebase.history
@@ -439,7 +435,6 @@ gate
 contract
 training
 improve
-laya
 shell
 bash_interceptor
 browser
@@ -452,7 +447,6 @@ agents
 task
 hooks
 mcp
-mcp_settings
 lsp
 dap
 keys

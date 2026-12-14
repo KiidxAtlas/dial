@@ -9,6 +9,7 @@ publish = false
 dial-core.workspace = true
 dial-llm.workspace = true
 dial-storage.workspace = true
+dial-tool-api.workspace = true
 anyhow.workspace = true
 ast-grep-core.workspace = true
 ast-grep-language.workspace = true

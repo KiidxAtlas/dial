@@ -4,11 +4,14 @@ pub mod experiment;
 use crate::config::types::Config;
 use crate::tools::{
     ToolOutput,
-    integrations::ext::{Tool, ToolContext},
+    integrations::ext::{Tool, ToolContext, ToolEvent},
     tool_schema,
 };
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
     vec![Arc::new(AutoresearchTool {
@@ -39,6 +42,21 @@ impl Tool for AutoresearchTool {
         matches!(args["action"].as_str(), Some("init" | "run" | "notes"))
     }
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
+        self.execute(ctx, args, &AtomicBool::new(false))
+    }
+    fn call_streaming(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        _on_event: &(dyn Fn(ToolEvent) + Sync),
+        cancel: &AtomicBool,
+    ) -> ToolOutput {
+        self.execute(ctx, args, cancel)
+    }
+}
+
+impl AutoresearchTool {
+    fn execute(&self, ctx: &ToolContext, args: &Value, cancel: &AtomicBool) -> ToolOutput {
         let result = (|| -> anyhow::Result<String> {
             anyhow::ensure!(
                 ctx.workspace.root() == self.root,
@@ -57,7 +75,12 @@ impl Tool for AutoresearchTool {
                     Ok(format!("Initialized {} on {}", e.name, e.branch))
                 }
                 "run" => {
-                    let r = experiment::run(&self.root, &self.state)?;
+                    let r = experiment::run_in_with_cancel(
+                        ctx.workspace,
+                        &self.state,
+                        experiment::BENCHMARK_TIMEOUT,
+                        cancel,
+                    )?;
                     Ok(format!(
                         "metric={} {}\n{}",
                         r.metric,

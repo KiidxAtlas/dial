@@ -1782,13 +1782,6 @@ impl Backend {
         // `resolve_credential`.
         self.settle_key_pool();
         let endpoint_key = self.endpoint_api_key()?;
-        if matches!(self.kind, ProviderKind::Apple) {
-            ensure!(
-                adapter.is_none(),
-                "the Apple on-device model cannot load LoRA adapters"
-            );
-            return llm::apple::chat(req, timeout_secs, &interrupt, on_text, on_event);
-        }
         // Local hints ride the profile as request-scoped carriers; a hosted route never gets any.
         // Probe endpoints only for hints; managed runtimes also need the wire for template thinking.
         let merged_hints = self
@@ -1831,9 +1824,23 @@ impl Backend {
         if profile.as_ref().is_none_or(|p| p.tool_dialect.is_none()) {
             self.tool_template_notice(req, on_notice);
         }
+        let apple_model = llm::apple::MODEL.to_owned();
         let (url, auth, model, wire, codex_account_id) = match &self.kind {
-            ProviderKind::Apple | ProviderKind::Unconfigured { .. } => {
+            ProviderKind::Unconfigured { .. } => {
                 unreachable!("handled above")
+            }
+            ProviderKind::Apple => {
+                ensure!(
+                    adapter.is_none(),
+                    "the Apple on-device model cannot load LoRA adapters"
+                );
+                (
+                    "apple://on-device".to_owned(),
+                    None,
+                    &apple_model,
+                    Wire::Apple,
+                    None,
+                )
             }
             ProviderKind::ChatGpt { model, .. } => {
                 ensure!(
@@ -2305,6 +2312,14 @@ impl Backend {
                         )
                     }
                 }
+                Wire::Apple => llm::apple::chat(
+                    req,
+                    state.profile.as_ref(),
+                    timeout_secs,
+                    &interrupt,
+                    &mut on_text,
+                    on_event,
+                ),
                 Wire::Transport => llm::transports::exchange(
                     &llm::transports::Route {
                         protocol: self.protocol.unwrap_or(ApiProtocol::ChatCompletions),

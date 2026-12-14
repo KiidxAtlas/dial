@@ -114,7 +114,7 @@ pub fn apply(layout: &Layout, config: Config, flags: &ModelFlags) -> Result<Conf
     };
     let mut config = config;
     if !same_model(&start.selection, &current) {
-        config = config.with_selection(&start.selection);
+        config = config.with_runtime_selection(&start.selection)?;
     }
     match (flags.thinking, start.thinking) {
         (None, Some(level)) => apply_thinking(config, level),

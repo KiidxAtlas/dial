@@ -37,18 +37,6 @@ fn feature_readiness_hints(config: &Config) -> Vec<(&'static str, String)> {
         ("memory.backend", memory_hint.clone()),
         ("memory.enabled", memory_hint),
     ];
-    for path in [
-        "laya.enabled",
-        "laya.auto_start",
-        "laya.endpoint",
-        "laya.checkpoint",
-        "laya.timeout_secs",
-    ] {
-        hints.push((
-            path,
-            "Retired · select d1-Omni-2B in /roles → Decision".to_owned(),
-        ));
-    }
     for (path, enable, value) in [
         (
             "voice.tts.backend",

@@ -288,31 +288,45 @@ impl Backend {
         }
         Ok(())
     }
-    /// Native compaction the provider documents for this exact route: first-party Anthropic
-    /// Messages (`api.anthropic.com`, API key or subscription) whose bundled catalog record
-    /// documents on-demand compaction. Proxies and other hosts never qualify.
+    /// Native compaction the provider documents for this exact route:
+    /// - first-party Anthropic Messages (`api.anthropic.com`, API key or subscription) whose
+    ///   bundled catalog record documents on-demand compaction,
+    /// - first-party OpenAI Responses (`api.openai.com`, `ApiProtocol::Responses`), and
+    /// - ChatGPT subscription (Codex Responses, streaming V2).
+    ///
+    /// Proxies and other hosts never qualify.
     pub fn documented_native_compaction(&self) -> Option<NativeCompactionCapability> {
-        let model = match &self.kind {
-            ProviderKind::AnthropicSubscription { model, .. } => model.as_str(),
+        match &self.kind {
+            ProviderKind::ChatGpt { .. } => Some(NativeCompactionCapability::ResponsesV2),
+            ProviderKind::AnthropicSubscription { model, .. } => {
+                llm::catalog::bundled_model("anthropic", model)
+                    .is_some_and(|record| record.has(llm::catalog::ModelFact::NativeCompaction))
+                    .then_some(NativeCompactionCapability::Anthropic)
+            }
             ProviderKind::Endpoint {
                 base_url, model, ..
             }
             | ProviderKind::AnthropicEndpoint {
                 base_url, model, ..
             } => {
+                let host = llm::host_of(base_url);
                 let anthropic = self.protocol == Some(llm::model_config::ApiProtocol::Anthropic)
                     || (self.protocol.is_none()
                         && matches!(self.kind, ProviderKind::AnthropicEndpoint { .. }));
-                if !anthropic || llm::host_of(base_url).as_deref() != Some("api.anthropic.com") {
-                    return None;
+                if anthropic && host.as_deref() == Some("api.anthropic.com") {
+                    return llm::catalog::bundled_model("anthropic", model)
+                        .is_some_and(|record| record.has(llm::catalog::ModelFact::NativeCompaction))
+                        .then_some(NativeCompactionCapability::Anthropic);
                 }
-                model.as_str()
+                if self.protocol == Some(llm::model_config::ApiProtocol::Responses)
+                    && host.as_deref() == Some("api.openai.com")
+                {
+                    return Some(NativeCompactionCapability::ResponsesV1);
+                }
+                None
             }
-            _ => return None,
-        };
-        llm::catalog::bundled_model("anthropic", model)
-            .is_some_and(|record| record.has(llm::catalog::ModelFact::NativeCompaction))
-            .then_some(NativeCompactionCapability::Anthropic)
+            _ => None,
+        }
     }
     /// The native compaction capability to use: the configured `compaction.native_models` match,
     /// or, when that map declares no models at all, the route's documented capability.

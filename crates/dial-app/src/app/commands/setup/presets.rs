@@ -104,7 +104,6 @@ fn changes(config: &Config, preset: Preset) -> Result<Vec<Change>> {
     );
     set("memory.backend", "provenance".into());
     set("memory.enabled", true.into());
-    set("laya.enabled", false.into());
     set("assistance.teacher_enabled", false.into());
     set("improve.distill", false.into());
     set("assistance.lean_local", (preset != Preset::Hosted).into());
@@ -164,7 +163,6 @@ fn validate(
     ensure!(
         config.memory.enabled
             && config.memory.backend == MemoryBackendId::Provenance
-            && !config.laya.enabled
             && !config.assistance.teacher_enabled
             && !config.improve.distill,
         "An auxiliary-model override conflicts with this preset; use project scope."

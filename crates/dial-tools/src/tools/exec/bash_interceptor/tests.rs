@@ -503,11 +503,10 @@ fn sticky_and_multiline_flags() {
 
 #[test]
 fn config_and_rule_serde_are_camel_case_and_strict() {
-    let rule: Rule = serde_json::from_str(
-        r#"{"pattern":"^x","tool":"read","message":"m","allowSubcommands":["a"]}"#,
-    )
-    .unwrap();
-    assert_eq!(rule.allow_subcommands, Some(vec!["a".to_owned()]));
+    let rule: Rule =
+        serde_json::from_str(r#"{"pattern":"^x","flags":"i","tool":"read","message":"m"}"#)
+            .unwrap();
+    assert_eq!(rule.flags.as_deref(), Some("i"));
     assert!(
         serde_json::from_str::<Rule>(r#"{"pattern":"^x","tool":"read","message":"m","bogus":1}"#)
             .is_err()

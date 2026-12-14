@@ -48,10 +48,12 @@ pub(super) fn load(store: &Store) -> Result<Vec<Value>> {
         "too many lesson proposals"
     );
     for candidate in &candidates {
+        let valid_status = (candidate["status"] == "proposed"
+            && candidate["requires_review"] == true)
+            || (candidate["status"] == "dismissed" && candidate["requires_review"] == false);
         ensure!(
             candidate["category"].as_str().and_then(summary).is_some()
-                && candidate["status"] == "proposed"
-                && candidate["requires_review"] == true
+                && valid_status
                 && candidate["trajectories"].as_array().is_some_and(|refs| {
                     refs.len() <= MAX_TRAJECTORY_REFS && refs.iter().all(|id| id.as_i64().is_some())
                 }),
@@ -92,6 +94,10 @@ pub(super) fn record(store: &Store, signals: &Signals) -> Result<Value> {
             .flatten()
             .filter_map(Value::as_i64)
             .collect();
+        let had_all = distinct.iter().all(|id| refs.contains(id));
+        if candidates[index]["status"] == "dismissed" && had_all {
+            continue;
+        }
         refs.extend(distinct);
         let refs: Vec<i64> = refs.into_iter().rev().take(MAX_TRAJECTORY_REFS).collect();
         let entry = &mut candidates[index];
@@ -106,4 +112,25 @@ pub(super) fn record(store: &Store, signals: &Signals) -> Result<Value> {
         store.set_meta(META_KEY, &Value::Array(candidates.clone()).to_string())?;
     }
     Ok(json!({"proposed": proposed, "candidates": candidates.len()}))
+}
+
+/// Mark a recurring-failure lesson proposal as dismissed after operator review. Never activates a
+/// lesson or writes project instructions. Returns `Ok(true)` if an existing proposal was updated.
+pub(super) fn dismiss(store: &Store, category: &str) -> Result<bool> {
+    ensure!(
+        summary(category).is_some(),
+        "unknown lesson proposal category: {category}"
+    );
+    let mut candidates = load(store)?;
+    let Some(entry) = candidates
+        .iter_mut()
+        .find(|c| c["category"].as_str() == Some(category))
+    else {
+        return Ok(false);
+    };
+    entry["status"] = json!("dismissed");
+    entry["requires_review"] = json!(false);
+    entry["updated"] = json!(now());
+    store.set_meta(META_KEY, &Value::Array(candidates).to_string())?;
+    Ok(true)
 }

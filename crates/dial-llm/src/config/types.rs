@@ -92,9 +92,10 @@ pub struct Config {
     /// Exact provider/model profiles; capabilities must be declared by the operator.
     pub model_profiles: BTreeMap<String, crate::llm::profiles::ModelProfile>,
     pub model_profile: Option<String>,
-    /// `thinking = "auto"`: reuse a fresh matching cached choice, clamped to the model profile's
-    /// declared efforts, or keep the effective model's default without calling a judge.
+    /// `thinking = "auto"`: use a supported effort choice or keep the model default.
     pub thinking_auto: bool,
+    /// Allow live advice only from an explicitly assigned `decision` role.
+    pub decision_advice: bool,
     pub ui: crate::llm::model_config::UiConfig,
     /// Defaults to the project directory name.
     pub use_case: String,
@@ -121,7 +122,6 @@ pub struct Config {
     pub local_model_engines: BTreeMap<String, crate::llm::local_runtime::LocalEngine>,
     pub adaptive: config::adaptive::Config,
     pub reliability: config::reliability::Config,
-    pub laya: crate::config::laya::Config,
     pub stats: config::stats::StatsConfig,
     pub telemetry: config::telemetry::TelemetryConfig,
     pub voice: config::voice::VoiceConfig,
@@ -195,9 +195,6 @@ pub struct Config {
     pub foreign_sources: Vec<String>,
     /// MCP servers whose tools are offered as `mcp__<server>__<tool>`. Trusted operator programs.
     pub mcp: BTreeMap<String, McpServerConfig>,
-    /// MCP behavior shared by all servers. `discover` and `project_approval` are reserved: they load
-    /// but nothing reads them yet.
-    pub mcp_settings: crate::config::tools::mcp::McpSettings,
     /// `[lsp]` write-through switches plus servers overriding or extending the built-in defaults.
     pub lsp: crate::config::tools::lsp::LspConfig,
     /// Debug Adapter Protocol adapters keyed by adapter id.
@@ -273,6 +270,7 @@ impl Default for Config {
             model_profiles: BTreeMap::new(),
             model_profile: None,
             thinking_auto: false,
+            decision_advice: true,
             worker_timeout_secs: 0,
             compute_locks: true,
             context_window: DEFAULT_CONTEXT_WINDOW,
@@ -294,7 +292,6 @@ impl Default for Config {
             adaptive: config::adaptive::Config::default(),
             reliability: config::reliability::Config::default(),
             isolation: Default::default(),
-            laya: Default::default(),
             stats: config::stats::StatsConfig::default(),
             telemetry: config::telemetry::TelemetryConfig::default(),
             voice: config::voice::VoiceConfig::default(),
@@ -351,7 +348,6 @@ impl Default for Config {
             solve: Default::default(),
             escalation: Default::default(),
             browser: Default::default(),
-            mcp_settings: Default::default(),
             kernel: Default::default(),
             eval: Default::default(),
             memory: Default::default(),

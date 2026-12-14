@@ -43,7 +43,7 @@ fn request_body_strips_bookkeeping_and_stringifies_tool_arguments() {
         max_tokens: 64,
         seed: None,
     };
-    let body = request_body(&req);
+    let body = request_body(&req, None);
     assert!(body["messages"][1].get("dial_transient").is_none());
     assert_eq!(
         body["messages"][2]["tool_calls"][0]["function"]["arguments"],
@@ -57,6 +57,18 @@ fn request_body_strips_bookkeeping_and_stringifies_tool_arguments() {
     );
     assert_eq!(body["tools"][0]["function"], req.tools[0]["function"]);
     assert_eq!(body["max_tokens"], 64);
+
+    let mut profile = llm::profiles::ModelProfile::minimal("apple", MODEL);
+    profile.temperature = Some(0.5);
+    profile.top_p = Some(0.9);
+    profile.max_tokens = Some(128);
+    let mut seeded = req;
+    seeded.seed = Some(42);
+    let body = request_body(&seeded, Some(&profile));
+    assert_eq!(body["temperature"], 0.5);
+    assert_eq!(body["top_p"], 0.9);
+    assert_eq!(body["max_tokens"], 128);
+    assert_eq!(body["seed"], 42);
 }
 
 #[test]
@@ -127,9 +139,10 @@ fn on_device_model_answers_when_available() {
     let transport = llm::usage::Transport::enter(Some(scope.clone()));
     let reply = chat(
         &req,
+        None,
         60,
         &Arc::new(AtomicBool::new(false)),
-        None,
+        &mut None,
         &mut |_| true,
     )
     .unwrap();

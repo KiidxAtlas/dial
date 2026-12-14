@@ -186,6 +186,10 @@ enum Change {
         replace: bool,
         confirm: bool,
     },
+    DismissLesson {
+        category: String,
+        confirm: bool,
+    },
 }
 
 fn request(config: &Config, params: &Value) -> Result<Change> {
@@ -209,6 +213,14 @@ fn request(config: &Config, params: &Value) -> Result<Change> {
             }
             crate::steering::pending_path(config, name)
                 .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+        }
+        Change::DismissLesson { category, confirm } => {
+            if category.trim().is_empty() || !confirm {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "dismiss_lesson requires a non-empty category and confirm: true",
+                ));
+            }
         }
     }
     Ok(change)
@@ -234,6 +246,30 @@ pub(super) fn action(
             let mut result = crate::steering::promote(config, &name, replace)?;
             result["apply_settings"] = json!(true);
             Ok(result)
+        }
+        Change::DismissLesson { category, .. } => {
+            let store = Store::open(
+                &config.state_dir,
+                &config.model,
+                &config.use_case,
+                &config.harness,
+            )?;
+            let dismissed = improve::dismiss_lesson_proposal(&store, category.trim())
+                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+            if !dismissed {
+                return Err(coded(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no lesson proposal found for category `{}`",
+                        category.trim()
+                    ),
+                ));
+            }
+            Ok(json!({
+                "dismissed": true,
+                "category": category.trim(),
+                "lesson_proposals": improve::lesson_proposals(&store)?,
+            }))
         }
         Change::Evaluate { candidate, .. } => {
             let control = auto::lock_file(&config.state_dir.join("control.lock"))?;

@@ -41,6 +41,14 @@ pub fn lesson_proposals(store: &Store) -> Result<Value> {
     Ok(Value::Array(lessons::load(store)?))
 }
 
+/// Dismiss a reviewed lesson proposal by category without activating any rule.
+///
+/// # Errors
+/// Returns an error if the category is unknown or proposal metadata cannot be read or written.
+pub fn dismiss_lesson_proposal(store: &Store, category: &str) -> Result<bool> {
+    lessons::dismiss(store, category)
+}
+
 pub use crate::runtime::clock::unix_secs as now;
 
 /// Use the checkpoint snapshot an earlier run pinned, if any (no model load).

@@ -5234,6 +5234,32 @@ fn documented_native_compaction_needs_a_first_party_route_and_a_documented_model
     ] {
         assert_eq!(route(base_url, model).documented_native_compaction(), None);
     }
+    let mut openai_responses = backend(ProviderKind::Endpoint {
+        base_url: "https://api.openai.com/v1".into(),
+        model: "gpt-5.4".into(),
+        api_key: Some("sk-test".into()),
+    });
+    assert_eq!(openai_responses.documented_native_compaction(), None);
+    openai_responses.protocol = Some(llm::model_config::ApiProtocol::Responses);
+    assert_eq!(
+        openai_responses.documented_native_compaction(),
+        Some(ResponsesV1)
+    );
+    let mut openai_proxy = backend(ProviderKind::Endpoint {
+        base_url: "https://proxy.example.com/v1".into(),
+        model: "gpt-5.4".into(),
+        api_key: Some("sk-test".into()),
+    });
+    openai_proxy.protocol = Some(llm::model_config::ApiProtocol::Responses);
+    assert_eq!(openai_proxy.documented_native_compaction(), None);
+    let chatgpt = backend(ProviderKind::ChatGpt {
+        user_dir: std::path::PathBuf::from("/tmp/dial-test"),
+        model: "gpt-5.4".into(),
+    });
+    assert_eq!(
+        chatgpt.documented_native_compaction(),
+        Some(crate::config::compaction::NativeCompactionCapability::ResponsesV2)
+    );
 }
 
 /// A load on a cache-stable surface: `read` and `tool_load` are the loaded core, `lsp` and `git`

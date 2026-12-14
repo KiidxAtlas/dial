@@ -187,6 +187,28 @@ fn recovery_counts_failed_rounds_and_only_progress_resets_them() {
         &stats
     ));
 }
+
+#[test]
+fn capability_and_contract_recovery_apply_without_measured_interfaces() {
+    let mut config = AppConfig::default();
+    assert!(!config.reliability.measured_interfaces);
+    let mut stats = Stats::default();
+    for _ in 0..2 {
+        stats.observe(true, false, false, 12);
+        stats.round(true, false);
+    }
+    assert_eq!(
+        single_call_reasons(&config, Some(&json!({"batch_passed": false})), &stats),
+        vec!["contract_recovery"]
+    );
+    config.reliability.measured_interfaces = true;
+    assert_eq!(
+        single_call_reasons(&config, Some(&json!({"batch_passed": false})), &stats),
+        vec!["contract_recovery", "saved_reliability_record"]
+    );
+    config.reliability.enabled = false;
+    assert!(single_call_reasons(&config, Some(&json!({"batch_passed": false})), &stats).is_empty());
+}
 #[test]
 fn measurement_is_bound_to_model_backend_and_edit_contract() {
     let root = tempfile::tempdir().unwrap();

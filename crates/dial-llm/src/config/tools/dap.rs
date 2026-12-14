@@ -1,7 +1,6 @@
 //! `[dap]` adapter configuration.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// Operator-controlled command used to start one DAP adapter.
@@ -32,10 +31,6 @@ pub struct DapAdapterConfig {
     pub file_types: Vec<String>,
     #[serde(default)]
     pub root_markers: Vec<String>,
-    #[serde(default)]
-    pub launch_defaults: serde_json::Map<String, Value>,
-    #[serde(default)]
-    pub attach_defaults: serde_json::Map<String, Value>,
 }
 
 fn default_timeout_secs() -> u64 {
@@ -56,10 +51,6 @@ struct DefaultAdapter {
     file_types: Vec<String>,
     #[serde(default)]
     root_markers: Vec<String>,
-    #[serde(default)]
-    launch_defaults: Map<String, Value>,
-    #[serde(default)]
-    attach_defaults: Map<String, Value>,
 }
 
 /// The built-in adapters, keyed by adapter name.
@@ -83,8 +74,6 @@ pub fn defaults() -> BTreeMap<String, DapAdapterConfig> {
                 address: String::new(),
                 file_types: adapter.file_types,
                 root_markers: adapter.root_markers,
-                launch_defaults: adapter.launch_defaults,
-                attach_defaults: adapter.attach_defaults,
             };
             (name, config)
         })

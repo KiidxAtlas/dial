@@ -40,7 +40,7 @@ mod comfyui;
 mod google;
 #[cfg(test)]
 mod loopback;
-mod native;
+pub(crate) mod native;
 mod readiness;
 pub use readiness::{image_role_readiness, verify_image_role};
 mod queued;

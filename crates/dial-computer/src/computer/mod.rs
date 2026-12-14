@@ -10,7 +10,6 @@ pub mod rpc;
 pub mod supervisor;
 pub mod task_record;
 pub mod verified;
-pub mod workflow;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

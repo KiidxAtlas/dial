@@ -233,17 +233,8 @@ fn answered(result: HostResult, label: &str, call_id: &str) -> ToolOutput {
     output
 }
 
-/// One host tool as declared in `set_host_tools`.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct HostToolSpec {
-    pub(super) name: String,
-    pub(super) description: String,
-    pub(super) parameters: Value,
-    pub(super) timeout: Duration,
-    pub(super) read_only: bool,
-    pub(super) defer_loading: bool,
-    pub(super) may_modify_workspace: bool,
-}
+/// One host tool as declared in `set_host_tools` (re-exported from `dial-protocol`).
+pub(super) use dial_protocol::host_tools::HostToolSpec;
 
 /// Validates a `set_host_tools` payload. Every rejection names the offending tool.
 pub(super) fn parse_specs(tools: &Value) -> Result<Vec<HostToolSpec>> {
@@ -316,10 +307,10 @@ pub(super) fn parse_specs(tools: &Value) -> Result<Vec<HostToolSpec>> {
                 name: name.to_owned(),
                 description: description.to_owned(),
                 parameters,
-                timeout: Duration::from_millis(timeout_ms),
+                timeout_ms: Some(timeout_ms),
                 read_only,
                 defer_loading,
-                may_modify_workspace,
+                may_modify_workspace: Some(may_modify_workspace),
             })
         })
         .collect()
@@ -378,7 +369,9 @@ impl Tool for HostTool {
     }
 
     fn may_modify_workspace(&self, _args: &Value) -> bool {
-        self.spec.may_modify_workspace
+        self.spec
+            .may_modify_workspace
+            .unwrap_or(!self.spec.read_only)
     }
 
     fn resources(
@@ -386,7 +379,7 @@ impl Tool for HostTool {
         _workspace: &crate::tools::Workspace,
         _args: &Value,
     ) -> Option<crate::tools::surface::resources::Access> {
-        (self.spec.read_only && !self.spec.may_modify_workspace)
+        (self.spec.read_only && !self.may_modify_workspace(&Value::Null))
             .then(crate::tools::surface::resources::Access::default)
     }
 
@@ -395,7 +388,7 @@ impl Tool for HostTool {
             &self.bridge,
             &self.interrupt,
             &format!("host tool {}", self.spec.name),
-            self.spec.timeout,
+            Duration::from_millis(self.spec.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
             |call_id| {
                 self.out.emit(json!({
                     "event":"host_tool_call",

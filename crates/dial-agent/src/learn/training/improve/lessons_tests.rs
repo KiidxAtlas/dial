@@ -76,3 +76,27 @@ fn malformed_metadata_is_reported_instead_of_silently_erasing_proposals() {
         assert_eq!(store.get_meta(META_KEY).unwrap().as_deref(), Some(raw));
     }
 }
+
+#[test]
+fn dismissing_a_proposal_persists_until_new_trajectories_arrive() {
+    let (_dir, store) = open();
+    record(&store, &signals("semantic_validation", &[1, 2])).unwrap();
+    assert!(dismiss_lesson_proposal(&store, "semantic_validation").unwrap());
+    let stored = load(&store).unwrap();
+    assert_eq!(stored[0]["status"], "dismissed");
+    assert_eq!(stored[0]["requires_review"], false);
+
+    // Same trajectories do not re-open a dismissed proposal.
+    let again = record(&store, &signals("semantic_validation", &[1, 2])).unwrap();
+    assert!(again["proposed"].as_array().unwrap().is_empty());
+    assert_eq!(load(&store).unwrap()[0]["status"], "dismissed");
+
+    // A new recurring trajectory re-proposes it for review.
+    let reopened = record(&store, &signals("semantic_validation", &[2, 3])).unwrap();
+    assert_eq!(reopened["proposed"], json!(["semantic_validation"]));
+    assert_eq!(load(&store).unwrap()[0]["status"], "proposed");
+    assert_eq!(load(&store).unwrap()[0]["requires_review"], true);
+
+    assert!(!dismiss_lesson_proposal(&store, "negative_search").unwrap());
+    assert!(dismiss_lesson_proposal(&store, "unknown").is_err());
+}

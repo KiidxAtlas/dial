@@ -97,7 +97,7 @@ fn fragmented_tool_input_is_committed_only_after_terminal_message() {
 }
 
 #[test]
-fn redacted_reasoning_chunks_replay_as_one_binary_value_and_reject_foreign_scope() {
+fn redacted_reasoning_chunks_replay_as_one_binary_value_and_drop_on_foreign_scope() {
     let mut state = Accumulator::default();
     let mut text: Option<&mut dyn FnMut(&str) -> bool> = None;
     let mut events = |_: &StreamEvent| true;
@@ -119,7 +119,7 @@ fn redacted_reasoning_chunks_replay_as_one_binary_value_and_reject_foreign_scope
     let reply = state.finish("account-a").unwrap();
     let chat = Chat {
         messages: vec![
-            json!({"role":"assistant","content":"","dial_provider_content":reply.provider_content}),
+            json!({"role":"assistant","content":"portable answer","dial_provider_content":reply.provider_content}),
         ],
         tools: vec![],
         temperature: 0.2,
@@ -131,7 +131,11 @@ fn redacted_reasoning_chunks_replay_as_one_binary_value_and_reject_foreign_scope
         body["messages"][0]["content"][0]["reasoningContent"]["redactedContent"],
         "AQID"
     );
-    assert!(request("anthropic.claude-v2", &chat, None, "account-b").is_err());
+    let fallback = request("anthropic.claude-v2", &chat, None, "account-b").unwrap();
+    assert_eq!(
+        fallback["messages"][0]["content"],
+        json!([{"text":"portable answer"}])
+    );
 }
 
 #[test]

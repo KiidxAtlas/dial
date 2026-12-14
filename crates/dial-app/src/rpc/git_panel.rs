@@ -258,9 +258,11 @@ pub(super) fn handle(
         value(params, "action", 32)?.ok_or_else(|| invalid("git_panel requires an action"))?;
     let fields: &[&str] = match action {
         "panel" | "status" | "log" | "commit" => &["action", "repo"],
-        "diff" => &["action", "repo", "path", "staged"],
+        "diff" | "discard" => &["action", "repo", "path", "staged"],
         "revision" => &["action", "repo", "rev"],
         "stage" | "unstage" => &["action", "repo", "path"],
+        "stage_hunk" | "unstage_hunk" => &["action", "repo", "path", "hunk"],
+        "stage_lines" | "unstage_lines" => &["action", "repo", "path", "hunk", "lines"],
         "preview" | "generate_commit" => &["action", "repo", "model", "context", "json"],
         "create_commit" | "amend_commit" => &["action", "repo", "message"],
         _ => return Err(invalid("Unknown git_panel action")),
@@ -269,7 +271,16 @@ pub(super) fn handle(
     let config = agent.effective_config();
     let mutate = matches!(
         action,
-        "stage" | "unstage" | "create_commit" | "amend_commit" | "generate_commit"
+        "stage"
+            | "unstage"
+            | "stage_hunk"
+            | "unstage_hunk"
+            | "stage_lines"
+            | "unstage_lines"
+            | "discard"
+            | "create_commit"
+            | "amend_commit"
+            | "generate_commit"
     );
     if mutate
         && (agent.plan_mode()
@@ -417,6 +428,122 @@ pub(super) fn handle(
             }
             .map_err(failed)?;
             format!("{} {path:?}.", if reverse { "Unstaged" } else { "Staged" })
+        }
+        "stage_hunk" | "unstage_hunk" | "stage_lines" | "unstage_lines" => {
+            let path = path.ok_or_else(|| invalid("{action} requires one file path"))?;
+            let hunk = params
+                .get("hunk")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| invalid("hunk must be a non-negative integer index"))?;
+            let line_mode = matches!(action, "stage_lines" | "unstage_lines");
+            let picks: Vec<usize> = if line_mode {
+                let items = params
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .filter(|arr| !arr.is_empty())
+                    .ok_or_else(|| invalid("lines must be a non-empty array of line indices"))?;
+                items
+                    .iter()
+                    .map(|v| {
+                        v.as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or_else(|| invalid("lines entries must be non-negative integers"))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            let reverse = matches!(action, "unstage_hunk" | "unstage_lines");
+            let capture_patch = || -> Result<String> {
+                let diff = patch(root, reverse, Some(path), cancel)?;
+                if diff.trim().is_empty() {
+                    return Err(invalid("No diff hunks available for that file"));
+                }
+                if line_mode {
+                    crate::tools::vcs::git_patch::line_patch(&diff, hunk, &picks, reverse)
+                        .ok_or_else(|| invalid("Selected lines contain no stageable changes"))
+                } else {
+                    let doc = crate::git_panel::parse_diff(&diff);
+                    crate::git_panel::hunk_patch(&doc, hunk)
+                        .ok_or_else(|| invalid("Hunk index out of range"))
+                }
+            };
+            let version = git::IndexVersion::capture(root, cancel).map_err(refused)?;
+            let selected_patch = capture_patch()?;
+            let summary = format!(
+                "{action} {path:?} (hunk {hunk})\nRepository: {}\nHooks are disabled. No working-tree files are written.\n\nApply exactly this patch:\n\n{selected_patch}",
+                root.display()
+            );
+            if !approved(ui, cancel, &format!("Git {action}"), &summary) {
+                return Ok(response(
+                    action,
+                    root,
+                    "Not approved; the index was not changed.".into(),
+                ));
+            }
+            let lock = version
+                .lock(cancel)
+                .map_err(|error| coded(ErrorCode::Conflict, error))?;
+            if !capture_patch().is_ok_and(|current| current == selected_patch) {
+                return Err(coded(
+                    ErrorCode::Conflict,
+                    "The selected hunk changed while awaiting approval; nothing applied",
+                ));
+            }
+            // `line_patch` already produces an inverted patch when `reverse` is true.
+            lock.apply_cached(&selected_patch, reverse && !line_mode, cancel)
+                .map_err(failed)?;
+            format!(
+                "{} {} of {path:?}.",
+                if reverse { "Unstaged" } else { "Staged" },
+                if line_mode {
+                    format!("selected lines in hunk {hunk}")
+                } else {
+                    format!("hunk {hunk}")
+                }
+            )
+        }
+        "discard" => {
+            let path = path.ok_or_else(|| invalid("Discard requires one file path"))?;
+            let staged = boolean(params, "staged")?;
+            let area = if staged {
+                crate::git_panel::Area::Staged
+            } else {
+                crate::git_panel::Area::Unstaged
+            };
+            let status = repo.status().map_err(failed)?;
+            let change = status
+                .into_iter()
+                .find(|entry| entry.area == area && entry.path == path)
+                .ok_or_else(|| {
+                    coded(
+                        ErrorCode::NotFound,
+                        format!(
+                            "No {} change found for {path:?}",
+                            if staged { "staged" } else { "unstaged" }
+                        ),
+                    )
+                })?;
+            let preview = patch(root, staged, Some(path), cancel).unwrap_or_default();
+            let summary = format!(
+                "discard {path:?} ({})\nRepository: {}\nThis permanently discards local changes for this file.\n\n{preview}",
+                if staged {
+                    "staged + worktree"
+                } else {
+                    "worktree"
+                },
+                root.display()
+            );
+            if !approved(ui, cancel, "Git discard", &summary) {
+                return Ok(response(
+                    action,
+                    root,
+                    "Not approved; no changes were discarded.".into(),
+                ));
+            }
+            repo.discard(&change).map_err(failed)?;
+            format!("Discarded {path:?}.")
         }
         "preview" | "create_commit" | "amend_commit" | "generate_commit" => {
             let amend = action == "amend_commit";

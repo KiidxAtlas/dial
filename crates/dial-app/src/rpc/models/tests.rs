@@ -350,6 +350,64 @@ fn set_role_model_saves_full_discovered_routes_and_refuses_invalid_choices() {
 }
 
 #[test]
+fn chatgpt_role_picker_checks_stale_rows_and_keeps_project_selection_implicit() {
+    use crate::config::{
+        paths::Layout,
+        settings_store::{self, Change, Scope},
+    };
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let auth = crate::config::paths::subscription_auth_dir(home.path()).unwrap();
+    crate::llm::chatgpt::test_account(&auth, false);
+    crate::llm::chatgpt::test_catalog(&auth, &json!({"models":[{"slug":"picked"}]}));
+    let cfg = settings_store::save_config(
+        &layout,
+        Scope::Project,
+        &[Change::Set {
+            path: "model_roles.task".into(),
+            value: toml::Value::try_from(selection("openai", "old")).unwrap(),
+        }],
+    )
+    .unwrap();
+    let assign = |id: &str, role: &str| {
+        let entry = catalog::ModelEntry {
+            selection: ModelSelection {
+                provider: "chatgpt".into(),
+                model: "picked".into(),
+                base_url: Some(crate::llm::chatgpt::BASE_URL.into()),
+                account_id: Some(id.into()),
+                ..Default::default()
+            },
+            label: "picked".into(),
+            source: "test".into(),
+            available: true,
+            metadata: Default::default(),
+        };
+        set_role_model(
+            &layout,
+            &cfg,
+            &json!({"role":role,"provider":"chatgpt","model_id":"picked"}),
+            Some(&[entry]),
+        )
+    };
+    let result = assign("oaiapp_test", "task").unwrap();
+    assert_eq!(result["scope"], "project");
+    let saved = Config::load(&layout, None).unwrap();
+    let task = saved.role_selection("task").unwrap();
+    assert_eq!(task.provider, "chatgpt");
+    assert_eq!(task.account_id, None);
+    assert!(saved.chatgpt_pinned_accounts.is_empty());
+    let err = assign("stale", "companion").unwrap_err();
+    assert!(err.to_string().contains("refresh the picker"), "{err:#}");
+    assert!(
+        settings_store::load_layer(&layout, Scope::Global)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn set_role_model_preserves_the_discovered_chatgpt_account() {
     use crate::config::{
         paths::Layout,

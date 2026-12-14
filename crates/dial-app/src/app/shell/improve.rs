@@ -303,6 +303,20 @@ impl Shell {
                     restored.id, active.id
                 ))
             }
+            "dismiss-lesson" => {
+                let category = rest.trim();
+                ensure!(
+                    !category.is_empty(),
+                    "Usage: /improve dismiss-lesson <category>"
+                );
+                if crate::learn::improve::dismiss_lesson_proposal(&store, category)? {
+                    Ok(format!(
+                        "Dismissed lesson proposal `{category}`. It will stay dismissed unless new recurring trajectories appear."
+                    ))
+                } else {
+                    Ok(format!("No lesson proposal found for `{category}`."))
+                }
+            }
             other => anyhow::bail!("unknown /improve action {other}"),
         }
     }

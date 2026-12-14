@@ -8,6 +8,61 @@ fn resolve(text: &str) -> Result<Config> {
 }
 
 #[test]
+fn chatgpt_picker_distinguishes_active_routes_from_persistent_authority() {
+    use crate::llm::{chatgpt, model_config::ModelSelection};
+    use settings_store::Scope;
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let dir = paths::subscription_auth_dir(home.path()).unwrap();
+    chatgpt::test_account(&dir, false);
+    let cfg = Config::load(&layout, None).unwrap();
+    let mut picked = ModelSelection::new("chatgpt", "picked");
+    picked.base_url = Some(chatgpt::BASE_URL.into());
+    picked.account_id = Some("oaiapp_test".into());
+    assert!(cfg.with_selection(&picked).validate().is_err());
+    cfg.with_runtime_selection(&picked)
+        .unwrap()
+        .validate()
+        .unwrap();
+    assert!(cfg.chatgpt_pinned_accounts.is_empty());
+    let mut other = cfg.with_selection(&picked).with_account_id("other");
+    other.chatgpt_pinned_accounts.insert("other".into());
+    assert!(
+        other
+            .prepare_picker_save(&mut picked, "task", Scope::Project)
+            .is_err()
+    );
+    let mut restricted = cfg.clone();
+    restricted.chatgpt_allowed_accounts = Some(Default::default());
+    for scope in [Scope::Global, Scope::Project] {
+        assert!(
+            restricted
+                .prepare_picker_save(&mut picked, "main", scope)
+                .is_err()
+        );
+    }
+    let mut pinned = cfg.clone();
+    pinned.chatgpt_pinned_accounts.insert("oaiapp_test".into());
+    pinned
+        .prepare_picker_save(&mut picked, "main", Scope::Project)
+        .unwrap();
+    assert_eq!(picked.account_id.as_deref(), Some("oaiapp_test"));
+    cfg.prepare_picker_save(&mut picked, "main", Scope::Project)
+        .unwrap();
+    let changes = selection::changes(&cfg, &picked, "main").unwrap();
+    let saved =
+        settings_store::save_model_config(&layout, Scope::Project, &changes, "main").unwrap();
+    assert_eq!(saved.selection().account_id, None);
+    assert_eq!(saved.selection().provider, "chatgpt");
+    picked.account_id = Some("stale".into());
+    assert!(
+        cfg.prepare_picker_save(&mut picked, "main", Scope::Global)
+            .is_err()
+    );
+}
+
+#[test]
 fn chatgpt_global_vision_pins_respect_policy_and_project_boundaries() {
     let project = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();

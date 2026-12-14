@@ -11,8 +11,6 @@ pub struct Rule {
     pub flags: Option<String>,
     pub tool: String,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_subcommands: Option<Vec<String>>,
 }
 
 /// What a matching command gets.
@@ -51,7 +49,6 @@ pub fn rule(pattern: &str, tool: &str, message: &str) -> Rule {
         flags: None,
         tool: tool.to_owned(),
         message: message.to_owned(),
-        allow_subcommands: None,
     }
 }
 

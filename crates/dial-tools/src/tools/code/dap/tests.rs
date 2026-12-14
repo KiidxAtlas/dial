@@ -94,8 +94,6 @@ while True:
         address: String::new(),
         file_types: Vec::new(),
         root_markers: Vec::new(),
-        launch_defaults: serde_json::Map::new(),
-        attach_defaults: serde_json::Map::new(),
     }
 }
 

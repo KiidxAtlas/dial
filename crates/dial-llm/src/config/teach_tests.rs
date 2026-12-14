@@ -42,7 +42,7 @@ fn coding_keeps_recording_only_while_teaching() {
         !coding.improve.background,
         "no background cycles from coding"
     );
-    assert!(!coding.laya.enabled && !coding.memory.autolearn);
+    assert!(!coding.memory.autolearn);
 }
 
 /// Hugging Face snapshots link `name.gguf` to an extensionless blob. Loading the configuration

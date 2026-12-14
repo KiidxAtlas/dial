@@ -160,6 +160,8 @@ pub(super) enum Wire {
     Responses,
     Gemini,
     Ollama,
+    /// Apple on-device Foundation Models helper process.
+    Apple,
     /// Everything served through `llm::transports`.
     Transport,
 }

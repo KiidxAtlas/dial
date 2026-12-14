@@ -103,7 +103,7 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 | `task` | Implementation tasks and workers | For task-tool delegation: `coach`, then `small`, then `main` |
 | `companion` | Desktop Companion conversation, status and routing | `main` |
 | `small` | Compaction, commit messages (all tiers), architecture synthesis, solve patch-search workers; preferred when assigned for scout and custom read-only subagents | `main` for maintenance; task-tool subagents follow `task` when `small` is unassigned |
-| `decision` | Typed judgments for judged rules and busy-message routing; Omni adds retrieval and Companion hints; also identifies matching cached judgments for automatic thinking | `small`, then `main` |
+| `decision` | Judged rules, busy routing and cached effort; Omni adds retrieval and Companion hints. Explicit assignment enables live effort advice, strategy and failure triage by default | `small`, then `main` for routing and explicitly enabled rules only; no inherited advice calls |
 | `coach` | Planning, escalation, advisor/completion review, feedback proposals, experience teacher, and edit repair | Plan mode: `main`; planner subagents: `task`, `small`, `main`; other consumers retain their activation gates |
 | `tester` | Reviewer subagent (including `/security` scan batches and finding validation), test-runner subagent and review-workflow model calls | Task-tool reviewer/test-runner: `coach`, `task`, `small`, then `main`; other review workflows: `main` |
 | `memory` | Memory extraction and consolidation (`local`) and sharpshooter model calls, including sharpshooter decision memory (`memory.sharpshooter.model_role`). Required when a model-calling memory backend is enabled | No chat fallback for model-calling memory; backend stays inactive until assigned |
@@ -165,7 +165,19 @@ Only use a local service you trust. Dial sends decision inputs to /v1/systemone 
 
 The old Python service is retired. Legacy [laya] settings do not launch a service; select Decision explicitly if you previously enabled only retrieval advice. Clear Decision to return to the unassigned policy.
 
-`thinking = "auto"` (`--thinking auto` or terminal `/effort auto`) looks for a fresh cached reasoning judgment that matches the prompt and decision model. Dial clamps a cached choice to the effective model's supported efforts. Without a usable match, Dial leaves the effective model's default effort unchanged. Automatic thinking never calls a provider, starts a service, or fills the cache with background inference.
+`thinking = "auto"` (`--thinking auto` or terminal `/effort auto`) looks for a fresh cached reasoning judgment matching the prompt and decision model. Dial clamps the choice to supported efforts. On a miss, Dial keeps the model default unless an assigned decision model can provide live advice.
+
+### Optional live decision advice
+
+`decision_advice` defaults to `true` and requires an explicit `model_roles.decision` assignment. This includes existing assignments: task data can go to that provider and incur latency and charges. No advice calls inherit small or main. Set `decision_advice = false` before any TOML tables to disable these calls without disabling cache reads, Omni retrieval hints, judged rules or separately enabled busy routing. `message_routing.route = "classify"` uses TypeSafe's typed endpoint when assigned; routing decisions are not cached.
+
+- On ordinary direct user turns, one classification recommends where to look, whether the work is separable, what evidence to preserve and how to check it. This replaces the ordinary Omni retrieval hint when enabled. Companion's media path stays separate. A label selects fixed text, never an instruction from the provider. It cannot launch workers, remove context, grant access or waive checks.
+- With auto thinking enabled and a compatible model, a cache miss can now produce and cache a choice once per turn.
+- At the first eligible automatic coach escalation (otherwise after two consecutive failed rounds), Dial can classify the failure once per turn from flags and counts, not tool output. A matching local recovery suggestion can defer the coach by one failed round without consuming the consultation allowance. Unavailable or unsupported choices retain normal escalation.
+
+Each advice request uses a cooperative 1–2 second budget (managed Omni startup is separate). Empty inputs, inputs of 4,000 or more characters, hermetic runs and interrupted requests skip live advice. Strategy and triage answers reuse the seven-day judgment cache. When trajectory recording is active, `decision_advice` events include elapsed time, choice, cache status and cost when reported.
+
+With local Omni running on port 8080, run `cargo test --locked -p dial-agent --lib decision_strategy_benchmark -- --ignored --nocapture` to compare initial and repeat latency and label accuracy on six synthetic requests. This measures classifier behavior, not downstream task success or token savings.
 
 The desktop model picker's local **Auto** is a separate adaptive-effort mode; desktop `/effort auto` selects **Default**.
 

@@ -74,7 +74,16 @@ impl OverlayEnv<'_> {
             OverlayEvent::Set { path, value, scope } => {
                 *self.scope = scope;
                 if path == "model_favorites" {
-                    let outcome = self.save(&[Change::Set { path, value }], scope);
+                    let outcome = (|| -> Result<Config> {
+                        let config = self.latest.as_ref().unwrap_or(&self.app.config);
+                        let mut favorites: Vec<crate::llm::model_config::ModelSelection> =
+                            value.try_into()?;
+                        for favorite in &mut favorites {
+                            config.prepare_picker_save(favorite, "main", scope)?;
+                        }
+                        let value = toml::Value::try_from(favorites)?;
+                        self.save(&[Change::Set { path, value }], scope)
+                    })();
                     self.report(overlay, outcome.map(|_| "Favorites saved".to_owned()));
                     if let (ActiveOverlay::Models(models), Some(config)) = (overlay, &self.latest) {
                         models.set_favorites(favorite_routes(config));
@@ -114,7 +123,7 @@ impl OverlayEnv<'_> {
             }
             OverlayEvent::AssignModel {
                 role,
-                selection,
+                mut selection,
                 scope,
             } => {
                 *self.scope = scope;
@@ -127,6 +136,7 @@ impl OverlayEnv<'_> {
                 let mut saved = false;
                 let outcome = (|| -> Result<String> {
                     // Selecting a model applies it directly; there is no confirmation screen.
+                    config.prepare_picker_save(&mut selection, &role, scope)?;
                     let mut changes = selection_changes(&config, &selection, &role)?;
                     changes.extend(assignment_thinking_changes(&config, &role, &selection)?);
                     let review = settings_store::review_model_config(

@@ -551,6 +551,14 @@ impl RpcUi {
             event["capabilities"] = json!({"protocol":1,"multiple":false,"custom_input":false,"notes":false,"chat":false,"images":false,"preview":"text"});
         }
         self.out.emit(event);
+        let remote_question = (!draft_review && request.questions.len() == 1)
+            .then(|| &request.questions[0])
+            .filter(|q| !q.multi && !q.options.is_empty())
+            .and_then(|q| {
+                let labels: Vec<&str> = q.options.iter().map(|opt| opt.label.as_str()).collect();
+                let title = q.header.as_deref().unwrap_or("Question");
+                crate::collab::room::offer_question(title, &q.question, &labels)
+            });
         let outcome = loop {
             if self.input_disconnected.load(Ordering::SeqCst) || self.out.unavailable() {
                 break QuestionOutcome::Disconnected;
@@ -581,10 +589,37 @@ impl RpcUi {
                 .recv_timeout(Duration::from_millis(50))
             {
                 Ok((id, outcome)) if id == request.question_id => break outcome,
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(remote_id) = remote_question {
+                        let (answer, notices) =
+                            crate::collab::room::take_question_answer(remote_id);
+                        for notice in notices {
+                            self.out.emit(json!({"event":"notice","message":notice}));
+                        }
+                        if let Some((index, guest)) = answer
+                            && let Some(q) = request.questions.first()
+                            && let Some(option) = q.options.get(index)
+                        {
+                            self.out.emit(json!({
+                                "event": "notice",
+                                "message": format!("{guest} answered “{}”: {}", q.header.as_deref().unwrap_or("Question"), option.label),
+                            }));
+                            break QuestionOutcome::Answered(vec![questions::QuestionAnswer {
+                                id: q.id.clone(),
+                                selected_options: vec![option.label.clone()],
+                                note: Some(format!("Answered by collab guest {guest}")),
+                                ..Default::default()
+                            }]);
+                        }
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break QuestionOutcome::Disconnected,
             }
         };
+        if let Some(remote_id) = remote_question {
+            crate::collab::room::close_question(remote_id);
+        }
         if let Ok(mut pending) = self.pending_question.lock()
             && pending
                 .as_ref()

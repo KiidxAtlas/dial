@@ -106,7 +106,7 @@ pub fn make_backend(config: &Config) -> Result<Backend> {
         if let Some(id) = requested_account {
             ensure!(
                 config.chatgpt_pinned_accounts.contains(id),
-                "ChatGPT account_id is not authorized by private global policy"
+                "ChatGPT account_id is not authorized by private global policy; remove the explicit account_id to follow the default account or ask the operator to authorize it"
             );
         }
         let id = llm::chatgpt::resolve_account(&subscription_auth, requested_account)?;

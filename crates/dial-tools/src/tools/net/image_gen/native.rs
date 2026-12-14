@@ -10,7 +10,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 /// Bridge the borrowed tool interrupt into the HTTP transport's owned cancellation flag.
-pub(super) fn with_cancel<T>(cancel: &AtomicBool, action: impl FnOnce(Arc<AtomicBool>) -> T) -> T {
+pub(crate) fn with_cancel<T>(cancel: &AtomicBool, action: impl FnOnce(Arc<AtomicBool>) -> T) -> T {
     let shared = Arc::new(AtomicBool::new(cancel.load(Ordering::SeqCst)));
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {

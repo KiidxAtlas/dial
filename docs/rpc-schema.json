@@ -1493,6 +1493,27 @@
                     "name",
                     "confirm"
                   ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "const": "dismiss_lesson"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "confirm": {
+                      "const": true,
+                      "description": "Explicit user consent is required; ask the user before sending true."
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "action",
+                    "category",
+                    "confirm"
+                  ]
                 }
               ]
             }
@@ -4559,11 +4580,13 @@
             "params": {
               "type": "object",
               "properties": {
-                "action": { "enum": ["panel", "status", "diff", "commit", "log", "revision", "stage", "unstage", "preview", "create_commit", "amend_commit", "generate_commit"] },
+                "action": { "enum": ["panel", "status", "diff", "commit", "log", "revision", "stage", "unstage", "stage_hunk", "unstage_hunk", "stage_lines", "unstage_lines", "discard", "preview", "create_commit", "amend_commit", "generate_commit"] },
                 "repo": { "type": "string", "minLength": 1 },
                 "rev": { "type": "string", "minLength": 1 },
                 "path": { "type": "string", "minLength": 1 },
                 "staged": { "type": "boolean" },
+                "hunk": { "type": "integer", "minimum": 0 },
+                "lines": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } },
                 "model": { "type": "string", "minLength": 1 },
                 "context": { "type": "string", "minLength": 1 },
                 "message": { "type": "string", "minLength": 1 },
@@ -4572,10 +4595,12 @@
               "required": ["action"],
               "allOf": [
                 { "if": { "properties": { "action": { "const": "revision" } } }, "then": { "required": ["rev"] }, "else": { "not": { "required": ["rev"] } } },
-                { "if": { "properties": { "action": { "enum": ["stage", "unstage"] } } }, "then": { "required": ["path"] } },
+                { "if": { "properties": { "action": { "enum": ["stage", "unstage", "stage_hunk", "unstage_hunk", "stage_lines", "unstage_lines", "discard"] } } }, "then": { "required": ["path"] } },
+                { "if": { "properties": { "action": { "enum": ["stage_hunk", "unstage_hunk", "stage_lines", "unstage_lines"] } } }, "then": { "required": ["hunk"] }, "else": { "not": { "required": ["hunk"] } } },
+                { "if": { "properties": { "action": { "enum": ["stage_lines", "unstage_lines"] } } }, "then": { "required": ["lines"] }, "else": { "not": { "required": ["lines"] } } },
                 { "if": { "properties": { "action": { "enum": ["create_commit", "amend_commit"] } } }, "then": { "required": ["message"] }, "else": { "not": { "required": ["message"] } } },
-                { "if": { "properties": { "action": { "not": { "enum": ["diff", "stage", "unstage"] } } } }, "then": { "not": { "required": ["path"] } } },
-                { "if": { "properties": { "action": { "not": { "const": "diff" } } } }, "then": { "not": { "required": ["staged"] } } },
+                { "if": { "properties": { "action": { "not": { "enum": ["diff", "stage", "unstage", "stage_hunk", "unstage_hunk", "stage_lines", "unstage_lines", "discard"] } } } }, "then": { "not": { "required": ["path"] } } },
+                { "if": { "properties": { "action": { "not": { "enum": ["diff", "discard"] } } } }, "then": { "not": { "required": ["staged"] } } },
                 { "if": { "properties": { "action": { "not": { "enum": ["preview", "generate_commit"] } } } }, "then": { "not": { "anyOf": [{ "required": ["model"] }, { "required": ["context"] }, { "required": ["json"] }] } } }
               ],
               "additionalProperties": false
@@ -6309,6 +6334,20 @@
             "text": {"type": "string"}
           },
           "required": ["event", "active"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Local draft of an active wake follow-up. Replace the previous draft; empty text clears it. Never submit a preview. Only final live_wake routing or the engine's accepted utterance sends a request.",
+          "properties": {
+            "event": {"const": "live_wake_preview"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "utterance_id": {"type": "integer", "minimum": 1},
+            "text": {"type": "string"}
+          },
+          "required": ["event", "utterance_id", "text"],
           "additionalProperties": true
         },
         {

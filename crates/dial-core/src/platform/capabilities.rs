@@ -48,7 +48,14 @@ fn probe_sandbox() -> CapabilityStatus {
                 )
             }
         }
-        "windows" => CapabilityStatus::available("job_object"),
+        "windows" => CapabilityStatus::degraded(
+            "job_object",
+            "Windows Job Object containment does not enforce filesystem or network domain isolation",
+            Some(
+                "Use AppContainer or WSL/Linux bubblewrap for strict filesystem and network sandboxing."
+                    .into(),
+            ),
+        ),
         other => CapabilityStatus::unsupported(format!("OS sandbox not supported on {other}")),
     }
 }
@@ -61,10 +68,32 @@ fn probe_pty() -> CapabilityStatus {
     }
 }
 
+fn managed_python_installed() -> bool {
+    let dial_home = env::var_os("DIAL_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".dial")));
+    dial_home.is_some_and(|root| root.join("python/.venv/bin/python").is_file())
+}
+
 fn probe_local_inference() -> CapabilityStatus {
     match (env::consts::OS, env::consts::ARCH) {
-        ("macos", "aarch64") => CapabilityStatus::available("metal_local"),
-        ("macos", _) => CapabilityStatus::available("cpu_local"),
+        ("macos", arch) => {
+            if binary_on_path("ollama").is_some()
+                || binary_on_path("llama-server").is_some()
+                || managed_python_installed()
+            {
+                CapabilityStatus::available(if arch == "aarch64" {
+                    "metal_local"
+                } else {
+                    "cpu_local"
+                })
+            } else {
+                CapabilityStatus::requires_setup(
+                    "No local inference runtime detected",
+                    "Run `dial setup` or install Ollama / llama-server to use local models.",
+                )
+            }
+        }
         ("linux" | "windows", _) => {
             if binary_on_path("ollama").is_some() || binary_on_path("llama-server").is_some() {
                 CapabilityStatus::available("local_server")
@@ -150,16 +179,30 @@ fn probe_service_manager() -> CapabilityStatus {
 fn probe_notifications() -> CapabilityStatus {
     match env::consts::OS {
         "macos" => CapabilityStatus::available("user_notifications"),
-        "linux" => CapabilityStatus::available("dbus_notifications"),
+        "linux" => {
+            let has_session = env::var_os("DISPLAY").is_some()
+                || env::var_os("WAYLAND_DISPLAY").is_some()
+                || env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some();
+            if has_session
+                && (binary_on_path("notify-send").is_some()
+                    || env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some())
+            {
+                CapabilityStatus::available("dbus_notifications")
+            } else {
+                CapabilityStatus::degraded(
+                    "none",
+                    "No desktop display or D-Bus session bus detected",
+                    None,
+                )
+            }
+        }
         "windows" => CapabilityStatus::available("winrt_notifications"),
         other => CapabilityStatus::unsupported(format!("Notifications unsupported on {other}")),
     }
 }
 
 fn probe_learn_plugin(plugin_dirs: &[PathBuf]) -> CapabilityStatus {
-    if let Some(found) = binary_on_path("dial-learn") {
-        return CapabilityStatus::available(found.display().to_string());
-    }
+    // Match `PluginPaths` precedence: explicit `$DIAL_HOME/plugins/` directories win over `PATH`.
     for dir in plugin_dirs {
         let candidate = dir.join("dial-learn");
         if candidate.is_file() {
@@ -172,6 +215,9 @@ fn probe_learn_plugin(plugin_dirs: &[PathBuf]) -> CapabilityStatus {
                 return CapabilityStatus::available(exe.display().to_string());
             }
         }
+    }
+    if let Some(found) = binary_on_path("dial-learn") {
+        return CapabilityStatus::available(found.display().to_string());
     }
     CapabilityStatus::requires_setup(
         "Optional external dial-learn plugin not installed",

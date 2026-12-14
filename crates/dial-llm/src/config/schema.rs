@@ -110,7 +110,7 @@ impl SettingDef {
             "providers" | "endpoint" | "provider" => {
                 "connections connect credentials authentication login api server endpoint provider"
             }
-            "mcp" | "mcp_settings" => "connections connect mcp external tools servers integrations",
+            "mcp" => "connections connect mcp external tools servers integrations",
             "keys" => "keyboard shortcuts hotkeys bindings remap keys",
             "ui.theme" => "appearance colors colours dark light theme",
             path if path.starts_with("memory.") => {
@@ -877,7 +877,6 @@ fn settings_group(path: &str, tab: &'static str, section: &str) -> &'static str 
             | "endpoint"
             | "provider"
             | "mcp"
-            | "mcp_settings"
             | "ssh_hosts"
             | "ssh"
             | "snowflake_account"
@@ -902,7 +901,7 @@ fn settings_group(path: &str, tab: &'static str, section: &str) -> &'static str 
             "Safety"
         }
         ("Interaction", "Input" | "Terminal") => "Keys",
-        ("Improvement", _) | ("Model", "Learning" | "Adaptive policy" | "Laya") => "Learning",
+        ("Improvement", _) | ("Model", "Learning" | "Adaptive policy") => "Learning",
         ("Model", "Runtime" | "Local worker") => "Advanced",
         ("Model", _) => "Model",
         ("Tools", _) => "Tools",
@@ -1061,7 +1060,6 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "Cache warming",
             "Local worker",
             "Runtime",
-            "Laya",
             "Learning",
             "Adaptive policy",
             "Configuration",
@@ -1210,7 +1208,6 @@ const ADVANCED: &[&str] = &[
     "retry.max_delay_secs",
     "efficiency.history_token_cap",
     "efficiency.batch_result_percent",
-    "laya.timeout_secs",
     "memory.semantic.embedding_timeout_secs",
     "codebase.context_max_bytes",
     "compaction.threshold_tokens",

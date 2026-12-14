@@ -158,6 +158,18 @@ fn installed_worker_maps_and_collects_without_inference_or_checkpoint_writes() {
     assert_eq!(std::fs::read(&shard).unwrap(), bytes);
     assert!(!directory(&config).join("runs").exists());
 
+    // Unchanged checkpoints append observations in Rust without invoking Python.
+    let mut no_python = config.clone();
+    no_python.python = dir.path().join("missing-python");
+    observe(&no_python, observation(2), &cancel).unwrap();
+    assert_eq!(
+        stored_report(&config).unwrap()["observations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
     std::fs::write(&config_path, r#"{"model_type":"gemma4","hidden_size":2}"#).unwrap();
     observe(&config, observation(3), &cancel).unwrap();
     let changed = stored_report(&config).unwrap();

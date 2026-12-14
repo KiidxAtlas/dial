@@ -679,9 +679,17 @@ impl<'a> Agent<'a> {
                 }
             }
             let evidence_ref = artifacts.retain(&output.text)?;
+            let cwd = call
+                .arguments
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|dir| !dir.is_empty())
+                .and_then(|dir| self.workspace.resolve(dir).ok())
+                .unwrap_or_else(|| self.workspace.root().to_path_buf());
             let run = crate::storage::repair_evidence::CheckRun {
                 command: command.to_owned(),
-                cwd: self.workspace.root().to_string_lossy().into_owned(),
+                cwd: cwd.to_string_lossy().into_owned(),
                 objective: configured
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| "Syntax, build, or undeclared check only".into()),
@@ -691,7 +699,11 @@ impl<'a> Agent<'a> {
                 exit_code: exit,
                 sequence: self.repair_sequence,
             };
-            if let Some(record) = self.repair_tracker.observe(run, changes) {
+            if let Some(record) = self.repair_tracker.observe_in(
+                &self.workspace.root().to_string_lossy(),
+                run,
+                changes,
+            ) {
                 store.executable_repair(
                     trajectory,
                     self.version.id,

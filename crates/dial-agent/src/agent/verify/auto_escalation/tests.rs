@@ -76,6 +76,42 @@ fn zero_cap_never_fires() {
 }
 
 #[test]
+fn triage_uses_only_round_metadata_and_cannot_defer_twice() {
+    for coach in [false, true] {
+        let s = settings(2, 1);
+        let mut auto = AutoEscalation::default();
+        auto.remember("private diagnostic");
+        assert!(auto.triage(&s, coach).is_none());
+        assert!(!auto.round(true, &s, coach));
+        let triage = auto.triage(&s, coach).unwrap();
+        let hint = triage.local_hint(false, false, true, true, |question| {
+            let context: Value = serde_json::from_str(question.context).unwrap();
+            assert_eq!(context["failed_rounds"], 2);
+            assert_eq!(context["coach_due"], coach);
+            assert!(!question.context.contains("private diagnostic"));
+            Some("verification".into())
+        });
+        assert!(hint.is_some());
+        assert!(auto.triage(&s, coach).is_none());
+        assert_eq!(auto.round(true, &s, coach), coach);
+        assert!(!auto.round(true, &s, coach));
+        assert!(!auto.round(true, &s, coach));
+    }
+}
+
+#[test]
+fn missing_or_unsupported_classification_preserves_eligible_consultation() {
+    for choice in [None, Some("default"), Some("verification"), Some("bogus")] {
+        let s = settings(1, 1);
+        let mut auto = AutoEscalation::default();
+        let triage = auto.triage(&s, true).unwrap();
+        let hint = triage.local_hint(false, true, false, false, |_| choice.map(str::to_owned));
+        assert!(hint.is_none());
+        assert!(auto.round(true, &s, true));
+    }
+}
+
+#[test]
 fn ledger_is_bounded_and_clipped_on_char_boundary() {
     let mut auto = AutoEscalation::default();
     let long = "é".repeat(2000);

@@ -82,18 +82,13 @@ fn setup_plan_is_a_scrollable_review_not_setting_navigation() {
 #[test]
 fn settings_includes_learning_preferences_and_learning_view_remains_a_subset() {
     let mut all = overlay().coding_only();
-    for path in [
-        "laya.enabled",
-        "improve.enabled",
-        "training.rank",
-        "memory.autolearn",
-    ] {
+    for path in ["improve.enabled", "training.rank", "memory.autolearn"] {
         assert!(all.focus_path(path), "unknown {path}");
         assert_eq!(path_at_cursor(&all), path);
     }
     let mut learning = overlay().learning_only();
-    learning.search = "laya".into();
-    assert!(learning.visible().iter().any(|row| matches!(row, Row::Setting(i) if crate::config::schema::registry()[*i].path == "laya.enabled")));
+    learning.search = "improve.enabled".into();
+    assert!(learning.visible().iter().any(|row| matches!(row, Row::Setting(i) if crate::config::schema::registry()[*i].path == "improve.enabled")));
     learning.search = "show_tools".into();
     assert!(
         !learning

@@ -1428,6 +1428,17 @@ fn available_commands_carry_their_rpc_surface() {
                 commands.iter().all(|row| row["rpc"].is_object()),
                 "{commands:?}"
             );
+            assert!(
+                find("commit")["descriptor"]["category"].is_string(),
+                "{:?}",
+                find("commit")
+            );
+            assert!(
+                result["categories"]
+                    .as_array()
+                    .is_some_and(|cats| !cats.is_empty()),
+                "{result:?}"
+            );
         },
     );
 }
