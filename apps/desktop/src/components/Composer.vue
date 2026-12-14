@@ -7,7 +7,7 @@ import VoiceSetupPrompt from './VoiceSetupPrompt.vue';
 import * as attachments from "../attachments";
 import { clipboardAction, MAX_ATTACHMENTS, MAX_FILE_BYTES } from '../attachmentFormats';
 import { viewAttachment } from "../imageViewer";
-import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaTools } from "../mediaTools";
+import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaTools, reviewingMedia } from "../mediaTools";
 import { sendsNatively } from "../attachmentFormats";
 import { openMenu, ui } from "../ui";
 import { beginSend, draftFor } from "../drafts";
@@ -693,7 +693,7 @@ onMounted(focus);
         <button v-else-if="queue.paused" class="btn btn-secondary" :disabled="queue.loading || queue.saving || queue.sending || snap.connection.state !== 'live'" @click="queue.paused = false; queue.recovered = false">Resume after this turn</button>
       </section>
       <Transition name="pop">
-        <VoicePanel v-if="voiceActive || snap.voice.companionWake === 'active'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
+        <VoicePanel v-if="voiceActive || snap.voice.companionWake || snap.voice.wakeEnabled" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
@@ -746,8 +746,8 @@ onMounted(focus);
             <input type="checkbox" :checked="mediaAttached.some((a) => !a.skipMedia)" @change="setMediaPrepare(($event.target as HTMLInputElement).checked)" />
             {{ mediaLabel }}
           </label>
-          <button v-if="!mediaNative && mediaMissing.length" :disabled="!!mediaTools.installing" @click="installMediaTools(mediaMissing)">
-            {{ mediaTools.installing ? 'Setting up…' : 'Set up recording support…' }}
+          <button v-if="!mediaNative && mediaMissing.length" :disabled="reviewingMedia || !!mediaTools.installing" @click="installMediaTools(mediaMissing)">
+            {{ mediaTools.progress || (reviewingMedia ? 'Reviewing setup…' : 'Set up recording support…') }}
           </button>
           <button v-if="canInvestigateRecording" type="button" title="Draft an investigation prompt using this recording and any supporting files"
             :disabled="draft.text.includes(RECORDING_INVESTIGATION)" @click="addToPrompt(RECORDING_INVESTIGATION)">

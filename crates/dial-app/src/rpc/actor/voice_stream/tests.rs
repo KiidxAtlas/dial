@@ -754,6 +754,77 @@ fn standby_routes_selected_chat_requests_without_leaking_to_companion() {
 }
 
 #[test]
+fn detector_shows_listening_while_the_wake_request_is_still_spoken() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    live_state(&live).wake_word = Some(WakeWord::default());
+    let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
+    let out = sender_with(writer);
+    let next = || -> Value {
+        let bytes = reader.recv_timeout(Duration::from_millis(100)).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let hearing = |id| ListenEvent::Hearing {
+        id,
+        over_playback: None,
+    };
+    let transcript = |id, text: Result<&str, &str>| ListenEvent::Transcript {
+        id,
+        text: text.map(str::to_owned).map_err(str::to_owned),
+    };
+
+    // The cue arrives mid-sentence; the request still routes from its transcript.
+    event_with(&live, false, &out, hearing(1));
+    event_with(&live, false, &out, ListenEvent::WakeHeard { id: 1 });
+    let cue = next();
+    assert_eq!(
+        (cue["event"].as_str(), cue["active"].as_bool()),
+        (Some("live_wake"), Some(true))
+    );
+    event_with(
+        &live,
+        false,
+        &out,
+        ListenEvent::Preview {
+            id: 1,
+            text: "Hey Dial, what time".into(),
+        },
+    );
+    let preview = next();
+    assert_eq!(preview["event"], "live_wake_preview");
+    assert_eq!(preview["text"], "what time");
+    event_with(&live, false, &out, ListenEvent::Heard { id: 1 });
+    event_with(
+        &live,
+        false,
+        &out,
+        transcript(1, Ok("Hey Dial, what time is it?")),
+    );
+    assert_eq!(next()["text"], "");
+    assert_eq!(next()["active"], false);
+    let sent = next();
+    assert_eq!(sent["event"], "live_utterance");
+    assert_eq!(sent["text"], "what time is it?");
+    assert_eq!(next()["event"], "live_queue");
+
+    // A detector false positive or failed transcription clears the cue and sends nothing.
+    for (id, text) in [(2, Ok("Hello there")), (3, Err("no model"))] {
+        event_with(&live, false, &out, hearing(id));
+        event_with(&live, false, &out, ListenEvent::WakeHeard { id });
+        assert_eq!(next()["active"], true);
+        event_with(&live, false, &out, ListenEvent::Heard { id });
+        event_with(&live, false, &out, transcript(id, text));
+        let cleared = next();
+        assert_eq!(
+            (cleared["event"].as_str(), cleared["active"].as_bool()),
+            (Some("live_wake"), Some(false))
+        );
+    }
+    assert!(reader.recv_timeout(Duration::from_millis(50)).is_err());
+    assert!(queued(&live).len() == 1);
+}
+
+#[test]
 fn talking_over_a_turns_playback_interrupts_it_but_keeps_the_final_reply() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), true);

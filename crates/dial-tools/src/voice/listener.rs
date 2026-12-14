@@ -50,6 +50,9 @@ pub enum ListenEvent {
     },
     /// The utterance ended and is being transcribed.
     Heard { id: u64 },
+    /// Standby's detector heard “Hey Dial” open this utterance while it continues.
+    /// A display cue only: the transcript still decides whether and where it goes.
+    WakeHeard { id: u64 },
     /// Replace the draft for an authorized wake follow-up. Never a committed utterance.
     Preview { id: u64, text: String },
     /// What was said (empty when the audio held no words), or why transcription failed.
@@ -169,6 +172,8 @@ pub(super) enum Step {
     /// The pieces of one utterance (long speech commits in segments).
     Utterance(Vec<Vec<f32>>),
     HeyDial,
+    /// “Hey Dial” opened the current utterance; reported once, before it ends.
+    WakeHeard,
 }
 
 /// Gating, endpointing and utterance assembly.
@@ -184,6 +189,7 @@ pub(super) struct Pipeline {
     standby: bool,
     follow_up: Arc<AtomicBool>,
     detector: Option<super::keyword::Detector>,
+    wake_heard: bool,
 }
 
 impl Pipeline {
@@ -211,6 +217,7 @@ impl Pipeline {
             standby: false,
             follow_up: Arc::default(),
             detector: None,
+            wake_heard: false,
         }
     }
 
@@ -331,6 +338,10 @@ impl Pipeline {
                 && let Some((audio, onset, end, pause)) = self.endpointer.keyword_candidate()
             {
                 detector.update(audio);
+                if self.hearing && !self.wake_heard && detector.leading(onset) {
+                    self.wake_heard = true;
+                    steps.push(Step::WakeHeard);
+                }
                 if self.hearing && pause >= 270 && detector.bare_address(onset, end) {
                     self.endpointer.finish_at_limit();
                     steps.push(Step::HeyDial);
@@ -380,6 +391,7 @@ impl Pipeline {
             steps.push(Step::Utterance(std::mem::take(&mut self.pieces)));
         }
         self.hearing = false;
+        self.wake_heard = false;
         self.samples = 0;
     }
 }
@@ -592,6 +604,11 @@ fn run(
                         id: next_id,
                         over_playback,
                     });
+                }
+                Step::WakeHeard => {
+                    if let Some(id) = *current {
+                        events(ListenEvent::WakeHeard { id });
+                    }
                 }
                 Step::HeyDial | Step::Utterance(_) => {
                     let audio = if let Step::Utterance(pieces) = step {
