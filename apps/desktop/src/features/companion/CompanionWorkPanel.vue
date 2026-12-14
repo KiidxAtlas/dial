@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { CompanionBoardAction } from '../../bridge';
 import { goToSession } from '../../sessionActions';
 import type { CollabDelegation, CollabMind } from '../../types';
@@ -12,6 +12,10 @@ const props = defineProps<{
 }>();
 const RECENT = 5;
 const showAll = ref(false);
+const now = ref(Date.now() / 1000);
+let clock: number;
+onMounted(() => { clock = window.setInterval(() => { now.value = Date.now() / 1000; }, 1000); });
+onUnmounted(() => window.clearInterval(clock));
 const latest = (a: CollabDelegation, b: CollabDelegation) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
 const recent = computed(() => props.mind.delegations.filter(item => finished(item.state)).sort(latest));
 const groups = computed(() => [
@@ -37,11 +41,11 @@ const groups = computed(() => [
               <span :id="`companion-delegation-${item.id}`" class="companion-title" :title="item.goal">{{ item.goal }}</span>
               <span class="companion-meta">
                 <span class="companion-chip" :data-tone="stateTone(item.state)">{{ item.state === 'running' && item.startedAt === null ? 'Starting' : stateLabel[item.state] ?? item.state }}</span>
-                <time :datetime="isoTime(item.updatedAt)" :title="`Started ${boardTime(item.startedAt)} · Last activity ${boardTime(item.updatedAt)}`">{{ shortTime(item.updatedAt) }}</time>
+                <time :datetime="isoTime(item.updatedAt)" :title="`Started ${boardTime(item.startedAt)} · Status updated ${boardTime(item.updatedAt)}`">{{ shortTime(item.updatedAt, now) }}</time>
               </span>
             </div>
             <p v-if="item.summary" class="companion-detail" :title="item.summary">{{ item.summary }}</p>
-            <p v-if="item.liveness" class="companion-detail companion-liveness">{{ livenessText(item.liveness) }}</p>
+            <p v-if="item.liveness" class="companion-detail companion-liveness">{{ livenessText(item.liveness, now) }}</p>
             <div class="companion-actions">
               <button v-if="item.sessionId" type="button" class="btn btn-secondary" :aria-describedby="`companion-delegation-${item.id}`" @click="goToSession({ id: item.sessionId })">Open session</button>
               <button v-if="item.state === 'running' || needsYou(item)" type="button" class="btn btn-quiet" :aria-describedby="`companion-delegation-${item.id}`" :disabled="busy" @click="manage({ kind: 'stopDelegation', id: item.id })">Stop session</button>

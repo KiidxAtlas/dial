@@ -59,6 +59,7 @@ pub(super) struct Snapshot {
     pub turn: Option<String>,
     pub admitted: Option<String>,
     pub children_running: bool,
+    pub tool_running: bool,
     pub outcome: Option<(String, String)>,
 }
 
@@ -392,6 +393,7 @@ impl JournalProgress {
             turn: self.turn.clone(),
             admitted: self.admitted.clone(),
             children_running: !self.children.is_empty(),
+            tool_running: !running.is_empty(),
             outcome: self
                 .outcome
                 .clone()

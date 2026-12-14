@@ -909,7 +909,6 @@ fn connecting_for_eleven_seconds_does_not_fail_a_job_that_has_not_sent_yet() {
         activity_at: None,
         step: None,
         waiting: None,
-        journal_seen: None,
         stall_check: None,
         stalled_at: None,
     });
@@ -984,7 +983,6 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
         activity_at: None,
         step: None,
         waiting: None,
-        journal_seen: None,
         stalled_at: None,
     });
     fixture.chat.engine_update(
@@ -1071,7 +1069,6 @@ fn track_worker(fixture: &mut WakeFixture, last: Instant) -> u64 {
         activity_at: Some(super::now() - last.elapsed().as_secs()),
         step: None,
         waiting: None,
-        journal_seen: None,
         stall_check: None,
         stalled_at: None,
     });
@@ -1121,6 +1118,47 @@ fn append_journal(path: &std::path::Path) {
 
 fn delegation_state(fixture: &mut WakeFixture) -> String {
     fixture.chat.board().delegations[0].state.clone()
+}
+
+#[test]
+fn detached_evidence_missing_is_not_a_stall() {
+    let mut fixture = WakeFixture::new();
+    let old = super::now() - 3600;
+    fixture
+        .chat
+        .mind()
+        .unwrap()
+        .bind_delegation_session(fixture.id, "worker", old)
+        .unwrap();
+    fixture.chat.recheck_detached_delegations_at = None;
+    fixture.tick();
+    assert_eq!(delegation_state(&mut fixture), "unknown");
+    assert!(!fixture.chat.has_delegation_follow_up());
+    assert!(fixture.requests().is_empty());
+}
+
+#[test]
+fn detached_evidence_fresh_before_publication_retracts_stall() {
+    let mut fixture = WakeFixture::new();
+    let path = worker_journal(&mut fixture);
+    let ts = super::now();
+    let mind = fixture.chat.mind().unwrap();
+    mind.bind_delegation_session(fixture.id, "worker", ts - 3600)
+        .unwrap();
+    mind.update_delegation(fixture.id, "idle", Some(super::DELEGATION_IDLE), ts)
+        .unwrap();
+    append_journal(&path);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(ts))
+        .unwrap();
+    fixture.tick();
+    assert_eq!(delegation_state(&mut fixture), "running");
+    assert!(!fixture.chat.has_delegation_follow_up());
+    assert!(fixture.requests().is_empty());
+    assert!(fixture.chat.mind_view().delegation_notice.is_none());
 }
 
 #[test]
@@ -1199,7 +1237,13 @@ fn a_flagged_delegation_that_shows_activity_again_returns_to_running() {
     );
     assert!(fixture.chat.delegations[0].stalled_at.is_none());
 
-    // So does any engine message, not only stream events.
+    // Age both sources together. A fresh journal still wins over a silent stream.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - super::DELEGATION_STALL)
+        .unwrap();
     fixture.chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
     fixture.chat.delegations[0].stall_check = None;
     fixture.tick();
@@ -1507,9 +1551,6 @@ done
         chat.record_plan(HANDOFF.into());
         let mind = chat.mind().unwrap();
         let id = mind.start_delegation().unwrap().unwrap().id;
-        // The notice fixtures represent a job that already started in another session.
-        mind.bind_delegation_session(id, "worker", super::now())
-            .unwrap();
         let mut fixture = Self {
             dir,
             chat,
@@ -1525,6 +1566,15 @@ done
             }
             fixture.wait(deadline);
         }
+        // Bind after the Companion handshake. Before the first worker tick,
+        // there is neither a live worker nor a detached journal to observe.
+        fixture
+            .chat
+            .mind()
+            .unwrap()
+            .bind_delegation_session(id, "worker", super::now())
+            .unwrap();
+        fixture.chat.recheck_detached_delegations_at = None;
         fixture
     }
 
@@ -1876,4 +1926,96 @@ fn only_the_matching_settlement_can_override_a_busy_snapshot() {
         Some("current")
     );
     assert!(!f.chat.has_delegation_follow_up());
+}
+
+#[test]
+fn quiet_worker_with_current_commands_or_five_agents_is_working_not_stalled() {
+    use serde_json::json;
+    let mut f = WakeFixture::new();
+    let old = Instant::now() - super::DELEGATION_STALL;
+    let id = track_worker(&mut f, old);
+    let index = f.tabs.position(|t| t.id == id).unwrap();
+    for (agents, commands, summary) in [
+        (
+            json!(null),
+            json!({"jobs":[{"running":true}]}),
+            "background commands: 1 running",
+        ),
+        (
+            json!(vec![json!({"status":"running"}); 5]),
+            json!(null),
+            "agents: 5 running",
+        ),
+    ] {
+        f.chat.delegations[0].last_activity = Some(old);
+        f.tabs
+            .get_mut(index)
+            .unwrap()
+            .fixture_work(Instant::now(), agents, commands);
+        assert!(f.tick().is_none());
+        assert_eq!(delegation_state(&mut f), "running");
+        let text = f.chat.live_sessions_summary(&f.tabs).unwrap();
+        assert!(text.contains("working") && text.contains(summary), "{text}");
+        assert!(!f.chat.has_delegation_follow_up());
+    }
+    f.chat.delegations[0].last_activity = Some(old);
+    f.tabs
+        .get_mut(index)
+        .unwrap()
+        .fixture_work(old, json!([]), json!({"jobs":[{"running":true}]}));
+    f.expect_wake("stalled");
+}
+
+#[test]
+fn long_tool_or_child_and_a_wait_each_protect_a_quiet_live_turn() {
+    use serde_json::json;
+    for kind in ["tool", "worker"] {
+        let mut f = WakeFixture::new();
+        let path = worker_journal(&mut f);
+        let node = json!({"type":"runtime","node":{"kind":kind,"id":"task-1","label":"shell","result":{"phase":"running"}}});
+        std::fs::write(&path, format!("{node}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let id = track_worker(&mut f, Instant::now() - super::DELEGATION_STALL);
+        assert!(f.tick().is_none());
+        assert_eq!(delegation_state(&mut f), "running", "{kind}");
+        let index = f.tabs.position(|t| t.id == id).unwrap();
+        f.tabs
+            .get_mut(index)
+            .unwrap()
+            .model
+            .conversation
+            .apply_event(&dial_client::Event {
+                kind: "approval".into(),
+                body: json!({"approval_id":"a1","tool":"bash","summary":"check"}),
+            });
+        f.expect_wake("needs approval");
+        assert_eq!(delegation_state(&mut f), "needs_approval");
+    }
+}
+
+#[test]
+fn disconnect_during_an_accepted_turn_cannot_publish_a_stall_or_resend() {
+    let mut f = WakeFixture::new();
+    let id = track_worker(&mut f, Instant::now() - super::DELEGATION_STALL);
+    let index = f.tabs.position(|t| t.id == id).unwrap();
+    let worker = f.tabs.get_mut(index).unwrap();
+    let lost = crate::engine::Update::Message(dial_client::Message::Disconnected {
+        outstanding: vec![],
+    });
+    f.chat.engine_update(worker, &lost);
+    worker.apply(lost);
+    assert!(f.tick().is_none());
+    assert_eq!(delegation_state(&mut f), "unknown");
+    assert!(f.chat.delegations.is_empty());
+    let path = worker_journal(&mut f);
+    append_journal(&path);
+    assert!(f.tick().is_none());
+    assert_eq!(delegation_state(&mut f), "running");
+    assert!(!f.chat.has_delegation_follow_up());
+    assert!(f.requests().is_empty() && f.spoken().is_empty());
 }

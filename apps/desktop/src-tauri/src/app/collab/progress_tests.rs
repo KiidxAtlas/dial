@@ -202,3 +202,45 @@ fn successful_check_and_parent_report_do_not_finish_a_running_child() {
     journal.feed(br#"{"type":"runtime","node":{"kind":"worker","id":"child","result":{"phase":"completed"}}}"#);
     assert_eq!(journal.snapshot().outcome.unwrap().0, "done");
 }
+
+#[test]
+fn detached_quiet_window_requires_continuous_evidence_and_recovers_on_same_time_growth() {
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+    let (dir, path) = journal_home(
+        "worker",
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\"}}\n",
+    );
+    let mut journals = Journals::new(Some(dir.path().to_owned()));
+    let now = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_780_000_000);
+    let old = wall - Duration::from_secs(3600);
+    let set_time = |path: &std::path::Path, at| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap()
+    };
+    set_time(&path, old);
+    let mut poll = |seconds| {
+        let elapsed = Duration::from_secs(seconds);
+        journals.observe_at("worker", now + elapsed, wall + elapsed);
+        journals.detached_state("worker", now + elapsed, wall + elapsed)
+    };
+    assert_eq!(poll(0), "unknown");
+    assert_eq!(poll(179), "unknown");
+    assert_eq!(poll(180), "idle");
+    let stream = path.with_extension("streams");
+    std::fs::write(&stream, "progress").unwrap();
+    set_time(&stream, old);
+    assert_eq!(poll(181), "running");
+    assert_eq!(poll(360), "running");
+    assert_eq!(poll(361), "idle");
+    set_time(&stream, wall + Duration::from_secs(3600));
+    assert_eq!(poll(362), "unknown");
+    std::fs::write(&path, "{").unwrap();
+    set_time(&path, old);
+    set_time(&stream, old);
+    assert_eq!(poll(600), "unknown");
+}

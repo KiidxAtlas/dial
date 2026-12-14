@@ -42,22 +42,23 @@ struct Journal {
     searched: Option<Instant>,
     len: u64,
     lines: u64,
-    modified: Option<SystemTime>,
     journal_modified: Option<SystemTime>,
     /// The unfinished last line, held until its newline is written.
     partial: Vec<u8>,
     /// The partial line grew past [`MAX_LINE`]; drop the rest of it.
     overlong: bool,
     progress: JournalProgress,
+    latest: JournalFacts,
+    quiet_since: Option<Instant>,
 }
 
-/// What one look at a session's journal showed. The modification time and `written` change only
-/// when the session writes (to its journal or its `.streams` sidecar), so callers compare them
-/// with the last ones they counted.
+/// A single read backs both the decision and the facts shown to the user.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct JournalFacts {
     pub lines: Option<u64>,
-    pub modified: Option<SystemTime>,
+    modified: Option<SystemTime>,
+    /// Monotonic deadline anchor paired with its display timestamp.
+    pub activity: Option<(Instant, SystemTime)>,
     /// Bytes in the journal and its sidecar together: grows with every write.
     pub written: u64,
     pub snapshot: Snapshot,
@@ -72,6 +73,22 @@ pub(super) struct Observation {
 }
 
 impl JournalFacts {
+    /// A turn being open is not by itself evidence of ongoing work. A live
+    /// tool, background wait or current, session-scoped sample is.
+    pub(super) fn active(&self, tab: &super::Tab, now: Instant) -> bool {
+        let conversation = &tab.model.conversation;
+        matches!(
+            tab.model.connection(),
+            crate::model::Connection::Live { .. }
+        ) && (tab.has_active_work(now)
+            || conversation.waiting_for_background()
+            || (conversation
+                .turn_run_id()
+                .is_none_or(|run| self.snapshot.admitted.as_deref() == Some(run))
+                && (self.snapshot.children_running
+                    || (conversation.turn_running() && self.snapshot.tool_running))))
+    }
+
     pub(super) fn resolve(
         &self,
         tab: Option<&super::Tab>,
@@ -119,7 +136,7 @@ impl JournalFacts {
         }
         // A queued/new request masks the previous turn even before its admission
         // reaches disk. Only its own synced settlement can supersede a busy snapshot.
-        if matches!(activity, Queued | WaitingForBackground) || (activity == Running && !matched) {
+        if activity == Queued || (matches!(activity, Running | WaitingForBackground) && !matched) {
             return observed("running", None);
         }
         if self.partial {
@@ -138,10 +155,14 @@ impl JournalFacts {
         // A send receipt belongs only to the original dispatch, never to a
         // subsequent admission. An unkeyed old reply cannot settle a keyed run.
         let terminal = durable.or_else(|| {
-            if activity == Running || (snapshot.admitted.is_some() && run.is_none()) {
+            if matches!(activity, Running | WaitingForBackground)
+                || (snapshot.admitted.is_some() && run.is_none())
+            {
                 return None;
             }
-            receipt.filter(|_| snapshot.user_turns <= 1).or_else(live)
+            receipt
+                .filter(|_| snapshot.user_turns <= 1)
+                .or_else(|| if activity == Unknown { None } else { live() })
         });
         if let Some((state, detail)) = terminal {
             let state = match state.as_str() {
@@ -154,14 +175,11 @@ impl JournalFacts {
             };
             return observed(state, Some(detail));
         }
-        if activity == Running || snapshot.children_running {
-            return observed("running", None);
-        }
-        if activity == Unknown {
-            return observed("unknown", None);
-        }
         if let Some(question) = &snapshot.progress.pending {
             return observed("needs_answer", Some(question.clone()));
+        }
+        if activity == Running || tab.is_some_and(|t| self.active(t, Instant::now())) {
+            return observed("running", None);
         }
         None
     }
@@ -194,11 +212,123 @@ impl Journals {
             .conversation
             .turn_run_id()
             .is_some_and(|run| self.superseded(session, run));
-        (!stale && !tab.opening_session()).then_some(tab)
+        (!stale
+            && !tab.opening_session()
+            && matches!(
+                tab.model.connection(),
+                crate::model::Connection::Live { .. }
+            ))
+        .then_some(tab)
+    }
+    /// Live evidence may have continued long after the last journal write.
+    /// Never inherit that earlier silence when a live observer goes away.
+    pub(super) fn detach(&mut self, session: &str) {
+        if let Some(entry) = self.entries.get_mut(session) {
+            entry.quiet_since = None;
+        }
+    }
+
+    /// Views, briefings and notices must use the same read as the decision.
+    pub(super) fn latest(&self, session: &str) -> JournalFacts {
+        self.entries
+            .get(session)
+            .map(|entry| entry.latest.clone())
+            .unwrap_or_default()
+    }
+
+    /// A first look at an old file, or a gap in coverage, cannot establish a
+    /// stall. Require a full observed quiet window on a readable admitted turn.
+    pub(super) fn detached_state(
+        &self,
+        session: &str,
+        now: Instant,
+        wall: SystemTime,
+    ) -> &'static str {
+        let Some(entry) = self.entries.get(session) else {
+            return "unknown";
+        };
+        let facts = &entry.latest;
+        let Some((at, written)) = facts.activity else {
+            return "unknown";
+        };
+        if facts.partial || facts.lines == Some(0) || written > wall {
+            return "unknown";
+        }
+        if now.duration_since(at) < super::DELEGATION_STALL
+            || wall
+                .duration_since(written)
+                .is_ok_and(|age| age < super::DELEGATION_STALL)
+        {
+            return "running";
+        }
+        if facts.snapshot.tool_running
+            || facts.snapshot.children_running
+            || facts.snapshot.user_turns == 0
+        {
+            return "unknown";
+        }
+        if entry
+            .quiet_since
+            .is_some_and(|at| now.duration_since(at) >= super::DELEGATION_STALL)
+        {
+            "idle"
+        } else {
+            "unknown"
+        }
     }
 
     /// Stat the session's journal and count any lines appended since the last look.
     pub(super) fn observe(&mut self, session: &str) -> JournalFacts {
+        self.observe_at(session, Instant::now(), SystemTime::now())
+    }
+
+    pub(super) fn observe_at(
+        &mut self,
+        session: &str,
+        now: Instant,
+        wall: SystemTime,
+    ) -> JournalFacts {
+        let mut facts = self.read(session);
+        if let Some(entry) = self.entries.get_mut(session) {
+            let previous = &entry.latest;
+            let unchanged =
+                facts.modified == previous.modified && facts.written == previous.written;
+            // A growing file is progress even on a coarse filesystem. Do not
+            // refresh an unchanged file on every poll, or count a restore
+            // with an older mtime as new work.
+            facts.activity = if unchanged && previous.activity.is_some() {
+                previous.activity
+            } else if facts
+                .modified
+                .is_some_and(|at| at <= wall && at >= UNIX_EPOCH)
+                && facts.modified == previous.modified
+                && facts.written > previous.written
+            {
+                Some((now, wall))
+            } else {
+                facts
+                    .modified
+                    .filter(|at| *at >= UNIX_EPOCH && *at <= wall)
+                    .map(|at| {
+                        let age = wall.duration_since(at).unwrap_or_default();
+                        (
+                            now.checked_sub(age.min(super::DELEGATION_STALL))
+                                .unwrap_or(now),
+                            at,
+                        )
+                    })
+            };
+            if facts.partial || facts.activity.is_none() || facts.lines == Some(0) {
+                entry.quiet_since = None;
+            } else if !unchanged || entry.quiet_since.is_none() {
+                entry.quiet_since = Some(now);
+            }
+            entry.latest = facts.clone();
+        }
+        facts
+    }
+
+    fn read(&mut self, session: &str) -> JournalFacts {
         let Some(user_dir) = &self.user_dir else {
             return JournalFacts::default();
         };
@@ -247,11 +377,11 @@ impl Journals {
         }
         // Streamed text and running tool output go to the sidecar first; a write there is
         // activity too.
-        let sidecar = fs::metadata(path.with_extension("streams")).ok();
-        entry.modified = meta
-            .modified()
-            .ok()
-            .max(sidecar.as_ref().and_then(|meta| meta.modified().ok()));
+        let sidecar = match fs::metadata(path.with_extension("streams")) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return JournalFacts::default(),
+        };
         let mut snapshot = entry.progress.snapshot();
         // A partial append can be the start of the next turn. Never publish a cached
         // terminal result until the observed journal tail has been consumed.
@@ -261,7 +391,8 @@ impl Journals {
         }
         JournalFacts {
             lines: Some(entry.lines),
-            modified: entry.modified,
+            modified: modified.max(sidecar.as_ref().and_then(|meta| meta.modified().ok())),
+            activity: None,
             written: len + sidecar.map_or(0, |meta| meta.len()),
             snapshot,
             partial,
@@ -334,12 +465,6 @@ fn find_journal(user_dir: &Path, hint: Option<&Path>, session: &str) -> Option<P
     })
 }
 
-/// The instant a wall-clock time corresponds to, never later than `now`.
-pub(super) fn instant_of(at: SystemTime, now: Instant) -> Instant {
-    let ago = SystemTime::now().duration_since(at).unwrap_or_default();
-    now.checked_sub(ago).unwrap_or(now)
-}
-
 pub(super) fn unix_seconds(at: SystemTime) -> Option<u64> {
     at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
@@ -368,7 +493,8 @@ pub(super) fn liveness(
         progress.pending = waiting;
     }
     Liveness {
-        last_activity_at: stream_activity_at.max(journal.modified.and_then(unix_seconds)),
+        last_activity_at: stream_activity_at
+            .max(journal.activity.and_then(|(_, at)| unix_seconds(at))),
         step,
         journal_lines: journal.lines,
         progress,

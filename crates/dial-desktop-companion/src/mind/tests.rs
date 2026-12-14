@@ -979,6 +979,13 @@ fn repeated_handoffs_are_deduplicated_and_stop_cancels_or_interrupts() {
     assert!(mind.start_delegation().unwrap().is_none());
     mind.bind_delegation_session(running.id, "sess-1", 1002)
         .unwrap();
+    mind.update_delegation(running.id, "idle", Some("Quiet"), 1002)
+        .unwrap();
+    mind.apply(&handoff("Build tabs"), 1002).unwrap();
+    assert!(mind.start_delegation().unwrap().is_none());
+    mind.update_delegation(running.id, "running", Some("Resumed"), 1002)
+        .unwrap();
+    assert!(mind.unreported_delegations().unwrap().is_empty());
 
     mind.apply(&handoff("Write docs"), 1003).unwrap();
     let queued = mind
