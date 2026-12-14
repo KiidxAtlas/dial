@@ -267,7 +267,8 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
     if run_section("rust") {
         // Locally this fails fast on layering mistakes. In CI the nextest run below includes the
         // same `architecture::` tests, and the extra `-p dial` build cost about four minutes.
-        if !(ci_mode && has_command(&cargo_bin(), &["nextest", "--version"])) {
+        let nextest_available = has_command(&cargo_bin(), &["nextest", "--version"]);
+        if !(ci_mode && nextest_available) {
             let mut arch = Command::new(cargo_bin());
             arch.current_dir(root).args([
                 "test",
@@ -283,8 +284,15 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
             run_cmd(&mut arch, "architecture boundary & layout guard")?;
         }
 
-        let host = ensure_embedded_host(root, profile)?;
-        if has_command(&cargo_bin(), &["nextest", "--version"]) {
+        // Workspace nextest builds the dial binary for the CLI integration target
+        // (CARGO_BIN_EXE_dial) before launching any tests. A separate -p dial build
+        // first compiles a second dependency graph with different unified features.
+        let host = if ci_mode && nextest_available {
+            dial_binary_path(root, profile)
+        } else {
+            ensure_embedded_host(root, profile)?
+        };
+        if nextest_available {
             let mut nextest = Command::new(cargo_bin());
             nextest
                 .current_dir(root)
