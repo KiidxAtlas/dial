@@ -41,7 +41,7 @@ impl<R: BufRead, W: Write> Qmp<R, W> {
                     .get("desc")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown error");
-                return Err(format!("QEMU refused {command}: {desc}"));
+                return Err(format!("The guest refused {command}: {desc}"));
             }
             // Anything else is an asynchronous event; skip it.
         }

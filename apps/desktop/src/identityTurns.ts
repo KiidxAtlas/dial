@@ -93,10 +93,13 @@ export function identityMarks(entries: readonly Entry[], records: readonly Ident
 /** The speaker comes from the submitted turn, not the currently selected Identity. */
 export function identityNames(entries: readonly Entry[]): Map<number, string> {
   const names = new Map<number, string>();
-  let name: string | null | undefined;
+  let name: string | undefined = 'Dial';
   for (const [index, entry] of entries.entries()) {
-    if (entry.kind === "user") name = entry.identityName;
-    else if (entry.kind === "assistant" && name) names.set(index, name);
+    if (entry.kind === 'user') name = entry.identityName || 'Dial';
+    else if (entry.kind === 'assistant' && name && entry.text.trim() && !entry.abandoned) {
+      names.set(index, name);
+      name = undefined;
+    }
   }
   return names;
 }

@@ -545,13 +545,17 @@ pub(in crate::app) fn set_companion_wake_word(
 ) -> Result<bool, String> {
     crate::app::main_only(&webview, "change Companion's wake word setting")?;
     let mut inner = shared.lock();
+    if enabled {
+        super::super::privacy::allow_capture(&shared)?;
+    }
     let changed = set(home_of(&shared), enabled)?;
     if changed {
         if enabled {
             if let Some(root) = inner.sessions.root().map(str::to_owned)
                 && let Err(error) = arm_locked(&shared, &mut inner, &root)
             {
-                inner.sessions.tabs_mut().active_mut().model.toast = Some(error);
+                set(home_of(&shared), false)?;
+                return Err(error);
             }
         } else {
             let roots = inner.collab_chats.keys().cloned().collect::<Vec<_>>();

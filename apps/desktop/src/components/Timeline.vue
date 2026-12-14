@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { conversationFindOpen } from "../commands";
-import { entryKey, focusComposer, toggle, ui } from "../ui";
+import { focusComposer, runItemKey, ui } from "../ui";
+import { inspectActivity } from '../workspace';
 import { engine, showToast, workspaceChange } from "../bridge";
 import { workspaceGitApi } from "../workspaceGitApi";
 import { queuedRefresh } from "../queuedRefresh";
 import type { GitStatusView } from "../workspaceGit";
 import { engineCall } from "../engineTools";
-import { canRetry, canUndo, copyText } from '../sessionActions';
+import { canRetry, canUndo } from '../sessionActions';
 import { draftFor } from "../drafts";
 import { withQuote } from "../quote";
 import type { OpenSnapshot } from "../types";
-import Markdown from "./Markdown.vue";
 import ToolRun from "./ToolRun.vue";
 import EmptyState from "./EmptyState.vue";
 import Icon from "./Icon.vue";
@@ -19,7 +19,7 @@ import WorkingIndicator from "./WorkingIndicator.vue";
 import { keepReviews, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
 import TurnSummary from "./TurnSummary.vue";
-import { bookkeeping, keepRuns, keepSpoken, phaseOf, spokenLines, toolRuns, type ToolRun as Run } from "../toolFolds";
+import { bookkeeping, conversationEntries, keepRuns, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { turnProgress } from "../turnProgress";
 import { findOccurrences, transcriptCandidates } from '../chatFind';
 import FindText from './FindText.vue';
@@ -27,9 +27,7 @@ import { identityTurnsFor, openIdentityEditor, identities } from "../identities"
 import { identityMarks, identityNames } from "../identityTurns";
 import { HISTORY_BATCH, readingOffsetChange, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
-import WorkedFor from './WorkedFor.vue';
 import PlanCard from './PlanCard.vue';
-import { recordTurnDuration, turnDuration, workFolds as foldWork, workLabel, type WorkFold } from '../workFolds';
 import SelectionActions from './SelectionActions.vue';
 import AssistantRow from './timeline/AssistantRow.vue';
 import ErrorRow from './timeline/ErrorRow.vue';
@@ -37,13 +35,14 @@ import UserRow from './timeline/UserRow.vue';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 const recorded = ref<InstanceType<typeof RecordedTurns> | null>(null);
+const conversation = computed(() => conversationEntries(props.snap.entries));
 // Folds/receipts depend on row kinds, tools, received messages, notices and the notes between
 // calls, not on the contents of the answer that is streaming at the end. The bridge shares
 // unchanged rows. Reuse the grouping input instead of rebuilding every run and handing every
 // historical ToolRun new props while only the last answer grows.
 const folds = (kind: string) => kind === 'tool' || kind === 'received' || kind === 'notice';
 const grouping = computed<OpenSnapshot['entries']>((previous) => {
-  const entries = props.snap.entries;
+  const entries = conversation.value;
   return previous?.length === entries.length && entries.every((e, i) => e === previous[i] || (!folds(e.kind) && e.kind === previous[i].kind && (e.kind !== 'assistant' || i === entries.length - 1))) ? previous : entries;
 });
 // Runs and reviews that did not change keep their objects, so a new entry redraws only its own.
@@ -71,8 +70,6 @@ watch(workspaceChange, ({ root }) => {
 function evidence(index: number, key: string) {
   pinned.value = false;
   ui.expanded.add(key);
-  const fold = foldOf.value.get(index);
-  if (fold) ui.expanded.add(foldKey(fold));
   revealEntry(index);
 }
 function chooseCheckpoint(path: string) {
@@ -241,11 +238,6 @@ const progress = computed(() => progressState.value?.showElapsed
   : progressState.value);
 /** The engine is gone: calls it was running will not finish, so they show as interrupted. */
 const stalled = computed(() => props.snap.connection.state === "failed" || props.snap.connection.state === "ended");
-/** The indicator names what the running call does ("Reading…", "Editing…") rather than "Running a tool…". */
-const progressLabel = computed(() => {
-  const p = progress.value;
-  return p?.tool ? `${phaseOf(p.tool)}…` : p?.label ?? "";
-});
 
 /** Last seen scroll position, to tell scrolling up from scrolling down. */
 let lastTop = 0;
@@ -295,7 +287,7 @@ function onDisclosure(event: MouseEvent) {
 const seen = ref(0);
 const unseen = computed(() => {
   if (pinned.value) return 0;
-  return props.snap.entries.slice(seen.value).filter((e) => e.kind === "assistant" && e.text.trim() && !e.streaming).length;
+  return conversation.value.slice(seen.value).filter((e) => e.kind === 'assistant' && !!e.text.trim() && !e.streaming).length;
 });
 watch(pinned, (now) => {
   if (now) return;
@@ -390,7 +382,6 @@ onBeforeUnmount(() => {
 /** The first entry at least partly in view, and where its top sits relative to the view's top. */
 function topAnchor(el: HTMLElement): ScrollAnchor | null {
   const top = el.getBoundingClientRect().top;
-  // A fold's "Worked for" line has no entry of its own; anchor on the rows around it.
   const rows = el.querySelectorAll<HTMLElement>('.column > .row:is([data-entry], [data-run])');
   let lo = 0, hi = rows.length;
   while (lo < hi) {
@@ -418,15 +409,15 @@ function jumpToEnd() {
 
 /** Index of the last entry that matches, or -1. */
 function lastIndex(test: (entry: OpenSnapshot["entries"][number]) => boolean) {
-  const entries = props.snap.entries;
+  const entries = conversation.value;
   for (let i = entries.length - 1; i >= 0; i--) if (test(entries[i])) return i;
   return -1;
 }
 /** The last prompt can be undone (files included) once its turn has ended. */
 const lastUser = computed(() => lastIndex((e) => e.kind === "user"));
 /** Answers an Identity shaped: its name above the first, what it drew on under the last. */
-const idMarks = computed(() => identityMarks(props.snap.entries, identityTurnsFor(props.snap.workspace.root, props.snap.sessionId), props.snap.turnRunning));
-const answerNames = computed(() => identityNames(props.snap.entries));
+const idMarks = computed(() => identityMarks(conversation.value, identityTurnsFor(props.snap.workspace.root, props.snap.sessionId), props.snap.turnRunning));
+const answerNames = computed(() => identityNames(conversation.value));
 /** Edit the Identity named on an answer, if it still exists. */
 function editMarked(id: string) {
   if (identities.list.some((item) => item.id === id)) void openIdentityEditor(id);
@@ -454,7 +445,7 @@ const proposedMove = computed(() => {
     not answers: their actions wait for the pointer or the keyboard. A running turn has none yet. */
 const closingAnswers = computed(() => {
   const closing = new Set<number>();
-  const entries = props.snap.entries;
+  const entries = conversation.value;
   let wanted = !props.snap.turnRunning;
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
@@ -537,66 +528,20 @@ async function wrapUpThinking() {
     showToast(String(error));
   }
 }
-// Spoken lines depend on the answer text that follows them (a repeated line folds away), so they
-// read every entry; the set itself is kept while it is unchanged.
-const spokenRows = computed<Set<number>>((previous) => keepSpoken(previous, spokenLines(props.snap.entries)));
-const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(grouping.value, props.snap.sessionId, spokenRows.value)));
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(grouping.value, props.snap.sessionId)));
 /** Entries drawn by their run's line rather than as rows of their own. */
 const inRun = computed(() => {
   const out = new Set<number>();
-  for (const run of runs.value.values()) for (let i = run.start; i <= run.end; i++) out.add(i);
+  for (const run of runs.value.values()) for (const item of run.items) out.add(item.index);
   return out;
 });
-/** Each turn's work, folded under one "Worked for 12s" line above its answer. */
-const workFolds = computed(() => foldWork(props.snap.entries, closingAnswers.value, props.snap.turnRunning, runs.value.values()));
-const foldOf = computed(() => {
-  const out = new Map<number, WorkFold>();
-  for (const fold of workFolds.value.values()) for (const i of fold.rows) out.set(i, fold);
-  return out;
-});
-const foldKey = (fold: WorkFold) => entryKey(props.snap.sessionId, 'work', fold.user);
-const durationKey = (user: number) => `${props.snap.workspace.root}\n${props.snap.sessionId}\n${user}`;
-/** Open when opened, or when a search lands in it. */
-function foldOpen(fold: WorkFold) {
-  if (ui.expanded.has(foldKey(fold))) return true;
-  const inside = (i: number) => fold.rows.includes(i);
-  return inside(transcriptMatch.value) || inside(highlighted.value) || (!!current.value && inside(current.value.entry));
-}
-const hiddenWork = (index: number) => {
-  const fold = foldOf.value.get(index);
-  return !!fold && !foldOpen(fold);
-};
-function toggleWork(fold: WorkFold) {
-  toggle(foldKey(fold));
-}
-/** A turn summary opens the same work timeline as its "Worked for" line, then shows it. */
+/** The review controls only this turn's activity, never its messages. */
 function showSummaryWork(user: number, open: boolean) {
-  const fold = [...workFolds.value.values()].find(f => f.user === user && !f.running);
-  if (!fold) return;
-  // Open the calls too, so the summary shows each call joined to its request, not "Used N tools".
-  const foldRuns = [...runs.value.values()].filter(run => fold.rows.includes(run.start));
-  for (const run of foldRuns) setOpen(run, open);
-  if (!open) return void ui.expanded.delete(foldKey(fold));
-  ui.expanded.add(foldKey(fold));
-  pinned.value = false;
-  showFrom(fold.start);
-  void nextTick(() => scroller.value?.querySelector(`[data-work="${fold.start}"]`)?.scrollIntoView({ block: 'start' }));
-}
-function foldSeconds(fold: WorkFold) {
-  return fold.running ? elapsedSecs.value : turnDuration(durationKey(fold.user));
-}
-// Measure how long each turn this view watches takes, for its "Worked for" line.
-let turnStart: number | null = null;
-watch(() => [props.snap.turnRunning, props.snap.turnStartedAtMs, positionKey.value] as const, ([running, started, key], old) => {
-  if (running) {
-    turnStart = started ?? (old?.[0] && old[2] === key ? turnStart : Date.now());
-    return;
+  const next = conversation.value.findIndex((entry, i) => i > user && entry.kind === 'user');
+  for (const run of runs.value.values()) {
+    if (run.start > user && (next < 0 || run.start < next)) setOpen(run, open);
   }
-  if (old?.[0] && old[2] === key && turnStart !== null && lastUser.value >= 0) {
-    recordTurnDuration(durationKey(lastUser.value), (Date.now() - turnStart) / 1000);
-  }
-  turnStart = null;
-}, { immediate: true });
+}
 /** Rows that arrive after the conversation is drawn ease in; the history already there does not. */
 const animateFrom = ref(Infinity);
 watch([positionKey, () => props.snap.historyLoading], ([, loading]) => {
@@ -604,21 +549,7 @@ watch([positionKey, () => props.snap.historyLoading], ([, loading]) => {
   if (!loading) void nextTick(() => { animateFrom.value = props.snap.entries.length; });
 }, { immediate: true });
 watch(() => props.snap.entries.length, (length) => { if (length < animateFrom.value) animateFrom.value = length; });
-function rowMotion(index: number) {
-  return { 'in-fold': foldOf.value.has(index), enter: index >= animateFrom.value };
-}
-/** An Identity's name for a run whose folded notes include the answer it would have marked. */
-function runMark(run: Run) {
-  for (const { index } of run.items) {
-    const mark = idMarks.value.get(index);
-    if (mark?.label) return mark;
-  }
-  return null;
-}
-/** Where a row of a run keeps its own open state; status lines and notes have none. */
-function rowKey({ index, entry }: Run['items'][number]) {
-  return entry.kind === 'tool' ? entry.key : entry.kind === 'received' ? entryKey(props.snap.sessionId, 'received', index) : '';
-}
+const rowKey = (item: Run['items'][number]) => runItemKey(props.snap.sessionId, item);
 // Recompute disclosure state on run/search/expansion changes, not on each text delta.
 const openRuns = computed(() => {
   const open = new Set<number>();
@@ -656,13 +587,10 @@ const historyWindow = computed<{ key: string | null; start: number; loading: boo
   let start = Math.min(loading ? Infinity : requestedStart.value, Math.max(0, props.snap.entries.length - HISTORY_BATCH));
   if (previous?.key === key && previous.loading === loading) start = Math.min(start, previous.start);
   while (inRun.value.has(start) && !runs.value.has(start)) start--;
-  // Start at a fold's line, not among the rows it hides.
-  const fold = foldOf.value.get(start);
-  if (fold) start = Math.min(start, fold.start);
   return { key, start, loading };
 });
 const firstEntry = computed(() => historyWindow.value.start);
-const renderedEntries = computed(() => props.snap.entries.slice(firstEntry.value)
+const renderedEntries = computed(() => conversation.value.slice(firstEntry.value)
   .map((entry, offset) => ({ entry, index: firstEntry.value + offset })));
 function showFrom(index: number) {
   requestedStart.value = Math.min(requestedStart.value, index);
@@ -711,8 +639,6 @@ watch([() => props.snap.turnRunning, () => props.snap.sessionId], ([running]) =>
 }, { immediate: true });
 /** The plan, checked off under the live step while a turn runs. */
 const planShown = computed(() => props.snap.turnRunning && props.snap.plan.length > 0 && planKey(props.snap.plan) !== earlierPlan.value);
-/** The plan sits under the running turn's "Working for" line, or above the live line before there is one. */
-const planInFold = computed(() => planShown.value && [...workFolds.value.values()].some((fold) => fold.running));
 </script>
 
 <template>
@@ -742,21 +668,11 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
         <span v-if="drawingOlder">Loading older messages…</span>
       </div>
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
-        <div v-if="workFolds.get(index)" class="row k-work" :class="{ enter: index >= animateFrom }" :data-work="index">
-          <WorkedFor :label="workLabel(workFolds.get(index)!, foldSeconds(workFolds.get(index)!))" :open="foldOpen(workFolds.get(index)!)" :running="workFolds.get(index)!.running" @toggle="toggleWork(workFolds.get(index)!)" />
-          <PlanCard v-if="planInFold && workFolds.get(index)!.running" :plan="snap.plan" />
-        </div>
-        <div v-if="runs.get(index) && !hiddenWork(index)" v-anchor-row class="row k-run" :class="rowMotion(index)" :data-run="index">
-          <button
-            v-if="runMark(runs.get(index)!)"
-            class="id-mark"
-            :style="{ '--id-accent': runMark(runs.get(index)!)!.turn.accent || 'var(--accent)' }"
-            :title="`Answered as ${runMark(runs.get(index)!)!.turn.name}. Edit this Identity`"
-            @click="editMarked(runMark(runs.get(index)!)!.turn.id)"
-          ><span class="glyph">{{ runMark(runs.get(index)!)!.turn.icon || "✦" }}</span>{{ runMark(runs.get(index)!)!.turn.name }}</button>
+        <div v-if="runs.get(index)" v-anchor-row class="row k-run" :class="{ enter: index >= animateFrom }" :data-run="index">
+          <button class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(index)"><Icon name="arrowUp" :size="14" /></button>
           <ToolRun :run="runs.get(index)!" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
-        <div v-else-if="!inRun.has(index) && !bookkeeping(entry) && !hiddenWork(index)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { 'current-match': index === highlighted }, rowMotion(index)]" :data-entry="index">
+        <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
           <UserRow v-if="entry.kind === 'user'" :snap="snap" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />
 
           <AssistantRow
@@ -779,28 +695,8 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
             @edit-identity="editMarked"
           />
 
-          <div v-else-if="entry.kind === 'tool' && entry.spoken" class="spoken">
-            <span class="spoken-mark" role="img" aria-label="Spoken" title="Spoken aloud"><Icon name="volume" :size="13" /></span>
-            <div class="spoken-text">
-              <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Spoken · Find match</small><FindText :text="entry.spoken" :match="current" /></div>
-              <Markdown v-else :text="entry.spoken" :streaming="false" :workspace-root="snap.workspace.root" />
-            </div>
-            <div class="actions mid">
-              <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="quote(entry.spoken)">
-                <Icon name="quote" :size="14" />
-              </button>
-              <button class="act" title="Copy spoken text" aria-label="Copy spoken text" @click="copyText(entry.spoken)">
-                <Icon name="copy" :size="14" />
-              </button>
-            </div>
-          </div>
-
           <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'steer'" class="user" aria-label="Your mid-turn note">
             <div class="bubble user-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
-          </div>
-          <div v-else-if="entry.kind === 'notice' && entry.speechQueued" class="spoken">
-            <span class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
-            <div class="spoken-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template>
@@ -828,11 +724,11 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
       </template>
 
       <!-- Reserve one footer slot through session hydration and the working/results handoff. -->
-      <div v-if="reserveResultsSlot || (progress && !progress.waiting && !stalled) || planShown" class="transcript-footer">
+      <div v-if="reserveResultsSlot || (progress && !progress.tool && !progress.waiting && !stalled) || planShown" class="transcript-footer">
         <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" :running="snap.turnRunning" />
-        <PlanCard v-if="planShown && !planInFold" :plan="snap.plan" />
-        <!-- While Dial waits on you, the request card under the conversation says so. -->
-        <WorkingIndicator v-if="progress && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progressLabel" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
+        <PlanCard v-if="planShown" :plan="snap.plan" />
+        <!-- Running calls and speech own their live status; requests have their own card. -->
+        <WorkingIndicator v-if="progress && !progress.tool && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progress.label" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
       </div>
     </div>
     <div v-if="!pinned && !matches.length" class="jump">
@@ -944,14 +840,20 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
 .row:first-child {
   margin-top: 0;
 }
-/* The work of a turn (calls and the notes between them) is one quiet line between the prompt
-   and the answer. */
-.row.k-run {
-  margin-top: var(--space-md-lg);
+.row.k-run { position: relative; margin-top: 10px; padding-right: 30px; }
+.row.k-run + .row:not(.k-user) { margin-top: 12px; }
+.row.k-run:first-child { margin-top: 0; }
+.inspect {
+  position: absolute; top: 0; right: 0; width: 26px; height: 26px;
+  display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--text-muted);
 }
-.row.k-run + .row:not(.k-run):not(.k-user) { margin-top: var(--space-md); }
-.row.k-run:first-child {
-  margin-top: 0;
+.inspect :deep(svg) { transform: rotate(45deg); }
+.inspect:hover, .inspect:focus-visible { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .k-run:not(:hover):not(:focus-within) .inspect { opacity: 0; }
+}
+.has-backdrop .scroller {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--bg) 24%, transparent) 20% 80%, transparent);
 }
 .row.k-user {
   display: flex;
@@ -964,7 +866,7 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
 .k-notice > .user { margin-inline-start: auto; }
 /* A row whose actions wait out of sight keeps their room; the next row closes up to it, so
    nothing moves when they appear. */
-.row:has(> .actions.mid) + .row {
+.row:has(.message-footer > .actions.mid) + .row:not(.k-user) {
   margin-top: var(--space-xxs);
 }
 /* The round button stands in the empty margin beside the column when the window has one, and
@@ -1036,11 +938,6 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
 }
 @media (prefers-reduced-motion: no-preference) {
   .row.enter, .summary-enter { animation: row-enter var(--dur-slow) var(--ease); }
-  .row.in-fold.enter { animation: fold-in var(--dur-base) var(--ease); }
   @keyframes row-enter { from { opacity: .45; transform: translateY(4px); } }
-  @keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } }
 }
-.row.k-work { margin-top: var(--space-md); }
-.row.k-work + .row.in-fold { margin-top: var(--space-xs-sm); }
-.row.in-fold { padding-left: var(--space-md); border-left: 1px solid var(--border); margin-top: var(--space-sm); }
 </style>

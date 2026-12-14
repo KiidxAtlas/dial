@@ -2,6 +2,7 @@
 
 import { reactive, watch } from "vue";
 import { devicePreference } from './devicePreference.ts';
+import type { RunItem } from './toolFolds';
 
 const INSPECTOR_TABS = ["plan", "changes", "activity", "workers", "peers", "files", "terminal", "browser", "app", "boards"] as const;
 export type InspectorTab = (typeof INSPECTOR_TABS)[number];
@@ -82,6 +83,7 @@ export const ui = reactive({
   transcriptJump: null as (import("./types").TranscriptHit & { root: string }) | null,
   /** Explicitly reopening the current chat should scroll even though its session key is unchanged. */
   transcriptEndRequest: null as { root: string; id: string } | null,
+  activityRequest: null as { index: number } | null,
   inspectorOpen: layout.inspectorOpen,
   inspectorTab: layout.inspectorTab,
   terminalDocked: layout.terminalDocked,
@@ -165,6 +167,13 @@ export function openMenu(event: MouseEvent, items: MenuItem[], anchor?: HTMLElem
   } else {
     ui.menu = { x: event.clientX, y: event.clientY, items, title, trigger };
   }
+}
+
+/** The transcript and Activity may display the same call without sharing its disclosure. */
+export function runItemKey(session: string | null, { index, entry }: RunItem, prefix = "") {
+  if (entry.kind === "tool") return prefix + entry.key;
+  if (entry.kind === "received") return prefix + entryKey(session, "received", index);
+  return "";
 }
 
 export function toggle(key: string) {

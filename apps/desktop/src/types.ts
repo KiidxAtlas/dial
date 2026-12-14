@@ -85,7 +85,7 @@ export interface ToolEntry {
   /** Absolute paths of images the call wrote or viewed (an `image_gen`, a written image, a `read`); shown in the row. */
   images: string[];
   facts: string[];
-  /** What a successful (or still playing) `speech`/`tts` call says aloud; shown as Dial's message. */
+  /** Requested utterance, including when playback fails. */
   spoken?: string | null;
   /** The model response that requested the call; adjacent calls with the same number were batched. */
   batch?: number;
@@ -93,7 +93,7 @@ export interface ToolEntry {
 
 export type Entry =
   | { kind: "user"; text: string; images: number; identityName?: string | null }
-  | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean; speechQueued?: boolean }
+  | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean; speechQueued?: boolean; voiceState?: 'queued' | 'speaking' | 'spoken' | 'unavailable' | 'interrupted' }
   | ToolEntry
   | { kind: "received"; sender: string; text: string; source: "live" | "workerNotice" | "peerNotice" | "journal" }
   | { kind: "notice"; message: string; lane: string | null; noticeKind: string | null; speechQueued?: boolean }
@@ -488,6 +488,7 @@ export interface VoiceView {
   /** Local wake-word mode is armed; wakeActive means the follow-up window is open. */
   wakeWord?: boolean;
   wakeActive?: boolean;
+  wakePreview?: string | null;
   /** The selected Companion's confirmed microphone state, including from a background tab. */
   companionWake?: 'standby' | 'active' | null;
   /** What the user said that waits, in order, to be sent once Dial is free. */

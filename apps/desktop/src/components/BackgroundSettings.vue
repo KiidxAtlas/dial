@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // Artwork behind sessions: built-in or an image of your own, and how it sits behind them.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { files, showToast } from "../bridge";
-import { background, customUrl, forgetImage, MAX_DIM, PRESETS, useImage } from "../backgrounds";
+import { background, CAFE, customUrl, forgetImage, MAX_DIM, PRESETS, useImage } from "../backgrounds";
+import CafeArtwork from "../features/companion/CafeArtwork.vue";
 import BackgroundThumb from "./BackgroundThumb.vue";
 import Icon from "./Icon.vue";
 import SGroup from "./settings/SGroup.vue";
@@ -11,7 +12,8 @@ import SSwitch from "./settings/SSwitch.vue";
 import SSegmented from "./settings/SSegmented.vue";
 
 const still = computed(() => PRESETS.filter((p) => !p.moving));
-const moving = computed(() => PRESETS.filter((p) => p.moving));
+const moving = computed(() => [...PRESETS.filter((p) => p.moving), CAFE]);
+const previewCafe = ref(false);
 const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 async function chooseImage() {
@@ -69,7 +71,10 @@ const PLACEMENTS = [
         :class="{ on: background.id === p.id }"
         @click="background.id = p.id"
       >
-        <BackgroundThumb :preset="p" class="art" />
+        <BackgroundThumb v-if="'paint' in p" :preset="p" class="art" />
+        <span v-else class="art cafe-thumb" @pointerenter="previewCafe = true" @pointerleave="previewCafe = false">
+          <CafeArtwork :animated="previewCafe && background.motion" />
+        </span>
         <span>{{ p.name }} <span class="s-muted">· animated</span></span>
       </button>
       <button
@@ -111,6 +116,10 @@ const PLACEMENTS = [
 </template>
 
 <style scoped>
+.cafe-thumb {
+  position: relative;
+  overflow: hidden;
+}
 .add {
   display: grid;
   place-items: center;

@@ -186,6 +186,11 @@ impl Endpointer {
         self.confirmed && self.voiced_ms > 0
     }
 
+    /// Uncommitted audio for a local recognition preview; never advances the endpoint.
+    pub(super) fn preview_audio(&self) -> &[f32] {
+        &self.segment
+    }
+
     /// Include pre-roll and measure both speech boundaries on the model clock.
     pub(super) fn keyword_candidate(&self) -> Option<(&[f32], f32, f32, u32)> {
         (self.confirmed_speech() && self.speech_ms() <= 1500.0).then(|| {

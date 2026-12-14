@@ -571,11 +571,15 @@ func testSession(_ harness: Harness) {
     do {
         let machine = FakeMachine(connects: false)
         let started = Date()
-        let result = runSession(machine, runDirectory: run, bootTimeout: 0.3, events: [], keepPosting: true)
+        let result = runSession(machine, runDirectory: run, bootTimeout: 0.3, events: [
+            .line(Data(#"{"execute":"qmp_capabilities"}"#.utf8))
+        ], keepPosting: true)
         let elapsed = Date().timeIntervalSince(started)
         harness.check(result.exitCode == 4, "boot timeout exits 4, got \(String(describing: result.exitCode))")
         harness.check(result.errors.first?.contains("dial-guest --serve") == true, "boot message names the companion")
         harness.check(result.errors.first?.contains("vsock port 49152") == true, "boot message names the port")
+        harness.check(errorTexts(result.lines) == result.errors, "runner receives the companion timeout, not EOF")
+        harness.check(returnsOnly(result.lines) == 0, "timeout never acknowledges readiness")
         harness.check(result.startupPhases == [.waitingForCompanion], "timeout does not signal companion connection")
         harness.check(elapsed < 3, "boot deadline held under event load: \(String(format: "%.2f", elapsed))s")
         harness.check(machine.stopCount == 1, "boot timeout stops the machine")

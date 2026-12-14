@@ -692,8 +692,7 @@ onMounted(focus);
         <button v-else-if="queue.paused" class="btn btn-secondary" :disabled="queue.loading || queue.saving || queue.sending || snap.connection.state !== 'live'" @click="queue.paused = false; queue.recovered = false">Resume after this turn</button>
       </section>
       <Transition name="pop">
-        <VoicePanel v-if="snap.voice.phase !== 'off'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
-        <span v-else-if="snap.voice.companionWake === 'active'" class="caption" role="status">{{ wakeStatus }}</span>
+        <VoicePanel v-if="voiceActive || snap.voice.companionWake === 'active'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">

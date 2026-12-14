@@ -161,6 +161,12 @@ export function showPanel(tab: InspectorTab) {
   ui.inspectorTab = tab;
 }
 
+/** Reveal a conversation entry even when already viewing Activity at that same entry. */
+export function inspectActivity(index: number) {
+  showPanel("activity");
+  ui.activityRequest = { index };
+}
+
 // List navigation and session changes select paths without a turn baseline.
 watch(() => ui.diffPath, () => { ui.diffTurn = null; }, { flush: "sync" });
 

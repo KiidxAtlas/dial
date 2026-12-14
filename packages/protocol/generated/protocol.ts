@@ -275,6 +275,7 @@ export const RPC_EVENTS = [
   "live_playback",
   "live_listening",
   "live_wake",
+  "live_wake_preview",
   "live_hearing",
   "live_utterance",
   "live_queue",

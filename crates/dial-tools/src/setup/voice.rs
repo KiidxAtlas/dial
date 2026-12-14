@@ -49,6 +49,9 @@ fn desktop_setup_with(
     use serde_json::json;
     let overlay = toml::Table::new();
     let config = settings_store::load_config(layout, &overlay)?;
+    // Wake setup must never enable remote dictation just because an API key exists.
+    let wake = kind == "wake";
+    let kind = if wake { "microphone" } else { kind };
     let (section, path, choices): (_, _, &[(&str, &str)]) = match kind {
         "microphone"
             if config.voice.stt.backend == SttBackendChoice::MlxWhisper
@@ -97,7 +100,13 @@ fn desktop_setup_with(
     };
     let current = current.as_str().context("Invalid voice backend")?;
     let mic = kind == "microphone";
-    let readiness = ready(&config, path, current);
+    let check = |config: &Config, backend: &str| {
+        if wake {
+            stt::resolve_local_backend(&VoiceEnv::from_config(config))?;
+        }
+        ready(config, path, backend)
+    };
+    let readiness = check(&config, current);
     let working = readiness.is_ok();
     let enable_only = mic && working && !config.voice.stt.enabled;
     let enable = || Change::Set {
@@ -223,7 +232,7 @@ fn desktop_setup_with(
                     "The selected Piper voice is overridden"
                 );
             }
-            ready(saved, path, backend)
+            check(saved, backend)
         })?;
         return Ok(json!({"ready": true, "options": []}));
     }

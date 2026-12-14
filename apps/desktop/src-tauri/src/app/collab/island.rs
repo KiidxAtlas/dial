@@ -25,6 +25,7 @@ pub(in crate::app) struct View {
     generation: u32,
     title: String,
     stage: Stage,
+    preview: Option<String>,
 }
 
 struct Target {
@@ -152,6 +153,11 @@ pub(in crate::app) fn refresh(inner: &mut Inner) -> Option<Option<View>> {
         Some(View {
             generation: island.generation,
             title: target.title.clone(),
+            preview: if stage == Stage::Listening {
+                tab.model.voice.wake_preview().map(str::to_owned)
+            } else {
+                None
+            },
             stage,
         })
     });

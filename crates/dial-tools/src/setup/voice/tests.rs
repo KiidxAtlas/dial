@@ -245,6 +245,10 @@ fn inline_setup_checks_without_writing_and_can_enable_only_dictation() {
     let no_install = &mut |_: &str| panic!("enable-only must not install anything");
     let report = desktop_setup(&layout, "microphone", None, no_install).unwrap();
     assert_eq!(
+        desktop_setup(&layout, "wake", None, no_install).unwrap(),
+        report
+    );
+    assert_eq!(
         report,
         serde_json::json!({"ready":false,"options":[{"id":"enable","label":"Enable dictation"}]})
     );
@@ -257,6 +261,26 @@ fn inline_setup_checks_without_writing_and_can_enable_only_dictation() {
     assert!(new.voice.stt.enabled);
     assert_eq!(new.voice.tts, old.voice.tts);
     assert_eq!(new.voice.stt.whisper_cpp_model, Some(model));
+    assert_eq!(
+        desktop_setup(&layout, "wake", None, no_install).unwrap(),
+        enabled
+    );
+}
+
+#[test]
+fn wake_setup_rejects_remote_only_dictation_without_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let file = &layout.config_files()[0];
+    let before = "[voice.stt]\nbackend = 'openai'\nenabled = true\n";
+    std::fs::write(file, before).unwrap();
+    let no_install = &mut |_: &str| panic!("must not install anything");
+    let report = desktop_setup(&layout, "wake", None, no_install).unwrap();
+    assert_eq!(report["ready"], false);
+    assert_eq!(report["options"], serde_json::json!([]));
+    assert!(desktop_setup(&layout, "wake", Some("enable"), no_install).is_err());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), before);
 }
 
 #[test]

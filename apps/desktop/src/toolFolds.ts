@@ -1,6 +1,4 @@
-// Keep a burst of related activity (the tool calls between two messages, with the coordination
-// messages and status lines that arrive among them) on one line, including while it runs. The
-// line summarizes the burst; its rows open beneath it.
+// Project the conversation before grouping the activity between visible messages.
 import type { Review } from "./turnReview";
 import type { Entry, ToolActivity, ToolEntry, TranscriptOutcome } from "./types";
 
@@ -38,15 +36,14 @@ export function namesFile(tool: Pick<ToolEntry, "activity">): boolean {
   return tool.activity === "read" || tool.activity === "edit" || tool.activity === "write";
 }
 
-/** One transcript row a run folds away, with its index in the conversation. An assistant entry
- * here is a working note Dial wrote between calls, not the turn's answer. */
+/** A run can include reasoning-only assistant rows, never visible replies. */
 export interface RunItem {
   index: number;
   entry: ToolEntry | ReceivedEntry | NoticeEntry | AssistantEntry;
 }
 
 export interface ToolRun {
-  /** Index of the first and last entry of the run; every entry between them is one of `items`. */
+  /** First and last indices, possibly spanning hidden bookkeeping. */
   start: number;
   end: number;
   /** Key the run's open state is stored under in `ui.expanded`; kept while the run grows. */
@@ -76,68 +73,61 @@ const BOOKKEEPING = [
   /^About \d+% of the context budget is used before automatic compaction\.$/,
 ];
 
-/** A plain status line (no lane, no kind) that is engine bookkeeping, not shown in the transcript. */
+const duplicate: NoticeEntry = { kind: "notice", lane: null, noticeKind: "voice_duplicate", message: "" };
+
+/** Hidden engine bookkeeping and placeholders for merged voice rows. */
 export function bookkeeping(entry: Entry): boolean {
-  return entry.kind === "notice" && entry.lane === null && entry.noticeKind === null && BOOKKEEPING.some((line) => line.test(entry.message));
+  return entry.kind === "notice" && entry.lane === null && (entry.noticeKind === duplicate.noticeKind
+    || (entry.noticeKind === null && !entry.speechQueued && BOOKKEEPING.some((line) => line.test(entry.message))));
 }
 
-/** Text compared loosely: Markdown marks, case and spacing aside. */
-const plainWords = (text: string) => text.replace(/[*_`#>~[\]()]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-
-/**
- * Speech calls whose words stand in the transcript as Dial's own message. Fold the receipt
- * instead when a Companion acknowledgment already displays that clip, or when a later
- * assistant message in the same turn repeats its words.
- */
-export function spokenLines(entries: readonly Entry[]): Set<number> {
-  const out = new Set<number>();
-  let pending: { index: number; words: string }[] = [];
-  let acknowledgment: string | undefined;
-  const settle = () => {
-    for (const { index } of pending) out.add(index);
-    pending = [];
-    acknowledgment = undefined;
-  };
+/** A queued notice, a speech call and the written reply can arrive in any order. Match
+ * one of each by exact text within a turn, never by a substring of a richer answer.
+ * Keep the first position and all source indices for navigation and search. */
+export function conversationEntries(entries: readonly Entry[]): Entry[] {
+  const rows = entries.slice();
+  const pending = new Map<string, { index: number; sources: Set<Entry["kind"]> }>();
   entries.forEach((entry, index) => {
-    if (entry.kind === "user") settle();
-    else if (entry.kind === "notice" && entry.noticeKind === "companion_ack" && entry.speechQueued) {
-      const words = plainWords(entry.message);
-      // Streaming providers can create the tool row before the engine publishes the notice.
-      const earlier = words ? pending.findIndex(line => line.words === words) : -1;
-      if (earlier >= 0) pending.splice(earlier, 1);
-      else acknowledgment = words;
+    if (entry.kind === "user") pending.clear();
+    let message: AssistantEntry;
+    if (entry.kind === "assistant") {
+      message = entry.speechQueued && !entry.voiceState ? { ...entry, voiceState: "queued" } : entry;
     } else if (entry.kind === "tool" && entry.spoken?.trim()) {
-      const words = plainWords(entry.spoken);
-      // Other calls can appear before the speech receipt. Consume the acknowledgment only
-      // for the matching call, so distinct speech and any later repetition stay visible.
-      if (words && words === acknowledgment) acknowledgment = undefined;
-      else pending.push({ index, words });
-    } else if (entry.kind === "assistant" && entry.text.trim()) {
-      acknowledgment = undefined;
-      if (pending.length) {
-        const said = plainWords(entry.text);
-        pending = pending.filter(({ words }) => !said.includes(words));
-      }
-    }
-  });
-  settle();
-  return out;
-}
+      const voiceState = entry.outcome === 'aborted' ? 'interrupted' : entry.state === 'running' ? 'speaking' : entry.state === 'succeeded' ? 'spoken' : 'unavailable';
+      message = { kind: "assistant", text: entry.spoken, reasoning: "", streaming: false, abandoned: false, voiceState };
+    } else if (entry.kind === "notice" && entry.speechQueued && entry.message.trim()) {
+      message = { kind: "assistant", text: entry.message, reasoning: "", streaming: false, abandoned: false, voiceState: "queued" };
+    } else return;
 
-/** `spokenLines`, keeping `previous` while it holds the same rows. */
-export function keepSpoken(previous: Set<number> | undefined, next: Set<number>): Set<number> {
-  return previous?.size === next.size && [...next].every((i) => previous.has(i)) ? previous : next;
+    rows[index] = message;
+    const words = message.text.trim();
+    if (!words || message.streaming || message.abandoned) return;
+    const match = pending.get(words);
+    if (!match || match.sources.has(entry.kind)) {
+      pending.set(words, { index, sources: new Set([entry.kind]) });
+      return;
+    }
+    const first = rows[match.index];
+    if (first.kind !== "assistant") return;
+    // Preserve the written reply's reasoning and prefer actual playback over queue state.
+    rows[match.index] = {
+      ...(entry.kind === "assistant" ? message : first),
+      voiceState: entry.kind === "tool" ? message.voiceState : first.voiceState ?? message.voiceState,
+    };
+    match.sources.add(entry.kind);
+    rows[index] = duplicate;
+  });
+  return rows;
 }
 
 /**
  * Consecutive calls and received messages form one run. Status lines between them join it;
  * ones before or after it stay in view. Reasoning-only rows can join once a call follows,
- * but assistant messages with visible text (including diagrams and cards) always break the run,
- * and so do the speech calls in `spoken` (by default `spokenLines`), which show as messages.
+ * but assistant messages with visible text (including speech, diagrams and cards) always break the run.
  * Prompts, errors, alerts, dividers and calls that ask the user also break a run. `session`
  * scopes the key of a run that opens with a message or a reasoning-only row.
  */
-export function toolRuns(entries: readonly Entry[], session: string | null = null, spoken: ReadonlySet<number> = spokenLines(entries)): Map<number, ToolRun> {
+export function toolRuns(entries: readonly Entry[], session: string | null = null): Map<number, ToolRun> {
   const out = new Map<number, ToolRun>();
   let previous: ToolRun | undefined;
   /** Reasoning-only rows and status lines since the last call or message, held until another call follows. */
@@ -147,11 +137,6 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
   entries.forEach((entry, index) => {
     if (entry.kind === "user") failures.clear();
     if (bookkeeping(entry)) return;
-    if (spoken.has(index)) {
-      previous = undefined;
-      held = [];
-      return;
-    }
     if (entry.kind === "notice" && incidental(entry)) {
       if (previous || held.length) held.push({ index, entry });
       return;
@@ -160,7 +145,7 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
       held.push({ index, entry });
       return;
     }
-    if (entry.kind !== "tool" && entry.kind !== "received") {
+    if (entry.kind !== "received" && (entry.kind !== "tool" || entry.spoken?.trim())) {
       previous = undefined;
       held = [];
       return;

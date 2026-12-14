@@ -58,7 +58,10 @@ impl Capture {
             CaptureChoice::Native => native::start(&config.input_device, cancel),
             CaptureChoice::Command => Self::start_command(config),
             CaptureChoice::Auto => {
-                if !config.input_device.trim().is_empty() && config.capture_command.is_empty() {
+                if native::AVAILABLE
+                    && !config.input_device.trim().is_empty()
+                    && config.capture_command.is_empty()
+                {
                     return native::start(&config.input_device, cancel);
                 }
                 if config.capture_command.is_empty() && native::AVAILABLE {
@@ -231,10 +234,12 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
         }
         return Ok(spec);
     }
-    if !config.input_device.trim().is_empty() {
+    let device = config.input_device.trim();
+    let candidates = recorder_candidates_for(std::env::consts::OS, device);
+    if !device.is_empty() && candidates.is_empty() {
         bail!("A named microphone needs native capture or an explicit capture command");
     }
-    for candidate in recorder_candidates(std::env::consts::OS) {
+    for candidate in candidates {
         if let Some(resolved) = process::which(&candidate.program) {
             return Ok(CommandSpec {
                 program: resolved,
@@ -249,7 +254,7 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
     };
     bail!(
         "no microphone recorder found{hint}; install one of {} or set voice.stt.capture_command",
-        recorder_candidates(std::env::consts::OS)
+        recorder_candidates_for(std::env::consts::OS, device)
             .iter()
             .map(|c| c.program.display().to_string())
             .collect::<Vec<_>>()
@@ -259,6 +264,13 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
 
 /// Recorder programs tried in order on `os`, each writing raw s16le 16 kHz mono PCM to stdout.
 pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
+    recorder_candidates_for(os, "")
+}
+
+/// Like [`recorder_candidates`], targeting `input_device` when non-empty on platforms whose CLI
+/// recorders accept an explicit device name (Linux `arecord`, `parecord`, `ffmpeg`).
+pub fn recorder_candidates_for(os: &str, input_device: &str) -> Vec<CommandSpec> {
+    let device = input_device.trim();
     let sox = CommandSpec::new("sox")
         .arg("-q")
         .arg("-d")
@@ -293,11 +305,24 @@ pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
             .arg("-")
     };
     match os {
-        "macos" => vec![sox, ffmpeg("avfoundation", ":0")],
-        "windows" => vec![sox],
-        _ => vec![
-            CommandSpec::new("arecord")
-                .arg("-q")
+        "macos" => {
+            if !device.is_empty() {
+                return Vec::new();
+            }
+            vec![sox, ffmpeg("avfoundation", ":0")]
+        }
+        "windows" => {
+            if !device.is_empty() {
+                return Vec::new();
+            }
+            vec![sox]
+        }
+        _ => {
+            let mut arecord = CommandSpec::new("arecord").arg("-q");
+            if !device.is_empty() {
+                arecord = arecord.arg("-D").arg(device);
+            }
+            arecord = arecord
                 .arg("-t")
                 .arg("raw")
                 .arg("-f")
@@ -305,15 +330,23 @@ pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
                 .arg("-r")
                 .arg("16000")
                 .arg("-c")
-                .arg("1"),
-            CommandSpec::new("parecord")
+                .arg("1");
+            let mut parecord = CommandSpec::new("parecord")
                 .arg("--raw")
                 .arg("--rate=16000")
                 .arg("--channels=1")
-                .arg("--format=s16le"),
-            sox,
-            ffmpeg("pulse", "default"),
-        ],
+                .arg("--format=s16le");
+            if !device.is_empty() {
+                parecord = parecord.arg(format!("--device={device}"));
+            }
+            let ffmpeg_input = if device.is_empty() { "default" } else { device };
+            let mut out = vec![arecord, parecord];
+            if device.is_empty() {
+                out.push(sox);
+            }
+            out.push(ffmpeg("pulse", ffmpeg_input));
+            out
+        }
     }
 }
 

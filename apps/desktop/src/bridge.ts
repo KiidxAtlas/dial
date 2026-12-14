@@ -824,7 +824,7 @@ export function piperSetupProgress(problem?: string, choice?: string) {
   return piperProgress.get(problem ?? '') ?? 'Setting up Piper…';
 }
 
-export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, choice?: string) {
+export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget | 'wake', choice?: string) {
   const installingPiper = kind === 'speaker' && (choice === 'piper' || isPiperModelChoice(choice));
   if (installingPiper) {
     if (piperSetupBusy.value) throw new Error('Piper setup is already running.');

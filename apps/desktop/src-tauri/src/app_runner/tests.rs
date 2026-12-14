@@ -340,6 +340,34 @@ fn qmp_skips_events_and_reports_errors() {
 }
 
 #[test]
+fn starting_guest_refuses_control_while_handshake_holds_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let channel = Arc::new(Mutex::new(Channel::default()));
+    let mut run = super::Run {
+        run_id: "run-1".into(),
+        workspace: "/work".into(),
+        title: "work".into(),
+        status: Status::Starting,
+        origin: Origin::Agent,
+        guest_target: GuestTarget::Macos,
+        vm_id: None,
+        ledger: super::Ledger::agent_launch(),
+        screen: super::Screen::default(),
+        child: None,
+        channel: Arc::clone(&channel),
+        dir: dir.path().to_owned(),
+        _tempdir: dir,
+    };
+    let handshake = channel.lock().unwrap();
+    let error = run.ready_channel().err().unwrap();
+    assert_eq!(error.code, "not_running");
+    assert!(error.message.contains("Guest Companion"));
+    drop(handshake);
+    run.status = Status::Running;
+    assert!(Arc::ptr_eq(&run.ready_channel().unwrap(), &channel));
+}
+
+#[test]
 fn a_closed_control_channel_fails_the_handshake() {
     let result = Qmp::connect(Cursor::new(Vec::<u8>::new()), Vec::new());
     assert!(result.is_err());

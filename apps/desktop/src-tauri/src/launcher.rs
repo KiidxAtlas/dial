@@ -650,6 +650,11 @@ fn home_from(home: Option<OsString>, profile: Option<OsString>) -> Option<PathBu
 
 /// The app's per-user folder (recent folders, the browser's endpoint for the agent).
 pub fn app_dir(home: Option<&Path>) -> Option<PathBuf> {
+    // Unit tests supply isolated homes. An inherited config directory would share
+    // preferences between parallel tests and could overwrite the user's settings.
+    #[cfg(test)]
+    let base: Option<std::ffi::OsString> = None;
+    #[cfg(not(test))]
     let base = match std::env::consts::OS {
         "windows" => std::env::var_os("APPDATA"),
         "linux" => std::env::var_os("XDG_CONFIG_HOME"),

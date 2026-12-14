@@ -49,7 +49,6 @@ const PROTECTED: &[&str] = &[
     "kernel",
     "keys",
     "mcp",
-    "mcp_settings",
     "provider",
     "providers",
     "replay.microphone",

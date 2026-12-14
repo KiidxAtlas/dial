@@ -53,6 +53,35 @@ fn linux_recorders_emit_raw_16k_mono_s16le() {
 }
 
 #[test]
+fn linux_named_input_targets_explicit_device_and_omits_default_only_sox() {
+    let candidates = recorder_candidates_for("linux", "hw:1,0");
+    let programs: Vec<_> = candidates
+        .iter()
+        .map(|c| c.program.display().to_string())
+        .collect();
+    assert_eq!(programs, ["arecord", "parecord", "ffmpeg"]);
+    assert!(
+        candidates[0]
+            .arg_strings()
+            .windows(2)
+            .any(|w| w == ["-D", "hw:1,0"])
+    );
+    assert!(
+        candidates[1]
+            .arg_strings()
+            .contains(&"--device=hw:1,0".to_owned())
+    );
+    assert!(
+        candidates[2]
+            .arg_strings()
+            .windows(2)
+            .any(|w| w == ["-i", "hw:1,0"])
+    );
+    assert!(recorder_candidates_for("macos", "USB Audio").is_empty());
+    assert!(recorder_candidates_for("windows", "USB Audio").is_empty());
+}
+
+#[test]
 fn macos_recorders_use_default_input_device() {
     let candidates = recorder_candidates("macos");
     assert_eq!(candidates[0].program, Path::new("sox"));

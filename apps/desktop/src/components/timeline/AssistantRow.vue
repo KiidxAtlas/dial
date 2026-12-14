@@ -20,7 +20,7 @@ const props = defineProps<{
   match?: TextMatch;
   /** The Identity that shaped this answer: its name above, what it drew on below. */
   mark?: TurnMark;
-  /** Who answered, shown above a turn's closing answer when no Identity is marked. */
+  /** Speaker above the first message of the turn. */
   name?: string;
   /** The last answer with text in its turn. Notes between tool calls are not; their actions wait
    *  for the pointer or the keyboard. */
@@ -49,6 +49,8 @@ function sourceTitle(source: TurnSource): string {
   return source.inContext ? `${source.label}: in this answer's context` : `${source.label}: read during this answer`;
 }
 
+const voiceLabels = { queued: 'Queued for speech', speaking: 'Speaking', spoken: 'Spoken', unavailable: 'Audio unavailable', interrupted: 'Interrupted' };
+const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.voiceState ? voiceLabels[props.entry.voiceState] : '');
 /** "Regenerate" on the last answer: why not, or `""` when it can. */
 const regenerateNote = computed(() => regenerateBlocker(props.snap));
 const lastInferenceLabel = computed(() =>
@@ -69,13 +71,12 @@ const lastInferenceCacheState = computed(() =>
     :title="`Answered as ${mark!.turn.name}. Edit this Identity`"
     @click="emit('edit-identity', mark!.turn.id)"
   ><span class="glyph">{{ mark!.turn.icon || "✦" }}</span>{{ mark!.turn.name }}</button>
-  <div v-else-if="closing && !entry.abandoned" class="speaker answer-mark"><span aria-hidden="true" />{{ name ?? 'Dial' }}</div>
+  <div v-else-if="name" class="speaker answer-mark"><span aria-hidden="true" />{{ name }}</div>
   <ReasoningDisclosure v-if="entry.reasoning" :text="entry.reasoning" :open="reasoningOpen"
     :active="entry.streaming && !entry.text" :preview="snap.showThinking !== false"
     :match="match?.field === 'reasoning' ? match : undefined" @toggle="emit('toggle-thought')" />
   <div v-if="entry.abandoned" class="aside">Discarded attempt</div>
-  <div :class="{ spoken: entry.speechQueued && entry.text.trim() }">
-    <span v-if="entry.speechQueued && entry.text.trim()" class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
+  <div class="message-body">
     <div v-if="match?.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="match" /></div>
     <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="move ? move.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
   </div>
@@ -95,59 +96,63 @@ const lastInferenceCacheState = computed(() =>
       <Icon :name="SOURCE_ICONS[source.kind]" :size="11" />{{ source.label }}
     </span>
   </div>
-  <div
-    v-if="!entry.streaming && entry.text.trim()"
-    class="actions"
-    :class="{ shown: last, mid: !closing }"
-  >
-    <button
-      class="act save"
-      title="Save to a type…"
-      @click="saveMenu($event, pendingSave(entry.text, [], snap.workspace.root, snap.sessionId), $event.currentTarget as HTMLElement)"
-    >
-      <Icon name="bookmark" :size="14" /> Save
-    </button>
-    <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="emit('quote', entry.text)">
-      <Icon name="quote" :size="14" />
-    </button>
-    <button class="act" title="Copy answer as Markdown" aria-label="Copy answer as Markdown" @click="copyText(entry.text)">
-      <Icon name="copy" :size="14" />
-    </button>
-    <button
-      v-if="canRegenerate"
-      class="act"
-      :class="{ off: !!regenerateNote }"
-      :title="regenerateNote || 'Regenerate: undo this turn (files included) and send the same prompt again'"
-      aria-label="Regenerate answer"
-      :aria-disabled="!!regenerateNote"
-      @click="regenerateLast(snap)"
-    >
-      <Icon name="refresh" :size="14" />
-    </button>
-    <button
-      v-if="live"
-      class="act"
-      :title="reading ? 'Stop reading' : 'Read aloud'"
-      :aria-label="reading ? 'Stop reading' : 'Read aloud'"
-      @click="emit('read')"
-    >
-      <Icon :name="reading ? 'volumeOff' : 'volume'" :size="14" />
-    </button>
-    <span
-      v-if="last && lastInferenceLabel"
-      class="inference-stat"
-      :class="lastInferenceCacheState ? `cache-${lastInferenceCacheState}` : undefined"
-      :title="lastInferenceCacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt on this turn' : 'Last turn speed and prompt cache reuse'"
-    >{{ lastInferenceLabel }}</span>
+  <div v-if="!entry.streaming && entry.text.trim()" class="message-footer">
+    <span v-if="voiceLabel" class="voice-state" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading }">
+      <Icon name="volume" :size="13" />{{ voiceLabel }}
+    </span>
+    <div class="actions" :class="{ shown: last || reading, mid: !closing }">
+      <button
+        class="act save"
+        title="Save to a type…"
+        @click="saveMenu($event, pendingSave(entry.text, [], snap.workspace.root, snap.sessionId), $event.currentTarget as HTMLElement)"
+      >
+        <Icon name="bookmark" :size="14" /> Save
+      </button>
+      <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="emit('quote', entry.text)">
+        <Icon name="quote" :size="14" />
+      </button>
+      <button class="act" title="Copy answer as Markdown" aria-label="Copy answer as Markdown" @click="copyText(entry.text)">
+        <Icon name="copy" :size="14" />
+      </button>
+      <button
+        v-if="canRegenerate"
+        class="act"
+        :class="{ off: !!regenerateNote }"
+        :title="regenerateNote || 'Regenerate: undo this turn (files included) and send the same prompt again'"
+        aria-label="Regenerate answer"
+        :aria-disabled="!!regenerateNote"
+        @click="regenerateLast(snap)"
+      >
+        <Icon name="refresh" :size="14" />
+      </button>
+      <button
+        v-if="live && entry.voiceState !== 'speaking'"
+        class="act"
+        :title="reading ? 'Stop reading' : 'Read aloud'"
+        :aria-label="reading ? 'Stop reading' : 'Read aloud'"
+        @click="emit('read')"
+      >
+        <Icon :name="reading ? 'volumeOff' : 'volume'" :size="14" />
+      </button>
+      <span
+        v-if="last && lastInferenceLabel"
+        class="inference-stat"
+        :class="lastInferenceCacheState ? `cache-${lastInferenceCacheState}` : undefined"
+        :title="lastInferenceCacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt on this turn' : 'Last turn speed and prompt cache reuse'"
+      >{{ lastInferenceLabel }}</span>
+    </div>
   </div>
 </template>
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
 .answer-mark > span { width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 50%; }
-.k-assistant .actions {
-  margin-left: -6px;
-}
+.message-footer { display: flex; align-items: center; gap: var(--space-md); flex-wrap: wrap; }
+.message-footer .actions { flex: 1; margin-left: -6px; align-items: center; }
+.message-footer .actions.mid .act { height: 22px; }
+.voice-state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--text-muted); }
+.voice-state.active { color: var(--accent); }
+.voice-state.warning { color: var(--warning); }
 .aside {
   margin-bottom: var(--space-xs);
   font-size: var(--text-sm);

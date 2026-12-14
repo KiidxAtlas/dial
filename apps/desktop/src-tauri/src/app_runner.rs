@@ -230,6 +230,21 @@ impl HasRunId for Run {
 }
 
 impl Run {
+    // The handshake owns the channel until boot completes. Never queue a frame or input
+    // behind it: the virtual Mac can wait longer than the caller's entire RPC deadline.
+    fn ready_channel(&self) -> Result<Arc<Mutex<Channel>>, AppRunError> {
+        if self.status == Status::Starting {
+            let message = match self.guest_target {
+                GuestTarget::Macos => {
+                    "The virtual Mac is starting. Wait for the running state. If startup stalls, use Stop in App, then start manually to check guest login and the Dial Guest Companion."
+                }
+                _ => "The guest is starting. Wait for the running state before using the screen.",
+            };
+            return Err(AppRunError::new("not_running", message));
+        }
+        Ok(Arc::clone(&self.channel))
+    }
+
     fn info(&self) -> RunInfo {
         RunInfo {
             run_id: self.run_id.clone(),
@@ -892,7 +907,7 @@ impl AppRunner {
         run_id: &str,
     ) -> Result<Arc<Mutex<Channel>>, AppRunError> {
         let mut table = self.table();
-        Ok(Arc::clone(&table.exact(workspace, run_id)?.channel))
+        table.exact(workspace, run_id)?.ready_channel()
     }
 
     fn spawn_pump(&self, workspace: String, run_id: String) {

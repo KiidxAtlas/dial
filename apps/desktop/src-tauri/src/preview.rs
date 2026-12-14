@@ -187,7 +187,7 @@ fn conversation_turn(feed: &mut impl FnMut(Value), path: &impl Fn(&str) -> Strin
             vec![],
         )),
     );
-    // A speech call that fails (here, rate limited) leaves no bubble, only its folded row.
+    // A rate limit prevents playback but leaves Dial's words in the transcript.
     speech(feed, "c6s", "Checking the build once more.", false);
     feed(
         json!({"event": "text", "delta": "The limiter is in place and the crate builds. Requests over the limit now get `429 Too Many Requests` with a `Retry-After` header."}),

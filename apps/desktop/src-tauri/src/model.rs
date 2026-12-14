@@ -2094,6 +2094,7 @@ impl Model {
                 }
                 // Another session's size is unknown until the engine reports it.
                 "active_session" => {
+                    self.voice.wake_changed(false);
                     self.context = None;
                     self.session_review = event
                         .body
@@ -2141,7 +2142,19 @@ impl Model {
                     event.body["reason"].as_str(),
                     event.body["message"].as_str(),
                 ),
-                "live_wake" => self.voice.wake_changed(event.body["active"] == true),
+                "live_wake" if self.live_event_here(&event.body) => {
+                    self.voice.wake_changed(event.body["active"] == true);
+                }
+                "live_wake_preview"
+                    if event.session_id().is_some() && self.live_event_here(&event.body) =>
+                {
+                    if let (Some(id), Some(text)) = (
+                        event.body["utterance_id"].as_u64(),
+                        event.body["text"].as_str(),
+                    ) {
+                        self.voice.preview_wake(id, text);
+                    }
+                }
                 "live_utterance" => {
                     if let Some(utterance) = event.body["utterance_id"].as_u64() {
                         self.voice.utterance(

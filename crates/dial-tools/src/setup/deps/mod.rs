@@ -15,6 +15,8 @@ pub mod run;
 pub mod source_build;
 pub mod updates;
 
+pub(crate) use kokoro::{install_keyword, keyword_supported};
+
 use std::path::{Path, PathBuf};
 
 /// Minimum Bun version that the `bun` recipe accepts.

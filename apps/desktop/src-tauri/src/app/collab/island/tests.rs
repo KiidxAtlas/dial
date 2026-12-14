@@ -39,6 +39,16 @@ fn only_accepted_wakes_surface_and_playback_outlives_thinking() {
     tab.model.voice.wake_changed(true);
     let listening = refresh(&mut inner).unwrap().unwrap();
     assert_eq!(listening.stage, Stage::Listening);
+    inner
+        .sessions
+        .tabs_mut()
+        .active_mut()
+        .model
+        .voice
+        .preview_wake(1, "go here");
+    let preview = refresh(&mut inner).unwrap().unwrap();
+    assert_eq!(preview.generation, listening.generation);
+    assert_eq!(preview.preview.as_deref(), Some("go here"));
     let Inner {
         sessions, island, ..
     } = &mut *inner;
@@ -56,6 +66,7 @@ fn only_accepted_wakes_surface_and_playback_outlives_thinking() {
     let thinking = refresh(&mut inner).unwrap().unwrap();
     assert_eq!(thinking.title, chats.title());
     assert_eq!(thinking.stage, Stage::Thinking);
+    assert_eq!(thinking.preview, None);
     assert!(!act(&mut inner, listening.generation, true));
     let voice = &mut inner.sessions.tabs_mut().active_mut().model.voice;
     voice.speech_queue_changed(1);

@@ -12,7 +12,7 @@
 .bubble {
   max-width: 100%;
   padding: var(--space-sm-md) var(--space-lg);
-  border-radius: var(--radius-md);
+  border-radius: 16px 16px 5px 16px;
   background: var(--user-bubble);
   font-size: 15px;
   user-select: text;
@@ -23,16 +23,15 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-bottom: 5px;
-  color: var(--text-muted);
-  font: 700 var(--text-xs) / 1.3 var(--font-label);
-  letter-spacing: .08em;
-  text-transform: uppercase;
+  margin-bottom: 8px;
+  color: var(--text);
+  font: 600 13px / 1.4 var(--font-ui);
 }
 .user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 14.5px;
+  font-size: 15px;
+  line-height: 1.55;
 }
 /* Old actions surface on hover or keyboard focus; keep the latest and touch controls visible. */
 .actions {
@@ -58,23 +57,6 @@
 .actions.shown {
   opacity: 1;
 }
-/* Words Dial spoke aloud read as its prose, marked by a quiet speaker in the margin. */
-.spoken {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  column-gap: var(--space-sm);
-  user-select: text;
-  -webkit-user-select: text;
-}
-.spoken-mark {
-  display: grid;
-  place-items: center;
-  height: 1.6em;
-  color: var(--text-faint);
-  user-select: none;
-  -webkit-user-select: none;
-}
-.spoken > .actions { grid-column: 2; margin-left: -6px; }
 .act {
   display: grid;
   place-items: center;

@@ -50,6 +50,8 @@ pub enum ListenEvent {
     },
     /// The utterance ended and is being transcribed.
     Heard { id: u64 },
+    /// Replace the draft for an authorized wake follow-up. Never a committed utterance.
+    Preview { id: u64, text: String },
     /// What was said (empty when the audio held no words), or why transcription failed.
     Transcript {
         id: u64,
@@ -180,6 +182,7 @@ pub(super) struct Pipeline {
     samples: usize,
     limit: usize,
     standby: bool,
+    follow_up: Arc<AtomicBool>,
     detector: Option<super::keyword::Detector>,
 }
 
@@ -206,6 +209,7 @@ impl Pipeline {
             samples: 0,
             limit: limit_ms as usize * wav::SAMPLE_RATE as usize / 1000,
             standby: false,
+            follow_up: Arc::default(),
             detector: None,
         }
     }
@@ -289,6 +293,23 @@ impl Pipeline {
         steps
     }
 
+    fn preview_audio(&self, previous: usize) -> Option<Vec<f32>> {
+        if !self.standby || !self.hearing || !self.follow_up.load(Ordering::Relaxed) {
+            return None;
+        }
+        let interval_ms = if previous == 0 { 450 } else { 600 };
+        if self.samples < previous + interval_ms * wav::SAMPLE_RATE as usize / 1000
+            || (previous != 0 && !self.speaking())
+        {
+            return None;
+        }
+        // Include committed segments without consuming them. Final recognition
+        // still uses the original pieces and never relies on a speculative decode.
+        let mut audio = self.pieces.concat();
+        audio.extend_from_slice(self.endpointer.preview_audio());
+        Some(audio)
+    }
+
     /// The capture is closing: commit speech in progress.
     pub(super) fn flush(&mut self) -> Vec<Step> {
         let mut steps = Vec::new();
@@ -318,7 +339,12 @@ impl Pipeline {
                     continue;
                 }
             }
-            if self.standby && self.pieces.is_empty() && self.endpointer.short_address_paused() {
+            // A short opening clause of a request is not another wake address.
+            if self.standby
+                && self.pieces.is_empty()
+                && self.endpointer.short_address_paused()
+                && !self.follow_up.load(Ordering::Relaxed)
+            {
                 for EndpointerEvent::Segment(segment) in self.endpointer.finish_at_limit() {
                     self.pieces.push(segment);
                 }
@@ -364,10 +390,17 @@ impl Pipeline {
 pub struct Listener {
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
+    follow_up: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Listener {
+    /// The wake owner sets this while waiting for a request, so capture allows
+    /// normal conversational pauses instead of ending at a short address.
+    pub fn follow_up_flag(&self) -> Arc<AtomicBool> {
+        self.follow_up.clone()
+    }
+
     /// Open the session microphone. Fails only when recognition is unavailable; a microphone
     /// that cannot open is reported as [`ListenEvent::Closed`] with its error.
     pub fn start(env: &VoiceEnv, playback: Arc<Playback>, events: EventSink) -> Result<Self> {
@@ -401,9 +434,11 @@ impl Listener {
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let abort = Arc::new(AtomicBool::new(false));
+        let follow_up = Arc::new(AtomicBool::new(false));
         let env = env.clone();
         let thread = {
             let (stop, abort) = (stop.clone(), abort.clone());
+            let standby = standby.then(|| follow_up.clone());
             thread::Builder::new()
                 .name("dial-voice-listener".into())
                 .spawn(move || run(&env, backend, &playback, &events, &stop, &abort, standby))?
@@ -411,6 +446,7 @@ impl Listener {
         Ok(Self {
             stop,
             abort,
+            follow_up,
             thread: Some(thread),
         })
     }
@@ -469,6 +505,37 @@ fn uses_default(stt: &SttConfig) -> bool {
         && stt.input_device.trim().is_empty()
 }
 
+/// Keep speculative work off both capture and ordered final recognition. A rendezvous
+/// channel drops intermediate snapshots while the local recognizer is still busy.
+fn preview_worker(
+    env: VoiceEnv,
+    backend: SttBackend,
+    abort: Arc<AtomicBool>,
+    events: EventSink,
+) -> Option<mpsc::SyncSender<(u64, Vec<f32>)>> {
+    if matches!(backend, SttBackend::OpenAi) {
+        return None;
+    }
+    let (send, queue) = mpsc::sync_channel::<(u64, Vec<f32>)>(0);
+    thread::Builder::new()
+        .name("dial-wake-preview".into())
+        .spawn(move || {
+            for (id, audio) in queue {
+                if abort.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(text) = stt::transcribe(&env, &backend, &audio, &abort)
+                    && !text.is_empty()
+                    && !abort.load(Ordering::Acquire)
+                {
+                    events(ListenEvent::Preview { id, text });
+                }
+            }
+        })
+        .ok()?;
+    Some(send)
+}
+
 fn run(
     env: &VoiceEnv,
     backend: SttBackend,
@@ -476,9 +543,13 @@ fn run(
     events: &EventSink,
     stop: &Arc<AtomicBool>,
     abort: &Arc<AtomicBool>,
-    standby: bool,
+    standby: Option<Arc<AtomicBool>>,
 ) {
     let (config, pause_for_playback) = input(&env.voice.stt);
+    let previews = standby
+        .as_ref()
+        .and_then(|_| preview_worker(env.clone(), backend.clone(), abort.clone(), events.clone()));
+    let mut last_preview = None;
     // Keep fast detections ordered with STT. A delayed background transcript
     // must never consume a newer wake's authorized follow-up window.
     let (jobs, queue) = mpsc::channel::<(u64, Option<Vec<Vec<f32>>>)>();
@@ -501,10 +572,13 @@ fn run(
         })
     };
     let mut pipeline = Pipeline::new(&config);
-    if standby {
+    let mut preparing = None;
+    if let Some(follow_up) = standby {
+        pipeline.follow_up = follow_up;
         pipeline.enable_standby();
-        pipeline.detector = super::keyword::installed(&env.user_dir)
-            .and_then(|root| super::keyword::Detector::open(&root).ok());
+        if let Some(root) = super::keyword::installed(&env.user_dir) {
+            pipeline.detector = super::keyword::Detector::open(&root).ok();
+        }
     }
     let mut next_id = 0u64;
     let mut current = None;
@@ -546,10 +620,18 @@ fn run(
             Err(_) if stop.load(Ordering::SeqCst) => break None,
             Err(error) => break Some(format!("{error:#}")),
         };
+        // Provision only for a working system mic, not custom audio feeds.
+        if !opened
+            && pipeline.standby
+            && pipeline.detector.is_none()
+            && config.capture_command.is_empty()
+        {
+            preparing = super::keyword::prepare(&env.user_dir, abort);
+        }
         if !opened {
             events(ListenEvent::Opened {
                 source: capture.source().to_owned(),
-                talk_over: !pause_for_playback && !standby,
+                talk_over: !pause_for_playback && !pipeline.standby,
             });
             opened = true;
         }
@@ -588,6 +670,27 @@ fn run(
                     speech: last_audio.is_some_and(|at| at.elapsed() < Duration::from_millis(250))
                         && pipeline.speaking(),
                 }));
+                if let Some(rx) = &preparing
+                    && !pipeline.endpointer.in_speech()
+                {
+                    match rx.try_recv() {
+                        Ok(root) => {
+                            pipeline.detector = super::keyword::Detector::open(&root).ok();
+                            preparing = None;
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => preparing = None,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                if let (Some(send), Some(id)) = (&previews, current) {
+                    let previous = last_preview
+                        .filter(|&(n, _)| n == id)
+                        .map_or(0, |(_, samples)| samples);
+                    if let Some(audio) = pipeline.preview_audio(previous) {
+                        last_preview = Some((id, pipeline.samples));
+                        let _ = send.try_send((id, audio));
+                    }
+                }
                 reported = Instant::now();
             }
         };

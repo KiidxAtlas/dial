@@ -14,6 +14,8 @@ On macOS, finish Setup Assistant with a guest-local account, open **DIAL_TOOLS**
 
 When you start the imported virtual Mac from the App panel, a **Virtual Mac Startup** window shows the native guest display before the Dial Guest Companion connects. If it shows a login prompt, sign in there. The window closes once the companion connects and the guest display moves to the App panel. Use **Stop** in the App panel to cancel startup. Agent-started runs do not open a native window.
 
+During startup, frame and input requests return `not_running` rather than waiting for the guest. Check `state` for `running` first. If the virtual Mac times out waiting for its companion, start it manually from **App** to check sign-in. Unattended starts require automatic login and the companion installed in the base image; changes made in a disposable run do not persist.
+
 When a build bundles no QEMU runtime, Dial uses a machine-wide QEMU instead, and only from admin-owned locations: `%ProgramFiles%\qemu` on Windows, or a root-owned, non-writable file under `/usr` on Linux (`runtime::system_qemu`). A bundled runtime is always preferred and still checked against its manifest.
 
 ## Registered virtual machines
