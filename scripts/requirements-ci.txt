@@ -1,5 +1,5 @@
 # Portable CI dependencies. Update deliberately through dependency-review pull requests.
-cryptography==50.0.2
+cryptography==51.0.1
 pytest==9.2.0
 fastapi==0.165.2
 pydantic==2.14.4

@@ -85,6 +85,40 @@ jobs:
         run: |
           curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$URL" || echo "::warning::website refresh failed; the site re-checks GitHub on its own within one to five minutes"
 
+  desktop:
+    name: Start matching Desktop release
+    needs: publish
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag and dispatch Desktop at the published commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version | strings | select(length > 0)' apps/desktop/package.json)
+          if [[ "v$version" != "$RELEASE_TAG" ]]; then
+            echo "Desktop is at $version; engine-only release."
+            exit 0
+          fi
+          python3 apps/desktop/scripts/release-policy.py "$RELEASE_TAG" </dev/null
+          pin=$(tr -d ' \t\r\n' < apps/desktop/packaging/engine/VERSION)
+          if [[ "$pin" != "$RELEASE_TAG" ]]; then
+            echo "::error::Desktop pins $pin instead of $RELEASE_TAG; refusing to bundle a different engine."
+            exit 1
+          fi
+          # GITHUB_TOKEN tag creation does not trigger push workflows. Never move an
+          # existing tag; if dispatch fails, dispatch manually on that Desktop tag.
+          tag="desktop-$RELEASE_TAG"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          gh workflow run desktop-release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" -f tag="$RELEASE_TAG"
+
   packaging:
     name: Propose package metadata update
     needs: publish
