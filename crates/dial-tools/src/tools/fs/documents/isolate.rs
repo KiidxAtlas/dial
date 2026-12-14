@@ -380,8 +380,12 @@ fn execute(job: &Job, payload: &[u8]) -> Result<String, String> {
                     name,
                     member.as_deref().ok_or("JSON query missing")?,
                 ),
-                // A downloaded database snapshot; live files use `Job::Sqlite` on their path.
-                "sqlite" => super::sqlite::read(file.path(), member.as_deref()),
+                // Downloaded bytes have no accompanying transaction files.
+                "sqlite" if payload.get(18..20).is_some_and(|v| v.contains(&2)) => Err(
+                    "Downloaded WAL-mode SQLite may be incomplete without sidecars; use a closed rollback-mode export or read the local database with its WAL.".into(),
+                ),
+                "sqlite" => super::sqlite::read(file.path(), member.as_deref())
+                    .map(|text| format!("[Downloaded main file only; no SQLite sidecars available.]\n{text}")),
                 _ => Err(format!("unsupported snapshot document format {format:?}")),
             }
         }

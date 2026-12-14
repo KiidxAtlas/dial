@@ -98,6 +98,25 @@ def run_contract(report):
     return contract
 
 
+def failed_before_model_activity(metrics):
+    if not isinstance(metrics, dict):
+        raise ValueError("case metrics must be an object")
+    usage = metrics.get("runtime_usage")
+    if usage is None:
+        usage = {}
+    if not isinstance(usage, dict):
+        raise ValueError("runtime_usage must be an object or null")
+    all_usage = usage.get("all", {})
+    if not isinstance(all_usage, dict):
+        raise ValueError("runtime_usage.all must be an object")
+    attempts = all_usage.get("transport_attempts", 0)
+    if type(attempts) is not int or not 0 <= attempts <= 2**64 - 1:
+        raise ValueError("runtime_usage.all.transport_attempts must be an unsigned 64-bit integer")
+    return (metrics.get("agent_error") is True and metrics.get("inflight_progress") is None
+            and attempts == 0 and not metrics.get("token_usage_observed")
+            and not metrics.get("token_usage_incomplete") and all(not metrics.get(name) for name in ACTIVITY_METRICS))
+
+
 def invalid_reason(report):
     # Mirrors BenchmarkReport::invalid_reason: a run whose every case failed before any observed
     # model activity never measured the model, so its zero score is not a result.
@@ -106,23 +125,8 @@ def invalid_reason(report):
     cases = report.get("cases")
     if not isinstance(cases, list) or not cases:
         return None
-    def inert(metrics):
-        if not isinstance(metrics, dict):
-            raise ValueError("case metrics must be an object")
-        usage = metrics.get("runtime_usage")
-        if usage is None:
-            usage = {}
-        if not isinstance(usage, dict):
-            raise ValueError("runtime_usage must be an object or null")
-        all_usage = usage.get("all", {})
-        if not isinstance(all_usage, dict):
-            raise ValueError("runtime_usage.all must be an object")
-        attempts = all_usage.get("transport_attempts", 0)
-        if type(attempts) is not int or not 0 <= attempts <= 2**64 - 1:
-            raise ValueError("runtime_usage.all.transport_attempts must be an unsigned 64-bit integer")
-        return metrics.get("agent_error") is True and attempts == 0 and not metrics.get("token_usage_observed") and not metrics.get("token_usage_incomplete") and all(not metrics.get(name) for name in ACTIVITY_METRICS)
     # Validate every case, even if an earlier active case makes the run non-inert.
-    activity = [inert(case.get("metrics", {})) for case in cases]
+    activity = [failed_before_model_activity(case.get("metrics", {})) for case in cases]
     if all(activity):
         return f"all {len(cases)} cases failed before any observed model activity"
     return None

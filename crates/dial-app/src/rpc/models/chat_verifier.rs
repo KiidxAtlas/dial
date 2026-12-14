@@ -22,10 +22,10 @@ pub(super) fn verify_chat_role(ctx: &VerifyContext<'_>) -> Readiness {
         }
     }
 
-    let selected = ctx.config.with_selection(&ctx.entry.selection);
     const MAX_TOKENS: u32 = 32;
     let reply =
         diagnostic_budget::within_budget(&ctx.cancel, diagnostic_budget::BUDGET, |cancel| {
+            let selected = ctx.config.with_runtime_selection(&ctx.entry.selection)?;
             let mut backend = diagnostic_budget::backend(&selected, MAX_TOKENS)?;
             let request = Chat {
                 messages: vec![json!({"role": "user", "content": "Reply with OK."})],

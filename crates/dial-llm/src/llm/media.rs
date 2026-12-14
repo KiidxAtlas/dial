@@ -1,7 +1,9 @@
 //! Native audio and video input. A user-attached clip is kept as a small reference (`dial_media`
 //! on the user message, like `dial_images`) and sent as inline data only to a route whose model
 //! declares that kind of input and whose wire can carry it. Every other route gets a short note,
-//! so a later model switch never sends media to a model that cannot take it.
+//! so a later model switch never sends media to a model that cannot take it. A tool result can
+//! carry `dial_media` too (replay audio, for example); since tool messages hold only text on
+//! most wires, its clips are sent in a user message right after the run of tool results.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -256,6 +258,9 @@ pub fn inline_data(block: &Value) -> Result<(String, &str)> {
 }
 
 fn label(reference: &Value) -> String {
+    if let Some(label) = reference["label"].as_str() {
+        return label.to_owned();
+    }
     reference["path"]
         .as_str()
         .and_then(|path| Path::new(path).file_name()?.to_str().map(str::to_owned))
@@ -272,9 +277,25 @@ pub fn prepare(
     if !req.messages.iter().any(|m| m.get("dial_media").is_some()) {
         return None;
     }
-    let mut prepared = req.clone();
-    for message in &mut prepared.messages {
+    let mut prepared = super::Chat {
+        messages: Vec::with_capacity(req.messages.len() + 1),
+        tools: req.tools.clone(),
+        temperature: req.temperature,
+        max_tokens: req.max_tokens,
+        seed: req.seed,
+    };
+    // Parts from tool results wait for the end of their run of tool messages.
+    let mut pending: Vec<Value> = Vec::new();
+    for original in &req.messages {
+        let mut message = original.clone();
+        let is_tool = message["role"] == "tool";
+        if !is_tool && !pending.is_empty() {
+            prepared
+                .messages
+                .push(generated_user(std::mem::take(&mut pending)));
+        }
         let Some(references) = message.as_object_mut().and_then(|m| m.remove("dial_media")) else {
+            prepared.messages.push(message);
             continue;
         };
         let mut parts = Vec::new();
@@ -283,9 +304,10 @@ pub fn prepare(
             let Some(kind) = kind_of(reference) else {
                 continue;
             };
+            let source = if is_tool { "Tool" } else { "Attached" };
             if !input.accepts(kind) {
                 parts.push(json!({"type":"text","text":format!(
-                    "[Attached {} {name} not sent: this model does not take {} input]",
+                    "[{source} {} {name} not sent: this model does not take {} input]",
                     kind.as_str(),
                     kind.as_str()
                 )}));
@@ -293,39 +315,61 @@ pub fn prepare(
             }
             match part(reference) {
                 Ok(media) => {
-                    parts.push(json!({"type":"text","text":format!("[Attached {} file: {name}]", kind.as_str())}));
+                    let text = if is_tool {
+                        format!("[{} from the tool result above: {name}]", kind.as_str())
+                    } else {
+                        format!("[Attached {} file: {name}]", kind.as_str())
+                    };
+                    parts.push(json!({"type":"text","text":text}));
                     parts.push(media);
                 }
                 Err(error) => {
                     notice(&format!("{} {name} not sent: {error}", kind.as_str()));
-                    parts.push(json!({"type":"text","text":format!("[Attached {} {name} unavailable: {error}]", kind.as_str())}));
+                    parts.push(json!({"type":"text","text":format!("[{source} {} {name} unavailable: {error}]", kind.as_str())}));
                 }
             }
         }
-        if parts.is_empty() {
+        if is_tool {
+            pending.extend(parts);
+            prepared.messages.push(message);
             continue;
         }
-        let mut content = match message.get("content") {
-            Some(Value::Array(existing)) => existing.clone(),
-            Some(Value::String(text)) if !text.is_empty() => {
-                vec![json!({"type":"text","text":text})]
-            }
-            _ => Vec::new(),
-        };
-        content.extend(parts);
-        message["content"] = if content.iter().all(|p| p["type"] == "text") {
-            json!(
-                content
-                    .iter()
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            )
-        } else {
-            Value::Array(content)
-        };
+        if !parts.is_empty() {
+            let mut content = match message.get("content") {
+                Some(Value::Array(existing)) => existing.clone(),
+                Some(Value::String(text)) if !text.is_empty() => {
+                    vec![json!({"type":"text","text":text})]
+                }
+                _ => Vec::new(),
+            };
+            content.extend(parts);
+            message["content"] = content_value(content);
+        }
+        prepared.messages.push(message);
+    }
+    if !pending.is_empty() {
+        prepared.messages.push(generated_user(pending));
     }
     Some(prepared)
+}
+
+/// Text-only content collapses to one string; anything else stays a part list.
+fn content_value(content: Vec<Value>) -> Value {
+    if content.iter().all(|p| p["type"] == "text") {
+        json!(
+            content
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        )
+    } else {
+        Value::Array(content)
+    }
+}
+
+fn generated_user(parts: Vec<Value>) -> Value {
+    json!({"role":"user","content":content_value(parts),"dial_generated_user":true})
 }
 
 #[cfg(test)]

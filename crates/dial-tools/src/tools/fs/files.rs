@@ -1572,7 +1572,7 @@ pub(crate) fn write_plan(
         } else {
             // The header carries the on-disk SHA-256, so reading the bytes back proves nothing more.
             // Whether the content is correct is a separate question for real validation.
-            "\nThe file holds exactly the supplied bytes (SHA-256 above); rereading it adds nothing. This confirms the write, not that the content is correct."
+            "\nSHA-256 identifies saved bytes; it does not validate values or behavior."
         }
     ));
     if let (Some(before), Some(report)) = (&change.before, change.report.as_mut())

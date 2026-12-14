@@ -232,6 +232,21 @@ impl StreamingDispatch {
             && call_form_error(call, &admission.schemas, &admission.names).is_none()
     }
 
+    /// Reserve the bounded speculative window for distinct work, just like the final
+    /// parallel group. Only that group may fan out a result after per-call admission:
+    /// keep the original ID in the key for exact extraction or ordinary fallback.
+    fn unstarted_key(&self, call: &ToolCall) -> Option<ReadKey> {
+        let candidate = key(call);
+        if self
+            .started
+            .keys()
+            .any(|(_, name, args)| *name == candidate.1 && *args == candidate.2)
+        {
+            return None;
+        }
+        Some(candidate)
+    }
+
     fn complete_if(&mut self, partial: Partial, authorize: &mut dyn FnMut(&ToolCall) -> bool) {
         if self.sealed
             || self.started.len() >= self.limit
@@ -276,7 +291,10 @@ impl StreamingDispatch {
             }
             return;
         }
-        if self.started.contains_key(&key(&call)) || !self.admits(&call) || !authorize(&call) {
+        let Some(key) = self.unstarted_key(&call) else {
+            return;
+        };
+        if !self.admits(&call) || !authorize(&call) {
             return;
         }
         let footprint = footprint_for(
@@ -285,13 +303,12 @@ impl StreamingDispatch {
             &self.runner.ext,
             &call,
         );
-        self.spawn(call, footprint);
+        self.spawn(key, call, footprint);
     }
 
     /// Start one admitted read on its own thread; its result waits in the stream until the
     /// controller's parallel-read group extracts it.
-    fn spawn(&mut self, call: ToolCall, footprint: Option<Footprint>) -> bool {
-        let key = key(&call);
+    fn spawn(&mut self, key: ReadKey, call: ToolCall, footprint: Option<Footprint>) -> bool {
         self.watch();
         let (tx, rx) = mpsc::sync_channel(1);
         let runner = self.runner.clone();
@@ -381,7 +398,10 @@ impl StreamingDispatch {
                 }
                 break;
             }
-            if self.started.contains_key(&key(call)) || !self.admits(call) {
+            let Some(key) = self.unstarted_key(call) else {
+                continue;
+            };
+            if !self.admits(call) {
                 continue;
             }
             let Some(footprint) = footprint_for(
@@ -397,7 +417,7 @@ impl StreamingDispatch {
             {
                 continue;
             }
-            if self.spawn(call.clone(), Some(footprint)) {
+            if self.spawn(key, call.clone(), Some(footprint)) {
                 started += 1;
             }
         }

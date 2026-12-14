@@ -14,7 +14,7 @@ thread_local! {
 }
 
 /// The fake `gh` that `run_gh` spawns on this thread, if one is installed.
-pub(super) fn gh_override() -> Option<OsString> {
+pub(in crate::tools::vcs) fn gh_override() -> Option<OsString> {
     GH_OVERRIDE
         .with(|slot| slot.borrow().clone())
         .map(PathBuf::into_os_string)

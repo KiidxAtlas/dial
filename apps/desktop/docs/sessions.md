@@ -31,6 +31,9 @@ activity, not attention:
 - Titles and pins update in place.
 - Sessions open in another Dial process stay out of Recents and the home screen’s Continue suggestions. Search by title or message to find one intentionally.
 
+Click a chat in the sidebar to go to its newest message, even if it’s already open. Selecting a
+message search result instead takes you to that message.
+
 The search and folder icons are always visible just to the left of **New chat**. Use search to
 filter titles, or switch to **Messages** to search saved conversations.
 
@@ -42,6 +45,18 @@ title dropdown in the Companion header or the chevron in the main sidebar to swi
 Companion chats for this project. Clicking the sidebar chat name still opens the selected chat.
 Names and selection are saved across restarts. Each chat keeps its own transcript, Identity,
 research, and delegated work; switching does not stop a turn or move a worker's updates to another chat.
+
+In **Settings → Appearance → Companion background**, set **Rainy Day Café** to **Still** or
+**Animated** for Companion chats and the expanded widget. Reduce Motion or unavailable video
+playback uses the still image. **Off** restores the usual backgrounds.
+
+Ask Companion **“What's going on?”** for a short project update. It can flag pending approvals,
+questions and failures, summarize open sessions and report recent research and delegated outcomes
+(including the last five already announced). It uses session titles and task goals, plus sampled
+counts of workers and background commands where available, not their command lines, output or
+worker transcripts. Counts may lag or be unavailable while a session opens, switches or disconnects.
+This is not a system process list: it excludes detached persistent jobs and doesn't scan closed
+chats or other projects. Open the relevant session to review a request; asking doesn't approve it.
 
 In **Companion chat**, `/clear` deletes only the transcript and keeps saved memory, research, and
 delegated work. Right-click **Companion chat** and confirm **Start fresh** to permanently delete
@@ -61,12 +76,24 @@ recorded conversation at the time of export, not text that is still streaming.
 **Label the latest message…** bookmarks the saved entry selected when you open the label editor;
 new replies do not move the bookmark. Neither action stops the turn.
 
+The transcript follows incoming output while you're at the bottom. Scroll up or expand a
+step to read without being pulled back down. Choose **Return to live** during a turn, or
+the down arrow after it finishes, to resume following. A count replaces the arrow label
+when new replies are waiting. With reduced motion enabled in your system settings,
+the transcript skips the glide and text appears without a fade.
+
 **Speak replies in this chat**, the speaker button directly to the right of the microphone,
 is off by default. Turn it on to hear replies to typed or spoken prompts in this open chat.
 The microphone works with spoken replies off, and **Read aloud** still plays a single reply on
 request. Other chats and Companion keep their own settings.
 In Companion chat, a spoken acknowledgment appears once, even if the speech tool also reports it.
 Distinct spoken updates still appear separately.
+
+Companion keeps earlier reports in history when you continue a delegated session. A new turn
+supersedes an older completion, failure or request for input, even if the update was waiting
+to be spoken. Approval and answer requests are separate from active work. A quiet session can
+be idle, and a lost connection can leave the outcome unknown. Neither a passed check nor a
+pause in output confirms that the job finished.
 
 Use **Duplicate** in an idle saved chat’s menu to open a copy of the whole conversation. You can
 duplicate a saved chat while a different chat is working or waiting for an approval; that chat

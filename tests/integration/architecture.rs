@@ -660,7 +660,7 @@ fn modules_respect_their_dependency_boundaries() {
     let rules: &[(&str, &[&str], &[&str])] = &[
         // ui reads the settings declarations (`config::schema`), persists settings through
         // `config::settings_store`, and uses the dial directory layout (`config::paths`), the
-        // Laya provider constants (`config::laya`) and the per-model image settings types and
+        // Omni provider constants (`config::omni`) and the per-model image settings types and
         // limits that `/image settings` edits (`config::image`). Any other `config` path is a new
         // dependency and must be added here deliberately.
         (
@@ -670,7 +670,7 @@ fn modules_respect_their_dependency_boundaries() {
                 "config::schema",
                 "config::settings_store",
                 "config::paths",
-                "config::laya",
+                "config::omni",
                 "config::image",
             ],
         ),

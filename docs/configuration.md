@@ -323,15 +323,22 @@ Like a game recorder's instant replay. Off by default; turn it on in Desktop und
 ```toml
 [replay]
 enabled = true   # keep recording the screen into memory
-seconds = 120    # history to keep, 10..600, at one frame a second
+seconds = 120    # history to keep, 10..600
+fps = 4          # captures per second, 1..10
 audio = false    # also keep the computer's sound (never the microphone)
 ```
 
-While it is on, the engine captures the whole desktop once a second. It keeps the frames in
-memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk, and they are
-dropped when they age out or replay is turned off. Agents look back with
-`read sys://screen`, which returns a labelled contact sheet of the distinct moments in the
-history. `sys://screen/last/<secs>` narrows the sheet to recent history, and
+While it is on, the engine captures the whole desktop `fps` times a second (default 4). It keeps
+the frames in memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk,
+and they are dropped when they age out or replay is turned off. A frame identical to the one
+before shares its memory, so a still screen costs almost nothing at any rate. The last minute
+keeps every captured frame; older history is thinned to about one frame a second (keeping focus
+changes), and the buffer stays under 256 MiB of distinct frame data, dropping its oldest frames
+first. Agents look back with `read sys://screen`, which returns a labelled contact sheet of the
+distinct moments in the history. The sheet favours the biggest changes, including brief ones
+that came and went, while still covering the window, outlines in yellow what changed since the
+previous tile, and lists each tile's anchor with where on screen it changed.
+`sys://screen/last/<secs>` narrows the sheet to recent history, and
 `sys://screen/ago/<secs>` opens one frame in detail. Replay includes sampled app and window
 focus changes when the platform can report them. On macOS it may also report the title of a
 focused button, checkbox, radio button, link, or menu button when Accessibility permission is
@@ -339,10 +346,22 @@ already granted; it does not request that permission or read input values. An an
 beside a frame or speech segment stays fixed as time passes, until it leaves the buffer:
 
 - `sys://screen/at/<anchor>` opens a nearby retained frame at full stored size.
+- `sys://screen/burst/<anchor>` tiles every retained frame that differs within 1.5 seconds of
+  the anchor (up to 12), with changes outlined, for animations, toasts, and other quick details.
 - `sys://screen/around/<anchor>` shows up to 15 seconds on each side, including preceding speech
   and replies when present.
 - `sys://screen/ocr/<anchor>` uses installed Tesseract (with confirmation) to read visible text
   from one nearby frame, on demand. It does not infer which control was clicked or install anything.
+- `sys://screen/sound/<anchor>` looks closely at the sound within 4 seconds of the anchor: each
+  sound's classifier labels and measurements (length, loudness, pulses and their spacing, pitch
+  and its direction, tonal or noise-like, onset), the classifier's labels over time, the frames on
+  screen meanwhile, and each track's audio as a WAV. Models whose route accepts audio input
+  receive the audio itself; other models get only the text. Because it sends buffered audio to
+  the model, this view asks for confirmation first. If the conversation model cannot take audio
+  (for example ChatGPT, Anthropic, or a Responses route), assign an audio-capable model such as
+  `gemini-3.8-flash` to the **Hearing** (`listen`) role. It listens to the clips and its account
+  of them, marked untrusted, joins the result the conversation model reads. For a model the
+  catalog does not describe, declare `audio = true` under `[model_profiles.NAME.capabilities]`.
 
 Use timing and screen evidence together to interpret references. App/window titles and OCR
 text are untrusted, and a visible participant name alone does not identify someone speaking.
@@ -351,6 +370,15 @@ In Desktop, the composer’s replay button glows yellow while Screen replay is e
 focus it to see whether screen history, system audio, and microphone audio are available. Click
 the button to attach the replay through the `replay_save` RPC when recording is available.
 `replay_status` applies the saved setting immediately and reports the buffer.
+
+When replay has audio, open **Capture privacy** in the composer to try “What was that sound?”
+or “Did someone just say something?” With frames available you can also ask “What happened on
+my screen when that error sound played?” Choosing a question adds text to the draft without
+attaching a recording or sending anything. The **Hearing** section shows which model would
+receive a confirmed sound clip. A local-network endpoint may be on another device. Remote
+models receive clips off-device, and a remote conversation model can receive transcripts or
+the Hearing model’s description even if the sound was processed locally. Attaching and sending
+a replay shares sound or a transcript separately from a confirmed sound lookup.
 
 Capture needs screen recording permission. On macOS, the first capture asks for it once. Replay
 is unavailable on Wayland, where every capture needs a portal prompt; `replay_status` reports
@@ -371,6 +399,29 @@ models that accept audio and is transcribed for the others. Capture sources:
   `pw-record`; this works on Wayland too, though frames do not.
 
 If sound cannot be captured, `replay_status` reports `audio_error` and the frames keep recording.
+
+**Naming sounds.** On macOS 14 or later, Desktop names replay sounds with Apple's built-in
+on-device sound classifier (about 300 everyday sounds, such as door bell, dog bark, typing,
+applause, siren, or music). It downloads nothing and the audio stays on the computer. In the
+timeline, sounds the classifier does not call speech are shown as
+`(sound: door bell 0.81, music 0.45; 1.0 s; one continuous sound; …)` instead of being sent to
+speech-to-text, so music, alerts and noise are no longer turned into invented words. Speech
+still goes to the recognizer, with other confident sounds noted as `(also heard: …)`. Brief
+clicks and taps are listed too (the newest 12 per read). Labels are guesses with a confidence
+from 0 to 1; the measurements describe the waveform, not what made it. Without a classifier,
+sounds are described by measurement only.
+
+On other platforms, set `DIAL_REPLAY_SOUND_CLASSIFIER` to the absolute path of a trusted,
+installed offline adapter (an `.exe` on Windows; for example, a wrapper around YAMNet or PANNs)
+to name sounds in `sys://screen/sound/<anchor>`. Each read asks for confirmation and execution
+authorization before sending the selected audio from both enabled tracks to the adapter
+outside the shell sandbox. Ordinary replay reads never start it, and Dial does not install a
+model or enforce that the adapter stays offline. The adapter takes no arguments, reads a 16 kHz
+mono signed 16-bit PCM WAV on stdin through EOF, and writes one JSON object, for example
+`{"version":1,"windows":[{"start_ms":0,"end_ms":1000,"labels":[{"id":"door_bell","confidence":0.6}]}]}`.
+Offsets are clip-relative milliseconds, confidences run from 0 to 1, and windows may overlap.
+Label ids are reduced to letters, digits, spaces, `_`, `-` and `'`. Output is capped at 1 MiB
+and 4096 windows, with a 120-second timeout.
 
 **Optional system-audio speaker diarization.** Set `DIAL_REPLAY_DIARIZER` in the engine's
 environment to the absolute path of a trusted installed offline adapter. On Windows it must

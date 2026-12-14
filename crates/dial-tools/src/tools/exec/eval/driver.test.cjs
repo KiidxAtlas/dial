@@ -14,9 +14,10 @@ function wireSafe(value) {
   }
 }
 
-function run(frames, python = false) {
+function run(frames, python = false, cwd = undefined) {
   const child = spawnSync(python ? (process.env.DIAL_TEST_PYTHON || 'python3') : process.execPath,
     [path.join(__dirname, python ? '../kernel/driver.py' : 'driver.cjs')], {
+      cwd,
       input: frames.map(frame => JSON.stringify(frame) + '\n').join(''),
       encoding: 'utf8', timeout: 10000, maxBuffer: 16 * 1024 * 1024,
       stdio: python ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
@@ -43,6 +44,23 @@ for (const python of [false, true]) {
     assert.ok(frames[2].result.error);
     assert.ok(frames[3].result.error);
     assert.equal(frames.filter(frame => frame.callback).length, 0);
+  });
+
+  test(`readJson tolerates one initial BOM without rereading or changing text (${python ? 'Python' : 'Node'})`, () => {
+    const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
+    const read = method => `${python ? '' : 'await '}dial.${method}('data')`;
+    const content = '\uFEFF{"n":7}';
+    const frames = run([cell(0, install), cell(1, read('readJson')), reply(1, 1, {content}),
+      cell(2, read('readJson')), reply(2, 2, {content:'\uFEFF' + content}),
+      cell(3, read('readJson')), reply(3, 3, {content:'\uFEFF{'}),
+      cell(4, `(${read('readText')})[0] == '\\uFEFF'`), reply(4, 4, {content}),
+      cell(5, read('readJson')), reply(5, 5, null, 'read denied', true)], python);
+    assert.deepEqual(frames.filter(frame => frame.callback).map(f => f.operation_id), [1,2,3,4,5]);
+    const results = frames.filter(frame => frame.result).map(frame => frame.result);
+    assert.match(results[1].value, /7/);
+    assert.ok(results[2].error && results[3].error);
+    assert.match(results[4].value, /true/i);
+    assert.match(results[5].error, /read denied/);
   });
 
   test(`portable JSON rejects nonfinite values before any write (${python ? 'Python' : 'Node'})`, () => {
@@ -116,6 +134,26 @@ for (const python of [false, true]) {
     assert.match(frames.find(frame => frame.id === 2).result.error, /whole-file/);
   });
 
+  test(`contrast rejects plausible wrong answers and weak predicates (${python ? 'Python' : 'Node'})`, () => {
+    const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
+    const source = {path:'allocation.json', sha256:'a'.repeat(64)};
+    const exact = python ? 'lambda s: _dial_json.loads(s) == [7,3]' : 's => JSON.stringify(JSON.parse(s)) === "[7,3]"';
+    const weak = python ? 'lambda s: sum(_dial_json.loads(s)) == 10' : 's => JSON.parse(s).reduce((x,y)=>x+y) === 10';
+    for (const [content, predicate, passed] of [
+      ['[7,3]', exact, true], ['[7,3]', weak, false], ['[3,7]', exact, false],
+      ['[7,3]', python ? 'lambda s: 1' : 's => 1', false],
+    ]) {
+      const code = `${python ? '' : 'await '}dial.contrast('allocation', 'allocation.json', ${predicate}, '[3,7]')`;
+      const frames = run([cell(0, install), cell(1, code),
+        reply(1, 1, {...source, encoding:'text', content, bytes:5}), reply(2, 1, null, 'check failed', !passed)], python);
+      const checks = frames.filter(frame => frame.callback === 'check');
+      assert.equal(checks.length, 1);
+      assert.deepEqual(checks[0].source, source);
+      assert.equal(checks[0].passed, passed);
+      assert.equal(!!frames.at(-1).result.error, !passed);
+    }
+  });
+
   test(`portable search shrinks counterexamples and compare finds disagreements (${python ? 'Python' : 'Node'})`, () => {
     const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
     const sum = python
@@ -148,6 +186,27 @@ for (const python of [false, true]) {
     const result = frames.filter(frame => frame.result).at(-1).result;
     assert.equal(result.error, null);
     assert.match(result.value, python ? /\['a', 'b', 'c\\u2028d'\]/ : /\[\s*'a',\s*'b',\s*'c\u2028d'\s*\]/);
+  });
+
+  if (python) test('Python module hints require a direct missing import, not a message match', () => {
+    const frames = run([cell(1, 'import _dial_missing_fixture'),
+      cell(2, `raise ImportError("No module named '_dial_missing_fixture'")`),
+      cell(3, `exec(compile('import _dial_missing_fixture', 'dependency.py', 'exec'))`)], true);
+    assert.equal(frames.length, 3);
+    assert.match(frames[0].result.error, /ModuleNotFoundError: No module named '_dial_missing_fixture'/);
+    assert.match(frames[0].result.error, /sys\.executable/);
+    for (const frame of frames.slice(1)) assert.doesNotMatch(frame.result.error, /\[dial\]/);
+  });
+
+  if (python) test('Python await misuse names synchronous helpers without repeating effects', () => {
+    const install = fs.readFileSync(path.join(__dirname, 'portable.py'), 'utf8');
+    const frames = run([cell(0, install), cell(1, "data = await dial.readBytes('source.bin')"),
+      reply(1, 1, {content:'AP8='}), cell(2, "await b'x'  # await dial.readBytes('source.bin')")], true);
+    const results = frames.filter(frame => frame.result).map(frame => frame.result);
+    assert.match(results[1].error, /TypeError: .*bytes.*await/);
+    assert.match(results[1].error, /synchronous.*omit await.*already ran/);
+    assert.doesNotMatch(results[2].error, /\[dial\]/);
+    assert.equal(frames.filter(frame => frame.callback).length, 1);
   });
 
   if (python) test('Python names the dial. form of a bare portable helper', () => {
@@ -251,6 +310,33 @@ test('real REPL starts, keeps lexical declarations/await, reports errors and rec
   assert.match(output[4].result.error, /SyntaxError/);
   assert.equal(output[5].result.value, '42');
   assert.equal(output[6].result.value, 'true');
+});
+
+test('cell imports resolve project packages and guide nested dependency lookup', t => {
+  const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dial-imports-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  for (const [dir, name, value] of [['.', 'dial-root-fixture', 40], ['app', 'dial-child-fixture', 2]]) {
+    const pkg = path.join(cwd, dir, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'index.js'), `module.exports = ${value};`);
+  }
+  const results = run([
+    cell(1, "require('dial-root-fixture')"),
+    cell(2, "require('crypto')"),
+    cell(3, "var rootValue = (await import('dial-root-fixture')).default; rootValue"),
+    cell(4, "await import('dial-child-fixture')"),
+    cell(5, "rootValue + (await import('node:module')).createRequire(path.resolve('app/package.json'))('dial-child-fixture')"),
+  ], false, cwd).map(frame => frame.result);
+  assert.match(results[0].error, /await import\('dial-root-fixture'\)/);
+  assert.match(results[1].error, /await import\('node:crypto'\)/);
+  assert.equal(results[2].value, '40', results[2].error);
+  assert.match(results[3].error, /workspace root.*createRequire/);
+  assert.equal(results[4].value, '42', results[4].error);
+});
+
+test('Python missing package hint suggests a kernel-local availability probe', () => {
+  const [frame] = run([cell(1, 'import dial_missing_fixture_739')], true);
+  assert.match(frame.result.error, /importlib\.util\.find_spec/);
 });
 
 test('withheld globals and redeclarations explain the persistent namespace', () => {

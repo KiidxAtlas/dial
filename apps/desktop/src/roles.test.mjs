@@ -239,7 +239,11 @@ test('older decision listings mark the configured chat fallback without adopting
   const { listDecisionModels } = await server.ssrLoadModule('/src/roles.ts');
   const root = '/fixture/project';
   const chat = { provider: 'local', model_id: 'chat', label: 'Chat', thinking_levels: [], sources: ['listing'], current: false };
-  const legacy = [chat, { ...chat, provider: 'laya', model_id: 'decision', current: true }];
+  const legacy = [
+    chat,
+    { ...chat, provider: 'laya', model_id: 'decision', current: true },
+    { ...chat, provider: 'omni', model_id: 'd1-omni-2b' },
+  ];
 
   for (const scenario of ['ignored purpose', 'rejected purpose', 'scan failed']) await t.test(scenario, async s => {
     const calls = [];
@@ -277,8 +281,8 @@ test('decision assignment sends a thinking level only for a chat model', async t
   const root = '/fixture/project';
   const scope = { sessionId: 'original', engineId: 17 };
   for (const [provider, model, service, enabled, thinking] of [
-    ['laya', 'decision', true, false, null],
-    ['laya', 'decision', true, true, null],
+    ['omni', 'd1-omni-2b', true, false, null],
+    ['omni', 'd1-omni-2b', true, true, null],
     ['local', 'chat', false, true, 'low'],
   ]) await t.test(`${provider}, enabled=${enabled}`, async s => {
     const calls = [];

@@ -5790,7 +5790,7 @@ fn default_investigation_uses_configured_output_budget_without_retry() {
 }
 
 #[test]
-fn the_same_failing_call_repeated_three_times_is_called_out_to_the_model() {
+fn third_identical_read_reports_two_withheld_retries_not_three_executions() {
     let missing = || Reply::Call("read", json!({"path": "missing.txt"}));
     let server = serve(vec![
         missing(),
@@ -5806,19 +5806,18 @@ fn the_same_failing_call_repeated_three_times_is_called_out_to_the_model() {
         .unwrap();
     assert_eq!(report.text, "giving up");
     let requests = server.requests.lock();
-    assert!(
-        !requests[2]["messages"]
-            .to_string()
-            .contains("failed 3 times"),
-        "not before the third failure"
+    let second = requests[2]["messages"].to_string();
+    assert!(second.contains("already failed and was not executed again"));
+    assert!(!second.contains("Failed 2 times in a row"));
+    let third = requests[3]["messages"].to_string();
+    assert!(third.contains("Failed 2 times in a row. Identical failed call withheld"));
+    assert_eq!(
+        third
+            .matches("already failed and was not executed again")
+            .count(),
+        2
     );
-    assert!(
-        requests[3]["messages"]
-            .to_string()
-            .contains("failed 3 times with the same arguments"),
-        "{}",
-        requests[3]["messages"]
-    );
+    assert!(!third.contains("failed 3 times with the same arguments"));
 }
 
 #[test]

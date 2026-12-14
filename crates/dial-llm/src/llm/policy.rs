@@ -112,11 +112,13 @@ impl ResolvedModel {
                 .and_then(|profile| profile.capabilities.vision)
                 .or(metadata.vision)
                 .or_else(|| exact.as_ref().map(|model| model.vision)),
-            audio: metadata
-                .audio
+            audio: profile
+                .and_then(|profile| profile.capabilities.audio)
+                .or(metadata.audio)
                 .or_else(|| exact.as_ref().map(|model| model.audio)),
-            video: metadata
-                .video
+            video: profile
+                .and_then(|profile| profile.capabilities.video)
+                .or(metadata.video)
                 .or_else(|| exact.as_ref().map(|model| model.video)),
             tools: profile
                 .and_then(|profile| profile.capabilities.tools)

@@ -63,6 +63,11 @@ fn candidates(
         if !wanted(&s.provider) || s.provider.trim().is_empty() || s.model.trim().is_empty() {
             return;
         }
+        // Dedicated routes come exclusively from the service list, never chat discovery,
+        // retired assignments, favorites or provider profiles.
+        if service(&s.provider) && source != "decision" {
+            return;
+        }
         let explicit = s.base_url.is_some()
             || s.account_id.is_some()
             || s.api_key_env.is_some()
@@ -202,7 +207,7 @@ fn candidates(
         add(
             catalog::ModelEntry {
                 label: label.into(),
-                selection: ModelSelection::new(provider, model),
+                selection: service_selection(config, provider, model),
                 source: label.into(),
                 available: true,
                 metadata: Default::default(),
@@ -212,13 +217,6 @@ fn candidates(
         );
     }
     rows
-}
-
-fn service(provider: &str) -> bool {
-    matches!(
-        provider,
-        crate::config::laya::PROVIDER | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
-    )
 }
 
 fn explicit_role(entry: &catalog::ModelEntry, role: Role) -> bool {
@@ -434,7 +432,7 @@ fn observation_key(
             config.setting_sources.get("image.api")
         ]),
         Role::Embedding => json!(config.memory.semantic),
-        Role::Decision => json!([config.laya, selection.thinking]),
+        Role::Decision => json!([selection.base_url, selection.thinking]),
     };
     let persistent = !revision.is_null();
     let hash = hash(&json!([

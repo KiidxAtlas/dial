@@ -17,6 +17,10 @@ struct FakeGh {
 
 impl FakeGh {
     fn install(routes: &[(&str, &str)]) -> Self {
+        Self::install_with_gate(routes, None)
+    }
+
+    fn install_with_gate(routes: &[(&str, &str)], gated_suffix: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let mut script = format!(
@@ -26,8 +30,16 @@ impl FakeGh {
         for (index, (suffix, body)) in routes.iter().enumerate() {
             let file = root.join(format!("response{index}"));
             fs::write(&file, body).unwrap();
+            let wait = if Some(*suffix) == gated_suffix {
+                format!(
+                    "while [ ! -f '{}' ]; do sleep 0.02; done; ",
+                    root.join("release").display()
+                )
+            } else {
+                String::new()
+            };
             script.push_str(&format!(
-                "  *'{suffix}') cat '{}'; exit 0 ;;\n",
+                "  *'{suffix}') {wait}cat '{}'; exit 0 ;;\n",
                 file.display()
             ));
         }
@@ -207,37 +219,49 @@ fn streams_later_failures_before_the_run_finishes_without_repeating_jobs() {
         "\"id\":8,\"name\":\"lint\",\"status\":\"in_progress\",\"conclusion\":null",
     );
     let both = JOBS_FAILED.replace("\"conclusion\":\"success\"", "\"conclusion\":\"failure\"");
-    let fake = FakeGh::install(&[
-        (JOBS_PATH, &first),
-        ("/actions/runs/42", &running),
-        ("/actions/jobs/7/logs", LOG_BUILD),
-        ("/actions/jobs/8/logs", "error: lint failed\n"),
-    ]);
+    let fake = FakeGh::install_with_gate(
+        &[
+            (JOBS_PATH, &first),
+            ("/actions/runs/42", &running),
+            ("/actions/jobs/7/logs", LOG_BUILD),
+            ("/actions/jobs/8/logs", "error: lint failed\n"),
+        ],
+        Some("/actions/jobs/7/logs"),
+    );
     let work = tempfile::tempdir().unwrap();
     let ws = workspace(work.path());
     let mut alerts = Vec::new();
+    let mut tails = Vec::new();
     let out = run_with_progress(
         "run_watch",
         &ws,
         &json!({"run":"42", "repo":"github.com/o/r"}),
         &AtomicBool::new(false),
         &mut |event| match event {
-            WatchUpdate::Failure(text) => {
-                alerts.push(text.to_owned());
+            WatchUpdate::Failure(failure) => {
+                alerts.push(failure.key.job_id);
                 match alerts.len() {
                     1 => fs::write(fake.dir.path().join("response0"), &both).unwrap(),
-                    2 => fs::write(fake.dir.path().join("response1"), RUN_FAILED).unwrap(),
-                    _ => panic!("duplicate failure notification: {text}"),
+                    2 => {
+                        // The first download cannot finish until the later poll has found job 8.
+                        fs::write(fake.dir.path().join("release"), "").unwrap();
+                        fs::write(fake.dir.path().join("response1"), RUN_FAILED).unwrap();
+                    }
+                    _ => panic!("duplicate failure notification: {failure:?}"),
                 }
+            }
+            WatchUpdate::FailureLog(failure, text) => {
+                tails.push((failure.key.job_id, text.to_owned()))
             }
             WatchUpdate::Snapshot(text) => assert!(!text.contains("Poll: 4"), "{text}"),
         },
     )
     .unwrap();
 
-    assert_eq!(alerts.len(), 2);
-    assert!(alerts[0].contains("/runs/42/job/7") && alerts[0].contains("error: boom"));
-    assert!(alerts[1].contains("/runs/42/job/8") && alerts[1].contains("error: lint failed"));
+    assert_eq!(alerts, [7, 8]);
+    assert_eq!(tails.len(), 2);
+    assert!(tails[0].0 == 7 && tails[0].1.contains("error: boom"));
+    assert!(tails[1].0 == 8 && tails[1].1.contains("error: lint failed"));
     assert_eq!(
         fake.calls()
             .iter()
@@ -286,9 +310,9 @@ fn commit_watch_stays_pinned_and_reports_failure_before_other_runs_settle() {
         &json!({"repo":"github.com/o/r", "branch":"main"}),
         &AtomicBool::new(false),
         &mut |event| match event {
-            WatchUpdate::Failure(text) => {
+            WatchUpdate::Failure(failure) => {
                 alerts += 1;
-                assert!(text.contains("error: boom"));
+                assert_eq!(failure.key.head_sha, sha);
                 fs::write(fake.dir.path().join("response0"), runs("completed")).unwrap();
                 fs::write(
                     fake.dir.path().join("response1"),
@@ -296,6 +320,7 @@ fn commit_watch_stays_pinned_and_reports_failure_before_other_runs_settle() {
                 )
                 .unwrap();
             }
+            WatchUpdate::FailureLog(_, text) => assert!(text.contains("error: boom")),
             WatchUpdate::Snapshot(text) => assert!(!text.contains("Poll: 4"), "{text}"),
         },
     )
@@ -393,21 +418,24 @@ fn exact_revision_monitor_reports_new_failed_jobs_while_workflow_is_running() {
         .to_string();
         let jobs = json!({"jobs": jobs}).to_string();
         let fake = FakeGh::install(&[
-            ("/actions/jobs/7/logs", LOG_BUILD),
-            ("/actions/jobs/13/logs", "rerun failed\n"),
             (JOBS_PATH, &jobs),
             (
                 &format!("/actions/runs -F head_sha={SHA} -F per_page=100"),
                 &runs,
             ),
         ]);
-        let result = state.collect(&ws, "github.com/o/r", SHA, &cancel).unwrap();
+        let mut result = Vec::new();
+        state
+            .collect(&ws, "github.com/o/r", SHA, &cancel, &mut |failure| {
+                result.push(failure)
+            })
+            .unwrap();
         assert!(fake.calls().iter().all(|call| !call.contains("/runs/99")));
         (result, fake.calls())
     };
     let running = json!([
         {"id": 7, "name": "Linux", "status": "completed", "conclusion": "failure",
-         "steps": [{"name":"Build", "status":"completed", "conclusion":"failure"}]},
+         "steps": [{"name":"Build", "number":2, "status":"completed", "conclusion":"failure"}]},
         {"id": 9, "name": "Windows", "status": "in_progress"},
         {"id": 10, "status": "completed", "conclusion": "success"},
         {"id": 11, "status": "completed", "conclusion": "cancelled"},
@@ -415,21 +443,30 @@ fn exact_revision_monitor_reports_new_failed_jobs_while_workflow_is_running() {
     ]);
     let (first, calls) = poll(&mut state, 1, "in_progress", running.clone());
     assert_eq!(first.len(), 1);
-    assert!(first[0].contains("Failed step: Build"));
-    assert!(first[0].contains("/actions/runs/42/job/7"));
-    assert!(first[0].contains("error: boom"));
-    assert_eq!(calls.len(), 3);
+    assert!(first[0].render().contains("Failed step: #2 Build"));
+    assert!(first[0].job_url().ends_with("/actions/runs/42/job/7"));
+    assert_eq!(first[0].key.repo, "github.com/o/r");
+    assert_eq!(first[0].key.run_attempt, Some(1));
+    assert_eq!(calls.len(), 2, "metadata does not wait for logs");
+    let webhook = GithubJobFailure::from_workflow_job(
+        "GitHub.com/O/R",
+        &json!({
+            "id":7, "run_id":42, "head_sha":SHA.to_ascii_uppercase(),
+            "name":"Linux", "status":"completed", "conclusion":"failure"
+        }),
+    )
+    .unwrap();
+    assert_eq!(webhook.key.dedupe_key(), first[0].key.dedupe_key());
     let (duplicate, calls) = poll(&mut state, 1, "in_progress", running.clone());
     assert!(duplicate.is_empty());
-    assert_eq!(calls.len(), 2, "duplicate does not fetch logs");
+    assert_eq!(calls.len(), 2);
 
     let mut completed = running;
     completed[1]["status"] = json!("completed");
     completed[1]["conclusion"] = json!("timed_out");
     let (later, _) = poll(&mut state, 1, "completed", completed.clone());
     assert_eq!(later.len(), 1);
-    assert!(later[0].contains("Windows [timed_out]"));
-    assert!(later[0].contains("Log tail unavailable"));
+    assert!(later[0].render().contains("Windows [timed_out]"));
     let (unchanged, calls) = poll(&mut state, 1, "completed", completed);
     assert!(unchanged.is_empty());
     assert_eq!(calls.len(), 1, "completed attempt reuses its jobs");
@@ -443,5 +480,6 @@ fn exact_revision_monitor_reports_new_failed_jobs_while_workflow_is_running() {
         ]),
     );
     assert_eq!(rerun.len(), 1);
-    assert!(rerun[0].contains("rerun failed"));
+    assert_eq!(rerun[0].key.run_attempt, Some(2));
+    assert_eq!(rerun[0].key.job_id, 13);
 }

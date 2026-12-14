@@ -101,7 +101,7 @@ fn delegation_recovers_when_its_first_turn_starts_after_the_timeout() {
 }
 
 #[test]
-fn a_turn_can_recover_after_a_reported_start_failure() {
+fn an_unconfirmed_start_never_reports_failure_before_late_admission() {
     let (delegation, requests, _) = run_delegation_with_status(0, false, "hard-late");
     assert_eq!(delegation.state, "done", "{delegation:?}");
     assert_eq!(
@@ -315,15 +315,17 @@ done
                 // work is observable by the owner on this pass.
                 chat.delegations[0].since = Instant::now() - super::DELEGATION_STARTUP;
                 chat.drive_delegations(&mut tabs, &host);
-                let failed = chat.board().delegations.remove(0);
-                assert_eq!(failed.state, "failed");
-                assert!(failed.started_at.is_none());
-                let status = chat.advance_reply_status(None).unwrap();
+                let unconfirmed = chat.board().delegations.remove(0);
+                assert_eq!(unconfirmed.state, "unknown");
+                assert!(unconfirmed.started_at.is_none());
+                assert!(chat.advance_reply_status(None).is_none());
                 assert!(
-                    status.contains("Couldn't start: Verify fixture"),
-                    "{status}"
+                    chat.mind()
+                        .unwrap()
+                        .unreported_delegations()
+                        .unwrap()
+                        .is_empty()
                 );
-                statuses.push(status);
             }
             if mode == "silent" {
                 break chat.board().delegations.remove(0);
@@ -341,9 +343,9 @@ done
                         .iter()
                         .map(|item| item.state.as_str())
                         .collect::<Vec<_>>(),
-                    ["failed", "running"]
+                    ["running"]
                 );
-                assert_eq!(statuses.len(), 1, "recovery has its own automatic notice");
+                assert_eq!(statuses, ["On it.\n\nStarted: Verify fixture"]);
             } else {
                 assert_eq!(statuses, ["On it.\n\nStarted: Verify fixture"]);
             }
@@ -398,7 +400,7 @@ done
                 .iter()
                 .map(|row| row.state.as_str())
                 .collect::<Vec<_>>(),
-            ["failed", "running", "done"]
+            ["running", "done"]
         );
     }
     let requests = std::fs::read_to_string(dir.path().join("requests")).unwrap();
@@ -802,7 +804,7 @@ fn a_parked_job_can_finish_after_requesting_input_and_keeps_both_reports() {
     )
     .unwrap();
     parked.recheck_detached_delegations_at = None;
-    parked.reconcile_delegation_journals(&host);
+    parked.reconcile_delegation_journals(&tabs, &host);
     assert_eq!(parked.mind_view().delegations[0].state, "running");
     for record in [
         serde_json::json!({"type":"message","message":{"role":"assistant","content":"Release is ready"}}),
@@ -811,7 +813,7 @@ fn a_parked_job_can_finish_after_requesting_input_and_keeps_both_reports() {
         writeln!(journal, "{record}").unwrap();
     }
     parked.recheck_detached_delegations_at = None;
-    parked.reconcile_delegation_journals(&host);
+    parked.reconcile_delegation_journals(&tabs, &host);
     assert_eq!(parked.mind_view().delegations[0].state, "done");
     parked
         .mind()
@@ -996,6 +998,22 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
     assert!(fixture.tick().is_none());
     assert_eq!(fixture.chat.board().delegations[0].state, "running");
     fixture.chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
+    for method in ["task_status", "list_jobs"] {
+        let worker = fixture.tabs.iter().find(|tab| tab.id == tab_id).unwrap();
+        fixture.chat.engine_update(
+            worker,
+            &Update::Message(Message::Response {
+                id: Event {
+                    kind: "x".into(),
+                    body: json!({"request_id":2}),
+                }
+                .request_id()
+                .unwrap(),
+                method: method.into(),
+                result: Ok(json!({})),
+            }),
+        );
+    }
     fixture.expect_wake("stalled");
     assert!(
         fixture
@@ -1014,7 +1032,7 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
         .apply(&Message::Response {
             id: dial_client::RequestId::for_voice_turn(1).unwrap(),
             method: "send".into(),
-            result: Ok(json!({"text":"Worker eventually finished"})),
+            result: Ok(json!({"outcome":"completed", "text":"Worker eventually finished"})),
         });
     fixture.expect_model_reply("done");
     assert_eq!(fixture.chat.board().delegations[0].state, "done");
@@ -1686,4 +1704,176 @@ done
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+#[test]
+fn live_continuation_supersedes_delayed_terminal_notice_and_tracks_current_wait() {
+    for previous in ["done", "failed", "cancelled"] {
+        let mut f = WakeFixture::new();
+        f.set_state(previous);
+        let id = track_worker(&mut f, Instant::now());
+        // The launch observer retired when the previous turn finished.
+        f.chat.delegations.clear();
+        let text = f.tick().unwrap();
+        assert!(text.contains("Historical (now running)"), "{text}");
+        assert_eq!(delegation_state(&mut f), "running");
+        assert!(f.requests().is_empty() && f.spoken().is_empty());
+        let index = f.tabs.position(|tab| tab.id == id).unwrap();
+        for (kind, body, state) in [
+            (
+                "approval",
+                serde_json::json!({"approval_id":"a1","tool":"bash","summary":"check"}),
+                "needs_approval",
+            ),
+            (
+                "approval_resolved",
+                serde_json::json!({"approval_id":"a1"}),
+                "running",
+            ),
+            (
+                "question",
+                serde_json::json!({"request":{"question_id":"q","questions":[{"question":"Which branch?"}]}}),
+                "needs_answer",
+            ),
+        ] {
+            f.tabs
+                .get_mut(index)
+                .unwrap()
+                .model
+                .conversation
+                .apply_event(&dial_client::Event {
+                    kind: kind.into(),
+                    body,
+                });
+            f.tick();
+            assert_eq!(delegation_state(&mut f), state);
+        }
+    }
+}
+
+#[test]
+fn lost_worker_connection_is_unknown_until_settlement() {
+    let mut f = WakeFixture::new();
+    let path = worker_journal(&mut f);
+    let id = track_worker(&mut f, Instant::now());
+    let index = f.tabs.position(|tab| tab.id == id).unwrap();
+    f.tabs
+        .get_mut(index)
+        .unwrap()
+        .apply(crate::engine::Update::Message(
+            dial_client::Message::Disconnected {
+                outstanding: vec![],
+            },
+        ));
+    assert!(f.tick().is_none());
+    assert_eq!(delegation_state(&mut f), "unknown");
+    assert!(!f.chat.has_delegation_follow_up());
+    std::fs::write(path, include_str!("fixtures/passing_tests.jsonl")).unwrap();
+    f.expect_wake("done");
+}
+
+#[test]
+fn resumed_worker_invalidates_in_flight_and_queued_speech() {
+    let mut f = WakeFixture::new();
+    f.set_state("done");
+    assert!(f.tick().is_none());
+    let facts = f
+        .chat
+        .delegation_wake
+        .as_ref()
+        .unwrap()
+        .notice
+        .facts
+        .clone();
+    f.chat.queue_status_speech("obsolete".into(), facts);
+    track_worker(&mut f, Instant::now());
+    f.chat.delegations.clear();
+    f.wait_until(|fixture| fixture.chat.delegation_wake.is_none());
+    assert_eq!(delegation_state(&mut f), "running");
+    assert!(f.chat.unspoken_status.is_empty());
+    assert!(f.spoken().is_empty());
+    assert!(f.chat.last_shown_reply.is_none());
+}
+
+#[test]
+fn parked_terminal_row_follows_new_admission_without_a_live_tab() {
+    use std::io::Write;
+    let mut f = WakeFixture::new();
+    let path = worker_journal(&mut f);
+    std::fs::write(&path, include_str!("fixtures/passing_tests.jsonl")).unwrap();
+    f.set_state("done");
+    let mut journal = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(journal, "{}", serde_json::json!({"type":"message","message":{"role":"dial_state","run_start":{"session_id":"worker","version":1,"run_id":"next"}}})).unwrap();
+    assert!(f.tick().unwrap().contains("Historical (now running)"));
+    assert_eq!(delegation_state(&mut f), "running");
+    assert!(f.requests().is_empty());
+    writeln!(journal, "{}", serde_json::json!({"type":"message","message":{"role":"dial_state","settled_turn":true,"patch":{"turn_summary":{"run_id":"next","run_receipt_version":1,"outcome":"interrupted","step_limit":false,"effects_unknown":true}}}})).unwrap();
+    f.chat.recheck_detached_delegations_at = None;
+    f.tick();
+    assert_eq!(delegation_state(&mut f), "cancelled");
+}
+
+#[test]
+fn only_the_matching_settlement_can_override_a_busy_snapshot() {
+    let mut f = WakeFixture::new();
+    let path = worker_journal(&mut f);
+    let id = track_worker(&mut f, Instant::now());
+    f.chat.delegations.clear();
+    let index = f.tabs.position(|t| t.id == id).unwrap();
+    let tab = f.tabs.get_mut(index).unwrap();
+    tab.model.conversation.apply_event(&dial_client::Event {
+        kind: "run_started".into(),
+        body: serde_json::json!({"run_id":"current"}),
+    });
+    let records = |run: &str| {
+        format!(
+            "{}\n{}\n",
+            serde_json::json!({"type":"message","message":{"role":"dial_state","run_start":{"session_id":"worker","version":1,"run_id":run}}}),
+            serde_json::json!({"type":"message","message":{"role":"dial_state","settled_turn":true,"patch":{"turn_summary":{"run_id":run,"run_receipt_version":1,"outcome":"completed","step_limit":false,"effects_unknown":false}}}})
+        )
+    };
+    let prior = format!(
+        "{{\"type\":\"session\",\"id\":\"worker\"}}\n{}",
+        records("previous")
+    );
+    std::fs::write(&path, &prior).unwrap();
+    assert!(f.tick().is_none());
+    assert_eq!(delegation_state(&mut f), "running");
+    let settled = prior + &records("current");
+    std::fs::write(&path, format!("{settled}{{")).unwrap();
+    assert!(f.tick().is_none());
+    assert_eq!(delegation_state(&mut f), "unknown");
+    std::fs::write(&path, format!("{settled}{{}}\n")).unwrap();
+    f.expect_wake("done");
+    assert!(!f.requests().contains("liveTurnState"));
+    assert!(
+        f.chat
+            .live_sessions_summary(&f.tabs)
+            .unwrap()
+            .contains("last turn completed")
+    );
+    // After a reconnect, neither a restored older journal nor the loss of
+    // the connection establishes another completion for this delegation.
+    f.tabs
+        .get_mut(index)
+        .unwrap()
+        .apply(crate::engine::Update::Message(
+            dial_client::Message::Disconnected {
+                outstanding: vec![],
+            },
+        ));
+    std::fs::write(
+        path,
+        format!(
+            "{{\"type\":\"session\",\"id\":\"worker\"}}\n{}",
+            records("previous")
+        ),
+    )
+    .unwrap();
+    assert!(f.tick().is_none());
+    assert_eq!(
+        f.chat.board().delegations[0].turn.as_deref(),
+        Some("current")
+    );
+    assert!(!f.chat.has_delegation_follow_up());
 }

@@ -113,6 +113,7 @@ function workingTree(path: string) {
       <button class="what" :aria-expanded="receiptsOpen" :aria-controls="receiptsId" @click="toggleReceipts">
         <span class="status" aria-hidden="true">
           <Icon v-if="tone === 'passed'" name="check" :size="12" />
+          <Icon v-else-if="tone === 'failed'" name="cross" :size="12" />
           <span v-else class="dot" />
         </span>
         <span class="headline">
@@ -200,9 +201,14 @@ function workingTree(path: string) {
   border-block: 1px solid var(--border);
   color: var(--text-muted);
   font-size: var(--text-sm);
+  transition: border-color var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
 }
 .turn-summary.passed { --tone: var(--success); }
-.turn-summary.failed { --tone: var(--danger); }
+.turn-summary.failed {
+  --tone: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in srgb, var(--danger) 4%, transparent);
+}
 .head {
   display: flex;
   flex-wrap: wrap;
@@ -220,8 +226,10 @@ function workingTree(path: string) {
   padding: var(--space-xs);
   text-align: left;
   border-radius: var(--radius-sm);
+  transition: background var(--dur-fast) var(--ease);
 }
 .what:hover { background: var(--hover); }
+.what:focus-visible, summary:focus-visible, .file-pill:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .headline { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: var(--space-xxs) var(--space-sm); min-width: 0; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-xs) var(--space-xs-sm); margin-inline-start: auto; }
 .what[aria-expanded="true"] > .chevron { transform: rotate(90deg); }
@@ -234,16 +242,23 @@ function workingTree(path: string) {
   border-radius: 50%;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 14%, transparent);
+  transition: color var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
 }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
 .headline strong { font-size: var(--text-ui); font-weight: 560; color: var(--text); }
 .meta { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xxs) var(--space-sm); min-width: 0; }
-.added, .removed { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.added, .removed {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  padding: 1px var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
 .added { color: var(--success); }
 .removed { color: var(--danger); }
 .checks:not(:first-child)::before { content: "·"; margin-right: var(--space-sm); color: var(--text-faint); }
-.failed .checks { color: var(--danger); }
-.grow { flex: 1; }
+.failed .checks { color: var(--danger); font-weight: 560; }
 .head .btn { height: 28px; }
 .chips { padding: 0 var(--space-md) var(--space-sm-md); }
 .changeset { padding: 0 var(--space-md) var(--space-sm-md); display: flex; flex-direction: column; gap: var(--space-sm); }
@@ -255,6 +270,7 @@ function workingTree(path: string) {
 .group-count { font-family: var(--font-mono); font-weight: 500; }
 .group-files { display: flex; flex-wrap: wrap; gap: 5px; }
 .file-pill { display: inline-flex; align-items: center; gap: var(--space-xs); padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface, transparent); color: var(--text); font-family: var(--font-mono); font-size: var(--text-xs); cursor: pointer; }
+.file-pill, .proof-pill { max-width: 100%; overflow-wrap: anywhere; }
 .file-pill:hover, .file-pill.active { border-color: var(--text-muted); background: var(--hover); }
 .file-pill.settled { opacity: 0.6; text-decoration: line-through; }
 .pill-warn { color: var(--danger); font-weight: 700; }
@@ -266,6 +282,9 @@ function workingTree(path: string) {
 .proof-pill.stale, .proof-pill.not_run { color: var(--text-faint); }
 .proof-state { opacity: 0.85; font-weight: 600; }
 .receipts { border-top: 1px solid var(--border); }
+@media (prefers-reduced-motion: no-preference) {
+  .receipts, details[open] > div { animation: rise var(--dur-base) var(--ease) both; }
+}
 summary {
   display: flex;
   align-items: center;

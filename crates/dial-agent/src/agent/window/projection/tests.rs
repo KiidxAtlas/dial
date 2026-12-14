@@ -910,3 +910,151 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
         );
     });
 }
+
+#[test]
+fn assembled_observation_request_sizes() {
+    with_agent(
+        "context_window=128000\n[efficiency]\nenabled=true\ntask_packet=false\n[harness]\ntools=['read','grep']",
+        |agent| {
+            let size = |chat: &Chat| {
+                serde_json::to_vec(&json!({"messages":chat.messages,"tools":chat.tools}))
+                    .unwrap()
+                    .len()
+            };
+            let overhead = size(&agent.projected_fixed_request(None).unwrap());
+            for case in ["unique", "read", "rows", "changed", "medium"] {
+                let read = matches!(case, "read" | "changed");
+                let mut history = vec![
+                    json!({"role":"user","content":"Inspect the input and confirm the result."}),
+                ];
+                for round in 0..2 {
+                    let id = format!("call-{round}");
+                    let (name, args) = if read {
+                        ("read", json!({"path":"report.txt"}))
+                    } else {
+                        ("grep", json!({"pattern":"total"}))
+                    };
+                    let mut text = String::new();
+                    if read {
+                        text.push_str("[report.txt#ABCD]\n");
+                    }
+                    for n in 1..=if case == "medium" { 40 } else { 180 } {
+                        let changed =
+                            case == "unique" || (matches!(case, "rows" | "changed") && n == 90);
+                        let value = if changed { round + 10 } else { 10 };
+                        let path = if read { "" } else { "report.txt:" };
+                        text.push_str(&format!("{path}{n}:total amount for row {n}: {value}\n"));
+                    }
+                    let mut evidence =
+                        json!({"artifact":format!("artifact://{round:064}"),"is_error":false});
+                    if read {
+                        evidence["observation"] = json!(args.to_string());
+                        evidence["source"] = json!({"path":"report.txt","sha":format!("{:064}",if case == "changed" {round} else {0})});
+                    }
+                    history.push(json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":name,"arguments":args.to_string()}}]}));
+                    history.push(json!({"role":"tool","tool_call_id":id,"content":text,"dial_evidence":evidence}));
+                }
+                let request = agent.projected_request(&history, None).unwrap();
+                let bytes = size(&request);
+                // Same assembled request, restoring only the full tool payload. This
+                // paired control cancels unrelated prompt/schema changes between runs.
+                let mut full = request.clone();
+                let repeat = full
+                    .messages
+                    .iter_mut()
+                    .find(|m| m["tool_call_id"] == "call-1")
+                    .unwrap();
+                repeat["content"] = history[4]["content"].clone();
+                let before = size(&full);
+                eprintln!(
+                    "{case}: full={before}, request={bytes}, fixed={overhead}, history={}",
+                    bytes - overhead
+                );
+                let result = request
+                    .messages
+                    .iter()
+                    .find(|m| m["tool_call_id"] == "call-1")
+                    .unwrap();
+                let visible = result["content"].as_str().unwrap();
+                if matches!(case, "unique" | "changed") {
+                    assert_eq!(bytes, before);
+                    assert_eq!(result["content"], history[4]["content"]);
+                } else {
+                    assert!(bytes + 1024 < before);
+                    assert!(visible.contains(&format!("artifact://{:064}", 1)), "{case}");
+                    assert!(visible.len() < history[4]["content"].as_str().unwrap().len() / 2);
+                    if case == "rows" {
+                        assert!(visible.contains("report.txt:90:total amount for row 90: 11\n"));
+                    }
+                }
+                assert_eq!(
+                    request
+                        .messages
+                        .iter()
+                        .find(|m| m["tool_call_id"] == "call-0")
+                        .unwrap()["content"],
+                    history[2]["content"]
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn repeated_local_tools_keep_the_new_witness_and_search_coverage() {
+    with_agent("[efficiency]\nenabled=true\ntask_packet=false", |agent| {
+        let root = agent.workspace.root();
+        let source = "total amount from the daily input\n".repeat(60);
+        std::fs::write(root.join("a.txt"), source).unwrap();
+        for (tool, args) in [
+            ("read", json!({"path":"a.txt"})),
+            ("grep", json!({"pattern":"total", "limit":150})),
+        ] {
+            let mut history = Vec::new();
+            for round in 0..2 {
+                std::fs::write(
+                    root.join("b.txt"),
+                    format!("total {round}\ntotal retained row\n"),
+                )
+                .unwrap();
+                let output = crate::tools::execute(&agent.workspace, tool, &args, 5);
+                assert!(!output.is_error, "{}", output.text);
+                let mut evidence =
+                    json!({"artifact":format!("artifact://{round:064}"),"is_error":false});
+                if tool == "read" {
+                    evidence["observation"] = json!(args.to_string());
+                    evidence["source"] = json!({"path":"a.txt","sha":output.data.as_ref().unwrap()["read_coverage"]["source_sha256"]});
+                }
+                let id = format!("call-{round}");
+                let mut result = crate::tools::surface::outcome::message(&id, &output);
+                result["dial_evidence"] = evidence;
+                history.push(json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":tool,"arguments":args.to_string()}}]}));
+                history.push(result);
+            }
+            let mut memo = Supersession::default();
+            let mut packet = PacketCache::default();
+            let mut send = |history: &[Value]| {
+                let mut request = history.to_vec();
+                agent
+                    .project_history(&mut request, &[], 0, &mut packet, &mut memo, None)
+                    .unwrap();
+                request
+            };
+            let visible = send(&history);
+            assert_eq!(send(&history), visible);
+            let text = visible[3]["content"].as_str().unwrap();
+            let original = history[3]["content"].as_str().unwrap();
+            assert!(text.len() < original.len() / 2, "{tool}: {text}");
+            if tool == "grep" {
+                assert!(
+                    text.contains("b.txt:1:total 1\nb.txt:2:total retained row\n"),
+                    "{text}"
+                );
+                for line in original.lines().filter(|line| line.starts_with('[')) {
+                    assert!(text.contains(line), "{line} missing in {text}");
+                }
+            }
+            assert_eq!(send(&history[2..])[1]["content"], original);
+        }
+    });
+}

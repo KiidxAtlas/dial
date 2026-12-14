@@ -543,12 +543,33 @@ fn dev_commands_parse_under_dev_and_at_the_hidden_top_level() {
     for listed in [
         "weights",
         "steering",
-        "laya",
+        "omni",
         "edit-bench",
         "anonymize",
         "gc",
     ] {
         assert!(dev_help.contains(listed), "{listed} missing:\n{dev_help}");
+    }
+}
+
+#[test]
+fn omni_commands_and_retired_checkpoint_syntax_are_distinct() {
+    for prefix in [vec!["dial"], vec!["dial", "dev"]] {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(prefix.iter().chain(args).copied())
+                .map(|cli| cli.command.map(Command::normalized))
+        };
+        for action in ["install", "start", "check"] {
+            assert!(matches!(
+                parse(&["omni", action]).unwrap(),
+                Some(Command::Developer(DevCommand::Omni { .. }))
+            ));
+        }
+        assert!(parse(&["omni", "install", "--checkpoint", "old"]).is_err());
+        assert!(matches!(
+            parse(&["laya", "install", "--checkpoint", "old"]).unwrap(),
+            Some(Command::Developer(DevCommand::Laya { .. }))
+        ));
     }
 }
 

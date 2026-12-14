@@ -1,5 +1,5 @@
 //! The screen replay recorder. While `replay.enabled` is on, one background thread captures the
-//! whole desktop once a second into the in-memory buffer behind `read sys://screen`
+//! whole desktop `replay.fps` times a second into the in-memory buffer behind `read sys://screen`
 //! ([`crate::tools::fs::system::screen`]). It uses its own [`DesktopSession`], so it never moves
 //! the agent's coordinate frame or waits in the agent's queue.
 //!
@@ -20,12 +20,13 @@ use crate::config::{types::Config, voice::SttConfig};
 use crate::tools::fs::system::screen::{self, FocusContext, Frame, MAX_EDGE};
 use dial_tools::voice::{capture::Capture, wav};
 
-const INTERVAL: Duration = Duration::from_secs(1);
 /// Wait after a failed capture before trying again, so a missing permission is not hammered.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(100);
 
 mod audio;
+#[cfg(test)]
+mod tests;
 
 struct Recorder {
     stop: Arc<AtomicBool>,
@@ -51,18 +52,14 @@ impl Recorder {
             .map_err(|error| format!("could not start the {name} thread: {error}"))
     }
 
-    fn stop(slot: &mut Option<Self>) {
-        if let Some(recorder) = slot.take() {
+    fn stop_and_join<const N: usize>(recorders: [Option<Self>; N]) {
+        // Signal every device before waiting: a blocked screen capture must not leave
+        // the microphone or system audio running while Desktop waits for confirmation.
+        for recorder in recorders.iter().flatten() {
             recorder.stop.store(true, Ordering::Release);
         }
-    }
-
-    fn stop_and_join(slot: &mut Option<Self>) {
-        if let Some(mut recorder) = slot.take() {
-            recorder.stop.store(true, Ordering::Release);
-            if let Some(thread) = recorder.thread.take() {
-                let _ = thread.join();
-            }
+        for thread in recorders.into_iter().flatten().filter_map(|r| r.thread) {
+            let _ = thread.join();
         }
     }
 }
@@ -83,17 +80,33 @@ fn recorders() -> &'static Mutex<Recorders> {
     &RECORDERS
 }
 
+/// Desktop supplies its own private pause marker to each RPC child. Read it under the
+/// recorder lock so an agent rebuild cannot race a newer pause. Other clients are unaffected.
+pub fn capture_paused() -> bool {
+    std::env::var_os("DIAL_DESKTOP_CAPTURE_PAUSE")
+        .is_some_and(|path| std::path::Path::new(&path).try_exists().unwrap_or(true))
+}
+
 /// Bring the recorders in line with `config`.
 pub fn reconcile(config: &Config) {
     let replay = &config.replay;
     let mut slots = recorders().lock();
-    if !replay.enabled {
+    if !replay.enabled || capture_paused() {
         screen::buffer().set_recording(false, replay.seconds);
-        Recorder::stop(&mut slots.screen);
-        Recorder::stop(&mut slots.audio);
-        Recorder::stop_and_join(&mut slots.microphone);
+        Recorder::stop_and_join([
+            slots.screen.take(),
+            slots.audio.take(),
+            slots.microphone.take(),
+        ]);
         return;
     }
+    // Name replay sounds with the system's on-device classifier where there is one.
+    #[cfg(dial_desktop_macos)]
+    screen::sound::set_classifier(
+        crate::computer::desktop::macos_sound_classifier,
+        "Apple's on-device sound classifier",
+    );
+    screen::buffer().set_rate(replay.fps);
     screen::buffer().set_recording(true, replay.seconds);
     if !Recorder::running(&slots.screen) {
         match Recorder::start("dial-screen-replay", record) {
@@ -104,7 +117,7 @@ pub fn reconcile(config: &Config) {
     let buffer = screen::buffer();
     buffer.set_audio(replay.audio);
     if !replay.audio {
-        Recorder::stop(&mut slots.audio);
+        Recorder::stop_and_join([slots.audio.take()]);
     } else if !Recorder::running(&slots.audio) {
         match Recorder::start("dial-replay-audio", record_audio) {
             Ok(recorder) => slots.audio = Some(recorder),
@@ -115,7 +128,7 @@ pub fn reconcile(config: &Config) {
     buffer.set_microphone(replay.microphone);
     if !replay.microphone {
         // Wait for capture to close so a quick off/on cannot accept old microphone samples.
-        Recorder::stop_and_join(&mut slots.microphone);
+        Recorder::stop_and_join([slots.microphone.take()]);
     } else if !Recorder::running(&slots.microphone) {
         let stt = config.voice.stt.clone();
         match Recorder::start("dial-replay-microphone", move |stop| {
@@ -216,7 +229,7 @@ fn record(stop: &AtomicBool) {
                     return;
                 }
                 buffer.push(frame);
-                INTERVAL
+                buffer.frame_interval()
             }
             Err(error) => {
                 buffer.set_error(error);

@@ -1,6 +1,6 @@
 # Optional learning and harness improvement
 
-Coding and learning have separate lifecycles. Normal terminal, print, RPC and ACP launches use configured model/harness settings and do not approve training examples, apply learned versions, start Laya/automatic learned-skill capture, generate project-learning summaries, run startup model evaluations, monitor learning adapters, or queue improvement at startup/exit.
+Coding and learning have separate lifecycles. Normal terminal, print, RPC and ACP launches use configured model/harness settings and do not approve training examples, apply learned versions, start automatic learned-skill capture, generate project-learning summaries, run startup model evaluations, monitor learning adapters, or queue improvement at startup/exit.
 
 Durable ordinary sessions retain bounded request/target observations for later explicit session teaching, including hosted source models; retention alone never starts training. Legacy automatic-learning preferences remain on disk and cannot opt a coding session back into this work. **Teach this model**, below, additionally records local live trajectories and serves admitted versions.
 
@@ -881,7 +881,7 @@ weights and model tokenizer for text/tool contracts; these checks do not certify
 Hosted providers and external inference servers have no Dial activation hook. Incompatible decoder
 architectures bypass the vector and report the reason through `/steering`. Automatic creation is enabled
 by default as part of automatic improvement; no vector is used before it passes evaluation.
-No random vector is activated automatically, and this is independent of Laya.
+No random vector is activated automatically. Vector creation is independent of the decision role.
 
 Automatic creation reads only train-split preference pairs matching recorded successful tool repairs.
 It waits for at least eight distinct, bounded contrast prompts, sweeps candidate layers across 25–75% of model depth and strength multiples,

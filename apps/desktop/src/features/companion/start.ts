@@ -1,6 +1,6 @@
 import "../../styles.css";
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
-import { createApp } from 'vue';
+import { createApp, reactive } from 'vue';
 import Widget from './Widget.vue';
 import { idle, type Transport, type View } from './widgetTransport';
 import { previewPiperVoices } from '../../../dev/piper-voices';
@@ -10,14 +10,14 @@ import type { CompanionChats } from '../../types';
 import { appearancePreference, applyAppearanceTo, systemThemeQuery } from "../../appearancePrefs";
 
 const darkQuery = systemThemeQuery();
-let prefs = appearancePreference.read();
+const prefs = reactive(appearancePreference.read());
 function applyTheme() {
   applyAppearanceTo(document.documentElement, prefs, darkQuery?.matches ?? true);
 }
 applyTheme();
 window.addEventListener('storage', (event) => {
   if (event.key !== null && event.key !== appearancePreference.key) return;
-  prefs = appearancePreference.read();
+  Object.assign(prefs, appearancePreference.read());
   applyTheme();
 });
 darkQuery?.addEventListener('change', applyTheme);
@@ -250,4 +250,4 @@ function preview(): Transport {
 }
 
 const browserPreview = import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
-if (isTauri() || import.meta.env.DEV) createApp(Widget, { transport: isTauri() && !browserPreview ? native : preview() }).mount('#app');
+if (isTauri() || import.meta.env.DEV) createApp(Widget, { prefs, transport: isTauri() && !browserPreview ? native : preview() }).mount('#app');

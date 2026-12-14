@@ -11,6 +11,7 @@ pub(crate) mod collab;
 mod commands_workspace;
 #[cfg(not(target_os = "windows"))]
 mod demo;
+mod privacy;
 mod pump;
 mod session_host;
 #[cfg(test)]
@@ -29,7 +30,7 @@ use crate::model::{Answer, Model, Reply};
 use crate::notifications::{self, Notifications};
 use crate::preview;
 use crate::settings::SettingsView;
-use crate::tabs::{Route, Tab, Tabs};
+use crate::tabs::{Activity, ActivityState, Route, Tab, Tabs};
 use crate::terminal::{self, Terminals};
 use crate::time;
 use crate::updates;
@@ -130,6 +131,8 @@ impl SelectedEngine {
 }
 
 struct Inner {
+    capture_paused: bool,
+    island: collab::island::Island,
     sessions: SessionHost,
     recents: Recents,
     /// The on-screen tab's transcript rows, reused by the next snapshot where unchanged.
@@ -176,6 +179,8 @@ mod project_tests {
     pub(super) fn test_shared(source: Source) -> Shared {
         Shared {
             inner: Mutex::new(Inner {
+                capture_paused: false,
+                island: Default::default(),
                 sessions: SessionHost::default(),
                 recents: Recents::load(None),
                 entry_views: EntryViews::default(),
@@ -197,6 +202,23 @@ mod project_tests {
             answer_support: Default::default(),
             relay: Default::default(),
             git_syncs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn delegated_sidebar_respects_turn_identity_and_continuing_children() {
+        use ActivityState::*;
+        for (board, live, run, expected) in [
+            ("done", Queued, Some("a"), Queued),
+            ("done", Running, None, Running),
+            ("done", Running, Some("b"), Running),
+            ("done", Running, Some("a"), Done),
+            ("idle", Running, Some("a"), Running),
+            ("failed", NeedsApproval, Some("a"), NeedsApproval),
+            ("running", Done, Some("a"), Running),
+            ("needs_answer", Idle, None, NeedsAnswer),
+        ] {
+            assert_eq!(delegated_activity(board, Some("a"), live, run), expected);
         }
     }
 
@@ -489,6 +511,11 @@ impl Shared {
         inner.collab_chats.entry(root.clone()).or_insert_with(|| {
             collab::chats::Chats::load(self.home.as_deref().map(Path::new), &root)
         });
+        if matches!(self.source, Source::Engine { .. })
+            && let Err(error) = collab::wake::arm_locked(self, &mut inner, &root)
+        {
+            inner.sessions.tabs_mut().active_mut().model.toast = Some(error);
+        }
         inner.recents.touch(path);
         inner.entry_views = EntryViews::default();
         drop(inner);
@@ -557,6 +584,10 @@ impl Shared {
             .current_dir(path)
             .diagnostics(Diagnostics::Inherit)
             .interactive(true);
+        let launch = match privacy::marker(self) {
+            Some(path) => launch.env("DIAL_DESKTOP_CAPTURE_PAUSE", path.as_os_str()),
+            None => launch,
+        };
         let launch = match &self.dial_home {
             Some(home) => launch.env("DIAL_HOME", home.as_os_str()),
             None => launch,
@@ -680,6 +711,36 @@ fn retire(tabs: Vec<Tab>, shared: &Shared) {
     }
 }
 
+/// Companion may still be tracking child work after the tab's turn has ended, or have
+/// a durable result before its matching RPC settles. Project that observation onto
+/// the hidden sidebar row, never onto a subsequent or unconfirmed running turn.
+fn delegated_activity(
+    state: &str,
+    turn: Option<&str>,
+    live: ActivityState,
+    run: Option<&str>,
+) -> ActivityState {
+    use ActivityState::*;
+    if live.waiting()
+        || matches!(live, Queued | WaitingForBackground)
+        || (run.is_some() && turn != run)
+        || (live == Running && run.is_none())
+    {
+        return live;
+    }
+    match state {
+        "needs_approval" => NeedsApproval,
+        "needs_answer" => NeedsAnswer,
+        "queued" => Queued,
+        "running" | "stopping" => Running,
+        "done" if turn.is_some() => Done,
+        "failed" if turn.is_some() => Failed,
+        "cancelled" if turn.is_some() => Cancelled,
+        "unknown" if live == Idle => Unknown,
+        _ => live,
+    }
+}
+
 /// The tab on screen, with what the other tabs are doing marked in its sidebar.
 fn snapshot_of(inner: &mut Inner) -> Snapshot {
     let tab = inner.sessions.tabs().active();
@@ -730,8 +791,35 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
     snapshot.loading_local_model = inner.sessions.tabs().active().loading_local_model();
     snapshot.local_load_failure = inner.sessions.tabs().active().local_load_failure().cloned();
     snapshot.can_send &= !inner.sessions.tabs().active().transitioning();
-    snapshot.show_activity(&inner.sessions.tabs().activity());
+    let mut activity = inner.sessions.tabs().activity();
     if let Some(chats) = workspace.and_then(|w| inner.collab_chats.get(&w.root)) {
+        for (chat, item) in chats.iter().flat_map(|chat| {
+            chat.shown_delegations()
+                .iter()
+                .map(move |item| (chat, item))
+        }) {
+            let Some(id) = item.session_id.as_deref() else {
+                continue;
+            };
+            let live = activity
+                .get(id)
+                .map_or(ActivityState::Idle, |row| row.state);
+            let owner = inner
+                .sessions
+                .tabs()
+                .iter()
+                .find(|t| t.session() == Some(id));
+            let state = chat.project_activity(item, owner, live);
+            if state != live {
+                activity
+                    .entry(id.to_owned())
+                    .and_modify(|row| row.state = state)
+                    .or_insert_with(|| Activity {
+                        title: item.goal.clone(),
+                        state,
+                    });
+            }
+        }
         snapshot.collab_sessions = chats
             .iter()
             .flat_map(collab::Chat::hidden_sessions)
@@ -740,6 +828,18 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.collab_sessions.dedup();
         snapshot.collab_session_id.clone_from(&chats.session);
         snapshot.collab_chats = Some(chats.catalog().clone());
+        // Only reflect confirmed capture; never project Companion's voice controls or
+        // transcript into another chat, or treat the saved preference as a live mic.
+        snapshot.voice.companion_wake = inner.sessions.tabs().iter().find_map(|owner| {
+            let voice = &owner.model.voice;
+            (voice.wake_word && voice.listening && chats.matches(owner)).then_some(
+                if voice.wake_active {
+                    "active"
+                } else {
+                    "standby"
+                },
+            )
+        });
         if chats.matches(tab) {
             snapshot.voice.spoken_replies = chats.spoken_replies();
             snapshot.title = chats.title().into();
@@ -778,6 +878,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
             }
         }
     }
+    snapshot.show_activity(&activity);
     snapshot
 }
 
@@ -825,11 +926,15 @@ fn drain_project(
     browser_state: Option<&crate::browser::BrowserState>,
     identity_host: Option<(&AppHandle, &str)>,
     mut chats: Option<&mut collab::chats::Chats>,
-    deliver_collab_notices: bool,
+    mut island: Option<&mut collab::island::Island>,
 ) -> ProjectDrain {
+    let deliver_collab_notices = island.is_some();
     let before = tabs.busy_states();
     let mut messages = Vec::new();
     let mut wake = None;
+    if let Some(chats) = chats.as_deref() {
+        chats.prepare_work(tabs, deliver_collab_notices);
+    }
     let summaries: Vec<_> = chats
         .as_deref()
         .into_iter()
@@ -843,11 +948,12 @@ fn drain_project(
             let is_companion = chats
                 .as_deref()
                 .is_some_and(|chats| chats.iter().any(|chat| chat.matches(tab)));
-            if deliver_collab_notices
+            if let Some(island) = island.as_deref_mut()
                 && host.allow_work
                 && wake.is_none()
                 && let Some(chats) = chats.as_deref()
             {
+                island.observe(chats, tab, &update);
                 wake = collab::wake::destination(chats, tab, &update);
             }
             if let Some((app, root)) = identity_host {
@@ -928,6 +1034,8 @@ fn drain_project(
         messages.extend(tab.model.toast.take());
     }
     let reply = chats.as_deref_mut().and_then(|chats| {
+        // Newly connected sessions and turns can now contribute to the overview.
+        chats.prepare_work(tabs, deliver_collab_notices);
         let slot = chats.selected_id().to_owned();
         let (catalog, selected, parked) = chats.selected_and_parked();
         let mut observe = |chat: &mut collab::Chat, deliver, catalog| match chat
@@ -943,6 +1051,15 @@ fn drain_project(
             observe(chat, false, None);
         }
         observe(selected, deliver_collab_notices, Some(catalog)).map(|mut update| {
+            if deliver_collab_notices
+                && !selected.matches(tabs.active())
+                && let Some(problem) = update
+                    .voice
+                    .as_ref()
+                    .and_then(|voice| voice.problem.as_ref())
+            {
+                messages.push(format!("Companion microphone: {problem}"));
+            }
             update.chat_id = Some(slot);
             update
         })
@@ -1013,7 +1130,7 @@ impl Shared {
             browser,
             app.zip(root.as_deref()),
             chat,
-            true,
+            Some(&mut inner.island),
         );
         if let (Some(app), Some(root), Some(wake)) = (app, root.as_deref(), wake)
             && let Err(error) = collab::wake::begin_handoff(app, self, inner, root, wake)
@@ -1046,7 +1163,7 @@ impl Shared {
                 None,
                 app.map(|app| (app, root)),
                 inner.collab_chats.get_mut(root),
-                false,
+                None,
             );
             messages.extend(news.into_iter().map(|message| format!("{root}: {message}")));
             closed.extend(idle);
@@ -1062,7 +1179,7 @@ impl Shared {
 /// Fold queued engine updates into the models and publish the tab on screen.
 fn publish(app: &AppHandle) {
     let shared = app.state::<Shared>();
-    let (snapshot, messages, closed, notices, collab_reply) = {
+    let (snapshot, messages, closed, notices, collab_reply, island) = {
         let mut inner = shared.lock();
         let browser_state = app.state::<crate::browser::Browser>().current();
         let ui_focus = inner.last_ui_focus.clone();
@@ -1109,8 +1226,12 @@ fn publish(app: &AppHandle) {
             closed,
             notices,
             collab_reply,
+            collab::island::refresh(&mut inner),
         )
     };
+    if let Some(view) = island {
+        collab::island::present(app, view);
+    }
     collab::deliver(app, collab_reply);
     retire(closed, &shared);
     for (root, alerts) in notices {
@@ -1130,7 +1251,7 @@ fn publish(app: &AppHandle) {
 }
 
 fn pump(app: &AppHandle, wake: &Receiver<()>) {
-    pump::pump_loop(wake, FRAME, TICK, || publish(app));
+    pump::pump_loop(wake, FRAME, TICK, || publish(app), || privacy::sync(app));
 }
 
 /// Queue one request for the engine on screen.
@@ -1709,6 +1830,37 @@ async fn voice_setup(
             return Err("The voice setup workspace is no longer available".into());
         }
         crate::engine_cli::voice_setup(&program, root, home.as_deref(), &kind, choice.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// Audio inputs the engine can record from, by the names `voice.stt.input_device` matches,
+/// and which one the system uses by default.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Microphones {
+    names: Vec<String>,
+    default: Option<String>,
+}
+
+/// Listing devices needs no microphone permission and reads no audio.
+#[tauri::command]
+async fn list_microphones() -> Result<Microphones, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let host = cpal::default_host();
+        let default = host
+            .default_input_device()
+            .and_then(|device| device.name().ok());
+        let mut names: Vec<String> = host
+            .input_devices()
+            .map_err(|err| format!("Could not list microphones: {err}"))?
+            .filter_map(|device| device.name().ok())
+            .filter(|name| !name.trim().is_empty())
+            .collect();
+        names.dedup();
+        Ok(Microphones { names, default })
     })
     .await
     .map_err(|err| err.to_string())?
@@ -3598,7 +3750,7 @@ fn sync_live_identity(
     {
         let summary = chat.live_sessions_summary(tabs);
         // Updating a future turn does not mark the briefing as delivered.
-        Some(chat.turn_identity(summary, Some((store, root))).0)
+        Some(chat.turn_identity(summary, Some((store, root)), None).0)
     } else {
         store
             .selected_identity(root, session)?
@@ -3802,25 +3954,44 @@ async fn voice_start(
     update_only: bool,
 ) -> Result<(), String> {
     let images = prepare_voice_images(images, attachments::MAX_IMAGES).await?;
-    if !update_only {
-        let prior_capture = {
-            let mut inner = shared.lock();
-            inner.sessions.allow_work()?;
-            check_scope(&inner, &workspace_root, &expect_session)
-                .map_err(|error| error.to_string())?;
-            if collab::is_active(&inner) || inner.sessions.tabs().active().transitioning() {
-                None
-            } else {
-                collab::wake::yield_capture_locked(&mut inner, &workspace_root)?
+    let prior_capture = if update_only {
+        None
+    } else {
+        let mut inner = shared.lock();
+        inner.sessions.allow_work()?;
+        check_scope(&inner, &workspace_root, &expect_session).map_err(|error| error.to_string())?;
+        if collab::is_active(&inner) || inner.sessions.tabs().active().transitioning() {
+            None
+        } else {
+            collab::wake::yield_to_chat_locked(&mut inner, &workspace_root)?
+        }
+    };
+    let yielded = if let Some((handoff, reply)) = prior_capture {
+        Some((
+            handoff,
+            rpc_reply(reply, Some(Duration::from_secs(5))).await,
+        ))
+    } else {
+        None
+    };
+    let mut inner = shared.lock();
+    if let Some((handoff, released)) = yielded {
+        let resume = handoff.finish(&mut inner, &workspace_root);
+        collab::wake::confirm_release(released)?;
+        if resume {
+            // Queue standby before dropping the lock. The normal voice session takes the
+            // microphone first; Companion's observer waits until that session ends.
+            if let Err(error) = collab::wake::arm_locked(&shared, &mut inner, &workspace_root) {
+                inner.sessions.tabs_mut().active_mut().model.toast = Some(error);
             }
-        };
-        if let Some(reply) = prior_capture {
-            rpc_reply(reply, Some(Duration::from_secs(5))).await?;
+            shared.poke();
         }
     }
-    let mut inner = shared.lock();
     inner.sessions.allow_work()?;
     check_scope(&inner, &workspace_root, &expect_session).map_err(|error| error.to_string())?;
+    if !update_only {
+        privacy::allow_capture(&shared)?;
+    }
     inner.last_ui_focus = ui_focus.clone();
     let identity_id = session_identity(
         &identities,
@@ -4684,6 +4855,8 @@ fn run_app(
             collab::collab_set_autonomy,
             collab::collab_research,
             collab::board_actions::collab_manage,
+            collab::island::voice_island_subscribe,
+            collab::island::voice_island_action,
             collab::web::collab_widget_subscribe,
             collab::web::collab_widget_chat_change,
             collab::web::collab_widget_image,
@@ -4789,6 +4962,7 @@ fn run_app(
             doctor_report,
             doctor_fix,
             voice_setup,
+            list_microphones,
             auth_accounts,
             cli_link_status,
             cli_link_set,
@@ -4830,6 +5004,8 @@ fn run_app(
             voice_cancel,
             voice_mute,
             voice_stop,
+            privacy::capture_paused,
+            privacy::set_capture_paused,
             read_aloud,
             refresh_sessions,
             search_transcripts,
@@ -4956,6 +5132,8 @@ fn run_app(
                 .map(|dir| dir.join("background-schedules.json"));
             app.manage(Shared {
                 inner: Mutex::new(Inner {
+                    capture_paused: false,
+                    island: Default::default(),
                     sessions: SessionHost::default(),
                     recents,
                     entry_views: EntryViews::default(),
@@ -4983,6 +5161,7 @@ fn run_app(
                 git_syncs: Default::default(),
             });
             app.manage(Browser::default());
+            collab::wake::watch_identities(app.handle());
             // Saved schedules run in the background while their project is open (`scheduler`).
             let events = app.handle().clone();
             app.manage(crate::scheduler::Scheduler::new(
@@ -5059,6 +5238,9 @@ fn run_app(
             }
             if let Err(error) = collab::web::install(app) {
                 eprintln!("Could not initialize the Companion widget: {error}");
+            }
+            if let Err(error) = collab::island::install(app) {
+                eprintln!("Could not initialize the voice island: {error}");
             }
             webview.show()?;
             Ok(())

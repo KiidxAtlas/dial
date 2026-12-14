@@ -67,7 +67,7 @@ enum Event {
     },
     Notice(String),
     Cost(f64),
-    Done(String, Value),
+    Done(String, crate::runtime::Body, Value),
 }
 struct JobState {
     body: crate::runtime::Body,
@@ -557,7 +557,11 @@ impl Drop for WorkerExit {
         self.outputs.finish(&self.id, false);
         settle_result(&self.control.body, &value);
         self.control.finished.store(true, Ordering::SeqCst);
-        let _ = self.tx.send(Event::Done(self.id.clone(), value));
+        let _ = self.tx.send(Event::Done(
+            self.id.clone(),
+            self.control.body.clone(),
+            value,
+        ));
         crate::platform::wake::signal();
     }
 }
@@ -1827,7 +1831,7 @@ impl LiveTasks {
                 drop(_lease);
                 exit.reported = true;
                 control.finished.store(true, Ordering::SeqCst);
-                let _ = tx.send(Event::Done(done_id, value));
+                let _ = tx.send(Event::Done(done_id, control.body.clone(), value));
                 crate::platform::wake::signal();
             });
             if is_collaborating {
@@ -1881,6 +1885,9 @@ impl LiveTasks {
                     continue;
                 }
             };
+            // Resume reuses the public id. The previous report remains in its runtime node,
+            // but must not be delivered (or acknowledged) as the new execution's result.
+            self.completed.retain(|report| report["id"] != id);
             self.jobs.insert(
                 id.clone(),
                 JobState {
@@ -2046,7 +2053,12 @@ impl LiveTasks {
                 }
                 Event::Notice(text) => ui.background_notice(&text),
                 Event::Cost(value) => *cost = Some(cost.unwrap_or(0.0) + value),
-                Event::Done(id, value) => {
+                Event::Done(id, body, value) => {
+                    // Resume can join a finished thread before its Done is pumped. Check the
+                    // exact body before removing a registry entry, settling or joining anything.
+                    if !self.jobs.get(&id).is_some_and(|job| job.body.same(&body)) {
+                        continue;
+                    }
                     if self.outputs.status(&id).is_null() {
                         self.registry
                             .lock()

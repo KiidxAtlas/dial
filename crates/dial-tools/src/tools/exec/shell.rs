@@ -78,21 +78,19 @@ fn working_directory(
 /// holds data SQLite would discard (an invalid header or checksum chain, or an uncommitted
 /// tail). Such an open checkpoints, truncates or deletes the WAL, destroying the only copy of
 /// those bytes, so the refusal comes before the command runs. `-readonly`, `mode=ro` and
-/// `immutable=1` opens, databases whose WAL SQLite would apply in full, and opens after an
-/// earlier step of the same command names the WAL (replacing or backing it up first) are left
-/// alone.
-fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<String> {
+/// `immutable=1` opens and intentional WAL replacement are not rewritten. A
+/// mention or listing of the log is not evidence of a backup.
+fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<(PathBuf, String)> {
     use std::io::Read as _;
     if !command.contains("sqlite3") {
         return None;
     }
     let (cwd, script) = working_directory(ws, args, command).ok()?;
-    let heads = crate::tools::exec::bash_interceptor::pipeline_heads(&script);
-    for (index, (head, _)) in heads.iter().enumerate() {
-        let words: Vec<&str> = head
-            .split_whitespace()
-            .map(|word| word.trim_matches(['\'', '"']))
-            .collect();
+    let segments = super::bash_interceptor::extract_flat_shell_command_segments(&script);
+    for (index, segment) in segments.iter().enumerate() {
+        let Some(words) = shlex::split(&segment.text) else {
+            continue;
+        };
         let Some(at) = words.iter().position(|word| !word.contains('=')) else {
             continue;
         };
@@ -100,59 +98,79 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<Strin
             continue;
         }
         let operands = &words[at + 1..];
-        let read_only = |word: &&str| {
-            matches!(*word, "-readonly" | "--readonly")
-                || word.contains("mode=ro")
-                || word.contains("immutable=1")
-        };
-        if operands.iter().any(read_only) {
-            continue;
-        }
-        for operand in operands.iter().filter(|word| !word.starts_with('-')) {
-            let operand = operand.strip_prefix("file:").unwrap_or(operand);
-            let database = operand.split('?').next().unwrap_or(operand);
+        let mut args = operands.iter().map(String::as_str);
+        while let Some(operand) = args.next() {
+            match operand {
+                "-readonly" | "--readonly" => break,
+                "-cmd" | "-init" | "-separator" | "-newline" | "-nullvalue" | "-vfs" => {
+                    args.next();
+                    continue;
+                }
+                option if option.starts_with('-') => continue,
+                _ => (),
+            }
+            // Only URI options on the database operand count, not SQL literals.
+            let database = if let Some(uri) = operand.strip_prefix("file:") {
+                let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+                if query
+                    .split('&')
+                    .any(|p| matches!(p, "mode=ro" | "immutable=1"))
+                {
+                    break;
+                }
+                path
+            } else {
+                operand
+            };
             if database.is_empty() {
                 continue;
             }
             let wal_name = format!("{database}-wal");
-            let handled_earlier = heads[..index].iter().any(|(earlier, _)| {
-                earlier.split_whitespace().any(|word| {
-                    word.trim_matches(['\'', '"'])
-                        .trim_end_matches('/')
-                        .ends_with(&wal_name)
-                })
+            let handled_earlier = segments[..index].last().is_some_and(|previous| {
+                let Some(words) = shlex::split(&previous.text) else {
+                    return false;
+                };
+                matches!(words.as_slice(), [op, _, dest] if matches!(op.as_str(), "cp" | "mv")
+                    && cwd.join(dest) == cwd.join(&wal_name))
+                    && script
+                        .strip_prefix(&previous.text)
+                        .is_some_and(|rest| rest.trim_start().starts_with("&&"))
             });
             if handled_earlier {
-                continue;
+                break;
             }
             let Some(wal_path) = cwd
                 .join(&wal_name)
                 .to_str()
                 .and_then(|path| ws.resolve_read(path).ok())
             else {
-                continue;
+                break;
             };
             let mut bytes = Vec::new();
-            let Ok(file) = std::fs::File::open(&wal_path) else {
-                continue;
+            if !wal_path.is_file() {
+                break;
+            }
+            let Ok(file) = crate::tools::edit::edit_transaction::open_read(ws, &wal_path) else {
+                return Some((wal_path, "Blocked before running: cannot safely inspect the SQLite WAL. Preserve the originals; use a closed offline export.".into()));
             };
-            if file.take(64 * 1024 * 1024).read_to_end(&mut bytes).is_err() {
-                continue;
+            const LIMIT: u64 = 64 * 1024 * 1024;
+            if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
+                return Some((wal_path, "Blocked before running: SQLite WAL unreadable or over 64 MiB; preserve the originals and use a closed offline export.".into()));
             }
             let Some((report, hint)) = crate::tools::fs::binary::wal_discard_report(&bytes) else {
-                continue;
+                break;
             };
             let summary = report.lines().next().unwrap_or_default();
             let summary = summary.split(". ").next().unwrap_or(summary);
             let mut message = format!(
-                "Blocked before running: `{wal_name}` ({} bytes) holds data SQLite would discard ({summary}). This read-write `sqlite3` open would checkpoint, truncate or delete it, and the bytes could not be recovered afterwards. Inspect without changing anything: `read {database}` (schema, rows and WAL status) or `read {wal_name}:bytes=0+64`; query with `sqlite3 -readonly` or a `file:{database}?mode=ro` URI. Repair the WAL before a writable open, or move it aside first if it should really be discarded.",
+                "Blocked before running: `{wal_name}` ({} bytes) holds data SQLite would discard ({summary}). A writable open can destroy it. Use `read {database}` for schema and WAL status or `read {wal_name}:bytes=0+64`. Preserve originals; use `sqlite3 -readonly` on a consistent disposable copy with matching sidecars. Invalid frames may be ignored; immutable mode skips WAL.",
                 bytes.len()
             );
             if let Some(hint) = hint {
                 message.push('\n');
                 message.push_str(&hint);
             }
-            return Some(message);
+            return Some((wal_path, message));
         }
     }
     None
@@ -181,7 +199,7 @@ pub const BG_LOAD_HINT: &str = " If needed, use `tools` action=load names:[\"bg\
 /// Helper languages the session prompt reports, each with the program names that provide it.
 const SHELL_INTERPRETERS: &[(&str, &[&str])] = &[
     ("python3", &["python3"]),
-    ("node", &["node", "bun", "deno"]),
+    ("node", &["node", "nodejs"]),
     ("perl", &["perl"]),
     ("ruby", &["ruby"]),
     ("C compiler", &["cc", "gcc", "clang"]),
@@ -231,11 +249,22 @@ fn interpreter_guidance_for(ws: &Workspace, path: Option<&std::ffi::OsStr>) -> S
             None => missing.push(*language),
         }
     }
+    if missing.contains(&"node") {
+        for program in ["bun", "deno"] {
+            if found(program) {
+                available.push(format!("{program} (not Node)"));
+            }
+        }
+    }
     // A bare `python` is not evidence of Python 3 (it may be Python 2 or a different interpreter),
     // so it is advertised as an unverified launcher and never as `python3`.
     let bare_python = !found("python3") && found("python");
     if bare_python {
-        available.push("python (unverified version; no python3 launcher)".to_owned());
+        available.push(if missing.contains(&"python3") {
+            "python (unverified version; no python3 launcher)".to_owned()
+        } else {
+            "python (unverified version)".to_owned()
+        });
     }
     let validation = if missing.contains(&"python3") {
         " No python3 launcher resolves on the shell PATH. For Python-specific behavior, use Python Eval if offered; a different engine is only partial evidence."
@@ -849,20 +878,30 @@ fn failure_source_pointer(cwd: &Path, text: &str) -> Option<Value> {
     )
 }
 
-/// Recognize a failed scratch write, not an arbitrary mention of `/tmp` and an errno. The
-/// caller supplies only bounded captured output (inline preview or the full output filter budget).
-fn scratch_write_hint(workspace: &Path, output: &str) -> Option<&'static str> {
-    if !cfg!(unix) {
+/// Recognize a scratch path in an actual diagnostic, not just `/tmp` and an errno.
+/// A two-operand transfer error does not prove which operand failed. Advice only.
+pub fn scratch_write_hint(workspace: &Path, output: &str) -> Option<&'static str> {
+    scratch_obstacle(workspace, output).map(|_| "[scratch: for temporary output, use \"$TMPDIR\" (Python: os.environ['TMPDIR']) instead of hard-coding /tmp. Check both source and destination parent before retrying a transfer.]")
+}
+
+/// Keep operation, source (when present), destination parent and OS error.
+/// A changed basename alone does not establish a different scratch root.
+pub fn scratch_obstacle(workspace: &Path, output: &str) -> Option<String> {
+    if !cfg!(unix) || !output.contains("/tmp") {
         return None; // Windows launches set TEMP/TMP, not Dial's Unix TMPDIR.
     }
     static WRITE_DIAGNOSTIC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"^(?:\S*/)?(?:mkdir: (?:cannot create directory )?",
+            r"^(?:(?:\S*/)?(?:mkdir: (?:cannot create directory )?",
             r"|mktemp: (?:(?:cannot|failed to) create (?:file |directory )?(?:via template )?)?",
             r"|touch: (?:cannot touch )?|tee: ",
-            r"|(?:cp|mv|install): cannot create (?:regular file |directory )?)",
+            r"|(?:cp|mv|install): cannot create (?:regular file |directory )?",
+            r"|(?:cp|mv): .+ -> )",
             r#"['"‘]?(?P<path>/(?:private/)?tmp(?:/[^:'"’\r\n]*)?)['"’]?: "#,
-            r"(?:Read-only file system|Permission denied|Operation not permitted)(?: \(os error [0-9]+\))?$",
+            r"(?:Read-only file system|Permission denied|Operation not permitted|No such file or directory)(?: \(os error [0-9]+\))?",
+            r"|(?:FileNotFoundError|PermissionError|OSError): \[Errno (?:1|2|13|30)\] ",
+            r"(?:No such file or directory|Read-only file system|Permission denied|Operation not permitted): ",
+            r#"['"](?P<python>/(?:private/)?tmp(?:/[^'"\r\n]*)?)['"])$"#,
         ))
         .expect("valid scratch write diagnostic pattern")
     });
@@ -878,12 +917,26 @@ fn scratch_write_hint(workspace: &Path, output: &str) -> Option<&'static str> {
         .lines()
         .filter(|line| line.len() <= 4096)
         .filter_map(|line| WRITE_DIAGNOSTIC.captures(line.trim()))
-        .filter_map(|diagnostic| tmp_relative(Path::new(diagnostic.name("path")?.as_str())))
-        .any(|path| {
-            !path.components().any(|part| part == std::path::Component::ParentDir)
-                && !workspace.is_some_and(|root| path.starts_with(root))
+        .find_map(|diagnostic| {
+            let target = diagnostic
+                .name("path")
+                .or_else(|| diagnostic.name("python"))?;
+            let path = tmp_relative(Path::new(target.as_str()))?;
+            if path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+                || workspace.is_some_and(|root| path.starts_with(root))
+            {
+                return None;
+            }
+            let line = diagnostic.get(0)?.as_str();
+            Some(format!(
+                "{}\0{}\0{}",
+                &line[..target.start()],
+                path.parent().unwrap_or(path).display(),
+                &line[target.end()..]
+            ))
         })
-        .then_some("[scratch: for temporary output, use \"$TMPDIR\" instead of hard-coding /tmp; Dial sets it to the workspace scratch directory at launch.]")
 }
 
 fn output_integrity(
@@ -1305,8 +1358,11 @@ fn with_bash_interceptor(
     if command.len() > MAX_COMMAND {
         return Err(format!("command is longer than {MAX_COMMAND} bytes"));
     }
-    if let Some(message) = sqlite_wal_guard(ws, args, command) {
-        return Ok(ToolOutput::err(message).with_effects(crate::runtime::execution::Effects::None));
+    if let Some((path, message)) = sqlite_wal_guard(ws, args, command) {
+        let mut output =
+            ToolOutput::err(message).with_effects(crate::runtime::execution::Effects::None);
+        output.execution.preflight_input = Some(path);
+        return Ok(output);
     }
     use crate::tools::exec::bash_interceptor::{self, Verdict};
     let is_check = args.get("check").and_then(Value::as_bool).unwrap_or(false);

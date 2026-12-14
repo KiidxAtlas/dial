@@ -49,7 +49,7 @@ const contents = computed(() =>
 );
 const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.occurrence : undefined);
 /** Calls Dial requested together in one model response: each member but the last draws the
- *  green line down to the next one's dot, so a batch reads as one connected group. */
+ *  line down to the next one's dot. Membership is independent of outcome. */
 const batched = computed(() => {
   const items = props.run.items;
   const batchOf = (i: number) => { const e = items[i]?.entry; return e?.kind === "tool" ? e.batch : undefined; };
@@ -91,6 +91,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
       <span class="status" aria-hidden="true">
         <span v-if="activity.running" class="spinner" />
         <Icon v-else-if="tone === 'succeeded'" name="check" :size="12" />
+        <Icon v-else-if="tone === 'mixed'" name="cross" :size="12" />
         <span v-else class="dot" />
       </span>
       <span class="summary" aria-live="polite" :title="summary">{{ headline }}</span>
@@ -111,7 +112,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         <span class="failed" :style="{ width: pct(counts.failed, counts.total) }" />
       </span>
       <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
-      <span v-if="activity.running && counts" class="current truncate" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
+      <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
       <span v-else-if="activity.running" class="current truncate">{{ activity.current.progress || activity.current.target }}</span>
       <span v-if="activity.unknown || outcomes.length" class="outcomes">
         <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
@@ -137,7 +138,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
             :class="{ 'current-match': match === item.index, batched: inBatch(i), 'batch-link': batched.has(i) }"
             :data-entry="item.index"
           >
-            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
             <ReceivedRow
               v-else-if="item.entry.kind === 'received'"
               :entry="item.entry"
@@ -162,9 +163,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .run {
   --tone: var(--success);
 }
-.run.mixed { --tone: var(--warning); }
+.run.mixed { --tone: var(--danger); }
 .run.unknown { --tone: var(--text-faint); }
-.run.running { --tone: var(--text-muted); }
+.run.running { --tone: var(--accent); }
 .line {
   display: flex;
   align-items: center;
@@ -178,7 +179,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   text-align: left;
   transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
 }
-.line:hover { background: var(--hover); color: var(--text); }
+.run.open > .line { background: color-mix(in srgb, var(--hover) 70%, transparent); }
+.run.mixed > .line { background: color-mix(in srgb, var(--danger) 6%, transparent); }
+.run > .line:hover { background: var(--hover); color: var(--text); }
 .line:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .status {
   display: grid;
@@ -227,7 +230,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 }
 .pip.failed { background: var(--danger); }
 .pip.unknown { background: none; box-shadow: inset 0 0 0 1px var(--text-faint); }
-.pip.running { background: var(--text-muted); animation: pop var(--dur-slow) var(--ease) both, pulse 1s ease-in-out infinite; }
+.pip.running { background: var(--accent); }
 .more { font-size: var(--text-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 @keyframes pop { from { transform: scale(0); opacity: 0; } }
 .outcomes { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
@@ -243,10 +246,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   font-variant-numeric: tabular-nums;
 }
 .badge.failed {
-  padding: 0 5px;
-  line-height: 16px;
-  color: color-mix(in srgb, var(--danger) 85%, var(--text-muted));
+  color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
+  font-weight: 600;
 }
 .badge.passed {
   color: var(--success);
@@ -257,7 +259,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   min-width: 0;
   font-size: var(--text-sm);
   color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
+.current.failing { color: var(--danger); }
 /* A call that reports "8 of 12" gets a bar in place of the pips. */
 .meter {
   flex: none;
@@ -271,13 +275,13 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   display: block;
   height: 100%;
   background: var(--text-muted);
-  transition: width 300ms var(--ease);
+  transition: width var(--dur-base) var(--ease);
 }
 .meter.results { display: flex; }
 .meter.results span { flex: none; }
 .meter .passed { background: var(--success); }
 .meter .failed { background: var(--danger); }
-.current b { font-weight: 600; color: var(--text-muted); }
+.meter:not(.results) span { background: var(--accent); }
 .chevron {
   flex: none;
   color: var(--text-faint);
@@ -310,7 +314,8 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   padding: var(--space-xs) 0 var(--space-xxs) var(--space-md-lg);
   border-left: 1px solid var(--border-strong);
 }
-/* A batch: one solid green line through the dots of calls requested together. The dot sits
+.run.running .calls { border-left-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+/* Batches join dots with a neutral line until the run succeeds. The dot sits
    8px in (head margin -8px, padding 8px, half the 16px status) and is centered in the head's
    first line (4px padding, then the taller of the status and one label line); the line runs
    from this dot to the next call's dot, past the 4px gap between calls. */
@@ -324,10 +329,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   font-size: var(--text-ui);
   width: 2px;
   height: calc(100% + 4px);
-  background: var(--success);
+  background: var(--border-strong);
   border-radius: 1px;
   pointer-events: none;
 }
+.run.succeeded .batch-link::before { background: var(--success); }
 .note {
   margin: 0;
   padding: var(--space-xxs) 0;
@@ -354,10 +360,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .expand-enter-active, .expand-leave-active {
-  transition: grid-template-rows var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
+  transition: grid-template-rows var(--dur-slow) var(--ease-in-out), opacity var(--dur-base) var(--ease);
 }
 .expand-enter-from, .expand-leave-to { grid-template-rows: 0fr; opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
+  .status .spinner { animation: none; }
   .pip, .previews { animation: none; }
   .expand-enter-active, .expand-leave-active { transition: none; }
 }

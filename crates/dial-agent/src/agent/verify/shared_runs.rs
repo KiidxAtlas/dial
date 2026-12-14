@@ -48,7 +48,9 @@ pub(in crate::agent) fn shell_tree(workspace: &Workspace, call: &ToolCall) -> Op
     (call.name == "bash").then_some(())?;
     tree_fingerprint(
         workspace.root(),
-        call.arguments["command"].as_str().unwrap_or_default(),
+        // Recovery already keys by normalized arguments. Raw quoting differences
+        // must not look like changes to the checkout. Shared runs still bind argv.
+        "",
         call.arguments["cwd"].as_str().unwrap_or_default(),
     )
 }

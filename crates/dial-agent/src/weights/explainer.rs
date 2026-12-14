@@ -72,6 +72,7 @@ pub fn choices(config: &Config) -> Vec<Choice> {
         });
         let not_chat = [
             crate::config::laya::PROVIDER,
+            crate::config::omni::PROVIDER,
             crate::judgment::typesafe::PROVIDER,
         ]
         .contains(&selection.provider.as_str());

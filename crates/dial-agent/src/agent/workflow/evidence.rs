@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 mod arguments;
 mod duplicates;
 pub(in crate::agent) use arguments::project_arguments;
-pub(in crate::agent) use duplicates::project_duplicates;
 /// Provider-neutral wire estimate, never billed usage. Include structured text, tool calls,
 /// native replay and images just as request sizing does; metadata is not model context.
 pub(in crate::agent) fn estimate(message: &Value) -> usize {
@@ -22,7 +21,7 @@ pub struct Supersession {
     arguments: HashMap<String, Value>,
     argument_boundary: u64,
     seen_results: HashSet<String>,
-    duplicates: HashMap<String, String>,
+    duplicates: HashMap<String, duplicates::Projection>,
 }
 
 impl Supersession {
@@ -63,6 +62,11 @@ impl Policy {
     }
 }
 
+#[cfg(test)]
+pub(in crate::agent) fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy) {
+    project_request(messages, memo, policy, false);
+}
+
 /// Build the model-facing view of the session without touching the stored evidence:
 ///  * a user message's persisted `dial_recall` is folded into that same message, ahead of the user's text, so the
 ///    notes recalled for a turn stay byte-identical on every later request instead of being inserted before the
@@ -73,7 +77,13 @@ impl Policy {
 ///    read buried under a long warm suffix would force that whole suffix to be prefilled again for little saving.
 ///    Mutations and unresolved errors stay verbatim. Resolved read-only failures keep their identity,
 ///    outcome and original artifact pointer; placeholders never change once written.
-pub fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy) {
+pub(in crate::agent) fn project_request(
+    messages: &mut [Value],
+    memo: &mut Supersession,
+    policy: &Policy,
+    fold_repeats: bool,
+) {
+    duplicates::project_duplicates(messages, memo, fold_repeats);
     let Policy {
         warm_tokens,
         pressure,
@@ -82,8 +92,11 @@ pub fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy)
     } = *policy;
     for message in messages.iter_mut() {
         // Reapply frozen duplicate pointers even if efficiency settings or model routing changed.
-        if let Some(pointer) = memo.duplicates.get(&result_id(message)) {
-            message["content"] = json!(pointer);
+        if let Some(pointer) = message["tool_call_id"]
+            .as_str()
+            .and_then(|id| memo.duplicates.get(id))
+        {
+            message["content"] = json!(pointer.text);
         }
         let Some(recall) = message
             .as_object_mut()
@@ -100,6 +113,21 @@ pub fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy)
             Value::Array(parts) => parts.insert(0, json!({"type":"text","text":recall})),
             other => *other = json!(recall),
         }
+    }
+    // A preserved prefix cannot admit new replacements. Avoid estimating every message,
+    // parsing calls and serializing observation bodies when there is also nothing frozen
+    // to reapply (duplicate pointers and recall were already handled above).
+    if !pressure
+        && warm_tokens == 0
+        && !supersede_reads
+        && memo.replaced.is_empty()
+        && memo.pruned.is_empty()
+        && memo.resolved.is_empty()
+    {
+        for message in messages {
+            crate::llm::messages::canonicalize(message);
+        }
+        return;
     }
     // Only exact duplicates of explicitly tagged harness notices are projected.
     let mut reminders = HashSet::new();
@@ -126,10 +154,20 @@ pub fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy)
     }
     let calls = observation_calls(messages);
     condense_resolved_failures(messages, memo, policy, &suffix, &calls);
+    // Keep a visible explanation for every pointer. Pruning its anchor in this same
+    // pass would orphan the delta now and expand the cached prefix on the next request.
+    let anchors: HashSet<_> = messages
+        .iter()
+        .filter_map(|message| {
+            let id = message["tool_call_id"].as_str()?;
+            Some(memo.duplicates.get(id)?.anchor.clone())
+        })
+        .collect();
     let mut latest: HashSet<String> = HashSet::new();
     let mut stale = vec![false; messages.len()];
     for i in (0..messages.len()).rev() {
-        if memo.duplicates.contains_key(&result_id(&messages[i])) {
+        let id = result_id(&messages[i]);
+        if memo.duplicates.contains_key(&id) || anchors.contains(&id) {
             continue;
         }
         // Failed or unknown-effect results neither supersede earlier success nor lose diagnostics.
@@ -144,7 +182,6 @@ pub fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy)
             continue;
         }
         stale[i] = true;
-        let id = result_id(&messages[i]);
         // A result already dropped for space keeps that one placeholder; rewriting it would change cached text.
         if memo.pruned.contains(&id) {
             continue;
@@ -184,7 +221,7 @@ pub fn project(messages: &mut [Value], memo: &mut Supersession, policy: &Policy)
             object.remove("dial_images");
         }
     }
-    prune(messages, memo, &suffix, &stale, policy, &calls);
+    prune(messages, memo, &suffix, &stale, policy, &calls, &anchors);
     for message in messages {
         crate::llm::messages::canonicalize(message);
     }
@@ -422,6 +459,7 @@ fn prune(
     stale: &[bool],
     policy: &Policy,
     calls: &HashMap<String, Value>,
+    anchors: &HashSet<String>,
 ) {
     let Policy {
         pressure,
@@ -430,7 +468,10 @@ fn prune(
         ..
     } = *policy;
     let fresh = |i: usize, message: &Value| {
-        pressure && estimate(message) >= PRUNE_MIN_TOKENS && suffix[i] > protect_tokens
+        pressure
+            && estimate(message) >= PRUNE_MIN_TOKENS
+            && suffix[i] > protect_tokens
+            && !anchors.contains(&result_id(message))
     };
     // Gross size is not savings: only the reduction from the real replacement counts toward the batch.
     let batch: usize = messages

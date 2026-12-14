@@ -219,6 +219,34 @@ fn overlay(command: &str) -> String {
 }
 
 #[test]
+fn same_shape_wrong_value_fails_the_attached_check_not_the_write() {
+    for (amount, expected) in [(35, "passed"), (12, "code_failed")] {
+        with_agent(OVERLAY, |agent| {
+            let out = dispatch_mutation(
+                agent,
+                "write",
+                with_acceptance(
+                    json!({"path":"invoice.csv", "content":format!("total\n{amount}\n")}),
+                    "invoice",
+                    "test \"$(tail -1 invoice.csv)\" = \"$((5 * 7))\" || { echo 'AssertionError: wrong total'; exit 1; }",
+                ),
+            );
+            assert!(!out.is_error, "{}", out.text);
+            let file = &out.data.as_ref().unwrap()["files"][0];
+            assert_eq!(file["saved_structure"]["valid"], true);
+            assert_eq!(file["saved_structure"]["scope"], "structure_only");
+            let verify = post_mutation_verify(&out).expect("attached result");
+            assert_eq!(
+                verify["data"]["results"][0]["status"], expected,
+                "{}",
+                out.text
+            );
+            assert_eq!(agent.step_checks.mutations, 1);
+        });
+    }
+}
+
+#[test]
 fn verified_mutations_check_the_committed_bytes_and_preserve_separate_outcomes() {
     for tool in ["edit", "write"] {
         for (command, status) in [

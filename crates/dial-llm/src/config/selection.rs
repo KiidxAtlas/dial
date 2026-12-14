@@ -23,12 +23,15 @@ pub fn protocol(
 pub const TYPESAFE_JUDGE_PROVIDER: &str = "typesafe";
 
 /// Whether selection must acquire chat/embedding weights before publishing settings.
-/// Laya loads its own typed checkpoint; its judge id `decision` is not a repository. TypeSafe is hosted.
+/// Dedicated decision services do not load weights through Dial's chat runtime.
 pub fn requires_local_preparation(config: &Config, selection: &ModelSelection) -> bool {
     config.selection_endpoint(selection).is_none()
         && !matches!(
             selection.provider.as_str(),
-            crate::llm::apple::PROVIDER | super::laya::PROVIDER | TYPESAFE_JUDGE_PROVIDER
+            crate::llm::apple::PROVIDER
+                | super::laya::PROVIDER
+                | super::omni::PROVIDER
+                | TYPESAFE_JUDGE_PROVIDER
         )
 }
 
@@ -38,6 +41,18 @@ mod tests;
 /// The settings writes that make `selection` the model for `role` (`main` or a helper role).
 pub fn changes(config: &Config, selection: &ModelSelection, role: &str) -> Result<Vec<Change>> {
     ensure!(!selection.model.trim().is_empty(), "a model id is required");
+    if selection.provider == super::omni::PROVIDER {
+        ensure!(
+            role == "decision" && selection.model == super::omni::MODEL,
+            "Omni is available only as the {} decision model",
+            super::omni::MODEL
+        );
+        // Replace the entire chat route, including any old credentials.
+        return Ok(vec![Change::Set {
+            path: "model_roles.decision".into(),
+            value: toml::Value::try_from(selection)?,
+        }]);
+    }
     let mut changes = Vec::new();
     let set = |path: String, value: toml::Value| Change::Set { path, value };
     let protocol = protocol(config, selection);

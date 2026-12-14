@@ -401,8 +401,8 @@ Worker outcome payloads carry the shared `runtime::Phase` rather than a separate
 Busy-input routing acknowledges independent work only after confirming worker startup. If startup fails before a worker launches, explicitly independent input is deferred until after the active turn; automatically split input falls back to steering. A worker that actually started is never replayed through that fallback.
 
 Automatic busy-input decisions run at the next safe model-request/tool boundary, not concurrently
-with an unfinished foreground inference. They use the `decision` role when assigned (including typed
-Laya decisions), otherwise `small` or the current model. Classification has a three-second total
+with an unfinished foreground inference. They use the [decision role](model-routing.md#unified-decision-role)
+when assigned (chat or Omni), otherwise `small` or the current model. Classification has a three-second total
 budget (or the shorter worker timeout), including retries. A busy provider slot, timeout, malformed
 answer or unavailable decision service falls back to steering with the exact user message; it does
 not interrupt the turn or silently lose the request. The UI and existing worker approvals remain

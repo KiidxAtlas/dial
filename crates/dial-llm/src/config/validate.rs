@@ -391,6 +391,11 @@ impl Config {
                 .contains(&self.replay.seconds),
             "replay.seconds must be 10..600"
         );
+        ensure!(
+            (crate::config::replay::MIN_FPS..=crate::config::replay::MAX_FPS)
+                .contains(&self.replay.fps),
+            "replay.fps must be 1..10"
+        );
         Ok(())
     }
 
@@ -439,6 +444,17 @@ impl Config {
     }
 
     fn validate_model_roles(&self) -> Result<()> {
+        ensure!(
+            self.selection().provider != super::omni::PROVIDER
+                && self
+                    .vision
+                    .grounding
+                    .iter()
+                    .chain(self.vision.image_embedding.iter())
+                    .chain(self.plan_model.iter())
+                    .all(|s| s.provider != super::omni::PROVIDER),
+            "Omni is only available for the decision role"
+        );
         let assignable: Vec<&str> = crate::llm::model_config::ROLES
             .iter()
             .map(|(name, _)| *name)
@@ -455,11 +471,14 @@ impl Config {
                 "model role {role} has no model"
             );
             ensure!(
-                role != "decision"
-                    || selection.provider != crate::config::laya::PROVIDER
-                    || selection.model == crate::config::laya::JUDGE_MODEL,
-                "a Laya decision uses laya.checkpoint; set model_roles.decision.model = {:?} and configure laya.checkpoint separately",
-                crate::config::laya::JUDGE_MODEL
+                selection.provider != super::omni::PROVIDER
+                    || (role == "decision" && selection.model == super::omni::MODEL),
+                "Omni is available only as the {} decision model",
+                super::omni::MODEL
+            );
+            ensure!(
+                selection.provider != crate::config::laya::PROVIDER,
+                "Laya is retired; select omni/d1-omni-2b for the decision role"
             );
             if let Some(level) = selection.thinking.as_deref() {
                 let parsed = crate::config::thinking::parse_thinking(level);

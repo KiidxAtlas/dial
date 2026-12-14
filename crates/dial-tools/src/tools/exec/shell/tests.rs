@@ -2055,6 +2055,30 @@ fn scratch_write_hint_requires_a_diagnostic_for_an_external_tmp_write() {
     for (diagnostic, hint_expected) in [
         ("mkdir: /tmp/scratch-dir: Read-only file system", true),
         (
+            "cp: /project/input.bin -> /tmp/output.bin: No such file or directory",
+            true,
+        ),
+        (
+            "mv: input -> /tmp/worktree/output: Permission denied",
+            false,
+        ),
+        (
+            "cp: /tmp/input -> /project/output: No such file or directory",
+            false,
+        ),
+        (
+            "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/copy'",
+            true,
+        ),
+        (
+            "OSError: [Errno 30] Read-only file system: '/tmp/cache'",
+            true,
+        ),
+        (
+            "PermissionError: [Errno 13] Permission denied: '/tmp/worktree/cache'",
+            false,
+        ),
+        (
             "/usr/bin/mkdir: cannot create directory '/tmp/task output': Permission denied",
             true,
         ),
@@ -2408,6 +2432,28 @@ fn captured_output_never_splits_a_character_at_the_head_cut() {
 }
 
 #[test]
+fn other_javascript_engines_are_not_node_launchers() {
+    let bin = tempfile::tempdir().unwrap();
+    let (_root, ws) = workspace();
+    for name in ["bun", "deno"] {
+        let path = bin
+            .path()
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&path, "").unwrap();
+        crate::platform::fs::set_mode(&path, 0o755).unwrap();
+    }
+    let guidance = interpreter_guidance_for(&ws, Some(bin.path().as_os_str()));
+    assert!(guidance.contains("bun (not Node), deno (not Node)"));
+    assert!(
+        guidance
+            .split_once("not found: ")
+            .unwrap()
+            .1
+            .contains("node")
+    );
+}
+
+#[test]
 fn interpreter_guidance_lists_available_and_missing_helper_languages() {
     let bin = tempfile::tempdir().unwrap();
     let (_root, ws) = workspace();
@@ -2479,6 +2525,29 @@ fn wal_database(dir: &std::path::Path) -> Vec<u8> {
 }
 
 #[test]
+fn failure_evidence_wal_guard_is_not_fooled_by_sql_or_listing() {
+    let (dir, ws) = workspace();
+    let wal = wal_database(dir.path());
+    let damaged: Vec<u8> = wal.iter().map(|byte| byte ^ 19).collect();
+    for path in ["main.db-wal", "with spaces.db-wal"] {
+        fs::write(dir.path().join(path), &damaged).unwrap();
+    }
+    let cases = [
+        "ls main.db-wal; sqlite3 main.db .tables",
+        "sqlite3 main.db \"SELECT 'mode=ro'\"",
+        "sqlite3 'with spaces.db' .schema",
+        "echo .tables | sqlite3 main.db",
+    ];
+    assert_eq!(
+        cases
+            .iter()
+            .filter(|cmd| sqlite_wal_guard(&ws, &json!({}), cmd).is_some())
+            .count(),
+        cases.len()
+    );
+}
+
+#[test]
 fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
     let (dir, ws) = workspace();
     let original = wal_database(dir.path());
@@ -2491,7 +2560,7 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         "cd . && sqlite3 -json main.db \"SELECT * FROM items\"; echo done",
         "ls; LC_ALL=C /usr/bin/sqlite3 file:main.db .tables",
     ] {
-        let message = guard(command).unwrap_or_else(|| panic!("not refused: {command}"));
+        let (_, message) = guard(command).unwrap_or_else(|| panic!("not refused: {command}"));
         assert!(message.contains("`main.db-wal`"), "{message}");
         assert!(message.contains("header NOT valid"), "{message}");
         assert!(message.contains("sqlite3 -readonly"), "{message}");
@@ -2521,6 +2590,10 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         out.is_error && out.text.starts_with("Blocked before running"),
         "{}",
         out.text
+    );
+    assert_eq!(
+        out.execution.preflight_input.as_deref(),
+        Some(ws.root().join("main.db-wal").as_path())
     );
     assert_eq!(fs::read(dir.path().join("main.db-wal")).unwrap(), scrambled);
 

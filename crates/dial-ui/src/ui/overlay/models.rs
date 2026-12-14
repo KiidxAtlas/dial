@@ -303,8 +303,8 @@ pub struct ModelOverlay {
     /// LoRA state of the current main model, which the catalog alone cannot know (admitted adapters).
     main_lora: Lora,
     learning: bool,
-    /// The typed-decision alias, available only with a configured or installed Laya checkpoint.
-    laya_decision: ModelEntry,
+    /// A selectable service, not a claim that the endpoint is running.
+    omni_decision: ModelEntry,
     /// The Get models group: installed local models, downloads and the embedding models.
     downloads: SharedModelDownloads,
     /// Recorded requests, cost and decode speed per stats model name (see `usage_of`).
@@ -319,9 +319,9 @@ fn is_embedding(entry: &ModelEntry) -> bool {
     entry.is_embedding()
 }
 
-/// Laya checkpoints are only for typed decisions; chat and embedding models stay separate.
+/// Dedicated typed services cannot chat or embed.
 fn role_accepts(role: &str, entry: &ModelEntry) -> bool {
-    if entry.selection.provider == crate::config::laya::PROVIDER {
+    if entry.selection.provider == crate::config::omni::PROVIDER {
         return role == "decision";
     }
     match role {
@@ -354,7 +354,7 @@ fn is_image_embedder(entry: &ModelEntry) -> bool {
 fn role_picker_accepts(role: &str, entry: &ModelEntry) -> bool {
     role_accepts(role, entry)
         || (role == "embedding"
-            && entry.selection.provider != crate::config::laya::PROVIDER
+            && entry.selection.provider != crate::config::omni::PROVIDER
             && is_unclassified(entry))
 }
 
@@ -378,15 +378,19 @@ pub fn embedding_candidates(discovery: &Discovery) -> Vec<(ModelEntry, bool)> {
     out
 }
 
-/// Checkpoint readiness is supplied separately from role assignments by the application.
-fn laya_decision_entry(checkpoint: Option<String>) -> ModelEntry {
+fn omni_decision_entry(roles: &[RoleStatus]) -> ModelEntry {
+    use crate::config::omni;
     ModelEntry {
-        selection: ModelSelection::new(crate::config::laya::PROVIDER, "decision"),
-        label: "Laya typed decisions".into(),
-        source: checkpoint
-            .clone()
-            .unwrap_or_else(|| "No installed Laya checkpoint".into()),
-        available: checkpoint.is_some(),
+        selection: roles
+            .iter()
+            .find(|r| r.role == "decision")
+            .and_then(|r| r.assigned.as_ref())
+            .filter(|s| s.provider == omni::PROVIDER)
+            .cloned()
+            .unwrap_or_else(|| ModelSelection::new(omni::PROVIDER, omni::MODEL)),
+        label: "LiquidAI d1-Omni-2B · local decisions".into(),
+        source: "Requires a local llama-server · unverified".into(),
+        available: true,
         metadata: Default::default(),
     }
 }
@@ -651,10 +655,6 @@ fn tool_warning(entry: &ModelEntry) -> Option<&'static str> {
 
 /// Why a model cannot be selected.
 fn refusal(entry: &ModelEntry) -> String {
-    if entry.selection.provider == crate::config::laya::PROVIDER {
-        return "no Laya checkpoint; run `dial laya install --checkpoint PATH` or set laya.checkpoint"
-            .to_owned();
-    }
     let source = entry.source.to_lowercase();
     if entry.is_embedding() && is_local_mlx(entry) {
         "local embedding inference is not managed by Dial; serve it through an embeddings endpoint and assign the embedding role".to_owned()
@@ -678,14 +678,14 @@ fn is_local_mlx(entry: &ModelEntry) -> bool {
     entry.selection.provider == "mlx" && entry.selection.base_url.is_none()
 }
 
-/// Runs on this machine or its network: local checkpoints, Apple's on-device model and the Laya engine
+/// Runs on this machine or its network: local checkpoints, Apple's on-device model and Omni
 /// (no URL), or a server at a loopback, private or `.local` address. Any other host counts as cloud.
 fn is_local(entry: &ModelEntry) -> bool {
     match entry.selection.base_url.as_deref() {
         Some(url) => crate::llm::is_local_url(url),
         None => matches!(
             entry.selection.provider.as_str(),
-            "mlx" | crate::llm::apple::PROVIDER | crate::config::laya::PROVIDER
+            "mlx" | crate::llm::apple::PROVIDER | crate::config::omni::PROVIDER
         ),
     }
 }
@@ -925,7 +925,7 @@ impl ModelOverlay {
             group_hits: Default::default(),
             memory_required: false,
             memory_optional: false,
-            laya_decision: laya_decision_entry(None),
+            omni_decision: omni_decision_entry(&roles),
             discovery,
             roles,
             favorites: Vec::new(),
@@ -1114,7 +1114,7 @@ impl ModelOverlay {
     }
 
     fn all_entries(&self) -> impl Iterator<Item = &ModelEntry> {
-        std::iter::once(&self.laya_decision)
+        std::iter::once(&self.omni_decision)
             .filter(move |_| self.target_role.as_deref() == Some("decision"))
             .chain(
                 self.discovery
@@ -1372,18 +1372,9 @@ impl ModelOverlay {
         self.memory_backend = Some(backend);
     }
 
-    /// Supply the effective configured or installed checkpoint, without inventing a model role.
-    pub fn set_laya_checkpoint(&mut self, checkpoint: Option<String>) {
-        self.laya_decision = laya_decision_entry(checkpoint);
-    }
-
-    pub fn with_laya_checkpoint(mut self, checkpoint: Option<String>) -> Self {
-        self.set_laya_checkpoint(checkpoint);
-        self
-    }
-
     pub fn set_roles(&mut self, roles: Vec<RoleStatus>) {
         let anchor = self.highlighted().map(|e| e.selection.clone());
+        self.omni_decision = omni_decision_entry(&roles);
         self.roles = roles;
         if self.group != Group::Roles {
             let rows = self.rows();
@@ -1819,10 +1810,9 @@ impl ModelOverlay {
                     None => continue,
                 }
             };
-            // Laya leads the decision list (the only list it appears in): it is not a catalog
-            // model and is easy to miss, and without a checkpoint Enter explains how to get one.
+            // Omni leads the decision list because it isn't a chat catalog model.
             let rank = if lead.is_some_and(|m| same_model(m, &entry.selection))
-                || entry.selection.provider == crate::config::laya::PROVIDER
+                || entry.selection.provider == crate::config::omni::PROVIDER
             {
                 0
             } else if self.is_favorite(&entry.selection) {

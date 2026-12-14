@@ -19,6 +19,9 @@ mod tests;
 const MAX_CELL: usize = 2_000;
 
 fn rows(member: Option<&str>) -> Result<(usize, usize), String> {
+    if member == Some("profile") {
+        return Ok((0, table_view::PROFILE_ROWS));
+    }
     table_view::window(member)
 }
 
@@ -34,6 +37,13 @@ pub(super) fn parquet(bytes: &[u8], member: Option<&str>) -> Result<String, Stri
     let (offset, count) = rows(member)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(spool(bytes)?)
         .map_err(|e| format!("invalid Parquet file: {e}"))?;
+    if member == Some("profile") {
+        let reader = builder
+            .with_limit(count)
+            .build()
+            .map_err(|e| e.to_string())?;
+        return profile("Parquet", reader);
+    }
     let metadata = builder.metadata().clone();
     let file = metadata.file_metadata();
     let total = usize::try_from(file.num_rows()).unwrap_or(0);
@@ -86,6 +96,9 @@ pub(super) fn arrow(bytes: &[u8], member: Option<&str>) -> Result<String, String
                 ),
             ),
         };
+    if member == Some("profile") {
+        return profile(label, reader);
+    }
     let schema_ref = reader.schema();
     let batches = reader
         .collect::<Result<Vec<_>, _>>()
@@ -102,6 +115,43 @@ pub(super) fn arrow(bytes: &[u8], member: Option<&str>) -> Result<String, String
         offset,
         total,
     )?;
+    Ok(out)
+}
+
+fn profile(label: &str, reader: impl RecordBatchReader) -> Result<String, String> {
+    let schema = reader.schema();
+    let width = schema.fields().len().min(table_view::PROFILE_COLUMNS);
+    let mut columns: Vec<_> = (0..width).map(|_| table_view::Column::default()).collect();
+    let options = FormatOptions::default();
+    let mut sampled = 0;
+    for batch in reader {
+        let batch = batch.map_err(|e| e.to_string())?;
+        let take = batch.num_rows().min(table_view::PROFILE_ROWS - sampled);
+        for (column, array) in columns.iter_mut().zip(batch.columns()) {
+            let formatter =
+                ArrayFormatter::try_new(array.as_ref(), &options).map_err(|e| e.to_string())?;
+            for row in 0..take {
+                if array.is_null(row) {
+                    column.count("null");
+                } else {
+                    column.lexical(&formatter.value(row).to_string());
+                }
+            }
+        }
+        sampled += take;
+        if sampled == table_view::PROFILE_ROWS {
+            break;
+        }
+    }
+    let mut out = table_view::profile_header(label, sampled);
+    let _ = writeln!(
+        out,
+        "Trimmed display types (not schema); {} fields",
+        schema.fields().len()
+    );
+    for (column, field) in columns.into_iter().zip(schema.fields()) {
+        column.report(&mut out, field.name(), sampled);
+    }
     Ok(out)
 }
 

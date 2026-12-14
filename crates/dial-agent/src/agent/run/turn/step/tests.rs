@@ -475,27 +475,14 @@ fn live_job_diagnostic_reaches_the_model_before_exit_without_consuming_output() 
         let mut turn = agent
             .begin_turn(&mut backend, &[], 5, "Inspect the job", &mut NullUi)
             .unwrap();
-        let absent = prepare(agent, &mut turn, &mut backend, 0);
+        let prepared = prepare(agent, &mut turn, &mut backend, 0);
         assert!(
-            !json!(absent.request.messages)
-                .to_string()
-                .contains("live_job_output")
+            !prepared
+                .request
+                .tools
+                .iter()
+                .any(|tool| tool["function"]["name"] == "bg")
         );
-        let result = agent
-            .prepare_step_request(
-                &mut StepContext {
-                    turn: &mut turn,
-                    engine: &mut crate::agent::run::engine::Engine::default(),
-                    backend: &mut backend,
-                    schemas: &mut vec![bg.schema()],
-                    ui: &mut NullUi,
-                },
-                1,
-            )
-            .unwrap();
-        let ControlFlow::Continue(prepared) = result else {
-            panic!("request must fit")
-        };
         let note = prepared
             .request
             .messages
@@ -508,6 +495,17 @@ fn live_job_diagnostic_reaches_the_model_before_exit_without_consuming_output() 
             "{note}"
         );
         assert!(bg.has_live_work());
+        let next = prepare(agent, &mut turn, &mut backend, 1);
+        assert_eq!(
+            next.request
+                .messages
+                .iter()
+                .filter_map(|m| m["content"].as_str())
+                .filter(|text| text.contains("live_job_output"))
+                .count(),
+            1,
+            "preparing again without a reply does not add a second preview"
+        );
         let read = bg.call(&ctx, &json!({"action":"output","name":"stalled"}));
         assert!(
             read.text.contains("diagnostic </dial-notice>"),

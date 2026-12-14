@@ -94,34 +94,30 @@ struct Args {
 }
 
 fn no_companions(ws: &Workspace, path: &str) -> Result<()> {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let companion = ws
-            .resolve(&format!("{path}{suffix}"))
-            .map_err(anyhow::Error::msg)?;
-        match std::fs::symlink_metadata(companion) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e).context("checking SQLite companions"),
-            Ok(_) => anyhow::bail!(
-                "SQLite companion {suffix} exists; export a closed, checkpointed offline database first"
-            ),
-        }
+    let resolved = ws.resolve_read(path).map_err(anyhow::Error::msg)?;
+    let companions =
+        crate::tools::fs::binary::sqlite_companions(ws, &resolved).map_err(anyhow::Error::msg)?;
+    if let Some((suffix, len)) = companions.first() {
+        anyhow::bail!(
+            "SQLite companion {suffix} exists ({len} bytes); main-only SQL may omit commits. Read the database path for schema and sidecars, or path:TABLE for rows. Use a closed rollback-mode export for SQL; preserve originals."
+        );
     }
     Ok(())
 }
 fn capture(ws: &Workspace, path: &str) -> Result<Vec<u8>> {
     no_companions(ws, path)?;
-    let bytes = source::read(ws, path)?;
+    let bytes = source::read_bounded(ws, path, MAX_DB as u64)?;
     ensure!(
         bytes.len() >= 100 && bytes.len() <= MAX_DB && bytes.starts_with(b"SQLite format 3\0"),
         "expected SQLite database of 100 bytes..=16 MiB"
     );
     ensure!(
         bytes[18] == 1 && bytes[19] == 1,
-        "WAL-mode or unsupported SQLite format; export an offline rollback-mode database"
+        "WAL-mode or unsupported SQLite format; read the database path for schema and sidecars, or path:TABLE for rows. Use a closed rollback-mode export for SQL"
     );
     no_companions(ws, path)?;
     ensure!(
-        bytes == source::read(ws, path)?,
+        bytes == source::read_bounded(ws, path, MAX_DB as u64)?,
         "database changed during capture; use an offline export"
     );
     no_companions(ws, path)?;

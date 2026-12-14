@@ -340,7 +340,8 @@ pub(super) fn cp(io: &mut Io<'_>, args: &[String]) -> i32 {
         }
         let target = target_for(&dest_path, dest_is_dir, source);
         if let Err(e) = copy_path(&src_path, &target, true) {
-            status = report(io, source, &e);
+            // fs::copy and rename report one errno for two operands. Don't blame the source.
+            status = report(io, &format!("{source} -> {}", target.display()), &e);
         }
     }
     status
@@ -384,7 +385,7 @@ pub(super) fn mv(io: &mut Io<'_>, args: &[String]) -> i32 {
     for source in sources {
         let target = target_for(&dest_path, dest_is_dir, source);
         if let Err(e) = move_path(&io.path(source), &target) {
-            status = report(io, source, &e);
+            status = report(io, &format!("{source} -> {}", target.display()), &e);
         }
     }
     status

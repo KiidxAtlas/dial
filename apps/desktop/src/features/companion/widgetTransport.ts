@@ -12,7 +12,8 @@ export type Delegation = {
   goal: string;
   prompt: string;
   sessionId: string | null;
-  state: 'queued' | 'running' | 'needs_approval' | 'needs_answer' | 'stopping' | 'cancelled' | 'done' | 'failed' | 'idle';
+  state: 'queued' | 'running' | 'needs_approval' | 'needs_answer' | 'stopping' | 'cancelled' | 'done' | 'failed' | 'idle' | 'unknown';
+  startedAt?: number | null;
   summary: string | null;
 };
 /** A remembered goal, decision, or note shared with the user. */
@@ -123,11 +124,16 @@ export function asideLine(mind: Mind | null | undefined): string {
   const queued = mind.tasks.find((task) => task.state === 'queued');
   const delegations = mind.delegations ?? [];
   const blocked = delegations.find((d) => d.state === 'needs_approval' || d.state === 'needs_answer');
-  const working = delegations.find((d) => d.state === 'running' || d.state === 'queued');
+  const working = delegations.find((d) => d.state === 'running');
+  const pending = delegations.find((d) => d.state === 'queued');
+  const unknown = delegations.find((d) => d.state === 'unknown');
+  const stalled = delegations.find((d) => d.state === 'idle');
   const waiting = mind.proposals.length;
   const parts = [
     blocked ? `${blocked.state === 'needs_approval' ? 'needs your ok' : 'waiting on you'}: ${blocked.goal}` : '',
-    working ? `working on: ${working.goal}` : '',
+    working ? `${working.startedAt === null ? 'starting' : 'working on'}: ${working.goal}` : pending ? `queued: ${pending.goal}` : '',
+    stalled ? `stalled: ${stalled.goal}` : '',
+    unknown ? `status unknown: ${unknown.goal}` : '',
     running ? `researching: ${running.goal}` : '',
     !running && queued ? (mind.held ? 'research paused' : mind.stepsLeft === 0 ? 'research waiting to resume' : `queued: ${queued.goal}`) : '',
     !running && !queued && mind.findings?.length ? `${mind.findings.length} research ${mind.findings.length === 1 ? 'result' : 'results'}` : '',

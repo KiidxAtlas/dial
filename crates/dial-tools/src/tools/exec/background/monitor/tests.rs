@@ -65,6 +65,49 @@ fn file_only_reads_new_output_and_matches_partial_escaped_lines_once() {
 }
 
 #[test]
+fn default_watch_skips_success_and_finds_actionable_output_without_overriding_custom_regex() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("server.log");
+    stdfs::write(&path, "").unwrap();
+    let monitor = Monitor::new(None);
+    let custom = call(
+        &monitor,
+        &ws,
+        json!({"action":"start", "name":"custom", "path":"server.log", "pattern":"0 failed"}),
+    );
+    assert!(!custom.is_error, "{}", custom.text);
+    start_file(&monitor, &ws);
+    append(&path, b"test result: ok. 12 passed; 0 failed; 0 ignored\n");
+    let events = monitor.poll_monitors();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0].contains("custom"));
+    append(
+        &path,
+        b"test runtime::panic::expected ... ok\ntest error::parse ... ok\nTests: 0 failed, 12 passed\nTypeEr",
+    );
+    assert!(monitor.poll_monitors().is_empty());
+    append(&path, b"ror: invalid argument");
+    assert_eq!(monitor.poll_monitors().len(), 1);
+    for line in [
+        "--- FAIL: TestRead (0.04s)",
+        "npm ERR! code 1",
+        "2026-01-01 12:35:00 ERROR disconnected",
+        "connection failed",
+        "disk failure",
+        "migration failed halfway",
+        "unexpected exception while reading",
+        "service reported an error",
+        "2026-01-01 traceback follows",
+        r#"{"level":"error","message":"db disconnected"}"#,
+        "Ok to proceed? (y)",
+    ] {
+        start_file(&monitor, &ws);
+        append(&path, line.as_bytes());
+        assert_eq!(monitor.poll_monitors().len(), 1, "{line}");
+    }
+}
+
+#[test]
 fn invalid_sources_and_regexes_never_arm() {
     let (dir, ws) = workspace();
     stdfs::write(dir.path().join("server.log"), "").unwrap();
@@ -204,7 +247,7 @@ fn ring_watch(ring: Arc<Mutex<Ring>>) -> Watch {
             ring,
             cursor,
         },
-        pattern: Regex::new(DEFAULT_PATTERN).unwrap(),
+        pattern: None,
         expires: Instant::now() + Duration::from_secs(60),
         pending: Vec::new(),
         context: String::new(),
@@ -369,7 +412,8 @@ fn timer_fires_once_when_due_and_echoes_its_note() {
         json!({"action":"start", "name":"deploy", "after_secs":60, "note":"check \u{1b}[31mdeploy"}),
     );
     assert!(!out.is_error, "{}", out.text);
-    assert!(out.text.contains("wakes this session in 60s"));
+    assert!(out.text.contains("due in 60s"));
+    assert!(out.text.contains("next active request"));
     assert!(monitor.poll_monitors().is_empty(), "not yet due");
     let listed = call(&monitor, &ws, json!({"action":"list"}));
     assert!(listed.text.contains("deploy: timer 60s"), "{}", listed.text);
@@ -544,7 +588,6 @@ fn named_run_watchers_have_independent_cursors_and_stop_never_controls_app() {
     capture.append(b"ERROR: historical\n").unwrap();
     let first = Monitor::new(None);
     let second = Monitor::new(None);
-    let pattern = Regex::new(DEFAULT_PATTERN).unwrap();
     for monitor in [&first, &second] {
         assert!(monitor.needs_approval(&json!({"action":"start", "run":"web"})));
         lock(&monitor.watches).push(Watch {
@@ -553,7 +596,7 @@ fn named_run_watchers_have_independent_cursors_and_stop_never_controls_app() {
                 name: "web".into(),
                 reader: Reader::attach(&layout, "web").unwrap(),
             },
-            pattern: pattern.clone(),
+            pattern: None,
             expires: Instant::now() + Duration::from_secs(60),
             pending: Vec::new(),
             context: String::new(),

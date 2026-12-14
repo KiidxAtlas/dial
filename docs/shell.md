@@ -12,6 +12,11 @@ By default, commands run with stdin at EOF and stdout/stderr captured, without a
 
 Commands are placed in a dedicated process group. The tool combines stdout and stderr, streams output while running, and bounds retained output while preserving diagnostic lines. The configured timeout defaults to 300 seconds; a positive `timeout` argument requests a shorter duration, capped by the configured limit. A timeout of zero in configuration disables the deadline. Long-lived services should be started with the managed background tool rather than detached from foreground Bash.
 
+For downloads, set a deadline in the transfer itself (for example, `curl --max-time 120`),
+especially for background jobs: timing out a job wait does not stop the transfer. Check the partial
+file's size or the job's output before waiting again. Increase the deadline only when the observed
+progress justifies it and the remaining task budget allows it.
+
 After a command exits, output cleanup waits at most 300 ms for EOF and makes a final bounded
 nonblocking read even if scheduling consumed that allowance. Already-ready output and EOF are
 retained; a pipe still held open is reported as incomplete capture, not silently accepted as success.

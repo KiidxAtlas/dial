@@ -2264,7 +2264,10 @@ impl ActorRuntime<'_> {
         let capture = Arc::new(AtomicBool::new(false));
         let (session, audio) = {
             let mut state = live_state(&self.worker_live);
-            anyhow::ensure!(!self.flag.load(Ordering::SeqCst), "voice capture cancelled");
+            anyhow::ensure!(
+                !self.flag.load(Ordering::SeqCst) && !crate::computer::replay::capture_paused(),
+                "voice capture cancelled"
+            );
             if state.mic.is_some() {
                 return Err(coded(
                     ErrorCode::Refused,
@@ -2351,19 +2354,20 @@ impl ActorRuntime<'_> {
             // A background worker never gets model speech, even if live_start was requested.
             if surface != ReplySurface::Worker {
                 // Like live_start, use current saved voice settings without a session restart.
-                let saved = (surface.speaker_toggle() && !live_mic)
-                    .then(|| {
-                        crate::config::settings_store::load_config(self.layout, self.overlay).ok()
-                    })
-                    .flatten();
-                let desktop = surface.speaker_toggle().then_some((
-                    surface == ReplySurface::Companion,
-                    saved
-                        .as_ref()
-                        .unwrap_or_else(|| self.agent.effective_config()),
-                ));
-                self.ui.voice_stream =
-                    voice_stream::Stream::start(&self.worker_live, self.worker_out, desktop);
+                self.ui.voice_stream = if surface.speaker_toggle() {
+                    // A settings read failure must not play through an old backend.
+                    crate::config::settings_store::load_config(self.layout, self.overlay)
+                        .ok()
+                        .and_then(|saved| {
+                            voice_stream::Stream::start(
+                                &self.worker_live,
+                                self.worker_out,
+                                Some((surface == ReplySurface::Companion, &saved)),
+                            )
+                        })
+                } else {
+                    voice_stream::Stream::start(&self.worker_live, self.worker_out, None)
+                };
             }
             self.agent.set_spoken_replies(
                 self.ui

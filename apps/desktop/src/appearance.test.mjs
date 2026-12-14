@@ -30,7 +30,7 @@ test('a system theme change notifies consumers after the root theme changes', as
   assert.equal(root.dataset.theme, 'light');
   assert.equal(appearance.cards, false);
   assert.equal(storage.has('dial.appearance'), false);
-  assert.deepEqual(JSON.parse(storage.get('dial.appearance.v1')), { theme: 'system', palette: 'graphite', zoom: 1, cards: false, diagrams: true });
+  assert.deepEqual(JSON.parse(storage.get('dial.appearance.v1')), { theme: 'system', palette: 'graphite', zoom: 1, cards: false, diagrams: true, companionCafe: 'off' });
   assert.equal(root.dataset.palette, 'graphite');
   appearance.palette = 'midnight';
   await nextTick();

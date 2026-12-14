@@ -52,14 +52,19 @@ fn only_pr_checkout_modifies_the_workspace() {
 }
 
 #[test]
-fn read_ops_are_shared_and_mutating_ops_are_exclusive() {
-    for op in READ_OPS {
+fn reads_are_shared_except_run_watch_which_needs_the_controller_handoff() {
+    for op in READ_OPS.iter().copied().filter(|op| *op != "run_watch") {
         assert_eq!(
             GitHub.concurrency(&json!({"op": op})),
             Concurrency::Shared,
             "{op}"
         );
     }
+    let watch = json!({"op": "run_watch"});
+    assert_eq!(GitHub.concurrency(&watch), Concurrency::Exclusive);
+    assert!(GitHub.supports_background(&watch));
+    assert!(!GitHub.needs_approval(&watch));
+    assert!(!GitHub.supports_background(&json!({"op": "pr_push"})));
     assert_eq!(
         GitHub.concurrency(&json!({"op": "pr_push"})),
         Concurrency::Exclusive

@@ -117,22 +117,8 @@ pub(super) fn learning_status(
             crate::steering::render(&value)
         }
         LearningView::Laya => {
-            let enabled = if config.laya.enabled {
-                "enabled"
-            } else {
-                "disabled"
-            };
-            let mut text = format!(
-                "Decision advice {enabled} · request timeout: {}s\nManaged service was not contacted.",
-                config.laya.timeout_secs
-            );
-            if let Some(last) = agent.session().control_state().get("laya") {
-                text.push_str(&format!(
-                    "\nLast session observation: {}",
-                    crate::agent::truncate(&last.to_string(), 4096)
-                ));
-            }
-            text
+            let selected = crate::llm::decision::selected(config);
+            format!("Laya is retired. d1-Omni-2B selected: {selected}. Local service not probed.")
         }
     };
     Ok(json!({"view": view, "text": crate::agent::truncate(&text, 30_000)}))

@@ -84,6 +84,23 @@ Each benchmark case's `metrics.tool_trace` records what the **main agent** did i
   never stored. Digests let identical calls be correlated, but a low-entropy value can be guessed by
   someone who enumerates candidates, so treat digests as sensitive metadata rather than anonymous.
 
+`tool_trace.recovery` (absent on older builds) counts published compatibility corrections,
+the subset returning OK, and withheld identical retries. Corrections are not proof a model
+request was saved. Two disjoint main-generation windows measure overhead:
+
+- `constrained_repair`: requests explicitly made to repair a response.
+- `after_tool_error`: the first other generation following one or more settled tool errors.
+  Constrained repair takes precedence and consumes the marker. This is **adjacency**, not
+  attribution: a mixed batch or a final answer can include unrelated work.
+
+Each counts logical requests (including failures), generation wall time in microseconds, and
+subsequent tool attempts reaching dispatch from those replies, including rejected forms.
+Reply input, output and reasoning tokens and estimated cost (billionths of a US dollar, rounded
+per reply) are null without observations or if any corresponding measurement is missing.
+Reasoning is not additive to output. Do not add these subsets to the usage ledger or sum
+parallel tool times. Use `usage.total.by_purpose.repair` for broader transport coverage,
+including workers and other explicit repairs. Neither view measures counterfactual savings.
+
 **Eligibility** here means only that the tool's schema was offered on a successful main-agent request
 under the active role and mode. It does not mean the tool was approved to execute, connected, or
 permitted by policy. Approval and sandbox refusals happen after the offer and appear as dispatched calls

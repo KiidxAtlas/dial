@@ -149,10 +149,12 @@ impl<'a> Agent<'a> {
         if !self.hermetic {
             crate::agent::window::file_handles::project(&self.workspace, messages);
         }
-        if economy && projection_mode.allows_history_rewrite() {
-            crate::agent::workflow::evidence::project_duplicates(messages, superseded);
-        }
-        crate::agent::workflow::evidence::project(messages, superseded, &policy);
+        crate::agent::workflow::evidence::project_request(
+            messages,
+            superseded,
+            &policy,
+            economy && projection_mode.allows_history_rewrite(),
+        );
         if !self.hermetic
             && let Some(artifacts) = self.workspace.artifacts()
         {

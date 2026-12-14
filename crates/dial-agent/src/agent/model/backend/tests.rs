@@ -184,6 +184,56 @@ fn openai_key_route_is_separate_from_signed_in_chatgpt() {
 }
 
 #[test]
+fn opus_to_gpt_accepts_only_the_active_discovered_account() {
+    use crate::llm::model_config::ModelSelection;
+    let mut fixture = Fixture::new("anthropic", llm::anthropic::BASE_URL);
+    fixture.config.model = "claude-opus-4-6".into();
+    fixture.claude_sign_in();
+    llm::chatgpt::test_account(&fixture.config.user_dir, false);
+    let config = &fixture.config;
+    let backend = make_backend(config).unwrap();
+    assert!(uses_claude_subscription(&backend));
+    let version = crate::config::types::Version {
+        id: 0,
+        parent: None,
+        kind: "config".into(),
+        harness: config.harness.clone(),
+        adapter: None,
+        status: "active".into(),
+    };
+    let mut agent =
+        Agent::hermetic(config, backend, &version, &config.project_root, None, None).unwrap();
+    let mut gpt = ModelSelection {
+        provider: "chatgpt".into(),
+        model: "gpt-5".into(),
+        base_url: Some(llm::chatgpt::BASE_URL.into()),
+        account_id: Some("oaiapp_test".into()),
+        ..Default::default()
+    };
+    agent.switch_model(&gpt, None).unwrap();
+    assert_eq!(
+        agent.backend.as_ref().unwrap().account_id(),
+        Some("oaiapp_test")
+    );
+    agent.effective_config().validate().unwrap();
+    agent.reset_thinking().unwrap();
+    agent.switch_model(&config.selection(), None).unwrap();
+    assert!(uses_claude_subscription(agent.backend.as_ref().unwrap()));
+    assert!(config.chatgpt_pinned_accounts.is_empty());
+    gpt.account_id = Some("other".into());
+    assert!(agent.switch_model(&gpt, None).is_err());
+    assert!(uses_claude_subscription(agent.backend.as_ref().unwrap()));
+    let mut restricted = config.clone();
+    restricted.chatgpt_allowed_accounts = Some(Default::default());
+    gpt.account_id = Some("oaiapp_test".into());
+    assert!(
+        crate::agent::modes::switch::switched_config(&restricted, &gpt, None)
+            .and_then(|next| make_backend(&next))
+            .is_err()
+    );
+}
+
+#[test]
 fn chatgpt_never_falls_back_to_openai_key_when_subscription_is_missing_or_signed_out() {
     let mut fixture = Fixture::new("chatgpt", llm::chatgpt::BASE_URL);
     fixture.config.endpoint.as_mut().unwrap().api_key_env = None;

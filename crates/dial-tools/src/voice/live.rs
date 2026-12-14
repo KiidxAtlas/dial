@@ -28,15 +28,11 @@ pub fn start(
     instructions: Option<&str>,
 ) -> Result<LiveSession> {
     let mut env = env.clone();
+    let voice_override = voice.map(str::to_owned);
     let voice = voice.unwrap_or(&env.voice.live.voice);
-    let voice_override = if voice.is_empty() {
-        None
-    } else {
+    if !voice.is_empty() {
         ensure!(super::valid_voice(voice), "invalid live voice name");
-        Some(voice.to_owned())
-    };
-    if let Some(voice) = &voice_override {
-        env.voice.tts.voice.clone_from(voice);
+        env.voice.tts.voice = voice.to_owned();
     }
     let instructions = instructions
         .unwrap_or(&env.voice.live.instructions)
@@ -61,23 +57,37 @@ impl LiveSession {
     pub fn voice(&self) -> &str {
         &self.env.voice.tts.voice
     }
-    /// Refresh speaker settings without replacing the recognizer or stopping the microphone.
-    pub fn update_speaker(&mut self, saved: &VoiceEnv) {
+    pub fn voice_override(&self) -> Option<&str> {
+        self.voice_override.as_deref()
+    }
+
+    /// Keep explicit session overrides, but refresh configured voices with the backend.
+    pub fn update_speaker(&mut self, saved: &VoiceEnv) -> Result<()> {
         let mut tts = saved.voice.tts.clone();
-        if let Some(voice) = &self.voice_override {
-            tts.voice.clone_from(voice);
+        let voice = self.voice_override().unwrap_or(&saved.voice.live.voice);
+        if !voice.is_empty() {
+            ensure!(super::valid_voice(voice), "invalid live voice name");
+            tts.voice = voice.to_owned();
         }
         if self.env.voice.tts != tts || self.env.voice.openai != saved.voice.openai {
             self.env.voice.tts = tts;
             self.env.voice.openai.clone_from(&saved.voice.openai);
             self.piper = Default::default();
         }
+        Ok(())
     }
 
     /// A new listener uses saved dictation settings; an open listener keeps its own snapshot.
-    pub fn update_recognizer(&mut self, saved: &VoiceEnv) {
-        self.env.voice.stt.clone_from(&saved.voice.stt);
-        self.env.voice.openai.clone_from(&saved.voice.openai);
+    pub fn update_recognizer(&mut self, saved: &VoiceEnv) -> Result<()> {
+        let mut next = self.clone();
+        next.env.voice.stt.clone_from(&saved.voice.stt);
+        next.env.voice.openai.clone_from(&saved.voice.openai);
+        next.env.voice.live.barge_in = saved.voice.live.barge_in;
+        if self.standby_backend.is_some() {
+            next.require_local_standby()?;
+        }
+        *self = next;
+        Ok(())
     }
 
     /// Pin the resolved local backend before opening standby. Reopening the microphone
@@ -87,7 +97,14 @@ impl LiveSession {
             self.can_listen(),
             "wake-word standby requires speech recognition to be enabled"
         );
-        self.standby_backend = Some(super::stt::resolve_local_backend(&self.env)?);
+        let backend = super::stt::resolve_local_backend(&self.env)?;
+        if matches!(backend, super::stt::SttBackend::MlxWhisper { .. }) {
+            ensure!(
+                crate::setup::voice::mlx_weights_ready(&self.env.voice.stt.mlx_whisper_model),
+                "MLX Whisper model setup is incomplete"
+            );
+        }
+        self.standby_backend = Some(backend);
         Ok(())
     }
     /// The user's text with the session instructions in front, when any are set.

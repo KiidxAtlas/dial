@@ -25,6 +25,28 @@ fn historical_evidence_uses_latest_supported_receipts_and_stays_bounded() {
     assert!(read.len() <= 260);
 }
 
+#[test]
+fn file_memory_prefers_newer_writes_and_limits_distinct_paths() {
+    let artifact = format!("artifact://{}", "b".repeat(64));
+    let messages = [
+        json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":"report.csv","sha":"a".repeat(64)}}}),
+        json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"writes":[
+            {"path":"report.csv","sha":"c".repeat(64),"structure_valid":false},
+            {"path":"other.json","sha":"d".repeat(64),"structure_valid":true}
+        ]}}),
+        json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":"bad","sha":"not a hash"}}}),
+    ];
+    let notes = super::recent_read_evidence(&messages);
+    assert_eq!(notes.lines().count(), 2);
+    assert!(notes.contains("structure check failed"));
+    assert!(notes.contains("structure only: OK"));
+    assert!(!notes.contains("Historical read"));
+    let many: Vec<_> = (0..10).map(|n| json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":format!("file{n}"),"sha":"e".repeat(64)}}})).collect();
+    let notes = super::recent_read_evidence(&many);
+    assert_eq!(notes.lines().count(), 3);
+    assert!(notes.contains("file9") && !notes.contains("file6"));
+}
+
 fn thinking(message: &Value) -> bool {
     message["dial_provider_content"]
         .as_array()

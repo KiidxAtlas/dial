@@ -108,7 +108,8 @@ fn lean_local_offers_the_edit_loop_without_loading_specialists() {
                 .any(|(name, _)| name == "git")
         );
         let prompt = format!("{:?}", agent.system_messages());
-        assert!(prompt.contains("locate the target, change it, check it"));
+        assert!(prompt.contains("Ordinary edits need no plan. Update callers and docs."));
+        assert!(prompt.contains("Test settled changes, not after each edit"));
     });
 }
 
@@ -371,6 +372,67 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
         let (before, after) = (bytes(&attended), bytes(&offered));
         eprintln!("hosted unattended tool schemas: {before} -> {after} bytes");
         assert!(after < before);
+    });
+}
+
+#[test]
+fn projected_unattended_schema_cost() {
+    with_agent(HOSTED, |agent| {
+        agent.modes.launch.unattended = true;
+        for jobs in [false, true] {
+            let mut names = agent.offered();
+            if jobs {
+                names.push("bg".into());
+            }
+            let mut schemas = agent.schemas(&names).unwrap();
+            crate::agent::run::public_tools::project_with(
+                &mut schemas,
+                |route| crate::agent::run::public_tools::route_eligible(agent, route),
+                Some(&agent.ext),
+            );
+            let bytes = serde_json::to_vec(&schemas).unwrap().len();
+            let description = |name: &str| {
+                schemas
+                    .iter()
+                    .find(|s| s["function"]["name"] == name)
+                    .unwrap()["function"]["description"]
+                    .as_str()
+                    .unwrap()
+            };
+            let prose: usize = schemas
+                .iter()
+                .map(|s| s["function"]["description"].as_str().unwrap().len())
+                .sum();
+            eprintln!("jobs={jobs} projected bytes={bytes} descriptions={prose}");
+            for grammar in [
+                "[PATH#TAG]",
+                "PUT N.=M:",
+                "CUT N.=M",
+                "PUT >N*:",
+                "@tmp",
+                "conflict",
+            ] {
+                assert!(description("edit").contains(grammar), "missing {grammar}");
+            }
+            assert!(description("edit").len() <= 1150);
+            assert!(description("tools").contains("load:true"));
+            assert!(description("tools").len() <= 230);
+            assert!(schemas.iter().all(|s| {
+                !s["function"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Select a listed action. ")
+            }));
+            if jobs {
+                let guide = description("jobs");
+                assert!(
+                    guide.contains("persist=true")
+                        && guide.contains("without ready")
+                        && guide.contains("wait until="),
+                    "{guide}"
+                );
+            }
+        }
     });
 }
 

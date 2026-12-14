@@ -18,6 +18,7 @@ import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes
 import { activeIdentityId } from "../identities";
 import { canUseTaskRecipes, RECORDING_INVESTIGATION, taskRecipes } from "../taskRecipes";
 import { engineCall, engineCommands, loadEngineCommands } from "../engineTools";
+import { hearingExamples } from "../hearing";
 import { lookBack, refreshReplay, replayStatus } from "../replay";
 import { isManualSlash, matchSlash, slashCommands, type SlashCommand } from "../slashCommands";
 import { runTyped, typedCommand } from "../commandRunner";
@@ -34,6 +35,7 @@ import IdentityPicker from "./identities/IdentityPicker.vue";
 import QuestionCard from "./QuestionCard.vue";
 import ContextMeter from "./ContextMeter.vue";
 import VoicePanel from "./VoicePanel.vue";
+import PrivacyIndicator from "./PrivacyIndicator.vue";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 const input = ref<HTMLTextAreaElement | null>(null);
@@ -197,8 +199,15 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
+const wakeStatus = computed(() => {
+  const voice = props.snap.voice;
+  const state = voice.wakeWord && voice.listening ? (voice.wakeActive ? 'active' : 'standby') : voice.companionWake;
+  if (state === 'active') return 'Listening for your request…';
+  return state === 'standby' ? 'Wake word standby · say “Hey Dial” for this chat' : '';
+});
 const replay = computed(() => props.snap.connection.state === "live"
   ? replayStatus.value[props.snap.workspace.root] : undefined);
+const replayExample = computed(() => hearingExamples(replay.value)[0]);
 const replayHintId = useId();
 const replayHintDismissed = ref(false);
 function revealReplayHint() {
@@ -268,18 +277,33 @@ const caption = computed(() => {
 /** The engine is down: the composer looks unavailable. */
 const offline = computed(() => props.snap.connection.state === "failed" || props.snap.connection.state === "ended");
 
-function resize() {
-  const el = input.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${Math.min(el.scrollHeight, Math.max(220, Math.round(window.innerHeight * 0.4)))}px`;
+// Native field sizing follows wraps (including pane resizes) without a synchronous
+// layout on every keystroke. Older webviews still need a measured height.
+if (!globalThis.CSS?.supports?.('field-sizing', 'content')) {
+  function resize() {
+    const el = input.value;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`; // The CSS max-height caps this even as the window resizes.
+  }
+  watch([() => draft.value.text, () => !!approval.value], resize, { flush: 'post' });
+  let observer: ResizeObserver | undefined;
+  onMounted(() => {
+    resize();
+    if (!input.value || typeof ResizeObserver === 'undefined') return;
+    let width: number | undefined;
+    observer = new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      resize();
+    });
+    observer.observe(input.value);
+  });
+  onUnmounted(() => observer?.disconnect());
 }
 
 function focus() {
-  nextTick(() => {
-    input.value?.focus();
-    resize();
-  });
+  nextTick(() => input.value?.focus());
 }
 
 function runCommand(command: SlashCommand) {
@@ -600,11 +624,7 @@ watch(() => approval.value?.approvalId, (id, was) => {
   if (active instanceof HTMLElement && active.isContentEditable) return;
   void nextTick(() => allowButton.value?.focus({ preventScroll: true }));
 });
-// While a request waits the empty prompt box shrinks to one line, so the request and the
-// conversation keep the room; it grows back as soon as there's text or the request is answered.
-watch(() => !!approval.value, () => nextTick(resize));
-
-watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; nextTick(resize); });
+watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; });
 watch(() => ui.focusComposer, focus);
 onMounted(focus);
 </script>
@@ -673,6 +693,7 @@ onMounted(focus);
       </section>
       <Transition name="pop">
         <VoicePanel v-if="snap.voice.phase !== 'off'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
+        <span v-else-if="snap.voice.companionWake === 'active'" class="caption" role="status">{{ wakeStatus }}</span>
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
@@ -704,7 +725,8 @@ onMounted(focus);
           </button>
           <div class="slash-foot"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> insert <kbd>Esc</kbd> dismiss</div>
         </div>
-        <div v-if="draft.attachments.length" class="thumbs" @click.stop>
+        <TransitionGroup tag="div" name="attachment" class="thumbs" :key="JSON.stringify([snap.workspace.root, snap.sessionId])"
+          @click.stop @before-leave="(el: Element) => el.setAttribute('inert', '')">
           <div v-for="a in draft.attachments" :key="a.key" class="thumb" :class="{ 'file-chip': !a.url }" :title="`${a.name} · ${attachmentHelp}`">
             <button v-if="a.url" class="preview-thumb" :aria-label="`Preview ${a.name}`" :title="`Preview ${a.name}`" @click="viewAttachment({ name: a.name, url: a.url! })">
               <img :src="a.url" alt="" />
@@ -714,7 +736,7 @@ onMounted(focus);
               <Icon name="cross" :size="11" />
             </button>
           </div>
-        </div>
+        </TransitionGroup>
         <div v-if="mediaAttached.length" class="media-missing" :role="mediaMissing.length ? 'status' : undefined" @click.stop>
           <template v-if="!mediaNative && mediaMissing.some((t) => t.id === 'ffmpeg')">
             <Icon name="help" :size="13" />
@@ -780,7 +802,8 @@ onMounted(focus);
             :local="snap.model?.local ?? false"
             @compact="engine.compact(snap)"
           />
-          <div v-if="replay?.enabled" class="replay-control" :class="{ dismissed: replayHintDismissed }"
+          <PrivacyIndicator :snap="snap" />
+          <div v-if="replay?.enabled && !replay.capture_paused" class="replay-control" :class="{ dismissed: replayHintDismissed }"
             @mouseenter="revealReplayHint" @focusin="revealReplayHint">
             <button type="button" class="attach replay" aria-label="Attach screen replay"
               :aria-describedby="replayHintId" :aria-disabled="!replay.recording || savingReplay"
@@ -794,6 +817,7 @@ onMounted(focus);
                 <li>System audio: {{ replayAudioStatus(replay.audio, replay.audio_error, replay.audio_secs) }}</li>
                 <li>Microphone: {{ replayAudioStatus(replay.microphone, replay.microphone_error, replay.microphone_secs) }}</li>
               </ul>
+              <span v-if="replayExample">Try asking “{{ replayExample }}”</span>
               <span v-if="replay.recording">Click to attach the replay.</span>
             </div>
           </div>
@@ -801,9 +825,11 @@ onMounted(focus);
             v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
             class="attach mic"
+            :class="{ 'wake-listening': wakeStatus }"
+            :aria-description="wakeStatus || undefined"
             aria-label="Voice mode"
             :aria-pressed="voiceActive"
-            :title="voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'"
+            :title="[wakeStatus, voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'].filter(Boolean).join(' — ')"
             @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
           >
             <Icon name="mic" :size="16" />
@@ -1021,14 +1047,11 @@ onMounted(focus);
   cursor: text;
   transition:
     border-color var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease);
+    opacity var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
 }
 .composer.offline {
   opacity: 0.6;
-  border-style: dashed;
-}
-.composer.dropping {
-  border-color: var(--accent);
   border-style: dashed;
 }
 .drop-hint {
@@ -1052,6 +1075,14 @@ onMounted(focus);
   margin-bottom: var(--space-sm-md);
   cursor: default;
 }
+.thumbs:empty { display: none; }
+.attachment-enter-active,
+.attachment-leave-active {
+  transition: transform var(--dur-base) var(--ease), opacity var(--dur-base) var(--ease);
+}
+.attachment-leave-active { transition-duration: var(--dur-fast); }
+.attachment-enter-from,
+.attachment-leave-to { opacity: 0; transform: translateY(4px) scale(.95); }
 .thumb {
   position: relative;
   width: 56px;
@@ -1103,14 +1134,15 @@ onMounted(focus);
   border: 1px solid var(--border-strong);
   color: var(--text-muted);
   opacity: 0.75;
-  transition: opacity var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .thumb:hover .remove,
 .remove:focus-visible {
   opacity: 1;
 }
 .remove:hover {
-  color: var(--text);
+  color: var(--danger);
+  transform: scale(1.1);
 }
 .attach {
   display: grid;
@@ -1131,7 +1163,7 @@ onMounted(focus);
   opacity: 0.4;
 }
 .replay-control { position: relative; }
-.replay-control .replay {
+.replay-control .replay, .composer .mic.wake-listening {
   color: var(--warning);
   background: rgb(255 204 82 / 12%);
   box-shadow: 0 0 10px rgb(255 204 82 / 30%);
@@ -1154,7 +1186,7 @@ onMounted(focus);
 }
 .replay-control:not(.dismissed):is(:hover, :focus-within) .replay-hint { visibility: visible; }
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
-.replay-hint span { color: var(--text-muted); }
+.replay-hint span { display: block; color: var(--text-muted); }
 /* Voice and read-aloud match the other toolbar controls (28px, square); only Send is round. */
 .mic, .speech-toggle {
   margin-right: var(--space-xs);
@@ -1286,7 +1318,17 @@ onMounted(focus);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .composer:focus-within {
-  border-color: var(--composer-focus);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--composer-focus));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.composer.dropping {
+  border-color: var(--accent);
+  border-style: dashed;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+@supports (field-sizing: content) {
+  textarea { field-sizing: content; min-height: 2lh; }
+  textarea[rows="1"] { min-height: 1lh; }
 }
 textarea {
   display: block;
@@ -1298,6 +1340,7 @@ textarea {
   resize: none;
   background: none;
   color: var(--text);
+  caret-color: var(--accent);
   font: 14.5px/1.55 var(--font-ui);
 }
 textarea::placeholder {
@@ -1327,11 +1370,22 @@ textarea::placeholder {
   color: var(--on-accent);
   transition:
     background var(--dur-fast) var(--ease),
-    opacity var(--dur-fast) var(--ease),
-    transform 90ms var(--ease);
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 .send.labeled { width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); }
 .split { display: inline-flex; gap: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .split, .keyhint, .drop-hint, .queue, .slash[aria-label] { animation: reveal var(--dur-base) var(--ease); }
+  .split { transform-origin: right center; }
+  .send:not(.labeled, .caret) > svg { animation: action-in var(--dur-base) var(--ease); }
+}
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(3px) scale(.99); }
+}
+@keyframes action-in {
+  from { opacity: .25; transform: scale(.65); }
+}
 .split .send.labeled { border-radius: var(--radius-md) 0 0 var(--radius-md); }
 .split .send.caret { width: 22px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .send:active:not(:disabled) {
@@ -1349,8 +1403,8 @@ textarea::placeholder {
   background: var(--text);
   color: var(--bg);
 }
-.send.stop:hover {
-  background: var(--text-strong);
+.send.stop:hover:not(:disabled) {
+  background: var(--danger);
 }
 /* Status under the composer. Over a background it sits on a soft glass pill so it stays legible
  * on a busy picture; on a plain window the pill is invisible. */
@@ -1385,6 +1439,7 @@ textarea::placeholder {
     opacity var(--dur-base) var(--ease),
     transform var(--dur-base) var(--ease);
 }
+.pop-leave-active { pointer-events: none; transition-duration: var(--dur-fast); }
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;

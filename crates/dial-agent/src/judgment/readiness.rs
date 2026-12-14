@@ -1,6 +1,6 @@
 //! Readiness for the exact typed decision route; no inherited small/main fallback.
 use super::{Question, parse_choice, typesafe, with_backend};
-use crate::config::{laya, types::Config};
+use crate::config::types::Config;
 use crate::llm::catalog::{
     ModelEntry,
     readiness::{Capabilities, Evidence, Readiness, ReadinessState, Role, VerifyContext},
@@ -38,34 +38,33 @@ pub fn decision_role_readiness(config: &Config, entry: &ModelEntry) -> Readiness
         )
     } else {
         match provider {
-            laya::PROVIDER if config.laya.validate().is_err() => {
-                Readiness::new(NeedsSetup, Evidence::Route).reason(
-                    "laya_config_invalid",
-                    "Configure the implemented Laya engine and a loopback Laya endpoint.",
-                )
-            }
-            laya::PROVIDER if laya::expected_checkpoint(&config.laya).is_none() => {
-                Readiness::new(NeedsSetup, Evidence::Runtime).reason(
-                    "laya_checkpoint_missing",
-                    "Install a Laya checkpoint with `dial laya install --checkpoint PATH` or configure an existing checkpoint.",
-                )
-            }
+            crate::config::omni::PROVIDER => Readiness::new(Unverified, Evidence::Declared).reason(
+                "decision_probe_required",
+                "Start llama-server with d1-Omni-2B and verify the local decision service.",
+            ),
             typesafe::PROVIDER if !typesafe::credential_configured() => {
                 Readiness::new(NeedsSetup, Evidence::Route).reason(
                     "typesafe_credential_missing",
                     "Set TYPESAFE_API_KEY to use TypeSafe System One.",
                 )
             }
-            laya::PROVIDER | typesafe::PROVIDER => Readiness::new(Unverified, Evidence::Declared)
-                .reason("decision_probe_required", "Verify the dedicated typed decision service."),
-            _ if !entry.supports_chat() => Readiness::new(NeedsSetup, Evidence::Metadata)
-                .reason("decision_adapter_missing", "This checkpoint has no typed decision or chat adapter."),
+            typesafe::PROVIDER => Readiness::new(Unverified, Evidence::Declared).reason(
+                "decision_probe_required",
+                "Verify the dedicated typed decision service.",
+            ),
+            _ if !entry.supports_chat() => Readiness::new(NeedsSetup, Evidence::Metadata).reason(
+                "decision_adapter_missing",
+                "This checkpoint has no typed decision or chat adapter.",
+            ),
             _ => crate::llm::catalog::local_checkpoint_readiness(config, entry)
                 .remove(&Role::Chat)
                 .filter(|readiness| readiness.state == NeedsSetup)
-                .unwrap_or_else(|| Readiness::new(Unverified, Evidence::Route).reason(
-                    "decision_probe_required", "Verify that this chat model can answer a typed choice question.",
-                )),
+                .unwrap_or_else(|| {
+                    Readiness::new(Unverified, Evidence::Route).reason(
+                        "decision_probe_required",
+                        "Verify that this chat model can answer a typed choice question.",
+                    )
+                }),
         }
     };
     readiness.with_capabilities(capabilities(provider))
@@ -82,17 +81,6 @@ pub fn verify_decision_role(context: &VerifyContext<'_>) -> Readiness {
         .model_roles
         .insert("decision".into(), context.entry.selection.clone());
     config.worker_timeout_secs = bounded_timeout(config.worker_timeout_secs);
-    config.laya.timeout_secs = bounded_timeout(config.laya.timeout_secs);
-    // A role check isn't authorization to fetch a checkpoint through a managed runtime.
-    if super::judge_uses_laya(&config)
-        && config
-            .laya
-            .checkpoint
-            .as_deref()
-            .is_some_and(|checkpoint| !std::path::Path::new(checkpoint).is_dir())
-    {
-        config.laya.auto_start = false;
-    }
     let caps = capabilities(&context.entry.selection.provider);
     let result = with_backend(&config, None, context.cancel.clone(), |backend, _| {
         let answer = backend.answer(&QUESTION, false)?;

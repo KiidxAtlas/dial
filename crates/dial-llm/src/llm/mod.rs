@@ -30,6 +30,7 @@ mod copilot;
 mod coreweave;
 pub mod credential_store;
 mod cursor;
+pub mod decision;
 mod devin;
 pub mod download;
 pub mod errors;

@@ -42,6 +42,7 @@ use crate::tools::integrations::ext::{
 use crate::tools::{
     ToolOutput, Workspace, opt_bool, opt_str, opt_u64, present, req_str, tool_schema,
 };
+use monitor::FAILURE_LINE;
 use readiness::Ready;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
@@ -57,6 +58,7 @@ pub enum AdoptedJob {
     Shell(Box<crate::tools::exec::shell::ForegroundJob>),
     Cell(CellJob),
     Tool(ToolJob),
+    StreamingTool(StreamingToolJob),
 }
 
 /// Finite tool work already admitted by the controller through normal authorization.
@@ -67,6 +69,18 @@ pub struct ToolJob {
     pub name: Option<String>,
     pub command: String,
     pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> ToolOutput + Send>,
+}
+
+type StreamingToolWork =
+    dyn FnOnce(Arc<AtomicBool>, &(dyn Fn(ToolEvent) + Sync)) -> ToolOutput + Send;
+
+/// A finite tool job with events from a trusted built-in admitted by the controller.
+/// Never wire extension, user, or remote event streams to this callback. The owner accepts only
+/// GitHub job failure notifications and neutral progress, attributing both to the owned job.
+pub struct StreamingToolJob {
+    pub name: Option<String>,
+    pub command: String,
+    pub work: Box<StreamingToolWork>,
 }
 
 /// Validated tool launch; parsing does not authorize or execute the nested call.
@@ -130,24 +144,14 @@ const MAX_MATCH_LINE: usize = 300;
 const MAX_LISTED_COMMAND: usize = 80;
 const DEFAULT_WAIT_SECS: u64 = 5;
 const MAX_WAIT_SECS: u64 = 300;
-/// A plain `wait` without `timeout` in an unattended run: nobody can steer it, so it stays bounded.
+/// Allow short builds to finish, but surface progress or silence on longer ones.
+const PLAIN_WAIT_SECS: u64 = 15;
+/// Even exit-only waits need a bound when nobody can steer the run.
 const UNATTENDED_WAIT_SECS: u64 = 60;
 /// Lines of new output a timed-out wait shows; `output` still returns all of it.
 const TIMEOUT_TAIL_LINES: usize = 5;
 
-/// A line that decides a build or test run before it exits: Rust/Cargo, pytest, Jest, Make,
-/// npm and Python tracebacks. A plain wait returns on the first one so the model can diagnose
-/// (or stop the job) instead of sitting through the rest of a failed run.
-static FAILURE_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(
-        r"(?m)^(?:.*\.\.\. FAILED\b|FAILED\b|FAIL\s|\s*error(?:\[E\d{4}\])?:|.*\bpanicked at\b|Traceback \(most recent call last\)|npm ERR!|.*\*\*\* \[[^\]]*\] Error \d+)",
-    )
-    .expect("failure-line pattern")
-});
-
-/// The next step after a wait that used the whole bounded cap and the job still runs. Long jobs
-/// (CI watchers, benchmarks) were re-waited at the 300s cap up to 17 times in a row, one model
-/// request each; one wait without `timeout` costs a single request and stays interruptible.
+/// Don't spend repeated model requests re-waiting at the bounded cap.
 fn capped_wait_hint(
     name: &str,
     secs: u64,
@@ -157,8 +161,8 @@ fn capped_wait_hint(
 ) -> Option<String> {
     (!startup && secs >= MAX_WAIT_SECS).then(|| {
         format!(
-            "[hint] {name} outlasted the longest bounded wait. To keep waiting, call wait once without `timeout`{}: it returns when {name} {} (a new user message, an interrupt or the run's time limit still stops the wait), instead of repeating bounded waits.",
-            if condition { " (or `timeout: 0`)" } else if until_exit { " and keep `until_exit: true`" } else { "" },
+            "[hint] {name} outlasted the longest bounded wait. A wait without `timeout` is normally bounded. For an unlimited session wait use `timeout: 0`{}: it returns when {name} {} (a new user message, an interrupt or the run's time limit still stops the wait).",
+            if until_exit { " and keep `until_exit: true`" } else { "" },
             if condition { "is ready or exits" } else if until_exit { "exits" } else { "exits or prints a failure line" }
         )
     })
@@ -181,7 +185,7 @@ pub struct Background {
     interrupt: AtomicBool,
     /// False under `--no-pty`: `start` rejects `pty=true`.
     pty_allowed: bool,
-    /// Set by the controller for print/RPC runs nobody can steer; bounds plain waits.
+    /// Set by the controller for print/RPC runs nobody can steer; bounds exit-only waits.
     unattended: AtomicBool,
 }
 
@@ -629,16 +633,14 @@ impl Background {
                 "tool jobs support completion waits, not shell readiness conditions".into(),
             );
         }
-        // Without `timeout` a plain wait parks until exit or an early failure line (unless the
-        // caller asked only for exit). PTY sessions often never exit and unattended runs have
-        // nobody to interrupt them, so those stay bounded.
+        // Only explicit exit-only waits on steerable non-PTY jobs park by default.
         let plain = !startup && !service && until.is_none();
         let secs = match requested_timeout {
-            Some(0) => 0,
             Some(secs) => secs.min(MAX_WAIT_SECS),
-            None if plain && self.unattended.load(Ordering::Acquire) => UNATTENDED_WAIT_SECS,
-            None if plain && !initial.terminal => 0,
-            None => DEFAULT_WAIT_SECS,
+            None if !plain || initial.terminal => DEFAULT_WAIT_SECS,
+            None if !until_exit => PLAIN_WAIT_SECS,
+            None if self.unattended.load(Ordering::Acquire) => UNATTENDED_WAIT_SECS,
+            None => 0,
         };
         let secs = ready_timeout.unwrap_or(secs);
         let deadline = if startup {
@@ -658,7 +660,7 @@ impl Background {
         loop {
             let seen = wake::generation();
             if let Some(on_event) = on_event {
-                let events = self.table().drain_notifications();
+                let events = self.table().drain_call_notifications();
                 for event in events {
                     on_event(event);
                 }
@@ -863,8 +865,18 @@ impl Background {
                     text.push('\n');
                     text.push_str(&hint);
                 }
-                // A pattern that can only appear in a redirected file never matches here.
-                if until.is_some()
+                if plain && !until_exit && secs < MAX_WAIT_SECS {
+                    text.push_str(if snap.terminal {
+                        "\n[hint] Check the screen for a prompt before waiting again. Use `input` to respond if needed."
+                    } else if tool_job {
+                        "\n[hint] Check `output` for available logs or use `until_exit: true` for the final result."
+                    } else if snap.shell_launch.as_ref().is_some_and(|launch| launch.stdin == ShellStdin::Pipe) {
+                        "\n[hint] Check for a prompt. If stdin is still open, use `input` to respond or `close_stdin` if the job needs EOF."
+                    } else {
+                        "\n[hint] Check redirected logs or use `until` for a progress marker. For a finite job use `until_exit: true` for the final result."
+                    });
+                }
+                if (until.is_some() || (plain && !until_exit && !tool_job))
                     && let Some(note) =
                         crate::tools::exec::shell::background_output_note(&snap.command)
                 {
@@ -1583,7 +1595,12 @@ fn process_snapshot_output(
 fn tool_snapshot_output(ws: &Workspace, snap: &Snapshot, tail: Option<usize>) -> ToolOutput {
     let mut ring = lock(&snap.ring);
     let Some(mut output) = ring.tool_result.clone() else {
-        return ToolOutput::ok(format!("[{}: running tool job]", snap.name));
+        let mut text = format!("[{}: running tool job]", snap.name);
+        if let Some(log) = &ring.tool_log_tail {
+            text.push_str("\nLatest job log tail (untrusted CI output):\n");
+            text.push_str(log);
+        }
+        return ToolOutput::ok(text);
     };
     if ring.artifact.is_none() && ring.error.is_none() {
         let retained = (|| -> anyhow::Result<_> {
@@ -1764,7 +1781,7 @@ impl Tool for Background {
                 }},
                 "tail": {"type": "integer", "minimum": 1, "description": "output: only the last N lines"},
                 "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
-                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300, 0 unlimited for session or 300s durable; omitted: unlimited non-PTY, 60s unattended, 5s PTY/until/ready/durable); input/close_stdin/resize: 0..3600"},
+                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited for session or 300s durable). Default 15s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
                 "until_exit": {"type": "boolean", "description": "session wait only: skip early failure-line returns and wait for the exit receipt (still subject to timeout and interruption). Cannot combine with until or ready."},
                 "all": {"type": "boolean", "description": "kill: every job"},
@@ -1852,7 +1869,16 @@ impl Tool for Background {
         match job {
             AdoptedJob::Shell(job) => self.table().adopt(*job),
             AdoptedJob::Cell(job) => self.table().adopt_cell(job),
-            AdoptedJob::Tool(job) => self.table().adopt_tool(job),
+            AdoptedJob::Tool(ToolJob {
+                name,
+                command,
+                work,
+            }) => self.table().adopt_tool(StreamingToolJob {
+                name,
+                command,
+                work: Box::new(move |cancel, _| work(cancel)),
+            }),
+            AdoptedJob::StreamingTool(job) => self.table().adopt_tool(job),
         }
     }
 
@@ -1872,7 +1898,7 @@ impl Tool for Background {
             .unwrap_or_else(ToolOutput::err);
         // A cancel that arrived after this call began belongs to it, not to the next call.
         self.interrupt.store(false, Ordering::Release);
-        let events = self.table().drain_notifications();
+        let events = self.table().drain_call_notifications();
         for event in events {
             on_event(event);
         }
@@ -1895,11 +1921,25 @@ impl Tool for Background {
         table
             .procs
             .iter()
-            .filter(|p| p.is_running())
             .filter_map(|p| {
                 lock(&p.ring)
                     .take_preview()
                     .map(|text| (p.name.clone(), text))
+            })
+            .collect()
+    }
+
+    fn take_live_job_failures(&self) -> Vec<(String, String)> {
+        let mut table = self.table();
+        table.refresh();
+        table
+            .procs
+            .iter()
+            .filter(|p| p.is_running())
+            .filter_map(|p| {
+                lock(&p.ring)
+                    .take_live_failure()
+                    .map(|line| (p.name.clone(), line))
             })
             .collect()
     }

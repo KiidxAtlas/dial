@@ -633,6 +633,8 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     assert!(!methods.contains(&json!("live_start")) && methods.contains(&json!("send")));
     assert_eq!(rpc["features"]["live_wake_word"], true);
     assert_eq!(acp["features"]["live_wake_word"], false);
+    assert_eq!(rpc["features"]["live_wake_routes"], true);
+    assert_eq!(acp["features"]["live_wake_routes"], false);
     assert_eq!(acp["question_input"]["supported"], false);
     assert!(capability(&rpc, "host_uris") && capability(&rpc, "auth"));
     assert!(!capability(&acp, "host_tools") && !capability(&acp, "host_uris"));

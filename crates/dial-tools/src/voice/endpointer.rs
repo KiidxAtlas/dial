@@ -1,9 +1,9 @@
-//! Energy-based speech endpointer.
+//! Energy- and zero-crossing-based speech endpointer.
 //!
 //! Transcription backends decode a complete waveform at once. To transcribe while the user is
 //! still talking, the continuous 16 kHz mono stream is split into speech segments at natural
-//! pauses: each segment is transcribed as it finalizes. Segmentation is short-time-energy voice
-//! activity detection with an adaptive noise floor, so it needs no model and is deterministic.
+//! pauses: each segment is transcribed as it finalizes. An adaptive noise floor measures
+//! candidate speech energy, and rapidly crossing frames (e.g. hiss) do not count as voiced.
 
 /// Tunable thresholds. All durations are milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,7 +21,7 @@ pub struct EndpointerConfig {
     pub pre_roll_ms: u32,
     /// Speech threshold is `max(min_threshold, noise_floor * energy_ratio)`.
     pub energy_ratio: f32,
-    /// EMA weight tracking the ambient noise floor on non-speech frames.
+    /// EMA weight tracking the ambient noise floor on quiet, non-broadband frames.
     pub floor_attack: f32,
     /// Absolute RMS floor so a near-silent room never trips speech detection.
     pub min_threshold: f32,
@@ -186,6 +186,23 @@ impl Endpointer {
         self.confirmed && self.voiced_ms > 0
     }
 
+    /// Include pre-roll and measure both speech boundaries on the model clock.
+    pub(super) fn keyword_candidate(&self) -> Option<(&[f32], f32, f32, u32)> {
+        (self.confirmed_speech() && self.speech_ms() <= 1500.0).then(|| {
+            (
+                self.segment.as_slice(),
+                (self.onset_ms / 1000.0) as f32,
+                ((self.segment_ms - self.silence_ms as f64) / 1000.0) as f32,
+                self.silence_ms,
+            )
+        })
+    }
+
+    /// Give a short address a fast endpoint without shortening pauses in longer requests.
+    pub(super) fn short_address_paused(&self) -> bool {
+        self.confirmed_speech() && self.speech_ms() <= 1050.0 && self.silence_ms >= 360
+    }
+
     pub(super) fn finish_at_limit(&mut self) -> Vec<EndpointerEvent> {
         let mut events = Vec::new();
         self.finalize_segment(&mut events);
@@ -210,7 +227,7 @@ impl Endpointer {
     pub(super) fn playback_onset(&mut self, frame: &[f32], threshold: f32) -> bool {
         let rms = super::wav::rms(frame);
         if rms > threshold {
-            if zero_crossing_rate(frame) > MAX_SPEECH_ZCR {
+            if !speech_like(frame) {
                 return false;
             }
             self.barge_voiced_ms = self.barge_voiced_ms.saturating_add(self.cfg.frame_ms);
@@ -290,10 +307,10 @@ impl Endpointer {
             .cfg
             .min_threshold
             .max(self.noise_floor * self.cfg.energy_ratio);
-        let above_floor = energy > threshold;
-        let voiced = above_floor && (!self.live || zero_crossing_rate(frame) <= MAX_SPEECH_ZCR);
-        // Learn the ambient floor from quiet frames, not loud clatter that failed the voice test.
-        if !above_floor {
+        let speech_like = speech_like(frame);
+        let voiced = speech_like && energy > threshold;
+        // Broadband noise neither counts as speech nor raises the threshold for speech.
+        if speech_like && !voiced {
             self.noise_floor =
                 self.noise_floor * (1.0 - self.cfg.floor_attack) + energy * self.cfg.floor_attack;
         }
@@ -353,26 +370,23 @@ impl Endpointer {
         self.segment_ms = self.segment.len() as f64 * 1000.0 / self.cfg.sample_rate as f64;
     }
 
-    /// Measure the room from the held opening frames (their quietest frame, capped), then
-    /// process them as usual.
+    /// Measure the floor from the quietest non-broadband frame, capped to preserve loud
+    /// opening speech. If the room contains only broadband noise, rely on the absolute floor.
+    /// Then replay the held frames through the usual detector.
     fn finish_calibration(&mut self, events: &mut Vec<EndpointerEvent>) {
         let Some(held) = self.calibration.take() else {
             return;
         };
         let quietest = held
             .iter()
+            .filter(|frame| speech_like(frame))
             .map(|frame| super::wav::rms(frame))
             .fold(f32::INFINITY, f32::min);
-        if quietest.is_finite() {
-            // The absolute threshold already protects quiet rooms. Multiplying it by the
-            // noise ratio again would reject quiet speech right after calibration.
-            let minimum = if self.live {
-                0.0
-            } else {
-                self.cfg.min_threshold
-            };
-            self.noise_floor = quietest.min(self.cfg.max_calibrated_floor).max(minimum);
-        }
+        self.noise_floor = if quietest.is_finite() {
+            quietest.min(self.cfg.max_calibrated_floor)
+        } else {
+            0.0
+        };
         for frame in &held {
             self.process_frame(frame, events);
         }
@@ -442,6 +456,10 @@ const PLAYBACK_ONSET_MS: u32 = 300;
 /// Sign changes per sample above which a frame reads as broadband noise. White noise sits near
 /// 0.5; voiced speech, whose energy is below a few kHz, sits well under 0.2 at 16 kHz.
 const MAX_SPEECH_ZCR: f32 = 0.3;
+
+fn speech_like(frame: &[f32]) -> bool {
+    zero_crossing_rate(frame) <= MAX_SPEECH_ZCR
+}
 
 /// Sign changes per sample around the frame mean, so a DC offset is not read as silence.
 fn zero_crossing_rate(frame: &[f32]) -> f32 {

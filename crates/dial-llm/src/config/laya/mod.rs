@@ -1,4 +1,4 @@
-//! Dial Laya decision-service settings and checkpoint resolution (data only; the service client stays in `agent::laya`).
+//! Legacy settings retained solely for compatibility with saved configurations and presets.
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -11,10 +11,10 @@ pub enum DecisionEngineType {
     Kev,
 }
 
-/// Provider for Laya typed choices through the unified `decision` role.
+/// Retired provider identifier for migration and picker filtering.
 pub const PROVIDER: &str = "laya";
 
-/// Model id selecting the Laya engine; its checkpoint is a separate service setting.
+/// Distinguishes a typed judge from older checkpoint-only role assignments.
 pub const JUDGE_MODEL: &str = "decision";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,7 +25,7 @@ pub struct Config {
     pub auto_start: bool,
     pub endpoint: String,
     pub timeout_secs: u64,
-    /// Local path or Hugging Face repository loaded by the managed service.
+    /// Historical checkpoint; never resolved or loaded.
     pub checkpoint: Option<String>,
 }
 
@@ -71,25 +71,4 @@ impl Config {
         );
         Ok(())
     }
-}
-
-/// Explicit service checkpoint, else the installed default.
-pub fn expected_checkpoint(config: &Config) -> Option<String> {
-    config.checkpoint.clone().or_else(|| {
-        let model = runtime_dir().ok()?.join("model");
-        model
-            .join("rl_agent_config.json")
-            .is_file()
-            .then(|| model.to_string_lossy().into_owned())
-    })
-}
-
-pub fn runtime_dir() -> Result<std::path::PathBuf> {
-    let root = super::paths::user_dir()?;
-    let root = if root.is_absolute() {
-        root
-    } else {
-        std::env::current_dir()?.join(root)
-    };
-    Ok(super::paths::laya_dir(&root))
 }

@@ -17,6 +17,7 @@ pub mod dictation;
 pub mod endpointer;
 pub mod gesture;
 pub(crate) use tts::kokoro;
+pub(crate) mod keyword;
 pub mod listener;
 pub mod live;
 pub(crate) use tts::piper;

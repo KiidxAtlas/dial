@@ -23,6 +23,8 @@ pub(super) struct FileTargets {
 struct BlockedCall {
     /// Bounded original diagnostic, captured before harness feedback and never from refusals.
     diagnostic: Option<String>,
+    /// Coaching only. Never used to refuse a materially different command.
+    obstacle: Option<[u8; 32]>,
     /// Tree a failed shell command ran against. Another session can repair the checkout, so a
     /// later tree (different HEAD or uncommitted content) releases that command's barrier.
     shell_tree: Option<String>,
@@ -45,6 +47,7 @@ struct BlockedCall {
 #[derive(Default)]
 pub(super) struct FailureRecord {
     pub diagnostic: Option<String>,
+    pub obstacle: Option<[u8; 32]>,
     pub shell_tree: Option<String>,
     pub file_targets: Option<FileTargets>,
     pub native_witness: Option<NativeEditRetry>,
@@ -60,10 +63,21 @@ pub(super) struct RetryBarriers {
 }
 
 impl RetryBarriers {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn saw_obstacle(&self, key: &[u8; 32], tree: Option<&str>) -> bool {
+        self.entries.values().any(|entry| {
+            entry.obstacle.as_ref() == Some(key) && entry.shell_tree.as_deref() == tree
+        })
+    }
+
     /// Record or update a failed normalized call and its release dependencies.
     /// The first non-empty original diagnostic is preserved so later updates cannot overwrite it.
     pub(super) fn record(&mut self, identity: [u8; 32], record: FailureRecord) {
         let entry = self.entries.entry(identity).or_default();
+        entry.obstacle = record.obstacle;
         if let Some(eval) = record.eval {
             entry.eval = Some(eval);
         }
@@ -226,7 +240,7 @@ impl RetryBarriers {
         let current: Vec<_> = targets
             .paths
             .iter()
-            .map(|path| workspace.read_identity(&workspace.rel(path)))
+            .map(|path| workspace.retry_identity(&workspace.rel(path)))
             .collect();
         current != targets.versions
     }

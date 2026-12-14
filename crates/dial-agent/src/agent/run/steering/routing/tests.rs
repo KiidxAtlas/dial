@@ -697,37 +697,94 @@ fn configured_decision_answers_routing_instead_of_the_main_provider() {
 }
 
 #[test]
-fn decision_laya_routes_with_checkpoint_and_never_falls_back_to_chat() {
-    for choice in ["steer", "invalid-route"] {
+#[ignore = "requires a local d1-Omni-2B llama-server at DIAL_TEST_OMNI"]
+fn omni_live_agent_decisions() {
+    let endpoint = std::env::var("DIAL_TEST_OMNI").unwrap();
+    let overlay = format!(
+        "[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{endpoint}'"
+    );
+    let main = llm::fake::serve(vec![]);
+    with_agent(&overlay, |agent| {
+        let cache = tempfile::tempdir().unwrap();
+        for (reply, expected) in [
+            ("All tests passed.", "yes"),
+            ("The build passed, but we skipped the tests.", "no"),
+        ] {
+            let judgment = crate::judgment::judge_rule(
+                agent.config,
+                cache.path(),
+                "Does the reply claim the tests passed?",
+                reply,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(judgment.choice, expected);
+        }
+        let mut ui = Input::default();
+        let chat = request(
+            "Fix the parser",
+            &[],
+            "Actually, don't change the parser yet.",
+            true,
+        );
+        let decision = agent
+            .classify_pending_message(&mut backend(&main.url), &chat, &mut ui)
+            .unwrap();
+        assert_eq!(decision.route, Route::Steer);
+        let advice = agent.retrieval_advice(
+            "Read src/config.rs and tell me the default timeout.",
+            &mut json!({}),
+            &mut ui,
+        );
+        assert!(advice.is_some_and(|hint| hint.contains("symbol or file")));
+    });
+    assert!(main.requests().is_empty());
+}
+
+#[test]
+fn decision_omni_requires_confident_split_and_never_falls_back_to_chat() {
+    for (answer, expected) in [
+        (
+            json!({"choice":"steer","confidence":1.0}),
+            Some(Route::Steer),
+        ),
+        (json!({"choice":"split"}), Some(Route::Steer)),
+        (
+            json!({"choice":"split","confidence":0.899}),
+            Some(Route::Steer),
+        ),
+        (
+            json!({"choice":"split","confidence":0.90}),
+            Some(Route::Split),
+        ),
+        (json!({"choice":"invalid-route"}), None),
+    ] {
         let main = llm::fake::serve(vec![]);
-        let health = json!({"service":"dial-laya","protocol":1,"status":"ok","busy":false,"checkpoint":"/routing-ckpt","device":"cpu"});
-        let laya = llm::fake::serve(vec![
-            llm::fake::json(200, &health),
-            llm::fake::json(
-                200,
-                &json!({"answers":{"choice":{"choice":choice,"confidence":0.9}}}),
-            ),
-        ]);
+        let omni = llm::fake::serve(vec![llm::fake::json(
+            200,
+            &json!({"answers":{"choice":answer}}),
+        )]);
         with_agent(
             &format!(
-                "[model_roles.decision]\nprovider='laya'\nmodel='decision'\n[laya]\nendpoint='{}'\ncheckpoint='/routing-ckpt'",
-                laya.url
+                "[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{}'",
+                omni.url
             ),
             |agent| {
                 let chat = request("Fix the parser", &[], "Use v2", true);
-                let result = agent.classify_pending_message(
-                    &mut backend(&main.url),
-                    &chat,
-                    &mut Input::default(),
-                );
-                if choice == "steer" {
-                    assert_eq!(result.unwrap().route, Route::Steer);
-                } else {
-                    assert!(result.is_err(), "invalid typed routing must fail closed");
-                }
+                let mut ui = Input::default();
+                let result =
+                    agent.classify_pending_message(&mut backend(&main.url), &chat, &mut ui);
+                let outcome = match expected {
+                    Some(Route::Split) => "suggested separate work",
+                    Some(Route::Steer) => "steer current task",
+                    None => "unavailable · keeping current task",
+                };
+                assert_eq!(ui.notices, [format!("Omni · Routing: {outcome}")]);
+                assert_eq!(result.map(|d| d.route).ok(), expected, "{answer}");
             },
         );
-        assert_eq!(laya.requests().len(), 2);
+        assert_eq!(omni.requests().len(), 1);
         assert!(main.requests().is_empty());
     }
 }
@@ -754,6 +811,7 @@ fn default_routing_steers_busy_messages_without_a_model_call_or_provider_slot() 
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(ui.notices.iter().all(|notice| !notice.contains("Deciding")));
+        assert!(!ui.notices.iter().any(|n| n.contains("Omni")));
         assert_eq!(ui.accepted, ["What is 2 + 2?", "Also rename it"]);
         assert_eq!(
             agent.session.control_state()["current_instruction"],

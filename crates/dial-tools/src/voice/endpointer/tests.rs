@@ -189,3 +189,57 @@ fn noise_flickering_over_the_threshold_is_not_committed() {
     events.extend(e.flush());
     assert!(events.is_empty(), "{:?}", segments(&events));
 }
+
+/// Seeded broadband noise with a fixed amplitude, independent of how capture is chunked.
+fn broadband(ms: usize) -> Vec<f32> {
+    let mut state = 0x2545_f491_u32;
+    (0..RATE * ms / 1000)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (f32::from((state >> 16) as u16) / 32768.0 - 1.0) * 0.09
+        })
+        .collect()
+}
+
+#[test]
+fn broadband_noise_rising_after_calibration_is_not_dictation() {
+    let mut e = Endpointer::new(EndpointerConfig::default());
+    assert!(e.push(&silence(300)).is_empty());
+    assert!(feed(&mut e, &broadband(13_000), 733).is_empty());
+    assert!(!e.in_speech());
+    assert!(e.flush().is_empty());
+}
+
+#[test]
+fn speech_over_broadband_noise_is_kept_and_ends_in_the_same_noise() {
+    let background = broadband(1_800);
+    let speech: Vec<_> = tone(600)
+        .into_iter()
+        .zip(&background[600 * 16..])
+        .map(|(voice, noise)| voice * 0.32 + noise)
+        .collect();
+    for mut e in [
+        Endpointer::new(EndpointerConfig::default()),
+        Endpointer::live(EndpointerConfig::default()),
+    ] {
+        assert!(feed(&mut e, &background[..600 * 16], 733).is_empty());
+        assert!(!e.in_speech());
+        assert!(feed(&mut e, &speech, 733).is_empty());
+        let events = feed(&mut e, &background[1_200 * 16..], 733);
+        let [EndpointerEvent::Segment(audio)] = events.as_slice() else {
+            panic!("expected one utterance to end while room noise continues");
+        };
+        assert!(audio.windows(speech.len()).any(|window| window == speech));
+        assert!(!e.in_speech());
+        assert!(e.flush().is_empty());
+    }
+}
+
+#[test]
+fn steady_low_frequency_room_noise_is_still_calibrated() {
+    let background: Vec<_> = tone(1_800).into_iter().map(|sample| sample * 0.2).collect();
+    let mut e = Endpointer::new(EndpointerConfig::default());
+    assert!(feed(&mut e, &background, 733).is_empty());
+    assert!(!e.in_speech());
+    assert!(e.flush().is_empty());
+}

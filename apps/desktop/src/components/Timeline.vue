@@ -299,6 +299,7 @@ const unseen = computed(() => {
 });
 watch(pinned, (now) => {
   if (now) return;
+  stopFollowing();
   seen.value = Math.min(seen.value || props.snap.entries.length, props.snap.entries.length);
   if (props.snap.entries.length) showFrom(firstEntry.value);
 });
@@ -308,7 +309,8 @@ watch(pinned, (now) => {
 let followFrame = 0;
 let followTarget = 0;
 let followTime = 0;
-const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const motionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+const reducedMotion = () => motionPreference?.matches ?? true;
 function stopFollowing() {
   cancelAnimationFrame(followFrame);
   followFrame = 0;
@@ -319,11 +321,13 @@ function setScrollTop(el: HTMLElement, top: number) {
 }
 function followEnd(el: HTMLElement, immediate = false) {
   followTarget = Math.max(0, el.scrollHeight - el.clientHeight);
-  if (immediate || reducedMotion()) {
+  // Skip the offscreen part of a long return rather than sweeping through pages of history.
+  if (immediate || reducedMotion() || document.hidden) {
     stopFollowing();
     setScrollTop(el, followTarget);
     return;
   }
+  if (followTarget - el.scrollTop > el.clientHeight) setScrollTop(el, followTarget - el.clientHeight);
   if (followFrame || Math.abs(followTarget - el.scrollTop) <= 1) return;
   followTime = performance.now();
   function step(now: number) {
@@ -474,35 +478,39 @@ function toggleReading(index: number, text: string) {
 
 const positionKey = computed(() => scrollKey(props.snap.workspace.root, props.snap.sessionId));
 
-// Land at the end before painting the saved preview or the live transcript that replaces it.
-// Once open, the ResizeObserver follows normal content growth without pulling readers down.
-watch([() => props.snap.entries.length, scroller, () => props.snap.historyLoading], ([, el, loading], [, , wasLoading]) => {
-  if (el && (loading || wasLoading) && pinned.value && !matches.value.length) followEnd(el, true);
-}, { flush: 'post' });
+const endRequest = computed(() => {
+  const request = ui.transcriptEndRequest;
+  return request?.root === props.snap.workspace.root && request.id === props.snap.sessionId ? request : null;
+});
+
+// Land at the end before painting an explicit reopen, a saved preview, or the live transcript
+// that replaces it. Once open, layout growth follows only while the reader stays at the end.
+watch([() => props.snap.entries.length, scroller, () => props.snap.historyLoading, endRequest],
+  ([, el, loading, request], [, , wasLoading, previousRequest]) => {
+    const reopened = request && request !== previousRequest;
+    if (el && (reopened || loading || wasLoading) && pinned.value && !matches.value.length) followEnd(el, true);
+  }, { flush: 'post' });
 
 watch(
-  [positionKey, () => props.snap.historyLoading],
-  ([key, loading], [previous, wasLoading]) => {
-    if (key === previous) {
-      // Never carry the preview's requested start (often zero) into full history.
-      if (wasLoading && !loading) {
-        requestedStart.value = Infinity;
-        pinned.value = true;
-        seen.value = props.snap.entries.length;
-      }
-      return;
+  [positionKey, () => props.snap.historyLoading, endRequest],
+  ([key, loading, request], [previous, wasLoading, previousRequest]) => {
+    const switched = key !== previous;
+    const loaded = wasLoading && !loading;
+    const reopened = request && request !== previousRequest;
+    // Never carry the previous chat's or preview's requested start into full history.
+    if (switched || loaded) requestedStart.value = Infinity;
+    if (switched || loaded || reopened) {
+      pinned.value = true;
+      seen.value = props.snap.entries.length;
     }
+    if (!switched && !reopened) return;
     revealVersion++;
     conversationFindOpen.value = false;
     query.value = "";
     activeMatch.value = -1;
-    requestedStart.value = Infinity;
-    pinned.value = true;
-    seen.value = props.snap.entries.length;
     selectionActions.value?.clear();
   },
 );
-
 // A tool call ends a streaming row, not the reader's choice to see its reasoning.
 const thoughtOverrides = ref(new Map<number, boolean>());
 watch(positionKey, () => thoughtOverrides.value.clear());
@@ -597,7 +605,7 @@ watch([positionKey, () => props.snap.historyLoading], ([, loading]) => {
 }, { immediate: true });
 watch(() => props.snap.entries.length, (length) => { if (length < animateFrom.value) animateFrom.value = length; });
 function rowMotion(index: number) {
-  return foldOf.value.has(index) ? 'in-fold' : index >= animateFrom.value ? 'enter' : '';
+  return { 'in-fold': foldOf.value.has(index), enter: index >= animateFrom.value };
 }
 /** An Identity's name for a run whose folded notes include the answer it would have marked. */
 function runMark(run: Run) {
@@ -828,9 +836,10 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
       </div>
     </div>
     <div v-if="!pinned && !matches.length" class="jump">
-      <button :class="{ wide: unseen }" :title="unseen ? 'Jump to the new replies' : 'Jump to the latest message'" aria-label="Jump to the latest message" @click="jumpToEnd">
+      <button :class="{ wide: unseen || snap.turnRunning }" :title="unseen ? 'Jump to the new replies' : 'Jump to the latest message'" :aria-label="snap.turnRunning ? 'Return to live' : 'Jump to the latest message'" @click="jumpToEnd">
         <Icon name="arrowDown" :size="16" />
         <span v-if="unseen">{{ unseen === 1 ? "1 new reply" : `${unseen} new replies` }}</span>
+        <span v-else-if="snap.turnRunning">Return to live</span>
       </button>
     </div>
   </div>
@@ -992,6 +1001,7 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
 }
 .jump button.wide {
   display: inline-flex;
+  align-items: center;
   gap: var(--space-xs-sm);
   width: auto;
   padding: 0 var(--space-md-lg) 0 var(--space-sm-md);
@@ -1025,13 +1035,9 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
   background: color-mix(in srgb, var(--hover) 60%, transparent);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .row:not(.lazy):last-of-type { animation: transcript-arrive var(--dur-base) var(--ease); }
-  @keyframes transcript-arrive { from { opacity: .6; transform: translateY(3px); } }
-  /* New rows rise out of a soft blur; a fold's rows unfold one after another. */
-  .row.enter { animation: row-enter 420ms cubic-bezier(.2, .7, .2, 1) both; }
-  .summary-enter { animation: row-enter 480ms cubic-bezier(.2, .7, .2, 1) 120ms both; }
-  .row.in-fold { animation: fold-in var(--dur-slow) var(--ease) both; }
-  @keyframes row-enter { from { opacity: 0; transform: translateY(8px); filter: blur(3px); } }
+  .row.enter, .summary-enter { animation: row-enter var(--dur-slow) var(--ease); }
+  .row.in-fold.enter { animation: fold-in var(--dur-base) var(--ease); }
+  @keyframes row-enter { from { opacity: .45; transform: translateY(4px); } }
   @keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } }
 }
 .row.k-work { margin-top: var(--space-md); }

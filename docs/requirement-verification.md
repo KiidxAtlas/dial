@@ -9,8 +9,14 @@ In unattended runs, Dial can defer completion once when the only passing check c
 ## Match the evidence to the claim
 
 - **File contents:** Read the current saved file to verify what it says. For generated data, assert
-  its structure or values against an expected result rather than just printing it. A read does not
-  prove the application loads or uses the file.
+  values against independently derived expectations. Pick inputs where plausible rules disagree:
+  a swapped allocation can preserve shape and total. A read does not prove the application uses it.
+  With Eval helpers, `await dial.contrast('split', 'shares.json', s => JSON.stringify(JSON.parse(s)) === '[7,3]', '[3,7]')`
+  checks a saved 70:30 split of ten units and rejects an inverted split. Python uses the same
+  arguments without `await`. Supply a pure boolean predicate and a same-format near miss. Both
+  verdicts must be explicit; exceptions aren't rejections. This is one optional local `dial.check`,
+  not independent proof of the chosen rule. Implicit Eval assertions require an observed whole-file
+  Dial read matching current bytes; native reads alone don't establish that binding.
 - **Live behavior:** Observe the real service response and check the status and fields that matter.
   An HTTP success alone does not prove the body or side effects are correct. To record a passing
   check, use a configured check or a foreground shell check that exits nonzero on a mismatch.
@@ -60,6 +66,9 @@ for standalone artifacts: bind a passing assertion to **each** checkpointed chan
 cell, using its whole-file `dial.read` receipt. Dial rechecks those digests before completion. An
 unbound assertion or a check of an unrelated file does not cover an edit. This does not turn Eval
 into a passing shell test; disclose any intended consumer you could not run.
+For an explicit single-runtime check request such as “Verify with Python” or “Test in Node.js”,
+Dial matches the actual Eval backend. QuickJS observations remain visible but do not settle
+either request. Runtime matching alone does not establish which library or API was exercised.
 The same evidence is requested for newly created CSV/TSV, JSON/JSONL, regex, and shell/Python/JS
 outputs without an applicable focused check, even when no shell command has failed.
 

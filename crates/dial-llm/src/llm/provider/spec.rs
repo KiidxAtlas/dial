@@ -150,7 +150,7 @@ pub fn anthropic_url(base_url: &str, allow_insecure: bool) -> Result<String> {
 
 /// Which exchange function carries a request; derived from the configured [`ApiProtocol`] by
 /// [`Wire::of`] so a new protocol must be routed deliberately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Wire {
     ChatCompletions,
     Anthropic,

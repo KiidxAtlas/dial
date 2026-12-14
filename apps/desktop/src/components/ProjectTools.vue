@@ -787,9 +787,10 @@ onBeforeUnmount(() => {
         </template>
       </template>
     </template>
-    <SGroup v-else-if="error"><div class="s-empty"><span class="bad">{{ error }}</span> <button class="btn btn-secondary" :disabled="loading" @click="load">Try again</button></div></SGroup>
-    <SGroup v-else-if="loading && !data"><div class="s-empty">Loading…</div></SGroup>
-    <SGroup v-else-if="!data"><div class="s-empty">Not loaded yet. <button class="btn btn-secondary" @click="load">Load</button></div></SGroup>
+    <!-- Embedded under another page, the status card names what it is waiting for. -->
+    <SGroup v-else-if="error" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty"><span class="bad">{{ error }}</span> <button class="btn btn-secondary" :disabled="loading" @click="load">Try again</button></div></SGroup>
+    <SGroup v-else-if="loading && !data" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty">Loading…</div></SGroup>
+    <SGroup v-else-if="!data" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty">Not loaded yet. <button class="btn btn-secondary" @click="load">Load</button></div></SGroup>
 
     <template v-else-if="data">
       <!-- Usage -->

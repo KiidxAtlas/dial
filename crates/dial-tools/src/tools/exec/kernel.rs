@@ -1262,6 +1262,9 @@ pub(crate) fn native_cell(
                 }
             },
         };
+    // Attribute even implicit assertions to the controller-selected interpreter, never
+    // to a default inferred from the requested language or a field supplied by the cell.
+    value["backend"] = json!(process.backend);
     value["checks"] = json!(display.checks());
     let mut shown = notice
         .map(|notice| format!("[{notice}]\n"))
@@ -1322,6 +1325,7 @@ fn detached_cell(
     });
     let (text, keep) = match result {
         Ok(mut value) => {
+            value["backend"] = json!(backend);
             value["checks"] = json!(display.checks());
             (code_output(Ok(value)).text, process.alive())
         }

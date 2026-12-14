@@ -465,6 +465,14 @@ const NOT_RECOGNIZED: &str =
 /// A recording failure as the next thing to try.
 fn hint(error: &str) -> String {
     let lower = error.to_lowercase();
+    if lower.contains("wake-word standby unavailable")
+        && (lower.contains("requires speech recognition to be enabled")
+            || lower.contains("mlx whisper model setup is incomplete")
+            || needs_setup(&lower))
+    {
+        return "Click the Companion microphone to finish dictation setup for wake-word standby."
+            .into();
+    }
     if lower.contains("voice.stt.enabled") {
         "Turn on Dictation with Set up voice to talk to Dial".into()
     } else if lower.contains("no api key for") {

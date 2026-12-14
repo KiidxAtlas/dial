@@ -80,6 +80,11 @@ impl RecoveryCheckpoint {
         investigation: &mut crate::agent::workflow::investigation::InvestigationGuard,
         repeats: &mut crate::agent::safety::guard::RepeatGuard,
     ) -> (Option<String>, Option<String>, Option<String>) {
+        // A withheld retry is not another execution. A second checkpoint here
+        // would outlive the actual barrier's file or environment dependency.
+        if crate::agent::behavior::failure_guidance::is_retry_barrier(output) {
+            return (None, None, None);
+        }
         let result = self.observe(call, output, investigation, repeats);
         let key = Self::key(call);
         if let Some(entry) = self.withheld.get_mut(&key) {
@@ -121,7 +126,7 @@ impl RecoveryCheckpoint {
                     Some(SourceVersion::Read(
                         targets
                             .iter()
-                            .map(|path| ws.read_identity(&ws.rel(path)))
+                            .map(|path| ws.retry_identity(&ws.rel(path)))
                             .collect(),
                     ))
                 }
@@ -138,12 +143,12 @@ impl RecoveryCheckpoint {
         call: &ToolCall,
     ) -> Option<Vec<Option<[u8; 32]>>> {
         if let Some(path) = call.arguments["path"].as_str() {
-            return Some(vec![ws.read_identity(path)]);
+            return Some(vec![ws.retry_identity(path)]);
         }
         call.arguments["paths"]
             .as_array()?
             .iter()
-            .map(|path| path.as_str().map(|path| ws.read_identity(path)))
+            .map(|path| path.as_str().map(|path| ws.retry_identity(path)))
             .collect()
     }
 

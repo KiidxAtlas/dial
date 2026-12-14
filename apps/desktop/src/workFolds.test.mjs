@@ -7,6 +7,11 @@ const tool = key => ({ kind: 'tool', key, label: 'Read', target: key });
 const note = text => ({ kind: 'assistant', text, reasoning: '', streaming: false, abandoned: false });
 const notice = (message, extra = {}) => ({ kind: 'notice', message, lane: null, noticeKind: null, ...extra });
 
+test('Omni decisions stay visible outside collapsed work', () => {
+  const entries = [user(), notice('Omni · Retrieval: focused search', { noticeKind: 'omni', lane: 'divider' }), tool('a'), note('Done.')];
+  assert.deepEqual(workFolds(entries, new Set([3]), false, []).get(2).rows, [2]);
+});
+
 test("a finished turn's work folds above its answer; notes to Dial, alerts and errors stay in view", () => {
   const entries = [user(), tool('a'), note('checking'), notice('Context compacted'), notice('steer', { noticeKind: 'steer' }), tool('b'), { kind: 'error', message: 'x' }, tool('c'), note('Done.'), user('next'), note('Plain answer.')];
   const folds = workFolds(entries, new Set([8, 10]), false, [{ start: 1, end: 3 }]);

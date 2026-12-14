@@ -137,7 +137,7 @@ pub(crate) fn switched_config(
     selection: &ModelSelection,
     effort: Option<ReasoningEffort>,
 ) -> Result<Config> {
-    let next = config.with_selection(selection);
+    let next = config.with_runtime_selection(selection)?;
     let Some(effort) = effort else {
         return Ok(next);
     };

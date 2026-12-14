@@ -15,7 +15,7 @@ use crate::config::types::Config;
 use crate::tools::integrations::ext::{Concurrency, Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, tool_schema};
 
-/// Operations that only read state; they run without approval and may run concurrently.
+/// Operations that only read GitHub state and do not need GitHub write approval.
 pub(super) const READ_OPS: &[&str] = &[
     "repo_view",
     "file_read",
@@ -59,7 +59,7 @@ Select via `operation`.
 - `search_*`: `repo` defaults current checkout's `owner/repo`; search elsewhere with `repo:`/`org:`/`user:` in `query`. `search_repos`: ignores `repo`; scope via `org:`/`language:` in `query`.
 - Boolean `AND`/`OR`/`NOT` combine text terms, not qualifiers; never place them between qualifiers.
 - `since`/`until`: relative `<n>` + `m`/`h`/`d`/`w`/`mo`/`y` (e.g. `3d`, `2w`), ISO date `YYYY-MM-DD`, or ISO datetime. `dateField: \"updated\"`: update time (issues/PRs), push time (repos), never creation.
-- `run_watch`: default for following CI; omit `run` → every run for current HEAD (or the pinned `branch` head). Streams each failed job and its available log tail while other jobs run, then returns the combined result.
+- `run_watch`: follow CI for `run`, or pin the current HEAD (or the `branch` head). When managed in the background, failed jobs can resume the turn before siblings finish or logs arrive. The final result is available in the job output.
 - `pr_diff`: `pr` number or URL; `file` = 1-indexed file slice; `all: true` = full diff; `repo` optional.
 
 Concise summary per op. `run_watch` failures save full logs to a session artifact.
@@ -174,7 +174,15 @@ impl Tool for GitHub {
     }
 
     fn concurrency(&self, args: &Value) -> Concurrency {
-        ACCESS.concurrency(args)
+        if self.supports_background(args) {
+            Concurrency::Exclusive
+        } else {
+            ACCESS.concurrency(args)
+        }
+    }
+
+    fn supports_background(&self, args: &Value) -> bool {
+        op_of(args) == Some("run_watch")
     }
 
     /// Read operations query the GitHub API and the checkout's Git metadata, never source files.
@@ -183,6 +191,9 @@ impl Tool for GitHub {
         _workspace: &Workspace,
         args: &Value,
     ) -> Option<crate::tools::surface::resources::Access> {
+        if self.supports_background(args) {
+            return None; // The controller transfers this long-lived call to managed work.
+        }
         ACCESS.resources(args)
     }
 
@@ -199,13 +210,17 @@ impl Tool for GitHub {
     ) -> ToolOutput {
         let mut progress = |update: WatchUpdate<'_>| {
             let (kind, text) = match update {
-                WatchUpdate::Snapshot(text) => ("progress", text),
-                WatchUpdate::Failure(text) => ("notice", text),
+                WatchUpdate::Snapshot(text) => ("progress", text.to_owned()),
+                WatchUpdate::Failure(failure) => ("github_job_failure", failure.render()),
+                WatchUpdate::FailureLog(failure, text) => (
+                    "github_job_log",
+                    format!("Job {} log update:\n{text}", failure.key.job_id),
+                ),
             };
             on_event(ToolEvent {
                 kind: kind.to_owned(),
                 name: "github".to_owned(),
-                text: text.to_owned(),
+                text,
                 artifact: None,
             })
         };

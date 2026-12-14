@@ -595,6 +595,53 @@ python3 -m unittest discover -s examples/benchmarks -p 'test_*.py'
 The smoke uses a loopback scripted provider with baseline and compact-tool configurations.
 It verifies orchestration and graders, **not real-model performance**.
 
+### Cross-family reliability
+
+`reliability-families.toml` supplements the pinned release slice with correctness, data
+transformation, code changes, debugging and constraint handling. Run the real CLI with a
+scripted loopback provider (Python 3.11+, no model credentials) from the checkout root:
+
+```sh
+export DIAL_EMBEDDED_SHELL_HOST="$PWD/target/debug/dial"  # use your actual built CLI
+mkdir -p benchmarks
+out=$(mktemp -d benchmarks/reliability-smoke.XXXXXXXX)
+python3 examples/benchmarks/smoke.py --dial "$DIAL_EMBEDDED_SHELL_HOST" \
+  --suite reliability-families --machine-repetitions 2 --report "$out/raw.json"
+python3 examples/benchmarks/reliability.py "$out/raw.json" --output "$out/summary.json"
+```
+
+Smoke copies only the declared projects, not the scripted solutions, into the source snapshot.
+Both named configurations can resolve to the same defaults: see `same_effective_settings`.
+This checks orchestration and independent grading of saved results, not model ability or speed.
+For an actual model use the same suite with `dial benchmark` and a fixed local machine profile
+as above. The machine runner freezes one source snapshot, gives each trial its own workspace
+and agent home, and runs every scheduled repetition once; retain failed trials, never replace
+them. Keep raw reports outside the measured source or in ignored `benchmarks/`.
+
+Within a report, comparisons pair configurations on identical tasks, source, verification
+contracts and repetitions. Across builds use `reliability.py after.json --against before.json
+--output comparison.json`; this additionally requires identical machine policy, configuration
+names, baseline and effective configuration hashes. For scripted comparisons use the same
+available `--port` and absolute `--scratch` path. Each run requires a **new** scratch
+directory and retains it; move it aside between runs. Random homes or ports can prevent
+a match. Save stdout separately for request body sizes and compare script digests.
+Keep hardware, provider revision and load fixed externally. Historical
+site numbers are unmatched and excluded. Inspect raw contracts and build identities before
+attributing a change; small samples and fixed execution order do not control warm-up or drift.
+
+`scorecard` appears per task, family and configuration. `scored_pass_rate` excludes manual or
+metric-only tasks (`ineligible`), pre-activity agent errors (`skipped`), and unavailable-only
+check failures (`unscored`). Other attempted failures, including active agent failures, count.
+These are whole-case outcomes, not diagnoses. Entirely inert runs and missing repetitions are
+rejected. The conservative checked rate still counts skipped and unscored eligible trials as
+nonpasses; correctness nonregression is unknown for incomplete grading. Machine recommendation
+eligibility is separate. Median and nearest-rank p95 case latency, totals and estimated API
+cost per success include failed and unscored attempts; missing coverage yields null totals
+with counts in `missing_trials`. Requests use the settled all-purpose runtime ledger, not turns
+or transport attempts. Reasoning time measures streamed intervals, not hidden computation.
+Cache read/write use the ledger's joint cache coverage; it cannot distinguish a missing direction
+from zero once a provider reports the other. Do not add cached or reasoning tokens to I/O totals.
+
 ### Release slice
 
 `examples/benchmarks/release-slice.toml` fixes the suites a release candidate is measured on:

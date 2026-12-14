@@ -100,6 +100,49 @@ enum Reply {
     },
 }
 
+/// Classify replay sound with Apple's built-in on-device classifier (the helper's `classify`
+/// mode): nothing is downloaded and the audio does not leave the machine.
+pub(crate) fn classify_sound(
+    samples: &[i16],
+) -> Result<Vec<crate::tools::fs::system::screen::sound::LabelWindow>, String> {
+    if HELPER.is_empty() || !*MODERN_CAPTURE {
+        return Err("the built-in sound classifier needs macOS 14 or later".into());
+    }
+    let directory =
+        HelperDirectory::create("dial-sound-classify").map_err(|error| error.to_string())?;
+    let executable = directory
+        .write("dial-capture-helper", HELPER, 0o700)
+        .map_err(|error| error.to_string())?;
+    let mut child = crate::platform::process::spawn(
+        Command::new(executable)
+            .arg("classify")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|error| format!("could not start the sound classifier: {error}"))?;
+    let mut stdin = child.stdin.take().ok_or("sound classifier has no input")?;
+    let pcm: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    // Write on another thread so a full output pipe cannot deadlock the exchange.
+    let writer = std::thread::spawn(move || stdin.write_all(&pcm));
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("sound classifier failed: {error}"))?;
+    let _ = writer.join();
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "sound classifier failed ({}): {}",
+            output.status,
+            reason.trim().chars().take(200).collect::<String>()
+        ));
+    }
+    crate::tools::fs::system::screen::sound::parse_windows(
+        &output.stdout,
+        samples.len() as u64 * 1000 / u64::from(crate::tools::fs::system::screen::AUDIO_RATE),
+    )
+}
+
 /// Start the helper in system-audio mode (see `helper.m`): raw 16 kHz mono s16le PCM on stdout,
 /// a failure message on stderr. Keep the directory alive while the process runs.
 pub(crate) fn spawn_audio() -> CoreResult<(Child, HelperDirectory)> {

@@ -718,9 +718,18 @@ fn write_creates_parents_and_enforces_limit() {
     assert!(
         out.text.contains("created 2 supplied bytes (1 lines)")
             && out.text.contains("[Source raw SHA256:")
-            && out.text.contains("rereading it adds nothing"),
+            && out.text.contains("SHA-256 identifies saved bytes"),
         "{}",
         out.text
+    );
+    let receipt = out
+        .text
+        .lines()
+        .find(|line| line.contains("SHA-256 identifies saved bytes"))
+        .unwrap();
+    assert!(
+        receipt.len() <= 90 && receipt.contains("does not validate values or behavior"),
+        "{receipt}"
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("a/b/c.txt")).unwrap(),

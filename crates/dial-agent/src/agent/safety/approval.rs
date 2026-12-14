@@ -44,6 +44,27 @@ pub(in crate::agent) fn shell_words(command: &str) -> Option<Vec<String>> {
     words.filter(|words| !words.is_empty())
 }
 
+/// Failure comparison only, never authorization. Preserve the argument and
+/// command boundaries of plain `&&` chains. Decline expansions, assignments,
+/// redirects, substitutions, comments and quoted command names.
+pub(in crate::agent) fn literal_chain(command: &str) -> Option<Vec<Vec<String>>> {
+    if !command.contains("&&") || command.contains(['#', '!', '\\', '$', '`', '=', '\n', '\r']) {
+        return None;
+    }
+    let parts = shell::segments(command, |op| op == shell::Operator::And)?;
+    if parts.len() < 2 {
+        return None;
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            let words = shell_words(part)?;
+            let name = words.first()?;
+            (part.split_ascii_whitespace().next()? == name && !name.is_empty()).then_some(words)
+        })
+        .collect()
+}
+
 /// Split at unquoted pipe operators (`|` and `|&`); `||` is not a pipe.
 fn pipe_stages(command: &str) -> Option<Vec<&str>> {
     shell::segments(command, |op| {

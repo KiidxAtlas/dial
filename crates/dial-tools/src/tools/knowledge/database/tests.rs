@@ -101,9 +101,13 @@ fn bounds_rows_cells_work_and_cancellation() {
 #[test]
 fn refuses_companions_wal_and_virtual_tables() {
     let (dir, ws) = fixture();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("sample.db", dir.path().join("alias.db")).unwrap();
     for suffix in ["-wal", "-shm", "-journal"] {
         fs::write(dir.path().join(format!("sample.db{suffix}")), []).unwrap();
         assert!(call(&ws, "schema", None).is_err());
+        #[cfg(unix)]
+        assert!(capture(&ws, "alias.db").is_err());
         fs::remove_file(dir.path().join(format!("sample.db{suffix}"))).unwrap();
     }
     let conn = Connection::open(dir.path().join("sample.db")).unwrap();

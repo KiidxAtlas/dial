@@ -60,7 +60,9 @@ fn build_darwin_capture_helper() {
             "-mmacosx-version-min=14.0",
         ])
         .args(["-framework", "AppKit"])
+        .args(["-framework", "AVFoundation"])
         .args(["-framework", "ScreenCaptureKit"])
+        .args(["-framework", "SoundAnalysis"])
         .args(["-framework", "CoreGraphics"])
         .args(["-framework", "CoreMedia"]);
     let result = command

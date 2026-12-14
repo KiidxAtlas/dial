@@ -246,6 +246,58 @@ fn display_only_and_test_excluding_checks_are_not_counted() {
 }
 
 #[test]
+fn explicit_consumer_checks_reject_surrogates_not_incidental_mentions() {
+    let none = std::collections::BTreeSet::new();
+    for (request, command, surrogate) in [
+        (
+            "Verify with Python and report gaps.",
+            "cd app && env MODE=test node check.js",
+            true,
+        ),
+        ("Test in Node.js", "qjs test.js", true),
+        ("Test in Node.js", "bun test.js", true),
+        ("Test in Node.js", "nodejs test.js", false),
+        ("Verify with Python", "grep -q x out.csv", true),
+        ("Verify with Python", "python3 -V && node check.js", true),
+        (
+            "Verify with Python",
+            "node check.js || python3 check.py",
+            true,
+        ),
+        ("Check it with `python3`", "/bin/python3 check.py", false),
+        ("Write a Python module.", "node test.js", false),
+        ("Do not run with Python.", "node test.js", false),
+        ("Test with Python or Node.js.", "node test.js", false),
+        ("Test with Python 3 or Node.js.", "node test.js", false),
+        ("Verify in Python 3.", "python3.12 check.py", false),
+    ] {
+        assert_eq!(
+            uncounted_pass_note(command, &none, request).is_some(),
+            surrogate,
+            "{request}: {command}"
+        );
+    }
+}
+
+#[test]
+fn repeated_substitute_guidance_is_quiet_until_the_backend_changes() {
+    let mut history = verify::eval_checks::History::default();
+    assert!(history.substitute_notice("python", None).is_none());
+    assert!(
+        history
+            .substitute_notice("quickjs", Some("python"))
+            .unwrap()
+            .contains("same input")
+    );
+    assert!(
+        history
+            .substitute_notice("quickjs", Some("python"))
+            .is_none()
+    );
+    assert!(history.substitute_notice("node", Some("python")).is_some());
+}
+
+#[test]
 fn self_confirming_values_are_expected_numbers_only_this_run_printed() {
     let printed: std::collections::BTreeSet<String> =
         super::distinctive_numbers("frame 55 dx 0.873 area 1203\nlanded 61 (t2.py v1_2)")
@@ -654,14 +706,49 @@ fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
     agent.checkpoints = Some(checkpoints);
     assert!(agent.artifact_check_reminder().is_some());
     let code = "const rows = (await dial.readText('out.csv')).split(',');\nif (rows.length !== 2) throw new Error('rows');";
-    assert_eq!(
-        agent.implicit_check_paths("console.log(await dial.readText('out.csv'))"),
-        Vec::<String>::new()
-    );
-    let paths = agent.implicit_check_paths(code);
-    assert_eq!(paths, vec!["out.csv".to_owned()]);
-    let done = ToolOutput::structured(json!({}))
+    let mut done = ToolOutput::structured(json!({"backend":"quickjs"}))
         .with_observation(crate::runtime::execution::ObservationKind::Wait, true);
+    for cell in [
+        "assert amount > 0; dial.writeJson('out.csv', amount)",
+        "await dial.writeText('out.csv', data); if (!data.length) throw Error()",
+    ] {
+        assert!(agent.implicit_check_paths(cell, &done).is_empty(), "{cell}");
+    }
+    done.execution.eval_reads.insert(
+        "out.csv".into(),
+        crate::tools::exec::eval::check_source_digest(&agent.workspace, "out.csv").unwrap(),
+    );
+    for cell in [
+        "console.log(await dial.readText('out.csv'))",
+        "dial.readText('out.csv') # assert correct",
+        "print('assert valid', dial.readText('out.csv'))",
+    ] {
+        assert!(agent.implicit_check_paths(cell, &done).is_empty(), "{cell}");
+    }
+    assert_eq!(
+        agent.implicit_check_paths(
+            "dial.writeText('out.csv', data); assert dial.readText('out.csv') == expected",
+            &done
+        ),
+        ["out.csv"]
+    );
+    let paths = agent.implicit_check_paths(code, &done);
+    assert_eq!(paths, vec!["out.csv".to_owned()]);
+    let mut stale = done.clone();
+    stale
+        .execution
+        .eval_reads
+        .insert("out.csv".into(), "0".repeat(64));
+    assert_eq!(
+        agent.step_checks.eval_checks.observe_implicit(
+            &agent.workspace,
+            &json!({"code":code}),
+            &stale,
+            false,
+            &paths
+        ),
+        0
+    );
     // A cell that raised did not establish anything.
     let mut raised = done.clone();
     raised.is_error = true;
@@ -686,7 +773,19 @@ fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
         ),
         1
     );
-    agent.step_checks.validation_launch_gap = false;
+    // This is a valid generic artifact check, not a Node.js check.
+    assert!(agent.artifact_check_reminder().is_none());
+    let mut control = agent.session.control_state();
+    control["current_instruction"] = json!("Verify with Node.js.");
+    agent.session.set_control_state(control).unwrap();
+    assert!(agent.artifact_check_reminder().is_some());
+    let history = &mut agent.step_checks.eval_checks;
+    assert_eq!(
+        history.snapshot(&agent.workspace)["receipts"][0]["runtime"],
+        "quickjs"
+    );
+    done.data = Some(json!({"backend":"node"}));
+    history.observe_implicit(&agent.workspace, &args, &done, false, &paths);
     assert!(agent.artifact_check_reminder().is_none());
     std::fs::write(&output, "x,y").unwrap();
     assert!(
@@ -2834,24 +2933,43 @@ fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
         Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
     );
     agent.step_checks.turn = Some(checkpoints.begin_turn("unattended").unwrap());
-    let output = agent.workspace.root().join("solve.py");
+    // Use a standalone artifact; a .py file has an automatic focused AST check instead.
+    let output = agent.workspace.root().join("results.csv");
     checkpoints.before_write(&output).unwrap();
-    std::fs::write(&output, "print(1)\n").unwrap();
+    std::fs::write(&output, "result\n1\n").unwrap();
     agent.checkpoints = Some(checkpoints);
     std::fs::write(root.path().join("input.txt"), "data").unwrap();
-    let observe = |agent: &mut Agent<'_>, path: &str| {
+    let mut control = agent.session.control_state();
+    control["current_instruction"] = json!("Verify the saved file with Python 3.");
+    agent.session.set_control_state(control).unwrap();
+    let observe = |agent: &mut Agent<'_>, path: &str, runtime: &str| {
         let digest = crate::tools::exec::eval::check_source_digest(&agent.workspace, path).unwrap();
         agent.step_checks.eval_checks.observe(&json!({"code":"..."}), &ToolOutput::structured(json!({
-            "checks":[{"runtime":"python","name":"bound","passed":true,"source":{"path":path,"sha256":digest}}]
+            "checks":[{"runtime":runtime,"name":"bound","passed":true,"source":{"path":path,"sha256":digest}}]
         })).with_observation(crate::runtime::execution::ObservationKind::Wait, true));
     };
     assert!(agent.unattended_verification_gap().is_some());
-    observe(&mut agent, "input.txt");
+    agent.step_checks.evidence.observe(
+        "node check.js",
+        "focused-check:acceptance: rows",
+        verify::verification::CheckStatus::Passed,
+        agent.step_checks.revision(),
+        false,
+    );
+    assert!(agent.unattended_verification_gap().is_some());
+    assert!(agent.artifact_check_reminder().is_some());
+    observe(&mut agent, "input.txt", "python");
     assert!(
         agent.unattended_verification_gap().is_some(),
         "a passing assertion about an unchanged input is not evidence for the delivered file"
     );
-    observe(&mut agent, "solve.py");
+    for surrogate in ["quickjs", "node"] {
+        observe(&mut agent, "results.csv", surrogate);
+        assert!(agent.unattended_verification_gap().is_some(), "{surrogate}");
+        assert!(agent.artifact_check_reminder().is_some(), "{surrogate}");
+    }
+    observe(&mut agent, "results.csv", "python");
+    assert!(agent.artifact_check_reminder().is_none());
     assert!(agent.unattended_verification_gap().is_none());
 }
 

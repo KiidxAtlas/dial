@@ -61,6 +61,30 @@ fn elapsed_retry_budget_is_shared_by_all_attempts_and_can_be_disabled() {
 }
 
 #[test]
+fn shared_cooldown_leaves_a_finite_whole_second_dispatch_budget() {
+    let policy = policy();
+    assert_eq!(
+        policy
+            .cooldown_timeout(Duration::ZERO, Duration::from_millis(1250), 5)
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        policy
+            .cooldown_timeout(Duration::ZERO, Duration::from_millis(148_900), 0)
+            .unwrap(),
+        1
+    );
+    let error = policy
+        .cooldown_timeout(Duration::from_millis(250), Duration::from_secs(4), 5)
+        .unwrap_err();
+    assert!(matches!(
+        super::super::errors::classify(&error),
+        ErrorClass::RateLimited { .. }
+    ));
+}
+
+#[test]
 fn explicit_delay_headers_are_parsed() {
     let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     for (header, value, expected) in [

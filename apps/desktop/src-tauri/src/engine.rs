@@ -321,6 +321,8 @@ pub struct WakeChat {
     pub id: String,
     pub title: String,
     pub current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]

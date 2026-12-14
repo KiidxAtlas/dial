@@ -187,7 +187,9 @@ class _Dial:
             offset = page["next_offset"]
 
     def readJson(self, path):
-        return _dial_json.loads(self.readText(path))
+        # RFC 8259 §8.1 permits parsers to ignore one leading BOM. Keep raw reads exact.
+        text = self.readText(path)
+        return _dial_json.loads(text[1:] if text.startswith("\ufeff") else text)
 
     def readBytes(self, path):
         return _dial_base64.b64decode(self.read(path, encoding="base64")["content"], validate=True)
@@ -238,6 +240,15 @@ class _Dial:
                 or not isinstance(source.get("path"), str) or not isinstance(source.get("sha256"), str)):
             raise TypeError("check source must be a whole-file dial.read receipt")
         return __dial_check__(name, passed, {"path": source["path"], "sha256": source["sha256"]})
+
+    def contrast(self, name, path, accepts, near_miss):
+        if not isinstance(near_miss, str) or not callable(accepts):
+            raise TypeError('contrast needs a predicate and near-miss text')
+        source = self.read(path)
+        matches = accepts(source['content']) is True
+        separates = matches and near_miss != source['content'] and accepts(near_miss) is False
+        label = 'Near miss not rejected: ' if matches else 'Saved result mismatch: '
+        return self.check(name if separates else label + name, separates, source)
 
     gen = _DialGens()
 

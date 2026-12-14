@@ -1,44 +1,41 @@
 import type { ObjectDirective } from 'vue';
+import { revealGroups } from './streamPace';
 
-/** How long one word takes to fade in, and the delay between the words of one update. */
-const duration = 340;
-const stagger = 18;
-/** Longest spread of a single update, so a burst never lags far behind the text. */
-const maxSpread = 160;
+const duration = 220;
 const maxFragment = 12_000;
-const maxDelta = 2_000;
 type Reveal = { from: number; to: number; started: number };
 type Fragment = { html: string; streaming?: boolean };
 const fragments = new WeakMap<HTMLElement, { text: string; reveals: Reveal[] }>();
 
 function reveal(el: HTMLElement, { value, oldValue }: { value: Fragment; oldValue?: Fragment | null }) {
-  if (!value.streaming || value.html.length > maxFragment || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const previous = fragments.get(el);
+  if (!value.streaming || value.html.length > maxFragment || window.matchMedia('(prefers-reduced-motion: reduce)').matches || el.querySelector('pre, table')) {
     fragments.delete(el);
-    // A reply can settle into the same HTML it streamed as; drop the reveal spans it still holds.
-    if (el.querySelector('.stream-reveal')) el.innerHTML = value.html;
+    // Keep the reader's selection intact when the live edge moves to a new block.
+    if (previous && value.html === oldValue?.html) {
+      const selected = el.ownerDocument.getSelection()?.containsNode(el, true);
+      for (const span of el.querySelectorAll('.stream-reveal')) {
+        if (selected) {
+          span.removeAttribute('class');
+          span.removeAttribute('style');
+        } else span.replaceWith(...span.childNodes);
+      }
+    }
     return;
   }
-  if (value.html === oldValue?.html || el.querySelector('pre, table')) return;
+  if (previous && value.html === oldValue?.html) return;
 
   // Vue replaces the changed fragment's HTML. Track visible offsets, not source offsets:
   // Markdown delimiters, HTML entities and the renderer's trailing newline aren't new text.
-  const previous = fragments.get(el);
   const text = (el.textContent ?? '').trimEnd();
   const before = previous?.text ?? '';
   const appended = text.startsWith(before);
   const now = performance.now();
   const reveals = appended ? (previous?.reveals ?? []).filter(chunk => now - chunk.started < duration) : [];
+  // An existing block may become the tail again after a rewrite. Establish its
+  // baseline without replaying the text that was already on screen.
+  if (previous || !oldValue) reveals.push(...revealGroups(before, text, now));
   fragments.set(el, { text, reveals });
-  if (appended && text.length - before.length <= maxDelta) {
-    // Each word of the new text fades in a little after the one before it.
-    const added = text.slice(before.length);
-    const words = [...added.matchAll(/\S+/gu)];
-    const gap = words.length > 1 ? Math.min(stagger, maxSpread / (words.length - 1)) : 0;
-    words.forEach((word, n) => {
-      const from = before.length + word.index!;
-      reveals.push({ from, to: from + word[0].length, started: now + n * gap });
-    });
-  }
   if (!reveals.length) return;
 
   const doc = el.ownerDocument;

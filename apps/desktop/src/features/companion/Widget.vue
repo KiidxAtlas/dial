@@ -27,7 +27,10 @@ import {
   type View,
 } from './widgetTransport';
 
-const { transport } = defineProps<{ transport: Transport }>();
+import type { AppearancePrefs } from '../../appearancePrefs';
+import CafeArtwork from './CafeArtwork.vue';
+
+const { transport, prefs } = defineProps<{ transport: Transport; prefs: AppearancePrefs }>();
 const view = ref<View>({ revision: -1, generation: null, reply: null, expanded: false });
 const draft = ref('');
 const images = ref<{ id: string; url: string; data: string; source: string }[]>([]);
@@ -509,6 +512,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 
 <template>
   <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
+    <CafeArtwork v-if="view.expanded && prefs.companionCafe !== 'off'" class="widget-cafe" :animated="prefs.companionCafe === 'animated'" />
     <header class="top" @mousedown.left.self.prevent="drag">
       <div class="brand" :title="foldedLine || (view.project ? `Companion · ${view.project}` : 'Companion')">
         <span class="brand-dot" :class="{ live: live.working, unread }" aria-hidden="true" />
@@ -801,6 +805,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 <style scoped>
 .widget {
   position: relative;
+  isolation: isolate;
   box-sizing: border-box;
   height: 100vh;
   overflow: hidden;
@@ -816,6 +821,20 @@ function focusEditor(event: FocusEvent | PointerEvent) {
   font-size: var(--text-base);
   -webkit-font-smoothing: antialiased;
   transition: border-color var(--dur-slow) var(--ease);
+}
+
+.widget-cafe {
+  z-index: -1;
+  background: var(--bg);
+}
+.widget-cafe::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(var(--bg), transparent 16% 78%, var(--bg));
+}
+.widget:has(.widget-cafe) .reply {
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
 
 html[data-companion-panel] .widget {

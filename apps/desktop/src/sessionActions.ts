@@ -65,9 +65,19 @@ function ageGroup(meta: string): string {
   return "Older";
 }
 
-/** What a session that is working or waiting is doing, for its sidebar row; `""` when it is idle.
- *  The session on screen says what: its question, the approval it asks for, or its current step. */
+/** The live tab's state, not a conclusion drawn from the last visible plan or transcript. */
 export function sessionStatus(s: Session, snap: Pick<OpenSnapshot, 'approvals' | 'question' | 'plan'>): string {
+  switch (s.activity) {
+    case 'needsApproval': return s.selected && snap.approvals[0] ? `Approve: ${snap.approvals[0].summary}` : 'Needs approval';
+    case 'needsAnswer': return 'Has a question for you';
+    case 'queued': return 'Queued';
+    case 'waitingForBackground': return 'Waiting for background work';
+    case 'unknown': return 'Status unknown';
+    case 'done': return 'Turn completed';
+    case 'cancelled': return 'Turn cancelled';
+    case 'failed': return 'Turn failed';
+    case 'idle': return '';
+  }
   if (s.waiting) {
     if (!s.selected) return "Waiting for you";
     if (snap.question) return "Has a question for you";
@@ -149,13 +159,17 @@ export function sessionOrder(snap: OpenSnapshot): Session[] {
 }
 
 /** Open `session` from the keyboard or a list. */
-export async function goToSession(session: Pick<Session, 'id' | 'selected'>) {
+export async function goToSession(session: Pick<Session, 'id'>) {
   ui.transcriptJump = null;
   ui.settingsOpen = false;
   dismissType();
   const snap = snapshot.value;
   const root = snap?.workspace?.root;
-  if (!root || session.selected) return;
+  if (!root) return;
+  if (snap.sessionId === session.id) {
+    ui.transcriptEndRequest = { root, id: session.id };
+    return;
+  }
   const current = ui.opening;
   if (current?.id === session.id && current.root === root) return;
   ui.opening = { id: session.id, root };

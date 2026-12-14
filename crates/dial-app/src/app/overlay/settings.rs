@@ -37,19 +37,16 @@ fn feature_readiness_hints(config: &Config) -> Vec<(&'static str, String)> {
         ("memory.backend", memory_hint.clone()),
         ("memory.enabled", memory_hint),
     ];
-    let laya = if config.laya.engine != crate::config::laya::DecisionEngineType::Laya {
-        "Unsupported here · configured decision engine is not implemented".to_owned()
-    } else if crate::config::laya::expected_checkpoint(&config.laya).is_none() {
-        "Needs setup · no decision checkpoint configured or installed".to_owned()
-    } else {
-        // A configured path/repository is not evidence that a service is running or ready.
-        // Only an explicit owner health check can establish that; Settings never probes it.
-        "Unknown · checkpoint selected; service health not observed here".to_owned()
-    };
-    for path in ["laya.enabled", "laya.auto_start"] {
+    for path in [
+        "laya.enabled",
+        "laya.auto_start",
+        "laya.endpoint",
+        "laya.checkpoint",
+        "laya.timeout_secs",
+    ] {
         hints.push((
             path,
-            format!("{laya} · /laya status; dial laya install --checkpoint PATH for setup"),
+            "Retired · select d1-Omni-2B in /roles → Decision".to_owned(),
         ));
     }
     for (path, enable, value) in [

@@ -9,7 +9,7 @@ use tauri::{
 };
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub(super) mod macos;
 
 pub(in crate::app) const LABEL: &str = "companion-widget";
 const PAGE: &str = "companion.html";
@@ -156,8 +156,8 @@ impl Widget {
 }
 
 // Only the bundled companion, or that exact asset on the configured development server.
-fn page_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
-    url.path() == "/companion.html"
+fn page_allowed(url: &Url, dev_url: Option<&Url>, page: &str) -> bool {
+    url.path().strip_prefix('/') == Some(page)
         && url.query().is_none()
         && url.fragment().is_none()
         && (dev_url.is_some_and(|dev| url.origin() == dev.origin())
@@ -171,13 +171,24 @@ fn page_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
 
 pub(in crate::app) fn install(app: &tauri::App) -> tauri::Result<()> {
     app.manage(Widget::default());
+    build_panel(app, LABEL, PAGE, "Dial Companion", WIDTH, PILL_HEIGHT)
+}
+
+pub(super) fn build_panel(
+    app: &tauri::App,
+    label: &'static str,
+    page: &'static str,
+    title: &str,
+    width: f64,
+    height: f64,
+) -> tauri::Result<()> {
     let dev_url = if tauri::is_dev() {
         app.config().build.dev_url.clone()
     } else {
         None
     };
-    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(PAGE.into()))
-        .title("Dial Companion")
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .title(title)
         .visible(false)
         .focused(false)
         .decorations(false)
@@ -185,11 +196,11 @@ pub(in crate::app) fn install(app: &tauri::App) -> tauri::Result<()> {
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
-        .inner_size(WIDTH, PILL_HEIGHT)
-        .on_navigation(move |url| page_allowed(url, dev_url.as_ref()))
+        .inner_size(width, height)
+        .on_navigation(move |url| page_allowed(url, dev_url.as_ref(), page))
         .on_new_window(|_, _| NewWindowResponse::Deny);
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.transparent(true);
+    let builder = builder.transparent(true).focusable(label == LABEL);
     #[cfg(target_os = "macos")]
     let builder = builder
         // Wry uses this to disable WebKit's opaque page backing on macOS.
@@ -331,7 +342,7 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     place_on_project_display(app, &window, widget.view.revision == 0, expanded)
         .map_err(|err| err.to_string())?;
     #[cfg(target_os = "macos")]
-    macos::show(app).map_err(|err| err.to_string())?;
+    macos::show(app, LABEL).map_err(|err| err.to_string())?;
     #[cfg(not(target_os = "macos"))]
     window.show().map_err(|err| err.to_string())?;
     widget.open(root, &greeting, prefs);
@@ -378,10 +389,12 @@ fn closed(app: &AppHandle) {
 }
 
 pub(in crate::app) fn destroy(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
-    macos::restore_window(app);
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.destroy();
+    for label in [LABEL, super::island::LABEL] {
+        #[cfg(target_os = "macos")]
+        macos::restore_window(app, label);
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.destroy();
+        }
     }
 }
 
@@ -465,6 +478,9 @@ fn check_label(webview: &Webview) -> Result<(), String> {
 }
 
 pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
+    if label == super::island::LABEL {
+        return matches!(command, "voice_island_subscribe" | "voice_island_action");
+    }
     label != LABEL
         || matches!(
             command,
@@ -1090,7 +1106,7 @@ mod tests {
         ] {
             let dev = Url::parse("http://localhost:1420").unwrap();
             assert_eq!(
-                page_allowed(&Url::parse(url).unwrap(), Some(&dev)),
+                page_allowed(&Url::parse(url).unwrap(), Some(&dev), PAGE),
                 expected,
                 "{url}"
             );
@@ -1109,6 +1125,17 @@ mod tests {
         assert!(!permits(LABEL, "approve"));
         assert!(!permits(LABEL, "collab_reset"));
         assert!(permits("main", "send_prompt"));
+        let island = crate::app::collab::island::LABEL;
+        assert!(permits(island, "voice_island_subscribe"));
+        assert!(permits(island, "voice_island_action"));
+        for command in [
+            "collab_widget_subscribe",
+            "send_prompt",
+            "approve",
+            "voice_start",
+        ] {
+            assert!(!permits(island, command));
+        }
 
         assert!(external_url_allowed("https://example.com/docs").is_ok());
         assert!(external_url_allowed("http://localhost:3000").is_ok());

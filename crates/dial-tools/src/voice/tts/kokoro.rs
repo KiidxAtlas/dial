@@ -125,10 +125,10 @@ impl Drop for Engine {
 
 /// sherpa-onnx appends `/phontab` and other names to the data directory. Win32 does not
 /// normalize forward slashes in extended-length paths, so give the C runtime ordinary paths.
-fn sherpa_path(path: &Path) -> Result<CString> {
+pub(crate) fn sherpa_path(path: &Path) -> Result<CString> {
     let text = path
         .to_str()
-        .context("Kokoro requires a UTF-8 model path")?;
+        .context("sherpa-onnx requires a UTF-8 model path")?;
     #[cfg(windows)]
     let text = windows_sherpa_path(text);
     Ok(CString::new(text.as_bytes())?)
@@ -147,10 +147,25 @@ fn windows_sherpa_path(text: &str) -> std::borrow::Cow<'_, str> {
     text.into()
 }
 
+pub(crate) fn load_runtime(root: &Path) -> Result<libloading::Library> {
+    let path = root.join(LIBRARY).canonicalize()?;
+    // SAFETY: Only called on a verified, private sherpa-onnx install.
+    unsafe {
+        #[cfg(windows)]
+        return Ok(libloading::os::windows::Library::load_with_flags(
+            &path,
+            0x100 | 0x800, // DLL directory and system32 only
+        )?
+        .into());
+        #[cfg(not(windows))]
+        Ok(libloading::Library::new(path)?)
+    }
+}
+
 impl Engine {
     fn open(root: &Path) -> Result<Self> {
         ensure!(complete(root), "Kokoro installation is incomplete");
-        let library_path = root.join(LIBRARY).canonicalize()?;
+        let library = load_runtime(root)?;
         let paths = [MODEL, VOICES, TOKENS, ESPEAK].map(|part| sherpa_path(&root.join(part)));
         let [model, voices, tokens, espeak] = paths;
         let paths = [model?, voices?, tokens?, espeak?];
@@ -162,14 +177,6 @@ impl Engine {
         // SAFETY: The absolute path is inside Dial's private, version-pinned installation.
         // Symbol signatures match that release's header and remain valid while the library is held.
         unsafe {
-            #[cfg(windows)]
-            let library: libloading::Library = libloading::os::windows::Library::load_with_flags(
-                &library_path,
-                0x100 | 0x800, // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
-            )?
-            .into();
-            #[cfg(not(windows))]
-            let library = libloading::Library::new(&library_path)?;
             let create = library.get::<unsafe extern "C" fn(*const Config) -> *mut c_void>(
                 b"SherpaOnnxCreateOfflineTts\0",
             )?;

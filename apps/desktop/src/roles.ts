@@ -22,6 +22,7 @@ export const ROLES: { id: string; label: string; detail: string; chat: boolean }
   { id: "decision", label: "Decision", detail: "Quick typed choices; unassigned follows Small, then main", chat: true },
   { id: "embedding", label: "Embedding", detail: "Vectors for memory and search", chat: false },
   { id: "image", label: "Image", detail: "Generates images", chat: false },
+  { id: "listen", label: "Hearing", detail: "Hears replay sound clips when the conversation model can't take audio; pick an audio-capable model such as Gemini", chat: true },
 ];
 
 export interface Selection { provider: string; model: string; thinking?: string | null; [key: string]: unknown }
@@ -55,7 +56,7 @@ export async function listDecisionModels(refresh: boolean, root: string, legacyR
   ]);
   const selection = rolesIn(flat).decision;
   return {
-    rows: rows.filter(m => m.provider !== "laya" && m.provider !== "typesafe").map(m => ({
+    rows: rows.filter(m => m.provider !== "laya" && m.provider !== "omni" && m.provider !== "typesafe").map(m => ({
       ...m,
       current: m.provider === selection?.provider && m.model_id === selection.model,
     })),

@@ -21,7 +21,9 @@ tauri_panel! {
 
 pub(super) fn install(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let mtm = MainThreadMarker::new().expect("Companion installation runs on the UI thread");
-    app.plugin(tauri_nspanel::init())?;
+    if window.label() == LABEL {
+        app.plugin(tauri_nspanel::init())?;
+    }
     let panel = window.to_panel::<DialCompanionPanel>()?;
     if let Err(error) = panel.add_style_mask(NSWindowStyleMask::NonactivatingPanel) {
         panel.to_window();
@@ -62,19 +64,19 @@ pub(super) fn install(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<
     Ok(())
 }
 
-fn panel(app: &AppHandle) -> tauri::Result<PanelHandle<tauri::Wry>> {
-    app.get_webview_panel(LABEL)
+fn panel(app: &AppHandle, label: &str) -> tauri::Result<PanelHandle<tauri::Wry>> {
+    app.get_webview_panel(label)
         .map_err(|_| tauri::Error::WindowNotFound)
 }
 
-pub(super) fn show(app: &AppHandle) -> tauri::Result<()> {
+pub(in crate::app::collab) fn show(app: &AppHandle, label: &str) -> tauri::Result<()> {
     // Tauri's macOS show() makes an ordinary window key; ordering alone keeps focus where it is.
-    panel(app)?.show();
+    panel(app, label)?.show();
     Ok(())
 }
 
 pub(super) fn focus_editor(app: &AppHandle) -> tauri::Result<()> {
-    let panel = panel(app)?;
+    let panel = panel(app, LABEL)?;
     if panel.is_visible() && !panel.as_panel().isKeyWindow() {
         // Nonactivating panels can receive keys without activating the application.
         panel.make_key_window();
@@ -82,11 +84,11 @@ pub(super) fn focus_editor(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub(super) fn restore_window(app: &AppHandle) {
+pub(super) fn restore_window(app: &AppHandle, label: &str) {
     if app
         .try_state::<tauri_nspanel::WebviewPanelManager<tauri::Wry>>()
         .is_some()
-        && let Ok(panel) = panel(app)
+        && let Ok(panel) = panel(app, label)
     {
         // Release key status while AppKit still knows this is a nonactivating panel.
         panel.hide();
@@ -95,7 +97,7 @@ pub(super) fn restore_window(app: &AppHandle) {
 }
 
 pub(super) fn resize(app: &AppHandle, width: f64, height: f64) -> tauri::Result<()> {
-    let panel = panel(app)?;
+    let panel = panel(app, LABEL)?;
     let window = panel.as_panel();
     let current = window.frame();
     let size = objc2_foundation::NSSize::new(width, height);

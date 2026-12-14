@@ -128,6 +128,68 @@ fn polling_never_elides_failures_or_unretained_reports() {
     }
 }
 #[test]
+fn delayed_terminal_cannot_settle_a_resumed_worker_with_the_same_id() {
+    struct View;
+    impl Ui for View {}
+    let mut tasks = LiveTasks::default();
+    let current = tasks.tree.start("worker", "resumed", None);
+    current.settle(
+        String::new(),
+        Some(json!({"id":"task-1","status":"running"})),
+        crate::runtime::Phase::Running,
+    );
+    tasks.jobs.insert(
+        "task-1".into(),
+        JobState {
+            control: None,
+            body: current.clone(),
+            interrupt: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            active_tool: Arc::default(),
+            delivered: false,
+        },
+    );
+    let pump = |tasks: &mut LiveTasks| {
+        tasks.pump(
+            Approval::Ask,
+            PumpPolicy {
+                read_only: false,
+                rules: &mut Vec::new(),
+                root: std::path::Path::new("."),
+                extra_roots: &[],
+            },
+            None,
+            &mut None,
+            &mut View,
+        );
+    };
+    for status in ["done", "failed", "cancelled"] {
+        let old = tasks.tree.start("worker", "previous", None);
+        let result = json!({"id":"task-1","status":status});
+        settle_result(&old, &result);
+        tasks
+            .tx
+            .send(Event::Done("task-1".into(), old, result))
+            .unwrap();
+        pump(&mut tasks);
+        assert_eq!(tasks.running_ids(), ["task-1"]);
+        assert!(tasks.undelivered().is_empty());
+    }
+    let result = json!({"id":"task-1","status":"cancelled"});
+    tasks
+        .tx
+        .send(Event::Done("task-1".into(), current.clone(), result))
+        .unwrap();
+    pump(&mut tasks);
+    assert!(tasks.running_ids().is_empty());
+    assert_eq!(
+        current.read(|n| n.result.phase),
+        crate::runtime::Phase::Interrupted
+    );
+    assert_eq!(tasks.undelivered()[0]["status"], "cancelled");
+}
+
+#[test]
 fn rebinding_cancels_old_workers_without_projecting_them_into_the_new_session() {
     #[derive(Default)]
     struct View {
@@ -175,6 +237,7 @@ fn rebinding_cancels_old_workers_without_projecting_them_into_the_new_session() 
         .tx
         .send(Event::Done(
             "task-1".into(),
+            old,
             json!({"id":"task-1","status":"cancelled","result":"interrupted"}),
         ))
         .unwrap();
@@ -271,7 +334,10 @@ fn completion_is_visible_before_pumping_and_an_early_ack_is_not_redelivered() {
     assert_eq!(status["data"]["dial_effects"], "unknown");
     assert!(tasks.running_ids().is_empty());
     tasks.acknowledge(&status);
-    tasks.tx.send(Event::Done("task-1".into(), value)).unwrap();
+    tasks
+        .tx
+        .send(Event::Done("task-1".into(), body.clone(), value))
+        .unwrap();
     struct View;
     impl Ui for View {}
     tasks.pump(
@@ -304,7 +370,7 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
             "task-1".into(),
             JobState {
                 control: None,
-                body,
+                body: body.clone(),
                 interrupt: Arc::new(AtomicBool::new(false)),
                 worker: Some(std::thread::spawn(|| {})),
                 active_tool: Arc::default(),
@@ -326,6 +392,7 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
         // or sleeping worker is needed to reproduce body publication before Done.
         struct CompletingUi {
             release: Option<mpsc::Sender<Event>>,
+            body: crate::runtime::Body,
             messages: Vec<String>,
         }
         impl Ui for CompletingUi {
@@ -336,6 +403,7 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
                 if let Some(tx) = self.release.take() {
                     tx.send(Event::Done(
                         "task-1".into(),
+                        self.body.clone(),
                         json!({"id":"task-1","status":"done","result":"finished"}),
                     ))
                     .unwrap();
@@ -346,6 +414,7 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
         }
         let mut ui = CompletingUi {
             release: Some(tasks.tx.clone()),
+            body,
             messages: Vec::new(),
         };
         let (_, stopped) = tasks
@@ -813,7 +882,7 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
             "task-1".into(),
             JobState {
                 control: None,
-                body,
+                body: body.clone(),
                 interrupt: Arc::new(AtomicBool::new(false)),
                 worker: None,
                 active_tool: Arc::default(),
@@ -837,6 +906,7 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
             receive.recv_timeout(Duration::from_secs(3)).unwrap();
             tx.send(Event::Done(
                 "task-1".into(),
+                body,
                 json!({"id":"task-1","status":"failed","result":"deterministic worker failure"}),
             ))
             .unwrap();

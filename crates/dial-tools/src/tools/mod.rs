@@ -1109,14 +1109,9 @@ impl Workspace {
                     .strip_prefix(prefix)
                     .unwrap_or("")
                     .trim_start_matches('/');
-                let scratch = self.root.join(crate::workspace_copy::SCRATCH_DIR);
-                let base = if scratch.exists() {
-                    scratch
-                } else if let Some(env_tmp) = std::env::var_os("TMPDIR") {
-                    PathBuf::from(env_tmp)
-                } else {
-                    scratch
-                };
+                // Shell and kernel launches use workspace scratch. Before its first creation,
+                // never expand this alias to the controller's unrelated host temp directory.
+                let base = self.root.join(crate::workspace_copy::SCRATCH_DIR);
                 let joined = if rest.is_empty() {
                     base
                 } else {
@@ -1491,6 +1486,15 @@ impl Workspace {
     /// Directories hash the same visible listing as `read`, not metadata or hidden descendants.
     /// Used only to expire recovery feedback; this is not access, a witness or verification evidence.
     pub fn read_identity(&self, input: &str) -> Option<[u8; 32]> {
+        self.observation_identity(input, false)
+    }
+
+    /// Retry dependencies, unlike source receipts, include SQLite sidecars.
+    pub fn retry_identity(&self, input: &str) -> Option<[u8; 32]> {
+        self.observation_identity(input, true)
+    }
+
+    fn observation_identity(&self, input: &str, companions: bool) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         let path = self.resolve_read_target(input).ok()?;
         if path.is_dir() {
@@ -1498,7 +1502,24 @@ impl Workspace {
                 .ok()
                 .map(|listing| Sha256::digest(listing.as_bytes()).into());
         }
-        self.file_identity(&path).map(|(_, digest)| digest)
+        let (path, digest, sqlite) = self.file_version(&path)?;
+        if !companions || !sqlite {
+            return Some(digest);
+        }
+        // A checkpoint or a commit can change the visible schema without changing
+        // the main file. Track only companions of actual SQLite inputs, never
+        // recurse on sidecar contents or authorize through this fingerprint.
+        let mut version = Sha256::new();
+        version.update(digest);
+        for (suffix, length) in fs::binary::sqlite_companions(self, &path).ok()? {
+            version.update(suffix);
+            version.update(length.to_le_bytes());
+            if suffix != "-shm" {
+                let companion = format!("{}{suffix}", path.to_str()?);
+                version.update(self.file_identity(Path::new(&companion))?.1);
+            }
+        }
+        Some(version.finalize().into())
     }
 
     /// Canonical workspace path and SHA-256 of an exact file path (never a read selector, since
@@ -1506,6 +1527,11 @@ impl Workspace {
     /// non-UTF-8 names, missing or unreadable targets, directories and files over 16 MiB.
     /// Recovery bookkeeping only; this is not verification evidence.
     pub fn file_identity(&self, input: &Path) -> Option<(PathBuf, [u8; 32])> {
+        self.file_version(input)
+            .map(|(path, digest, _)| (path, digest))
+    }
+
+    fn file_version(&self, input: &Path) -> Option<(PathBuf, [u8; 32], bool)> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
         const LIMIT: u64 = 16 * 1024 * 1024;
@@ -1517,7 +1543,13 @@ impl Workspace {
         }
         let mut data = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
-        (data.len() as u64 <= LIMIT).then(|| (path, Sha256::digest(&data).into()))
+        (data.len() as u64 <= LIMIT).then(|| {
+            (
+                path,
+                Sha256::digest(&data).into(),
+                data.starts_with(b"SQLite format 3\0"),
+            )
+        })
     }
 
     pub fn rel(&self, path: &Path) -> String {
@@ -1537,25 +1569,24 @@ impl Workspace {
     }
 }
 
-const HASHLINE_READ_DESC: &str = "read: first choice to inspect any file/dir without changes, even of unknown format; prefer it over shell viewers or custom parsing. Decodes text, docs, data, read-only DBs, archives, media, binaries (else hex); shows structure/integrity. Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. `paths` <=16; `offset`/`limit` paginate files/dirs. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. `[PATH#TAG]` + `LINE:TEXT`; edit uses TAG on shown lines. Caps 48 KiB. Large files: `:outline`/`:sym=` or `search` first. Unchanged rows omit; changed files return diffs.";
+const HASHLINE_READ_DESC: &str = "Inspect files/dirs first, even unknown formats. Decodes text, docs, data, read-only DBs, archives, media and binaries (else hex). Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL sample types & anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. Batch `paths` <=16; page with `offset`/`limit`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. `[PATH#TAG]` + `LINE:TEXT`; edit shown lines by TAG. 48 KiB cap. Large: `:outline`/`:sym=` or `search` first. Rereads show diffs.";
 
 const HASHLINE_WRITE_DESC: &str = "write: create files or near-total replacements; use edit for local changes. Read existing files in full first. Supply path plus content OR source (artifact://SHA256 and matching sha256), or files. Max 1 MiB/file, 8 MiB/batch; creates parents. Notebooks need literal JSON. Inline read prefixes stripped; incomplete projections refused. Artifact bytes stay exact. Returns fresh [PATH#TAG] headers and receipts. SSH accepts only path/content.";
 
-const HASHLINE_EDIT_DESC: &str = r#"edit: change existing files with a line-anchored patch in `input`; whole files use write.
-`input` holds `[PATH#TAG]` sections then operations. Copy the header from numbered source output (read/search/edit/write); N and M are 1-based lines in that snapshot, not earlier operations. Only complete source rows count; outlines and clipped rows do not.
-PUT N.=M:  replace lines N..M with the `+` rows that follow (N.=N for one line)
-PUT <N:    insert before line N (PUT <1: = top of file)
-PUT >N:    insert after line N (PUT >$: = end of file)
-CUT N.=M   delete lines N..M
-PUT N*:    replace the block starting at line N (function, class, { } or [ ] body, indented body, markdown section)
-PUT >N*:   insert after that block;  CUT N* deletes it
-REM        delete the file;  MV new/path  move/rename it (after any edits)
-Rows: `+` then exact final text with indentation; a lone `+` is a blank line; text starting with + or - is `++x`/`+-x`. Never write `-` rows. Delete with CUT, not an empty PUT.
-Move code: `CUT 3.=5 @tmp` then `PUT >9 @tmp` (across files too; `PUT N.=M @tmp` replaces; without @name one anonymous register).
-Example: `[src/main.rs#3FA9]` then `PUT 4.=4:` and `+    let total = a + b;` on separate lines.
-One section per file. Success returns a fresh header and changed lines. Unchanged witnessed lines survive version changes; conflicting anchors return current context. Read only missing target ranges, then retry with their header; complete numbered rows in the diagnostic already count."#;
+const HASHLINE_EDIT_DESC: &str = r#"Patch existing files via `input`; whole files use write. One section/file: copy `[PATH#TAG]` from read/search/edit/write, then operations. Use complete numbered rows only (not outlines/clips); 1-based lines refer to that snapshot throughout.
+PUT N.=M: replace N..M (N.=N for one); CUT N.=M deletes
+PUT <N: insert before N; PUT >N: after N (PUT <1: top, PUT >$: end)
+PUT N*: replace block at N (function/class, braces/brackets, indent, Markdown section); PUT >N*: append after; CUT N* deletes
+REM deletes file; MV new/path renames after edits
+After PUT prefix each exact indented row with `+` (blank `+`, signs `++x`/`+-x`). No `-` rows or empty PUT.
+Move across/within files: `CUT 3.=5 @tmp` then `PUT >9 @tmp` or `PUT N.=M @tmp`; unnamed register if omitted.
+Example:
+[src/main.rs#3FA9]
+PUT 4.=4:
++    let total = a + b;
+Success returns fresh header and changed lines. Unchanged witnessed lines remain usable. On conflict reuse complete diagnostic rows, read only missing ranges, retry with current header."#;
 
-const REPLACE_READ_DESC: &str = "read: first choice to inspect any file/dir without changes, even of unknown format; prefer it over shell viewers or custom parsing. Decodes text, docs, data, read-only DBs, archives, media, binaries (else hex); shows structure/integrity. Suffixes: `:50-100`, `:50+150`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. `paths` <=16; `offset`/`limit` paginate files/dirs. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. Numbered lines; caps 48 KiB with next range. Large files: `:outline`/`:sym=` or `search` first; never page through.";
+const REPLACE_READ_DESC: &str = "Inspect files/dirs first, even unknown formats. Decodes text, docs, data, read-only DBs, archives, media and binaries (else hex). Suffixes: `:50-100`, `:50+150`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL sample types & anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. Batch `paths` <=16; page with `offset`/`limit`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. Numbered lines; caps 48 KiB with next range. Large files: `:outline`/`:sym=` or `search` first; never page through.";
 
 fn schema(name: &str, mode: EditMode) -> Option<Value> {
     let hashline = mode == EditMode::Hashline;
@@ -1647,7 +1678,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "Run programs and test candidate solutions (default embedded Bash; bundled utilities first). When a small, reversible command can settle a question, run it before refining the candidate. Make a failed check exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
-                "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute."},
+                "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute. For downloads, use a transfer deadline (curl --max-time) and check file growth before waiting again."},
                 "check": {"type":"boolean", "description":"Record foreground acceptance; preserve failures and assert expected results."},
                 "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Limit passing check credit to these files."},
                 "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these foreground raw exits (default [0]; not with check/background/pty/trace)."},

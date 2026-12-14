@@ -75,6 +75,7 @@ fn progress_observation(
 pub(in crate::agent) struct Settlement<'a> {
     pub check_failed: bool,
     pub task_changed: bool,
+    pub disable_probe_advice: bool,
     /// The controller refused the call against the offered contract before executing it.
     pub contract_failed: bool,
     pub tool: Option<&'a dyn crate::tools::integrations::ext::Tool>,
@@ -88,6 +89,7 @@ pub(in crate::agent) struct Engine {
     barriers: retry_barriers::RetryBarriers,
     repeats: guard::RepeatGuard,
     investigation: investigation::InvestigationGuard,
+    probes: guard::ProbeGuard,
     returned_reads: investigation::ReturnedReads,
     research: crate::agent::behavior::research::Research,
     /// Turn-wide evidence identities survive compaction: bookkeeping cannot make old evidence new.
@@ -97,6 +99,8 @@ pub(in crate::agent) struct Engine {
     round_progress: RoundProgress,
     review_facts: (bool, bool),
     progress: super::turn::progress::ProgressLedger,
+    /// One-shot adjacency, not a claim that the error caused the next inference.
+    pub(in crate::agent) after_tool_error: bool,
     evidence_stall_limit: u32,
     evidence_this_round: bool,
     /// A file changed since the last round with independent evidence. Until a check verdict or an
@@ -122,7 +126,13 @@ pub(in crate::agent) struct Engine {
     /// Consecutive failures per (tool, recovery kind). Feedback stays compact on repeats;
     /// controller admission and the shared stall budget enforce recovery, not longer prompts.
     /// Kept across continuations and compaction, like the other failure counters.
-    failures: std::collections::BTreeMap<(String, &'static str), u32>,
+    failures: std::collections::BTreeMap<(String, &'static str), FailureStreak>,
+}
+
+#[derive(Default)]
+struct FailureStreak {
+    count: u32,
+    obstacle: Option<[u8; 32]>,
 }
 
 /// Bound on distinct (tool, kind) failure streaks; past it the streaks are cleared and a repeat
@@ -220,6 +230,12 @@ impl Engine {
     pub fn record_progress(&mut self, progress: RoundProgress) -> super::turn::progress::Rung {
         use super::turn::progress::Rung;
         let grounded = std::mem::take(&mut self.evidence_this_round);
+        if self
+            .progress
+            .repeated_barrier(progress == RoundProgress::Stalled && !grounded)
+        {
+            return Rung::Stop("Blocked: two consecutive rounds only repeated the same withheld failure. No retry ran. Inspect the original diagnostic and change the arguments or prerequisite before resuming. Completed effects are preserved.".into());
+        }
         if grounded {
             self.mutation_since_evidence = false;
         }
@@ -378,6 +394,7 @@ impl Engine {
     /// Reset execution-guard state for a turn transition while preserving `uncertain` safety
     /// boundaries across steering/coordination and preserving evidence across continuations.
     pub fn transition(&mut self, reason: RecoveryTransition) {
+        self.probes.clear();
         match reason {
             RecoveryTransition::Steering | RecoveryTransition::Coordination => {
                 self.reset_execution_guards_preserving_uncertainty();
@@ -397,8 +414,15 @@ impl Engine {
         self.uncertain = uncertain;
     }
     pub fn rejection_at(&mut self, workspace: &Workspace, call: &ToolCall) -> Option<ToolOutput> {
-        let identity = failed_identity(call);
-        if let Some(error) = self.barriers.active_diagnostic(workspace, call, &identity) {
+        if !self.barriers.is_empty()
+            && let Some(error) = self
+                .barriers
+                .active_diagnostic(workspace, call, &failed_identity(call))
+                .or_else(|| {
+                    self.barriers
+                        .active_diagnostic(workspace, call, &process_identity(call)?)
+                })
+        {
             // The full diagnostic is already in the earlier result; quote enough to name the
             // cause, keeping its lines (compiler carets depend on them).
             let original = error
@@ -472,10 +496,16 @@ impl Engine {
         let Settlement {
             check_failed,
             task_changed,
+            disable_probe_advice,
             contract_failed,
             tool,
         } = settlement;
         self.review_facts = (false, false);
+        self.after_tool_error |= output.is_error;
+        self.progress.observe_barrier(
+            crate::agent::behavior::failure_guidance::is_retry_barrier(output)
+                .then(|| process_identity(call).unwrap_or_else(|| failed_identity(call))),
+        );
         let original_diagnostic: String = output.text.chars().take(1600).collect();
         let classified = if contract_failed && outcome::effects(output) != Effects::Unknown {
             Some(
@@ -488,6 +518,17 @@ impl Engine {
         } else {
             crate::agent::behavior::failure_guidance::classify(call, output)
         };
+        let status = crate::runtime::execution::ToolStatus::from_output(output);
+        let shell_tree = (status.failed() && output.execution.preflight_input.is_none())
+            .then(|| crate::agent::verify::shared_runs::shell_tree(workspace, call))
+            .flatten();
+        let obstacle = if matches!(classified, Some(("tool_failure", _)))
+            && output.execution.changed_paths.is_empty()
+        {
+            crate::agent::behavior::failure_guidance::obstacle(workspace.root(), call, output)
+        } else {
+            None
+        };
         match classified {
             Some((kind, advice)) => {
                 if self.failures.len() >= MAX_FAILURE_STREAKS
@@ -495,14 +536,24 @@ impl Engine {
                 {
                     self.failures.clear();
                 }
-                let consecutive = self.failures.entry((call.name.clone(), kind)).or_default();
-                *consecutive += 1;
+                let streak = self.failures.entry((call.name.clone(), kind)).or_default();
+                // A successful listing ends a streak, but cannot fix a missing program
+                // or scratch root. Use the original barrier's lifetime, not adjacency.
+                let repeated = obstacle
+                    .filter(|(key, _)| self.barriers.saw_obstacle(key, shell_tree.as_deref()));
+                let subject = obstacle.map(|(key, _)| key);
+                if streak.obstacle != subject || (subject.is_some() && repeated.is_none()) {
+                    streak.count = 0;
+                }
+                streak.obstacle = subject;
+                streak.count += 1;
+                let advice = repeated.map_or(advice, |(_, pivot)| pivot);
                 let recovery = crate::agent::behavior::failure_guidance::report(
                     call,
                     output,
                     kind,
                     advice,
-                    *consecutive,
+                    streak.count,
                 );
                 output.text.push_str(&recovery);
             }
@@ -573,13 +624,18 @@ impl Engine {
         let native_retry = matches!(call.name.as_str(), "edit" | "write")
             .then_some(output.execution.native_edit_retry.as_ref())
             .flatten();
-        let status = crate::runtime::execution::ToolStatus::from_output(output);
         let witnessed = status == crate::runtime::execution::ToolStatus::Error
             && native_retry.is_some_and(|retry| {
                 crate::tools::edit::hashline::native_edit_retry_ready(workspace, retry)
             });
         if status.failed() && !witnessed {
-            let identity = failed_identity(call);
+            let identity = output
+                .execution
+                .process
+                .as_ref()
+                .filter(|p| p.completed_failure())
+                .and_then(|_| process_identity(call))
+                .unwrap_or_else(|| failed_identity(call));
             let eval = (call.name == "eval"
                 && matches!(call.arguments["action"].as_str(), None | Some("eval")))
             .then(|| {
@@ -598,16 +654,16 @@ impl Engine {
             let access_targets = inaccessible_read_targets(workspace, call, &output.text);
             let access =
                 (!access_targets.is_empty()).then(|| (call_identity(call), access_targets));
-            let shell_tree = crate::agent::verify::shared_runs::shell_tree(workspace, call);
             output.text.push_str("\nRetry barrier: this exact call is withheld until its arguments or inputs change.");
-            let targets = recovery_checkpoint::declared_targets(workspace, call);
+            let mut targets = recovery_checkpoint::declared_targets(workspace, call);
+            targets.extend(output.execution.preflight_input.iter().cloned());
             let file_targets = (!targets.is_empty()).then(|| {
                 if call.name != "read" && native_retry.is_some() {
                     output.text.push_str(" Complete native witnesses for every required current source range release this call.");
                 }
                 let versions = targets
                     .iter()
-                    .map(|path| workspace.read_identity(&workspace.rel(path)))
+                    .map(|path| workspace.retry_identity(&workspace.rel(path)))
                     .collect();
                 retry_barriers::FileTargets {
                     paths: targets,
@@ -618,6 +674,7 @@ impl Engine {
                 identity,
                 retry_barriers::FailureRecord {
                     diagnostic: Some(original_diagnostic),
+                    obstacle: obstacle.map(|(key, _)| key),
                     shell_tree,
                     file_targets,
                     native_witness,
@@ -779,7 +836,25 @@ impl Engine {
             self.observed_verdict = Some(verdict);
             self.evidence_this_round = true;
         }
-        if std::mem::take(&mut self.convergence_notice) {
+        // Advisory only, after progress accounting: never replace results, withhold calls,
+        // manufacture progress or change the retry budget based on a probe heuristic.
+        let pending = std::mem::take(&mut self.convergence_notice);
+        let advice = if disable_probe_advice
+            || resolved
+            || captured
+            || contract_failed
+            || !output.execution.changed_paths.is_empty()
+        {
+            self.probes.clear();
+            None
+        } else {
+            self.probes.observe(call, output)
+        };
+        if let Some(advice) = advice {
+            if duplicate.is_none() && repeat.is_none() {
+                output.text.push_str(advice);
+            }
+        } else if pending {
             output.text.push_str("\n<dial-notice kind=\"evidence_stall\">No new independent evidence or changed check result. Inspect the original inputs and choose one check that distinguishes causes before rewriting; report any blocker.</dial-notice>");
         }
         // Keep duplicate accounting and retry barriers even when coaching would be larger
@@ -803,6 +878,7 @@ impl Engine {
     /// their full content again. Failed-operation identities, failure counters and edit-cycle
     /// history remain: shortening history is not a repair.
     pub fn evidence_compacted(&mut self) {
+        self.probes.clear();
         self.investigation.forget();
         self.returned_reads = Default::default();
         self.checkpoint.forget_evidence();
@@ -811,6 +887,7 @@ impl Engine {
     /// Compaction that retains a verbatim recent tail keeps duplicate and read-reuse memory for
     /// results still shown in full, while dropping pointers to summarized or pruned history.
     pub fn evidence_compacted_retaining(&mut self, still_full: impl Fn(&str) -> bool) {
+        self.probes.clear();
         self.investigation.compact_retaining(&still_full);
         self.returned_reads.retain_visible(&still_full);
         self.checkpoint.forget_evidence();
@@ -860,6 +937,23 @@ fn call_identity(call: &ToolCall) -> String {
 pub(in crate::agent) fn failed_identity(call: &ToolCall) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(call_identity(call).as_bytes()).into()
+}
+
+/// Only a completed nonzero exit proves output focus could not be the
+/// failure. Never merge a rejected focus specification with a corrected one.
+fn process_identity(call: &ToolCall) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    if call.name != "bash" {
+        return None;
+    }
+    let mut args = guard::normalized_arguments(call);
+    args.as_object_mut()?.remove("output");
+    if let Some(command) = args["command"].as_str()
+        && let Some(chain) = crate::agent::safety::approval::literal_chain(command)
+    {
+        args["command"] = serde_json::json!(chain);
+    }
+    Some(Sha256::digest(format!("failed-process\0{args}")).into())
 }
 /// A successful `bash` command that is not a plain inspection may change environment state
 /// (installed packages, headers, services) that no tracked path records.

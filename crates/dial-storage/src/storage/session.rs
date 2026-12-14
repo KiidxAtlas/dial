@@ -853,6 +853,9 @@ impl Session {
     /// Restored control snapshots may carry the same summary but are not new turn settlements.
     pub fn settle_turn(&mut self, summary: Value) -> Result<()> {
         let mut state = self.control_state();
+        // Publish the convenience projection with the actual terminal record, not an
+        // earlier candidate that could still fail during final persistence.
+        state["turn_outcome"] = summary["outcome"].clone();
         state["turn_summary"] = summary;
         self.set_control_state_inner(state, true)
     }

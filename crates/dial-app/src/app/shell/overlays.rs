@@ -588,9 +588,6 @@ impl Shell {
                                 .unwrap_or_default()
                                 .to_string_lossy(),
                         )
-                        .with_laya_checkpoint(crate::config::laya::expected_checkpoint(
-                            &effective.laya,
-                        ))
                         .with_favorites(favorite_routes(&effective))
                         .with_memory_required(crate::config::memory_backend::requires_memory_role(
                             &effective.memory,

@@ -16,7 +16,13 @@ use serde_json::{Map, Value, json};
 use super::gh_common::{
     GH_TIMEOUT, default_gh_host, gh, gh_json, split_repo_ref, strings, valid_repo,
 };
+use super::github_webhook;
 use crate::tools::{ToolOutput, Workspace, opt_str};
+use failed_logs::FailureProgress;
+use failure::{GithubJobFailure, GithubJobFailureStep};
+
+mod failed_logs;
+pub mod failure;
 
 pub(in crate::tools) mod job_watch;
 
@@ -49,7 +55,8 @@ const JOB_FAILURE: &[&str] = &["failure", "timed_out", "cancelled", "action_requ
 
 pub(super) enum WatchUpdate<'a> {
     Snapshot(&'a str),
-    Failure(&'a str),
+    Failure(&'a GithubJobFailure),
+    FailureLog(&'a GithubJobFailure, &'a str),
 }
 
 /// Run `op`, reporting snapshots and persistent failure notices through `progress`.
@@ -177,6 +184,11 @@ fn effective_host(repo: &RepoRef<'_>) -> String {
         .map_or_else(default_gh_host, |host| host.to_ascii_lowercase())
 }
 
+fn qualified_repo(repo: &str) -> String {
+    let repo = repo_ref(repo);
+    format!("{}/{}", effective_host(&repo), repo.slug).to_ascii_lowercase()
+}
+
 /// Case-insensitive comparison over the instance each ref resolves to.
 fn slug_equals(left: Option<&str>, right: &str) -> bool {
     let Some(left) = left else {
@@ -286,18 +298,20 @@ fn require_current_git_head(ws: &Workspace, cancel: &AtomicBool) -> Result<Strin
 #[derive(Clone)]
 struct Job {
     id: u64,
+    run_attempt: Option<u64>,
     name: String,
     status: Option<String>,
     conclusion: Option<String>,
     started_at: Option<String>,
     completed_at: Option<String>,
     url: Option<String>,
-    failed_step: Option<String>,
+    failed_step: Option<GithubJobFailureStep>,
 }
 
 #[derive(Clone)]
 struct Run {
     id: u64,
+    attempt: Option<u64>,
     workflow_name: Option<String>,
     display_title: Option<String>,
     status: Option<String>,
@@ -356,21 +370,16 @@ fn job_from_json(value: &Value) -> Option<Job> {
     let id = value.get("id").and_then(Value::as_u64)?;
     Some(Job {
         id,
+        run_attempt: value["run_attempt"].as_u64(),
         name: text_field(value, "name").unwrap_or_else(|| format!("job-{id}")),
         status: text_field(value, "status"),
         conclusion: text_field(value, "conclusion"),
         started_at: text_field(value, "started_at"),
         completed_at: text_field(value, "completed_at"),
         url: text_field(value, "html_url"),
-        failed_step: value["steps"].as_array().and_then(|steps| {
-            steps.iter().find_map(|step| {
-                if step["status"] == "completed" && step["conclusion"] == "failure" {
-                    text_field(step, "name")
-                } else {
-                    None
-                }
-            })
-        }),
+        failed_step: value["steps"]
+            .as_array()
+            .and_then(|steps| steps.iter().find_map(GithubJobFailureStep::from_json)),
     })
 }
 
@@ -382,6 +391,7 @@ fn run_from_json(value: &Value, jobs: Vec<Job>) -> Result<Run, String> {
         .ok_or_else(|| "GitHub Actions run response did not include a run ID.".to_owned())?;
     Ok(Run {
         id,
+        attempt: value["run_attempt"].as_u64(),
         workflow_name: text_field(value, "name"),
         display_title: text_field(value, "display_title"),
         status: text_field(value, "status"),
@@ -531,6 +541,7 @@ fn fetch_runs_for_commit(
     head: &str,
     cancel: &AtomicBool,
     cache: &mut JobsCache,
+    observe: &mut dyn FnMut(&Run),
 ) -> Result<Vec<Run>, String> {
     let parsed = repo_ref(repo);
     let mut args = api_args(&parsed);
@@ -571,7 +582,9 @@ fn fetch_runs_for_commit(
                 fetched
             }
         };
-        runs.push(run_from_json(item, jobs)?);
+        let run = run_from_json(item, jobs)?;
+        observe(&run);
+        runs.push(run);
     }
     Ok(runs)
 }
@@ -622,53 +635,6 @@ fn tail_log_lines(log: &str, tail: usize) -> Option<String> {
     Some(lines[start..].join("\n").trim_end().to_owned())
 }
 
-/// Keep evidence across polls and emit each failed job only once, even if other jobs are pending.
-#[derive(Default)]
-struct FailureProgress(HashMap<(u64, u64), FailedLog>);
-
-impl FailureProgress {
-    fn observe(
-        &mut self,
-        ws: &Workspace,
-        repo: &str,
-        pairs: Vec<(Run, Job)>,
-        tail: usize,
-        cancel: &AtomicBool,
-        progress: &mut dyn FnMut(WatchUpdate<'_>),
-    ) -> Result<(), String> {
-        for (run, job) in pairs {
-            let std::collections::hash_map::Entry::Vacant(entry) = self.0.entry((run.id, job.id))
-            else {
-                continue;
-            };
-            let full = fetch_job_log(ws, repo, job.id, job_watch::LOG_TIMEOUT, cancel)?;
-            if job.conclusion.as_deref() != Some("cancelled") {
-                progress(WatchUpdate::Failure(&job_watch::render_failure(
-                    repo,
-                    &run,
-                    &job,
-                    full.as_deref(),
-                )));
-            }
-            let tail = full.as_deref().and_then(|log| tail_log_lines(log, tail));
-            entry.insert(FailedLog {
-                run,
-                job,
-                full,
-                tail,
-            });
-        }
-        Ok(())
-    }
-
-    fn finish(mut self, runs: &[Run]) -> Vec<FailedLog> {
-        failed_pairs(runs)
-            .into_iter()
-            .filter_map(|(run, job)| self.0.remove(&(run.id, job.id)))
-            .collect()
-    }
-}
-
 /// A failed fetch leaves the log unavailable rather than failing the watch.
 fn fetch_job_log(
     ws: &Workspace,
@@ -703,16 +669,59 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
 }
 
 /// Sleep for `duration`, waking in short slices so cancellation takes effect promptly.
-fn wait_for(duration: Duration, cancel: &AtomicBool) -> Result<(), String> {
+fn wait_for(duration: Duration, cancel: &AtomicBool, mut pump: impl FnMut()) -> Result<(), String> {
     let deadline = Instant::now() + duration;
     loop {
         check_cancel(cancel)?;
+        pump();
         let now = Instant::now();
         if now >= deadline {
             return Ok(());
         }
         sleep((deadline - now).min(WAIT_SLICE));
     }
+}
+
+/// Keep the callback on the watch thread while REST is in flight, so an authenticated
+/// webhook or a completed log is not delayed by an unrelated API call.
+fn poll_while<T: Send>(
+    poll: impl FnOnce(&mut dyn FnMut(Run)) -> Result<T, String> + Send,
+    mut pump: impl FnMut(Option<Run>),
+) -> Result<T, String> {
+    enum Update<T> {
+        Run(Box<Run>),
+        Finished(Result<T, String>),
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    #[cfg(test)]
+    let override_program = super::gh_common::test_support::gh_override();
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("dial-github-run-poll".into())
+            .spawn_scoped(scope, move || {
+                #[cfg(test)]
+                let _override = override_program.as_deref().map(|program| {
+                    super::gh_common::test_support::GhOverride::install(std::path::Path::new(
+                        program,
+                    ))
+                });
+                let result = poll(&mut |run| {
+                    let _ = send.send(Update::Run(Box::new(run)));
+                });
+                let _ = send.send(Update::Finished(result));
+            })
+            .map_err(|error| format!("starting GitHub run poll worker: {error}"))?;
+        loop {
+            match receive.recv_timeout(WAIT_SLICE) {
+                Ok(Update::Run(run)) => pump(Some(*run)),
+                Ok(Update::Finished(result)) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => pump(None),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("GitHub run poll worker stopped".into());
+                }
+            }
+        }
+    })
 }
 
 fn current_interval(started: Instant) -> Duration {
@@ -729,14 +738,14 @@ fn is_rate_limited(message: &str) -> bool {
     lower.contains("rate limit") || lower.contains("http 429") || lower.contains("abuse detection")
 }
 
-/// Rate limits back off on the slow interval, up to `MAX_POLL_FAILURES` in a row.
+/// Rate limits may back off on the slow interval, up to `MAX_POLL_FAILURES` in a row.
 fn handle_poll_error(err: String, cancel: &AtomicBool, failures: &mut u32) -> Result<(), String> {
     check_cancel(cancel)?;
     *failures += 1;
     if !is_rate_limited(&err) || *failures > MAX_POLL_FAILURES {
         return Err(err);
     }
-    wait_for(INTERVAL_SLOW, cancel)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1306,14 +1315,20 @@ fn watch_run(
 ) -> Result<ToolOutput, String> {
     let mut poll_count = 0u64;
     let mut failures = 0u32;
-    let mut evidence = FailureProgress::default();
+    let mut evidence =
+        FailureProgress::new(github_webhook::subscribe_run(&qualified_repo(repo), run_id));
     loop {
         check_cancel(cancel)?;
+        evidence.pump(ws, repo, progress);
         poll_count += 1;
-        let run = match fetch_run_snapshot(ws, repo, run_id, cancel) {
+        let run = match poll_while(
+            |_| fetch_run_snapshot(ws, repo, run_id, cancel),
+            |_| evidence.pump(ws, repo, progress),
+        ) {
             Ok(run) => run,
             Err(err) => {
                 handle_poll_error(err, cancel, &mut failures)?;
+                wait_for(INTERVAL_SLOW, cancel, || evidence.pump(ws, repo, progress))?;
                 continue;
             }
         };
@@ -1323,9 +1338,10 @@ fn watch_run(
         )));
 
         let runs = std::slice::from_ref(&run);
-        evidence.observe(ws, repo, failed_pairs(runs), tail, cancel, progress)?;
+        evidence.pump(ws, repo, progress);
+        evidence.observe(ws, repo, &run, progress);
         if run.status.as_deref() == Some("completed") {
-            let logs = evidence.finish(runs);
+            let logs = evidence.finish(runs, tail, cancel, progress)?;
             if !logs.is_empty() {
                 return run_failure_output(ws, repo, &run, &logs, tail);
             }
@@ -1333,7 +1349,9 @@ fn watch_run(
             let data = run_result_details(repo, &run, &[], now_ms());
             return Ok(finish(text, data, None, run.url.as_deref()));
         }
-        wait_for(current_interval(started), cancel)?;
+        wait_for(current_interval(started), cancel, || {
+            evidence.pump(ws, repo, progress)
+        })?;
     }
 }
 
@@ -1392,14 +1410,29 @@ fn watch_commit(
     let mut settled: Option<String> = None;
     let mut ever_saw_runs = false;
     let mut cache = JobsCache::new();
-    let mut evidence = FailureProgress::default();
+    let mut evidence =
+        FailureProgress::new(github_webhook::subscribe(&qualified_repo(repo), &head));
     loop {
         check_cancel(cancel)?;
+        evidence.pump(ws, repo, progress);
         poll_count += 1;
-        let runs = match fetch_runs_for_commit(ws, repo, &head, cancel, &mut cache) {
+        let runs = match poll_while(
+            |emit| {
+                fetch_runs_for_commit(ws, repo, &head, cancel, &mut cache, &mut |run| {
+                    emit(run.clone())
+                })
+            },
+            |run| {
+                evidence.pump(ws, repo, progress);
+                if let Some(run) = run {
+                    evidence.observe(ws, repo, &run, progress);
+                }
+            },
+        ) {
             Ok(runs) => runs,
             Err(err) => {
                 handle_poll_error(err, cancel, &mut failures)?;
+                wait_for(INTERVAL_SLOW, cancel, || evidence.pump(ws, repo, progress))?;
                 continue;
             }
         };
@@ -1411,13 +1444,15 @@ fn watch_commit(
             repo, &head, &branch, &runs, poll_count, None,
         )));
 
-        evidence.observe(ws, repo, failed_pairs(&runs), tail, cancel, progress)?;
+        evidence.pump(ws, repo, progress);
         if runs
             .iter()
             .any(|run| run.status.as_deref() != Some("completed"))
         {
             settled = None;
-            wait_for(current_interval(started), cancel)?;
+            wait_for(current_interval(started), cancel, || {
+                evidence.pump(ws, repo, progress)
+            })?;
             continue;
         }
         match collection_outcome(&runs) {
@@ -1425,7 +1460,7 @@ fn watch_commit(
                 let signature = run_signature(&runs);
                 if settled.as_deref() == Some(signature.as_str()) {
                     if collection_outcome(&runs) == Outcome::Failure {
-                        let logs = evidence.finish(&runs);
+                        let logs = evidence.finish(&runs, tail, cancel, progress)?;
                         return commit_failure_output(ws, repo, &head, &branch, &runs, &logs, tail);
                     }
                     let text =
@@ -1449,7 +1484,7 @@ fn watch_commit(
                     poll_count,
                     Some(note.as_str()),
                 )));
-                wait_for(confirm, cancel)?;
+                wait_for(confirm, cancel, || evidence.pump(ws, repo, progress))?;
             }
             Outcome::Pending => {
                 settled = None;
@@ -1470,7 +1505,9 @@ fn watch_commit(
                     );
                     return Ok(finish(text, data, None, None));
                 }
-                wait_for(current_interval(started), cancel)?;
+                wait_for(current_interval(started), cancel, || {
+                    evidence.pump(ws, repo, progress)
+                })?;
             }
         }
     }

@@ -14,6 +14,7 @@ import {
   updates,
 } from "../updates";
 import Icon from "./Icon.vue";
+import WhatsNew from "./WhatsNew.vue";
 import RuntimeUpdates from './RuntimeUpdates.vue';
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
@@ -235,6 +236,7 @@ async function copyReport() {
       </template>
     </SRow>
   </SGroup>
+  <WhatsNew in-settings />
   <RuntimeUpdates />
 
   <SGroup title="Dial engine" description="Update the selected Dial engine, or install a separate signed release when its updates are managed elsewhere.">

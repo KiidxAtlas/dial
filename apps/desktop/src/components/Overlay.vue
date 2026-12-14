@@ -120,7 +120,6 @@ const vTakeFocus = {
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   outline: none;
-  animation: rise var(--dur-base) var(--ease) both;
 }
 .overlay.media .panel {
   width: auto;
@@ -128,7 +127,19 @@ const vTakeFocus = {
 }
 .fade-enter-active,
 .fade-leave-active {
-  transition: opacity var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-base) var(--ease);
+}
+.fade-enter-active .panel, .fade-leave-active .panel {
+  transition: transform var(--dur-base) var(--ease);
+}
+.fade-leave-active, .fade-leave-active .panel {
+  transition-duration: var(--dur-fast);
+}
+.fade-enter-from .panel, .fade-leave-to .panel {
+  transform: translateY(6px) scale(0.985);
+}
+.top.fade-enter-from .panel, .top.fade-leave-to .panel {
+  transform: translateY(-6px) scale(0.985);
 }
 .fade-enter-from,
 .fade-leave-to {

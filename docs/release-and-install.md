@@ -129,7 +129,7 @@ uv pip compile scripts/requirements-ci.txt --python-version 3.12 --generate-hash
 ```
 
 Review the lock diff and run the Python, installer and benchmark contracts after updates.
-This lock covers CI tooling, not the optional MLX worker (`runtimes/python/pyproject.toml`), Laya or
+This lock covers CI tooling, not the optional MLX worker (`runtimes/python/pyproject.toml`) or
 operator-installed extensions. Their separate environments must not be called fully reproducible.
 
 `flake.nix` pins nixpkgs to an immutable commit rather than a moving branch. On a Nix-enabled host,
@@ -191,6 +191,10 @@ to the login shell's profile (`~/.zshrc`, `~/.bash_profile` on macOS bash, `~/.b
 otherwise `~/.profile`), once; `DIAL_NO_MODIFY_PATH=1` prints the line instead. For a pinned
 version, pass a tag such as `v0.2.2`: `curl -fsSL https://dial.rootatlas.dev/install | sh -s -- v0.2.2`. Release archives include
 `LICENSE`, `THIRD_PARTY_NOTICES`, and the Silver/Unscii font notices.
+
+In Dial Desktop 0.4.9, **What’s new** appears above an idle conversation. Choose a highlight
+to open its settings, or dismiss the overview for this version on this device. Revisit it in
+**Settings → Updates**. Opening a highlight does not enable capture or download a model.
 
 `dial update` (or `/update` inside the interactive terminal, followed by `/restart`) updates Dial the way it was installed. For installer copies it checks the GitHub latest release (or `dial update --version 0.1.1`, `/update 0.1.1`). If you already run that release it says so and stops; an explicit `--version` can reinstall or downgrade. The updater verifies the signed manifest and asset digest, stages the candidate on the install filesystem, and checks its `--version` before activation. It holds `.dial-update.lock` until the installed executable passes a second `--version` check or recovery finishes.
 
@@ -285,7 +289,9 @@ brew install dial
 
 For Desktop and the CLI together on macOS, use `brew install --cask dial-desktop` after tapping the repository. Desktop releases update independently: publish the cask version and both archive checksums to the tap before users run `brew update && brew upgrade --cask dial-desktop`. The CLI formula is upgraded with `brew upgrade dial`.
 
-After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata from it with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. GitHub starts no CI for a pull request opened with the workflow's `GITHUB_TOKEN`, so `main`'s required checks never appear on it. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), the job pushes and opens the pull request with that token, waits for the checks `main` requires and merges it, so Homebrew users get the release without a manual step; it fails if those checks fail or do not appear within 10 minutes. Without the secret the job opens the pull request, records a warning and a summary note, and succeeds: approve the pull request's waiting CI run, then merge it once the checks pass. The published release is unaffected either way. Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`infra/packaging/`](../infra/packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
+After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), CI starts normally and the release job requests GitHub auto-merge. The repository must have **Allow auto-merge** enabled. GitHub merges only when `main`'s required checks and other branch rules are satisfied; the release job links to the PR without waiting for CI. Without the secret, the job opens the PR and reports the manual steps: approve the waiting CI run, then merge once the checks pass. If the checks fail, the PR stays open; the published binaries are unaffected.
+
+Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`infra/packaging/`](../infra/packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
 
 To build the container locally, pass the source revision explicitly because `.dockerignore`
 excludes Git metadata:

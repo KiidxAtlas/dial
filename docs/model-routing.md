@@ -1,6 +1,6 @@
 # Model routing
 
-`[model_roles]` assigns provider/model selections to the shared role registry. `task` handles implementation workers; `coach` handles planning and stronger advice; `decision` handles typed judgments via a chat model or Laya. The former `planner` and `plan` assignments migrate to `coach`, and `judge` migrates to `decision`; explicit current assignments win. Grounding and image-embedding models remain available as feature settings under `[vision.grounding]` and `[vision.image_embedding]`, with old role selections migrated intact. Former Laya checkpoint assignments move to `laya.checkpoint`. Other legacy aliases (`smol`, `tiny`, `commit`, `compaction`, `architecture` → `small`; `subagent` → `task`; `slow`, `stronger`, `advisor`, `feedback`, `feedback-helper`, `experience` → `coach`) retain their migrations. Legacy `default` fills unassigned helper roles, and retired `vision` is dropped.
+`[model_roles]` assigns provider/model selections to the shared role registry. `task` handles implementation workers; `coach` handles planning and stronger advice; `decision` handles typed judgments via a chat model, TypeSafe or local Omni. The former `planner` and `plan` assignments migrate to `coach`, and `judge` migrates to `decision`; explicit current assignments win. Grounding and image-embedding models remain available as feature settings under `[vision.grounding]` and `[vision.image_embedding]`, with old role selections migrated intact. Legacy Laya decision routes migrate to Omni, without inheriting endpoints or credentials. Other legacy aliases (`smol`, `tiny`, `commit`, `compaction`, `architecture` → `small`; `subagent` → `task`; `slow`, `stronger`, `advisor`, `feedback`, `feedback-helper`, `experience` → `coach`) retain their migrations. Legacy `default` fills unassigned helper roles, and retired `vision` is dropped.
 
 In the TUI, `/roles` opens role assignments. Select a role with Enter, then search or
 browse providers and favorites to choose its model. Switching provider groups keeps
@@ -92,7 +92,7 @@ Model capabilities and supported reasoning levels come from the bundled catalog 
 
 ## Model roles in the picker
 
-The model picker (`/roles`) assigns the shared chat/helper roles; `/improve models` also exposes learning controls. Each row shows its assigned model or fallback identity, not proof that a consumer is enabled or has run. Unassigned roles use main except `decision` (small, then main), `memory` (required for model-backed memory), and `embedding` (lexical recall when unset). Laya checkpoints and vision tool models are feature settings, not role rows. Clearing a role removes its explicit assignment.
+The model picker (`/roles`) assigns the shared chat/helper roles; `/improve models` also exposes learning controls. Each row shows its assigned model or fallback identity, not proof that a consumer is enabled or has run. Unassigned roles use main except `decision` (small, then main), `memory` (required for model-backed memory), and `embedding` (lexical recall when unset). Vision tool models are feature settings, not role rows. Clearing a role removes its explicit assignment.
 Missing memory model assignments do not prevent Dial from opening: the selected memory backend stays inactive with a setup error. Assign its required roles in /roles; the terminal reopens memory when the saved roles take effect, without a restart (a running `dial rpc` keeps its launch configuration until it is restarted). No backend or chat-model fallback is silently selected.
 
 In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` enters the selected list. In **Roles**, highlight a role and press `Enter` to choose its model, or `x` / `Delete` to clear its assignment (main cannot be cleared). Role selection starts with a fresh search and kind filter; `Esc` returns to the same role. `Ctrl+A` on a model opens the role-assignment chooser.
@@ -103,12 +103,13 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 | `task` | Implementation tasks and workers | For task-tool delegation: `coach`, then `small`, then `main` |
 | `companion` | Desktop Companion conversation, status and routing | `main` |
 | `small` | Compaction, commit messages (all tiers), architecture synthesis, solve patch-search workers; preferred when assigned for scout and custom read-only subagents | `main` for maintenance; task-tool subagents follow `task` when `small` is unassigned |
-| `decision` | Typed judgments for judged rules and busy-message routing; also identifies matching cached judgments for automatic thinking | `small`, then `main` |
+| `decision` | Typed judgments for judged rules and busy-message routing; Omni adds retrieval and Companion hints; also identifies matching cached judgments for automatic thinking | `small`, then `main` |
 | `coach` | Planning, escalation, advisor/completion review, feedback proposals, experience teacher, and edit repair | Plan mode: `main`; planner subagents: `task`, `small`, `main`; other consumers retain their activation gates |
 | `tester` | Reviewer subagent (including `/security` scan batches and finding validation), test-runner subagent and review-workflow model calls | Task-tool reviewer/test-runner: `coach`, `task`, `small`, then `main`; other review workflows: `main` |
 | `memory` | Memory extraction and consolidation (`local`) and sharpshooter model calls, including sharpshooter decision memory (`memory.sharpshooter.model_role`). Required when a model-calling memory backend is enabled | No chat fallback for model-calling memory; backend stays inactive until assigned |
 | `embedding` | Semantic memory recall through an embedding-capable endpoint | Lexical recall |
 | `image` | Image generation through `image_gen`, including image models served by MLX-Serve and downloaded checkpoints Dial runs on stable-diffusion.cpp | Try `main`, then shared configured image profiles and keyed provider defaults. ChatGPT may offer an unverified hosted-image attempt when metadata is absent. Explicit `[image]` overrides still win. |
+| `listen` (Hearing) | Hears tool audio, such as `sys://screen/sound/<anchor>` clips, when the main model's route cannot take audio input, and returns its account to the main model as text. Needs a model with declared audio input on a Chat Completions or Gemini route (for example `gemini-3.8-flash`); declare others with `audio = true` under `[model_profiles.NAME.capabilities]` | None. A main model with audio input hears the clips itself; otherwise the result says how to assign one |
 | `turn_drafter` | Experimental turn optimizer: rewrites each user message into a structured prompt before the main model sees it. Listed in /roles only while `experimental.turn_optimizer` is on (see [agent-loop](agent-loop.md#turn-optimizer-experimental)) | `main` (a separate request with the drafter's own system prompt) |
 
 ### Companion conversation and workers
@@ -143,20 +144,28 @@ Explicit operator agent definitions and an explicit per-call `model_profile` are
 
 The `decision` role picks one answer from a fixed list, usually as `{"choice": "..."}`. It uses `[model_roles.decision]` when assigned, otherwise small and then main. Cached reasoning-effort answers have a 30-day TTL in SQLite under Dial's user directory (`cache/judgment.db`; override with `DIAL_JUDGE_CACHE_DB`); judged-rule answers have a seven-day TTL. The cache retains 5000 recent rows and keys model identity, question, choices, and context. Busy-message routing has its own bounded request path.
 
-To use Laya, select its typed-decision entry in `/roles`, or configure:
+### Local d1-Omni-2B
+
+Use a recent [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) with System One (b11960+), including both **llama** and **llama-server** in the same directory. On macOS install with Homebrew (`brew install llama.cpp`); on Linux extract the matching CPU or GPU release and add its bin directory to PATH; on Windows extract the matching ZIP with DLLs and add the folder containing llama-server.exe to PATH. Alternatively set DIAL_LLAMA_SERVER to the full server executable path in Dial's environment. Restart Desktop after changing PATH.
+
+1. Run `dial omni install` to download the [official Q8 GGUF and media projector](https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF) into llama.cpp's cache (~2.17 GB on disk, not a RAM estimate; see the model license). Dial does not bundle weights.
+2. Assign **Decision → d1-Omni-2B** in the picker or use the configuration below. Leave `base_url` unset for automatic startup. On the first eligible user turn Dial starts the installed model offline, reuses a running Omni on port 8080 and retries on later turns if it stops. Listing models never starts a server. There are no automatic downloads.
+3. Look for **Omni · Online** and the decision in the transcript. If offline, check llama.cpp and the model installation. For foreground diagnostics or an explicit `base_url`, run `dial omni start` and use `dial omni check` from another terminal. Explicit endpoints are user-managed. The server sleeps after 120 idle seconds; Dial releases its own child when the last session using it closes.
+
+For offline provisioning, Dial also accepts the official pair `d1-Omni-2B-Q8_0.gguf` and `mmproj-d1-Omni-2B-Q8_0.gguf` together in `models/d1-omni-2b/` under the Dial user directory. These take precedence over llama.cpp's cache.
 
 ```toml
 [model_roles.decision]
-provider = "laya"
-model = "decision"
-
-[laya]
-checkpoint = "/path/to/checkpoint" # optional when a checkpoint is already installed
+provider = "omni"
+model = "d1-omni-2b"
+# base_url = "http://127.0.0.1:8080" # set only for an externally managed service
 ```
 
-`dial laya install --checkpoint PATH` saves the checkpoint under Laya settings. The alias `laya/decision` is not a chat-model download. Laya judgments do not require `/laya on`, which controls retrieval advice only. A cold service start can delay a live judgment; cached Laya answers include checkpoint identity.
+Only use a local service you trust. Dial sends decision inputs to /v1/systemone without chat credentials. It can advise on initial repository scope or, for confirmed Companion turns, which evidence to check using text/transcript and up to one attached image and one WAV. The floating voice widget sends a transcript, not microphone audio. These fixed hints do not capture media, grant permission, launch workers or suppress checks. Busy routing requires at least 0.90 confidence to split. If the service is unavailable, advice is omitted and busy messages steer; explicit Omni judgments do not fall back to chat. Cache identity includes the configured endpoint and model.
 
-`thinking = "auto"` (`--thinking auto` or terminal `/effort auto`) looks for a fresh cached reasoning judgment that matches the prompt and decision model. Dial clamps a cached choice to the effective model's supported efforts. Without a usable match, Dial leaves the effective model's default effort unchanged. Automatic thinking never calls a provider, starts Laya, or fills the cache with background inference.
+The old Python service is retired. Legacy [laya] settings do not launch a service; select Decision explicitly if you previously enabled only retrieval advice. Clear Decision to return to the unassigned policy.
+
+`thinking = "auto"` (`--thinking auto` or terminal `/effort auto`) looks for a fresh cached reasoning judgment that matches the prompt and decision model. Dial clamps a cached choice to the effective model's supported efforts. Without a usable match, Dial leaves the effective model's default effort unchanged. Automatic thinking never calls a provider, starts a service, or fills the cache with background inference.
 
 The desktop model picker's local **Auto** is a separate adaptive-effort mode; desktop `/effort auto` selects **Default**.
 

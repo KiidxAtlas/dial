@@ -25,6 +25,7 @@ pub struct LocalLoadFailure {
 
 #[cfg(test)]
 mod tests;
+mod work;
 
 /// Refusal for a call made for a session that is no longer the one shown.
 pub const SCOPE_CHANGED: &str = "The active session changed while this side answer was in progress; open that session to see it.";
@@ -83,6 +84,8 @@ pub struct Tab {
     pub id: u64,
     /// `None` in the design preview.
     pub engine: Option<Engine>,
+    work: work::Work,
+    pub(crate) companion_private: bool,
     /// The user was told this background tab is waiting for them.
     alerted: bool,
     notified: HashSet<(NoticeKind, String)>,
@@ -98,6 +101,8 @@ pub struct Tab {
     restore_target: Option<String>,
     reconnect_reply: Option<Sender<Result<(), String>>>,
     turn_queued: bool,
+    /// Failed before the RPC had an id, so the conversation still has the previous outcome.
+    rejected_session: Option<String>,
     compacting: bool,
     settings_writes: usize,
     preset_reply: Option<Sender<Result<serde_json::Value, crate::engine::RpcFailure>>>,
@@ -125,6 +130,8 @@ impl Tab {
             model,
             id,
             engine,
+            work: Default::default(),
+            companion_private: false,
             alerted: false,
             notified: HashSet::new(),
             turn_ended: false,
@@ -137,6 +144,7 @@ impl Tab {
             restore_target: None,
             reconnect_reply: None,
             turn_queued: false,
+            rejected_session: None,
             compacting: false,
             settings_writes: 0,
             preset_reply: None,
@@ -760,6 +768,12 @@ impl Tab {
                 ..
             } => {
                 self.turn_queued = false;
+                self.rejected_session = if matches!(update, Update::RequestFailed { .. }) {
+                    self.session().map(str::to_owned)
+                } else {
+                    None
+                };
+                self.turn_ended = false;
             }
             Update::RequestFailed {
                 command: Command::Compact { .. },
@@ -833,7 +847,14 @@ impl Tab {
         {
             self.local_load_failure = None;
         }
-        self.turn_ended |= was_running && !self.model.conversation.turn_running();
+        if self.model.conversation.turn_running() {
+            self.turn_ended = false;
+            self.rejected_session = None;
+        } else if was_running {
+            self.turn_ended = true;
+        } else if self.rejected_session.as_deref() != self.session() {
+            self.rejected_session = None;
+        }
         follow
     }
 
@@ -919,6 +940,36 @@ impl Tab {
         !self.model.conversation.pending_approvals().is_empty()
             || self.model.conversation.question().is_some()
     }
+
+    /// Resolve only this engine's current turn. A queued dispatch has no request id yet,
+    /// and must mask the last reply just as a new request does in Conversation.
+    pub(crate) fn activity_state(&self) -> ActivityState {
+        use crate::model::Connection;
+        use ActivityState::*;
+        let conversation = &self.model.conversation;
+        if matches!(
+            self.model.connection(),
+            Connection::Ended | Connection::Failed(_)
+        ) {
+            Unknown
+        } else if !conversation.pending_approvals().is_empty() {
+            NeedsApproval
+        } else if conversation.question().is_some() {
+            NeedsAnswer
+        } else if conversation.waiting_for_background() {
+            WaitingForBackground
+        } else if conversation.turn_running() {
+            Running
+        } else if self.turn_queued {
+            Queued
+        } else if self.rejected_session.is_some() {
+            Failed
+        } else {
+            conversation
+                .turn_outcome()
+                .map_or(Idle, ActivityState::from_outcome)
+        }
+    }
 }
 
 /// Where a request to open a session goes.
@@ -936,13 +987,58 @@ pub enum Route {
     Elsewhere,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ActivityState {
+    Queued,
+    Running,
+    WaitingForBackground,
+    NeedsApproval,
+    NeedsAnswer,
+    Done,
+    Failed,
+    Cancelled,
+    Unknown,
+    Idle,
+}
+
+impl ActivityState {
+    pub(crate) fn from_outcome(phase: &str) -> Self {
+        match phase {
+            "completed" | "answered" | "done" => Self::Done,
+            "needs_input" => Self::NeedsAnswer,
+            "failed" | "incomplete" | "blocked" => Self::Failed,
+            "interrupted" | "cancelled" | "canceled" | "aborted" => Self::Cancelled,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(crate) fn waiting(self) -> bool {
+        matches!(self, Self::NeedsApproval | Self::NeedsAnswer)
+    }
+}
+
 /// What a session is doing in some tab, for the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
     pub title: String,
-    pub running: bool,
-    /// An approval or a question waits for the user.
-    pub waiting: bool,
+    pub(crate) state: ActivityState,
+}
+
+impl Activity {
+    pub fn waiting(&self) -> bool {
+        self.state.waiting()
+    }
+
+    pub fn running(&self) -> bool {
+        self.waiting()
+            || matches!(
+                self.state,
+                ActivityState::Queued
+                    | ActivityState::Running
+                    | ActivityState::WaitingForBackground
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1446,20 +1542,27 @@ impl Tabs {
                 continue;
             }
             let title = tab.model.title();
+            let state = tab.activity_state();
             if before.get(index) == Some(&true) && !tab.busy() {
-                match tab.model.connection() {
-                    crate::model::Connection::Ended | crate::model::Connection::Failed(_) => {
+                match state {
+                    ActivityState::Unknown
+                        if matches!(
+                            tab.model.connection(),
+                            crate::model::Connection::Ended | crate::model::Connection::Failed(_)
+                        ) =>
+                    {
                         news.push(format!("“{title}” lost its engine connection"));
                     }
-                    _ => news.push(format!("“{title}” finished")),
+                    ActivityState::Done => news.push(format!("“{title}” finished")),
+                    ActivityState::Failed => news.push(format!("“{title}” failed")),
+                    ActivityState::Cancelled => news.push(format!("“{title}” cancelled")),
+                    _ => {}
                 }
             }
-            if tab.waiting() && !tab.alerted {
-                tab.alerted = true;
+            if state.waiting() && !tab.alerted {
                 news.push(format!("“{title}” is waiting for you"));
-            } else if !tab.waiting() {
-                tab.alerted = false;
             }
+            tab.alerted = state.waiting();
         }
         news
     }
@@ -1507,7 +1610,7 @@ impl Tabs {
                 }
             }
             tab.notified = pending;
-            if turn_ended && !tab.busy() && !tab.waiting() {
+            if turn_ended && tab.activity_state() == ActivityState::Done {
                 notices.push(SessionNotice {
                     session_id,
                     kind: NoticeKind::Finished,
@@ -1527,8 +1630,7 @@ impl Tabs {
                     id.to_owned(),
                     Activity {
                         title: tab.model.title(),
-                        running: tab.busy(),
-                        waiting: tab.waiting(),
+                        state: tab.activity_state(),
                     },
                 ))
             })

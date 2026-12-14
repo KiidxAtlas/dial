@@ -439,7 +439,7 @@ pub fn ci_poll_hint(
     // diagnose. The `--log-failed` fallback puts the failed jobs' logs in the same result.
     const SHELL_WATCH: &str = "`gh run watch <id> --exit-status || gh run view <id> --log-failed`";
     Some(if available_tools.contains(&"github") {
-        "[hint] Use `git` with action=github and operation=run_watch to follow CI instead of polling `gh run`. It reports failed jobs while other jobs are still running, then returns their combined logs.".to_owned()
+        "[hint] Use `git` with action=github and operation=run_watch to follow CI instead of polling `gh run`. Dial can surface failed jobs while siblings are still running; the managed job keeps collecting the final result.".to_owned()
     } else if available_tools.contains(&"monitor") {
         format!(
             "[hint] To wait for CI, use `jobs` action=watch with github_repo and head_sha (no job or name): it reports each failed job as it fails. Or run {SHELL_WATCH} once; `jobs` action=wait blocks on it. Do not poll `gh run`."
@@ -709,8 +709,8 @@ fn trim_count(stage: &str) -> usize {
 
 /// One flat command segment with whether its stdin is fed by a preceding `|` / `|&`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FlatSegment {
-    text: String,
+pub(super) struct FlatSegment {
+    pub(super) text: String,
     piped_stdin: bool,
 }
 
@@ -741,7 +741,7 @@ fn push_segment(
 /// `|`, `|&`, `&`, `&&`, `||`, honouring quotes, escapes, and comments. Returns an empty list
 /// whenever the syntax cannot be scanned safely (heredocs, substitution, grouping, unterminated
 /// quotes); callers still check the whole command in that case.
-fn extract_flat_shell_command_segments(command: &str) -> Vec<FlatSegment> {
+pub(super) fn extract_flat_shell_command_segments(command: &str) -> Vec<FlatSegment> {
     let chars: Vec<char> = command.chars().collect();
     let n = chars.len();
     let mut segments = Vec::new();

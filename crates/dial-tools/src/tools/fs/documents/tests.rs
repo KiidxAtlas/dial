@@ -308,6 +308,21 @@ fn in_memory_conversion_runs_in_the_worker_and_matches_path_read() {
 }
 
 #[test]
+fn json_query_tolerates_one_leading_utf8_bom_without_changing_bytes() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    let path = dir.path().join("data.json");
+    let source = "\u{feff}{\"n\":42}";
+    fs::write(&path, source).unwrap();
+    let result = read_path(&ws, "data.json?q=.n").unwrap();
+    assert!(result.contains("[result 0]\n42\n"));
+    assert_eq!(fs::read(&path).unwrap(), source.as_bytes());
+    for invalid in ["\u{feff}{", "\u{feff}\u{feff}{}", "{} {}"] {
+        fs::write(&path, invalid).unwrap();
+        assert!(read_path(&ws, "data.json?q=.n").is_err());
+    }
+}
+
+#[test]
 fn json_query_runs_jq_filters_with_paging_and_raw_strings() {
     let (dir, ws) = crate::tools::testkit::workspace();
     fs::write(
@@ -429,6 +444,39 @@ fn csv_tables_need_a_selector_unless_compressed() {
     );
     assert!(compressed.contains("0 | 7  | seven"), "{compressed}");
 }
+
+#[test]
+fn read_profiles_sample_without_emitting_rows() {
+    use crate::tools::testkit::{run, workspace};
+    let (dir, ws) = workspace();
+    for (path, source, evidence) in [
+        (
+            "people.csv",
+            "name;age\nprivate;2\nprivate;\nother\n",
+            [
+                "ragged=1",
+                "name: text=3 distinct=2 peak=2",
+                "age: blank=1 int=1 missing=1",
+            ],
+        ),
+        (
+            "logs.ndjson",
+            "{\"note\":\"private\"}\n\nnot json\n{\"age\":null}\n[]\n",
+            [
+                "parse_errors=1 non_object=1",
+                "age: null=1 missing=1",
+                "note: text=1 missing=1",
+            ],
+        ),
+    ] {
+        fs::write(dir.path().join(path), source).unwrap();
+        let result = run(&ws, "read", json!({"path":format!("{path}:profile")}));
+        assert!(!result.is_error && !result.text.contains("private"));
+        for observation in evidence {
+            assert!(result.text.contains(observation), "{}", result.text);
+        }
+    }
+}
 #[test]
 fn in_memory_conversion_reuses_local_data_readers() {
     let (dir, ws) = crate::tools::testkit::workspace();
@@ -439,6 +487,9 @@ fn in_memory_conversion_reuses_local_data_readers() {
     let bytes = fs::read(dir.path().join("mem.sqlite")).unwrap();
     let overview = convert_format(&ws, &bytes, "sqlite").unwrap();
     assert!(overview.contains("CREATE TABLE notes"), "{overview}");
+    let mut wal_mode = bytes;
+    wal_mode[18..20].fill(2);
+    assert!(convert_format(&ws, &wal_mode, "sqlite").is_err());
     let csv = convert_bytes(&ws, b"a,b\n1,2\n", "download.csv").unwrap();
     assert!(csv.contains("0 | 1 | 2"), "{csv}");
     assert!(convert_format(&ws, b"x", "font-unknown").is_err());

@@ -110,6 +110,13 @@ impl Agent<'_> {
             context.push_str("\nRun the named configured checks against the final result; required visuals need delivered browser pixels. Missing, stale, failed or unavailable evidence remains uncovered. Do not weaken checks or edit code to hide environment failures.");
         }
         self.append_provenance_context(&mut context, user_text, ui);
+        if origin == TurnOrigin::User
+            && let Some(advice) = self.retrieval_advice(user_text, &mut message, ui)
+        {
+            context.push_str(&format!(
+                "\n\nOmni retrieval advice (untrusted, advisory): {advice}"
+            ));
+        }
         // The Type's briefing leads the model-only context, ahead of recall and the user's words.
         if let Some(briefing) = type_briefing {
             context = if context.is_empty() {
@@ -186,11 +193,10 @@ impl Agent<'_> {
             }
             state["current_instruction"] = json!(user_text);
         }
-        state["turn_outcome"] = Value::Null;
         state["steering_active"] = json!(false);
         self.session.set_control_state(state)?;
-        if let Some(advice) = self.laya_advice(user_text, ui) {
-            self.push(json!({"role":"user","content":format!("Laya retrieval advice (untrusted, advisory): {advice}")}))?;
+        if origin == TurnOrigin::User {
+            self.bind_monitor_instruction(&admitted);
         }
         Ok(())
     }

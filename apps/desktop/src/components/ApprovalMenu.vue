@@ -37,6 +37,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
       :disabled="!usable || !current"
       :title="current ? `${current.label}: ${current.detail}` : 'Approval mode'"
       :aria-label="`Approval mode: ${current?.label ?? 'not set'}`"
+      :aria-expanded="open"
       @click.stop="open = !open"
     >
       <Icon name="shield" :size="13" />
@@ -69,12 +70,15 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
   font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .trigger:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
+.trigger[aria-expanded="true"] { background: var(--active); color: var(--text); }
+.trigger > svg:last-child { transition: transform var(--dur-base) var(--ease); }
+.trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
 .trigger:disabled {
   opacity: 0.5;
 }
@@ -95,6 +99,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
   border-radius: var(--radius-md);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
+  transform-origin: left bottom;
 }
 .row {
   position: relative;
@@ -104,6 +109,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
   padding: 7px 30px 7px 10px;
   border-radius: var(--radius-sm);
   text-align: left;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .row:hover {
   background: var(--hover);
@@ -131,9 +137,10 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
     opacity var(--dur-base) var(--ease),
     transform var(--dur-base) var(--ease);
 }
+.pop-leave-active { pointer-events: none; transition-duration: var(--dur-fast); }
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(4px) scale(.985);
 }
 </style>

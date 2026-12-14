@@ -13,10 +13,21 @@ pub(super) fn pump_loop(
     frame: Duration,
     tick: Duration,
     mut publish: impl FnMut(),
+    mut sync_privacy: impl FnMut(),
 ) {
     let mut last_publish: Option<Instant> = None;
+    let interval = Duration::from_secs(1);
+    let mut next_sync = Instant::now() + interval;
+    let mut next_tick = Instant::now() + tick;
     loop {
-        match wake.recv_timeout(tick) {
+        let deadline = next_tick.min(next_sync);
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        let event = wake.recv_timeout(timeout);
+        if Instant::now() >= next_sync {
+            sync_privacy();
+            next_sync = Instant::now() + interval;
+        }
+        match event {
             Ok(()) => {
                 while wake.try_recv().is_ok() {}
                 if let Some(prev) = last_publish {
@@ -27,11 +38,13 @@ pub(super) fn pump_loop(
                     }
                 }
             }
+            Err(RecvTimeoutError::Timeout) if Instant::now() < next_tick => continue,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         publish();
         last_publish = Some(Instant::now());
+        next_tick = Instant::now() + tick;
     }
 }
 
@@ -48,9 +61,15 @@ mod tests {
         let frame = Duration::from_millis(60);
         let tick = Duration::from_secs(5);
         let handle = thread::spawn(move || {
-            pump_loop(&rx, frame, tick, || {
-                recorded.lock().unwrap().push(Instant::now());
-            });
+            pump_loop(
+                &rx,
+                frame,
+                tick,
+                || {
+                    recorded.lock().unwrap().push(Instant::now());
+                },
+                || {},
+            );
         });
 
         // First wake from idle should publish immediately (leading edge), not after `frame`.

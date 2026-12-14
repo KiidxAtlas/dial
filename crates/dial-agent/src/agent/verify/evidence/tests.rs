@@ -78,9 +78,15 @@ fn a_parse_or_compile_only_focused_check_is_not_a_behavior_pass() {
     );
     assert!(!ledger.current_focused_behavior_pass([0, 0, 0]));
     assert!(!ledger.current_focused_behavior_pass([1, 0, 0]));
+    assert_eq!(ledger.snapshot([0, 0, 0])["passing_syntax_only_checks"], 0);
+    assert_eq!(ledger.snapshot([1, 0, 0])["passing_syntax_only_checks"], 2);
     let tests = "focused-check:related Python tests: filter";
     ledger.observe("pytest", tests, CheckStatus::Passed, [1, 0, 0], false);
     assert!(ledger.current_focused_behavior_pass([1, 0, 0]));
+    let mixed = ledger.snapshot([1, 0, 0]);
+    assert_eq!(mixed["passing_checks"], 3);
+    assert_eq!(mixed["passing_syntax_only_checks"], 2);
+    assert_eq!(mixed["passing_behavioral_checks"], 0);
 }
 
 fn repro(name: &str, command: &str) -> FocusedCheck {

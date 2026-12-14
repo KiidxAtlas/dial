@@ -45,7 +45,7 @@ fn model(session: &str, busy: bool) -> Model {
     model
 }
 
-fn finish(model: &mut Model) {
+pub(super) fn finish(model: &mut Model) {
     model.apply(Update::Message(Message::Response {
         id: request_id(1),
         method: "send".into(),
@@ -53,7 +53,7 @@ fn finish(model: &mut Model) {
     }));
 }
 
-fn tab(session: &str, busy: bool) -> Tab {
+pub(super) fn tab(session: &str, busy: bool) -> Tab {
     Tab::new(model(session, busy), None)
 }
 
@@ -388,9 +388,9 @@ fn a_busy_tab_keeps_working_while_another_session_opens() {
     assert_eq!(tabs.delete_refusal(&["s2".into()]), None);
 
     let activity = tabs.activity();
-    assert!(activity["s1"].running);
+    assert!(activity["s1"].running());
     assert_eq!(activity["s1"].title, "work in s1");
-    assert!(!activity["s2"].running);
+    assert!(!activity["s2"].running());
     // A busy background tab stays open.
     assert!(tabs.close_idle().is_empty());
 }
@@ -415,7 +415,7 @@ fn a_disconnected_background_turn_is_not_reported_as_finished() {
         !news.iter().any(|message| message.contains("finished")),
         "{news:?}"
     );
-    assert!(!tabs.activity()["s1"].running);
+    assert_eq!(tabs.activity()["s1"].state, ActivityState::Unknown);
 }
 
 #[test]
@@ -524,6 +524,60 @@ fn session_notices_target_the_waiting_session_and_do_not_repeat() {
             kind: NoticeKind::Question,
         }]
     );
+    assert!(tabs.session_notices().is_empty());
+    assert_eq!(tabs.activity()["s1"].state, ActivityState::NeedsAnswer);
+}
+
+#[test]
+fn only_a_confirmed_success_can_announce_completion() {
+    use ActivityState::*;
+    for (result, expected) in [
+        (json!({"outcome": "failed"}), Failed),
+        (json!({"outcome": "blocked"}), Failed),
+        (json!({"outcome": "needs_input"}), NeedsAnswer),
+        (json!({"outcome": "canceled"}), Cancelled),
+        (json!({"outcome": "interrupted"}), Cancelled),
+        (json!({}), Unknown),
+    ] {
+        let mut tabs = Tabs::new(tab("s1", true));
+        tabs.open(tab("s2", false));
+        let before = tabs.busy_states();
+        tabs.get_mut(0)
+            .unwrap()
+            .apply(Update::Message(Message::Response {
+                id: request_id(1),
+                method: "send".into(),
+                result: Ok(result),
+            }));
+        assert_eq!(tabs.activity()["s1"].state, expected);
+        assert!(tabs.session_notices().is_empty());
+        assert!(
+            !tabs
+                .background_news(&before, &[])
+                .iter()
+                .any(|text| text.contains("finished"))
+        );
+        assert!(tabs.background_news(&tabs.busy_states(), &[]).is_empty());
+    }
+}
+
+#[test]
+fn a_follow_up_masks_the_previous_success_before_and_after_dispatch() {
+    let mut tabs = Tabs::new(tab("s1", true));
+    tabs.active_mut().apply(Update::Message(Message::Response {
+        id: request_id(1),
+        method: "send".into(),
+        result: Ok(json!({"outcome": "completed"})),
+    }));
+    assert_eq!(tabs.active().activity_state(), ActivityState::Done);
+    tabs.active_mut().turn_queued = true;
+    assert_eq!(tabs.active().activity_state(), ActivityState::Queued);
+    assert!(tabs.session_notices().is_empty());
+    tabs.active_mut().apply(Update::RequestFailed {
+        command: Command::CompanionNotice("next".into()),
+        error: "could not send".into(),
+    });
+    assert_eq!(tabs.active().activity_state(), ActivityState::Failed);
     assert!(tabs.session_notices().is_empty());
 }
 

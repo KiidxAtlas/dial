@@ -1717,6 +1717,17 @@ fn finish_impl(
                 ws.rel(&policy.path) == receipt["path"].as_str().unwrap_or_default()
             })
         });
+        let compact = args["receipt"] == true || present(args, "files") || changes.is_empty();
+        if commit {
+            for (policy, receipt) in policies.iter().zip(&mut receipts) {
+                if let Some(check) = crate::tools::fs::write::saved_structure(ws, policy, receipt) {
+                    if !compact {
+                        output.push_str(&format!("\n[Read-back: {check}]"));
+                    }
+                    receipt["saved_structure"] = check;
+                }
+            }
+        }
         let verification = if crate::tools::edit::editing::verify_targets(args)?.is_empty()
             && crate::tools::edit::editing::acceptance_check(args)?.is_none()
         {
@@ -1725,7 +1736,7 @@ fn finish_impl(
             "requested"
         };
         let mut data = json!({"files":receipts,"changed":!changes.is_empty(),"verification":{"status":verification},"warnings":warnings});
-        if args["receipt"] == true || present(args, "files") || changes.is_empty() {
+        if compact {
             let headers = receipts
                 .iter()
                 .map(|receipt| {

@@ -65,15 +65,15 @@ fn model_creation_dates_are_optional_in_picker_rows() {
 fn decision_discovery_separates_judges_from_chat_and_non_chat_roles() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = config();
-    config.laya.checkpoint = Some("example/checkpoint".into());
     config
         .model_roles
-        .insert("decision".into(), selection("laya", "decision"));
+        .insert("decision".into(), selection("omni", "d1-omni-2b"));
+    config.model_favorites.push(selection("laya", "decision"));
     config
         .model_roles
         .insert("embedding".into(), selection("acme", "vectors"));
     let chat = chat_rows(&config, &config.selection(), dir.path(), None, Some(&[]));
-    assert!(!chat.contains_key("acme/vectors") && !chat.contains_key("laya/decision"));
+    assert!(!chat.contains_key("acme/vectors") && !chat.contains_key("omni/d1-omni-2b"));
     let rows = role_list(&config, dir.path(), None, Purpose::Decision, Some(&[]));
     assert!(
         rows.iter()
@@ -81,7 +81,9 @@ fn decision_discovery_separates_judges_from_chat_and_non_chat_roles() {
     );
     assert!(!rows.iter().any(|r| r["model_id"] == "vectors"));
     let judge = rows.iter().find(|r| r["current"] == true).unwrap();
-    assert_eq!(judge["provider"], "laya");
+    assert_eq!(judge["provider"], "omni");
+    assert_eq!(judge["decision_service"], true);
+    assert!(!rows.iter().any(|r| r["provider"] == "laya"));
     assert_eq!(judge["enabled"], true);
     let scoped = role_list(
         &config,

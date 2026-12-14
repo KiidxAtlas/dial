@@ -332,8 +332,10 @@ pub fn voice_setup(
     });
     if !matches!(
         (kind, choice),
-        ("microphone", None | Some("enable" | "whisper-cpp"))
-            | ("speaker", None | Some("kokoro" | "piper"))
+        (
+            "microphone",
+            None | Some("enable" | "whisper-cpp" | "mlx-whisper")
+        ) | ("speaker", None | Some("kokoro" | "piper" | "espeak"))
     ) && !(kind == "speaker" && piper_model)
     {
         return Err("Unknown voice setup choice".into());

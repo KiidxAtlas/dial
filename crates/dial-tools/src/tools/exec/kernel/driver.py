@@ -281,7 +281,37 @@ tool = ToolProxy()
 
 
 def helper_hint(error):
-    """Name the `dial.` form when a bare portable-helper name such as readText is undefined."""
+    """Suggest local next steps only for recognized interpreter diagnostics."""
+    if type(error) is TypeError and str(error).endswith((
+        "can't be used in 'await' expression", "can't be awaited"
+    )):
+        # The synchronous helper may already have committed. Match only an actual awaited
+        # dial call at the failing user line, not arbitrary await errors or source comments.
+        origin = error.__traceback__
+        while origin and origin.tb_next:
+            origin = origin.tb_next
+        if origin and origin.tb_frame.f_code.co_filename == "<dial-kernel>":
+            for root in (tree, tail):
+                if root is None:
+                    continue
+                for expr in ast.walk(root):
+                    if (isinstance(expr, ast.Await) and expr.lineno == origin.tb_lineno
+                            and isinstance(expr.value, ast.Call) and isinstance(expr.value.func, ast.Attribute)
+                            and isinstance(expr.value.func.value, ast.Name) and expr.value.func.value.id == "dial"):
+                        return ("\n[dial] Python dial helpers are synchronous: omit await. "
+                                "The call already ran; inspect effects before any retry.")
+    if type(error) is ModuleNotFoundError and type(error.name) is str and error.name.isidentifier():
+        # Use existing frame metadata only. A missing transitive import is not evidence
+        # that the requested package is absent.
+        origin = error.__traceback__
+        while origin and origin.tb_next:
+            origin = origin.tb_next
+        if (origin and origin.tb_frame.f_code.co_filename == "<dial-kernel>"
+                and str(error) == f"No module named '{error.name}'"):
+            return ("\n[dial] Import failed in this kernel. Check the import name and active "
+                    "environment (sys.executable, sys.path); the distribution name may differ. "
+                    "Probe top-level names with importlib.util.find_spec after importing importlib.util. "
+                    "Earlier cell effects may persist.")
     if not isinstance(error, NameError):
         return ""
     match = re.search(r"name '([A-Za-z_][A-Za-z0-9_]*)' is not defined", str(error))

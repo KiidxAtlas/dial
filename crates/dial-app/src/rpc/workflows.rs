@@ -38,7 +38,7 @@ pub(super) fn modes(agent: &Agent<'_>) -> Value {
         "external_thinking":agent.external_thinking_enabled(),
         "settings":{"turn_optimizer":config.experimental.turn_optimizer,"fast_mode":config.fast_mode,
             "slow_mode":config.slow_mode,"service_tier":config.service_tier,"extended_context":config.extended_context,
-            "laya":config.laya.enabled,"model_profile":config.model_profile},
+            "laya":false,"model_profile":config.model_profile},
         "profiles":config.model_profiles.iter().map(|(name, profile)| json!({"name":name,"provider":profile.provider,"model":profile.model})).collect::<Vec<_>>()})
 }
 
@@ -135,7 +135,14 @@ pub(super) fn mode_settings(
                     .map_err(|error| coded(ErrorCode::InvalidParams, error))?,
             ],
         )),
-        ModeRequest::Laya { enabled } => Some((Scope::Project, boolean("laya.enabled", enabled))),
+        ModeRequest::Laya { enabled } => {
+            return Err(coded(
+                ErrorCode::Refused,
+                format!(
+                    "Cannot set laya.enabled={enabled}: Laya is retired. Assign or clear the Omni decision role."
+                ),
+            ));
+        }
         ModeRequest::Fast { state } => {
             let action = match state {
                 FastState::On => "on",

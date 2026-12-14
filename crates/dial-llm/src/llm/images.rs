@@ -528,9 +528,22 @@ pub(crate) fn prepare_for_target(
             failures.push((Sha256::digest(reason.as_bytes()).into(), reason.to_owned()));
         }
         if !is_tool && !pending.is_empty() {
-            prepared
-                .messages
-                .push(json!({"role":"user","content":content_parts(std::mem::take(&mut pending)),"dial_generated_user":true}));
+            // Join a user message generated for tool media instead of adding a second one.
+            if message["role"] == "user" && message["dial_generated_user"] == true {
+                let mut parts = std::mem::take(&mut pending);
+                match message.get("content") {
+                    Some(Value::Array(existing)) => parts.extend(existing.iter().cloned()),
+                    Some(Value::String(text)) if !text.is_empty() => {
+                        parts.push(json!({"type":"text","text":text}));
+                    }
+                    _ => {}
+                }
+                message["content"] = content_parts(parts);
+            } else {
+                prepared
+                    .messages
+                    .push(json!({"role":"user","content":content_parts(std::mem::take(&mut pending)),"dial_generated_user":true}));
+            }
         }
         let references = message
             .as_object_mut()

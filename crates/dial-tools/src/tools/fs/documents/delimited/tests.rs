@@ -60,3 +60,11 @@ fn names_with_compression_suffixes_are_recognised() {
     assert_eq!(format_of("data.tab"), Some("tsv"));
     assert_eq!(format_of("data.json.gz"), None);
 }
+
+#[test]
+fn profile_limits_the_prefix_and_counts_numeric_tails() {
+    let source = format!("amount\n{}987654\nignored\n", "1\n".repeat(255));
+    let out = read("tsv", source.as_bytes(), Some("profile")).unwrap();
+    assert!(out.contains("first 256 records") && out.contains("int=256 distinct=2 peak=255"));
+    assert!(out.contains("outside_1.5IQR≈1") && !out.contains("987654"));
+}

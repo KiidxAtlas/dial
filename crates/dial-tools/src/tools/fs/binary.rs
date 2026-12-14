@@ -243,7 +243,7 @@ fn control_bytes(text: &str) -> usize {
         .count()
 }
 
-const SQLITE_SIDECARS: &[(&str, &str)] = &[
+pub(in crate::tools) const SQLITE_SIDECARS: &[(&str, &str)] = &[
     ("-wal", "SQLite write-ahead log (WAL) sidecar"),
     ("-journal", "SQLite rollback journal sidecar"),
     ("-shm", "SQLite shared-memory index sidecar"),
@@ -461,6 +461,9 @@ fn structure(path: &Path, len: u64, kind: Option<Kind>) -> Option<String> {
     if !is_wal && !is_journal {
         return None;
     }
+    if is_wal && len > MAX_STRUCTURE {
+        return Some("SQLite WAL exceeds 64 MiB; frame chain and commits not checked. Preserve the complete file with its database.\n".into());
+    }
     let bytes = read_range(path, 0, len.min(MAX_STRUCTURE)).ok()?;
     Some(if is_journal {
         journal(&bytes)
@@ -575,13 +578,13 @@ fn wal_recovery_hint(bytes: &[u8]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Verified on a read-only copy of the bytes in memory: XOR with 0x{key:02x} yields a WAL with a valid header and all frames committed and checksum-valid. Preserve the original; test the decoded WAL next to a copy of its database with a read-only SQLite query rather than parsing records by hand."
+        "Verified in memory: XOR with 0x{key:02x} yields a WAL with a valid header and all frames committed and checksum-valid. Preserve originals; place decoded bytes at COPY-wal beside a database copy COPY, then read COPY for schema or COPY:TABLE for rows."
     ))
 }
 
 /// [`wal`]'s report and whether SQLite would discard any of the file's data.
 fn wal_analysis(bytes: &[u8]) -> (String, bool) {
-    const NOTE: &str = "SQLite ignores an invalid WAL, and a read-write open (such as the plain `sqlite3` CLI) then truncates or deletes it with the data it holds. Copy it first, or open the database with `sqlite3 -readonly` or a `file:...?mode=ro` URI.";
+    const NOTE: &str = "SQLite ignores an invalid WAL; a read-write open may delete it. Preserve the database and WAL together; inspect only copies.";
     let len = bytes.len();
     if len < 32 {
         return (
@@ -634,6 +637,12 @@ fn wal_analysis(bytes: &[u8]) -> (String, bool) {
         ));
         return (out, true);
     }
+    if be32(bytes, 4) != 3_007_000 {
+        out.push_str(
+            "Unsupported WAL format; cannot establish committed frames. Preserve the originals.\n",
+        );
+        return (out, true);
+    }
     let frame = page_size + 24;
     let total = (len - 32) / frame;
     let trailing = (len - 32) % frame;
@@ -642,7 +651,7 @@ fn wal_analysis(bytes: &[u8]) -> (String, bool) {
     for index in 0..total {
         let at = 32 + index * frame;
         let header = &bytes[at..at + 24];
-        if (be32(header, 8), be32(header, 12)) != salts {
+        if be32(header, 0) == 0 || (be32(header, 8), be32(header, 12)) != salts {
             break;
         }
         sum = wal_checksum(&header[..8], big_endian, sum);
@@ -674,9 +683,9 @@ fn wal_analysis(bytes: &[u8]) -> (String, bool) {
         ));
     }
     out.push('\n');
-    let discards = valid < total || committed < valid;
+    let discards = trailing != 0 || valid < total || committed < valid;
     if discards {
-        out.push_str("SQLite discards frames after the first invalid frame and any uncommitted tail; a read-write open may delete them.\n");
+        out.push_str("SQLite discards frames after the first invalid frame, incomplete bytes and any uncommitted tail; a read-write open may delete them.\n");
     }
     (out, discards)
 }
@@ -711,40 +720,32 @@ pub(in crate::tools) fn journal(bytes: &[u8]) -> String {
     )
 }
 
-/// One status line per SQLite sidecar (`-wal`, `-journal`, `-shm`) next to `base`, so a database
-/// read shows state SQLite itself would hide or destroy.
-pub(in crate::tools) fn sqlite_sidecars(ws: &Workspace, base: &str) -> String {
-    let mut out = String::new();
+/// Locate companions beside the resolved database (not a handle or symlink alias).
+/// Never follow a companion link or mistake a resolution failure for absence.
+pub(in crate::tools) fn sqlite_companions(
+    ws: &Workspace,
+    database: &Path,
+) -> Result<Vec<(&'static str, u64)>, String> {
+    let mut found = Vec::new();
     for &(suffix, _) in SQLITE_SIDECARS {
-        let name = format!("{base}{suffix}");
-        let Ok(path) = ws.resolve_read(&name) else {
-            continue;
-        };
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
+        let name = format!(
+            "{}{suffix}",
+            database.to_str().ok_or("SQLite path must be UTF-8")?
+        );
+        let path = ws
+            .resolve_read(&name)
+            .map_err(|e| format!("checking SQLite {name}: {e}"))?;
+        if path != Path::new(&name) {
+            return Err(format!(
+                "SQLite companion {name} resolves elsewhere; use a closed offline export"
+            ));
         }
-        let detail = match suffix {
-            "-wal" if meta.len() == 0 => "empty".to_owned(),
-            "-wal" => read_range(&path, 0, meta.len().min(MAX_STRUCTURE)).map_or_else(
-                |e| format!("unreadable: {e}"),
-                |b| wal(&b).trim_end().replace('\n', " "),
-            ),
-            "-journal" => read_range(&path, 0, 28).map_or_else(
-                |e| format!("unreadable: {e}"),
-                |b| journal(&b).trim_end().to_owned(),
-            ),
-            _ => "shared-memory index (rebuilt by SQLite; not data)".to_owned(),
-        };
-        out.push_str(&format!(
-            "[sidecar {name}: {} bytes; {detail}]\n",
-            meta.len()
-        ));
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => found.push((suffix, meta.len())),
+            Ok(_) => return Err(format!("SQLite companion {name} is not a regular file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("checking SQLite {name}: {e}")),
+        }
     }
-    if !out.is_empty() {
-        out.push_str("[the rows below come from a read-only open, which uses only committed, valid WAL frames]\n");
-    }
-    out
+    Ok(found)
 }

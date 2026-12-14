@@ -22,6 +22,34 @@ after(async () => {
   finally { await server?.close(); }
 });
 
+test(`${browserName}: release highlights match the installed version and remember dismissal`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    const version = value => page.evaluate(async v => {
+      (await import('/src/updates.ts')).updates.appVersion = v;
+    }, value);
+    const notes = page.getByRole('region', { name: 'What’s new' });
+    await version('0.4.8');
+    assert.equal(await notes.count(), 0);
+    await version('0.4.9');
+    await notes.getByRole('button', { name: 'Dismiss what’s new' }).click();
+    await page.reload();
+    await page.locator('.topbar').waitFor();
+    await version('0.4.9');
+    assert.equal(await notes.count(), 0);
+    await page.locator('.sidebar button[aria-label="Settings"]').click();
+    for (const [feature, destination] of [['Wake word', 'Companion'], ['Hearing', 'Roles & presets'], ['Local decisions', 'Model library'], ['Background work', 'Notifications']]) {
+      await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
+      await notes.getByRole('button', { name: new RegExp(feature) }).click();
+      await page.getByRole('button', { name: destination, exact: true }).and(page.locator('[aria-current="page"]')).waitFor();
+      if (feature === 'Local decisions') await page.getByText('Decision models make typed choices', { exact: false }).waitFor();
+    }
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: rename the running chat and a saved chat without switching or stopping`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -154,13 +182,13 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
   });
 }
 
-test(`${browserName}: Companion wake word is opt-in and the setting survives reload`, async () => {
+test(`${browserName}: the wake word is opt-in, on the Voice page, and the setting survives reload`, async () => {
   const page = await browser.newPage();
   try {
     const open = async () => {
       await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
       const settings = page.getByRole('dialog', { name: 'Settings' });
-      await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Companion', exact: true }).click();
+      await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Voice', exact: true }).click();
       return settings;
     };
     const wake = (settings, checked) => settings.getByRole('switch', { name: 'Wake word', exact: true, checked });
@@ -246,6 +274,28 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
     await expectItems(['Screen history: Available', 'System audio: Available', 'Microphone: Available']);
     await replay.press('Escape');
     await hint.waitFor({ state: 'hidden' });
+
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('Context');
+    await page.getByRole('button', { name: 'Capture privacy' }).click();
+    const hearing = page.getByRole('region', { name: 'Hearing' });
+    await hearing.getByRole('button').first().waitFor();
+    assert.equal(await hearing.getByRole('button').count(), 3);
+    await hearing.getByRole('button', { name: 'What was that sound?' }).click();
+    await hearing.waitFor({ state: 'hidden' });
+    assert.equal(await prompt.inputValue(), 'Context\n\nWhat was that sound?');
+
+    const privacy = page.getByRole('button', { name: 'Capture privacy' });
+    await privacy.click();
+    await page.getByRole('button', { name: 'Pause all capture' }).click();
+    await replay.waitFor({ state: 'detached' });
+    await hearing.getByRole('button').first().waitFor({ state: 'detached' });
+    await privacy.press('Escape');
+    await privacy.click();
+    await page.getByRole('button', { name: 'Resume capture' }).click();
+    await replay.waitFor();
+    await hearing.getByRole('button', { name: 'What was that sound?' }).waitFor();
+    await privacy.press('Escape');
 
     await settingsButton.click();
     await toggle('Screen replay', true).click();
@@ -1548,12 +1598,15 @@ test(`${browserName}: clicking a chat reopens it at the newest message`, async (
     });
     const scroller = page.locator('.scroller');
     const chat = title => page.locator('.sidebar .session').filter({ hasText: title });
-    await scroller.locator('[data-entry="72"]').evaluate(el => {
-      const view = el.closest('.scroller');
-      view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top;
-      view.dispatchEvent(new Event('scroll'));
-    });
-    assert.equal(await scroller.evaluate(el => el.classList.contains('following')), false);
+    const scrollUp = async () => {
+      await scroller.locator('[data-entry="72"]').evaluate(el => {
+        const view = el.closest('.scroller');
+        view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top;
+        view.dispatchEvent(new Event('scroll'));
+      });
+      assert.equal(await scroller.evaluate(el => el.classList.contains('following')), false);
+    };
+    await scrollUp();
     await chat('Other chat').click();
     await page.locator('.topbar .title').getByText('Other chat', { exact: true }).waitFor();
     await chat('Reading chat').click();
@@ -1564,6 +1617,42 @@ test(`${browserName}: clicking a chat reopens it at the newest message`, async (
     }));
     assert.equal(reopened.following, true);
     assert.ok(reopened.gap <= 2, `reopened ${reopened.gap}px from the bottom`);
+
+    await scrollUp();
+    const resumeCalls = () => page.evaluate(() => window.__preview.calls.filter(cmd => cmd === 'resume').length);
+    const before = await resumeCalls();
+    await chat('Reading chat').click();
+    const reselected = await scroller.evaluate(el => ({
+      following: el.classList.contains('following'),
+      gap: el.scrollHeight - el.scrollTop - el.clientHeight,
+    }));
+    assert.ok(reselected.gap <= 2, `reselected ${reselected.gap}px from the bottom`);
+    assert.equal(reselected.following, true);
+    assert.equal(await resumeCalls(), before, 'reselecting must not resume the engine');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: clicking the open Companion chat in the sidebar goes to the newest message`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=companion');
+    const chat = page.locator('.sidebar .collab-session[aria-current="true"]');
+    await chat.waitFor();
+    await page.evaluate(() => window.__preview.patch({ entriesFrom: 0,
+      entriesTail: Array.from({ length: 40 }, (_, i) => ({ kind: 'user', text: `Companion message ${i}`, images: 0 })) }));
+    const scroller = page.locator('.scroller');
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.scroller');
+      return el?.textContent.includes('Companion message 39') && el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+    });
+    await scroller.evaluate(el => {
+      el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2);
+      el.dispatchEvent(new Event('scroll'));
+    });
+    assert.equal(await scroller.evaluate(el => el.classList.contains('following')), false);
+    await chat.click();
+    const gap = await scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+    assert.ok(gap <= 2, `reselected Companion ${gap}px from the bottom`);
   } finally { await page.close(); }
 });
 
@@ -1651,6 +1740,29 @@ test(`${browserName}: dragging the sidebar resizes the conversation and preserve
     await toggle.click();
     await handle.waitFor();
     assert.equal((await rail.boundingBox()).width, saved);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: composer mic shows confirmed Companion wake capture across chats`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const mic = page.locator('button.mic');
+    await mic.waitFor();
+    const glow = () => mic.evaluate(el => getComputedStyle(el).boxShadow !== 'none');
+    const update = fields => page.evaluate(fields => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, ...fields } });
+    }, fields);
+    assert.equal(await glow(), false);
+    await update({ companionWake: 'standby' });
+    assert.match(await mic.getAttribute('title'), /Hey Dial/);
+    assert.equal(await glow(), true);
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    await update({ companionWake: 'active' });
+    assert.match(await mic.getAttribute('title'), /Listening for your request/);
+    await update({ companionWake: null });
+    assert.equal(await glow(), false);
   } finally { await page.close(); }
 });
 
@@ -1864,6 +1976,43 @@ test(`${browserName}: the composer keeps voice images until the engine accepts t
       p.patch({ voice: { ...p.snap.voice, phase: 'thinking', acceptedImages: [id] } });
     }, id);
     await tray.waitFor({ state: 'detached' });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: reading above live output stays put until Return to live`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1100, height: 640 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=session');
+    const view = page.locator('.transcript .scroller');
+    await view.waitFor();
+    const row = await page.evaluate(() => window.__preview.snap.entries.length);
+    const append = lines => page.evaluate(({ row, lines }) => window.__preview.patch({
+      entriesFrom: row, entriesTail: [{ kind: 'assistant', text: 'Reading position.\n\n'.repeat(lines),
+        reasoning: '', streaming: true, abandoned: false }],
+    }), { row, lines });
+    await append(60);
+    const atEnd = () => page.waitForFunction(() => {
+      const el = document.querySelector('.transcript .scroller');
+      return el.scrollTop > 500 && el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+    });
+    await atEnd();
+    await page.evaluate(() => document.fonts.ready);
+    await view.evaluate(el => { el.scrollTop -= 400; });
+    const jump = view.getByRole('button', { name: 'Return to live' });
+    await jump.waitFor();
+    // WebKit compensates for row resizes above the reader by changing scrollTop.
+    // Measure the line being read, not the scrollbar's absolute offset.
+    const line = page.locator(`[data-entry="${row}"] .prose p`).nth(48);
+    const position = () => line.evaluate(el => el.getBoundingClientRect().top);
+    const top = await position();
+    await append(90);
+    await page.waitForFunction(row => document.querySelectorAll(`[data-entry="${row}"] .prose p`).length === 90, row);
+    // scrollTop is integer-rounded in WebKit, but layout coordinates are fractional.
+    assert.ok(Math.abs(await position() - top) < 1, 'the reading line moved by a pixel or more');
+    await jump.click();
+    await atEnd();
+    await jump.waitFor({ state: 'detached' });
   } finally { await page.close(); }
 });
 
@@ -3593,7 +3742,7 @@ for (const [name, path, expected] of [
   });
 }
 
-test(`${browserName}: Companion settings reuse role and voice settings and open project memory`, async () => {
+test(`${browserName}: Companion settings reuse role settings, link to voice settings and open project memory`, async () => {
   const page = await browser.newPage();
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -3618,6 +3767,9 @@ test(`${browserName}: Companion settings reuse role and voice settings and open 
       await picker.getByText('Main model (fallback)').waitFor();
     }
 
+    // Live voice moved to the Voice page; Companion links to it.
+    await settings.getByRole('button', { name: 'Voice settings', exact: true }).click();
+    await settings.getByRole('heading', { name: 'Voice', exact: true }).waitFor();
     await settings.getByRole('radio', { name: 'This project', exact: true }).click();
     const talkOver = settings.getByRole('switch', { name: 'Talk over replies' });
     assert.equal(await talkOver.getAttribute('aria-checked'), 'true');
@@ -3632,7 +3784,10 @@ test(`${browserName}: Companion settings reuse role and voice settings and open 
       s => s.key === 'voice.live.instructions' && s.value === value && s.source === 'project'), guidance);
 
     for (let i = 0; i < 2; i++) {
-      if (i) await open(); // Also works when Companion Memory is already active.
+      // Back from Voice to Companion first; later rounds reopen Settings, which also works when
+      // Companion Memory is already active.
+      if (i) await open();
+      else await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Companion', exact: true }).click();
       await settings.getByRole('button', { name: 'Open Companion Memory' }).press('Enter');
       await page.getByRole('heading', { name: 'Project memory' }).waitFor();
       const memory = page.getByRole('group', { name: 'Companion panels' }).getByRole('button', { name: /^Memory/ });
@@ -3862,7 +4017,7 @@ test(`${browserName}: Companion chat shows how many of its sessions are working`
       });
     });
     await companion.getByText('Working · 3', { exact: true }).waitFor();
-    assert.match(await companion.getAttribute('aria-label'), /Companion chat, 3 sessions working/);
+    assert.equal(await companion.getAttribute('aria-label'), 'Companion chat, Working · 3');
     await page.evaluate(() => {
       const preview = window.__preview;
       preview.patch({ sessions: preview.snap.sessions.map(s => ({ ...s, running: false })) });
@@ -3912,10 +4067,13 @@ test(`${browserName}: Settings sidebar sections stay hidden on reload and can be
     await page.goto(url);
     for (const [, , row] of targets) await row.waitFor();
     await open();
-    const firstSection = nav.locator('button.item:not(.nav-label ~ *)');
-    await firstSection.first().waitFor();
-    assert.deepEqual(await firstSection.allTextContents(),
-      ['Overview', 'Companion', 'Types', 'Identities', 'Appearance', 'Updates', 'Usage & stats']);
+    // Pages are grouped by purpose, every group titled.
+    const labels = nav.locator('.nav-label');
+    await labels.first().waitFor();
+    const titles = (await labels.allTextContents()).map(t => t.trim());
+    assert.deepEqual(titles.slice(0, 4), ['General', 'Models', 'Agent', 'Features']);
+    assert.match(titles[4], /^This project/);
+    assert.equal(titles[5], 'System');
     for (const [tab, name, row] of targets) {
       await (await choose(tab, name, true)).press('Space');
       await close();
@@ -3941,7 +4099,7 @@ test(`${browserName}: Providers explains Antigravity CLI setup even with no subs
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
-    await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Models', exact: true }).click();
+    await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Providers & accounts', exact: true }).click();
     await settings.getByText('No subscription accounts available', { exact: true }).waitFor({ timeout: 4000 });
     await page.evaluate(() => {
       const ipc = window.__dialDevInternals;

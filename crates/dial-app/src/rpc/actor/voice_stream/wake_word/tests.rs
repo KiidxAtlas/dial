@@ -1,4 +1,16 @@
-use super::request;
+use super::{Phrase, WakeChat, request};
+use serde_json::json;
+
+fn matched<'a>(
+    heard: &'a str,
+    name: Option<&str>,
+    chats: &[WakeChat],
+) -> Option<(Option<String>, &'a str)> {
+    match request(heard, name, chats) {
+        Phrase::Addressed(chat, text) => Some((chat.map(|chat| chat.id), text)),
+        _ => None,
+    }
+}
 
 #[test]
 fn recognizes_leading_phrases_and_leaves_request_text_intact() {
@@ -17,7 +29,7 @@ fn recognizes_leading_phrases_and_leaves_request_text_intact() {
         ("Hey Dial Assistant: go", Some("Dial Assistant"), "go"),
     ] {
         assert_eq!(
-            request::<&str>(heard, name, []),
+            matched(heard, name, &[]),
             Some((None, expected)),
             "{heard:?}"
         );
@@ -41,20 +53,21 @@ fn ignores_background_speech_and_partial_or_other_names() {
         ("Hey Atlas, open it", Some("Mira")),
         ("Hey someone", Some("?!")),
     ] {
-        assert_eq!(request::<&str>(heard, name, []), None, "{heard:?}");
+        assert_eq!(matched(heard, name, &[]), None, "{heard:?}");
     }
 }
 
 #[test]
 fn named_chats_preserve_current_aliases_and_do_not_guess_between_duplicates() {
-    let chats = [
-        ("2", "Project Notes"),
-        ("3", "Project"),
-        ("4", "Team Notes"),
-        ("5", "team-notes"),
-        ("6", "Dial"),
-        ("7", "Atlas"),
-    ];
+    let chats = WakeChat::parse(&json!([
+        {"id":"2","title":"Project Notes"},
+        {"id":"3","title":"Project"},
+        {"id":"4","title":"Team Notes"},
+        {"id":"5","title":"team-notes"},
+        {"id":"6","title":"Dial"},
+        {"id":"7","title":"Atlas"}
+    ]))
+    .unwrap();
     for (heard, expected) in [
         (
             "Hey Project Notes, show the log",
@@ -67,6 +80,11 @@ fn named_chats_preserve_current_aliases_and_do_not_guess_between_duplicates() {
         ("Hey Companion, open it", Some((None, "open it"))),
         ("Hey Project Notebook", Some((Some("3"), "Notebook"))),
     ] {
-        assert_eq!(request(heard, Some("Atlas"), chats), expected, "{heard:?}");
+        let result = matched(heard, Some("Atlas"), &chats);
+        assert_eq!(
+            result.as_ref().map(|(id, text)| (id.as_deref(), *text)),
+            expected,
+            "{heard:?}"
+        );
     }
 }

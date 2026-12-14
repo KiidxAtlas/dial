@@ -88,6 +88,64 @@ fn completed_reads_start_early_and_serve_only_the_identical_call() {
 }
 
 #[test]
+fn duplicate_inspections_leave_room_for_distinct_reads_and_settle_by_call() {
+    use crate::agent::run::dispatch::{ParallelToolContext, parallel_tools_with_reads};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "beta\n").unwrap();
+    let calls = [
+        read("a", "a.txt"),
+        read("copy", "a.txt"),
+        read("b", "b.txt"),
+    ];
+    for beside in [false, true] {
+        let mut stream = dispatch(dir.path());
+        stream.limit = 2;
+        if beside {
+            let write = call("write", json!({"path":"other.txt","content":"new"}));
+            let barrier = barrier_footprint(dir.path(), &write);
+            assert_eq!(stream.start_beside(&[barrier], &calls, &mut |_, _| true), 2);
+        } else {
+            for (index, call) in calls.iter().enumerate() {
+                stream.completed(
+                    index as u64,
+                    &call.id,
+                    &call.name,
+                    &call.arguments.to_string(),
+                );
+            }
+        }
+        assert_eq!(stream.statistics(), (2, 0));
+        assert!(stream.has(&calls[0]) && stream.has(&calls[2]));
+        assert!(!stream.has(&calls[1]));
+
+        let runner = stream.runner.clone();
+        let results = parallel_tools_with_reads(
+            ParallelToolContext {
+                workspace: &runner.workspace,
+                config: &runner.config,
+                ext: &runner.ext,
+                interrupt: &runner.interrupt,
+                ui: &mut NullUi,
+                pending_steering: &mut Vec::new(),
+                deadline: None,
+            },
+            &calls,
+            None,
+            None,
+            Some(&mut stream),
+        );
+        assert_eq!(stream.statistics(), (2, 2));
+        assert_eq!(results.len(), calls.len());
+        assert!(results[0].0.text.contains("alpha"));
+        assert_eq!(results[1].0.text, results[0].0.text);
+        assert_eq!(results[1].1, 0.0);
+        assert!(results[2].0.text.contains("beta"));
+    }
+}
+
+#[test]
 fn scheduling_counts_only_reused_work_before_the_reply_ended() {
     use std::time::Duration;
 

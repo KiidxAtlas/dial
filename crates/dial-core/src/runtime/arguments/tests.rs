@@ -8,6 +8,19 @@ fn edit() -> Value {
 }
 
 #[test]
+fn field_problems_use_declared_names_and_exact_schema_types_only() {
+    let schema = edit();
+    assert_eq!(
+        field_problem(&schema, &json!({"private-key":"secret"})).unwrap(),
+        json!({"field":"path","expected":"string","cause":"missing_required","next":"supply_required_field"})
+    );
+    let mut args = json!({"path":"x","old_string":"secret","new_string":"","limit":2.5});
+    assert_eq!(field_problem(&schema, &args).unwrap()["field"], "limit");
+    args["limit"] = json!(2.0);
+    assert!(field_problem(&schema, &args).is_none());
+}
+
+#[test]
 fn accepts_valid_and_rejects_each_form_defect() {
     let p = edit();
     assert!(

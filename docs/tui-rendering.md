@@ -39,7 +39,7 @@ captures show a screenshot count. Expanding the card still exposes the original 
 and failures keep their actual error output. The adaptive default status line leaves account IDs
 out of the model chip; expanded status and explicitly selected presets retain account identity.
 
-Defaults collapse reasoning, omit per-turn statistics and leave the workspace-change rail off. The worker rail shows active workers only; completed results stay in their task cards and the worker panel. Cache accounting and routine decision advice stay out of the transcript; `/cost`, `/policy` and `/laya status` retain the details. Explicit saved display preferences continue to apply.
+Defaults collapse reasoning, omit per-turn statistics and leave the workspace-change rail off. The worker rail shows active workers only; completed results stay in their task cards and the worker panel. Cache accounting and routine decision advice stay out of the transcript; use `/cost` for usage and `/policy` for policy details. Explicit saved display preferences continue to apply.
 
 Automatic runtime-update results stay in quiet chrome, with the report available through `/setup updates`; they are not appended to the conversation.
 

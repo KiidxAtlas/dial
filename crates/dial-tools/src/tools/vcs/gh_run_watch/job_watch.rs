@@ -1,6 +1,8 @@
 //! Incremental job notifications for the approved idle monitor. Joining GitHub I/O is
 //! never required on the terminal thread; stopping the source cancels any in-flight poll.
 
+use super::failure::GithubJobFailureKey;
+use super::github_webhook::Cursor;
 use super::*;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -8,10 +10,11 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
 const RATE_LIMIT_INTERVAL: Duration = Duration::from_secs(60);
-pub(super) const LOG_TIMEOUT: Duration = Duration::from_secs(5);
 
-type JobKey = (u64, u64); // run ID, job ID (GitHub assigns new job IDs on rerun)
-type PollResult = (PollState, Result<Vec<String>, String>);
+enum PollUpdate {
+    Failure(GithubJobFailure),
+    Finished(PollState, Result<(), String>),
+}
 
 pub(in crate::tools) struct JobWatch {
     workspace: Workspace,
@@ -20,13 +23,16 @@ pub(in crate::tools) struct JobWatch {
     next_poll: Instant,
     cancel: Arc<AtomicBool>,
     state: Option<PollState>,
-    in_flight: Option<Receiver<PollResult>>,
+    in_flight: Option<Receiver<PollUpdate>>,
+    webhook: Option<Cursor>,
+    delivered: HashSet<GithubJobFailureKey>,
+    terminal_error: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct PollState {
     cache: JobsCache,
-    reported: HashSet<JobKey>,
+    reported: HashSet<GithubJobFailureKey>,
     rate_limits: u32,
 }
 
@@ -50,6 +56,7 @@ impl JobWatch {
         if head.len() != 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("head_sha must be the full 40-character GitHub commit SHA".into());
         }
+        let webhook = github_webhook::subscribe(&repo, head);
         Ok(Self {
             workspace: ws.clone(),
             repo,
@@ -58,6 +65,9 @@ impl JobWatch {
             cancel: Arc::new(AtomicBool::new(false)),
             state: Some(PollState::default()),
             in_flight: None,
+            webhook,
+            delivered: HashSet::new(),
+            terminal_error: None,
         })
     }
 
@@ -65,29 +75,51 @@ impl JobWatch {
         format!("GitHub Actions {} @ {}", self.repo, self.head)
     }
 
-    pub(in crate::tools) fn poll(&mut self) -> Result<Vec<String>, String> {
+    pub(in crate::tools) fn poll(&mut self) -> Result<Vec<GithubJobFailure>, String> {
+        let mut events = self.webhook.as_mut().map(Cursor::drain).unwrap_or_default();
         if let Some(receiver) = &self.in_flight {
-            let (mut state, result) = match receiver.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Empty) => return Ok(Vec::new()),
-                Err(TryRecvError::Disconnected) => return Err("GitHub poll worker stopped".into()),
-            };
-            self.in_flight = None;
-            self.next_poll = Instant::now() + POLL_INTERVAL;
-            match &result {
-                Ok(_) => state.rate_limits = 0,
-                Err(error) if is_rate_limited(error) && state.rate_limits < MAX_POLL_FAILURES => {
-                    state.rate_limits += 1;
-                    self.next_poll = Instant::now() + RATE_LIMIT_INTERVAL;
-                    self.state = Some(state);
-                    return Ok(Vec::new());
+            loop {
+                match receiver.try_recv() {
+                    Ok(PollUpdate::Failure(failure)) => events.push(failure),
+                    // Deliver already-discovered failures before handling any later poll error.
+                    Ok(PollUpdate::Finished(mut state, result)) => {
+                        self.in_flight = None;
+                        self.next_poll = Instant::now() + POLL_INTERVAL;
+                        match result {
+                            Ok(()) => state.rate_limits = 0,
+                            Err(error)
+                                if is_rate_limited(&error)
+                                    && state.rate_limits < MAX_POLL_FAILURES =>
+                            {
+                                state.rate_limits += 1;
+                                self.next_poll = Instant::now() + RATE_LIMIT_INTERVAL;
+                            }
+                            Err(error) => {
+                                self.state = Some(state);
+                                self.terminal_error = Some(error);
+                                break;
+                            }
+                        }
+                        self.state = Some(state);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.in_flight = None;
+                        self.terminal_error = Some("GitHub poll worker stopped".into());
+                        break;
+                    }
                 }
-                _ => {}
             }
-            self.state = Some(state);
-            return result;
         }
-        if Instant::now() >= self.next_poll {
+        events.retain(|failure| self.delivered.insert(failure.key.dedupe_key()));
+        if !events.is_empty() {
+            return Ok(events);
+        }
+        if let Some(error) = self.terminal_error.take() {
+            return Err(error);
+        }
+        if self.in_flight.is_none() && Instant::now() >= self.next_poll {
             let mut state = self.state.take().ok_or("GitHub poll state unavailable")?;
             let (workspace, repo, head, cancel) = (
                 self.workspace.clone(),
@@ -95,12 +127,14 @@ impl JobWatch {
                 self.head.clone(),
                 self.cancel.clone(),
             );
-            let (sender, receiver) = mpsc::sync_channel(1);
+            let (sender, receiver) = mpsc::channel();
             std::thread::Builder::new()
                 .name("dial-github-job-watch".into())
                 .spawn(move || {
-                    let result = state.collect(&workspace, &repo, &head, &cancel);
-                    let _ = sender.send((state, result));
+                    let result = state.collect(&workspace, &repo, &head, &cancel, &mut |failure| {
+                        let _ = sender.send(PollUpdate::Failure(failure));
+                    });
+                    let _ = sender.send(PollUpdate::Finished(state, result));
                 })
                 .map_err(|error| format!("starting GitHub poll worker: {error}"))?;
             self.in_flight = Some(receiver);
@@ -122,56 +156,18 @@ impl PollState {
         repo: &str,
         head: &str,
         cancel: &AtomicBool,
-    ) -> Result<Vec<String>, String> {
+        emit: &mut dyn FnMut(GithubJobFailure),
+    ) -> Result<(), String> {
         check_cancel(cancel)?;
-        let runs = fetch_runs_for_commit(ws, repo, head, cancel, &mut self.cache)?;
-        let mut events = Vec::new();
-        for run in runs {
+        fetch_runs_for_commit(ws, repo, head, cancel, &mut self.cache, &mut |run| {
             for job in &run.jobs {
-                let key = (run.id, job.id);
-                if job.status.as_deref() != Some("completed")
-                    || !is_failed_job(job)
-                    || job.conclusion.as_deref() == Some("cancelled")
-                    || !self.reported.insert(key)
+                if let Some(failure) = GithubJobFailure::from_poll(repo, run, job)
+                    && self.reported.insert(failure.key.clone())
                 {
-                    continue;
+                    emit(failure);
                 }
-                let log = fetch_job_log(ws, repo, job.id, LOG_TIMEOUT, cancel)?;
-                events.push(render_failure(repo, &run, job, log.as_deref()));
             }
-        }
-        Ok(events)
+        })?;
+        Ok(())
     }
-}
-
-pub(super) fn render_failure(repo: &str, run: &Run, job: &Job, log: Option<&str>) -> String {
-    use crate::tools::exec::background::plain_terminal;
-
-    let field = |value: &str| plain_terminal(value).chars().take(200).collect::<String>();
-    let repo = repo_ref(repo);
-    let host = effective_host(&repo);
-    let mut text = format!(
-        "GitHub Actions job {} [{}] in {} (run {}, job {}).\nhttps://{host}/{}/actions/runs/{}/job/{}",
-        field(&job.name),
-        job_state(job),
-        field(run.workflow_name.as_deref().unwrap_or("unknown workflow")),
-        run.id,
-        job.id,
-        repo.slug,
-        run.id,
-        job.id,
-    );
-    if let Some(step) = &job.failed_step {
-        text.push_str(&format!("\nFailed step: {}", field(step)));
-    }
-    match log.and_then(|log| tail_log_lines(log, TAIL_DEFAULT)) {
-        Some(tail) => {
-            let tail = plain_terminal(&tail);
-            let start = tail.ceil_char_boundary(tail.len().saturating_sub(2048));
-            text.push_str("\nLog tail (bounded):\n");
-            text.push_str(&tail[start..]);
-        }
-        None => text.push_str("\nLog tail unavailable; see the job link for logs."),
-    }
-    text
 }

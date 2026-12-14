@@ -47,6 +47,7 @@ fn trace_round_trips_with_per_tool_counts() {
             error_sha256: None,
         }]),
         calls_omitted: 2,
+        recovery: Some(Default::default()),
     };
     let metrics = RunMetrics {
         tool_trace: Some(trace.clone()),
@@ -54,8 +55,13 @@ fn trace_round_trips_with_per_tool_counts() {
     };
     let value = serde_json::to_value(&metrics).unwrap();
     assert_eq!(value["tool_trace"]["scope"], "main_agent");
-    let parsed: RunMetrics = serde_json::from_value(value).unwrap();
-    assert_eq!(parsed.tool_trace, Some(trace));
+    let parsed: RunMetrics = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(parsed.tool_trace.as_ref(), Some(&trace));
+    let snapshot = &value["tool_trace"];
+    assert_eq!(ToolTrace::from_snapshot(snapshot, true), Some(trace));
+    let mut bad = snapshot.clone();
+    bad["recovery"]["local_corrections"] = json!(-1);
+    assert!(ToolTrace::from_snapshot(&bad, true).is_none());
 }
 
 #[test]

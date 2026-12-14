@@ -172,19 +172,21 @@ pub fn runtime_readiness(
 /// Bounded environment facts for the session prompt, using the same resolution as eval itself.
 pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String {
     let js = match js_launcher(workspace, &config.eval.node) {
-        Ok(Some(_)) => "resolved: Node (use await import('node:…'), not require)",
+        Ok(Some(_)) => {
+            "resolved: Node (language=js; await import('node:…') or await import('pkg') from workspace root, not require)"
+        }
         Ok(None) => {
-            "resolved: embedded QuickJS (no Node modules except require('fs') and require('path') shims, no Buffer; use tool callbacks and Uint8Array)"
+            "resolved: embedded QuickJS (language=js; not Node; only fs/path shims via require; no Buffer)"
         }
         Err(_) => "not found",
     };
     let python = if super::kernel::python_launcher_resolves(workspace, &config.kernel) {
-        "resolved"
+        "resolved (language=py; prefer Python first even without shell Python; packages may differ)"
     } else {
         "not found"
     };
     format!(
-        "- Eval launchers: JavaScript {js}; Python {python}. Version and containment are checked at execution. Loading a tool installs no runtime. Check the shell environment before generating a helper: eval launchers need not be on PATH.\n"
+        "- Eval launchers: Python {python}; JavaScript {js}. Version and containment checked at execution. Use the target runtime for checks, not a simulation in another language. Prefer standard libraries or installed project packages. Check availability in eval when unsure; reuse imports across cells. Loading installs nothing; ask before installing dependencies.\n"
     )
 }
 
@@ -298,10 +300,10 @@ impl Tool for EvalTool {
             "eval",
             &crate::tools::surface::catalog::execution_description(
                 "eval",
-                "Run JavaScript (default) or Python 3.8+ in a persistent session: top-level bindings survive between calls (use var in JS), so patch earlier definitions instead of resending whole scripts. Embedded JS can only require fs/path; no subprocesses or native addons. Helpers on dial.* (await in JS, plain calls in Python): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (to overwrite, pass expectedSha256, Python expected_sha256=, from a whole-file read; never read implicitly); writeBytes (new files only); run; batch (raises on failure unless collect:true); check(name, bool, optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Max 1 MiB per whole-file call; paths are relative to the project. Call tools with tool.<name>({...}) or tool.batch([{name,args},...]); a denial raises ToolError. To generate a file, read inputs, compute, write and re-check the saved bytes in one cell; test tricky logic on a tiny known answer; never print a result and retype it. For big scans, check sizes first and read each file once. Print short summaries; printed output is not check evidence. A failed cell may still have made changes.",
+                "Prefer Python 3.8+ (language=py) when available. Use JavaScript (language=js) for JS semantics or if Python is unavailable. Separate persistent sessions retain bindings (use var in JS). Embedded JS can only require fs/path; no subprocesses or native addons. Helpers on dial.* (await in JS, plain calls in Python): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (to overwrite, pass expectedSha256, Python expected_sha256=, from a whole-file read; never read implicitly); writeBytes (new files only); run; batch (raises on failure unless collect:true); check(name, bool, optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Max 1 MiB per whole-file call; paths are relative to the project. Call tools with tool.<name>({...}) or tool.batch([{name,args},...]); a denial raises ToolError. To generate a file, read inputs, compute, write and re-check the saved bytes in one cell; test tricky logic on a tiny known answer; never print a result and retype it. For big scans, check sizes first and read each file once. Print short summaries; printed output is not check evidence. A failed cell may still have made changes.",
             ),
             json!({
-                "language":{"type":"string","enum":["js","py"],"description":"Default js. Windows Python needs explicit unsandboxed opt-in."},
+                "language":{"type":"string","enum":["js","py"],"description":"Set py explicitly; omission runs js. Windows Python needs explicit unsandboxed opt-in."},
                 "action":{"type":"string","enum":["eval","reset","cancel","status"],"description":"Default eval; reset/status/cancel need no code. Cancel without language: both."},
                 "code":{"type":"string","description":"Nonblank source for eval, max 64 KiB."},
                 "timeout":{"type":"integer","minimum":0,"maximum":3600,"description":"Seconds; timeout/cancel discards the namespace; callback time excluded."},
@@ -419,7 +421,15 @@ impl Tool for EvalTool {
             );
         let uncertain = result.is_err() && started.load(Ordering::Acquire);
         let mut output = match result {
-            Ok(CellOutcome::Value(value)) => code_output(Ok(value)),
+            Ok(CellOutcome::Value(mut value)) => {
+                if let Some(Value::String(error)) = value.get_mut("error")
+                    && let Some(hint) = super::shell::scratch_write_hint(ctx.workspace.root(), error)
+                {
+                    error.push('\n');
+                    error.push_str(hint);
+                }
+                code_output(Ok(value))
+            },
             // Like a `bash` hand-off, a move is a launch receipt: `bg` owns the job from here and
             // reports its settlement, so the hand-off itself must not stop the turn as uncertain.
             Ok(CellOutcome::Moved(job)) => {
@@ -481,11 +491,13 @@ impl Tool for EvalTool {
     }
 }
 
-/// Presentation only: not an audit of interpreter I/O or verification evidence.
+/// Display summaries and separate process-local whole-read witnesses. Neither proves
+/// that a cell's predicate actually used the bytes, or observes native interpreter I/O.
 #[derive(Default)]
 struct CallbackFiles {
     read: BTreeSet<String>,
     changed: BTreeSet<String>,
+    whole: std::collections::BTreeMap<String, String>,
 }
 
 impl CallbackFiles {
@@ -500,24 +512,35 @@ impl CallbackFiles {
         }
         let Some(data) = &output.data else { return };
         if read {
-            Self::record_read(root, &mut self.read, data);
+            self.record_read(root, data);
         }
         for &index in batch_reads {
             if let Some(entry) = data.get(index)
                 && entry["is_error"] == false
             {
-                Self::record_read(root, &mut self.read, &entry["data"]);
+                self.record_read(root, &entry["data"]);
             }
         }
     }
 
-    fn record_read(root: &Path, paths: &mut BTreeSet<String>, data: &Value) {
+    fn record_read(&mut self, root: &Path, data: &Value) {
         // Exact and paged file reads both return content and a digest.
         if data["content"].is_string()
             && data["sha256"].is_string()
             && let Some(path) = data["path"].as_str()
         {
-            Self::record(root, paths, Path::new(path));
+            Self::record(root, &mut self.read, Path::new(path));
+            if self.whole.len() < Self::LIMIT
+                && is_check_source_path(path)
+                && ["offset", "lines", "next_offset"]
+                    .iter()
+                    .all(|key| data.get(*key).is_none())
+                && matches!(data["encoding"].as_str(), Some("text" | "base64"))
+                && let Some(sha) = data["sha256"].as_str()
+                && crate::storage::image_refs::is_sha256_hex(sha)
+            {
+                self.whole.insert(path.to_owned(), sha.to_owned());
+            }
         }
     }
 
@@ -552,6 +575,7 @@ impl CallbackFiles {
 
     fn report(self, output: &mut ToolOutput) {
         const KEY: &str = "dial_callback_files";
+        output.execution.eval_reads = self.whole;
         let Some(data) = output.data.as_mut().and_then(Value::as_object_mut) else {
             return;
         };

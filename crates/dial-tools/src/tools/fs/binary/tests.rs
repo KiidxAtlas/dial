@@ -132,6 +132,8 @@ fn reading_a_database_reports_a_damaged_wal_and_never_destroys_it() {
     let (dir, ws) = crate::tools::testkit::workspace();
     wal_database(dir.path());
     let wal_path = dir.path().join("main.db-wal");
+    let main = fs::read(dir.path().join("main.db")).unwrap();
+    let shm = dir.path().join("main.db-shm");
     let original = fs::read(&wal_path).unwrap();
     let scrambled: Vec<u8> = original.iter().map(|b| b ^ 0x42).collect();
     fs::write(&wal_path, &scrambled).unwrap();
@@ -141,6 +143,11 @@ fn reading_a_database_reports_a_damaged_wal_and_never_destroys_it() {
     assert!(out.text.contains("[sidecar main.db-wal:"), "{}", out.text);
     assert!(out.text.contains("header NOT valid"), "{}", out.text);
     assert!(out.text.contains("CREATE TABLE items"), "{}", out.text);
+    assert!(
+        !shm.exists(),
+        "a read must not create an index beside the original"
+    );
+    assert!(out.text.contains("incomplete"), "{}", out.text);
     assert_eq!(
         fs::read(&wal_path).unwrap(),
         scrambled,
@@ -160,9 +167,46 @@ fn reading_a_database_reports_a_damaged_wal_and_never_destroys_it() {
 
     // A valid WAL is decoded as such, and its committed rows are visible to the read-only open.
     fs::write(&wal_path, &original).unwrap();
+    fs::write(&shm, b"stale index").unwrap();
     let out = read(&ws, "main.db:items");
     assert!(out.text.contains("header checksum valid"), "{}", out.text);
     assert!(out.text.contains("5  | e\n"), "{}", out.text);
+    assert_eq!(fs::read(&shm).unwrap(), b"stale index");
+    assert_eq!(fs::read(&wal_path).unwrap(), original);
+    assert_eq!(fs::read(dir.path().join("main.db")).unwrap(), main);
+}
+
+#[test]
+fn sqlite_refuses_to_omit_an_unresolved_journal() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    wal_database(dir.path());
+    let path = dir.path().join("main.db-journal");
+    fs::write(&path, JOURNAL_MAGIC).unwrap();
+    let out = read(&ws, "main.db:items");
+    assert!(
+        out.text.contains("main.db-journal") && !out.text.contains("[table items"),
+        "{}",
+        out.text
+    );
+    assert_eq!(fs::read(path).unwrap(), JOURNAL_MAGIC);
+    assert!(!dir.path().join("main.db-shm").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlite_never_follows_a_sidecar_symlink() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    wal_database(dir.path());
+    let path = dir.path().join("main.db-wal");
+    fs::rename(&path, dir.path().join("other")).unwrap();
+    std::os::unix::fs::symlink("other", &path).unwrap();
+    let out = read(&ws, "main.db:items");
+    assert!(
+        out.text.contains("main.db-wal") && !out.text.contains("[table items"),
+        "{}",
+        out.text
+    );
+    assert!(!dir.path().join("main.db-shm").exists());
 }
 
 #[test]
@@ -207,6 +251,14 @@ fn content_identifies_extensionless_databases() {
     let out = read(&ws, "state");
     assert!(!out.is_error, "{}", out.text);
     assert!(out.text.contains("CREATE TABLE t"), "{}", out.text);
+    let out = read(&ws, "state:t");
+    assert!(out.text.contains("[table t;"), "{}", out.text);
+    let missing = read(&ws, "state:missing");
+    assert!(
+        missing.is_error && missing.text.contains("Tables (first 16): t"),
+        "{}",
+        missing.text
+    );
 }
 
 #[test]

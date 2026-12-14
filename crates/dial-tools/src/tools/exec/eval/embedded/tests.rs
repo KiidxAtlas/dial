@@ -58,6 +58,21 @@ fn embedded_checks_forward_compact_read_receipts() {
 }
 
 #[test]
+fn embedded_contrast_requires_rejection_of_a_distinct_near_miss() {
+    for (predicate, passed) in [("s => s === 'AB'", true), ("s => s.length === 2", false)] {
+        let frames = drive(&[
+            json!({"id":0,"code":include_str!("../portable.js")}),
+            json!({"id":1,"code":format!("await dial.contrast('order','out', {predicate}, 'BA')")}),
+            json!({"callback_id":1,"operation_id":1,"result":{"is_error":false,"data":{"path":"out","sha256":"a".repeat(64),"encoding":"text","content":"AB","bytes":2}}}),
+            json!({"callback_id":2,"operation_id":1,"result":{"is_error":!passed,"text":"check failed"}}),
+        ]);
+        let check = frames.iter().find(|f| f["callback"] == "check").unwrap();
+        assert_eq!(check["passed"], passed);
+        assert_eq!(check["source"]["path"], "out");
+    }
+}
+
+#[test]
 fn embedded_binary_helpers_preserve_endian_and_full_width_integers() {
     let source = format!(
         "{}\n{}\ndial.unpack('>Qh', dial.pack('>Qh', [18446744073709551615n, -2])).map(String).join(',')",
@@ -283,6 +298,51 @@ fn embedded_path_and_fs_shims_work_via_tool_callbacks() {
     let reply = frames.iter().find(|frame| frame["id"] == 1).unwrap();
     assert!(reply["result"]["error"].is_null(), "{reply}");
     assert_eq!(reply["result"]["value"], "'hello world'");
+}
+
+#[test]
+fn embedded_fs_binary_writes_are_explicit_and_create_only() {
+    let frames = drive(&[
+        json!({"id":1,"code":"const fs = require('fs'); await fs.promises.writeFile('a', 'AP8=', 'base64')"}),
+        json!({"callback_id":1,"operation_id":1,"result":{"is_error":false,"data":{"created":true}}}),
+        json!({"id":2,"code":"fs.writeFileSync('a', new Uint16Array([255]))"}),
+        json!({"id":3,"code":"fs.writeFileSync('a', 'AP8=', {encoding:'base64', expectedSha256:'a'.repeat(64)})"}),
+    ]);
+    assert_eq!(frames.len(), 4, "{frames:?}");
+    assert_eq!(frames[0]["name"], "write");
+    assert_eq!(
+        frames[0]["arguments"],
+        json!({"path":"a","content":"AP8=","encoding":"base64"})
+    );
+    assert!(frames[1]["result"]["error"].is_null());
+    for frame in &frames[2..] {
+        assert!(frame["result"]["error"].is_string());
+    }
+}
+
+#[test]
+fn embedded_fs_binary_reads_never_decode_as_utf8_or_substitute_a_receipt() {
+    for (expression, expected) in [
+        ("fs.existsSync('a')", "true"),
+        ("fs.readFileSync('a', 'base64')", "'AP8='"),
+        (
+            "await fs.promises.readFile('a', {encoding:'hex'})",
+            "'00ff'",
+        ),
+        ("Array.from(fs.readFileSync('a')).join(',')", "'0,255'"),
+    ] {
+        let frames = drive(&[
+            json!({"id":1,"code":format!("const fs = require('fs'); {expression}")}),
+            json!({"callback_id":1,"operation_id":1,"result":{"is_error":false,"text":"receipt","data":{"content":"AP8="}}}),
+        ]);
+        assert_eq!(frames[0]["arguments"]["format"], "base64");
+        assert_eq!(frames[1]["result"]["value"], expected, "{frames:?}");
+    }
+    let frames = drive(&[
+        json!({"id":1,"code":"require('fs').readFileSync('a')"}),
+        json!({"callback_id":1,"operation_id":1,"result":{"is_error":false,"text":"receipt","data":null}}),
+    ]);
+    assert!(frames[1]["result"]["error"].is_string());
 }
 
 #[test]

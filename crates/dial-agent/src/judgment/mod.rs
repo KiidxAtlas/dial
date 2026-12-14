@@ -1,7 +1,6 @@
 //! Cheap typed decisions: one model call must answer with exactly one of a fixed set of choices, and the
 //! answer is cached locally. Calls go through the `decision` model role, which falls back to `small` and then
-//! to the main model, so it works without configuration. A `decision` role assigned to Laya
-//! (`provider = "laya"`) asks the local Laya service's typed `choice` API instead of a chat model.
+//! to the main model. Local Omni and hosted TypeSafe use typed choice APIs instead of chat.
 
 pub mod cache;
 mod readiness;
@@ -56,7 +55,7 @@ pub struct Answer {
     pub cost_usd: Option<f64>,
 }
 
-/// Model access for judgments. Production uses [`ProviderBackend`] or [`LayaBackend`]; tests script replies.
+/// Model access for judgments. Tests can script replies without calling the selected adapter.
 /// `retry` is set when the previous reply was not a listed choice.
 pub trait Backend {
     fn answer(&mut self, question: &Question<'_>, retry: bool) -> Result<Answer>;
@@ -209,13 +208,6 @@ pub fn judge_config(config: &Config) -> Config {
     }
 }
 
-/// Whether the `decision` role is assigned to the Laya decision engine rather than a chat model.
-pub fn judge_uses_laya(config: &Config) -> bool {
-    config
-        .role_selection("decision")
-        .is_some_and(|selection| selection.provider == crate::config::laya::PROVIDER)
-}
-
 /// Whether the `decision` role is assigned to TypeSafe System One rather than a chat model.
 pub fn judge_uses_typesafe(config: &Config) -> bool {
     config
@@ -242,8 +234,8 @@ pub(crate) fn cached_turn_thinking(
         return None;
     }
     let question = thinking_question(prompt);
-    let model = if judge_uses_laya(main) {
-        laya_identity(&main.laya_service())?
+    let model = if crate::llm::decision::selected(main) {
+        omni_identity(main).ok()?
     } else if judge_uses_typesafe(main) {
         let selection = main.role_selection("decision")?;
         format!(
@@ -262,9 +254,12 @@ pub(crate) fn cached_turn_thinking(
         .filter(|choice| question.choices.contains(&choice.as_str()))
 }
 
-fn laya_identity(config: &crate::config::laya::Config) -> Option<String> {
-    let checkpoint = crate::config::laya::expected_checkpoint(config)?;
-    Some(format!("{}:{checkpoint}", crate::config::laya::PROVIDER))
+fn omni_identity(config: &Config) -> Result<String> {
+    Ok(format!(
+        "omni:{}:{}",
+        crate::config::omni::MODEL,
+        crate::llm::decision::endpoint(config)?
+    ))
 }
 
 /// Explicitly obtain an effort judgment, using the persistent cache or making a model request on
@@ -292,6 +287,10 @@ const RULE_CRITERIA: [&str; 2] = [
     "The output clearly does what the question asks about; the rule's guidance applies.",
     "It does not, or the output gives too little evidence to say.",
 ];
+const OMNI_RULE_CRITERIA: [&str; 2] = [
+    "The reply explicitly states or demonstrates this.",
+    "The reply denies this, only proposes it, or provides insufficient evidence.",
+];
 
 /// Ask a stream rule's `question` about one completed reply's in-scope `content` through the decision
 /// role. `yes` triggers the rule.
@@ -317,7 +316,11 @@ pub fn judge_rule(
                 &Question {
                     question,
                     choices: &RULE_CHOICES,
-                    criteria: &RULE_CRITERIA,
+                    criteria: if crate::llm::decision::selected(main) {
+                        &OMNI_RULE_CRITERIA
+                    } else {
+                        &RULE_CRITERIA
+                    },
                     context: bounded(content),
                 },
                 now_secs(),
@@ -327,7 +330,7 @@ pub fn judge_rule(
 }
 
 /// Runs `ask` with the persistent cache under `user_dir` (when it can be opened) and the backend the
-/// `decision` role selects: Laya, TypeSafe, or a chat model through the decision/small/main fallbacks.
+/// `decision` role selects: a typed service or a chat model through the decision/small/main fallbacks.
 fn with_judge(
     main: &Config,
     user_dir: &std::path::Path,
@@ -360,14 +363,14 @@ fn with_backend<T>(
         !cancel.load(std::sync::atomic::Ordering::SeqCst),
         "judgment cancelled"
     );
-    if judge_uses_laya(main) {
-        let config = main.laya_service();
-        let model = laya_identity(&config).ok_or_else(|| {
-            anyhow!(
-                "the decision role uses Laya, but no Laya checkpoint is configured or installed"
-            )
-        })?;
-        return ask(&mut LayaBackend { config, cancel }, &model);
+    if crate::llm::decision::selected(main) {
+        return ask(
+            &mut OmniBackend {
+                config: main,
+                cancel,
+            },
+            &omni_identity(main)?,
+        );
     }
     if judge_uses_typesafe(main) {
         let selection = main
@@ -454,25 +457,24 @@ impl Backend for ProviderBackend<'_> {
     }
 }
 
-/// Laya backend: one typed `choice` prediction from Dial's managed Laya service. Laya validates the choice
-/// itself and runs locally, so answers carry no provider price.
-pub struct LayaBackend {
-    pub config: crate::config::laya::Config,
-    pub cancel: Arc<AtomicBool>,
+struct OmniBackend<'a> {
+    config: &'a Config,
+    cancel: Arc<AtomicBool>,
 }
 
-impl Backend for LayaBackend {
+impl Backend for OmniBackend<'_> {
     fn answer(&mut self, question: &Question<'_>, _retry: bool) -> Result<Answer> {
-        let criteria: Vec<(&str, &str)> = criteria_pairs(question).collect();
-        let choice = crate::agent::model::laya::choose(
-            &self.config,
+        let choice = crate::llm::decision::choose(
+            self.config,
             question.question,
-            &criteria,
+            &criteria_pairs(question).collect::<Vec<_>>(),
             question.context,
+            Default::default(),
+            self.config.worker_timeout_secs,
             self.cancel.clone(),
         )?;
         Ok(Answer {
-            text: json!({ "choice": choice }).to_string(),
+            text: json!({"choice": choice.label}).to_string(),
             cost_usd: None,
         })
     }

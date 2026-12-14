@@ -284,25 +284,13 @@ The same view is available as `dial understanding architecture`, with `--json` f
 
 ## Architecture-guided coding
 
-Laya decision advice is available with `/laya on`, or `[laya] enabled = true`. It uses the
-Dial-owned Laya service's native typed prediction API for retrieval scope before each prompt.
-`/laya status` shows the latest session decision; `/laya check` probes the live checkpoint
-and device. Advice and raw probabilities never certify behavior or replace deterministic checks.
-The `small` role writes architecture summaries. Settings → Model → Project understanding → **Architecture model** defaults to local `mlx-community/Qwen2.5-3B-Instruct-4bit`, a compact summarization model. It requires the MLX runtime and model weights; unavailable local inference defers maintenance rather than sending it to the coding provider. Clear this setting to follow the main coding model. An explicit `small` assignment in the model picker (/roles) takes precedence; clearing that role also clears the local fallback. Laya supplies typed decisions rather than summaries.
+For automatic retrieval advice, select `omni/d1-omni-2b` as **Decision** in `/roles`.
+Only that selection enables Omni advice on new user turns and Companion inputs. Dial uses
+fixed, predefined hints, not model-written instructions or actions. Advice does not replace
+deterministic checks. See [Unified decision role](model-routing.md#unified-decision-role)
+for local server setup. Legacy `[laya]` settings have no effect; `/laya` only explains the migration.
 
-Install the independent runtime with `dial laya install --checkpoint /path/to/checkpoint`.
-Dial copies the checkpoint assets into `$DIAL_HOME/laya/model` (default `~/.dial/laya/model`),
-creates its own Python environment, and bundles its own server. No other coding-agent installation
-is required. Reinstallation without `--checkpoint` updates the runtime and preserves the saved model.
-
-With `laya.auto_start = true` (default), a refused connection starts Dial's server using its private
-runtime. Default port 8002 is separate from other applications. Health responses must identify the
-service as `dial-laya` with the supported protocol; foreign services are rejected rather than reused.
-Cold startup waits up to the configured Laya request timeout (30 seconds when `timeout_secs` is 0) before coding continues with a **loading**
-notice. `/laya start` explicitly starts/waits for up to 30 seconds, with responsive cancellation.
-`dial laya start` and `dial laya status` also work from a terminal. The managed server logs to
-`~/.dial/laya/server.log` and exits after 15 minutes without prediction requests. Disable advice
-with `/laya off`; existing managed requests finish and the service can shut down when idle.
+The `small` role writes architecture summaries. Settings → Model → Project understanding → **Architecture model** defaults to local `mlx-community/Qwen2.5-3B-Instruct-4bit`, a compact summarization model. It requires the MLX runtime and model weights; unavailable local inference defers maintenance rather than sending it to the coding provider. Clear this setting to follow the main coding model. An explicit `small` assignment in the model picker (/roles) takes precedence; clearing that role also clears the local fallback.
 
 With `[codebase].synthesize_architecture = true` (off by default), a successful turn can maintain a
 persistent architecture synthesis using the `small` role. Maintenance response text, reasoning,

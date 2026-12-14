@@ -43,6 +43,7 @@ struct Journal {
     len: u64,
     lines: u64,
     modified: Option<SystemTime>,
+    journal_modified: Option<SystemTime>,
     /// The unfinished last line, held until its newline is written.
     partial: Vec<u8>,
     /// The partial line grew past [`MAX_LINE`]; drop the rest of it.
@@ -60,6 +61,110 @@ pub(super) struct JournalFacts {
     /// Bytes in the journal and its sidecar together: grows with every write.
     pub written: u64,
     pub snapshot: Snapshot,
+    pub partial: bool,
+}
+/// Evidence for one observation, before idle timers and launch bookkeeping. None
+/// means no new evidence; in particular, it is not a successful turn.
+pub(super) struct Observation {
+    pub turn: Option<String>,
+    pub state: &'static str,
+    pub detail: Option<String>,
+}
+
+impl JournalFacts {
+    pub(super) fn resolve(
+        &self,
+        tab: Option<&super::Tab>,
+        receipt: Option<(String, String)>,
+    ) -> Option<Observation> {
+        use crate::tabs::ActivityState::*;
+        let snapshot = &self.snapshot;
+        let activity = tab.map_or(Idle, super::Tab::activity_state);
+        let conversation = tab.map(|t| &t.model.conversation);
+        let run = conversation.and_then(|c| c.turn_run_id());
+        let matched = run.is_some() && run == snapshot.admitted.as_deref();
+        let turn = run.map(str::to_owned).or_else(|| snapshot.turn.clone());
+        let observed = |state, detail| {
+            Some(Observation {
+                turn: turn.clone(),
+                state,
+                detail,
+            })
+        };
+        if let Some(c) = conversation {
+            if activity == NeedsApproval
+                && let Some(a) = c.pending_approvals().first()
+            {
+                return observed(
+                    "needs_approval",
+                    Some(format!(
+                        "approval for {}: {}",
+                        a.request.tool, a.request.summary
+                    )),
+                );
+            }
+            if activity == NeedsAnswer
+                && let Some(q) = c.question()
+            {
+                return observed(
+                    "needs_answer",
+                    Some(
+                        q["questions"][0]["question"]
+                            .as_str()
+                            .unwrap_or("Waiting for your answer")
+                            .to_owned(),
+                    ),
+                );
+            }
+        }
+        // A queued/new request masks the previous turn even before its admission
+        // reaches disk. Only its own synced settlement can supersede a busy snapshot.
+        if matches!(activity, Queued | WaitingForBackground) || (activity == Running && !matched) {
+            return observed("running", None);
+        }
+        if self.partial {
+            return observed("unknown", None);
+        }
+        let durable = snapshot
+            .outcome
+            .clone()
+            .filter(|_| matched || run.is_none());
+        let live = || {
+            let c = conversation?;
+            let phase = c.turn_outcome()?;
+            let detail = super::final_reply(c.entries());
+            super::delegation_outcome(phase, detail.as_deref())
+        };
+        // A send receipt belongs only to the original dispatch, never to a
+        // subsequent admission. An unkeyed old reply cannot settle a keyed run.
+        let terminal = durable.or_else(|| {
+            if activity == Running || (snapshot.admitted.is_some() && run.is_none()) {
+                return None;
+            }
+            receipt.filter(|_| snapshot.user_turns <= 1).or_else(live)
+        });
+        if let Some((state, detail)) = terminal {
+            let state = match state.as_str() {
+                "done" if snapshot.children_running => return observed("running", None),
+                "done" => "done",
+                "failed" => "failed",
+                "cancelled" => "cancelled",
+                "needs_answer" => "needs_answer",
+                _ => return None,
+            };
+            return observed(state, Some(detail));
+        }
+        if activity == Running || snapshot.children_running {
+            return observed("running", None);
+        }
+        if activity == Unknown {
+            return observed("unknown", None);
+        }
+        if let Some(question) = &snapshot.progress.pending {
+            return observed("needs_answer", Some(question.clone()));
+        }
+        None
+    }
 }
 
 impl Journals {
@@ -72,6 +177,24 @@ impl Journals {
 
     pub(super) fn located(&self) -> bool {
         self.user_dir.is_some()
+    }
+    /// A saved admission absent from this journal cannot be ordered by comparing
+    /// opaque ids. Require its presence before replacing it with a different head.
+    pub(super) fn superseded(&self, session: &str, run: &str) -> bool {
+        self.entries
+            .get(session)
+            .is_some_and(|j| j.progress.superseded(run))
+    }
+
+    /// Compare connection-independent ids, not the delivery time of a tab snapshot.
+    pub(super) fn current_tab<'a>(&self, tab: &'a super::Tab) -> Option<&'a super::Tab> {
+        let session = tab.session()?;
+        let stale = tab
+            .model
+            .conversation
+            .turn_run_id()
+            .is_some_and(|run| self.superseded(session, run));
+        (!stale && !tab.opening_session()).then_some(tab)
     }
 
     /// Stat the session's journal and count any lines appended since the last look.
@@ -105,7 +228,8 @@ impl Journals {
             return JournalFacts::default();
         };
         let len = meta.len();
-        if len < entry.len {
+        let modified = meta.modified().ok();
+        if len < entry.len || (len == entry.len && modified != entry.journal_modified) {
             // Rewritten in place (compaction, restore): read it again from the start.
             entry.len = 0;
             entry.lines = 0;
@@ -113,6 +237,7 @@ impl Journals {
             entry.overlong = false;
             entry.progress = JournalProgress::default();
         }
+        entry.journal_modified = modified;
         if len > entry.len {
             let old = entry.len;
             if let Some((lines, read)) = read_lines(&path, old, len, entry) {
@@ -127,11 +252,19 @@ impl Journals {
             .modified()
             .ok()
             .max(sidecar.as_ref().and_then(|meta| meta.modified().ok()));
+        let mut snapshot = entry.progress.snapshot();
+        // A partial append can be the start of the next turn. Never publish a cached
+        // terminal result until the observed journal tail has been consumed.
+        let partial = entry.len != len || entry.overlong || !entry.partial.is_empty();
+        if partial {
+            snapshot.outcome = None;
+        }
         JournalFacts {
             lines: Some(entry.lines),
             modified: entry.modified,
             written: len + sidecar.map_or(0, |meta| meta.len()),
-            snapshot: entry.progress.snapshot(),
+            snapshot,
+            partial,
         }
     }
 }

@@ -287,6 +287,9 @@ pub struct ToolTrace {
     /// Calls beyond the child's record bound. They still count in `invoked` when executed.
     #[serde(default)]
     pub calls_omitted: u64,
+    /// Cumulative, not additive with model usage or per-call elapsed time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<dial_agent::agent::tool_trace::RecoveryCounts>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -350,6 +353,10 @@ impl ToolTrace {
             invoked: counts("invoked")?,
             calls,
             calls_omitted,
+            recovery: match snapshot.get("recovery") {
+                None => None,
+                Some(value) => Some(serde_json::from_value(value.clone()).ok()?),
+            },
         })
     }
 }

@@ -237,6 +237,7 @@ button {
   font-size: var(--text-ui);
   color: var(--text-muted);
   text-align: left;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 button svg {
   flex: none;

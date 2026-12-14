@@ -1,5 +1,31 @@
 use super::*;
 #[test]
+fn warm_history_keeps_canonical_calls_and_recall_without_pruning() {
+    let mut history = vec![json!({"role":"user","content":"question","dial_recall":"notes"})];
+    for i in 0..48 {
+        history.push(json!({"role":"assistant","tool_calls":[{"id":i.to_string(),"function":{"name":"grep","arguments":{"pattern":"abc"}}}]}));
+        history.push(json!({"role":"tool","tool_call_id":i.to_string(),"content":"abc".repeat(4096),"dial_evidence":{"artifact":"artifact://abc","is_error":false}}));
+    }
+    let mut expected = history.clone();
+    expected[0] = json!({"role":"user","content":"notes\n\nquestion"});
+    for message in &mut expected {
+        crate::llm::messages::canonicalize(message);
+    }
+    let policy = Policy {
+        warm_tokens: 0,
+        supersede_reads: false,
+        ..Policy::calm()
+    };
+    let start = std::time::Instant::now();
+    for _ in 0..10 {
+        let mut view = history.clone();
+        project(&mut view, &mut Supersession::default(), &policy);
+        assert_eq!(view, expected);
+    }
+    eprintln!("10 warm projections: {:?}", start.elapsed());
+}
+
+#[test]
 fn preserves_mutations_and_replaces_only_superseded_read() {
     let mut m = vec![
         obs("1", &"old".repeat(100), "a:1-5"),

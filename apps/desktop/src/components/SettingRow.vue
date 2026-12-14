@@ -2,6 +2,7 @@
 // One engine setting, drawn with the control that fits it: a switch, a choice, a stepper, a
 // model or file picker. Text boxes are left for values no list can offer (URLs, variable names).
 import { computed, onMounted, ref, watch } from "vue";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Choice, OpenSnapshot, Setting, SettingScope } from "../types";
 import { resetScope, resetTitle, sourceBadge } from "../settingScope";
 import { models, resetSettingRow, saveSettingRow } from "../bridge";
@@ -102,6 +103,15 @@ const numeric = computed(() => {
   const d = Number(s.value.default);
   return Number.isFinite(d) && s.value.default !== "auto" ? d : c.value.type === "number" ? (c.value.min ?? 0) : 0;
 });
+/** Settings drawn as a slider: a level you set by ear rather than a count you type. */
+const SLIDERS = new Set(["voice.tts.volume"]);
+const slider = computed(() => c.value.type === "number" && !c.value.auto && SLIDERS.has(s.value.key));
+const sliding = ref<number | null>(null);
+function slide(event: Event, commit: boolean) {
+  const v = Number((event.target as HTMLInputElement).value);
+  sliding.value = commit ? null : v;
+  if (commit) save(v);
+}
 function autoMode(mode: string) {
   if (mode === "auto") save("auto");
   else save(numeric.value);
@@ -114,10 +124,18 @@ const text = computed(() => (s.value.value == null ? "" : String(s.value.value))
 const defaultText = computed(() => (s.value.default == null ? "" : String(s.value.default)));
 const emptyLabel = computed(() => (defaultText.value ? `Default (${defaultText.value})` : "Not set"));
 
+/** Audio inputs as the engine's recorder names them; the browser list needs microphone access. */
 const microphones = ref<ComboOption[]>([]);
+const systemMicrophone = ref<string | null>(null);
 onMounted(async () => {
   if (hint.value !== "microphone") return;
   try {
+    if (isTauri()) {
+      const found = await invoke<{ names: string[]; default: string | null }>("list_microphones");
+      systemMicrophone.value = found.default;
+      microphones.value = found.names.map((name) => ({ value: name, label: name, detail: name === found.default ? "System default" : undefined }));
+      return;
+    }
     const devices = await navigator.mediaDevices?.enumerateDevices();
     microphones.value = (devices ?? [])
       .filter((d) => d.kind === "audioinput" && d.label)
@@ -126,6 +144,9 @@ onMounted(async () => {
     /* The list stays empty; a typed name still works. */
   }
 });
+const textEmptyLabel = computed(() =>
+  hint.value === "microphone" ? (systemMicrophone.value ? `System default (${systemMicrophone.value})` : "System default") : emptyLabel.value,
+);
 
 /** The list a text setting picks from, or `null` when it can only be typed. */
 const textOptions = computed<ComboOption[] | null>(() => {
@@ -234,6 +255,21 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
       </select>
     </template>
 
+    <label v-else-if="slider && c.type === 'number'" class="slider">
+      <input
+        type="range"
+        :min="c.min ?? 0"
+        :max="c.max ?? 100"
+        :step="c.step ?? 1"
+        :value="sliding ?? numeric"
+        :aria-label="s.label"
+        :aria-valuetext="`${sliding ?? numeric}${c.unit ?? ''}`"
+        @input="slide($event, false)"
+        @change="slide($event, true)"
+      />
+      <span class="mono">{{ sliding ?? numeric }}{{ c.unit ?? "" }}</span>
+    </label>
+
     <SContextWindow v-else-if="c.type === 'number' && c.auto && ['context_window', 'local_context_window', 'cloud_context_window'].includes(s.key)"
       :value="s.value" :min="c.min" :max="c.max" :label="s.label" @save="save" />
 
@@ -272,7 +308,7 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
         :model-value="text"
         :options="textOptions"
         :label="s.label"
-        :empty-label="emptyLabel"
+        :empty-label="textEmptyLabel"
         custom
         @update:model-value="save"
       />
@@ -337,6 +373,21 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
   height: auto;
   padding: var(--space-sm) var(--space-sm-md);
   resize: vertical;
+}
+.slider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm-md);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.slider input {
+  width: 180px;
+  accent-color: var(--accent);
+}
+.slider span {
+  width: 40px;
+  text-align: right;
 }
 .count {
   font-size: var(--text-sm);

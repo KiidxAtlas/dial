@@ -186,7 +186,16 @@ For example, when a consumer expects a list of strings, call that consumer on th
 and compare the returned list. Counting matches also passes for a list of tuples of the same
 length. A substitute runtime tests only the behavior the runtimes share.
 
+Dial asks the agent to choose Python (`language=py`) first when available, even if the shell lacks Python. Use JavaScript (`language=js`) for JavaScript-specific work or when Python is unavailable. Check behavior in the intended runtime rather than simulating it in the other language. Omitting `language` still runs JavaScript for compatibility.
+
 The `eval` tool runs persistent cells in two languages selected by `language`: `js` (the default) and `py`. Each language keeps its own namespace between successful cells. Recorded `kernel` calls from earlier sessions replay as `eval` Python cells. Interrupting a running Python cell first sends SIGINT; an interrupt that does not unwind within five seconds escalates to terminating the kernel. Failed transport, cancellation and timeout paths discard the namespace. Effects already performed remain; loss of the final cell result is recorded as uncertain. Python interpreters may be selected from the project virtual environment (`.venv`/`VIRTUAL_ENV`) or conda environment when configured/approved, but execution remains subject to the mandatory process-creation fence. The cell deadline pauses while a tool callback requested by the cell is running, so callback time is not charged to the cell.
+
+Prefer standard libraries and installed project packages to reimplementing complex operations.
+In Python, `import importlib.util; importlib.util.find_spec('pkg')` checks whether the kernel
+can locate a top-level module. In Node, use `await import('pkg')` from the workspace root;
+reserve `node:` for built-ins. For a nested CommonJS dependency, use
+`(await import('node:module')).createRequire(path.resolve('app/package.json'))('pkg')`.
+Imports persist across cells. Dial does not install missing packages on import.
 
 Python tool callbacks are synchronous: `tool.write({'path': path, 'content': content})`,
 `tool.write(path=path, content=content)` and `tool.call('write', {...})` share the same

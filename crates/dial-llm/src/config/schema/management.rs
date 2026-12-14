@@ -218,8 +218,8 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         "laya",
         "Improvement",
         "Configuration",
-        "Laya configuration",
-        "All learning-engine options, including engine selection."
+        "Retired Laya configuration",
+        "Compatibility only; these settings do not control Omni. Use the Decision role."
     ),
     structured!(
         "shell",

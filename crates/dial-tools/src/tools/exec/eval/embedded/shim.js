@@ -506,21 +506,31 @@
       }
       return new Uint8Array(bytes);
     };
+    const encodingOf = options => (typeof options === 'string' ? options : options?.encoding)?.toLowerCase();
     const readFileSync = (filePath, options) => {
-      const encoding = typeof options === 'string' ? options : options?.encoding;
-      if (encoding === undefined || encoding === null) {
-        const res = call('read', { path: String(filePath), format: 'base64' });
-        const content = res?.data?.content;
-        if (typeof content === 'string') return decodeBase64(content);
-        return new TextEncoder().encode(res?.text ?? '');
+      const encoding = encodingOf(options);
+      const text = encoding === 'utf8' || encoding === 'utf-8';
+      if (!text && encoding !== undefined && encoding !== 'base64' && encoding !== 'hex') {
+        throw new TypeError('Embedded fs supports utf8, base64, hex or no encoding for Uint8Array');
       }
-      const res = call('read', { path: String(filePath), format: 'text' });
-      return typeof res?.data?.content === 'string' ? res.data.content : (res?.text ?? '');
+      const res = call('read', { path: String(filePath), format: text ? 'text' : 'base64' });
+      const content = res?.data?.content;
+      if (typeof content !== 'string') throw new Error('Missing exact file content; the read receipt is not file data');
+      if (text || encoding === 'base64') return content;
+      const bytes = decodeBase64(content);
+      return encoding === 'hex' ? Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('') : bytes;
     };
-    // Node's options argument is accepted only for an explicit digest-bound overwrite: a Dial
-    // extension `{expectedSha256}`. The write tool still requires a whole-file read of the file.
+    // Explicit binary payloads stay create-only. Never stringify a view or pass encoded
+    // bytes through the text editor. The controller validates base64 before publishing.
     const writeFileSync = (filePath, data, options) => {
       const path = String(filePath);
+      const encoding = encodingOf(options);
+      if (typeof data !== 'string' && !(data instanceof Uint8Array)) {
+        throw new TypeError('Embedded fs writes require a string or Uint8Array');
+      }
+      if (typeof data === 'string' && ![undefined, 'utf8', 'utf-8', 'base64'].includes(encoding)) {
+        throw new TypeError('Embedded fs writes support utf8, base64 or Uint8Array');
+      }
       const args = data instanceof Uint8Array
         ? { path, content: (() => {
             const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -532,9 +542,9 @@
             }
             return out;
           })(), encoding: 'base64' }
-        : { path, content: typeof data === 'string' ? data : String(data) };
+        : encoding === 'base64' ? { path, content: data, encoding } : { path, content: data };
       if (options !== undefined && options !== null && typeof options === 'object' && options.expectedSha256 !== undefined) {
-        if (data instanceof Uint8Array) throw new TypeError('binary writes are create-only; expectedSha256 is not accepted');
+        if (args.encoding === 'base64') throw new TypeError('binary writes are create-only; expectedSha256 is not accepted');
         if (typeof options.expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(options.expectedSha256)) {
           throw new TypeError('expectedSha256 must be the 64-character sha256 from a whole-file dial.read receipt');
         }
@@ -551,7 +561,7 @@
     };
     const existsSync = filePath => {
       try {
-        call('read', { path: String(filePath), format: 'text' });
+        call('read', { path: String(filePath), format: 'base64' });
         return true;
       } catch (error) {
         const msg = String(error?.message ?? '');
@@ -574,7 +584,7 @@
       readdirSync,
       promises: {
         readFile: async (p, o) => readFileSync(p, o),
-        writeFile: async (p, d) => writeFileSync(p, d),
+        writeFile: async (p, d, o) => writeFileSync(p, d, o),
         readdir: async p => readdirSync(p),
       },
     };

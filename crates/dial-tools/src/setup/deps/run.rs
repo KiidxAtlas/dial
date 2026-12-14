@@ -389,6 +389,9 @@ pub fn install(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
+    if id == "hey-dial" {
+        return super::kokoro::install_keyword(&env.user_dir, cancel, progress);
+    }
     if id == "kokoro" {
         return super::kokoro::install(&env.user_dir, cancel, progress);
     }
@@ -764,6 +767,9 @@ pub fn preview_text(id: &str, env: &Env) -> String {
         return format!("{} is already set up.", recipe.title);
     }
     let mut lines = vec![format!("{}:", recipe.title)];
+    if id == "hey-dial" {
+        return super::kokoro::keyword_preview(&env.user_dir);
+    }
     if id == "kokoro" {
         return super::kokoro::preview(&env.user_dir);
     }

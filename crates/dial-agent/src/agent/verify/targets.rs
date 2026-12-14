@@ -292,6 +292,20 @@ fn has_extension(path: &str, known: &[&str]) -> bool {
         .is_some_and(|extension| known.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
+/// Advisory only: a named data file written on its own, not source or scratch files.
+pub(in crate::agent) fn standalone_data_write(
+    workspace: &Workspace,
+    instruction: &str,
+    changed: &[PathBuf],
+) -> bool {
+    let [path] = changed else { return false };
+    path.to_str()
+        .is_some_and(|name| has_extension(name, INPUT_EXTENSIONS))
+        && requested_paths(workspace, instruction)
+            .iter()
+            .any(|target| !target.directory && target.absolute == *path)
+}
+
 /// Request-named inputs a check of the deliverable should read: existing directories and data
 /// files that this turn's edits (`changed`, workspace-relative) did not touch. Source and prose
 /// files stay with ordinary tests.
@@ -430,7 +444,7 @@ fn without_redirections(segment: &str) -> String {
 }
 
 /// The program a simple command segment runs, after assignments and prefixes such as `env`.
-fn program(segment: &str) -> Option<&str> {
+pub(super) fn program(segment: &str) -> Option<&str> {
     segment
         .split_whitespace()
         .map(|word| word.trim_matches(|c| c == '"' || c == '\'' || c == '('))

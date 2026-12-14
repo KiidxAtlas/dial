@@ -17,10 +17,18 @@ starting at no more than two seconds, with up to 25% positive jitter; the doubli
 seconds per attempt, and every wait is capped by `retry.max_delay_secs`. Explicit `retry-after`, `retry-after-ms`, and `x-ratelimit-reset[-ms]`
 delays replace the automatic interval instead of being inflated to five minutes. A hint beyond
 the configured cap stops the request rather than silently retrying earlier than requested.
+Provider retry notices distinguish a provider hint from automatic backoff; the reported delay is scheduled, not elapsed time.
 Window-reset headers remain quota information, not mandatory waits. A throttle (including HTTP
 529) remains distinct from account quota exhaustion. Configured failover retains its shorter
 wait policy. Incomplete/truncated streams are discarded and retried within the same attempt
 bounds; partial tool calls are never executed. Claude usage polling shares this retry policy.
+
+Rate limits also establish a process-local cooldown for the same protocol, endpoint, model and
+credential. A later request on that route checks the server hint (or the initial backoff when no
+hint was sent) before dispatch. If the wait cannot fit the configured delay, remaining retry budget
+or remaining request timeout, Dial returns a rate-limit error without sending that request.
+Different credentials and routes are not held by that cooldown. Separate Dial processes do not
+share cooldowns, and requests already in flight are not stopped.
 
 For local OpenAI-compatible chat endpoints, Dial sends a completed tool call and its matching
 result in the next inference request, including any `reasoning_content` emitted by the model.

@@ -22,6 +22,11 @@ pub(crate) fn read(ws: &Workspace, input: &str) -> Result<Vec<u8>> {
     read_bounded(ws, input, MAX_SOURCE)
 }
 
+/// Distinguish an oversized file from admission and I/O failures without probing again.
+#[derive(Debug, thiserror::Error)]
+#[error("source must be a regular file no larger than {0}")]
+pub(crate) struct SourceTooLarge(String);
+
 /// Same source admission with a caller's smaller allocation bound.
 pub(crate) fn read_bounded(ws: &Workspace, input: &str, limit: u64) -> Result<Vec<u8>> {
     let limit = limit.min(MAX_SOURCE);
@@ -35,9 +40,10 @@ pub(crate) fn read_bounded(ws: &Workspace, input: &str, limit: u64) -> Result<Ve
         .context("opening evidence source")?;
     let before = file.metadata()?;
     ensure!(
-        before.is_file() && before.len() <= limit,
+        before.is_file(),
         "source must be a regular file no larger than {bound}"
     );
+    ensure!(before.len() <= limit, SourceTooLarge(bound));
     let identity = crate::platform::fs::identity(&file)?;
     let mut bytes = Vec::new();
     (&mut file).take(limit + 1).read_to_end(&mut bytes)?;

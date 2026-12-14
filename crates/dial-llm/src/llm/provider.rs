@@ -1974,7 +1974,7 @@ impl Backend {
                 let protocol = self.protocol.unwrap_or(ApiProtocol::ChatCompletions);
                 (
                     llm::transports::route_url(protocol, base_url, self.allow_insecure)?,
-                    endpoint_key.as_deref(),
+                    None,
                     model,
                     Wire::of(protocol),
                     None,
@@ -1991,7 +1991,7 @@ impl Backend {
                 let protocol = self.protocol.unwrap_or(ApiProtocol::Anthropic);
                 (
                     llm::transports::route_url(protocol, base_url, self.allow_insecure)?,
-                    endpoint_key.as_deref(),
+                    None,
                     model,
                     Wire::of(protocol),
                     None,
@@ -2055,6 +2055,8 @@ impl Backend {
             active_account: self.account_id.clone(),
             tried_accounts: self.account_id.iter().cloned().collect(),
             chatgpt_renewed: false,
+            skip_cooldown_for: None,
+            last_failure: None,
         };
         let request_id = if self.protocol == Some(ApiProtocol::FactoryDroid) {
             Some(llm::factory_droid::new_request_id()?)
@@ -2063,13 +2065,82 @@ impl Backend {
         };
         let request_started = Instant::now();
         for attempt in 1..=retry_policy.max_attempts {
-            let timeout_secs = if attempt > 1 {
+            if attempt > 1
+                && retry_policy
+                    .remaining(request_started.elapsed())
+                    .is_some_and(|left| left.is_zero())
+            {
+                return Err(state.elapsed_exhausted());
+            }
+            if interrupted() {
+                return Err(llm::Interrupted.into());
+            }
+            if attempt > 1 && !on_event(&llm::StreamEvent::Retry { waiting: false }) {
+                return Err(llm::Interrupted.into());
+            }
+            let mut waited_for_cooldown = false;
+            let (prepared_auth, route) = loop {
+                if interrupted() {
+                    return Err(llm::Interrupted.into());
+                }
+                let prepared_auth = self.prepare_remote_auth(
+                    &mut state,
+                    recovery::AuthAttempt {
+                        attempt,
+                        interrupt: &interrupt,
+                        fallback_auth: auth,
+                        fallback_url: &url,
+                    },
+                )?;
+                let route = llm::retry::CooldownRoute::new((
+                    wire,
+                    prepared_auth.url.as_deref().unwrap_or(url.as_str()),
+                    &model,
+                    prepared_auth.token(),
+                ));
+                if state.skip_cooldown_for.take() == Some(route) {
+                    break (prepared_auth, route);
+                }
+                let Some(delay) = route.remaining() else {
+                    break (prepared_auth, route);
+                };
+                retry_policy.cooldown_timeout(delay, request_started.elapsed(), timeout_secs)?;
+                waited_for_cooldown = true;
+                let pending = self.retry_control.begin_wait();
+                on_notice(&format!(
+                    "Provider route was rate limited by another request; waiting up to {:.1}s before dispatch",
+                    delay.as_secs_f64()
+                ));
+                if !on_event(&llm::StreamEvent::Retry { waiting: true }) {
+                    return Err(llm::Interrupted.into());
+                }
+                let delay = route.remaining().unwrap_or_default();
+                retry_policy.cooldown_timeout(delay, request_started.elapsed(), timeout_secs)?;
+                pending.wait(delay, &interrupt)?;
+                if pending.requested() {
+                    state.skip_cooldown_for = Some(route);
+                }
+                drop(pending);
+                if !on_event(&llm::StreamEvent::Retry { waiting: false }) {
+                    return Err(llm::Interrupted.into());
+                }
+                // Re-resolve credentials after waiting and check a deadline extended by a peer.
+            };
+            if interrupted() {
+                return Err(llm::Interrupted.into());
+            }
+            let timeout_secs = if waited_for_cooldown {
+                retry_policy.cooldown_timeout(
+                    Duration::ZERO,
+                    request_started.elapsed(),
+                    timeout_secs,
+                )?
+            } else if attempt > 1 {
                 match retry_policy.remaining(request_started.elapsed()) {
                     Some(left) => {
-                        ensure!(
-                            !left.is_zero(),
-                            "provider retry elapsed-time budget exhausted"
-                        );
+                        if left.is_zero() {
+                            return Err(state.elapsed_exhausted());
+                        }
                         let seconds = left.as_secs() + u64::from(left.subsec_nanos() != 0);
                         if timeout_secs == 0 {
                             seconds
@@ -2082,23 +2153,8 @@ impl Backend {
             } else {
                 timeout_secs
             };
-            if interrupted() {
-                return Err(llm::Interrupted.into());
-            }
             // Reported with a failure: seconds tell a stalled server or dropped path from a refusal.
             let attempt_started = Instant::now();
-            if attempt > 1 && !on_event(&llm::StreamEvent::Retry { waiting: false }) {
-                return Err(llm::Interrupted.into());
-            }
-            let prepared_auth = self.prepare_remote_auth(
-                &mut state,
-                recovery::AuthAttempt {
-                    attempt,
-                    interrupt: &interrupt,
-                    fallback_auth: auth,
-                    fallback_url: &url,
-                },
-            )?;
             let auth = prepared_auth.token();
             let oauth_access = prepared_auth.oauth_access.as_ref();
             let url = prepared_auth.url.as_deref().unwrap_or(url.as_str());
@@ -2329,6 +2385,7 @@ impl Backend {
                     url,
                     model: &model,
                     attempt,
+                    route,
                     retry_policy: &retry_policy,
                     attempt_started,
                     request_started,

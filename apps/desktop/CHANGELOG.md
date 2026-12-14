@@ -8,6 +8,20 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-12
+
+- Choose a still or animated Rainy Day Café background for Companion in **Settings → Appearance**.
+- A floating voice indicator follows wake requests. Open the destination chat from the indicator or dismiss it without stopping the task. In continuous voice, say “Stop”, “Continue”, “Short version” or “Never mind” to control read-aloud.
+- Ask Companion “What’s going on?” for work and approvals in the current project, including recent results and available background activity.
+- Check capture privacy in the composer, pause capture across Desktop sessions and see where replay audio may go. Hearing suggestions add a question to the draft without sending it.
+- **What’s new** links to wake word, Hearing, local decisions and notification settings. Dismiss it or revisit it in **Settings → Updates**.
+- Wake word starts on project open when enabled. The microphone glows while listening. “Hey Dial” targets the selected chat, “Hey” plus an Identity’s name uses it for one reply there, and “Hey Companion” or a Companion chat’s name targets Companion.
+- Three softly pulsing dots replace the spinning dial while a reply is in progress. They stay still with Reduce Motion enabled.
+- Streaming replies appear in small groups without a typing backlog. Scroll up to read, then choose **Return to live** to follow the latest output. Reduced motion skips fades and gliding.
+- The activity indicator and expandable tool groups distinguish running, interrupted and failed work. Turn summaries highlight check results and line changes.
+- Refined transcript typography, code headers, composer sizing, attachments and panel transitions. Background art stays quieter behind active conversations.
+- Clicking an already-open chat in the sidebar jumps to the newest message without reloading the chat.
+
 ## [0.4.8] - 2026-12-10
 
 - The composer’s Screen replay icon glows yellow when replay is enabled. Hover or focus it to see what Dial can access: screen history, system audio, and microphone audio.
@@ -367,7 +381,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.8...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.9...main
+[0.4.9]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.9
 [0.4.8]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.8
 [0.4.7]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.7
 [0.4.6]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.6

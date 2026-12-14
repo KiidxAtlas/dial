@@ -6,4 +6,5 @@ if (import.meta.env.DEV) {
   dev.__dialDevInternals = native;
   dev.__dialDevEventInternals = Reflect.get(window, '__TAURI_EVENT_PLUGIN_INTERNALS__');
 }
-void import('./start');
+if (location.pathname === "/island.html") void import("./island");
+else void import("./start");

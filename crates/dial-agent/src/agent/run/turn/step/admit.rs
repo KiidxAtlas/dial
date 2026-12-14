@@ -58,6 +58,9 @@ impl Agent<'_> {
             for (index, call) in reply.tool_calls.iter_mut().enumerate() {
                 let original = call.clone();
                 let decoded = public_tools::decode_routed(call, &sent.request_tools);
+                if matches!(decoded, Ok(true)) {
+                    turn.repaired_calls.insert(call.id.clone());
+                }
                 if call.malformed_arguments {
                     if let Err(error) = decoded {
                         argument_errors.insert(index, error);

@@ -24,6 +24,73 @@ fn batch_creates_files_with_ordered_structured_receipts() {
 }
 
 #[test]
+fn saved_structure_checks_complete_records_without_granting_acceptance() {
+    let (_dir, ws) = workspace();
+    let out = run(
+        &ws,
+        "write",
+        json!({"files":[
+            {"path":"items.json","content":"[1,2]"},
+            {"path":"lines.csv","content":"a,b\n1,\"two\nlines\"\n"},
+            {"path":"ragged.tsv","content":"a\tb\n1\t2\n3\n"},
+            {"path":"other.txt","content":"plain"}
+        ]}),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    let data = out.data.unwrap();
+    let files = &data["files"];
+    assert_eq!(files[0]["saved_structure"]["valid"], true);
+    assert_eq!(files[0]["saved_structure"]["scope"], "structure_only");
+    assert_eq!(files[2]["saved_structure"]["bytes_match"], true);
+    assert_eq!(
+        files[1]["saved_structure"]["detail"],
+        "2 records × 2 fields"
+    );
+    assert_eq!(files[2]["saved_structure"]["valid"], false);
+    assert!(files[3].get("saved_structure").is_none());
+    assert_eq!(data["verification"]["status"], "not_requested");
+}
+
+#[test]
+fn read_back_rejects_a_different_parseable_revision() {
+    let (dir, ws) = workspace();
+    let args = json!({"path":"data.json","content":"[1]"});
+    let (_, policies) = plan(&ws, &args).unwrap();
+    let out = run(&ws, "write", args);
+    assert!(!out.is_error, "{}", out.text);
+    fs::write(dir.path().join("data.json"), "[2]").unwrap();
+    let receipt = &out.data.unwrap()["files"][0];
+    assert_eq!(receipt["saved_structure"]["valid"], true);
+    let stale = saved_structure(&ws, &policies[0], receipt).unwrap();
+    assert_eq!(stale["bytes_match"], false);
+    assert_eq!(stale["valid"], false);
+}
+
+#[test]
+fn equal_shapes_do_not_establish_the_computed_value() {
+    for (total, correct) in [(21, true), (12, false)] {
+        let (dir, ws) = workspace();
+        let out = run(
+            &ws,
+            "write",
+            json!({"path":"invoice.json", "content":json!({"total":total}).to_string()}),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        let data = out.data.unwrap();
+        let check = &data["files"][0]["saved_structure"];
+        assert_eq!(check["bytes_match"], true);
+        assert_eq!(check["valid"], true);
+        assert_eq!(check["scope"], "structure_only");
+        assert_eq!(data["verification"]["status"], "not_requested");
+        assert!(out.text.contains("structure_only"));
+        assert!(!out.text.contains("rereading it adds nothing"));
+        let saved: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("invoice.json")).unwrap()).unwrap();
+        assert_eq!(saved["total"] == 3 * 7, correct);
+    }
+}
+
+#[test]
 fn malformed_batch_and_failed_preconditions_leave_every_destination_untouched() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("existing"), "old").unwrap();

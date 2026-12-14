@@ -27,6 +27,34 @@ fn fallback_to(url: &str) -> String {
 }
 
 #[test]
+fn public_correction_is_counted_once_without_an_extra_request() {
+    for (limit, expected) in [(json!(1), 0), (json!("1.00"), 1)] {
+        let args = json!({"action":"file", "path":"notes.txt", "limit":limit});
+        let server = llm::fake::serve(vec![
+            response("", Some(("read", args.clone()))),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response("Done.", None),
+        ]);
+        with_agent(
+            "[compaction]\nenabled=false\n[retry]\nmax_attempts=1\n",
+            |agent| {
+                connect(agent, &server.url);
+                agent.hermetic = false;
+                std::fs::write(agent.workspace.root().join("notes.txt"), "alpha\n").unwrap();
+                agent.turn("Read notes.txt", &mut NullUi).unwrap();
+                let trace = &agent.metrics().tool_trace;
+                assert_eq!(trace.calls.len(), 1);
+                assert_eq!(trace.calls[0].outcome, "ok", "{args}");
+                assert_eq!(trace.recovery.local_corrections, expected);
+                assert_eq!(trace.recovery.corrected_successes, expected);
+                assert_eq!(trace.recovery.after_tool_error.requests, 0);
+            },
+        );
+        assert_eq!(completion_requests(&server).len(), 2);
+    }
+}
+
+#[test]
 fn a_new_turn_recovers_a_failed_stream_writer_without_replaying_the_failed_turn() {
     // Only the new turn may reach the provider: the failed turn's first journal write happens
     // when its request starts, so that request (whose reply could not be published) is never sent.
@@ -706,6 +734,31 @@ fn compaction_preserves_published_read_and_check_evidence() {
             "{notes}"
         );
     });
+}
+
+#[test]
+fn saved_structure_reaches_file_memory_without_granting_test_credit() {
+    let server = llm::fake::serve(vec![
+        calls(&[("write", json!({"path":"numbers.json","content":"[2,3]"}))]),
+        slots(),
+        response("Saved numbers.json.", None),
+    ]);
+    with_agent(
+        "approval='auto'\n[compaction]\nenabled=false\n[verification]\nautomatic_checks=false\n",
+        |agent| {
+            connect(agent, &server.url);
+            agent
+                .turn("Save [2,3] in numbers.json", &mut NullUi)
+                .unwrap();
+            let notes = agent.compaction_evidence_notes("", &agent.session.messages());
+            assert!(
+                notes.contains("Historical write: \"numbers.json\""),
+                "{notes}"
+            );
+            assert!(notes.contains("structure only: OK"), "{notes}");
+            assert!(!notes.contains("Historical checks"));
+        },
+    );
 }
 
 #[test]

@@ -151,3 +151,54 @@ fn the_journal_is_read_incrementally_across_a_partial_line_and_the_sidecar_count
     assert!(third.written > second.written);
     assert_eq!(third.lines, second.lines);
 }
+
+#[test]
+fn admission_supersedes_old_receipts_before_the_prompt_and_ignores_child_feedback() {
+    let mut journal = JournalProgress::default();
+    for line in include_str!("fixtures/passing_tests.jsonl").lines() {
+        journal.feed(line.as_bytes());
+    }
+    assert_eq!(journal.snapshot().outcome.unwrap().0, "done");
+    let end = |id: &str, outcome: &str| serde_json::json!({"type":"message","message":{"role":"dial_state","settled_turn":true,"patch":{"turn_summary":{"run_receipt_version":1,"run_id":id,"outcome":outcome,"effects_unknown":false,"step_limit":false}}}});
+    for (run, outcome, expected) in [
+        ("second", "incomplete", "failed"),
+        ("third", "interrupted", "cancelled"),
+        ("fourth", "needs_input", "needs_answer"),
+        ("last", "completed", "done"),
+    ] {
+        for record in [
+            serde_json::json!({"type":"message","message":{"role":"dial_state","run_start":{"session_id":"worker","version":1,"run_id":run}}}),
+            serde_json::json!({"type":"message","message":{"role":"user"}}),
+            serde_json::json!({"type":"message","message":{"role":"user","dial_worker_result":{}}}),
+            end("older", "completed"),
+            serde_json::json!({"type":"runtime","node":{"kind":"completion","result":{"phase":"completed"}}}),
+        ] {
+            journal.feed(record.to_string().as_bytes());
+            let view = journal.snapshot();
+            assert_eq!(view.turn.as_deref(), Some(run));
+            assert!(view.outcome.is_none() && view.progress.verdict.is_none());
+        }
+        journal.feed(end(run, outcome).to_string().as_bytes());
+        assert_eq!(journal.snapshot().outcome.unwrap().0, expected);
+    }
+    assert_eq!(journal.snapshot().user_turns, 5);
+}
+
+#[test]
+fn successful_check_and_parent_report_do_not_finish_a_running_child() {
+    let mut journal = JournalProgress::default();
+    let mut lines = include_str!("fixtures/passing_tests.jsonl").lines();
+    let end = lines.next_back().unwrap();
+    for line in lines {
+        journal.feed(line.as_bytes());
+    }
+    assert!(journal.snapshot().progress.verdict.is_some());
+    assert!(journal.snapshot().outcome.is_none());
+    journal.feed(
+        br#"{"type":"runtime","node":{"kind":"worker","id":"child","result":{"phase":"running"}}}"#,
+    );
+    journal.feed(end.as_bytes());
+    assert!(journal.snapshot().outcome.is_none());
+    journal.feed(br#"{"type":"runtime","node":{"kind":"worker","id":"child","result":{"phase":"completed"}}}"#);
+    assert_eq!(journal.snapshot().outcome.unwrap().0, "done");
+}

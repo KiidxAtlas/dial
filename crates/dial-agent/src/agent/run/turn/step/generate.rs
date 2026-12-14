@@ -59,7 +59,16 @@ impl Agent<'_> {
             {
                 profile.capabilities.parallel_tool_calls = Some(false);
             }
+            let pending = turn.pending_thinking.is_some();
             self.resolve_turn_effort(turn, profile.as_ref());
+            if pending
+                && turn.pending_thinking.is_none()
+                && turn.turn_effort.is_some()
+                && crate::llm::decision::selected(&self.auth_config)
+                && let Some(choice) = &self.last_auto_thinking
+            {
+                ui.omni_activity(&format!("Thinking effort: {choice} · cached"));
+            }
             if turn.turn_effort.is_none()
                 && let Some(profile) = profile.as_mut()
             {
@@ -401,6 +410,13 @@ impl Agent<'_> {
                 },
             )
         };
+        self.metrics.tool_trace.generation(
+            repairing,
+            std::mem::take(&mut engine.after_tool_error),
+            review_started.elapsed(),
+            result.as_ref().ok(),
+            |reply| backend.reply_cost(reply),
+        );
         if let Some(stream) = streamed.as_mut() {
             stream.end_reply();
         }

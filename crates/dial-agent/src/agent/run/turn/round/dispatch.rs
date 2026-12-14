@@ -141,13 +141,26 @@ impl Agent<'_> {
                     .rejected_calls
                     .push(rejected_tool_call_message(call));
             }
+            let problem = match kind {
+                "invalid_arguments" => argument_errors.get(&index).and_then(|e| e.problem.clone()),
+                "schema" => deferred_calls
+                    .get(&index)
+                    .or_else(|| schemas.iter().find(|s| s["function"]["name"] == call.name))
+                    .and_then(|s| {
+                        crate::runtime::arguments::field_problem(
+                            &s["function"]["parameters"],
+                            &call.arguments,
+                        )
+                    }),
+                _ => None,
+            };
             let mut output = ToolOutput {
                 execution: Default::default(),
                 // Typed refusal kind for the stats ledger (`telemetry::error_class`).
-                data: Some(json!({"call_form": {"kind": kind}})),
+                data: Some(json!({"call_form": {"kind": kind, "executed":false, "effects":"none", "problem":problem}})),
                 text: format!("invalid tool call: {why}"),
                 is_error: true,
-            };
+            }.with_effects(tools::surface::outcome::Effects::None);
             if recovery_blocked {
                 output = output
                     .with_status(tools::ToolStatus::Blocked)
@@ -560,6 +573,9 @@ impl Agent<'_> {
                     Err(e) => out
                         .text
                         .push_str(&format!("\n[Image attachment unavailable: {e:#}]")),
+                }
+                if !out.is_error {
+                    self.hear_tool_audio(backend, &mut out);
                 }
             }
             if !result_presented {

@@ -21,7 +21,7 @@ export interface WorkFold {
 type Span = { start: number; end: number };
 
 const staysInView = (e: Entry) => e.kind === 'user' || e.kind === 'error' ||
-  (e.kind === 'notice' && (e.noticeKind === 'steer' || e.lane === 'alert'));
+  (e.kind === 'notice' && (e.noticeKind === 'steer' || e.noticeKind === 'omni' || e.lane === 'alert'));
 
 /** Folds keyed by their first row. `closing` holds each finished turn's answer. */
 export function workFolds(entries: readonly Entry[], closing: ReadonlySet<number>, running: boolean, runs: Iterable<Span>): Map<number, WorkFold> {

@@ -8,10 +8,12 @@ Jobs are session-owned unless a call explicitly supplies `persist: true`: use `l
 
 When `bg` is offered on a model request, Dial includes a short preview of new output from each running session process (the newest 1 KiB of pipe output or rendered PTY screen). This does not wake an idle model, consume `bg output`, or prove readiness.
 
-A session `bg wait` without `timeout` (and without `until` or `ready`) waits until the job exits or prints its first failure line: a failed Rust or pytest test, `error:`/`error[E…]:`, a panic, a Python traceback, `npm ERR!`, a Jest `FAIL` or a Make `*** [...] Error N`. A failure line returns at once with the output so far, and the job keeps running so the agent can diagnose it or stop it. The wait costs one model request however long the job runs, and a new user message still ends it. PTY jobs and unattended runs (`dial -p`, RPC turns) keep a bound when `timeout` is omitted: five seconds for PTY jobs, 60 seconds in unattended runs. A bounded wait that times out returns only the size and last five lines of new output, and leaves that output unread for `bg output`; PTY waits still return the current screen. `bg wait`, `output` and `list` touch only the job table, so they can run in one batch wave beside workspace reads and edits. Stopping a job still goes through the normal `kill` approval.
+A plain session `bg wait` returns on exit, an early failure line or a 15-second progress check, whichever comes first. PTY and readiness waits default to five seconds. A timeout leaves the job running and shows the size and last five lines of new output without consuming `bg output`; PTY waits show the current screen. Check for prompts or redirected logs before waiting again. For an unlimited session wait, explicitly set `timeout: 0`. New user input still ends the wait.
+
+When a foreground command moves to the background automatically, Dial also limits automatic parking to 15 seconds before handing the job back for inspection. This is a one-time check, not periodic model polling. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
 
 For a finite session job such as a build or test, use `jobs` action `wait` with
-`until_exit: true` (native `bg` accepts the same option). It ignores early failure-line matches
+`until_exit: true` (native `bg` accepts the same option). For non-PTY jobs this defaults to unlimited in interactive sessions and 60 seconds unattended; set a timeout to bound it. It ignores early failure-line matches
 and returns the terminal status and captured output together. A failed exit includes bounded
 diagnostic context and a retained log reference when available, even if earlier output was
 already read. This is process evidence, not a verification verdict. Timeout and user interruption

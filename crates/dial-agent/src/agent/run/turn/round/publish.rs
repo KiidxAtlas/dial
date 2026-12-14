@@ -105,6 +105,14 @@ impl Agent<'_> {
             let integrity = output.execution.output.get_or_insert_with(Default::default);
             integrity.mark_presentation_partial();
         }
+        let repaired = turn.repaired_calls.remove(&call.id);
+        let recovery = &mut self.metrics.tool_trace.recovery;
+        recovery.withheld_repeats += u64::from(output.execution.retry_barrier);
+        if repaired {
+            recovery.local_corrections += 1;
+            recovery.corrected_successes +=
+                u64::from(!output.is_error && status == tools::ToolStatus::Ok);
+        }
         crate::telemetry::tool_output(
             self.config,
             self.hermetic,
@@ -113,7 +121,7 @@ impl Agent<'_> {
             tool_seconds,
             status,
             &output,
-            turn.repaired_calls.remove(&call.id),
+            repaired,
         );
         if let Some(uri) = &artifact
             && !body.contains("[Complete tool evidence:")
@@ -139,6 +147,36 @@ impl Agent<'_> {
         crate::agent::compact::snapcompact::views::mark(&mut message, call, &output);
         message["dial_evidence"] = json!({"artifact":artifact,"is_error":output.is_error});
         message["is_error"] = json!(output.is_error);
+        // Carry compact, typed receipts, never the file contents or arbitrary tool text.
+        if call.name == "write"
+            && !output.is_error
+            && message["dial_result_origin"].is_null()
+            && let Some(files) = output
+                .data
+                .as_ref()
+                .and_then(|data| data["files"].as_array())
+        {
+            let writes: Vec<_> = files
+                .iter()
+                .filter(|file| file["changed"] == true)
+                .filter_map(|file| {
+                    let path = file["path"].as_str()?;
+                    let sha = file["sha256"].as_str()?;
+                    if path.len() > 96 || path.chars().any(char::is_control) || sha.len() != 64 {
+                        return None;
+                    }
+                    let mut receipt = json!({"path":path,"sha":sha});
+                    if let Some(valid) = file["saved_structure"]["valid"].as_bool() {
+                        receipt["structure_valid"] = json!(valid);
+                    }
+                    Some(receipt)
+                })
+                .take(4)
+                .collect();
+            if !writes.is_empty() {
+                message["dial_evidence"]["writes"] = json!(writes);
+            }
+        }
         if call.name == "ask"
             && let Some(data) = &output.data
         {
@@ -229,6 +267,14 @@ impl Agent<'_> {
         }
         if let Some(image) = image {
             message["dial_images"] = json!([image]);
+        }
+        if let Some(media) = output
+            .data
+            .as_ref()
+            .and_then(|data| data["dial_media"].as_array())
+            .filter(|media| !media.is_empty())
+        {
+            message["dial_media"] = json!(media);
         }
         if matches!(call.name.as_str(), "ask" | "eval")
             && let Some(images) = output

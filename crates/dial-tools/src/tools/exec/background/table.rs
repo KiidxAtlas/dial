@@ -34,6 +34,9 @@ const MAX_FINISHED: usize = 8;
 /// Output retained per process; older bytes are discarded.
 pub(super) const MAX_BUFFER: usize = 256 * 1024;
 pub(super) const MAX_NAME: usize = 32;
+const MAX_TOOL_FAILURES: usize = 64;
+const MAX_TOOL_EVENT_TEXT: usize = 4096;
+const MAX_TOOL_EVENT_ARTIFACT: usize = 256;
 /// How long after exit the reader may still be draining the pipe.
 const SETTLE: Duration = Duration::from_millis(300);
 /// How long a reader keeps draining after its owner asks it to stop. A group that has just died
@@ -93,6 +96,8 @@ pub(super) struct Ring {
     pub(super) cursor: u64,
     /// Last request-boundary preview. Previews must not consume explicit output or UI events.
     preview_cursor: u64,
+    /// First actionable line from an automatically backgrounded shell, captured before eviction.
+    live_failure: Option<LiveFailure>,
     /// The output reader has finished, including artifact finalization.
     pub(super) closed: bool,
     pub(super) artifact: Option<String>,
@@ -107,8 +112,53 @@ pub(super) struct Ring {
     /// Structured tools are not processes; retain their original receipt independently of display.
     pub(super) tool_job: bool,
     pub(super) tool_result: Option<crate::tools::ToolOutput>,
+    /// Latest neutral status only; it does not wake a controller waiting on this job.
+    tool_progress: Option<ToolEvent>,
+    pub(super) tool_log_tail: Option<String>,
     /// Explicit user stop request, independent of observed completion.
     pub(super) stop_requested: bool,
+}
+
+#[derive(Default)]
+struct LiveFailure {
+    partial: Vec<u8>,
+    dropping_line: bool,
+    first: Option<(u64, String)>,
+    delivered: bool,
+}
+
+impl LiveFailure {
+    fn push(&mut self, mut offset: u64, bytes: &[u8]) {
+        const MAX_LINE: usize = 8 * 1024;
+        if self.delivered || self.first.is_some() {
+            return;
+        }
+        for chunk in bytes.split_inclusive(|&byte| byte == b'\n') {
+            offset += chunk.len() as u64;
+            let complete = chunk.ends_with(b"\n");
+            if !self.dropping_line {
+                let len = chunk.len().min(MAX_LINE - self.partial.len());
+                self.partial.extend_from_slice(&chunk[..len]);
+                // Pipe output can still contain ANSI color, e.g. with CLICOLOR_FORCE.
+                let colored = self.partial.contains(&0x1b);
+                if let Some(line) =
+                    super::extract_match_line(&self.partial, colored, &super::FAILURE_LINE)
+                {
+                    self.first = Some((
+                        offset - (chunk.len() - len) as u64,
+                        super::plain_terminal(&line),
+                    ));
+                    self.partial.clear();
+                    return;
+                }
+                self.dropping_line = len < chunk.len();
+            }
+            if complete || self.dropping_line {
+                self.partial.clear();
+                self.dropping_line &= !complete;
+            }
+        }
+    }
 }
 
 /// Serialize by reference for both the bounded size check and the existing artifact spool.
@@ -158,6 +208,7 @@ impl Ring {
             total: 0,
             cursor: 0,
             preview_cursor: 0,
+            live_failure: None,
             closed: false,
             artifact: None,
             spool_path: None,
@@ -168,6 +219,8 @@ impl Ring {
             screen: None,
             tool_job: false,
             tool_result: None,
+            tool_progress: None,
+            tool_log_tail: None,
             stop_requested: false,
         }
     }
@@ -181,6 +234,9 @@ impl Ring {
     }
 
     pub(super) fn push(&mut self, chunk: &[u8]) {
+        if let Some(scan) = &mut self.live_failure {
+            scan.push(self.total, chunk);
+        }
         self.total += chunk.len() as u64;
         if let Some(screen) = self.screen.as_mut() {
             screen.process(chunk);
@@ -240,6 +296,20 @@ impl Ring {
                 text
             }
         })
+    }
+
+    pub(super) fn track_live_failures(&mut self, starts_on_line_boundary: bool) {
+        self.live_failure = Some(LiveFailure {
+            dropping_line: !starts_on_line_boundary,
+            ..LiveFailure::default()
+        });
+    }
+
+    pub(super) fn take_live_failure(&mut self) -> Option<String> {
+        let scan = self.live_failure.as_mut()?;
+        let (end, line) = scan.first.take()?;
+        scan.delivered = true;
+        (end > self.cursor).then_some(line)
     }
 
     /// Project the existing emulator without reparsing escape sequences in the frontend.
@@ -942,7 +1012,8 @@ impl Proc {
     fn drain_notifications(&mut self) -> Vec<ToolEvent> {
         let proc = self;
         let mut events = Vec::new();
-        let ring = lock(&proc.ring);
+        let mut ring = lock(&proc.ring);
+        events.extend(ring.tool_progress.take());
         if ring.total > proc.notice_cursor {
             // A terminal's rendered screen is a snapshot, so it replaces rather than appends.
             if let Some(screen) = ring.screen_text() {
@@ -1136,6 +1207,9 @@ pub(super) struct Table {
     pub(super) procs: Vec<Proc>,
     started: u64,
     notices: VecDeque<ToolEvent>,
+    // Separate from UI deltas so background tool calls cannot consume an actionable wake, and
+    // pending failures outlive a replaced or pruned job entry.
+    tool_failures: Arc<Mutex<VecDeque<ToolEvent>>>,
 }
 
 impl Table {
@@ -1157,8 +1231,19 @@ impl Table {
     }
 
     pub(super) fn drain_notifications(&mut self) -> Vec<ToolEvent> {
+        self.drain(true)
+    }
+
+    pub(super) fn drain_call_notifications(&mut self) -> Vec<ToolEvent> {
+        self.drain(false)
+    }
+
+    fn drain(&mut self, include_tool_failures: bool) -> Vec<ToolEvent> {
         self.refresh();
         let mut events: Vec<_> = self.notices.drain(..).collect();
+        if include_tool_failures {
+            events.extend(lock(&self.tool_failures).drain(..));
+        }
         for proc in &mut self.procs {
             events.extend(proc.drain_notifications());
         }
@@ -1322,6 +1407,9 @@ impl Table {
         ring.total = captured_total;
         // The foreground handoff already reported the captured prefix to the model.
         ring.preview_cursor = captured_total;
+        if !requested {
+            ring.track_live_failures(captured_total == 0 || captured.ends_with(b"\n"));
+        }
         let ring = Arc::new(Mutex::new(ring));
         let stop = Arc::new(AtomicBool::new(false));
         let reader = spawn_pipe_reader(reader, false, ring.clone(), spool, stop.clone())
@@ -1430,7 +1518,7 @@ impl Table {
     }
 
     /// Own finite, controller-authorized tool work in the same bounded job table.
-    pub(super) fn adopt_tool(&mut self, job: super::ToolJob) -> Result<String, String> {
+    pub(super) fn adopt_tool(&mut self, job: super::StreamingToolJob) -> Result<String, String> {
         self.refresh();
         let name = match job.name {
             Some(name) => {
@@ -1456,16 +1544,22 @@ impl Table {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let worker = (job.work, ring.clone(), cancel.clone(), done.clone());
+        let tool_failures = self.tool_failures.clone();
+        let event_name = name.clone();
         let reader = std::thread::Builder::new()
             .name("dial-bg-tool".into())
             .spawn(move || {
                 let (work, ring, cancel, done) = worker;
-                let mut result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(cancel)))
-                        .unwrap_or_else(|_| {
-                            crate::tools::ToolOutput::err("background tool panicked")
-                                .with_effects(crate::tools::surface::outcome::Effects::Unknown)
-                        });
+                let on_event = |event: ToolEvent| {
+                    accept_tool_event(event, &event_name, &ring, &tool_failures);
+                };
+                let mut result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(cancel, &on_event)
+                }))
+                .unwrap_or_else(|_| {
+                    crate::tools::ToolOutput::err("background tool panicked")
+                        .with_effects(crate::tools::surface::outcome::Effects::Unknown)
+                });
                 if let Err(error) = write_tool_result(ResultLimit(super::MAX_TOOL_RESULT_BYTES), &result) {
                     result = crate::tools::ToolOutput::err(format!(
                         "background tool result exceeds retention limit ({} bytes) or could not be serialized: {error}; full result unavailable",
@@ -1600,6 +1694,47 @@ impl Table {
         let events = proc.drain_notifications();
         self.record(events);
         drop(proc.reader.take());
+    }
+}
+
+fn accept_tool_event(
+    event: ToolEvent,
+    name: &str,
+    ring: &Mutex<Ring>,
+    failures: &Mutex<VecDeque<ToolEvent>>,
+) {
+    let kind = match event.kind.as_str() {
+        "github_job_failure" => "github_job_failure",
+        "progress" => "progress",
+        "github_job_log" => "progress",
+        _ => return,
+    };
+    let log_update = event.kind == "github_job_log";
+    let text = &event.text;
+    let end = text.floor_char_boundary(MAX_TOOL_EVENT_TEXT.min(text.len()));
+    let event = ToolEvent {
+        kind: kind.into(),
+        name: name.into(),
+        text: text[..end].into(),
+        artifact: event
+            .artifact
+            .filter(|uri| uri.len() <= MAX_TOOL_EVENT_ARTIFACT),
+    };
+    if kind == "progress" {
+        let mut ring = lock(ring);
+        if log_update {
+            ring.tool_log_tail = Some(event.text.clone());
+        }
+        ring.tool_progress = Some(event);
+    } else {
+        {
+            let mut failures = lock(failures);
+            if failures.len() >= MAX_TOOL_FAILURES {
+                failures.pop_front();
+            }
+            failures.push_back(event);
+        }
+        wake::notify();
     }
 }
 

@@ -135,6 +135,21 @@ fn named_paths_resolve_across_spaces_quotes_and_absolute_forms() {
 }
 
 #[test]
+fn standalone_data_write_requires_the_named_deliverable_alone() {
+    let (_root, workspace) = workspace();
+    let data = workspace.root().join("rates.tsv");
+    let code = workspace.root().join("convert.py");
+    std::fs::write(&data, "a\t1").unwrap();
+    std::fs::write(&code, "pass").unwrap();
+    let check = |text, paths: &[PathBuf]| standalone_data_write(&workspace, text, paths);
+    assert!(check("Save `rates.tsv`.", std::slice::from_ref(&data)));
+    assert!(!check("Save other.tsv", std::slice::from_ref(&data)));
+    assert!(!check("Update convert.py", std::slice::from_ref(&code)));
+    assert!(!check("Save rates.tsv", &[]));
+    assert!(!check("Save rates.tsv", &[data, code]));
+}
+
+#[test]
 fn requested_inputs_are_unchanged_directories_and_data_files_a_check_can_name() {
     let (root, workspace) = workspace();
     std::fs::create_dir_all(root.path().join("logs")).unwrap();

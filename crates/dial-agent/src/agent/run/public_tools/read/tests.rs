@@ -29,6 +29,20 @@ fn grouped_read_keeps_native_bounds_nested_requirements_and_inspection_policy() 
         "path":"diagram.png","regions":[{"id":"crop","x":5,"y":9,"height":4}]});
     assert!(validate_arguments(&schemas[0], &incomplete_region).is_err());
     assert!(validate_arguments(&schemas[0], &json!({"action":"dependency"})).is_err());
+    let mut repaired = ToolCall {
+        id: "read-repair".into(),
+        name: "read".into(),
+        arguments: json!({"action":"inspect","kind":"visual","operation":"regions",
+            "path":"diagram.png","regions":[{"id":"crop","x":"5.00","y":9,"height":4,"width":3}]}),
+        malformed_arguments: false,
+    };
+    assert!(
+        super::super::decode_routed(&mut repaired, &schemas)
+            .map_err(|error| error.reason)
+            .unwrap()
+    );
+    assert_eq!(repaired.name, "inspect");
+    assert_eq!(repaired.arguments["regions"][0]["x"], 5);
 
     for (public, owner, own, read_only) in [
         (

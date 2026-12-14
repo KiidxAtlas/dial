@@ -255,7 +255,9 @@ fn read_streaming_impl(
             .filter(|(_, c)| *c == ':')
             .find_map(|(i, _)| {
                 let base = &target[..i];
-                ((kind(base).is_some() || delimited::format_of(base).is_some())
+                ((kind(base).is_some()
+                    || delimited::format_of(base).is_some()
+                    || json::is_log(base))
                     && ws.resolve_read(base).is_ok_and(|p| p.is_file()))
                 .then_some((base, Some(&target[i + 1..])))
             })
@@ -273,8 +275,23 @@ fn read_streaming_impl(
         .flatten()
         .filter(|_| member.is_some() || without_compression(base) != base);
     let format = match delimited {
+        None if forced.is_none() && member == Some("profile") && json::is_log(base) => "jsonl",
         Some(format) => format,
-        None => forced.or_else(|| kind(base))?,
+        None => forced.or_else(|| kind(base)).or_else(|| {
+            // A database recognized by magic on a bare read must also support
+            // the advertised :TABLE selector. Don't sniff ordinary reads here.
+            if member?.contains(['/', '\\']) || !ws.resolve_read(base).ok()?.is_file() {
+                return None;
+            }
+            let mut head = [0; 16];
+            crate::tools::knowledge::evidence::source::open_admitted(ws, base)
+                .ok()?
+                .read_exact(&mut head)
+                .ok()?;
+            super::binary::identify(&head)?
+                .format
+                .filter(|f| *f == "sqlite")
+        })?,
     };
     Some((|| {
         let offset = opt_u64(args, "offset")?.unwrap_or(1);
@@ -295,19 +312,11 @@ fn read_streaming_impl(
             return Err("document read cancelled".into());
         }
         let opened = cache::Opened::open(ws, &path)?;
+        let mut notice = String::new();
         let text: Arc<String> = if format == "sqlite" {
-            // SQLite is live database state, not an immutable extraction.
-            let text = parse_isolated(
-                "sqlite",
-                Job::Sqlite {
-                    path,
-                    member: member.map(str::to_owned),
-                },
-                cancel,
-            )?;
-            opened.validate(ws)?;
-            let sidecars = crate::tools::fs::binary::sqlite_sidecars(ws, base);
-            Arc::new(format!("{sidecars}{text}"))
+            let (report, text) = sqlite::snapshot(ws, base, &opened, member, cancel)?;
+            notice = report;
+            Arc::new(text)
         } else {
             cache::extracted(&opened, ws, format, member, || {
                 if format == "pdf" {
@@ -334,6 +343,13 @@ fn read_streaming_impl(
             offset.min(usize::MAX as u64) as usize,
             limit.min(MAX_READ_LINES as u64) as usize,
         )
+        .map(|text| {
+            if notice.is_empty() {
+                text
+            } else {
+                notice + &text
+            }
+        })
     })())
 }
 /// Parses in a worker process (see `isolate`), so a crash, hang, or runaway allocation in a parser
@@ -386,6 +402,7 @@ fn read_payload(
         "font" => without_member(binary_data::font),
         "wav" => without_member(binary_data::wav),
         "csv" | "tsv" => Some(delimited::read(format, payload, member)),
+        "jsonl" if member == Some("profile") => Some(json::profile(payload)),
         _ => None,
     }
 }

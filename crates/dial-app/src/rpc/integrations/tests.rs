@@ -14,6 +14,25 @@ fn layout() -> (tempfile::TempDir, tempfile::TempDir, Layout) {
     (project, home, layout)
 }
 
+#[test]
+fn hearing_status_reports_role_endpoint_without_exposing_its_url() {
+    use crate::llm::model_config::{LISTEN, ModelSelection};
+    let mut config = Config::default();
+    assert_eq!(hearing_role(&config), None);
+    for (url, local) in [
+        ("http://127.0.0.1:8080", true),
+        ("https://example.org", false),
+    ] {
+        let mut selection = ModelSelection::new("gemini", "listener");
+        selection.base_url = Some(url.into());
+        config.model_roles.insert(LISTEN.into(), selection);
+        assert_eq!(
+            hearing_role(&config),
+            Some(json!({"model": "listener", "local": local}))
+        );
+    }
+}
+
 fn hook(event: &str, fail_closed: Option<bool>) -> HookConfig {
     HookConfig {
         event: event.into(),

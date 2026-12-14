@@ -17,13 +17,14 @@
   "$defs": {
     "wakeChats": {
       "type": "array",
-      "description": "Named wake destinations. Mark the selected chat current to keep its requests on this engine.",
+      "description": "Named wake destinations with unique IDs. Longest whole-word match wins; ties favor built-ins, then Identities, then Companion titles. Ambiguous matches are ignored.",
       "items": {
         "type": "object",
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 64},
           "title": {"type": "string", "minLength": 1, "maxLength": 80},
-          "current": {"type": "boolean", "default": false}
+          "current": {"type": "boolean", "default": false, "description": "Keep this Companion chat's requests on this engine. Ignored for explicit routes."},
+          "route": {"enum": ["dial", "identity"], "description": "Omit for a Companion chat. With live_wake_routes, supply one dial item for Hey Dial (including aliases) and identity items titled with their address names. A dial item disables implicit identity_context matching. Explicit routes deliver requests via live_wake, never locally."}
         },
         "required": ["id", "title"],
         "additionalProperties": false
@@ -2404,7 +2405,7 @@
                 "wake_word": {
                   "type": "boolean",
                   "default": false,
-                  "description": "Requires listen: true and a local recognizer. Only admit requests following a leading ‘Hey Dial’ or ‘Hey <active identity name>’. A bare wake phrase opens a five-second follow-up window. Ambient audio is never sent to a remote recognizer. Disables talk-over and per-utterance identity address lookup."
+                  "description": "Requires listen: true and a local recognizer. Admit requests following a leading Hey Dial, Hey Companion, active Identity name (Hey <name>) or configured wake_chats phrase. A bare wake opens a five-second follow-up window except when switching Companion chats. Disables remote recognition, talk-over and per-utterance identity address lookup."
                 },
                 "wake_chats": {"$ref": "#/$defs/wakeChats"},
                 "client_context": {
@@ -2465,7 +2466,7 @@
         },
         {
           "type": "object",
-          "description": "End the live session: close its microphone, discard speech not yet sent, and stop progress and final playback. A running turn and other sessions continue. capture_released is true only when the standby recorder was joined before replying.",
+          "description": "End the live session: close its microphone, discard speech not yet sent, and stop progress and final playback. A running turn and other sessions continue. capture_released is true only when the microphone recorder was joined before replying.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -4475,7 +4476,7 @@
           "additionalProperties": false
         },
         {"type": "object", "description": "Computer use as /computer status reports it: whether the saved configuration enables it (turn it on or off with set_setting key integrations, then apply_settings), the screenshot size limit, and the native backend's probe, capabilities {backend, capturePermission, inputPermission, axPermission, ...}, or unavailable with the reason. Read-only; runs off the agent. Result: {enabled, max_width, max_height, capabilities?, unavailable?}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "computer_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
-        {"type": "object", "description": "Screen replay (setting replay.enabled, off by default): applies the saved replay settings now, starting or stopping the in-memory recorder, and reports the buffer. Result: {enabled, recording, seconds, frames, span_secs, error, audio, audio_secs, audio_error, microphone, microphone_secs, microphone_error}. Capture errors are null when there is no current error.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Screen replay (setting replay.enabled, off by default): applies the saved replay settings now, starting or stopping the in-memory recorder, and reports the buffer. Result: {enabled, recording, seconds, frames, span_secs, error, audio, audio_secs, audio_error, microphone, microphone_secs, microphone_error, capture_paused, hearing_role}. capture_paused indicates the Desktop privacy override; it does not change saved preferences. hearing_role is null when unassigned, otherwise {model, local} for the running Hearing fallback (local includes local-network endpoints); an audio-capable conversation route takes precedence. Capture errors are null when there is no current error.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
         {"type": "object", "description": "Save the screen replay: a labelled contact sheet of distinct frames from the last seconds (default and maximum 600) of the replay buffer, for attaching to the next message. Nothing is written to disk by this RPC. Refused with not_found when replay is off or holds no frames. Result: {media_type: image/jpeg, data (base64), frames, span_secs, labels, audio?: {media_type: audio/wav, data (base64), secs}}. The optional WAV includes whichever audio sources were enabled and captured.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_save"}, "params": {"type": "object", "properties": {"seconds": {"type": "integer", "minimum": 1, "maximum": 600}}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
         {
           "type": "object",
@@ -5309,6 +5310,7 @@
                 "live_identity_address": {"type": "boolean", "description": "Accepts live_start.resolve_voice_identity for a per-utterance Identity lookup."},
                 "live_wake_word": {"type": "boolean", "description": "Accepts live_start.wake_word for opt-in local-only standby."},
                 "live_wake_chats": {"type": "boolean", "description": "Accepts wake_chats on live_start and live_identity and emits destination fields on live_wake."},
+                "live_wake_routes": {"type": "boolean", "description": "Accepts dial and identity routes in wake_chats on live_start and live_identity."},
                 "prepare_local_model": {"type": "boolean"},
                 "require_slash_command": {"type": "boolean", "description": "Accepts strict custom command or skill admission on send."},
                 "shared_service": {"type": "boolean", "deprecated": true, "description": "Historical marker emitted by older shared transports; current stdio connections do not emit it."},
@@ -6295,7 +6297,7 @@
         },
         {
           "type": "object",
-          "description": "Wake-word standby: the local follow-up window opened or closed. For a different chat, includes the destination and inline text (empty for a bare wake); the source engine does not start a turn.",
+          "description": "Wake-word standby: the follow-up window opened or closed. For a different Companion chat or explicit route, active:false includes destination and text; the source engine does not start a turn. A bare Companion chat switch sends empty text; a bare explicit route waits for a follow-up instead.",
           "properties": {
             "event": {"const": "live_wake"},
             "seq": {"type": "integer", "minimum": 1},
@@ -6326,7 +6328,7 @@
         },
         {
           "type": "object",
-          "description": "Live voice: what an utterance said. Heard while a turn runs (with no earlier speech waiting), non-empty text steers that turn (`steered`: true): playback stops, the turn reads it as a user message at its next model request without interrupting running tools, and a `live_side_reply` may follow. Otherwise non-empty text joins the queue and becomes a turn in order; `queued` is true when it has to wait for earlier speech or playback. Empty text was noise and starts nothing.",
+          "description": "Live voice: what an utterance said. Heard while a turn runs (with no earlier speech waiting), non-empty text steers that turn (`steered`: true): playback stops, the turn reads it as a user message at its next model request without interrupting running tools, and a `live_side_reply` may follow. Otherwise non-empty text joins the queue and becomes a turn in order; `queued` is true when it has to wait for earlier speech or playback. Empty text means noise or a locally handled playback control and starts no turn.",
           "properties": {
             "event": {"const": "live_utterance"},
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},

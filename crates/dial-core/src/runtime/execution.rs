@@ -28,6 +28,10 @@ pub struct Execution {
     /// JSON, diagnostic prose, or tool payloads; a permission refusal cannot manufacture it.
     #[serde(skip)]
     pub retry_barrier: bool,
+    /// File whose state prevented a native preflight from launching a command.
+    /// Only for expiring stale feedback, never evidence that a check ran.
+    #[serde(skip)]
+    pub preflight_input: Option<std::path::PathBuf>,
     /// The controller recorded this result without executing the call. Persisted to history as
     /// `dial_result_origin`; never restored from JSON, payloads or diagnostic prose.
     #[serde(skip)]
@@ -35,6 +39,9 @@ pub struct Execution {
     /// A successful native eval reset repairs only the named namespace's dependencies.
     #[serde(skip)]
     pub namespace_reset: Option<EvalNamespace>,
+    /// Whole-file Eval reads this cell actually received. Not restored or sent to the model.
+    #[serde(skip)]
+    pub eval_reads: std::collections::BTreeMap<String, String>,
     pub status: Option<ToolStatus>,
     pub effects: Effects,
     #[serde(default)]
@@ -224,6 +231,18 @@ pub struct ProcessOutcome {
     pub timed_out: bool,
     pub cancelled: bool,
     pub output_complete: bool,
+}
+
+impl ProcessOutcome {
+    /// A real nonzero exit, not a launch, capture, timeout or cancellation failure.
+    pub fn completed_failure(&self) -> bool {
+        self.started
+            && self.output_complete
+            && !self.timed_out
+            && !self.cancelled
+            && self.signal.is_none()
+            && self.exit_code.is_some_and(|code| code != 0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

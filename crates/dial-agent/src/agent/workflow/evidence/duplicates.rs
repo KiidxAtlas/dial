@@ -1,50 +1,200 @@
-//! Fold newly encountered exact observation repeats without rewriting an already-seen prefix.
+//! Fold only newly encountered repeats. Never infer freshness from a path, call ID or tool name.
 use super::*;
+use sha2::{Digest, Sha256};
 
-pub(in crate::agent) fn project_duplicates(messages: &[Value], memo: &mut Supersession) {
-    // Opaque replay is not editable plain history, even after switching providers.
-    let calls = observation_calls(messages);
-    let opaque: HashSet<&str> = messages
-        .iter()
-        .filter(|message| message.get("dial_provider_content").is_some())
-        .flat_map(|message| message["tool_calls"].as_array().into_iter().flatten())
-        .filter_map(|call| call["id"].as_str())
-        .collect();
-    let mut retained = HashMap::new();
+#[derive(Clone)]
+pub(super) struct Projection {
+    pub(super) text: String,
+    identity: [u8; 32],
+    delta: bool,
+    pub(super) anchor: String,
+    anchor_identity: [u8; 32],
+}
+
+// Provider IDs can recur in restored or branched sessions. Bind frozen text to its actual
+// call and result, including provenance and failure status, not just the provider's ID.
+fn identity(call: &Value, result: &Value) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &(call, result)).expect("JSON values serialize");
+    hash.finalize().into()
+}
+
+fn eligible(message: &Value, call: &Value) -> bool {
+    let evidence = &message["dial_evidence"];
+    if !successful(message)
+        || evidence["is_error"] != false
+        || !evidence["artifact"]
+            .as_str()
+            .is_some_and(|uri| uri.starts_with("artifact://"))
+        || !message["dial_result_origin"].is_null()
+        || message["dial_execution"]["output"]["presentation"] == "partial"
+        || message.get("dial_images").is_some()
+        || message.get("dial_media").is_some()
+        || message.get("dial_provider_content").is_some()
+        || call[1]["fresh"] == true
+    {
+        return false;
+    }
+    // Ordinary reads carry a typed snapshot. Keep unstamped, explicitly refreshed and
+    // otherwise ambiguous resource reads intact (including batch and most remote reads).
+    if !evidence["observation"].is_null() || call[0] == "read" {
+        return call[0] == "read"
+            && evidence["observation"].is_string()
+            && evidence["source"]["path"].is_string()
+            && evidence["source"]["sha"]
+                .as_str()
+                .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    true
+}
+
+// Keep coverage, pagination and edit headers verbatim. Omit only byte-identical
+// runs at the same result positions; a new file tag requires all its fresh rows.
+fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<String> {
+    let mut before = old.split_inclusive('\n');
+    let mut output =
+        format!("[Same grep as {first}; full result: {artifact}; retrieve with read.]\n");
+    let mut skipped = 0;
+    let mut same_header = true;
+    for row in text.split_inclusive('\n') {
+        let prior = before.next()?;
+        if row.starts_with('[') || prior.starts_with('[') {
+            same_header = row == prior;
+        } else if same_header
+            && row == prior
+            && let Some((path, rest)) = row.split_once(':')
+            && !path.is_empty()
+            && let Some((number, _)) = rest.split_once(':')
+            && number.parse::<usize>().is_ok()
+        {
+            skipped += 1;
+            continue;
+        }
+        if skipped != 0 {
+            output.push_str(&format!("[{skipped} unchanged rows]\n"));
+            skipped = 0;
+        }
+        output.push_str(row);
+        if output.len() > 4096 {
+            return None;
+        }
+    }
+    if skipped != 0 {
+        output.push_str(&format!("[{skipped} unchanged rows]\n"));
+    }
+    before.next().is_none().then_some(output)
+}
+
+pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, enabled: bool) {
+    if !enabled && memo.duplicates.is_empty() {
+        memo.seen_results.extend(
+            messages
+                .iter()
+                .filter_map(|m| m["tool_call_id"].as_str().map(str::to_owned)),
+        );
+        return;
+    }
+    let mut calls = observation_calls(messages);
+    let mut ids = HashSet::new();
+    let mut results = HashMap::new();
     for message in messages {
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            if let Some(id) = call["id"].as_str()
+                && (!ids.insert(id)
+                    || message["role"] != "assistant"
+                    || message.get("dial_provider_content").is_some())
+            {
+                calls.remove(id);
+            }
+        }
+        if let Some(id) = message["tool_call_id"].as_str()
+            && (results.insert(id, message).is_some() || !ids.contains(id))
+        {
+            calls.remove(id);
+        }
+    }
+    let mut retained: HashMap<&Value, (&str, &Value)> = HashMap::new();
+    for message in messages {
+        if message["role"] == "user" {
+            retained.clear();
+        }
         let Some(id) = message["tool_call_id"].as_str().filter(|id| !id.is_empty()) else {
             continue;
         };
         let fresh = memo.seen_results.insert(id.to_owned());
-        if !memo.holds_full(id)
-            || !successful(message)
-            || opaque.contains(id)
-            || message["dial_evidence"]["observation"].is_string()
+        let Some(call) = calls.get(id) else {
+            memo.duplicates.remove(id);
+            retained.clear();
+            continue;
+        };
+        if let Some(saved) = memo.duplicates.get(id) {
+            let anchor = saved.anchor.as_str();
+            let valid_anchor = match results.get(anchor) {
+                Some(original) => {
+                    memo.holds_full(anchor)
+                        && calls.get(anchor) == Some(call)
+                        && identity(call, original) == saved.anchor_identity
+                }
+                // Existing plain exact pointers remain independently retrievable after
+                // compaction. Never leave a delta or a read witness without its context.
+                None => !saved.delta && call[0] != "read",
+            };
+            if !valid_anchor || saved.identity != identity(call, message) {
+                memo.duplicates.remove(id);
+            } else {
+                // A delta cannot anchor another delta.
+                if saved.delta {
+                    retained.remove(call);
+                }
+                continue;
+            }
+        }
+        if !enabled || !memo.holds_full(id) || !eligible(message, call) {
+            retained.clear();
+            continue;
+        }
+        let Some(text) = message["content"].as_str().filter(|s| s.len() >= 1024) else {
+            retained.remove(call);
+            continue;
+        };
+        let Some((first, prior)) = retained.insert(call, (id, message)) else {
+            continue;
+        };
+        if !fresh
+            || prior["dial_evidence"]["source"] != message["dial_evidence"]["source"]
+            || prior["dial_evidence"]["observation"] != message["dial_evidence"]["observation"]
         {
             continue;
         }
-        let Some(key) = observation_key(message, &calls) else {
+        let old = prior["content"].as_str().unwrap();
+        let artifact = message["dial_evidence"]["artifact"].as_str().unwrap();
+        let replacement = if old == text {
+            format!(
+                "[Exact repeat of successful observation {first}: identical arguments and output. Full result: {artifact}; retrieve with read. Not a new verification claim.]"
+            )
+        } else if call[0] == "grep"
+            && let Some(delta) = changed_rows(first, old, text, artifact)
+        {
+            delta
+        } else {
             continue;
         };
-        if let Some(first) = retained.get(&key) {
-            // A result seen in an earlier request stays byte-stable even if its original anchor
-            // disappeared after compaction. Only a newly appended duplicate gets a pointer.
-            if fresh {
-                let artifact = message["dial_evidence"]["artifact"]
-                    .as_str()
-                    .unwrap_or_default();
-                let pointer = format!(
-                    "[Exact repeat of successful observation {first}: identical tool arguments and output. Full original result for this call: {artifact}; retrieve with read. This call ran again; this pointer is not a fresh verification claim.]"
-                );
-                if message["content"]
-                    .as_str()
-                    .is_some_and(|text| text.len() > pointer.len())
-                {
-                    memo.duplicates.insert(id.to_owned(), pointer);
-                }
+        if replacement.len() + 512 <= text.len() {
+            memo.duplicates.insert(
+                id.to_owned(),
+                Projection {
+                    text: replacement,
+                    delta: old != text,
+                    identity: identity(call, message),
+                    anchor: first.to_owned(),
+                    anchor_identity: identity(call, prior),
+                },
+            );
+            if old == text {
+                retained.insert(call, (first, prior));
+            } else {
+                retained.remove(call);
             }
-        } else {
-            retained.insert(key, id.to_owned());
         }
     }
 }

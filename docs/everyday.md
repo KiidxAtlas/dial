@@ -99,7 +99,7 @@ need them for ordinary coding work. See [Commands and help](terminal-commands.md
 
 `dial --help` lists the everyday subcommands: `sessions`, `review`, `commit`, `models`, `config`,
 `doctor`, `update` and the rest you use from a shell. Developer and research tools live under
-`dial dev`: `benchmark`, `edit-bench`, `improve`, `steering`, `weights`, `laya`, `policy`,
+`dial dev`: `benchmark`, `edit-bench`, `improve`, `steering`, `weights`, `policy`,
 `reliability`, `rules`, `anonymize` and `gc` (`dial dev --help`). The earlier top-level spellings
 such as `dial gc` or `dial weights analyze` still run the same commands; they are only hidden from
 help and shell completions.

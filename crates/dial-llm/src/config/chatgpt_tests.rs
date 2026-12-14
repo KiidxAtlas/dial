@@ -8,6 +8,33 @@ fn resolve(text: &str) -> Result<Config> {
 }
 
 #[test]
+fn chatgpt_global_vision_pins_respect_policy_and_project_boundaries() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let empty = toml::Table::new();
+    for feature in ["grounding", "image_embedding"] {
+        let mut settings: toml::Table = toml::from_str(&format!(
+            "[vision.{feature}]\nprovider='chatgpt'\nmodel='gpt-5'\naccount_id='workspace'\n"
+        ))
+        .unwrap();
+        let check = |global: &toml::Table, project: &toml::Table| {
+            Config::from_layers(&layout, global, project, &empty)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(check(&empty, &settings).contains("private global policy"));
+        // ChatGPT uses Responses, not the vision tools' chat-completions protocol.
+        assert!(check(&settings, &empty).contains("chat-completions"));
+        settings.insert(
+            "chatgpt_accounts".into(),
+            toml::from_str::<toml::Value>("allowed=[]").unwrap(),
+        );
+        assert!(check(&settings, &empty).contains("private global policy"));
+    }
+}
+
+#[test]
 fn bundled_provider_ids_resolve_without_user_endpoint_configuration() {
     let together =
         resolve("provider='together'\nmodel='meta-llama/Llama-3.3-70B-Instruct-Turbo'\n").unwrap();
@@ -338,7 +365,7 @@ fn budget_caps_must_be_positive_and_parse_from_toml() {
 }
 
 #[test]
-fn laya_decision_must_name_the_engine_alias_not_a_checkpoint() {
+fn laya_decision_rejects_both_unmigrated_alias_and_checkpoint() {
     let mut config = resolve("provider='chatgpt'\nmodel='m'\n").unwrap();
     config.model_roles.insert(
         "decision".into(),
@@ -347,10 +374,16 @@ fn laya_decision_must_name_the_engine_alias_not_a_checkpoint() {
             crate::config::laya::JUDGE_MODEL,
         ),
     );
-    config.validate().unwrap();
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("Laya is retired")
+    );
     config.model_roles.get_mut("decision").unwrap().model = "/other/checkpoint".into();
     let error = config.validate().unwrap_err().to_string();
-    assert!(error.contains("laya.checkpoint"), "{error}");
+    assert!(error.contains("Laya is retired"), "{error}");
 }
 
 #[test]
@@ -406,13 +439,13 @@ fn compute_locks_can_be_disabled_without_changing_local_routing() {
 }
 
 #[test]
-fn laya_roles_never_require_compute_locks_for_cloud_sessions() {
+fn omni_roles_never_require_compute_locks_for_cloud_sessions() {
     let mut config = resolve("provider='chatgpt'\nmodel='account-model'\n").unwrap();
     config.model_roles.insert(
         "decision".into(),
         crate::llm::model_config::ModelSelection::new(
-            crate::config::laya::PROVIDER,
-            crate::config::laya::JUDGE_MODEL,
+            crate::config::omni::PROVIDER,
+            crate::config::omni::MODEL,
         ),
     );
     assert!(!config.uses_local_compute());

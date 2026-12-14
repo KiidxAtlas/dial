@@ -332,6 +332,45 @@ fn rendered_pixels_from_any_tool_become_an_attachment_and_keep_the_description()
 }
 
 #[test]
+fn tool_audio_becomes_media_on_the_result() {
+    use base64::Engine;
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::storage::artifact::ArtifactStore::new(&root.path().join(".art")).unwrap();
+    let workspace = Workspace::new(root.path()).unwrap().with_artifacts(store);
+    let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+    wav.resize(64, 0);
+    let mut output = ToolOutput {
+        execution: Default::default(),
+        data: Some(
+            json!({"audio":[{"label":"Your mic replay audio","media_type":"audio/wav","encoding":"base64","data":base64::engine::general_purpose::STANDARD.encode(&wav)}]}),
+        ),
+        text: "sound view".into(),
+        is_error: false,
+    };
+    assert!(
+        has_image_payload(&output),
+        "announce only after the audio is retained"
+    );
+    let call = ToolCall {
+        id: "r".into(),
+        name: "read".into(),
+        arguments: json!({"path":"sys://screen/sound/1"}),
+        malformed_arguments: false,
+    };
+    assert!(
+        capture_output_image(&workspace, &call, &mut output)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!has_image_payload(&output));
+    assert_eq!(output.text, "sound view");
+    let data = output.data.unwrap();
+    assert_eq!(data["dial_media"][0]["kind"], "audio");
+    assert_eq!(data["dial_media"][0]["label"], "Your mic replay audio");
+    assert!(data["audio"][0]["data"].is_null());
+}
+
+#[test]
 fn recovered_safe_reads_require_human_approval_in_the_main_owner() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
     use crate::agent::{

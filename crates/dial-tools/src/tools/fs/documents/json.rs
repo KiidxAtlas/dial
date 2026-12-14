@@ -82,6 +82,65 @@ fn source_format(path: &str) -> Option<&'static str> {
     .iter()
     .find_map(|(suffix, format)| base.ends_with(suffix).then_some(*format))
 }
+
+pub(super) fn is_log(path: &str) -> bool {
+    matches!(source_format(path), Some("JSONL" | "NDJSON"))
+}
+
+pub(super) fn profile(payload: &[u8]) -> Result<String, String> {
+    use super::table_view::{Column, PROFILE_COLUMNS, PROFILE_ROWS, profile_header};
+    use serde_json::Value;
+    let bytes = super::archives::decompressed(payload)?;
+    let mut columns = std::collections::BTreeMap::<String, Column>::new();
+    let (mut rows, mut invalid, mut other, mut large) = (0usize, 0, 0, 0);
+    let mut omitted = false;
+    for line in bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .take(PROFILE_ROWS)
+    {
+        rows += 1;
+        if line.len() > 64 * 1024 {
+            large += 1;
+            continue;
+        }
+        let object = match serde_json::from_slice::<Value>(line) {
+            Ok(Value::Object(object)) => object,
+            Ok(_) => {
+                other += 1;
+                continue;
+            }
+            Err(_) => {
+                invalid += 1;
+                continue;
+            }
+        };
+        for (key, value) in object {
+            if columns.len() == PROFILE_COLUMNS && !columns.contains_key(&key) {
+                omitted = true;
+                continue;
+            }
+            let column = columns.entry(key).or_default();
+            match value {
+                Value::Null => column.count("null"),
+                Value::Array(_) => column.count("array"),
+                Value::Object(_) => column.count("object"),
+                Value::String(s) => column.scalar("text", &s),
+                Value::Number(n) => {
+                    column.scalar(if n.is_f64() { "float" } else { "int" }, &n.to_string())
+                }
+                Value::Bool(b) => column.scalar("bool", if b { "true" } else { "false" }),
+            }
+        }
+    }
+    let mut out = profile_header("JSONL", rows);
+    let objects = rows - invalid - other - large;
+    out.push_str(&format!("Nonblank lines; parse_errors={invalid} non_object={other} skipped_over_64KiB={large}; top-level fields of {objects} objects; fields_omitted={omitted}\n"));
+    for (name, column) in columns {
+        column.report(&mut out, &name, objects);
+    }
+    Ok(out)
+}
 fn decode(input: &str) -> Result<String, String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -407,7 +466,14 @@ fn evaluate(
 /// keys are stringified, tags dropped).
 fn documents(format: &str, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     match format {
-        "JSON" => Ok(vec![bytes.to_vec()]),
+        // RFC 8259 §8.1 permits ignoring one leading BOM at the parser boundary.
+        // Keep raw reads, snapshots, JSONL framing and write validation unchanged.
+        "JSON" => Ok(vec![
+            bytes
+                .strip_prefix(b"\xef\xbb\xbf")
+                .unwrap_or(bytes)
+                .to_vec(),
+        ]),
         "TOML" => {
             let text = std::str::from_utf8(bytes).map_err(|_| "TOML is not UTF-8")?;
             let table: toml::Table =

@@ -147,15 +147,25 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 #[derive(Subcommand)]
+pub(crate) enum OmniCommand {
+    /// Download d1-Omni-2B Q8_0 and its multimodal projector into the llama.cpp cache.
+    Install,
+    /// Serve the installed model offline in the foreground on loopback.
+    Start,
+    /// Send a synthetic text decision to the local server (may wake a sleeping model).
+    Check,
+}
+
+#[derive(Subcommand)]
 pub(crate) enum LayaCommand {
-    /// Install a dedicated Python runtime; copy a checkpoint without linking its source.
+    /// Retired. Use `dial omni install` instead; checkpoints cannot be imported.
     Install {
         #[arg(long)]
         checkpoint: Option<PathBuf>,
     },
-    /// Start or wait for Dial's managed service.
+    /// Retired. Use `dial omni start` instead.
     Start,
-    /// Read live service identity, checkpoint and device.
+    /// Retired. Use `dial omni check` instead.
     Status,
 }
 
@@ -914,7 +924,7 @@ pub(crate) enum Command {
     Annotate(dial::cli::annotate::AnnotateArgs),
     /// Developer and research tools: benchmarks, learning, MLX weights, diagnostics.
     ///
-    /// Benchmarks, the gated self-improvement loop, MLX weights and steering, Laya, policy and
+    /// Benchmarks, the gated self-improvement loop, MLX weights and steering, Omni, policy and
     /// reliability inspection, stream rules, session anonymizing and garbage collection.
     Dev {
         #[command(subcommand)]
@@ -1239,7 +1249,13 @@ pub(crate) enum DevCommand {
         #[command(subcommand)]
         action: WeightsCommand,
     },
-    /// Install, start or inspect Dial's independent Laya decision service.
+    /// Install, start or check the local d1-Omni-2B decision model (requires llama.cpp).
+    Omni {
+        #[command(subcommand)]
+        action: OmniCommand,
+    },
+    /// Migration guidance for the retired Laya runtime.
+    #[command(hide = true)]
     Laya {
         #[command(subcommand)]
         action: LayaCommand,

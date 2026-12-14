@@ -903,7 +903,7 @@ fn uuid(text: &str) -> bool {
         })
 }
 
-fn is_type(kind: &str, value: &Value) -> bool {
+pub(super) fn is_type(kind: &str, value: &Value) -> bool {
     match kind {
         "string" => value.is_string(),
         "number" => value.is_number(),

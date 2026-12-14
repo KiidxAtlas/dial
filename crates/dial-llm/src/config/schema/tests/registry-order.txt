@@ -358,6 +358,7 @@ coordination.auto_wake
 message_routing.route
 voice.tts.backend
 voice.tts.auto_speak
+voice.tts.volume
 voice.stt.enabled
 voice.stt.backend
 voice.stt.input_mode
@@ -376,6 +377,7 @@ image.timeout_secs
 image.api
 replay.enabled
 replay.seconds
+replay.fps
 replay.audio
 replay.microphone
 web.timeout_secs

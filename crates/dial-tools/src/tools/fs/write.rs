@@ -248,6 +248,69 @@ pub(crate) fn receipt(ws: &Workspace, change: &Change, outcome: &str) -> Value {
         "tag":crate::tools::edit::hashline::tag_of(&crate::tools::edit::hashline::normalize(after))})
 }
 
+/// Post-commit evidence only: compare the admitted snapshot with the final (possibly
+/// repaired) revision before interpreting it. Never read disk for an editor-owned write.
+pub(crate) fn saved_structure(ws: &Workspace, policy: &Policy, receipt: &Value) -> Option<Value> {
+    const LIMIT: u64 = 256 * 1024;
+    if receipt["changed"] != true
+        || receipt["bytes"].as_u64()? > LIMIT
+        || ws.client_files().is_some()
+    {
+        return None;
+    }
+    let format = policy.path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(format.as_str(), "json" | "csv" | "tsv") {
+        return None;
+    }
+    let bytes =
+        crate::tools::knowledge::evidence::source::read_bounded(ws, policy.path.to_str()?, LIMIT);
+    // A digest mismatch invalidates the read-back, not the syntax of either revision.
+    // Keep `valid` as the combined verdict for existing receipt consumers.
+    let mut check = json!({"format":format,"scope":"structure_only"});
+    let Ok(bytes) = bytes else {
+        check["detail"] = json!("read-back unavailable; inspect destination");
+        return Some(check);
+    };
+    let matches = format!("{:x}", Sha256::digest(&bytes)) == receipt["sha256"].as_str()?;
+    check["bytes_match"] = json!(matches);
+    if !matches {
+        check["valid"] = json!(false);
+        check["detail"] = json!("SHA-256 mismatch; re-read destination before editing");
+        return Some(check);
+    }
+    let result = structure(&format, &bytes);
+    check["valid"] = json!(result.is_ok());
+    check["detail"] = json!(result.unwrap_or_else(|error| error));
+    Some(check)
+}
+
+fn structure(format: &str, bytes: &[u8]) -> Result<String, String> {
+    if format == "json" {
+        let value = serde_json::from_slice::<Value>(bytes)
+            .map_err(|e| format!("JSON parse error at {}:{}", e.line(), e.column()))?;
+        return Ok(match value {
+            Value::Object(fields) => format!("object, {} keys", fields.len()),
+            Value::Array(items) => format!("array, {} items", items.len()),
+            _ => "scalar".into(),
+        });
+    }
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(if format == "tsv" { b'\t' } else { b',' })
+        .has_headers(false)
+        .from_reader(bytes);
+    let mut record = csv::StringRecord::new();
+    let mut count = 0;
+    let mut width = 0;
+    while reader.read_record(&mut record).map_err(|e| e.to_string())? {
+        count += 1;
+        width = record.len();
+    }
+    if count == 0 {
+        return Err("no records; check source".into());
+    }
+    Ok(format!("{count} records × {width} fields"))
+}
+
 pub(in crate::tools) fn output(
     ws: &Workspace,
     args: &Value,

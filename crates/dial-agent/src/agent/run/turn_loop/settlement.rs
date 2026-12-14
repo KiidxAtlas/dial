@@ -74,7 +74,6 @@ impl Agent<'_> {
         if let Ok(report) = &result {
             self.efficiency_metrics.delivered_answer_bytes += report.text.len() as u64;
             let mut state = self.session.control_state();
-            state["turn_outcome"] = json!(report.outcome);
             state["completion_evidence"] = completion_evidence.clone().unwrap_or(Value::Null);
             self.session.set_control_state(state)?;
         }

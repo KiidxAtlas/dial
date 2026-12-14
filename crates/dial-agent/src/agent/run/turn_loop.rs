@@ -4,6 +4,7 @@ use crate::agent::run::turn_draft::TurnOrigin;
 use crate::agent::*;
 
 mod admission;
+pub(in crate::agent) mod companion;
 mod context;
 mod continuation;
 pub(in crate::agent) mod file_changes;
@@ -216,6 +217,7 @@ impl<'a> Agent<'a> {
             .cloned();
         control["completion_evidence"] = Value::Null;
         control["turn_summary"] = Value::Null;
+        control["turn_outcome"] = Value::Null;
         control["reliability"] = json!({
             "stats":crate::reliability::Stats::default(),
             "verification":"no checks recorded this turn",
@@ -261,6 +263,7 @@ impl<'a> Agent<'a> {
             let last_turn = self.file_snapshot.take();
             file_changes::Snapshot::capture(&self.workspace, last_turn.as_ref())
         };
+        self.monitor_turn_admitted(origin);
         let result = self.turn_inner(user_text, &mut observed, reset_interrupt, prepared, origin);
         self.coordination_phase("idle", None);
         if let Err(error) = self.flush_local_evidence() {
