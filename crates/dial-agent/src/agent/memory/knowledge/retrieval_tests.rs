@@ -9,7 +9,7 @@ fn omni_retrieval_is_opt_in_nonhermetic_and_typed() {
             .into(),
     );
     let overlay = format!(
-        "decision_advice=false\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{}'\n[laya]\nenabled=false",
+        "decision_advice=false\n[model_roles.decision]\nprovider='omni'\nmodel='d1-omni-2b'\nbase_url='{}'",
         service.url
     );
     with_default_agent(&overlay, |agent| {
