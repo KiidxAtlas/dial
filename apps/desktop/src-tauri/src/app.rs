@@ -910,11 +910,16 @@ pub(crate) fn with_running_identity_chat(
     }
 }
 
-fn register_identity_tools(tab: &Tab, is_research: bool) {
+fn register_identity_tools(tab: &mut Tab, is_research: bool) {
     // Research is unattended and read-only. Registering these tools also occupies the
     // engine's actor slot, even though the concurrent state read can already report readonly.
-    if !is_research && let Some(engine) = &tab.engine {
-        crate::identities::agent::register(engine);
+    if !is_research
+        && let Some(reply) = tab
+            .engine
+            .as_ref()
+            .and_then(crate::identities::agent::register)
+    {
+        tab.registering_host_tools(reply);
     }
 }
 

@@ -129,9 +129,10 @@ fn registration() -> Value {
     }]})
 }
 
-pub(crate) fn register(engine: &Engine) {
+/// Returns the registration reply so prompts can wait until the engine has applied it.
+pub(crate) fn register(engine: &Engine) -> Option<crate::engine::RpcReply> {
     // An older engine will report Unsupported through the normal RPC request path.
-    let _ = engine.rpc("set_host_tools", registration());
+    engine.rpc("set_host_tools", registration()).ok()
 }
 
 #[derive(Debug)]

@@ -13,6 +13,7 @@ engine are released separately; the engine's notes are in its own
 - Companion distinguishes an unknown worker status from a stall, checks background work and child agents, and drops outdated stall alerts.
 - Follow app, engine, model, runtime, integration and guest setup progress. Transfers with known totals show percentages, and finishing a download is distinguished from installing it.
 - Desktop 0.4.10 no longer shows the 0.4.9 onboarding in chat or **Settings → Updates**.
+- A prompt sent just after a chat connects is no longer refused as busy while Desktop registers its Identity tools.
 
 ## [0.4.9] - 2026-12-12
 
