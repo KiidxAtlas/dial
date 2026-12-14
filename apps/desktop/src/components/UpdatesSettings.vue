@@ -2,6 +2,7 @@
 // Settings › Updates: the app's own version and the Dial engine's, each with check and install.
 import { computed, onMounted, ref, watch } from "vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { installPercent } from "../modelDownloadProgress";
 import { diagnosticsApi, engine, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
 import {
   checkApp,
@@ -30,7 +31,7 @@ const engineStatus = computed(() => (updates.engine?.state === "checked" ? updat
 
 const engineLine = computed(() => {
   const e = updates.engine;
-  if (updates.engineChecking && !e) return "Checking…";
+  if (updates.engineChecking) return "Checking the Dial engine…";
   if (!e) return "Not checked yet";
   switch (e.state) {
     case "checked": {
@@ -64,6 +65,7 @@ const appLine = computed(() => {
   if (!updates.appEnabled) return "This build does not update itself (development or local build).";
   if (updates.appChecking) return "Checking…";
   if (updates.appError) return `Could not check: ${updates.appError}`;
+  if (updates.appInstalled) return "Installed. Restart to finish.";
   if (updates.app) return `Dial Desktop ${updates.app.version} is available`;
   return "Dial Desktop is up to date";
 });
@@ -224,15 +226,17 @@ async function copyReport() {
 
 <template>
   <SGroup title="Dial Desktop">
-    <SRow :label="`Version ${updates.appVersion || 'unknown'}`" :description="updates.appStatus || appLine">
+    <SRow :label="`Version ${updates.appVersion || 'unknown'}`" :description="updates.appStatus ? '' : appLine">
       <button v-if="updates.app" class="btn btn-primary" :disabled="updates.appPhase !== 'idle' || updates.appChecking || !!updates.engineBusy" @click="installApp">
         <Icon name="download" :size="14" /> {{ updates.appAction }}
       </button>
       <button v-else class="btn btn-secondary" :disabled="!updates.appEnabled || updates.appChecking" @click="checkApp">
         <Icon name="refresh" :size="14" /> Check
       </button>
-      <template v-if="updates.app?.notes" #below-text>
-        <div class="notes">{{ updates.app.notes }}</div>
+      <template #below-text>
+        <p v-if="updates.appStatus" class="s-desc" role="status">{{ updates.appStatus }}</p>
+        <progress v-if="updates.appPhase !== 'idle' || updates.appChecking" aria-label="Dial Desktop update" :value="updates.appProgress" max="1" />
+        <div v-if="updates.app?.notes" class="notes">{{ updates.app.notes }}</div>
       </template>
     </SRow>
   </SGroup>
@@ -243,7 +247,7 @@ async function copyReport() {
     <SRow
       class="engine-row"
       :label="engineStatus ? `Version ${engineStatus.current}` : 'Engine'"
-      :description="updates.engineBusy === 'updating' ? 'Updating… (a source or Cargo install rebuilds Dial; this can take minutes)' : updates.engineBusy === 'installing' ? 'Installing the signed Dial release…' : engineLine"
+      :description="updates.engineBusy ? '' : engineLine"
     >
       <button v-if="needsEngineInstall(updates.engine?.state) || manualEngine" class="btn btn-primary" :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'" @click="installEngine">
         <Icon name="download" :size="14" /> Install Desktop copy
@@ -257,7 +261,9 @@ async function copyReport() {
       <button v-if="updates.engineChanged && snapshot?.workspace" class="btn btn-secondary" :disabled="!!updates.engineBusy || snapshot.turnRunning" @click="engine.reconnect()">
         Reconnect this session
       </button>
-      <template v-if="manualEngine || startup?.engine" #below-text>
+      <template #below-text>
+        <p v-if="updates.engineBusy" class="s-desc" role="status">{{ updates.engineProgress }}</p>
+        <progress v-if="updates.engineBusy || updates.engineChecking" :value="installPercent(updates.engineProgress)" max="100" aria-label="Dial engine update" />
         <div v-if="manualEngine" class="s-desc">Installing a separate copy lets Desktop use the latest release without replacing your existing engine.</div>
         <!-- Which binary is running, in the same card as its version: one place for "what engine is this". -->
         <code v-if="startup?.engine" class="path" :title="startup.origin ? `${ORIGINS[startup.origin]}\n${startup.engine}` : startup.engine">{{ startup.engine }}</code>
@@ -265,7 +271,7 @@ async function copyReport() {
     </SRow>
     <SRow v-if="snapshot?.connection.state !== 'preview'" stacked class="engine-row" label="Engine to use" :description="choiceLine">
       <button v-if="choiceLoadError" class="btn btn-secondary" @click="loadChoice">Try again</button>
-      <select v-if="choiceLoaded" class="s-select" aria-label="Engine to use" :value="choice?.kind ?? 'automatic'" :disabled="choosing" @change="selectEngine">
+      <select v-if="choiceLoaded" class="s-select" aria-label="Engine to use" :value="choice?.kind ?? 'automatic'" :disabled="choosing || !!updates.engineBusy" @change="selectEngine">
         <option value="automatic">Automatic</option>
         <option value="desktop">Dial Desktop’s copy</option>
         <option value="path">Engine on PATH</option>
@@ -285,7 +291,7 @@ async function copyReport() {
       </template>
     </SRow>
     <template #after>
-      <p v-if="updates.engineError" class="error">{{ updates.engineError }}</p>
+      <p v-if="updates.engineError" class="error" role="alert">{{ updates.engineError }}</p>
       <details v-if="updates.engineLog" class="log">
         <summary>Output of the last install or update</summary>
         <pre>{{ updates.engineLog }}</pre>
@@ -315,6 +321,7 @@ async function copyReport() {
 </template>
 
 <style scoped>
+progress { display: block; width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
 .engine-row :deep(.s-control) {
   flex-wrap: wrap;
 }

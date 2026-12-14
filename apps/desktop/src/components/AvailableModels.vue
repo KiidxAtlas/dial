@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { engine, models, snapshot } from "../bridge";
+import { engine, models, runtimeProgress, runtimeSetup, snapshot } from "../bridge";
 import { isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { readable } from "../engineTools";
 import { discoverImageModels } from "../imageModelDiscovery";
@@ -202,6 +202,7 @@ async function useSelected() {
       <p v-else-if="!chatSession">Open a conversation to select its chat model.</p>
       <p v-else>{{ chatSession.model?.label ? `Current chat model: ${chatSession.model.label}. ` : '' }}{{ chatSession.turnRunning ? 'Your choice applies to the next turn.' : 'Your choice applies to this conversation only.' }}</p>
       <p v-if="notice">{{ notice }}</p>
+      <p v-if="!image && runtimeSetup" role="status">Setting up {{ settingUpEngineLabel || runtimeSetup }}… {{ runtimeProgress }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status">{{ image ? 'Checking the image model catalog…' : 'Requesting chat model discovery…' }}</p>
       <p v-else-if="!hasModels && !error">{{ image ? 'No usable image generators found. Refresh to check your connected providers and local models.' : 'No chat models listed yet. Start a configured provider or download a model below, then click Refresh.' }}</p>

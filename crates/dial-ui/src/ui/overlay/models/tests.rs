@@ -1760,6 +1760,11 @@ fn switching_groups_keeps_a_running_download() {
     let mut o = overlay();
     o.show_downloads();
     let (cancel, done) = o.downloads.borrow_mut().fake_download("org/model");
+    let status = draw(&mut o, &rig, 80, 24);
+    assert!(
+        status.contains("starting") && !status.contains("0 B"),
+        "{status}"
+    );
     // Left reaches the groups column without cancelling the download.
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Left)),

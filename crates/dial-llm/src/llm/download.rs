@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -36,10 +36,12 @@ from huggingface_hub import hf_hub_download
 from huggingface_hub.utils import LocalEntryNotFoundError
 repo, names = sys.argv[1], sys.argv[2:]
 paths = []
-for name in names:
+for index, name in enumerate(names, 1):
+    print(f"checking file {index}/{len(names)}", file=sys.stderr, flush=True)
     try:
         paths.append(hf_hub_download(repo_id=repo, filename=name, local_files_only=True))
     except LocalEntryNotFoundError:
+        print(f"downloading file {index}/{len(names)}", file=sys.stderr, flush=True)
         paths.append(hf_hub_download(repo_id=repo, filename=name))
 print(json.dumps(paths))
 "#;
@@ -463,16 +465,64 @@ pub const HUB_INTERPRETER: &str = if cfg!(windows) {
     "uv/huggingface-hub/bin/python"
 };
 
-/// Prefer the dedicated Hub client; existing MLX/custom environments remain usable.
-pub fn hub_python(user_dir: &Path, configured: &Path) -> std::path::PathBuf {
+/// Check the same isolated imports as the acquisition scripts and the setup recipe's pin.
+pub const HUB_PROBE: &str = r#"
+import sys
+sys.dont_write_bytecode = True
+from huggingface_hub import __version__, list_repo_files, hf_hub_download, snapshot_download
+from huggingface_hub.utils import LocalEntryNotFoundError
+if __version__ != '2.4.0':
+    raise SystemExit(1)
+print('hub-ready')
+"#;
+
+/// Find a compatible existing Hub client without changing any Python environment.
+pub fn system_hub_python(dirs: &[PathBuf]) -> Option<PathBuf> {
+    use crate::platform::fs::system_candidates;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    for python in system_candidates("python3", dirs).chain(system_candidates("python", dirs)) {
+        let timeout = deadline.checked_duration_since(std::time::Instant::now())?;
+        let mut command = std::process::Command::new(&python);
+        command
+            .args(["-I", "-c", HUB_PROBE])
+            .env("HF_HUB_OFFLINE", "1");
+        if crate::runtime::process::run(
+            command,
+            None,
+            timeout,
+            4096,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        )
+        .is_ok_and(|out| out.success() && out.stdout.trim_ascii() == b"hub-ready")
+        {
+            return Some(python);
+        }
+    }
+    None
+}
+
+/// Prefer the dedicated Hub client and existing MLX/custom environments before host discovery.
+pub fn hub_python(user_dir: &Path, configured: &Path) -> PathBuf {
+    hub_python_in(
+        user_dir,
+        configured,
+        &crate::platform::fs::system_program_dirs(),
+    )
+}
+
+/// Resolve the client against a caller's snapshot of the executable search path.
+pub fn hub_python_in(user_dir: &Path, configured: &Path, dirs: &[PathBuf]) -> PathBuf {
     let private = crate::config::paths::tools_dir(user_dir)
         .join(HUB_HELPER)
         .join(HUB_INTERPRETER);
-    if private.is_file() {
-        private
-    } else {
-        configured.to_owned()
+    if crate::platform::fs::is_executable(&private) {
+        return private;
     }
+    if configured.is_absolute() && crate::platform::fs::is_executable(configured) {
+        return configured.to_owned();
+    }
+    system_hub_python(dirs).unwrap_or_default()
 }
 
 /// Reuse complete local weights, otherwise download a Hugging Face repository.
@@ -598,7 +648,11 @@ fn run_python(
     argv.extend(args.iter().cloned());
     {
         let mut command = std::process::Command::new(python);
-        command.args(&argv).env("HF_HUB_CACHE", cache);
+        // Request compact tqdm counts instead of a terminal-width bar on our stderr pipe.
+        command
+            .args(&argv)
+            .env("HF_HUB_CACHE", cache)
+            .env("TQDM_NCOLS", "0");
         let timeout = Duration::from_secs(timeout);
         let output = crate::runtime::process::run(
             command,
@@ -608,7 +662,16 @@ fn run_python(
             cancel,
             &mut |stream, bytes| {
                 if stream == crate::runtime::process::Stream::Stderr {
-                    progress(&String::from_utf8_lossy(bytes));
+                    // A pipe read can contain several redraws. Keep the latest useful one,
+                    // not the first (often stale) line or a trailing cursor-up sequence.
+                    let chunk = String::from_utf8_lossy(bytes);
+                    if let Some(line) = chunk
+                        .rsplit(['\r', '\n'])
+                        .map(|line| line.trim().trim_end_matches("\x1b[A").trim_end())
+                        .find(|line| !line.is_empty())
+                    {
+                        progress(line);
+                    }
                 }
             },
         )

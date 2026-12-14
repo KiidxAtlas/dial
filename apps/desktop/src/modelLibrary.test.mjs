@@ -14,6 +14,7 @@ test('model download meter uses only measured values and keeps wire bytes separa
     [{ receivedBytes: 0 }, undefined, 100, /^0 B received$/],
     [{ completedBytes: 100e6, receivedBytes: 60e6 }, undefined, 100, /^100 MB processed · 60 MB received$/],
     [{ percent: 40, completedBytes: 500e6, totalBytes: 1.25e9 }, 40, 100, /^40% · 500 MB of 1.25 GB processed$/],
+    [{ completedBytes: 500e6, totalBytes: 1.25e9 }, 40, 100, /^40% · 500 MB of 1.25 GB processed$/],
     [{ completedFiles: 2, totalFiles: 12, receivedBytes: 60e6 }, 2, 12, /^60 MB received · 2 of 12 files ready$/],
   ]) {
     const progress = downloadProgress({ ...start, ...update });
@@ -74,7 +75,7 @@ test('local suggestions and default Hub format follow the native host capability
 function fakeIpc(t, invoke) {
   const previous = globalThis.window;
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
-  globalThis.window = { __TAURI_INTERNALS__: { invoke } };
+  globalThis.window = { __TAURI_INTERNALS__: { invoke, transformCallback: () => 1 } };
 }
 
 test('embedding setup reviews first, assigns only after consent, and applies in its originating workspace', async t => {
@@ -114,6 +115,40 @@ test('embedding setup reviews first, assigns only after consent, and applies in 
       ] : []);
     });
   }
+});
+
+test('model helper setup streams measured bytes, blocks duplicates and clears on failure for retry', async t => {
+  const server = await createServer({ configFile: false, plugins: [vue()], appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
+  t.after(() => server.close());
+  const { modelDownloads, modelHelper } = await server.ssrLoadModule('/src/bridge.ts');
+  const { default: Library } = await server.ssrLoadModule('/src/components/ModelLibrary.vue');
+  const render = () => renderToString(createSSRApp({ render: () => h(Library, { preview: false }) }));
+  const previous = globalThis.isTauri;
+  t.after(() => { if (previous === undefined) delete globalThis.isTauri; else globalThis.isTauri = previous; });
+  globalThis.isTauri = true;
+  let channel, fail;
+  fakeIpc(t, async (cmd, args) => {
+    assert.equal(cmd, 'model_hub_setup');
+    if (channel) return true;
+    channel = args.progress;
+    return new Promise((_, reject) => { fail = reject; });
+  });
+  const run = modelDownloads.setup();
+  await assert.rejects(modelDownloads.setup(), /already running/);
+  const event = { phase: 'download', receivedBytes: 1024, totalBytes: 4096 };
+  channel.onmessage(event);
+  assert.deepEqual(modelHelper.value, event);
+  const html = await render();
+  assert.match(html, /<progress[^>]*value="25"/);
+  assert.match(html, /aria-label="Download [^"]+" disabled/);
+  channel.onmessage({ phase: 'install' });
+  assert.deepEqual(modelHelper.value, { phase: 'install' });
+  assert.doesNotMatch(await render(), /<progress[^>]*value=/);
+  fail(new Error('disk full'));
+  await assert.rejects(run, /disk full/);
+  channel.onmessage(event);
+  assert.equal(modelHelper.value, null);
+  assert.equal(await modelDownloads.setup(), true);
 });
 
 test('a confirmed model selection survives helper setup, but never bypasses either consent', async t => {

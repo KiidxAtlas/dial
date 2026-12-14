@@ -109,10 +109,12 @@ impl Shell {
         start_streaming_job(&mut slot, "Local models", work);
         // Restore the caller's phase: a command that prepares then runs keeps its own phase.
         let prior = std::mem::replace(&mut self.status.phase, Phase::Setup);
+        let prior_activity = std::mem::take(&mut self.status.activity);
         self.composer.set_busy(true);
         let outcome = self.preparation_events(app, &mut slot);
         self.composer.set_busy(false);
         self.status.phase = prior;
+        self.status.activity = prior_activity;
         outcome
     }
 
@@ -125,7 +127,7 @@ impl Shell {
                 match job.receiver.try_recv() {
                     Ok(result) => {
                         self.transcript.settle_job_notices();
-                        result?;
+                        self.transcript.notice_merge(job.label, &result?);
                         return Ok(true);
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -323,8 +325,13 @@ impl Shell {
         let layout = app.layout.clone();
         let recipe_id = recipe_id.to_owned();
         self.wait_local_preparation(app, move |cancel, progress| {
-            crate::setup::deps::run::install_and_save(&layout, &recipe_id, &cancel, progress)?;
-            Ok(String::new())
+            let installed =
+                crate::setup::deps::run::install_and_save(&layout, &recipe_id, &cancel, progress)?;
+            Ok(format!(
+                "Installed {}: {}",
+                engine.label(),
+                installed.join(", ")
+            ))
         })
     }
 
@@ -376,7 +383,7 @@ impl Shell {
                 crate::setup::ensure_runtime_with(&layout, &cancel, &|line| {
                     progress.borrow_mut()(line)
                 })?;
-                Ok(String::new())
+                Ok("Local MLX runtime installed.".into())
             })? {
                 return Ok(false);
             }
@@ -407,6 +414,7 @@ impl Shell {
                         &cancel,
                         &|line| progress.borrow_mut()(line),
                     )?;
+                    progress.borrow_mut()("Checking inference support…");
                     let caps = crate::learn::worker::capabilities_controlled(&config, &cancel)?;
                     ensure!(
                         caps["inference"] == true,
@@ -414,7 +422,7 @@ impl Shell {
                         caps["reason"]
                     );
                     *prepared.lock().unwrap_or_else(|e| e.into_inner()) = Some(caps);
-                    Ok(String::new())
+                    Ok(format!("Local model ready: {}", config.model))
                 })? {
                     return Ok(false);
                 }

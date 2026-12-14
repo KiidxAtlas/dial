@@ -44,18 +44,56 @@ fn hook(event: &str, fail_closed: Option<bool>) -> HookConfig {
 }
 
 #[test]
+fn runtime_progress_forwards_counters_but_not_commands_or_private_locations() {
+    for counter in [
+        "Downloading: 12.0 MiB",
+        "Downloading: 50% (1.0 MiB of 2.0 MiB)",
+    ] {
+        assert_eq!(runtime_phase(counter), Some(counter));
+    }
+    assert_eq!(
+        runtime_phase("downloading https://private"),
+        Some("Downloading")
+    );
+    assert_eq!(
+        runtime_phase("Downloading: 1% (secret)"),
+        Some("Downloading")
+    );
+    assert_eq!(
+        runtime_phase("Downloading: 101% (5 B of 10 B)"),
+        Some("Downloading")
+    );
+    assert_eq!(runtime_phase("$ brew upgrade private"), Some("Installing"));
+    assert_eq!(runtime_phase("private output"), None);
+}
+
+#[test]
 fn runtime_update_refusals_are_coded_and_keep_their_message() {
     let (_home, _project, layout) = layout();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut cfg = Config::default();
     cfg.sandbox.allow_network = false;
     assert_eq!(
-        code_of(runtime_update(&layout, &cfg, &json!({"action":"check"}), &cancel).unwrap_err()),
+        code_of(
+            runtime_update(
+                &layout,
+                &cfg,
+                &json!({"action":"check"}),
+                &cancel,
+                &mut |_| {}
+            )
+            .unwrap_err()
+        ),
         ErrorCode::Refused
     );
     cfg.sandbox.allow_network = true;
     cfg.sandbox.mode = crate::config::types::SandboxMode::Off;
     for (params, code, message) in [
+        (
+            json!({"action":"apply", "id":"mlx-runtime", "receipt":"stale", "progress_id":0}),
+            ErrorCode::InvalidParams,
+            "Invalid runtime progress id",
+        ),
         // No receipt at all is a malformed confirmation.
         (
             json!({"action":"apply", "id":"mlx-runtime"}),
@@ -79,7 +117,7 @@ fn runtime_update_refusals_are_coded_and_keep_their_message() {
             "unknown external tool recipe",
         ),
     ] {
-        let error = runtime_update(&layout, &cfg, &params, &cancel).unwrap_err();
+        let error = runtime_update(&layout, &cfg, &params, &cancel, &mut |_| {}).unwrap_err();
         assert_eq!(error.to_string(), message, "{params}");
         assert_eq!(code_of(error), code, "{params}");
     }
@@ -129,7 +167,14 @@ fn runtime_check_observes_the_connection_cancel_token_before_probing() {
     cfg.sandbox.allow_network = true;
     cfg.sandbox.mode = crate::config::types::SandboxMode::Off;
     let cancel = std::sync::atomic::AtomicBool::new(true);
-    let error = runtime_update(&layout, &cfg, &json!({"action":"check"}), &cancel).unwrap_err();
+    let error = runtime_update(
+        &layout,
+        &cfg,
+        &json!({"action":"check"}),
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("cancelled"), "{error:#}");
 }
 

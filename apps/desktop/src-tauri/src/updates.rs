@@ -194,10 +194,13 @@ pub fn check_engine(program: &Path) -> EngineUpdateView {
 }
 
 /// Run `dial update` with the engine at `program`; returns the tail of its output.
-pub fn update_engine(program: &Path) -> Result<String, String> {
+pub fn update_engine(program: &Path, progress: Progress) -> Result<String, String> {
     let mut command = Command::new(program);
     command.arg("update");
-    finished(run_bounded(&mut command, UPDATE_TIMEOUT)?, "dial update")
+    finished(
+        run_install(&mut command, UPDATE_TIMEOUT, progress)?,
+        "dial update",
+    )
 }
 
 /// The shell command that installs the engine on this platform.
@@ -220,7 +223,7 @@ pub fn install_command(windows: bool) -> (&'static str, Vec<&'static str>) {
 }
 
 /// Reserve a fresh destination: never let the installer overwrite an existing binary or backup.
-pub fn install_engine(app_dir: &Path) -> Result<(PathBuf, String), String> {
+pub fn install_engine(app_dir: &Path, progress: Progress) -> Result<(PathBuf, String), String> {
     install_separate(app_dir, |directory| {
         let (program, args) = install_command(cfg!(windows));
         let mut command = Command::new(program);
@@ -230,7 +233,7 @@ pub fn install_engine(app_dir: &Path) -> Result<(PathBuf, String), String> {
             .env("DIAL_NO_MODIFY_PATH", "1")
             .env_remove("DIAL_ALLOW_UNSIGNED_INSTALL");
         finished(
-            run_bounded(&mut command, INSTALL_TIMEOUT)?,
+            run_install(&mut command, INSTALL_TIMEOUT, progress)?,
             "the Dial installer",
         )
     })
@@ -317,10 +320,162 @@ const MAX_CAPTURE_BYTES: u64 = 8 * 1024 * 1024;
 /// Run `command` without stdin, capturing both streams; killed after `timeout`. `Err` when it
 /// cannot be started, runs out of time or exceeds [`MAX_CAPTURE_BYTES`].
 pub fn run_bounded(command: &mut Command, timeout: Duration) -> Result<RunOutput, String> {
+    capture(command, timeout, |_, _| {})
+}
+
+/// Index complete lines in bounded capture. Pipe reads may split a UTF-8 character.
+#[derive(Default)]
+struct Lines {
+    start: usize,
+    scanned: usize,
+}
+
+impl Lines {
+    fn visit(&mut self, bytes: &[u8], mut report: impl FnMut(&str)) {
+        for end in self.scanned..bytes.len() {
+            if matches!(bytes[end], b'\r' | b'\n') {
+                if end > self.start {
+                    report(&String::from_utf8_lossy(&bytes[self.start..end]));
+                }
+                self.start = end + 1;
+            }
+        }
+        self.scanned = bytes.len();
+    }
+}
+
+/// Keep machine-readable stdout separate when a command reports progress on stderr.
+pub(crate) fn run_bounded_with_progress(
+    command: &mut Command,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str),
+) -> Result<RunOutput, String> {
+    let mut lines = Lines::default();
+    capture(command, timeout, |_, err| lines.visit(err, &mut on_line))
+}
+
+pub(crate) type Progress = Option<tauri::ipc::Channel<String>>;
+
+fn transfer_size(text: &str) -> bool {
+    text.split_once(' ').is_some_and(|(number, unit)| {
+        matches!(unit, "B" | "KiB" | "MiB" | "GiB" | "TiB" | "MB")
+            && number
+                .parse::<f64>()
+                .is_ok_and(|n| n.is_finite() && n >= 0.0)
+    })
+}
+
+fn transfer_counts(text: &str) -> bool {
+    text.split_once(" of ").is_some_and(|(done, total)| {
+        // Ollama prints the unit only once: `1 of 4 MB`.
+        (transfer_size(done) || (total.ends_with(" MB") && done.parse::<u64>().is_ok()))
+            && transfer_size(total)
+    })
+}
+
+fn percentage(text: &str) -> bool {
+    text.parse::<u8>().is_ok_and(|n| n <= 100)
+}
+
+fn download_detail(detail: &str) -> bool {
+    let Some((percent, counts)) = detail.split_once("% (") else {
+        return transfer_size(detail);
+    };
+    percentage(percent) && counts.strip_suffix(')').is_some_and(transfer_counts)
+}
+
+pub(crate) fn archive_counter(line: &str) -> bool {
+    line.strip_prefix("Downloading: ")
+        .is_some_and(download_detail)
+        || line
+            .strip_prefix("downloaded ")
+            .and_then(|s| s.strip_suffix(" MB"))
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
+/// Keep command arguments, paths, URLs and arbitrary package-manager output out of banners.
+pub(crate) fn install_status(line: &str) -> Option<String> {
+    let text = line.trim();
+    if archive_counter(text) {
+        return Some(text.to_owned());
+    }
+    if let Some((_, amount)) = text
+        .strip_prefix("pulling ")
+        .and_then(|s| s.split_once(": "))
+        && download_detail(amount)
+    {
+        return Some(format!("Pulling layer: {amount}"));
+    }
+    if transfer_size(text)
+        || text
+            .strip_suffix("%)")
+            .and_then(|s| s.split_once(" ("))
+            .is_some_and(|(counts, pct)| transfer_counts(counts) && percentage(pct))
+    {
+        return Some(format!("Downloading: {text}"));
+    }
+    if let Some((value, _)) = text.strip_prefix('[').and_then(|s| s.split_once("%]"))
+        && percentage(value.trim())
+    {
+        return Some(format!("Building runtime: {}%", value.trim()));
+    }
+    let lower = text.to_ascii_lowercase();
+    let phases = [
+        ("checking", "Checking installation…"),
+        ("configuring", "Configuring the build…"),
+        ("unpacking", "Unpacking…"),
+        ("downloading", "Downloading…"),
+        ("pulling", "Pulling model layers…"),
+        ("verifying", "Verifying download…"),
+        ("archive verified", "Archive verified. Unpacking…"),
+        ("installing", "Installing…"),
+        ("compiling", "Compiling…"),
+        ("building", "Building…"),
+        ("updating", "Updating…"),
+    ];
+    phases
+        .into_iter()
+        .find_map(|(prefix, label)| lower.starts_with(prefix).then(|| label.to_owned()))
+}
+
+/// Installers use both pipes. A closed view must not interrupt the child.
+pub(crate) fn run_install(
+    command: &mut Command,
+    timeout: Duration,
+    progress: Progress,
+) -> Result<RunOutput, String> {
+    let Some(channel) = progress else {
+        return run_bounded(command, timeout);
+    };
+    let (mut stdout, mut stderr) = (Lines::default(), Lines::default());
+    let mut last = String::new();
+    let mut report = |line: &str| {
+        if let Some(label) = install_status(line)
+            && label != last
+        {
+            last = label;
+            let _ = channel.send(last.clone());
+        }
+    };
+    capture(command, timeout, |out, err| {
+        stdout.visit(out, &mut report);
+        stderr.visit(err, &mut report);
+    })
+}
+
+fn capture(
+    command: &mut Command,
+    timeout: Duration,
+    observe: impl FnMut(&[u8], &[u8]),
+) -> Result<RunOutput, String> {
     let shown = format!("{:?}", command.get_program());
-    let output = crate::launcher::run_captured(command, timeout, MAX_CAPTURE_BYTES, |error| {
-        format!("could not start {shown}: {error}")
-    })?;
+    let output = crate::launcher::run_observed(
+        command,
+        timeout,
+        MAX_CAPTURE_BYTES,
+        |error| format!("could not start {shown}: {error}"),
+        observe,
+    )?;
     Ok(RunOutput {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

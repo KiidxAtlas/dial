@@ -1,15 +1,28 @@
+<script lang="ts">
+// Helper setup and download dispatch can outlive this settings page. A remounted
+// library must stay locked and resume polling when dispatch completes.
+import { ref } from 'vue';
+const pending = ref(false);
+const preparing = ref('');
+const setupMessage = ref('');
+const failedStart = ref<{ repo: string; bytes: number; file?: string; message: string } | null>(null);
+</script>
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onMounted, onBeforeUnmount, watch } from "vue";
 import { ask } from "../confirmation";
 import catalog from "../modelLibrary.json";
 import {
   downloadProgress,
+  installPercent,
   formatModelBytes as size,
 } from "../modelDownloadProgress";
 import { hubDownloadOptions, weightFit as fitFor } from "../hubSizes";
 import {
   engine,
   modelDownloads,
+  modelHelper,
+  runtimeSetup,
+  runtimeProgress,
   openExternal,
   showToast,
   snapshot,
@@ -21,7 +34,7 @@ import {
   type HubSort,
 } from "../bridge";
 import { MODEL_LIBRARY_SECTIONS, ui } from "../ui";
-import { discoverEmbeddingModels, embeddingCatalog, isOllamaModelListed, setupEmbeddingModel, type EmbeddingModel } from "../embeddingModels";
+import { embeddingSetup, discoverEmbeddingModels, embeddingCatalog, isOllamaModelListed, setupEmbeddingModel, type EmbeddingModel } from "../embeddingModels";
 import { readable } from "../engineTools";
 import { assignDecisionModel, assignListedRole, listDecisionModels, type DecisionModel } from "../roles";
 import { libraryRoleOffered, prepareLibraryRole } from "../roleInventory";
@@ -31,15 +44,11 @@ import AvailableModels from "./AvailableModels.vue";
 const props = defineProps<{ preview: boolean }>();
 const query = ref(""),
   format = ref("All"),
-  error = ref(""),
-  pending = ref(false);
+  error = ref("");
 const status = ref<DownloadStatus | null>(null);
 const pollError = ref("");
 const progress = computed(() =>
   pollError.value ? null : downloadProgress(status.value),
-);
-const failedStart = ref<{ repo: string; bytes: number; file?: string } | null>(
-  null,
 );
 const retry = computed(
   () =>
@@ -52,22 +61,31 @@ const retry = computed(
         }
       : null),
 );
-const settingUp = ref(false),
-  setupMessage = ref("");
+const settingUp = computed(() => !!modelHelper.value);
+const downloadBusy = computed(() => props.preview || pending.value || settingUp.value || !!status.value?.running);
+const helperMeter = computed(() => {
+  const event = modelHelper.value;
+  if (event?.phase !== 'download') return null;
+  const { receivedBytes, totalBytes } = event;
+  if (!totalBytes) return { percent: undefined, detail: `${size(receivedBytes)} received` };
+  const percent = Math.min(100, Math.floor(receivedBytes * 100 / totalBytes));
+  return { percent, detail: `${percent}% · ${size(receivedBytes)} of ${size(totalBytes)} received` };
+});
+const activity = ref<HTMLElement | null>(null);
+// Hub and quant actions can be several screens below the meter.
+watch(activity, panel => {
+  if (settingUp.value || preparing.value || status.value?.running) panel?.scrollIntoView({ block: 'nearest' });
+}, { flush: 'post' });
 async function setupDownloads() {
-  if (props.preview || settingUp.value) return;
-  settingUp.value = true;
-  setupMessage.value = "";
+  if (downloadBusy.value) return;
+  setupMessage.value = '';
   try {
-    if ((await modelDownloads.setup()) && mounted) {
-      setupMessage.value =
-        "Model downloads are ready. Choose a model to download.";
-      error.value = "";
+    if (await modelDownloads.setup()) {
+      setupMessage.value = 'Model downloads are ready. Choose a model to download.';
+      error.value = '';
     }
   } catch (e) {
-    if (mounted) setupMessage.value = String(e);
-  } finally {
-    settingUp.value = false;
+    setupMessage.value = `Model helper setup failed. Check your connection and disk space, then try again. ${readable(e)}`;
   }
 }
 const cached = ref<CachedModel[] | null>(null);
@@ -235,7 +253,7 @@ async function embeddingAction(key: string, run: (root: string, here: () => bool
   const root = embeddingRoot.value;
   const { sessionId, engineId } = snapshot.value ?? {};
   const here = () => mounted && embeddingRoot.value === root && roleSessionId.value === sessionId && roleEngineId.value === engineId;
-  if (!root || embeddingBusy.value) return;
+  if (!root || embeddingBusy.value || embeddingSetup.name) return;
   embeddingBusy.value = key;
   embeddingResult.value = "";
   embeddingError.value = "";
@@ -285,7 +303,7 @@ watch(imageTurnRunning, running => {
 });
 async function installImage(repo: string, cached = false) {
   const root = modelRoleRoot.value;
-  if (!root || pending.value || settingUp.value || status.value?.running || imageInstall.value) return;
+  if (!root || downloadBusy.value || runtimeSetup.value || imageInstall.value) return;
   imageInstallResult.value = '';
   error.value = '';
   imageInstall.value = { repo, root, ready: false, activating: false };
@@ -490,7 +508,9 @@ const openedOptions = computed(() =>
 );
 const repoBytes = computed(() => openedOptions.value.pick?.bytes ?? 0);
 async function downloadHub(repo: string, bytes: number, file?: string, install?: ImageInstall) {
-  if (pending.value || settingUp.value) return;
+  if (downloadBusy.value) return;
+  preparing.value = file || repo;
+  setupMessage.value = "";
   let started = false;
   pending.value = true;
   error.value = "";
@@ -509,18 +529,14 @@ async function downloadHub(repo: string, bytes: number, file?: string, install?:
       started = true;
       failedStart.value = null;
       status.value = next;
-      if (install && !next.running) {
-        finishImageDownload(install, next);
-        void loadCached();
-      }
+      if (!next.running && mounted) finishDownload(next);
     }
   } catch (e) {
-    failedStart.value = { repo, bytes, file };
-    error.value = String(e);
+    failedStart.value = { repo, bytes, file, message: readable(e) };
   } finally {
+    preparing.value = "";
     pending.value = false;
     if (install && !started && imageInstall.value === install) imageInstall.value = null;
-    if (mounted) void refresh();
   }
 }
 watch([hubFormat, hubSort], () => {
@@ -599,16 +615,18 @@ async function act(model?: (typeof catalog)[number]) {
     error.value = String(e);
   } finally {
     pending.value = false;
-    if (mounted) void refresh();
   }
 }
+watch(pending, busy => { if (!busy) void refresh(); });
 watch(status, (next, previous) => {
-  if (!next || next.running || !previous?.running) return;
+  if (next && !next.running && previous?.running) finishDownload(next);
+});
+function finishDownload(next: DownloadStatus) {
   void loadCached();
   if (imageInstall.value && !imageInstall.value.ready) finishImageDownload(imageInstall.value, next);
   inventoryRevision.value++;
   if (snapshot.value?.connection.state === "live") void engine.refreshModels();
-});
+}
 onMounted(() => {
   void refresh();
   void loadCached();
@@ -707,17 +725,24 @@ onBeforeUnmount(() => {
         Choose an on-device model for this session…
       </button>
     </template>
-    <template v-if="!decisions">
+    <template v-if="!decisions || pending || settingUp || status?.running">
     <p v-if="preview">
       Preview only. Open Desktop normally to download models.
     </p>
-    <p v-if="(pending || (images && settingUp)) && !status?.running" role="status">
-      Preparing your download, including any required local tools.
-    </p>
-    <aside v-if="status?.message && (!pending || status.running)">
+    <aside v-if="settingUp || preparing" ref="activity" role="status">
+      <strong v-if="preparing">{{ preparing }}</strong>
+      <p v-if="helperMeter">Downloading the model helper installer… {{ helperMeter.detail }}</p>
+      <p v-else-if="modelHelper?.phase === 'verify'">Verifying the model helper installer…</p>
+      <p v-else-if="modelHelper?.phase === 'install'">Installing private Python and the Hugging Face helper… This can take a few minutes.</p>
+      <p v-else-if="settingUp">Preparing the Hugging Face helper…</p>
+      <p v-else>Preparing your download…</p>
+      <progress :aria-label="settingUp ? 'Model helper setup' : 'Preparing model download'" :value="helperMeter?.percent" max="100" />
+    </aside>
+    <aside v-else-if="failedStart && !status?.running" role="alert">Could not start {{ failedStart.file || failedStart.repo }}. {{ failedStart.message }}</aside>
+    <aside v-else-if="status?.message" ref="activity">
       <strong>{{ status.repo }}</strong
       ><span v-if="status.file"> / {{ status.file }}</span>
-      <p role="status">{{ status.message }}</p>
+      <p role="status">{{ pending && status.running ? 'Cancelling download…' : status.completed && imagePicks.includes(status.repo) ? 'Download complete.' : status.message }}</p>
       <template v-if="status.running">
         <template v-if="progress">
           <progress
@@ -755,7 +780,7 @@ onBeforeUnmount(() => {
     <div
       v-if="
         !preview &&
-        (error || status?.retryable || settingUp || setupMessage)
+        !pending && (failedStart || status?.retryable || settingUp || setupMessage)
       "
     >
       <button
@@ -781,7 +806,7 @@ onBeforeUnmount(() => {
       <p v-if="!preview && !embeddingRoot" class="note">Open a project with a connected Dial engine to find, download, or select embedding models.</p>
       <h3>
         Available embedding models
-        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy" @click="loadEmbeddings(true)">Refresh</button>
+        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy || !!embeddingSetup.name" @click="loadEmbeddings(true)">Refresh</button>
       </h3>
       <aside v-if="embeddingError" role="alert">{{ embeddingError }}</aside>
       <p v-if="embeddingNotice" class="note">{{ embeddingNotice }}</p>
@@ -793,23 +818,26 @@ onBeforeUnmount(() => {
           <strong :title="model.model_id">{{ modelRowName(model) }}</strong>
           <p>{{ model.provider_label }}<template v-if="displayModelName(model.model_id) !== modelRowName(model)"> · {{ displayModelName(model.model_id) }}</template></p>
         </div>
-        <button class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy"
+        <button class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy || !!embeddingSetup.name"
           :aria-label="model.current ? 'Current embedding model' : `Use ${model.label} for embeddings`" @click="useEmbedding(model)">
           {{ model.current ? "In use" : "Use for embeddings" }}
         </button>
       </article>
       <h3>Suggested Ollama models</h3>
       <p class="note">Downloads through Ollama, setting it up if needed, then saves the default embedding model for all projects. A running chat picks up the change between turns.</p>
-      <p v-if="embeddingBusy && suggestedEmbeddings.some(m => m.name === embeddingBusy)" role="status">Setting up {{ embeddingBusy }}. Downloads can take a few minutes.</p>
+      <p v-if="embeddingSetup.name" role="status">
+        Setting up {{ embeddingSetup.name }}… {{ embeddingSetup.phase }}
+        <progress aria-label="Embedding model setup" :value="installPercent(embeddingSetup.phase)" max="100" />
+      </p>
       <aside v-if="embeddingResult" class="embedding-result" role="status">{{ embeddingResult }}</aside>
       <article v-for="model in suggestedEmbeddings" :key="model.name">
         <div>
           <strong>{{ model.name }}</strong>
           <p>{{ model.description }} · {{ model.dims }} dimensions · About {{ size(model.sizeMb * 1e6) }}</p>
         </div>
-        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy"
+        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy || !!embeddingSetup.name"
           :aria-label="`Download and use ${model.name}`" @click="downloadEmbedding(model.name)">
-          {{ embeddingBusy === model.name ? "Setting up…" : "Download & use" }}
+          {{ embeddingSetup.name === model.name || embeddingBusy === model.name ? "Setting up…" : "Download & use" }}
         </button>
       </article>
       <p v-if="!suggestedEmbeddings.length">{{ query.trim() ? "No suggested models match." : "All suggested models are already available." }}</p>
@@ -844,14 +872,19 @@ onBeforeUnmount(() => {
       <h3>Suggested image models</h3>
       <p class="note">Download a checkpoint any time. When your chat is idle, Dial checks it and sets it up for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
       <p v-if="!modelRoleRoot" class="note">Connect a project engine to download and use a local image generator.</p>
-      <p v-if="imageInstall?.ready" role="status">{{ imageTurnRunning && !imageInstall.activating ? 'Downloaded. Waiting for this turn to finish before setting up the image generator…' : 'Setting up and checking the downloaded image generator…' }}</p>
+      <p v-if="imageInstall?.ready && !runtimeSetup" role="status">{{ imageTurnRunning && !imageInstall.activating ? 'Downloaded. Waiting for this turn to finish before setting up the image generator…' : 'Setting up and checking the downloaded image generator…' }}</p>
+      <p v-if="runtimeSetup" role="status">
+        Setting up {{ runtimeSetup === 'sd-cpp' ? 'stable-diffusion.cpp' : runtimeSetup }}… {{ runtimeProgress }}
+        <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
+      </p>
+      <p v-else-if="imageInstall?.activating"><progress aria-label="Checking image model" /></p>
       <p v-if="imageInstallResult" role="status">{{ imageInstallResult }}</p>
       <article v-for="repo in suggestedImages" :key="repo">
         <div><strong>{{ repo }}</strong></div>
         <button v-if="!isCached(repo) || (status?.repo === repo && status.retryable)" class="btn btn-secondary"
-          :aria-label="`Download and use ${repo}`" :disabled="!modelRoleRoot || pending || settingUp || status?.running || !!imageInstall"
+          :aria-label="`Download and use ${repo}`" :disabled="!modelRoleRoot || downloadBusy || !!runtimeSetup || !!imageInstall"
           @click="installImage(repo)">Download &amp; use</button>
-        <button v-else-if="!imageInstallResult" class="btn btn-secondary" :disabled="!modelRoleRoot || pending || settingUp || status?.running || !!imageInstall"
+        <button v-else-if="!imageInstallResult" class="btn btn-secondary" :disabled="!modelRoleRoot || downloadBusy || !!runtimeSetup || !!imageInstall"
           @click="installImage(repo, true)">Set up &amp; use cached model</button>
         <p v-else>In your cache.</p>
       </article>
@@ -895,11 +928,11 @@ onBeforeUnmount(() => {
         <button
           class="btn btn-secondary"
           :aria-label="`Download ${m.name} (${m.format})`"
-          :disabled="preview || pending || status?.running"
+          :disabled="downloadBusy"
           @click="act(m)"
         >
           {{
-            status?.running && status.repo === m.repo
+            status?.running && status.repo === m.repo && !status.file
               ? "Downloading…"
               : suggestedCached(m)
                 ? "Update"
@@ -1036,11 +1069,11 @@ onBeforeUnmount(() => {
               v-if="pick"
               class="btn btn-primary"
               :aria-label="`Download ${m.id} ${pick.label}`"
-              :disabled="preview || pending || settingUp || status?.running"
+              :disabled="downloadBusy"
               @click="downloadHub(m.id, pick.bytes, pick.file)"
             >
               {{
-                status?.running && status.repo === m.id
+                status?.running && status.repo === m.id && (status.file ?? undefined) === pick.file
                   ? "Downloading…"
                   : isCached(m.id) &&
                       (!pick.file ||
@@ -1108,16 +1141,17 @@ onBeforeUnmount(() => {
               <button
                 v-else
                 class="btn btn-secondary"
-                :disabled="pending || status?.running"
+                :disabled="downloadBusy"
                 @click="downloadHub(m.id, f.size, f.path)"
               >
                 {{
-                  cached?.some(
-                    (r) =>
-                      r.repo === m.id && r.files.some((c) => c.path === f.path),
-                  )
-                    ? "Update"
-                    : "Download"
+                  status?.running && status.repo === m.id && status.file === f.path
+                    ? "Downloading…"
+                    : cached?.some(
+                        (r) => r.repo === m.id && r.files.some((c) => c.path === f.path),
+                      )
+                      ? "Update"
+                      : "Download"
                 }}
               </button>
             </div>
@@ -1136,11 +1170,11 @@ onBeforeUnmount(() => {
             >
             <button
               class="btn btn-secondary"
-              :disabled="pending || status?.running"
+              :disabled="downloadBusy"
               @click="downloadHub(m.id, repoBytes)"
             >
               {{
-                status?.running && status.repo === m.id
+                status?.running && status.repo === m.id && !status.file
                   ? "Downloading…"
                   : isCached(m.id)
                     ? "Update"

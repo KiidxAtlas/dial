@@ -132,6 +132,8 @@ impl SelectedEngine {
 
 struct Inner {
     capture_paused: bool,
+    /// Saved preference, distinct from a confirmed open microphone.
+    wake_enabled: bool,
     island: collab::island::Island,
     sessions: SessionHost,
     recents: Recents,
@@ -188,6 +190,7 @@ mod project_tests {
                 preview_views: EntryViews::default(),
                 last_ui_focus: None,
                 collab_chats: Default::default(),
+                wake_enabled: false,
             }),
             service_starts: Default::default(),
             source,
@@ -789,6 +792,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.can_send = false;
     }
     snapshot.loading_local_model = inner.sessions.tabs().active().loading_local_model();
+    snapshot.voice.wake_enabled = inner.wake_enabled;
     snapshot.local_load_failure = inner.sessions.tabs().active().local_load_failure().cloned();
     snapshot.can_send &= !inner.sessions.tabs().active().transitioning();
     let mut activity = inner.sessions.tabs().activity();
@@ -828,18 +832,22 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.collab_sessions.dedup();
         snapshot.collab_session_id.clone_from(&chats.session);
         snapshot.collab_chats = Some(chats.catalog().clone());
-        // Only reflect confirmed capture; never project Companion's voice controls or
-        // transcript into another chat, or treat the saved preference as a live mic.
-        snapshot.voice.companion_wake = inner.sessions.tabs().iter().find_map(|owner| {
+        // Share only live feedback, not the recorder's controls, queue or sent text.
+        if let Some(owner) = inner.sessions.tabs().iter().find(|owner| {
             let voice = &owner.model.voice;
-            (voice.wake_word && voice.listening && chats.matches(owner)).then_some(
-                if voice.wake_active {
-                    "active"
-                } else {
-                    "standby"
-                },
-            )
-        });
+            voice.wake_word && voice.listening && chats.matches(owner)
+        }) {
+            let voice = &owner.model.voice;
+            snapshot.voice.companion_wake = Some(if voice.wake_active {
+                "active"
+            } else {
+                "standby"
+            });
+            if owner.id != tab.id && voice.wake_active && !tab.model.voice.active() {
+                snapshot.voice.wake_preview = voice.wake_preview().map(str::to_owned);
+                snapshot.voice.level = voice.level;
+            }
+        }
         if chats.matches(tab) {
             snapshot.voice.spoken_replies = chats.spoken_replies();
             snapshot.title = chats.title().into();
@@ -1710,6 +1718,15 @@ fn cli_cwd(shared: &Shared) -> Option<PathBuf> {
         .or_else(|| shared.home.as_deref().map(PathBuf::from))
 }
 
+pub(crate) fn active_workspace(app: &AppHandle) -> Option<PathBuf> {
+    app.state::<Shared>().root().ok()
+}
+
+pub(crate) fn runtime_cli(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let shared = app.state::<Shared>();
+    Ok((engine_program(&shared)?, cli_cwd(&shared)))
+}
+
 pub(crate) fn main_only(webview: &tauri::Webview, what: &str) -> Result<(), String> {
     if webview.label() == "main" {
         Ok(())
@@ -1783,8 +1800,10 @@ async fn doctor_fix(
     id: String,
     apply: bool,
     workspace_root: Option<String>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<String, String> {
     main_only(&webview, "set up capabilities")?;
+    let progress = progress.map(|id| id.channel_on(webview));
     let cwd = if let Some(root) = workspace_root {
         let current = shared.root()?;
         if current != Path::new(&root) {
@@ -1796,7 +1815,7 @@ async fn doctor_fix(
     };
     let program = engine_program(&shared)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), &id, apply)
+        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), &id, apply, progress)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1804,6 +1823,7 @@ async fn doctor_fix(
 
 /// Scoped voice-only setup, shared by the main window and the current Companion widget.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn voice_setup(
     webview: tauri::Webview,
     shared: State<'_, Shared>,
@@ -1812,6 +1832,7 @@ async fn voice_setup(
     expect_session: Option<SessionScope>,
     kind: String,
     choice: Option<String>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<serde_json::Value, String> {
     let root = if let Some(generation) = generation {
         collab::web::owner(&webview, webview.app_handle(), generation)?
@@ -1824,12 +1845,24 @@ async fn voice_setup(
     };
     let program = engine_program(&shared)?;
     let home = shared.dial_home.clone();
+    let progress = progress.map(|id| id.channel_on(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let root = Path::new(&root);
         if !root.is_dir() {
             return Err("The voice setup workspace is no longer available".into());
         }
-        crate::engine_cli::voice_setup(&program, root, home.as_deref(), &kind, choice.as_deref())
+        crate::engine_cli::voice_setup(
+            &program,
+            root,
+            home.as_deref(),
+            &kind,
+            choice.as_deref(),
+            |event| {
+                if let Some(channel) = &progress {
+                    let _ = channel.send(event);
+                }
+            },
+        )
     })
     .await
     .map_err(|err| err.to_string())?
@@ -1871,12 +1904,13 @@ async fn list_microphones() -> Result<Microphones, String> {
 async fn runtime_setup(
     app: tauri::AppHandle,
     webview: tauri::Webview,
-    shared: State<'_, Shared>,
     runtime: String,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<bool, String> {
     main_only(&webview, "set up a local inference runtime")?;
-    let (program, cwd) = (engine_program(&shared)?, cli_cwd(&shared));
-    crate::model_library::runtime_setup_with(app, program, cwd, runtime).await
+    let progress = progress.map(|id| id.channel_on(webview));
+    let (program, cwd) = runtime_cli(&app)?;
+    crate::model_library::runtime_setup_with(app, program, cwd, runtime, progress).await
 }
 
 /// The stored accounts of an OAuth provider; `action` is `select` or `remove` with `key`.
@@ -2065,24 +2099,34 @@ async fn engine_update_check(
 /// Update the engine the way it was installed (`dial update`). Running engines keep the old
 /// version until they are reconnected; the UI decides when.
 #[tauri::command]
-async fn engine_update(shared: State<'_, Shared>) -> Result<String, String> {
+async fn engine_update(
+    shared: State<'_, Shared>,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<String, String> {
     let program = engine_program(&shared)?;
+    let progress = progress.map(|id| id.channel_on(webview));
     if launcher::is_bundled(&program) {
         return Err("The engine shipped inside Dial Desktop updates with the app. To run a newer engine now, choose Install Desktop copy.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || updates::update_engine(&program))
+    tauri::async_runtime::spawn_blocking(move || updates::update_engine(&program, progress))
         .await
         .map_err(|error| error.to_string())?
 }
 
 /// Install a separate signed release. Running engines only switch when reconnected.
 #[tauri::command]
-async fn engine_install(shared: State<'_, Shared>) -> Result<String, String> {
+async fn engine_install(
+    shared: State<'_, Shared>,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<String, String> {
     engine_program(&shared)?;
+    let progress = progress.map(|id| id.channel_on(webview));
     let directory = launcher::app_dir(shared.home.as_deref().map(Path::new))
         .ok_or("Could not locate the Desktop settings directory")?;
     let (engine, log) = tauri::async_runtime::spawn_blocking(move || {
-        updates::install_engine(&directory)
+        updates::install_engine(&directory, progress)
             .map(|(program, log)| (SelectedEngine::prepare(program), log))
     })
     .await
@@ -5143,6 +5187,7 @@ fn run_app(
                     preview_views: EntryViews::default(),
                     last_ui_focus: None,
                     collab_chats: Default::default(),
+                    wake_enabled: false,
                 }),
                 service_starts: Default::default(),
                 source,

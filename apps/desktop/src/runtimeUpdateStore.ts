@@ -39,6 +39,12 @@ export function runtimeState(scope: RuntimeScope | null): RuntimeState {
   return entry.state;
 }
 
+/** Only the current apply can consume this engine's last published counter. */
+export function runtimePhase(state: RuntimeState): string {
+  const progress = snapshot.value?.runtimeProgress;
+  return state.updating && progress && progress.id === state.progressId ? progress.phase : '';
+}
+
 export function runtimeHost(scope: RuntimeScope): RuntimeHost {
   const key = scopeKey(scope);
   const shown = () => scopeKey(shownScope()) === key;

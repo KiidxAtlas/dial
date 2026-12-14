@@ -1380,7 +1380,7 @@
             "params": { "oneOf": [
               { "type": "object", "properties": { "action": { "const": "check" } }, "required": ["action"], "additionalProperties": false },
               { "type": "object", "properties": { "action": { "const": "review" }, "id": { "type": "string" } }, "required": ["action", "id"], "additionalProperties": false },
-              { "type": "object", "properties": { "action": { "const": "apply" }, "id": { "type": "string" }, "receipt": { "type": "string", "minLength": 1 } }, "required": ["action", "id", "receipt"], "additionalProperties": false }
+              { "type": "object", "properties": { "action": { "const": "apply" }, "id": { "type": "string" }, "receipt": { "type": "string", "minLength": 1 }, "progress_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Opt into runtime_update_progress events. Use a fresh id for each install." } }, "required": ["action", "id", "receipt"], "additionalProperties": false }
             ] }
           }, "required": ["method", "params"], "additionalProperties": false
         },
@@ -5199,6 +5199,20 @@
             }
           },
           "required": ["event", "provider", "prompt_id", "message", "placeholder", "allow_empty"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Phase or transfer counters from a runtime_update apply that requested progress. A transfer reaching 100% does not mean installation or verification succeeded; await the result.",
+          "properties": {
+            "event": { "const": "runtime_update_progress" },
+            "seq": { "type": "integer", "minimum": 1 },
+            "session_id": { "type": "string" },
+            "request_id": { "type": ["string", "integer", "null"] },
+            "progress_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "message": { "type": "string" }
+          },
+          "required": ["event", "progress_id", "message"],
           "additionalProperties": false
         },
         {

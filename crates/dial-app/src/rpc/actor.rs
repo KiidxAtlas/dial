@@ -1409,6 +1409,9 @@ impl ActorRuntime<'_> {
                 self.agent.effective_config(),
                 params,
                 &self.flag,
+                &mut |event| {
+                    self.worker_out.emit(event);
+                },
             ),
             "training_status" => training::status(self.layout, self.config, params),
             "training_action" => {

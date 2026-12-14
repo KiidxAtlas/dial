@@ -5,6 +5,7 @@ import { computed, onMounted, ref } from "vue";
 import { ask } from "../confirmation";
 import { setupApi, showToast, snapshot, type Capability, type CliLink } from "../bridge";
 import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "../capabilitySetup";
+import { installPercent } from "../modelDownloadProgress";
 import { needsEngineInstall, updates } from "../updates";
 import { ui } from "../ui";
 import Icon from "./Icon.vue";
@@ -64,6 +65,11 @@ async function previewFix(key: string, items: Capability[]) {
   } finally {
     busy.value = "";
   }
+}
+function previewFixAgain() {
+  const key = open.value;
+  open.value = "";
+  return previewFix(key, chosen.value);
 }
 async function install() {
   if (locked.value || !plan.value) return;
@@ -223,19 +229,25 @@ onMounted(() => { void load(); void loadLink(); });
         <button class="btn btn-secondary" @click="load">Try again</button>
       </SRow>
       <SRow v-else-if="!report" label="Checking what is installed…" />
+      <section v-if="!open && capabilitySetup.installing" role="status" class="plan">
+        {{ capabilitySetup.progress }}
+        <progress :value="installPercent(capabilitySetup.progress)" max="100" aria-label="Capability setup" />
+      </section>
       <section v-if="open" class="plan" aria-label="Capability setup">
         <div class="plan-actions">
           <strong>{{ chosen.map((c) => c.name).join(', ') }}</strong>
           <button class="btn btn-secondary" :disabled="locked" @click="open = ''">Close review</button>
         </div>
         <p v-if="busy === 'preview'" role="status" class="s-desc">Checking what setup would do…</p>
-        <p v-if="busy === 'install'" role="status" class="s-desc">Setting up the selected capabilities and checking the result…</p>
+        <p v-if="busy === 'install'" role="status" class="s-desc">{{ capabilitySetup.progress || 'Checking setup…' }}</p>
+        <progress v-if="busy" :value="installPercent(capabilitySetup.progress)" max="100" aria-label="Capability setup" />
         <pre v-if="plan">{{ plan }}</pre>
         <div v-if="plan && busy !== 'install'" class="plan-actions">
           <span class="s-desc">Optional. Nothing installs until you confirm.</span>
           <button class="btn btn-primary" :disabled="locked" @click="install">{{ chosen.length > 1 ? `Install ${chosen.length} capabilities` : 'Install' }}</button>
         </div>
         <p v-if="planError" role="alert" class="s-error pre">{{ planError }}</p>
+        <button v-if="planError && !busy && !plan" class="btn btn-secondary" :disabled="locked" @click="previewFixAgain">Review and retry</button>
         <p v-if="notice" role="status" class="s-desc">{{ notice }}</p>
         <details v-if="log"><summary>Setup output</summary><pre>{{ log }}</pre></details>
       </section>

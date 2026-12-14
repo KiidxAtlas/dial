@@ -298,12 +298,38 @@ fn runtime_refusal(error: anyhow::Error) -> anyhow::Error {
     coded(code, error)
 }
 
+/// Installer output can contain commands, private paths and arbitrary subprocess text. Publish
+/// only phase names and bounded numeric archive counters, never a review receipt or raw log.
+fn runtime_phase(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if crate::setup::deps::run::is_archive_progress(line) {
+        return Some(line);
+    }
+    let lower = line.to_ascii_lowercase();
+    [
+        ("$ ", "Installing"),
+        ("provisioning ", "Installing"),
+        ("checking ", "Checking"),
+        ("rechecking ", "Checking"),
+        ("downloading", "Downloading"),
+        ("archive verified", "Archive verified"),
+        ("verifying ", "Verifying"),
+        ("installing ", "Installing"),
+        ("compiling ", "Compiling"),
+        ("building ", "Building"),
+        ("updating ", "Updating"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, phase)| lower.starts_with(prefix).then_some(phase))
+}
+
 /// Interactive runtime maintenance shares the terminal's ownership and revalidation checks.
 pub(super) fn runtime_update(
     layout: &Layout,
     config: &Config,
     params: &Value,
     cancel: &std::sync::atomic::AtomicBool,
+    emit: &mut dyn FnMut(Value),
 ) -> Result<Value> {
     use crate::setup::deps::{Env, updates};
     if config.sandbox.mode == crate::config::types::SandboxMode::Strict
@@ -342,8 +368,25 @@ pub(super) fn runtime_update(
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| invalid("Confirm a reviewed update first"))?;
-            let detail = updates::update_reviewed(id, &env, Some(receipt), cancel, &mut |_| {})
-                .map_err(runtime_refusal)?;
+            let progress_id = params
+                .get("progress_id")
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+                        .ok_or_else(|| invalid("Invalid runtime progress id"))
+                })
+                .transpose()?;
+            let mut last = String::new();
+            let detail = updates::update_reviewed(id, &env, Some(receipt), cancel, &mut |line| {
+                if let Some(progress_id) = progress_id
+                    && let Some(message) = runtime_phase(line)
+                    && message != last
+                {
+                    emit(json!({"event":"runtime_update_progress", "progress_id":progress_id, "message":message}));
+                    message.clone_into(&mut last);
+                }
+            }).map_err(runtime_refusal)?;
             Ok(json!({"detail": detail}))
         }
         _ => Err(invalid("Choose check, review or apply")),
@@ -359,7 +402,7 @@ pub(super) fn doctor(layout: &Layout, config: Option<&Config>, params: &Value) -
         Some(Value::Bool(flag)) => *flag,
         Some(_) => return Err(invalid("doctor params.all must be a boolean")),
     };
-    let env = crate::setup::deps::Env::current(&layout.user_dir);
+    let env = crate::setup::deps::Env::for_layout(layout);
     let rows = crate::setup::deps::report(&env);
     let mut capabilities = Vec::new();
     let mut missing = 0usize;

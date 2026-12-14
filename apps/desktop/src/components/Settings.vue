@@ -270,8 +270,10 @@ const THEMES: { value: Theme; label: string }[] = [
 const attention = computed(() => {
   const out: { id: PageId; icon: IconName; title: string; detail: string }[] = [];
   const c = props.snap.connection;
-  if (updates.app) out.push({ id: "updates", icon: "download", title: `Dial ${updates.app.version} is available`, detail: "Install the new version of the app." });
-  if (engineUpdateAvailable()) out.push({ id: "updates", icon: "download", title: "A newer Dial engine is available", detail: "Update the engine this app runs." });
+  if (updates.app) out.push({ id: "updates", icon: "download",
+    title: `Dial ${updates.app.version} ${updates.appInstalled ? 'is installed' : 'is available'}`,
+    detail: updates.appStatus || (updates.appInstalled ? "Restart to finish." : "Install the new version of the app.") });
+  if (engineUpdateAvailable()) out.push({ id: "updates", icon: "download", title: "A newer Dial engine is available", detail: updates.engineProgress || updates.engineError || "Update the engine this app runs." });
   if (c.state === "failed" || c.state === "ended") out.push({ id: "updates", icon: "refresh", title: "The Dial engine isn't running", detail: "See which engine Desktop runs and what went wrong at startup." });
   if (project.value && c.state === "live" && !(project.value.model?.modelId || c.model)) out.push({ id: "providers", icon: "globe", title: "No model is set up", detail: "Sign in to a provider or add an API key." });
   return out;
@@ -538,7 +540,7 @@ async function restartEngine() {
           </SGroup>
         </RolesPresets>
         <LoraTraining v-else-if="project && current === 'training'" :key="JSON.stringify([project.workspace.root, project.sessionId, project.connection.state])" :snap="project" @library="go('library')" @settings="go('learning')" />
-        <ProjectTools v-else-if="project && PROJECT_TABS.some((t) => t.id === current)" :key="current" :which="current as ProjectTab" :snap="project" @providers="go('providers')" />
+        <ProjectTools v-else-if="project && PROJECT_TABS.some((t) => t.id === current)" :key="`${current}:${project.workspace.root}`" :which="current as ProjectTab" :snap="project" @providers="go('providers')" />
         <div v-else-if="current === 'library' || (project && current === 'images')" class="s-page own">
           <ModelLibrary v-if="current === 'library'" :preview="snap.connection.state === 'preview'" />
           <ImageSettings v-else-if="project" :snap="project" />

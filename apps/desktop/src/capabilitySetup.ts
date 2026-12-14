@@ -7,6 +7,7 @@ export const capabilitySetup = reactive({
   loading: false,
   error: "",
   installing: "",
+  progress: "",
 });
 
 let pending: Promise<DoctorReport | null> | null = null;
@@ -46,20 +47,27 @@ export async function installCapabilities(items: readonly Capability[], { reappl
   const logs: string[] = [];
   let error = "", notice = "";
   try {
-    for (const item of items) {
+    for (const [index, item] of items.entries()) {
       try {
         if (!reapply && capabilitySetup.report?.capabilities.some((row) => row.id === item.id && row.installed)) continue;
-        logs.push(await setupApi.fix(item.id, true, workspaceRoot));
+        capabilitySetup.installing = item.id;
+        const label = items.length > 1 ? `${index + 1} of ${items.length} · ${item.name}` : item.name;
+        capabilitySetup.progress = `Setting up ${label}…`;
+        logs.push(await setupApi.fix(item.id, true, workspaceRoot, line => {
+          capabilitySetup.progress = `${label} · ${line}`;
+        }));
       } catch (cause) {
         error = `Could not set up ${item.name}: ${String(cause)}`;
         break;
       }
     }
     if (logs.length && destination?.workspace && destination.connection.state === "live") {
+      capabilitySetup.progress = "Applying settings…";
       const applied = await applySettingsChange({ ...destination, workspace: destination.workspace });
       if (applied === "unconfirmed") notice = "Setup was saved, but Dial couldn't confirm reloading this chat's settings.";
       if (applied === "queued") notice = "This chat will reload settings when its current turn ends.";
     }
+    capabilitySetup.progress = "Checking installed capabilities…";
     const report = await checkCapabilities(true);
     if (!error && !report) error = `Setup ran, but Dial couldn't verify it: ${capabilitySetup.error}`;
     if (!error && report) {
@@ -70,5 +78,6 @@ export async function installCapabilities(items: readonly Capability[], { reappl
     return { log: logs.join("\n\n"), error, notice };
   } finally {
     capabilitySetup.installing = "";
+    capabilitySetup.progress = "";
   }
 }

@@ -532,6 +532,7 @@ onBeforeUnmount(() => {
           <span v-else-if="reconnectRefused" class="disconnect-detail" :title="reconnectRefused">Not reconnected automatically: {{ reconnectRefused }}</span>
           <span v-if="disconnect.hint" class="disconnect-hint">{{ disconnect.hint }}</span>
           <span v-if="disconnect.detail" class="disconnect-detail" :title="disconnect.detail">{{ disconnect.detail }}</span>
+          <span v-if="updates.engineProgress" class="disconnect-detail" role="status">{{ updates.engineProgress }}</span>
         </span>
         <button
           v-if="needsEngineInstall(disconnect.problem)"

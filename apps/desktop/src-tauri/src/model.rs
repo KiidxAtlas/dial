@@ -608,6 +608,10 @@ pub struct Model {
     pub session_review: Option<Value>,
     /// Latest telemetry for the active inference request, never conversation history.
     pub model_progress: Option<ModelProgress>,
+    /// Latest safe phase from this engine's single extension job.
+    pub extension_progress: Option<ExtensionProgress>,
+    /// Scoped by the caller's per-apply identifier, not retained in transcript history.
+    pub runtime_progress: Option<RuntimeProgress>,
     /// Merged telemetry from the latest turn/step (decode tok/s, prompt cache hits), retained
     /// briefly after `model_progress` clears so local users can see speed and cache efficiency.
     pub last_inference: Option<ModelProgress>,
@@ -618,6 +622,44 @@ pub struct Model {
     pub rename_session_supported: bool,
     /// Budgeted recent records from saved conversations, drained by the preview cache.
     pub read_sessions: Vec<(String, Vec<Value>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RuntimeProgress {
+    id: u64,
+    phase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExtensionProgress {
+    revision: u64,
+    phase: String,
+}
+
+impl ExtensionProgress {
+    // Extension logs include commands, paths and arbitrary subprocess output. Only publish
+    // known phases and validated download counters from the managed runtime installer.
+    fn next(previous: Option<&Self>, line: &str) -> Option<Self> {
+        let phase = match line {
+            "archive verified (sha256 ok)" => "Unpacking runtime…",
+            "Verifying archive checksum…" => "Verifying runtime…",
+            _ if line.starts_with("Archive verified (SHA-256).") => "Unpacking runtime…",
+            "checking that it works" => "Checking runtime…",
+            "starting the server to check it (first run downloads packages)" => "Checking server…",
+            "Key accepted and saved." => "Loading server settings…",
+            _ if line.contains("is not on PATH; installing Dial's managed") => {
+                "Installing runtime…"
+            }
+            _ if line.starts_with("downloading ") => "Downloading runtime…",
+            _ if line.starts_with("health check passed with ") => "Saving server…",
+            _ if crate::updates::archive_counter(line) => line,
+            _ => return None,
+        };
+        Some(Self {
+            revision: previous.map_or(1, |p| p.revision.wrapping_add(1)),
+            phase: phase.to_owned(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
@@ -1931,6 +1973,23 @@ impl Model {
                 self.connection = Some(Connection::Ended);
             }
             Message::Event(event) => match event.kind.as_str() {
+                "runtime_update_progress" => {
+                    if let Some(id) = event.body["progress_id"].as_u64()
+                        && let Some(phase) = event.body["message"]
+                            .as_str()
+                            .and_then(crate::updates::install_status)
+                    {
+                        self.runtime_progress = Some(RuntimeProgress { id, phase });
+                    }
+                }
+                "extension_progress" => {
+                    if let Some(line) = event.body["message"].as_str()
+                        && let Some(next) =
+                            ExtensionProgress::next(self.extension_progress.as_ref(), line)
+                    {
+                        self.extension_progress = Some(next);
+                    }
+                }
                 "turn_files"
                     if event.body["session_id"]
                         .as_str()

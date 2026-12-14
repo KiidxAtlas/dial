@@ -287,6 +287,7 @@ export const RPC_EVENTS = [
   "auth_progress",
   "auth_prompt",
   "extension_progress",
+  "runtime_update_progress",
   "side_state",
   "collaboration_state",
   "collaboration_turn",

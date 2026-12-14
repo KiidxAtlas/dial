@@ -1,6 +1,7 @@
 // Video and audio attachments reach the model through local tools: FFmpeg pulls frames and audio
 // clips, whisper.cpp turns speech into text. The composer says which are missing and sets them up.
 import { isTauri } from "@tauri-apps/api/core";
+import { ref } from "vue";
 import { showToast, type DoctorReport } from "./bridge";
 import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "./capabilitySetup";
 import { ui } from "./ui";
@@ -31,10 +32,10 @@ export function loadMediaTools() {
   if (isTauri()) return checkCapabilities();
 }
 
-let reviewing = false;
+export const reviewingMedia = ref(false);
 /** Review all missing steps for this feature at once; keep sending without setup available. */
 export async function installMediaTools(tools: readonly MediaTool[]) {
-  if (reviewing || capabilitySetup.installing || !tools.length) return;
+  if (reviewingMedia.value || capabilitySetup.installing || !tools.length) return;
   const items = tools.flatMap((tool) => capabilitySetup.report?.capabilities.find((row) => row.id === tool.id && !row.installed) ?? []);
   if (!items.length) return;
   if (items.some((item) => item.setupBlocker)) {
@@ -42,7 +43,7 @@ export async function installMediaTools(tools: readonly MediaTool[]) {
     ui.settingsOpen = true;
     return;
   }
-  reviewing = true;
+  reviewingMedia.value = true;
   try {
     const plan = await reviewCapabilities(items);
     const { ask } = await import("./confirmation");
@@ -52,6 +53,6 @@ export async function installMediaTools(tools: readonly MediaTool[]) {
   } catch (e) {
     showToast(`Couldn't set up recording support: ${String(e)}`);
   } finally {
-    reviewing = false;
+    reviewingMedia.value = false;
   }
 }

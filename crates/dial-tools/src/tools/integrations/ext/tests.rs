@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn implicit_installs_emit_only_safe_tool_progress() {
+    let events = std::sync::Mutex::new(Vec::new());
+    let emit = |event| events.lock().unwrap().push(event);
+    let progress = InstallProgress {
+        name: "dap_go",
+        emit: &emit,
+    };
+    let mut line = progress.lines("dlv");
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "a lookup is not an install"
+    );
+    line("== Delve");
+    for private in [
+        "$ npm install --token=secret",
+        "downloading https://private/secret",
+        "Downloading: 50% (5 B of 10 B)\nsecret",
+        "Downloading: 1.0 MiB /private/path",
+        "Downloading: 101% (5 B of 10 B)",
+        "ok: /private/path",
+    ] {
+        line(private);
+    }
+    let counters = ["Downloading: 50% (5 B of 10 B)", "Downloading: 1.5 MiB"];
+    for counter in counters {
+        line(counter);
+    }
+    let events = events.lock().unwrap();
+    assert_eq!(events.len(), 1 + counters.len());
+    assert!(events.iter().all(|event| event.kind == "progress"
+        && event.name == "dap_go"
+        && event.artifact.is_none()));
+    assert!(events[0].text.contains("dlv"));
+    for (event, counter) in events[1..].iter().zip(counters) {
+        assert!(event.text.contains(counter));
+    }
+}
+
+#[test]
 fn notebook_is_registered_only_when_listed_as_integration() {
     let mut config = Config {
         integrations: vec!["notebook".into()],

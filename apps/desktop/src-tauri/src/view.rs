@@ -937,6 +937,8 @@ pub struct Snapshot {
     pub turn_started_at_ms: Option<u64>,
     pub waiting_for_background: bool,
     pub model_progress: Option<crate::model::ModelProgress>,
+    pub extension_progress: Option<crate::model::ExtensionProgress>,
+    pub runtime_progress: Option<crate::model::RuntimeProgress>,
     pub last_inference: Option<crate::model::ModelProgress>,
     pub loading_local_model: Option<String>,
     pub local_load_failure: Option<crate::tabs::LocalLoadFailure>,
@@ -977,6 +979,7 @@ pub struct VoiceView {
     /// or a reply.
     pub listening: bool,
     pub wake_word: bool,
+    pub wake_enabled: bool,
     pub wake_active: bool,
     pub wake_preview: Option<String>,
     pub companion_wake: Option<&'static str>,
@@ -1149,6 +1152,8 @@ impl Snapshot {
             turn_started_at_ms: conversation.turn_started_at_ms(),
             waiting_for_background: conversation.waiting_for_background(),
             model_progress: model.model_progress,
+            extension_progress: model.extension_progress.clone(),
+            runtime_progress: model.runtime_progress.clone(),
             last_inference: model.last_inference,
             loading_local_model: None,
             local_load_failure: None,
@@ -1189,6 +1194,7 @@ impl Snapshot {
                 reading: model.voice.reading,
                 listening: model.voice.listening,
                 wake_word: model.voice.wake_word,
+                wake_enabled: false,
                 wake_active: model.voice.wake_active,
                 wake_preview: model.voice.wake_preview().map(str::to_owned),
                 companion_wake: None,
@@ -1470,6 +1476,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         turn_started_at_ms,
         waiting_for_background,
         model_progress,
+        extension_progress,
+        runtime_progress,
         last_inference,
         loading_local_model,
         local_load_failure,
@@ -1520,6 +1528,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(turn_started_at_ms, "turnStartedAtMs");
     field!(waiting_for_background, "waitingForBackground");
     field!(model_progress, "modelProgress");
+    field!(extension_progress, "extensionProgress");
+    field!(runtime_progress, "runtimeProgress");
     field!(last_inference, "lastInference");
     field!(loading_local_model, "loadingLocalModel");
     field!(local_load_failure, "localLoadFailure");

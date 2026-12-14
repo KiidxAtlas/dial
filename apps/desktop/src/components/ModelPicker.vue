@@ -3,7 +3,7 @@
 // how hard the model thinks. The choice applies to this session.
 import { computed, nextTick, ref, toRef, useId, watch } from "vue";
 import type { LocalModelRemoval, ModelOption, OpenSnapshot } from "../types";
-import { engine, models, settings, settingsPage, showToast } from "../bridge";
+import { engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, showToast } from "../bridge";
 import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
 import { buildPickerGroups, isOnDeviceModel, pickerProviders, usableModels } from "../modelPicker";
@@ -496,7 +496,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             </div>
           </template>
         </div>
-        <p v-if="changingEngine" class="empty" role="status">{{ settingUpEngineLabel ? `Downloading & setting up ${settingUpEngineLabel}…` : 'Preparing the engine choice…' }}</p>
+        <p v-if="changingEngine || runtimeSetup" class="empty" role="status">{{ runtimeSetup ? `Setting up ${settingUpEngineLabel || engineName(runtimeSetup)}… ${runtimeProgress}` : 'Preparing the engine choice…' }}</p>
         <div v-if="snap && !role && onDeviceOnly && cleanedModels.some((m) => m.local)" class="model-details">
           <p v-if="!details">Choose a model above to load it, or get more from the model library.</p>
           <template v-else>

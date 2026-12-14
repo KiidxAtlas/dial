@@ -758,6 +758,7 @@ function resizeByKey(event: KeyboardEvent) {
       <!-- With the conversation showing, its banner carries the engine error and its buttons;
            here they are only offered while settings cover that banner. -->
       <template v-if="ui.settingsOpen">
+        <span v-if="snap.connection.state === 'failed' && updates.engineProgress" role="status">{{ updates.engineProgress }}</span>
         <button
           v-if="snap.connection.state === 'failed' && needsEngineInstall(snap.connection.problem)"
           class="btn btn-primary retry"

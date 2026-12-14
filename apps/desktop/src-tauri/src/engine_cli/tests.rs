@@ -16,7 +16,16 @@ echo '{"ready":true,"options":[]}'
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let setup = |kind| voice_setup(&program, dir.path(), None, kind, Some("mlx-whisper"));
+    let setup = |kind| {
+        voice_setup(
+            &program,
+            dir.path(),
+            None,
+            kind,
+            Some("mlx-whisper"),
+            |_| panic!(),
+        )
+    };
     assert_eq!(setup("microphone").unwrap()["ready"], true);
     assert_eq!(setup("speaker").unwrap_err(), "Unknown voice setup choice");
 }
@@ -35,6 +44,11 @@ if [ "$*" != 'doctor --fix desktop-voice-speaker:piper:mei --yes' ]; then
   echo 'unexpected voice setup arguments' >&2
   exit 2
 fi
+echo 'downloaded 1 of 2 MB' >&2
+echo 'Downloading the Piper voice: Mei' >&2
+echo 'downloaded 15 of 60 MB' >&2
+echo 'downloaded 0 of 0 MB' >&2
+echo 'Verifying the Piper voice' >&2
 printf '%s\n' '{"ready":false,"options":[],"error":"Could not download the Piper voice. Check your internet connection and try again."}'
 echo 'diagnostic details' >&2
 exit 1
@@ -43,16 +57,25 @@ exit 1
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
 
+    let mut events = Vec::new();
     assert_eq!(
         voice_setup(
             &program,
             dir.path(),
             Some(dir.path()),
             "speaker",
-            Some("piper:mei")
+            Some("piper:mei"),
+            |event| events.push(event),
         )
         .unwrap_err(),
         "Could not download the Piper voice. Check your internet connection and try again."
+    );
+    assert_eq!(
+        events,
+        [
+            serde_json::json!({"done":15,"total":60}),
+            serde_json::Value::Null
+        ]
     );
 }
 
@@ -107,7 +130,7 @@ fn ids_cannot_smuggle_flags_or_shell_text() {
     for bad in ["", "--yes", "a b", "a;b", "$(x)", "a/b"] {
         assert!(!valid_id(bad), "{bad}");
     }
-    assert!(doctor_fix(Path::new("/nonexistent/dial"), None, "--yes", true).is_err());
+    assert!(doctor_fix(Path::new("/nonexistent/dial"), None, "--yes", true, None).is_err());
 }
 
 #[test]

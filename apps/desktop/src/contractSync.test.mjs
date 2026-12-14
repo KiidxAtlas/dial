@@ -78,7 +78,7 @@ function invokedCommands(text, bridge) {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.arguments.length) {
       const name = node.expression.text;
       const target = node.arguments[0];
-      if (name === 'invoke' || (bridge && name === 'call')) {
+      if (name === 'invoke' || (bridge && (name === 'call' || name === 'withProgress'))) {
         if (ts.isStringLiteral(target)) names.push(target.text);
         else if (!(bridge && name === 'invoke' && ts.isIdentifier(target) && target.text === 'command')) {
           let owner = node.parent;
@@ -115,8 +115,10 @@ function vueSources(text, filename) {
 
 test('the IPC extractor covers typed, wrapped and union-dispatched calls', () => {
   assert.deepEqual(invokedCommands(`invoke<{reply: import("./types").Reply; code: number}>("search");
-    call("stop", args); function send(action: 'start' | 'cancel') { invoke(action, args); }`, true),
-  ['search', 'stop', 'start', 'cancel']);
+    call("stop", args); withProgress<string>("engine_update", {}, report);
+    function send(action: 'start' | 'cancel') { invoke(action, args); }`, true),
+  ['search', 'stop', 'engine_update', 'start', 'cancel']);
+  assert.throws(() => invokedCommands('withProgress(target, {}, report)', true), /Cannot resolve/);
   assert.throws(() => invokedCommands('invoke(target)', false), /Cannot resolve/);
   const sources = vueSources(`<template><button @click="invoke('stop')">invoke('text_only')</button></template>`, 'Fixture.vue');
   assert.deepEqual(sources.flatMap(source => invokedCommands(source, false)), ['stop']);

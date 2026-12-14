@@ -32,10 +32,12 @@ export interface RuntimeBatch {
 export interface RuntimeState {
   rows: RuntimeRow[] | null;
   checking: boolean;
-  /** The id under review, or `all`. */
+  /** The id under review, including revalidation before a batch install. */
   reviewing: string;
   /** The id being installed. */
   updating: string;
+  /** Correlates snapshot events with this apply, including across retries and tab changes. */
+  progressId: number | null;
   /** Reviewed plans waiting for the user's confirmation. Cleared by a scope change or an engine restart. */
   pending: RuntimePlan[] | null;
   /** A confirmed Update all, retained when its originating scope becomes unavailable. */
@@ -50,8 +52,10 @@ export interface RuntimeState {
   visit: number;
 }
 
+let nextProgressId = Date.now();
+
 export function newRuntimeState(): RuntimeState {
-  return { rows: null, checking: false, reviewing: '', updating: '', pending: null, batch: null, updated: [], error: '', notice: '', engine: 0, visit: 0 };
+  return { rows: null, checking: false, reviewing: '', updating: '', progressId: null, pending: null, batch: null, updated: [], error: '', notice: '', engine: 0, visit: 0 };
 }
 
 /** How one scope reaches its engine. */
@@ -106,10 +110,16 @@ function setRow(s: RuntimeState, id: string, next: Partial<RuntimeRow>) {
 /** The scope's engine stopped or restarted: its receipts are gone and it loads updated runtimes on start. */
 export function engineStopped(s: RuntimeState) {
   s.engine += 1;
+  s.progressId = null;
   s.pending = null; s.updated = [];
 }
 
 export async function checkRuntimes(s: RuntimeState, host: RuntimeHost) {
+  if (runtimeBusy(s)) return;
+  await refreshRows(s, host);
+}
+
+async function refreshRows(s: RuntimeState, host: RuntimeHost) {
   if (!host.checkReady() || s.checking) return;
   s.checking = true; s.error = '';
   const engine = s.engine;
@@ -117,7 +127,10 @@ export async function checkRuntimes(s: RuntimeState, host: RuntimeHost) {
     const { rows } = await host.call<{ rows: RuntimeRow[] }>({ action: 'check' });
     if (s.engine === engine) s.rows = rows;
   } catch (e) {
-    if (s.engine === engine && !scopeChanged(e)) s.error = host.explain(e);
+    if (s.engine === engine && !scopeChanged(e)) {
+      s.rows = null; // A failed check cannot certify the previous results as current.
+      s.error = host.explain(e);
+    }
   } finally {
     s.checking = false;
   }
@@ -125,14 +138,14 @@ export async function checkRuntimes(s: RuntimeState, host: RuntimeHost) {
 
 /** Check again after a review or confirm without losing what that step reported. */
 async function recheck(s: RuntimeState, host: RuntimeHost, failures: string[]) {
-  await checkRuntimes(s, host);
+  s.reviewing = ''; s.updating = '';
+  await refreshRows(s, host);
   if (failures.length) s.error = [...failures, s.error].filter(Boolean).join('\n');
 }
 
 /** Review each runtime and collect the plans. Nothing is installed here; the plans wait for confirmRuntimes(). */
 export async function reviewRuntimes(s: RuntimeState, host: RuntimeHost, ids: string[]) {
   if (!host.ready() || runtimeBusy(s) || s.batch || !ids.length) return;
-  s.reviewing = ids.length === 1 ? ids[0] : 'all';
   s.error = ''; s.notice = ''; s.pending = null;
   const { engine, visit } = s;
   const current = () => s.engine === engine && s.visit === visit && host.ready();
@@ -141,6 +154,7 @@ export async function reviewRuntimes(s: RuntimeState, host: RuntimeHost, ids: st
   try {
     for (const id of ids) {
       if (!current()) return;
+      s.reviewing = id;
       try {
         const { detail, receipt } = await host.call<Review>({ action: 'review', id });
         if (!current()) return;
@@ -198,12 +212,14 @@ async function runApproved(s: RuntimeState, host: RuntimeHost, queue: RuntimePla
     while (queue.length) {
       if (!current()) break;
       const plan = queue[0];
-      s.updating = plan.id;
+      s.updating = '';
+      s.reviewing = '';
       let sentApply = false;
       try {
         let receipt = firstReceipt;
         firstReceipt = null;
         if (!receipt) {
+          s.reviewing = plan.id;
           const fresh = await host.call<Review>({ action: 'review', id: plan.id });
           if (!current()) break;
           if (!fresh.receipt) {
@@ -220,8 +236,11 @@ async function runApproved(s: RuntimeState, host: RuntimeHost, queue: RuntimePla
           }
           receipt = fresh.receipt;
         }
+        s.reviewing = '';
+        s.updating = plan.id;
         sentApply = true;
-        const result = await host.call<{ detail: string }>({ action: 'apply', id: plan.id, receipt });
+        s.progressId = ++nextProgressId;
+        const result = await host.call<{ detail: string }>({ action: 'apply', id: plan.id, receipt, progress_id: s.progressId });
         setRow(s, plan.id, { status: 'Current', detail: appliedDetail(plan.id, result.detail) });
         batch?.completed.push(plan.id);
         if (s.engine === engine && !s.updated.includes(plan.id)) s.updated.push(plan.id);
@@ -249,6 +268,8 @@ async function runApproved(s: RuntimeState, host: RuntimeHost, queue: RuntimePla
     }
   } finally {
     s.updating = '';
+    s.progressId = null;
+    s.reviewing = '';
   }
 }
 
