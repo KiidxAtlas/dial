@@ -22,6 +22,56 @@ after(async () => {
   finally { await server?.close(); }
 });
 
+async function boards(page, empty = false) {
+  page.setDefaultTimeout(6000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.locator('.topbar').waitFor();
+  await page.evaluate(async blank => {
+    if (blank) window.__preview.boardFiles = {};
+    (await import('/src/workspace.ts')).showPanel('boards');
+  }, empty);
+  await page.getByRole('option', { name: /Demo sensor/ }).click();
+  await page.getByRole('tab', { name: 'Code' }).click();
+  return page.getByRole('region', { name: 'Firmware project' });
+}
+
+test(`${browserName}: boards starter saves edits and requires explicit upload`, async () => {
+  const page = await browser.newPage();
+  try {
+    const project = await boards(page, true);
+    await project.locator('select').selectOption({ index: 8 });
+    await project.getByText('Create project').click();
+    const editor = project.getByLabel('Edit src/main.cpp');
+    assert.match(await editor.inputValue(), /Serial.begin\(115200\)/);
+    assert.match(await page.evaluate(() => window.__preview.boardFiles['platformio.ini']), /board = pico\n/);
+    await editor.fill('void setup() {}\nvoid loop() {}');
+    await project.getByText('Upload to board').click();
+    await project.locator('.review').getByText(/usbmodem-demo/).first().waitFor();
+    await project.getByText('Cancel', { exact: true }).click();
+    assert.equal(await page.evaluate(() => window.__preview.jobId), undefined);
+    await project.getByText('Upload to board').click();
+    await project.getByText('Confirm upload').click();
+    await project.getByText(/Upload succeeded/).waitFor();
+    assert.equal(await page.evaluate(() => window.__preview.boardFiles['src/main.cpp']), 'void setup() {}\nvoid loop() {}');
+    await project.getByText('Open console').click();
+    await page.getByRole('tabpanel', { name: 'Console' }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: boards diagnostic selects the failing line and rebuilds`, async () => {
+  const page = await browser.newPage();
+  try {
+    const project = await boards(page);
+    await project.getByRole('button', { name: 'Build', exact: true }).click();
+    await project.getByText('Go to src/main.cpp:10').click();
+    const editor = project.getByLabel('Edit src/main.cpp');
+    assert.match(await editor.evaluate(e => e.value.slice(e.selectionStart, e.selectionEnd)), /readTemp/);
+    await editor.fill((await editor.inputValue()).replace('readTemp()', '21.0'));
+    await project.getByRole('button', { name: 'Build', exact: true }).click();
+    await project.getByText(/Build succeeded/).waitFor();
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: release highlights match the installed version and remember dismissal`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -32,15 +82,20 @@ test(`${browserName}: release highlights match the installed version and remembe
       (await import('/src/updates.ts')).updates.appVersion = v;
     }, value);
     const notes = page.getByRole('region', { name: 'What’s new' });
-    await version('0.4.8');
+    await version('0.4.10');
     assert.equal(await notes.count(), 0);
     await version('0.4.9');
+    await notes.getByText('What’s new in Dial 0.4.9').waitFor();
     await notes.getByRole('button', { name: 'Dismiss what’s new' }).click();
     await page.reload();
     await page.locator('.topbar').waitFor();
     await version('0.4.9');
     assert.equal(await notes.count(), 0);
     await page.locator('.sidebar button[aria-label="Settings"]').click();
+    await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
+    await version('0.4.10');
+    assert.equal(await notes.count(), 0);
+    await version('0.4.9');
     for (const [feature, destination] of [['Wake word', 'Companion'], ['Hearing', 'Roles & presets'], ['Local decisions', 'Model library'], ['Background work', 'Notifications']]) {
       await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
       await notes.getByRole('button', { name: new RegExp(feature) }).click();
@@ -321,6 +376,67 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
   } finally { await page.close(); }
 });
 
+test(`${browserName}: MCP installation shows progress, blocks competing actions and retries failed checks`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      const row = { id: 'docs', title: 'Docs', origin: 'curated', state: 'available', details: ['runs: docs'] };
+      let installed = false;
+      window.installs = 0;
+      ipc.invoke = async (command, args) => {
+        if (command === 'engine_call') {
+          if (args.method === 'list_extensions') return { mcp: [installed ? { ...row, origin: 'installed', state: 'enabled' } : row] };
+          if (args.method === 'extension_action') {
+            if (args.params.intent.op === 'catalog_browse') return { catalog: { rows: [row] } };
+            window.installs++;
+            installed = await new Promise(resolve => { window.finishInstall = resolve; });
+            return { ok: installed, apply_settings: installed, message: installed ? 'Installed Docs' : 'Health check failed: unavailable' };
+          }
+        }
+        return invoke(command, args);
+      };
+    });
+    await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Extensions', exact: true }).click();
+    const search = settings.getByRole('button', { name: 'Search', exact: true });
+    await search.click();
+    const install = async () => {
+      await settings.getByRole('button', { name: 'Install', exact: true }).last().click();
+      await page.getByRole('dialog', { name: 'Install MCP server' }).getByRole('button', { name: 'Install', exact: true }).click();
+      await page.waitForFunction(() => !!window.finishInstall);
+    };
+    await install();
+    await page.evaluate(() => window.__preview.patch({ extensionProgress: { revision: 1, phase: 'Downloading: 50% (8.5 MiB of 17.0 MiB)' } }));
+    await settings.locator('progress[value="50"]').waitFor();
+    if (process.env.DIAL_MCP_SCREENSHOT) await settings.screenshot({ path: process.env.DIAL_MCP_SCREENSHOT, animations: 'disabled' });
+    assert.equal(await search.isDisabled(), true);
+    const pages = settings.getByRole('navigation', { name: 'Settings pages' });
+    await pages.getByRole('button', { name: 'Overview', exact: true }).click();
+    await page.evaluate(() => window.__preview.patch({ extensionProgress: { revision: 2, phase: 'Downloading: 75% (12.0 MiB of 16.0 MiB)' } }));
+    await pages.getByRole('button', { name: 'Extensions', exact: true }).click();
+    await settings.locator('progress[value="75"]').waitFor();
+    assert.equal(await search.isDisabled(), true);
+    await page.evaluate(() => window.__preview.patch({ extensionProgress: { revision: 3, phase: 'Checking server…' } }));
+    await settings.getByText(/Checking server…/).waitFor();
+    assert.equal(await settings.getByRole('progressbar').count(), 0);
+    assert.equal(await settings.getByRole('button', { name: 'Remove' }).count(), 0);
+    await page.evaluate(() => { window.finishInstall(false); delete window.finishInstall; });
+    await settings.getByRole('alert').filter({ hasText: 'Health check failed' }).waitFor();
+    await search.click();
+    await install();
+    assert.equal(await settings.getByText(/Checking server…/).count(), 0);
+    await page.evaluate(() => window.finishInstall(true));
+    await settings.getByRole('button', { name: 'Installed', exact: true, disabled: true }).waitFor();
+    await settings.getByRole('button', { name: 'Remove' }).waitFor();
+    assert.equal(await page.evaluate(() => window.installs), 2);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Settings browses and installs catalog skills only after confirmation`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
@@ -345,6 +461,7 @@ test(`${browserName}: Settings browses and installs catalog skills only after co
             return { catalog: { rows: installs.length ? rows.slice(1) : rows } };
           }
           if (method === 'list_skills') return { text: installs.length && params.action === 'installed' ? `pdf [project scope] ${source} at abcdef — skills: pdf` : '' };
+          if (method === 'skill_action' && params.action === 'update') return new Promise((_, reject) => { window.failUpdate = reject; });
           if (method === 'skill_action') { installs.push(args); return { text: 'Installed pdf' }; }
         }
         return invoke(command, args);
@@ -381,6 +498,14 @@ test(`${browserName}: Settings browses and installs catalog skills only after co
     assert.deepEqual(await page.evaluate(() => window.skillInstalls), [{ workspaceRoot: root, method: 'skill_action', params: {
       action: 'install', confirm: true, scope: 'project', spec: 'https://github.com/anthropics/skills.git#skills/pdf',
     } }]);
+    const update = settings.getByRole('button', { name: 'Update', exact: true });
+    await update.click();
+    await page.getByRole('dialog', { name: 'Update skills' }).getByRole('button', { name: 'Update', exact: true }).click();
+    await settings.getByRole('status').filter({ hasText: 'Updating pdf…' }).waitFor();
+    assert.equal(await settings.getByRole('button', { name: 'Remove', exact: true }).isDisabled(), true);
+    await page.evaluate(() => window.failUpdate(new Error('Registry offline')));
+    await settings.getByRole('alert').filter({ hasText: 'Registry offline' }).waitFor();
+    assert.equal(await update.isEnabled(), true);
   } finally { await page.close(); }
 });
 
@@ -1869,12 +1994,24 @@ test(`${browserName}: composer mic shows confirmed Companion wake capture across
     assert.match(await mic.getAttribute('title'), /Hey Dial/);
     assert.equal(await glow(), true);
     assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    const panel = page.getByRole('region', { name: 'Voice mode' });
+    assert.match(await panel.innerText({ timeout: 2500 }), /Wake word standby/);
+    assert.equal(await panel.locator('button:enabled').count(), 0);
     await update({ companionWake: 'active' });
     assert.match(await mic.getAttribute('title'), /Listening for your request/);
-    const panel = page.getByRole('region', { name: 'Voice mode' });
-    await panel.waitFor();
+    assert.match(await panel.innerText(), /Wake word heard/);
+    await update({ wakePreview: 'check the bill' });
+    await panel.getByText('check the bill').waitFor({ timeout: 2500 });
+    await update({ wakePreview: 'check the build' });
+    await panel.getByText('check the build').waitFor({ timeout: 2500 });
+    assert.doesNotMatch(await panel.innerText(), /check the bill/);
+    await update({ companionWake: 'standby' });
+    assert.doesNotMatch(await panel.innerText(), /check the build/);
     assert.equal(await panel.locator('button:enabled').count(), 0);
-    await update({ companionWake: null });
+    await update({ companionWake: null, wakeEnabled: true, wakePreview: null });
+    assert.match(await panel.innerText(), /Not listening/);
+    assert.equal(await glow(), false);
+    await update({ wakeEnabled: false });
     assert.equal(await glow(), false);
     await panel.waitFor({ state: 'hidden' });
     await update({ phase: 'listening', listening: true, wakeWord: true, wakeActive: true, wakePreview: 'first words' });
@@ -3013,7 +3150,7 @@ for (const [platform, backend, prerequisite, permission, manual] of [
   ['linux', 'KVM', 'kvm', 'Give me access', 'Log out and back in to finish.'],
 ]) {
   test(`${browserName}: guided VM setup on ${platform}`, async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
     try {
       await page.goto(origin + '/dev/ui-preview.html?state=idle');
       await page.waitForFunction(() => window.__dialDevInternals && document.querySelector('#app')?.childElementCount);
@@ -3060,7 +3197,15 @@ for (const [platform, backend, prerequisite, permission, manual] of [
       }, { platform, backend, prerequisite, permission, manual });
       const panels = page.getByRole('button', { name: 'Plan and changes', exact: true });
       if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
-      await page.getByRole('button', { name: 'More panels', exact: true }).click();
+      const more = page.getByRole('button', { name: 'More panels', exact: true });
+      // Opening the inspector can still be scrolling the menu trigger into place.
+      // Let layout settle before opening a menu that dismisses itself on scroll.
+      await more.scrollIntoViewIfNeeded();
+      await page.evaluate(async () => {
+        const transitions = document.getAnimations().filter(a => a instanceof CSSTransition);
+        await Promise.allSettled(transitions.map(a => a.finished));
+      });
+      await more.click();
       await page.getByRole('menuitem', { name: 'App', exact: true }).press('Enter');
       const card = page.getByRole('region', { name: 'Virtualization on this computer' });
       const next = card.locator('[aria-current=step]');
@@ -3072,6 +3217,15 @@ for (const [platform, backend, prerequisite, permission, manual] of [
       await next.getByRole('button', { name: permission }).click();
       await next.getByRole('button', { name: 'Working…' }).waitFor();
       assert.equal(await next.getByRole('button', { name: 'Cancel', exact: true }).count(), manual ? 0 : 1);
+      const meter = next.getByRole('progressbar');
+      assert.equal(await meter.evaluate(el => el.position), -1);
+      if (platform === 'macos') {
+        await page.evaluate(step => window.__preview.emit('app_runner_host', {
+          step, line: 'download progress: 42% (42 MB of 100 MB)',
+        }), prerequisite);
+        await next.getByText(/42 MB of 100 MB/).first().waitFor();
+        assert.equal(await meter.getAttribute('aria-valuenow'), '42');
+      }
       await page.evaluate(() => window.vmSetupFixture.finish());
       if (manual) {
         await next.getByText(manual, { exact: true }).waitFor();
@@ -3085,6 +3239,8 @@ for (const [platform, backend, prerequisite, permission, manual] of [
         await importDisk.click();
       }
       await card.getByText('Setup checklist complete.').waitFor();
+      assert.equal(await card.getByRole('progressbar', { name: `${backend} progress` }).count(), 0);
+      if (platform === 'macos') assert.equal(await card.getByText('Show log (1 line)').count(), 1);
       await start.waitFor();
       assert.equal(await next.count(), 0);
       assert.deepEqual(await page.evaluate(() => window.vmSetupFixture.calls), manual ? [prerequisite, `import:${platform}`] : [prerequisite]);
@@ -3324,6 +3480,42 @@ test(`${browserName}: Type runtime builds searchable forms and views from fields
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Type runtime limits layout and bound images to raster data URLs`, async () => {
+  const asset = name => readFile(new URL(`../src-tauri/src/types/${name}`, import.meta.url), 'utf8');
+  const html = (await asset('layout.html'))
+    .replace('<head>', `<head><script>${await asset('runtime.js')}</script>`)
+    .replace('</body>', '<template dial-items><img dial-field="photo"></template></body>');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent('<iframe sandbox="allow-scripts"></iframe>');
+    const valid = ['png', 'jpeg', 'gif', 'webp'].map(mime => `data:image/${mime};base64,AQIDBA==`);
+    const invalid = ['javascript:void(0)', 'https://example.invalid/image', 'data:image/svg+xml;base64,AAAA',
+      'data:text/html;base64,AAAA', 'data:image/png;base64,AAAA#bad', 'data:image/png;base64,A', [valid[0]]];
+    await page.route('**/*', route => route.abort());
+    await page.evaluate(({ html, urls }) => {
+      const frame = document.querySelector('iframe');
+      const images = {};
+      const items = urls.map((url, i) => {
+        const photo = `${i.toString(16).padStart(32, '0')}.png`;
+        images[photo] = url;
+        return { id: String(i), fields: { photo } };
+      });
+      items.push({ id: 'missing', fields: { photo: 'constructor' } });
+      const type = { name: 'Images', fields: [{ key: 'photo', label: 'Photo', kind: 'image' }] };
+      addEventListener('message', ({ data }) => {
+        if (data.kind === 'ready') frame.contentWindow.postMessage({ dial: 1, kind: 'data', type, items, images }, '*');
+      });
+      frame.srcdoc = html;
+    }, { html, urls: [...valid, ...invalid] });
+    const app = page.frameLocator('iframe');
+    await app.locator('img[dial-field]').first().waitFor({ state: 'attached' });
+    const sources = nodes => nodes.map(node => node.getAttribute('src'));
+    assert.deepEqual(await app.locator('article img').evaluateAll(sources), valid);
+    assert.deepEqual(await app.locator('img[dial-field]').evaluateAll(sources), [...valid, ...Array(invalid.length + 1).fill(null)]);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Type runtime binds plain HTML to host data and writes`, async () => {
   const runtime = await readFile(new URL('../src-tauri/src/types/runtime.js', import.meta.url), 'utf8');
   const page = await browser.newPage();
@@ -3402,6 +3594,80 @@ test(`${browserName}: Type runtime accepts DOM actions, not scripts`, async () =
     assert.deepEqual(receipts.map(r => r.ok), [true, true, true, true, false]);
     assert.deepEqual([receipts[0].value.text, receipts[3].value.text], ['Initial', 'Hello']);
     assert.match(receipts[4].error, /Unknown Type action/);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: scheduler service setup shows pending work and releases the switch on failure`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'scheduler_service_status') return { installed: true, supported: true, detail: 'Registered' };
+        if (cmd === 'scheduler_service_set') return new Promise((_, reject) => { window.failService = reject; });
+        if (cmd === 'scheduler_status') return { phase: 'stopped', log: [] };
+        if (cmd === 'engine_call' && args.method === 'list_schedules') return { schedules: [] };
+        if (cmd === 'engine_call' && args.method === 'schedule_status') return { running: false };
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'schedules';
+      ui.settingsOpen = true;
+    });
+    const toggle = page.getByLabel('Keep running after Dial quits', { exact: true });
+    await toggle.click();
+    await page.getByText('Removing the scheduler service…').waitFor();
+    assert.equal(await toggle.isDisabled(), true);
+    await page.evaluate(() => window.failService('Permission denied'));
+    await page.getByText(/Could not remove the scheduler service: Permission denied/).waitFor();
+    assert.equal(await toggle.isEnabled(), true);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: combined update stops on engine error and retries the app with unknown size`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    const failed = await page.evaluate(async () => {
+      const { updatesApi } = await import('/src/bridge.ts');
+      const { ui } = await import('/src/ui.ts');
+      const { updates, checkApp, updateAvailable, installApp } = await import('/src/updates.ts');
+      window.downloads = 0;
+      updatesApi.checkApp = async () => ({ version: '9.9.9', download: async report => {
+        window.downloads++;
+        report({ event: 'Started', data: {} });
+        report({ event: 'Progress', data: { chunkLength: 2000000 } });
+        await new Promise((_, reject) => { window.failTransfer = reject; });
+      } });
+      updatesApi.updateEngine = async () => { throw new Error('engine offline'); };
+      updates.appEnabled = true;
+      updates.engine = { state: 'checked', status: { update_available: true, can_update: true } };
+      await checkApp();
+      await updateAvailable();
+      const result = [updates.engineError, window.downloads];
+      updates.engine = null;
+      ui.settingsTab = 'updates';
+      ui.settingsOpen = true;
+      void installApp();
+      void installApp();
+      return result;
+    });
+    assert.match(failed[0], /engine offline/);
+    assert.equal(failed[1], 0);
+    const meter = page.locator('progress[aria-label="Dial Desktop update"]').last();
+    await meter.waitFor();
+    assert.equal(await meter.evaluate(node => node.position), -1);
+    assert.equal(await page.evaluate(() => window.downloads), 1);
+    await page.getByText(/Downloading.*2 MB/).last().waitFor();
+    await page.evaluate(() => window.failTransfer(new Error('network interrupted')));
+    await meter.waitFor({ state: 'hidden' });
+    await page.getByText(/network interrupted/).last().waitFor();
   } finally { await page.close(); }
 });
 
@@ -3746,6 +4012,7 @@ test(`${browserName}: Piper voice setup in Health retries an offline download an
       const ipc = window.__dialDevInternals;
       const invoke = ipc.invoke.bind(ipc);
       window.piperCalls = [];
+      window.isTauri = true; // Exercise the native progress-channel branch with the preview IPC.
       let ready = false;
       ipc.invoke = async (cmd, args) => {
         if (cmd === 'doctor_report') return { notes: [], capabilities: [
@@ -3754,12 +4021,14 @@ test(`${browserName}: Piper voice setup in Health retries an offline download an
         if (cmd === 'voice_setup') {
           window.piperCalls.push([args.kind, args.choice ?? null]);
           if (args.choice === 'piper:ryan') await new Promise((resolve, reject) => {
+            window.piperProgress = value => args.progress.onmessage(value);
             window.finishPiper = (success) => {
               if (success) { ready = true; resolve(); }
               else reject('Could not download the Piper voice. Check your internet connection and try again.');
             };
           });
-          return ready ? { ready, options } : { ready, problem: 'Piper needs a voice.', options };
+          return ready ? { ready, options: options.map(o => o.id === 'piper:ryan' ? { ...o, selected: true, installed: true } : o) }
+            : { ready, problem: 'Piper needs a voice.', options };
         }
         if (cmd === 'engine_call' && args.method === 'apply_settings') {
           window.piperCalls.push(['apply_settings']);
@@ -3780,16 +4049,24 @@ test(`${browserName}: Piper voice setup in Health retries an offline download an
     await download.click();
     await dialog.getByText('Downloading and verifying the Piper voice…', { exact: true }).waitFor();
     assert.equal(await picker.isDisabled(), true);
-    assert.equal(await download.isDisabled(), true);
+    assert.equal(await dialog.getByRole('button', { name: 'Downloading…', exact: true }).isDisabled(), true);
+    const bar = dialog.getByRole('progressbar', { name: 'Piper setup' });
+    assert.equal(await bar.evaluate(el => el.position), -1);
+    await page.evaluate(() => window.piperProgress({ done: 15, total: 60 }));
+    assert.equal(await bar.evaluate(el => el.position), 0.25);
+    await page.evaluate(() => window.piperProgress(null));
+    assert.equal(await bar.evaluate(el => el.position), -1);
     await page.evaluate(() => window.finishPiper(false));
     await dialog.getByRole('alert').filter({ hasText: 'Check your internet connection' }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.piperCalls), [['speaker', null], ['speaker', 'piper:ryan']]);
-    await download.click();
+    assert.deepEqual(await page.evaluate(() => window.piperCalls), [['speaker', null], ['speaker', 'piper:ryan'], ['speaker', null]]);
+    await picker.locator('..').getByRole('button', { name: 'Retry' }).click();
     await page.evaluate(() => window.finishPiper(true));
     await page.getByText('Piper voice is ready.', { exact: true }).waitFor();
     await picker.waitFor();
+    assert.equal(await picker.inputValue(), 'piper:ryan');
+    assert.equal(await bar.count(), 0);
     assert.deepEqual(await page.evaluate(() => window.piperCalls), [
-      ['speaker', null], ['speaker', 'piper:ryan'], ['speaker', 'piper:ryan'], ['apply_settings'], ['speaker', null],
+      ['speaker', null], ['speaker', 'piper:ryan'], ['speaker', null], ['speaker', 'piper:ryan'], ['apply_settings'], ['speaker', null],
     ]);
   } finally { await page.close(); }
 });
@@ -3900,12 +4177,30 @@ test(`${browserName}: Voice settings offers explicit Piper downloads and allows 
     assert.deepEqual(await page.evaluate(() => window.voiceChecks), [['speaker', null]]);
     await download.click();
     await dialog.getByText('Piper needs a program and voice.', { exact: true }).waitFor({ state: 'hidden' });
+    await picker.waitFor();
+    assert.equal(await picker.inputValue(), 'piper:jarvis');
+    assert.equal(await download.count(), 0);
     await picker.selectOption({ label: 'Mei' });
     await download.click();
     await picker.waitFor();
     assert.deepEqual(await page.evaluate(() => window.voiceChecks), [
       ['speaker', null], ['speaker', 'piper:jarvis'], ['speaker', null], ['speaker', 'piper:mei'], ['speaker', null],
     ]);
+    assert.equal(await picker.inputValue(), 'piper:mei');
+    await picker.selectOption({ label: 'Jarvis · Installed' });
+    assert.equal(await download.count(), 0);
+    await dialog.getByText('Selected: Mei', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Use voice', exact: true }).click();
+    await dialog.getByText('Selected: Jarvis', { exact: true }).waitFor();
+    await page.evaluate(async () => { (await import('/src/ui.ts')).ui.settingsOpen = false; });
+    await picker.waitFor({ state: 'hidden' });
+    await page.evaluate(async () => {
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'engine:Voice';
+      ui.settingsOpen = true;
+    });
+    assert.equal(await picker.inputValue(), 'piper:jarvis');
+    assert.equal(await download.count(), 0);
   } finally { await page.close(); }
 });
 
@@ -4661,6 +4956,35 @@ test(`${browserName}: Companion Research controls its queue and adds reports wit
     await page.getByRole('button', { name: 'Delete report', exact: true }).click();
     await page.getByText('Completed reports and failures will appear here.').waitFor();
     assert.deepEqual(await page.evaluate(() => window.boardCalls.map(([cmd, data]) => data.action?.kind ?? cmd)), ['collab_set_autonomy', 'collab_set_autonomy', 'collab_research', 'stopResearch', 'removeQueuedTask', 'removeReport']);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion Working on separates unknown, recovered and stalled activity`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  try {
+    const pills = await companionBoard(page);
+    const at = 1_780_000_000;
+    await page.clock.install({ time: at * 1000 });
+    await page.clock.pauseAt((at + 1) * 1000);
+    await pills.getByRole('button', { name: /^Working on/ }).click();
+    const update = (state, lastActivityAt) => page.evaluate(({ state, lastActivityAt }) => {
+      const preview = window.__preview;
+      const mind = preview.snap.collabMind;
+      const item = mind.delegations.find(d => d.id === 11);
+      const liveness = { lastActivityAt, step: null, journalLines: null };
+      preview.patch({ collabMind: { ...mind, delegations: [{ ...item, state, liveness }] } });
+    }, { state, lastActivityAt });
+    await update('unknown', null);
+    await page.getByRole('region', { name: 'Status unknown' }).getByText(/Last activity unknown/).waitFor();
+    assert.equal(await page.getByText('Stalled').count(), 0);
+    await update('running', at + 1);
+    const running = page.getByRole('region', { name: 'Running & queued' });
+    await running.getByText(/Last activity 0s ago/).waitFor();
+    assert.match(await running.locator('time').getAttribute('title'), /Status updated/);
+    await page.clock.fastForward(180_000);
+    await running.getByText(/Last activity 3m 0s ago/).waitFor();
+    await update('idle', at + 1);
+    await page.getByRole('region', { name: 'Stalled' }).getByText(/Last activity 3m 0s ago/).waitFor();
   } finally { await page.close(); }
 });
 

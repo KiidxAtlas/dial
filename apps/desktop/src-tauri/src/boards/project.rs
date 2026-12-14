@@ -55,7 +55,7 @@ const PLATFORMIO: Toolchain = Toolchain {
 const ARDUINO: Toolchain = Toolchain {
     name: "Arduino",
     build: "arduino-cli compile .",
-    upload: "arduino-cli upload -p {port} .",
+    upload: "arduino-cli compile --upload -p {port} .",
     needs: "Needs arduino-cli and a board type: set default_fqbn in sketch.yaml, or add --fqbn (for example --fqbn arduino:avr:uno) to both commands.",
     main: &[],
 };
@@ -426,12 +426,24 @@ pub fn start(
     upload: bool,
     port: Option<String>,
 ) -> Result<JobView, String> {
-    let found = project(root);
+    start_checked(app, root, upload, port, None)
+}
+
+fn job_template(
+    found: Project,
+    upload: bool,
+    expected_command: Option<&str>,
+) -> Result<(&'static str, String), String> {
     let (action, template) = if upload {
         ("upload", found.commands.upload)
     } else {
         ("build", found.commands.build)
     };
+    if expected_command.is_some_and(|expected| expected != template) {
+        return Err(format!(
+            "The {action} command changed. Refresh the project and review the command again."
+        ));
+    }
     if template.trim().is_empty() {
         return Err(if found.python {
             "MicroPython and CircuitPython projects have no build or upload step: run the code or save it to the board instead".into()
@@ -439,6 +451,17 @@ pub fn start(
             format!("No {action} command is set for this project. Set one in the Boards panel.")
         });
     }
+    Ok((action, template))
+}
+
+fn start_checked(
+    app: &AppHandle,
+    root: &Path,
+    upload: bool,
+    port: Option<String>,
+    expected_command: Option<&str>,
+) -> Result<JobView, String> {
+    let (action, template) = job_template(project(root), upload, expected_command)?;
     let port = port.or_else(super::live_path).or_else(|| {
         let mut usb = inventory()
             .ok()?
@@ -586,12 +609,15 @@ pub async fn board_job_start(
     workspace_root: String,
     upload: bool,
     port: Option<String>,
+    expected_command: Option<String>,
 ) -> Result<JobView, String> {
     crate::app::main_only(&webview, "build or upload firmware")?;
     let root = crate::app::board_root(&app, &workspace_root)?;
-    tauri::async_runtime::spawn_blocking(move || start(&app, &root, upload, port))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        start_checked(&app, &root, upload, port, expected_command.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -610,6 +636,8 @@ pub fn board_job(webview: tauri::Webview) -> Result<Option<JobView>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod command_tests;
 
     fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

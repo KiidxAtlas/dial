@@ -4,6 +4,7 @@
 // Presentation only. The parent (AppPane) calls the backend; the backend owns every command and asks for
 // native confirmation before it changes anything.
 import { computed } from "vue";
+import { installPercent } from "../../modelDownloadProgress";
 import type { AppHostSetup } from "../../appRunner";
 
 const props = defineProps<{
@@ -32,11 +33,8 @@ const STATES: Record<string, string> = { ready: "Ready", blocked: "Needs you", m
 
 const nextStep = computed(() => props.setup?.steps.find(step => step.status !== "ready"));
 const done = computed(() => props.setup?.steps.filter(step => step.status === "ready").length ?? 0);
-/** A percentage from the newest progress line (`download progress: 42%`), drawn as a bar. */
-function percent(line: string | undefined): number | null {
-  const match = line?.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
-  return match ? Math.min(100, Number(match[1])) : null;
-}
+const percent = computed(() => props.busy && !props.cancelling
+  ? installPercent(props.progress[props.busy] ?? "") : undefined);
 </script>
 
 <template>
@@ -58,20 +56,21 @@ function percent(line: string | undefined): number | null {
         <div class="body">
           <div class="line">
             <span class="label">{{ step.label }}</span>
-            <span class="state">{{ nextStep?.id === step.id ? 'Next · ' : '' }}{{ STATES[step.status] ?? step.status }}</span>
+            <span class="state">{{ busy === step.id ? (cancelling ? 'Stopping' : 'In progress') : (nextStep?.id === step.id ? 'Next · ' : '') + (STATES[step.status] ?? step.status) }}</span>
           </div>
           <p v-if="step.status !== 'ready'" class="detail">{{ step.detail }}</p>
-          <template v-if="progress[step.id]">
+          <template v-if="busy === step.id">
             <div
-              v-if="percent(progress[step.id]) !== null"
+              v-if="percent !== undefined"
               class="bar"
               role="progressbar"
               aria-valuemin="0"
               aria-valuemax="100"
-              :aria-valuenow="percent(progress[step.id]) ?? 0"
+              :aria-valuenow="percent"
               :aria-label="`${step.label} progress`"
-            ><span :style="{ transform: `scaleX(${(percent(progress[step.id]) ?? 0) / 100})` }" /></div>
-            <p class="progress" role="status">{{ progress[step.id] }}</p>
+            ><span :style="{ transform: `scaleX(${percent / 100})` }" /></div>
+            <progress v-else :aria-label="`${step.label} progress`" />
+            <p class="progress" role="status">{{ cancelling ? 'Cancelling…' : progress[step.id] || `Preparing ${step.label}…` }}</p>
           </template>
           <button
             v-if="step.action"

@@ -268,6 +268,7 @@ export async function startPreview() {
     }
   }
   const globalSettings = new Map();
+  const installedPiper = new Set();
   const projectSettings = new Map();
   if (params.has('companion-routes')) globalSettings.set('model_roles.companion', { model: 'shared-chat' });
   let settingsRevision = 0;
@@ -514,15 +515,21 @@ export async function startPreview() {
         const usual = { build: 'pio run', upload: 'pio run -t upload --upload-port {port}' };
         if (cmd === 'board_project_set') window.__preview.boardCommands = args.commands;
         const own = window.__preview.boardCommands;
-        return { toolchain: 'PlatformIO', commands: own || usual, custom: !!own, needs: 'Needs PlatformIO Core (pip install platformio).', python: false, sources: ['src/main.cpp', 'src/blink.py', 'platformio.ini'] };
+        const sources = Object.keys(window.__preview.boardFiles ?? { 'src/main.cpp': '', 'src/blink.py': '', 'platformio.ini': '' });
+        if (!sources.includes('platformio.ini')) {
+          const python = sources.some(p => p === 'main.py' || p === 'code.py');
+          return { toolchain: python ? 'MicroPython / CircuitPython' : null, commands: own || { build: '', upload: '' }, custom: !!own, needs: null, python, sources };
+        }
+        return { toolchain: 'PlatformIO', commands: own || usual, custom: !!own, needs: 'Needs PlatformIO Core (pip install platformio).', python: false, sources };
       }
-      if (cmd === 'read_file' || cmd === 'write_file') {
+      if (cmd === 'read_file' || cmd === 'write_file' || cmd === 'file_create') {
         const files = (window.__preview.boardFiles ||= {
           'src/main.cpp': '#include <Arduino.h>\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));\n  Serial.printf("temp=%.2f\\n", readTemp());\n  delay(500);\n}\n',
           'src/blink.py': 'from machine import Pin\nled = Pin(25, Pin.OUT)\nled.toggle()\nprint("toggled")\n',
           'platformio.ini': '[env:pico]\nplatform = raspberrypi\nboard = pico\nframework = arduino\n',
         });
-        if (cmd === 'write_file') files[args.path] = args.content;
+        if (cmd === 'file_create' && Object.hasOwn(files, args.path)) throw new Error('File already exists');
+        if (cmd !== 'read_file') files[args.path] = args.content;
         const text = files[args.path] ?? '';
         return { path: args.path, text, size: text.length, truncated: false, sha256: `${text.length}-${[...text].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7)}` };
       }
@@ -772,9 +779,13 @@ export async function startPreview() {
         checkDestination(args);
         const project = projectLayer();
         if (args.kind === 'speaker' && (project.get('voice.tts.backend') ?? globalSettings.get('voice.tts.backend')) === 'piper') {
-          if (previewPiperVoices.some(voice => voice.id === args.choice)) project.set('voice.tts.piper_voice', args.choice);
-          return project.has('voice.tts.piper_voice') ? { ready: true, options: previewPiperVoices }
-            : { ready: false, problem: 'Piper needs a program and voice.', options: previewPiperVoices };
+          if (previewPiperVoices.some(voice => voice.id === args.choice)) {
+            installedPiper.add(args.choice);
+            project.set('voice.tts.piper_model', args.choice);
+          }
+          const selected = project.get('voice.tts.piper_model');
+          const options = previewPiperVoices.map(voice => ({ ...voice, installed: installedPiper.has(voice.id), selected: voice.id === selected }));
+          return selected ? { ready: true, options } : { ready: false, problem: 'Piper needs a program and voice.', options };
         }
         return { ready: true, options: [] };
       }
