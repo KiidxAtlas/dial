@@ -655,7 +655,7 @@ pub(super) fn spawn_job(
 
 /// Like [`spawn_job`], but `work` also gets a progress sink. Each line it reports is noted
 /// under `label` as the main loop drains it, so long installs show live steps.
-pub(super) fn spawn_job_streaming(
+pub(in crate::app) fn spawn_job_streaming(
     shell: &mut Shell,
     label: &'static str,
     work: impl FnOnce(Arc<AtomicBool>, &mut dyn FnMut(&str)) -> Result<String> + Send + 'static,

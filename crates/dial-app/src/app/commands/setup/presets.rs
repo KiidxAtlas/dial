@@ -239,7 +239,35 @@ pub(super) fn command(
         return Ok(Step::Done);
     }
     let config = app.reload()?;
-    let changes = changes(&config, preset)?;
+    let changes = match changes(&config, preset) {
+        Ok(changes) => changes,
+        Err(error) => {
+            let text = format!("{error:#}");
+            if text.contains("/roles") {
+                if shell.ask(
+                    "Assign hosted coach?",
+                    &text,
+                    &[("Open /roles", 'r'), ("Cancel", 'c')],
+                ) == Some(0)
+                {
+                    return shell.open(app, agent, Which::ModelRole("coach".into()));
+                }
+                return Ok(Step::Done);
+            }
+            if text.contains("/models") {
+                if shell.ask(
+                    "Choose main model?",
+                    &text,
+                    &[("Open /models", 'm'), ("Cancel", 'c')],
+                ) == Some(0)
+                {
+                    return shell.open(app, agent, Which::Models);
+                }
+                return Ok(Step::Done);
+            }
+            return Err(error);
+        }
+    };
     let main = config.selection();
     let coach = if preset == Preset::Assisted {
         config

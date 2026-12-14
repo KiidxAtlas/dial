@@ -68,18 +68,47 @@ fn probe_pty() -> CapabilityStatus {
     }
 }
 
-fn managed_python_installed() -> bool {
-    let dial_home = env::var_os("DIAL_HOME")
+fn dial_home_dir() -> Option<PathBuf> {
+    env::var_os("DIAL_HOME")
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".dial")));
-    dial_home.is_some_and(|root| root.join("python/.venv/bin/python").is_file())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".dial")))
+        .or_else(|| env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".dial")))
+}
+
+fn managed_python_installed() -> bool {
+    dial_home_dir().is_some_and(|root| root.join("python/.venv/bin/python").is_file())
+}
+
+fn managed_tool_installed(tool_id: &str, binary_name: &str) -> bool {
+    let Some(root) = dial_home_dir() else {
+        return false;
+    };
+    let tool_dir = root.join("tools").join(tool_id);
+    let found =
+        tool_dir.join(binary_name).is_file() || tool_dir.join("bin").join(binary_name).is_file();
+    #[cfg(windows)]
+    {
+        if found {
+            return true;
+        }
+        let exe = format!("{binary_name}.exe");
+        tool_dir.join(&exe).is_file() || tool_dir.join("bin").join(&exe).is_file()
+    }
+    #[cfg(not(windows))]
+    {
+        found
+    }
 }
 
 fn probe_local_inference() -> CapabilityStatus {
+    let has_managed_llama = managed_tool_installed("llama-cpp", "llama-server");
+    let has_managed_mlx_serve = managed_tool_installed("mlx-serve", "mlx-serve");
     match (env::consts::OS, env::consts::ARCH) {
         ("macos", arch) => {
             if binary_on_path("ollama").is_some()
                 || binary_on_path("llama-server").is_some()
+                || has_managed_llama
+                || has_managed_mlx_serve
                 || managed_python_installed()
             {
                 CapabilityStatus::available(if arch == "aarch64" {
@@ -95,7 +124,10 @@ fn probe_local_inference() -> CapabilityStatus {
             }
         }
         ("linux" | "windows", _) => {
-            if binary_on_path("ollama").is_some() || binary_on_path("llama-server").is_some() {
+            if binary_on_path("ollama").is_some()
+                || binary_on_path("llama-server").is_some()
+                || has_managed_llama
+            {
                 CapabilityStatus::available("local_server")
             } else {
                 CapabilityStatus::requires_setup(
@@ -229,8 +261,8 @@ fn probe_learn_plugin(plugin_dirs: &[PathBuf]) -> CapabilityStatus {
 /// `webview_capture` and native desktop notification permission state on top of this snapshot.
 pub fn probe() -> PlatformCapabilities {
     let mut plugin_dirs = Vec::new();
-    if let Some(dial_home) = env::var_os("DIAL_HOME") {
-        plugin_dirs.push(PathBuf::from(dial_home).join("plugins"));
+    if let Some(dial_home) = dial_home_dir() {
+        plugin_dirs.push(dial_home.join("plugins"));
     }
     PlatformCapabilities {
         os: env::consts::OS.to_owned(),

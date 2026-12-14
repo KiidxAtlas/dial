@@ -378,7 +378,22 @@ pub fn prepare(
         "mlx-whisper requires macOS on Apple Silicon; choose whisper-cpp or OpenAI instead"
     );
     if id == "piper" {
-        return prepare_piper(layout, config, None, cancel, progress, &PIPER_SETUP);
+        let default_voice = (!config
+            .voice
+            .tts
+            .piper_model
+            .as_deref()
+            .is_some_and(piper_model_ready))
+        .then(|| PIPER_VOICES.first())
+        .flatten();
+        return prepare_piper(
+            layout,
+            config,
+            default_voice,
+            cancel,
+            progress,
+            &PIPER_SETUP,
+        );
     }
     let mut env = candidate(config, id);
     if backend_ready(&env, id) {

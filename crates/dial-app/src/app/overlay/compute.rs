@@ -41,21 +41,28 @@ impl ComputeMonitor {
                                     !crate::learn::compute::paused(&layout.user_dir),
                                     "Resume background work first"
                                 );
-                                ensure!(
-                                    config.improve.enabled,
-                                    "Automatic improvement is off for this model. Turn on Enabled in {} first.",
-                                    crate::learn::improve::SETTINGS_PATH
-                                );
-                                auto::resume(&config.state_dir)?;
+                                let mut active_config = config.clone();
+                                if !active_config.improve.enabled {
+                                    crate::config::settings_store::save_config(
+                                        &layout,
+                                        crate::config::settings_store::Scope::Global,
+                                        &[crate::config::settings_store::Change::Set {
+                                            path: "improve.enabled".into(),
+                                            value: toml::Value::Boolean(true),
+                                        }],
+                                    )?;
+                                    active_config.improve.enabled = true;
+                                }
+                                auto::resume(&active_config.state_dir)?;
                                 let store = Store::open(
-                                    &config.state_dir,
-                                    &config.model,
-                                    &config.use_case,
-                                    &config.harness,
+                                    &active_config.state_dir,
+                                    &active_config.model,
+                                    &active_config.use_case,
+                                    &active_config.harness,
                                 )?;
                                 store.set_meta("auto_enabled", "true")?;
-                                auto::start_cycle(&layout, &config, &store)?
-                                    .ensure_started(&config.state_dir)?;
+                                auto::start_cycle(&layout, &active_config, &store)?
+                                    .ensure_started(&active_config.state_dir)?;
                                 Ok("Improvement started; coding keeps priority.".into())
                             }
                             "stop_now" => crate::learn::compute_controls::stop_legacy(

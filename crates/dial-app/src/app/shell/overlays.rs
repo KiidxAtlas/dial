@@ -705,6 +705,61 @@ impl Shell {
                 }
                 overlay = self.make_overlay(app, destination)?;
                 continue;
+            } else if let Some(flow_id) = outcome
+                .next
+                .as_deref()
+                .and_then(|next| next.strip_prefix("oauth_terminal:"))
+            {
+                let flow_id = flow_id.to_owned();
+                let dir = app.layout.user_dir.clone();
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let login_result = self.term.suspend(|| {
+                    struct CookedUi;
+                    impl crate::llm::oauth::Interaction for CookedUi {
+                        fn auth(&self, url: &str, instructions: Option<&str>) {
+                            if let Some(instructions) = instructions {
+                                eprintln!("{instructions}");
+                            }
+                            eprintln!("Open: {url}");
+                        }
+                        fn progress(&self, message: &str) {
+                            eprintln!("{message}");
+                        }
+                        fn prompt(
+                            &self,
+                            message: &str,
+                            placeholder: Option<&str>,
+                            allow_empty: bool,
+                        ) -> anyhow::Result<String> {
+                            use std::io::{self, BufRead, Write};
+                            match placeholder {
+                                Some(hint) => eprint!("{message} [{hint}]: "),
+                                None => eprint!("{message}: "),
+                            }
+                            let _ = io::stderr().flush();
+                            let mut line = String::new();
+                            io::stdin().lock().read_line(&mut line)?;
+                            let trimmed = line.trim().to_owned();
+                            if trimmed.is_empty() && !allow_empty {
+                                anyhow::bail!("input cannot be empty");
+                            }
+                            Ok(trimmed)
+                        }
+                    }
+                    let ui = CookedUi;
+                    crate::llm::oauth::login(&dir, &flow_id, &ui, cancel)
+                })?;
+                match login_result {
+                    Ok(message) => {
+                        self.note("Sign-in", message);
+                        self.catalog.refresh(app);
+                    }
+                    Err(error) => {
+                        self.note("Sign-in", format!("{error:#}"));
+                    }
+                }
+                overlay = self.make_overlay(app, Which::Providers)?;
+                continue;
             }
             outcome.latest = latest;
             return Ok(outcome);

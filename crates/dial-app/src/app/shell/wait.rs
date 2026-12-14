@@ -302,8 +302,7 @@ impl Shell {
         let preview = crate::setup::deps::run::preview_text(recipe_id, &env);
         // Skip prompting when no automatic installer is available on this host (e.g. Manual-only).
         if crate::setup::deps::recipe(recipe_id)
-            .is_some_and(|r| crate::setup::deps::plan::plan(r, &env).is_err())
-            && recipe_id != "mlx-runtime"
+            .is_some_and(|r| crate::setup::deps::plan::setup_blocker(r, &env).is_some())
         {
             return Ok(true);
         }

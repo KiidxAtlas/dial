@@ -24,17 +24,34 @@ impl Shell {
         match self.voice_gesture.press(hold) {
             crate::voice::gesture::Command::Stop => self.stop_voice(),
             crate::voice::gesture::Command::Start { hold } => {
-                if !app.config.voice.stt.enabled {
+                let mut config = app.config.clone();
+                if !config.voice.stt.enabled {
                     self.voice_gesture.finished();
-                    self.note(
-                        "Voice",
-                        "Dictation is off. Turn on Dictation under Voice in /settings.",
-                    );
-                    return;
+                    if self.ask(
+                        "Enable voice dictation?",
+                        "Dictation is currently off. Enable Voice dictation in your global settings now?",
+                        &[("Enable dictation", 'y'), ("Cancel", 'n')],
+                    ) != Some(0)
+                    {
+                        return;
+                    }
+                    if let Err(error) = crate::config::settings_store::save_config(
+                        &app.layout,
+                        crate::config::settings_store::Scope::Global,
+                        &[crate::config::settings_store::Change::Set {
+                            path: "voice.stt.enabled".into(),
+                            value: toml::Value::Boolean(true),
+                        }],
+                    ) {
+                        self.note("Voice", format!("Could not enable dictation: {error:#}"));
+                        return;
+                    }
+                    config.voice.stt.enabled = true;
+                    self.note("Voice", "Enabled dictation in global settings.");
                 }
                 self.stop_speech();
                 match crate::voice::tui::PushToTalk::start(
-                    crate::voice::VoiceEnv::from_config(&app.config),
+                    crate::voice::VoiceEnv::from_config(&config),
                     hold,
                 ) {
                     Ok(capture) => {
@@ -43,7 +60,46 @@ impl Shell {
                     }
                     Err(error) => {
                         self.voice_gesture.finished();
-                        self.note("Voice", format!("{error:#}"));
+                        let default_stt = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                        {
+                            "mlx-whisper"
+                        } else {
+                            "whisper-cpp"
+                        };
+                        let env = crate::setup::deps::Env::current(&app.layout.user_dir);
+                        let can_setup = crate::setup::deps::recipe(default_stt).is_some_and(|r| {
+                            crate::setup::deps::plan::setup_blocker(r, &env).is_none()
+                        });
+                        if can_setup
+                            && self.ask(
+                                "Set up voice dictation?",
+                                &format!(
+                                    "{error:#}\n\nInstall `{default_stt}` automatically into Dial's folder now?"
+                                ),
+                                &[("Install voice backend", 'y'), ("Cancel", 'n')],
+                            ) == Some(0)
+                        {
+                            let layout = app.layout.clone();
+                            let recipe_id = default_stt.to_owned();
+                            crate::app::commands::extensions::spawn_job_streaming(
+                                self,
+                                "Voice setup",
+                                move |cancel, progress| {
+                                    let done = crate::setup::deps::run::install_and_save(
+                                        &layout,
+                                        &recipe_id,
+                                        &cancel,
+                                        progress,
+                                    )?;
+                                    Ok(format!(
+                                        "Voice backend installed:\n{}\nPress the dictation key again to start speaking.",
+                                        done.join("\n")
+                                    ))
+                                },
+                            );
+                        } else {
+                            self.note("Voice", format!("{error:#}"));
+                        }
                     }
                 }
             }

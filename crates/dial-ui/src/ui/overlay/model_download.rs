@@ -703,13 +703,7 @@ impl ModelDownloads {
                 && let Some(source) = &self.source
                 && !download::hub_python(&source.layout.user_dir, &source.python).is_file()
             {
-                let env = crate::setup::deps::Env::current(&source.layout.user_dir);
-                let uv = crate::setup::deps::recipe("uv").expect("registered uv");
-                return Step::ReviewSetup(if crate::setup::deps::locate(uv, &env).is_none() {
-                    "uv"
-                } else {
-                    download::HUB_HELPER
-                });
+                return Step::ReviewSetup(download::HUB_HELPER);
             }
             self.picker_key(key, keys);
             return Step::Handled;

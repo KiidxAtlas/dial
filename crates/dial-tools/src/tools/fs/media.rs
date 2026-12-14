@@ -451,7 +451,7 @@ fn render_page(
     } else {
         text.into_owned()
     };
-    let chromium = crate::tools::net::browser::installed_chromium(browser).context(
+    let chromium = crate::tools::net::browser::ensure_chromium(browser, ws.root(), cancel).context(
         "page rendering needs an installed Chrome or Chromium; install Chrome or set browser.chromium_executable",
     )?;
     let dir = tempfile::tempdir().context("creating page render directory")?;

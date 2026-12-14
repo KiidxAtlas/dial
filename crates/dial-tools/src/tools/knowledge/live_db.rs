@@ -445,7 +445,23 @@ fn execute(
 ) -> Result<String, String> {
     let (plan, limit) = plan(ws, args, env)?;
     let timeout = opt_u64(args, "timeout_secs")?.unwrap_or(DEFAULT_TIMEOUT);
-    let mut command = Command::new(program(plan.program)?);
+    let resolved_program = match program(plan.program) {
+        Ok(prog) => prog,
+        Err(err) if plan.program == "sqlite3" => {
+            if let Some(db_path) = plan.args.last() {
+                return execute_sqlite_embedded(
+                    std::path::Path::new(db_path),
+                    &plan.stdin,
+                    &plan.label,
+                    timeout,
+                    limit,
+                );
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+    let mut command = Command::new(resolved_program);
     command
         .args(&plan.args)
         .current_dir(ws.root())
@@ -471,6 +487,69 @@ fn execute(
         return Err(format!("{} failed: {detail}", plan.label));
     }
     Ok(render(&plan.label, &output.stdout_text(), limit))
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_owned()
+    }
+}
+
+fn execute_sqlite_embedded(
+    db_path: &std::path::Path,
+    sql: &str,
+    label: &str,
+    timeout: u64,
+    limit: u64,
+) -> Result<String, String> {
+    use rusqlite::{Connection, OpenFlags, types::ValueRef};
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("{label} failed: {e}"))?;
+    let _ = conn.busy_timeout(Duration::from_secs(timeout));
+    let _ = conn.pragma_update(None, "query_only", "ON");
+    let query = sql.trim().trim_end_matches(';');
+    let mut stmt = conn
+        .prepare(query)
+        .map_err(|e| format!("{label} failed: {e}"))?;
+    let col_count = stmt.column_count();
+    let mut csv = String::new();
+    if col_count > 0 {
+        let header: Vec<String> = (0..col_count)
+            .map(|i| csv_escape(stmt.column_name(i).unwrap_or("")))
+            .collect();
+        csv.push_str(&header.join(","));
+        csv.push('\n');
+    }
+    let mut rows = stmt.query([]).map_err(|e| format!("{label} failed: {e}"))?;
+    let mut count = 0u64;
+    while let Some(row) = rows.next().map_err(|e| format!("{label} failed: {e}"))? {
+        let mut fields = Vec::with_capacity(col_count);
+        for i in 0..col_count {
+            let text = match row.get_ref(i).map_err(|e| format!("{label} failed: {e}"))? {
+                ValueRef::Null => String::new(),
+                ValueRef::Integer(v) => v.to_string(),
+                ValueRef::Real(v) => v.to_string(),
+                ValueRef::Text(b) => String::from_utf8_lossy(b).into_owned(),
+                ValueRef::Blob(b) => format!(
+                    "0x{}",
+                    b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+                ),
+            };
+            fields.push(csv_escape(&text));
+        }
+        csv.push_str(&fields.join(","));
+        csv.push('\n');
+        count += 1;
+        if count > limit {
+            break;
+        }
+    }
+    Ok(render(label, &csv, limit))
 }
 
 fn program(name: &str) -> Result<OsString, String> {

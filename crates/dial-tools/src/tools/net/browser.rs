@@ -98,6 +98,40 @@ pub(crate) fn installed_chromium(config: &BrowserConfig) -> Option<PathBuf> {
         .or_else(|| discover::installed_chromium(&discover::playwright_roots(&browsers)))
 }
 
+/// Returns an installed Chromium, auto-provisioning Playwright Chromium when allowed by `config`
+/// and no system or cached Chromium is already present.
+pub(crate) fn ensure_chromium(
+    config: &BrowserConfig,
+    workspace: &Path,
+    cancel: &AtomicBool,
+) -> Option<PathBuf> {
+    if let Some(found) = installed_chromium(config) {
+        return Some(found);
+    }
+    if !installation_allowed(config)
+        || config.chromium_executable.is_some()
+        || !config.playwright_module.trim().is_empty()
+    {
+        return None;
+    }
+    let user_dir = crate::config::paths::user_dir().ok()?;
+    let node = resolve_operator_executable(workspace, &config.node, "browser.node")
+        .or_else(|_| crate::setup::deps::ensure_managed_node(&user_dir, cancel))
+        .ok()?;
+    let runtime = runtime::provision(cancel, true, || {
+        let env = crate::setup::deps::Env::current(&user_dir);
+        let bun = crate::setup::deps::recipe("bun").ok_or("bun recipe missing")?;
+        if let Some(found) = crate::setup::deps::locate(bun, &env) {
+            return Ok(found);
+        }
+        crate::setup::deps::run::install("bun", &env, cancel, &mut |_| {})
+            .map_err(|e| format!("installing Bun for browser runtime: {e:#}"))
+    })
+    .ok()?;
+    let _ = runtime::install_chromium(&node, &runtime, cancel);
+    installed_chromium(config)
+}
+
 /// Cache-only benchmark preflight. A successful result establishes installed files, not a working
 /// browser/service connection; actual runtime failures remain failures, never mocked successes.
 pub fn prerequisites(config: &BrowserConfig, workspace: &Path) -> Result<(), String> {
@@ -1056,7 +1090,15 @@ fn start(
         Some(path) => profile::load(path)?,
         None => None,
     };
-    let trusted = resolve_operator_executable(ctx.workspace.root(), &config.node, "browser.node")?;
+    let trusted =
+        match resolve_operator_executable(ctx.workspace.root(), &config.node, "browser.node") {
+            Ok(path) => path,
+            Err(error) if config.node.trim() == "node" && installation_allowed(config) => {
+                crate::setup::deps::ensure_managed_node(&ctx.config.user_dir, interrupt)
+                    .map_err(|_| error)?
+            }
+            Err(error) => return Err(error),
+        };
     let runtime = runtime::provision(interrupt, installation_allowed(config), || {
         provision_bun(ctx, interrupt)
     })?;
