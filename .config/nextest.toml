@@ -19,3 +19,8 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# Cargo builds this example for dial-client's headless_outcome tests, but
+# nextest does not automatically archive examples with the test executables.
+[profile.ci.archive]
+include = [{ path = "ci/examples/headless", relative-to = "target", on-missing = "error" }]

@@ -203,7 +203,7 @@ jobs:
       - name: Archive workspace tests
         id: artifact
         run: |
-          time cargo nextest archive --locked --workspace --cargo-profile ci --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
+          time cargo nextest archive --locked --workspace --cargo-profile ci --profile ci --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
           du -h "$RUNNER_TEMP/tests.tar.zst" >> "$GITHUB_STEP_SUMMARY"
           echo "name=nextest-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Upload compiled tests
