@@ -54,9 +54,11 @@ def coverage(jobs):
 
     if not (passed('CI result', 'Report and enforce selected checks', 'Upload tested PR tree')
             and passed('README links and screenshots', 'Check README links and screenshots')
-            and passed('Logic & contracts', 'Check the Desktop and CLI compatibility inventory',
-                       'Run web and Python checks', 'Run Pillar 1 (contracts, lint, Rust workspace, web, Python)')
-            and passed('Rust tests (2/2)', 'Run Rust tests (2/2)')
+            and passed('Web and Python', 'Check the Desktop and CLI compatibility inventory',
+                       'Run web checks', 'Run Python checks')
+            and passed('Lint and contracts', 'Check contracts and lint')
+            and passed('Compile Rust tests', 'Archive workspace tests', 'Upload compiled tests', 'Run doctests')
+            and all(passed(f'Rust tests ({i}/2)', f'Run archived tests ({i}/2)') for i in (1, 2))
             and passed('Build check (cross targets)', 'Cross-check Linux CLI targets and slim build')
             and native('linux')):
         return None

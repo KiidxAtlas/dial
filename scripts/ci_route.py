@@ -1,4 +1,4 @@
-"""Select lightweight CI for a verified README-only change to the tested tree."""
+"""Select lightweight CI only for verified changes to the tested tree."""
 import os
 import re
 import subprocess
@@ -6,24 +6,48 @@ import sys
 
 
 ASSET = re.compile(rb'docs/images/readme/[A-Za-z0-9_-]+\.png')
+DOC = re.compile(rb'docs/[A-Za-z0-9_-]+\.md')
+DESKTOP_CSS = re.compile(rb'apps/desktop/src/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.css')
+SDK_PYTHON = re.compile(rb'packages/sdk-python/(?:dial_sdk|examples|tests|tests/fixtures)/[A-Za-z0-9_]+\.py')
 
 
-def readme_only(diff):
+def changed_paths(diff):
     # --raw --no-renames -z: alternating metadata and literal filenames. Both sides of a
     # rename must qualify. Reject mode changes, executable files, submodules and symlinks.
+    if diff is None:
+        return None
     fields = diff.split(b'\0')
-    if not diff or fields.pop() or not fields or len(fields) % 2:
-        return False
-    for meta, path in zip(fields[::2], fields[1::2]):
-        if path != b'README.md' and not ASSET.fullmatch(path):
-            return False
+    if fields.pop() or len(fields) % 2:
+        return None
+    for meta in fields[::2]:
         if not re.fullmatch(rb':(?:100644 100644|000000 100644|100644 000000) [0-9a-f]+ [0-9a-f]+ [AMD]', meta):
-            return False
-    return True
+            return None
+    return fields[1::2]
+
+
+def path_scope(path):
+    if path == b'README.md' or ASSET.fullmatch(path):
+        return 'readme'
+    # The experimental settings ledger is included by dial-llm's Rust tests.
+    if DOC.fullmatch(path) and path != b'docs/benchmarks.md':
+        return 'docs'
+    if DESKTOP_CSS.fullmatch(path):
+        return 'desktop-css'
+    if SDK_PYTHON.fullmatch(path):
+        return 'sdk-python'
+    return 'full'
+
+
+def diff_scope(diff):
+    scopes = {path_scope(path) for path in changed_paths(diff) or ()}
+    if scopes == {'docs', 'readme'}:
+        return 'docs'
+    return scopes.pop() if len(scopes) == 1 else 'full'
 
 
 def tested_diff(event, base, head, *, forced=False):
-    if (event not in ('pull_request', 'push') or (event == 'push' and forced)
+    if (os.environ.get('FULL_CI') == 'true'
+            or event not in ('pull_request', 'push') or (event == 'push' and forced)
             or not all(re.fullmatch(r'[0-9a-f]{40}', ref) for ref in (base, head))):
         return None
     try:
@@ -39,39 +63,40 @@ def tested_diff(event, base, head, *, forced=False):
 
 
 def route(event, base, head, *, forced=False):
-    diff = tested_diff(event, base, head, forced=forced)
-    return 'readme' if diff is not None and readme_only(diff) else 'full'
+    scope = diff_scope(tested_diff(event, base, head, forced=forced))
+    # Keep main's release evidence and CodeQL coverage for code changes.
+    if event == 'push' and scope in ('desktop-css', 'sdk-python'):
+        return 'full'
+    return scope
 
 
 def docker_checks(diff):
-    if diff is None:
+    paths = changed_paths(diff)
+    if paths is None:
         return True, True  # Unverified comparison: build the image and validate Compose.
-    if not diff:
-        return False, False
-    fields = diff.split(b'\0')
-    if fields.pop() or len(fields) % 2:
-        return True, True
-    # The source Dockerfile copies the workspace. Assume any path could be an
-    # input, excluding only known non-inputs; never rely on Cargo.lock changing.
+    # The Dockerfile builds only the dial CLI, not Desktop web assets, the plugin SDK
+    # or Markdown. Other workspace files may affect it even without a lockfile change.
     compose = False
-    for meta, path in zip(fields[::2], fields[1::2]):
+    for path in paths:
         if path in (b'docker-compose.yml', b'docker-compose.sandbox.yml'):
             compose = True
         elif path == b'.github/workflows/docker.yml':
             return True, True
         elif path == b'Dockerfile.release' or path.startswith(b'.github/'):
             continue
-        elif not readme_only(b'\0'.join((meta, path, b''))):
+        elif path_scope(path) == 'full':
             return True, True
     return False, compose
 
 
 def check_results(route, results):
-    expected = {'full': ('success', 'success', 'success', 'success'),
-                'focused': ('skipped', 'skipped', 'success', 'skipped'),
-                'reused': ('skipped', 'skipped', 'success', 'skipped'),
-                'readme': ('success', 'skipped', 'skipped', 'skipped')}
-    return route in expected and tuple(results) == expected[route]
+    # Require success for every selected job and an explicit skip for every other one.
+    jobs = ('readme', 'logic', 'lint', 'archive', 'rust', 'behavior', 'cross')
+    required = {'full': jobs, 'focused': ('behavior',), 'reused': ('behavior',),
+                'desktop-css': ('readme', 'logic'), 'sdk-python': ('readme', 'logic'),
+                'docs': ('readme',), 'readme': ('readme',)}
+    return route in required and tuple(results) == tuple(
+        'success' if job in required[route] else 'skipped' for job in jobs)
 
 
 if __name__ == '__main__':
@@ -86,4 +111,4 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['result']:
         sys.exit(0 if check_results(sys.argv[2], sys.argv[3:]) else 1)
     else:
-        sys.exit('usage: ci_route.py select | docker | result ROUTE README LOGIC BEHAVIOR CROSS')
+        sys.exit('usage: ci_route.py select | docker | result ROUTE README LOGIC LINT ARCHIVE RUST BEHAVIOR CROSS')

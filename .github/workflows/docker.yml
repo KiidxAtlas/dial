@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - id: select
         env:
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
           PUSH_FORCED: ${{ toJSON(github.event.forced) }}
         run: python3 scripts/ci_route.py docker >> "$GITHUB_OUTPUT"
@@ -48,7 +49,7 @@ jobs:
     name: Container image
     needs: route
     if: needs.route.outputs.image == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ${{ github.event_name == 'push' && vars.DIAL_LINUX_RUNNER || 'ubuntu-22.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

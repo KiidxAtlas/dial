@@ -9,6 +9,18 @@ check = runpy.run_path(str(Path(__file__).with_name('check-readme.py')))['check'
 
 
 class ReadmeTests(unittest.TestCase):
+    def test_docs_links_are_relative_to_document(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / 'README.md').write_text('# Home')
+            (root / 'docs').mkdir()
+            page = root / 'docs/guide.md'
+            page.write_text('[home](../README.md)')
+            check(root)
+            page.write_text('[missing](README.md)')
+            with self.assertRaises(ValueError):
+                check(root)
+
     def test_links_anchors_images_and_code_examples(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

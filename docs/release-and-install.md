@@ -319,14 +319,15 @@ checks, native tests and version ordering remain required. Portable Unix install
 main CI rather than once for each of the six Unix candidate targets; each archive still gets its
 own format/runtime smoke checks, and Windows retains its archive-backed installer checks.
 
-CI explicitly selects Nextest's `ci` reporting profile, independently of Cargo's `ci` build profile,
-and uploads `test-timings-ubuntu-22.04-<partition>` artifacts containing `junit.xml` even when
-tests fail. The portable suite is split across two Linux runners (`Linux tests (1/2)` and
-`(2/2)`) by Nextest's stable hash partition; partition 1 also runs the Python, installer and
-release-tooling checks, and partition 2 the doctests. `Linux runtime checks` builds only the `dial`
-binary and runs the slim build, smoke, real-terminal and runtime-baseline steps beside them. The
-required `fmt, build, test (ubuntu-22.04)` check is a gate job that passes only when all three
-succeed. Use the per-test durations to investigate the critical path before removing coverage. The
+Full CI runs web/Python, lint/contracts, native behavior, cross checks and Rust compilation
+in parallel. **Compile Rust tests** builds one locked workspace Nextest archive with Cargo's
+`ci` profile and runs doctests once. Two Linux jobs extract the same archive and execute
+complementary hash partitions with Nextest's `ci` profile. They upload `junit.xml` as
+`test-timings-<partition>-<attempt>` even on test failures. The archive expires after one
+day: rerun all jobs if it expires. Compare compile, upload, download and test times, not
+only test execution. The archive is local to the workflow run, never release evidence.
+Native CI groups library targets by surface in one Cargo build and validates the selected
+tests per package. The CLI and integration targets retain separate Cargo invocations. The
 inspected macOS CI run `42935891367` spent 646 seconds in Nextest; its settings tiny-terminal grid
 test took 86 seconds. Those historical measurements are not a promised speedup or current
 acceptance. Locally, `make test-nextest TEST_PROFILE=ci NEXTEST_PROFILE=ci` produces the same JUnit
@@ -340,11 +341,11 @@ reduced the grid's median from 7.65 to 2.21 seconds (3.46×); all dimensions and
 covered. Other activity on this shared host was not independently ruled out; these are indicative
 local test timings, not an isolated benchmark or a measured reduction in hosted CI duration.
 
-Optional repository variables `DIAL_MACOS_RUNNER` and `DIAL_WINDOWS_RUNNER` select faster
-GitHub-hosted runner labels for push builds/tests/lints on their corresponding platform.
-Leave them unset to retain the existing runners. The replacement must provide the same OS and
-architecture: Apple Silicon macOS for `macos-15`, x86-64 Windows for `windows-2025`.
-Windows ARM and Linux keep their existing runners; pull requests always use the default labels.
+Optional repository variables `DIAL_MACOS_RUNNER`, `DIAL_WINDOWS_RUNNER` and `DIAL_LINUX_RUNNER`
+select faster GitHub-hosted runner labels for push jobs. Linux applies to lint, archive,
+test shards, Linux behavior, cross checks and the source image. Leave unset for the defaults.
+Use compatible images and architectures: Apple Silicon `macos-15`, x86-64 `windows-2025` or
+x86-64 `ubuntu-22.04` with the same workspace paths for compiled tests. PRs use default labels.
 Provisioning/billing and access to larger runners require repository-owner configuration; these
 variables do not provision runners. Larger runners are billed even for public repositories;
 confirm account eligibility and a budget before selecting one. Do not point them at persistent
@@ -580,8 +581,16 @@ Only changes to the root `README.md` or regular PNG files directly under `docs/i
 can take the README route. That route checks local references and decodes screenshots; it skips
 builds, native tests, and push-triggered CodeQL. It applies to PRs and main pushes where GitHub's
 previous tip matches the checked-out commit's first parent (including merge and squash commits).
-Mixed changes, batched or forced pushes, uncertain diffs, and manual full runs do not take the README route.
-Scheduled and manual CodeQL still run. README-only CI is not evidence for a release.
+Top-level Markdown pages in `docs/` (except the Rust-tested `benchmarks.md`) can also take
+a documentation route, alone or with README changes. The link check covers these pages.
+Neither lightweight documentation route qualifies for release. Scheduled and manual CodeQL still run.
+
+PRs changing only Desktop CSS under `apps/desktop/src` run web checks; Python-only edits to
+SDK modules, tests or examples run Python and the Rust plugin SDK integration tests. Both
+keep compatibility and README checks. Main keeps full CI and CodeQL for those code changes.
+The Docker router skips these non-image inputs. Other mixed changes, Rust edits, unknown
+inputs, batched or forced pushes and uncertain comparisons keep full CI. Apply `full-ci`
+before the next PR push to force the complete suite, including native and Docker checks.
 
 On other pushes to `main`, CI looks for a successful run of this workflow on the merged PR's
 test merge commit. It verifies both parents and the exact Git tree, then reuses the README,
@@ -598,9 +607,9 @@ configuration, or the Rust toolchain change. This refreshes the shared Rust cach
 restore them. To refresh stale caches on demand, run `gh workflow run ci.yml --ref main -f scope=full`.
 Manual runs cannot cancel push CI and do not substitute for release-required push evidence.
 If a PR needed a partial retry, `main` may rerun its checks; use **Re-run all jobs** for a
-complete attempt that can be reused. Web and Python checks run before the broader Rust suite,
-and the CI logs show timings for the Rust commands, embedded-host build, native contracts,
-and installer tests.
+complete attempt that can be reused. Rust cache steps report exact matches in job summaries;
+a non-exact match may still restore a fallback. Lint and archive use distinct caches, and
+the test shards extract compiled binaries instead of restoring Cargo dependency caches.
 
 The source container workflow checks the actual Git diff, including source edits that leave the
 lockfile unchanged. Compose-only changes validate the default configuration and sandbox override

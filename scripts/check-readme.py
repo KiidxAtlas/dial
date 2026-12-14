@@ -6,6 +6,7 @@ from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from PIL import Image
+from ci_route import path_scope
 
 
 class Links(HTMLParser):
@@ -23,10 +24,10 @@ class Links(HTMLParser):
             self.refs.append(attrs[key])
 
 
-def check(root):
+def check_links(root, document):
     links = Links()
     parser = MarkdownIt('commonmark').enable('table')
-    tokens = parser.parse((root / 'README.md').read_text(encoding='utf8'))
+    tokens = parser.parse(document.read_text(encoding='utf8'))
     links.feed(parser.renderer.render(tokens, parser.options, {}))
     for i, token in enumerate(tokens):
         if token.type == 'heading_open':
@@ -42,11 +43,18 @@ def check(root):
         url = urlsplit(ref)
         if url.scheme or url.netloc:
             continue
-        path = (root / unquote(url.path)).resolve()
+        path = (document.parent / unquote(url.path)).resolve()
         if not path.is_relative_to(root) or not path.exists():
-            raise ValueError(f'broken local README reference: {ref}')
-        if (not url.path or path == root / 'README.md') and url.fragment and unquote(url.fragment) not in links.ids:
-            raise ValueError(f'missing README heading: {ref}')
+            raise ValueError(f'broken local {document.relative_to(root)} reference: {ref}')
+        if (not url.path or path == document) and url.fragment and unquote(url.fragment) not in links.ids:
+            raise ValueError(f'missing {document.relative_to(root)} heading: {ref}')
+
+
+def check(root):
+    check_links(root, root / 'README.md')
+    for document in sorted((root / 'docs').glob('*.md')):
+        if path_scope(document.relative_to(root).as_posix().encode()) == 'docs':
+            check_links(root, document)
     images = list((root / 'docs/images/readme').glob('*.png'))
     for path in images:
         with Image.open(path, formats=['PNG']) as image:
