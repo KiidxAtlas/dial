@@ -21,12 +21,19 @@ fn named_input_never_uses_a_default_recorder() {
         input_device: "USB Audio".into(),
         ..Default::default()
     };
-    assert!(
-        recorder(&config)
-            .unwrap_err()
-            .to_string()
-            .contains("named microphone")
-    );
+    match recorder(&config) {
+        Ok(spec) => {
+            assert!(!cfg!(any(target_os = "macos", windows)));
+            let args = spec.arg_strings();
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["-D", "USB Audio"] || w == ["-i", "USB Audio"])
+                    || args.iter().any(|arg| arg == "--device=USB Audio"),
+                "recorder did not target the requested device: {args:?}"
+            );
+        }
+        Err(error) => assert!(error.to_string().contains("named microphone"), "{error}"),
+    }
 }
 
 #[test]

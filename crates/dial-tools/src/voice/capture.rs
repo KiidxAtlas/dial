@@ -252,8 +252,13 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
     } else {
         ""
     };
+    let microphone = if device.is_empty() {
+        "microphone"
+    } else {
+        "named microphone"
+    };
     bail!(
-        "no microphone recorder found{hint}; install one of {} or set voice.stt.capture_command",
+        "no {microphone} recorder found{hint}; install one of {} or set voice.stt.capture_command",
         recorder_candidates_for(std::env::consts::OS, device)
             .iter()
             .map(|c| c.program.display().to_string())
