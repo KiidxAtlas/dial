@@ -118,6 +118,9 @@ pub struct Tab {
     resume_fallback: bool,
     /// The engine confirmed the requested session id does not exist in this project (`not_found`).
     missing_resume: Option<String>,
+    /// `set_host_tools` occupies the engine's actor slot until it is applied. A prompt sent in
+    /// that window is refused as busy, so prompts and compaction wait for it first.
+    host_tools: Option<crate::engine::RpcReply>,
     // Stand-in lifetime for tabs without a worker (preview and routing tests).
     lifetime: Arc<AtomicBool>,
 }
@@ -155,6 +158,7 @@ impl Tab {
             busy_refusal: None,
             resume_fallback: false,
             missing_resume: None,
+            host_tools: None,
             lifetime: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -439,10 +443,23 @@ impl Tab {
         observed && error.is_some()
     }
 
+    /// Record the reply of an in-flight `set_host_tools` registration.
+    pub(crate) fn registering_host_tools(&mut self, reply: crate::engine::RpcReply) {
+        self.host_tools = Some(reply);
+    }
+
+    /// Wait (bounded) for an in-flight host tool registration; its outcome does not matter here.
+    fn settle_host_tools(&mut self) {
+        if let Some(reply) = self.host_tools.take() {
+            let _ = reply.recv_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+
     pub fn submit_prompt(&mut self, command: Command) -> Result<crate::engine::RpcReply, String> {
         if self.transitioning() || !self.model.can_send() {
             return Err("Dial is not ready to accept a prompt".into());
         }
+        self.settle_host_tools();
         let reply = self
             .engine
             .as_ref()
@@ -461,6 +478,7 @@ impl Tab {
         if self.transitioning() {
             return Err("Wait for the conversation to finish opening or working".into());
         }
+        self.settle_host_tools();
         let command = self.model.compact(method, instructions)?;
         let reply = self
             .engine

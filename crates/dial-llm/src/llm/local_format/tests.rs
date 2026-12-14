@@ -26,9 +26,21 @@ fn inkling_dspark_requires_a_companion_and_a_known_short_window() {
 fn server_search_honors_overrides_and_rejects_workspace_binaries() {
     const EXPECTED: &str = "DIAL_TEST_EXPECTED_SERVER";
     if let Some(expected) = std::env::var_os(EXPECTED) {
+        // Windows names are case-insensitive and `PATHEXT` usually spells suffixes as `.EXE`,
+        // so the resolved file may differ in case from the name the test created.
+        let fold = |path: Option<PathBuf>| {
+            path.map(|path| {
+                let text = path.to_string_lossy().into_owned();
+                if cfg!(windows) {
+                    text.to_lowercase()
+                } else {
+                    text
+                }
+            })
+        };
         assert_eq!(
-            llama_server(),
-            (!expected.is_empty()).then(|| PathBuf::from(expected))
+            fold(llama_server()),
+            fold((!expected.is_empty()).then(|| PathBuf::from(expected)))
         );
         return;
     }
