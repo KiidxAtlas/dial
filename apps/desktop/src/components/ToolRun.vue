@@ -104,7 +104,8 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
         <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
         <span v-else-if="activity.running" class="current truncate">{{ activity.current.progress || activity.current.target }}</span>
-        <span v-if="activity.unknown || outcomes.length" class="outcomes">
+        <span v-if="reasoning || activity.unknown || outcomes.length" class="outcomes">
+          <span v-if="reasoning" class="badge">Reasoning</span>
           <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
           <span v-for="outcome in outcomes" :key="outcome.kind" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
         </span>
