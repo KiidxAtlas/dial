@@ -2,7 +2,7 @@
 //! HTML fallback and the keyless HTML scrapers (Startpage, Mojeek, Ecosia).
 //!
 //! Every provider is a pure request builder plus a pure response parser. [`search`] performs the
-//! single HTTP exchange per attempt through the guarded [`Client`]. API keys are read from
+//! HTTP exchange through the guarded [`Client`]. API keys are read from
 //! environment variables, travel only in headers (Google CSE: its query string) to the provider's
 //! own https origin, and never appear in results, errors or logs.
 
@@ -19,6 +19,9 @@ mod openai;
 mod openrouter;
 mod perplexity;
 mod public;
+mod readiness;
+
+pub(super) use readiness::{Readiness, send_search};
 mod scrapers;
 mod searxng;
 mod synthetic;
@@ -327,7 +330,7 @@ pub struct Query<'a> {
 }
 
 /// A provider's HTTP exchange. A body makes it a POST with a JSON document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(&'static str, String)>,
@@ -401,7 +404,7 @@ pub fn chain(setting: &str, env: Env) -> Result<Vec<Provider>, String> {
                 .collect();
             if !missing.is_empty() {
                 return Err(format!(
-                    "search provider {name} needs {} set in the environment",
+                    "search provider {name} needs {} set in the environment; do not retry until configured. Use provider=auto for configured providers and keyless fallbacks",
                     missing.join(" and ")
                 ));
             }
@@ -414,13 +417,14 @@ pub fn chain(setting: &str, env: Env) -> Result<Vec<Provider>, String> {
 /// with an explicit single provider the failure is reported as is.
 pub fn search(
     client: &Client,
+    readiness: &Readiness,
     chain: &[Provider],
     query: &Query,
     env: Env,
     user_dir: &Path,
 ) -> Result<Found, String> {
     run_chain(chain, query, |provider| {
-        attempt(client, provider, query, env, user_dir)
+        attempt(client, readiness, provider, query, env, user_dir)
     })
 }
 
@@ -483,18 +487,33 @@ fn run_chain(
 
 fn attempt(
     client: &Client,
+    readiness: &Readiness,
     provider: Provider,
     query: &Query,
     env: Env,
     user_dir: &Path,
 ) -> Result<Parsed, String> {
+    if client.is_interrupted() {
+        return Err("web request cancelled".into());
+    }
     if provider == Provider::Public {
-        return public::search(client, query, env, user_dir);
+        return public::search(client, readiness, query, env, user_dir);
     }
     if provider == Provider::Codex {
         return codex::search(user_dir, query);
     }
-    let request = build(provider, query, env)?;
+    // Snapshot credentials once so configuration changes invalidate the exact refusal.
+    let mut settings: Vec<_> = provider
+        .required_env()
+        .iter()
+        .map(|&name| (name, env(name)))
+        .collect();
+    if provider == Provider::Bing {
+        settings.push(("BING_SEARCH_ENDPOINT", env("BING_SEARCH_ENDPOINT")));
+    }
+    let request = build(provider, query, &|name| {
+        settings.iter().find(|(key, _)| *key == name)?.1.clone()
+    })?;
     let headers: Vec<(&str, &str)> = request
         .headers
         .iter()
@@ -507,10 +526,11 @@ fn attempt(
             .map(|body| ("application/json", body.as_bytes())),
         _ => None,
     };
-    let response = client.send(&request.url, ACCEPT, &headers, post)?;
-    if !(200..300).contains(&response.status) {
-        return Err(format!("HTTP {}", response.status));
-    }
+    let response = readiness.exchange(Some(provider), &settings, &request, || {
+        send_search(post.is_none(), || {
+            client.send(&request.url, ACCEPT, &headers, post)
+        })
+    })?;
     let mut parsed = parse(provider, &response)?;
     if provider == Provider::Gemini {
         gemini::resolve_redirects(client, &mut parsed.results);

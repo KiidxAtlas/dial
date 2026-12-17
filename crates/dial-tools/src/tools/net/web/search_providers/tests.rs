@@ -132,6 +132,7 @@ fn parse_dispatch_uses_the_scraper_parsers_and_rejects_blocked_pages() {
     let response = |body: &str, media: &str| Response {
         url: String::new(),
         status: 200,
+        retry_after: None,
         media_type: Some(media.into()),
         charset: None,
         body: body.as_bytes().to_vec(),

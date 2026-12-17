@@ -1549,6 +1549,26 @@ impl Workspace {
             .filter(|text| !text.contains('\0'))
     }
 
+    /// Read at most 4 KiB for a record layout hint, never a witness or a passing check.
+    pub fn verification_prefix(&self, input: &Path) -> Option<String> {
+        use std::io::Read;
+        let path = self.resolve_read(input.to_str()?).ok()?;
+        if path != input || !path.starts_with(self.root()) {
+            return None;
+        }
+        let file = edit::edit_transaction::open_read(self, &path).ok()?;
+        let mut data = Vec::new();
+        file.take(4096).read_to_end(&mut data).ok()?;
+        let text = match std::str::from_utf8(&data) {
+            Ok(text) => text,
+            Err(error) if error.error_len().is_none() => {
+                std::str::from_utf8(&data[..error.valid_up_to()]).ok()?
+            }
+            Err(_) => return None,
+        };
+        (!text.contains('\0')).then(|| text.to_owned())
+    }
+
     fn bounded_file(&self, input: &Path, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
         use std::io::Read;
         let path = self.resolve_read(input.to_str()?).ok()?;

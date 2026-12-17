@@ -135,6 +135,39 @@ fn eval_callback_files_are_visible_after_a_running_cell() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn uncaught_callback_refusal_is_not_an_ordinary_runtime_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = unsandboxed(&dir);
+    let config = threshold_config(0);
+    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    let ctx = context(&workspace, &config);
+    for (code, unsupported) in [
+        ("await tool.skill({})", true),
+        (
+            "try { await tool.skill({}) } catch {} throw new Error('later')",
+            false,
+        ),
+    ] {
+        let out = tool.call_with_dispatch(
+            &ctx,
+            &json!({"language":"js","code":code,"background":false}),
+            &|_| {},
+            &AtomicBool::new(false),
+            &no_background,
+            &mut |_| ToolOutput::err(callback_unavailable("skill")),
+        );
+        assert!(out.is_error);
+        assert_eq!(
+            out.data.unwrap()["error_kind"] == "unsupported_operation",
+            unsupported,
+            "{}",
+            out.text
+        );
+    }
+}
+
 #[test]
 fn check_source_digest_obeys_read_admission_and_whole_file_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -352,6 +385,9 @@ fn eval_refuses_missing_or_mismatched_language_before_execution() {
             output.text
         );
         assert!(!output.text.contains("node:internal"));
+        let data = output.data.as_ref().unwrap();
+        assert_eq!(data["call_form"]["kind"], "invalid_arguments");
+        assert_eq!(data["call_form"]["executed"], false);
         assert_eq!(
             output.execution.effects,
             crate::runtime::execution::Effects::None

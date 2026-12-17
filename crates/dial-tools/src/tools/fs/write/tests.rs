@@ -361,3 +361,43 @@ fn write_executable_sets_execute_permission() {
         assert_ne!(mode & 0o111, 0, "expected executable mode, got {mode:o}");
     }
 }
+
+#[test]
+fn write_accepts_documented_noop_action_aliases_and_rejects_unknown_action() {
+    let (dir, ws) = workspace();
+    for (idx, action) in ["create", "write", "overwrite"].into_iter().enumerate() {
+        let single = run(
+            &ws,
+            "write",
+            json!({"action": action, "path": format!("single-{idx}.txt"), "content": action}),
+        );
+        assert!(!single.is_error, "single {action}: {}", single.text);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(format!("single-{idx}.txt"))).unwrap(),
+            action
+        );
+
+        let batch = run(
+            &ws,
+            "write",
+            json!({"action": action, "files": [{"path": format!("batch-{idx}.txt"), "content": action}]}),
+        );
+        assert!(!batch.is_error, "batch {action}: {}", batch.text);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(format!("batch-{idx}.txt"))).unwrap(),
+            action
+        );
+    }
+
+    let invalid = run(
+        &ws,
+        "write",
+        json!({"action": "delete", "path": "bad.txt", "content": "x"}),
+    );
+    assert!(invalid.is_error, "expected invalid action to fail");
+    assert!(
+        invalid.text.contains("create, write or overwrite"),
+        "{}",
+        invalid.text
+    );
+}

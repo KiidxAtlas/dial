@@ -667,7 +667,7 @@ impl Tool for Monitor {
     fn schema(&self) -> Value {
         tool_schema(
             "monitor",
-            "Idle watch. Logs, processes and timers are one-shot; GitHub reports each failed job on a pinned revision. Max 8; Full auto approves starts.",
+            "Idle watch. Logs/processes/timers fire once. GitHub failures: github_repo + full 40-hex head_sha. Max 8; Full auto approves starts.",
             json!({
                 "action": {"type":"string", "enum":["start","list","stop","saved","restore","forget"]},
                 "github_repo": {"type":"string", "description":"start: [HOST/]OWNER/REPO for GitHub Actions failures (default host github.com); requires head_sha"},

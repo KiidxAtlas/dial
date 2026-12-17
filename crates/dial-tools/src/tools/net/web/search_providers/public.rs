@@ -18,6 +18,7 @@ const ENGINES: [Provider; 4] = [
 /// error names each engine's failure.
 pub fn search(
     client: &Client,
+    readiness: &super::Readiness,
     query: &Query,
     env: Env,
     user_dir: &std::path::Path,
@@ -25,7 +26,7 @@ pub fn search(
     let mut replies = Vec::new();
     let mut failures = Vec::new();
     for engine in ENGINES {
-        match attempt(client, engine, query, env, user_dir) {
+        match attempt(client, readiness, engine, query, env, user_dir) {
             Ok(parsed) => replies.push(parsed.results),
             Err(error) => failures.push(format!("{}: {error}", engine.name())),
         }

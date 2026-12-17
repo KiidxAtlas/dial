@@ -53,7 +53,10 @@ pub fn tools(_config: &Config) -> Vec<Arc<dyn Tool>> {
         Arc::new(WebFetch {
             client: client.clone(),
         }),
-        Arc::new(WebSearch { client }),
+        Arc::new(WebSearch {
+            client,
+            readiness: Default::default(),
+        }),
     ]
 }
 
@@ -62,6 +65,7 @@ pub fn tools(_config: &Config) -> Vec<Arc<dyn Tool>> {
 pub(crate) fn search_tool_for_contract_tests() -> impl Tool {
     WebSearch {
         client: Arc::new(Client::new()),
+        readiness: Default::default(),
     }
 }
 
@@ -130,7 +134,7 @@ impl WebFetch {
 
 // Both web tools use the same approval, scheduling and per-fork client policy.
 macro_rules! web_tool_policy {
-    () => {
+    ($($shared:ident),*) => {
         fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
             match network_disabled(&config.sandbox) {
                 Some(reason) => crate::tools::surface::catalog::Readiness::MissingPrerequisite {
@@ -163,6 +167,7 @@ macro_rules! web_tool_policy {
         fn fork_session(&self) -> Option<Arc<dyn Tool>> {
             Some(Arc::new(Self {
                 client: Arc::new(Client::new()),
+                $($shared: Default::default(),)*
             }))
         }
         fn fork_background(
@@ -171,6 +176,7 @@ macro_rules! web_tool_policy {
         ) -> Option<Arc<dyn Tool>> {
             Some(Arc::new(Self {
                 client: Arc::new(Client::with_cancel(cancel)),
+                $($shared: self.$shared.clone(),)*
             }))
         }
         fn cancel_operation(&self) {
@@ -258,14 +264,31 @@ pub(in crate::tools) fn fetch_read(
 
 struct WebSearch {
     client: Arc<Client>,
+    readiness: Arc<search_providers::Readiness>,
 }
 
-impl WebSearch {
-    fn search(
-        &self,
-        config: &Config,
-        args: &Value,
-    ) -> Result<(String, Vec<search::SearchResult>), String> {
+struct SearchArgs<'a> {
+    query: &'a str,
+    limit: usize,
+    recency: Option<search_providers::Recency>,
+    filter: search_providers::DomainFilter,
+    fetch_top: usize,
+}
+
+impl<'a> SearchArgs<'a> {
+    fn parse(args: &'a Value) -> Result<Self, String> {
+        let fetch_top = match opt_u64(args, "fetch_top") {
+            Ok(None) => 0,
+            Ok(Some(count)) if count <= MAX_FETCH_TOP => count as usize,
+            _ => return Err("fetch_top must be an integer from 0 to 3".into()),
+        };
+        if let Some(provider) = args.get("provider")
+            && !provider
+                .as_str()
+                .is_some_and(|name| search_providers::names().contains(&name.trim()))
+        {
+            return Err("unknown search provider; use a supported name or auto".into());
+        }
         let query = req_str(args, "query")?.trim();
         if query.is_empty() {
             return Err("query must not be empty".into());
@@ -288,6 +311,36 @@ impl WebSearch {
             &string_list(args, "domains")?,
             &string_list(args, "exclude_domains")?,
         )?;
+        Ok(Self {
+            query,
+            limit,
+            recency,
+            filter,
+            fetch_top,
+        })
+    }
+}
+
+fn search_error(kind: &str, message: String) -> ToolOutput {
+    let mut output = ToolOutput::err(format!("web_search failed: {message}"));
+    output.data = Some(json!({"error_kind": kind}));
+    output
+}
+
+impl WebSearch {
+    fn search(
+        &self,
+        config: &Config,
+        args: &Value,
+        input: SearchArgs<'_>,
+    ) -> Result<(String, Vec<search::SearchResult>), String> {
+        let SearchArgs {
+            query,
+            limit,
+            recency,
+            filter,
+            ..
+        } = input;
         let custom = config.web.search_url.trim();
         if custom.is_empty() {
             return self.search_providers(config, args, query, limit, recency, &filter);
@@ -298,13 +351,13 @@ impl WebSearch {
         }
         let url = template.replace("{query}", &percent_encode(query));
         let token = bearer_token(config, &url)?;
-        let response = self.client.get(&url, API_ACCEPT, token.as_deref())?;
-        if !(200..300).contains(&response.status) {
-            return Err(format!(
-                "the search backend answered HTTP {}",
-                response.status
-            ));
-        }
+        let response = self
+            .readiness
+            .exchange(None, (template, &token), &url, || {
+                search_providers::send_search(true, || {
+                    self.client.get(&url, API_ACCEPT, token.as_deref())
+                })
+            })?;
         let kind = content::classify(response.media_type.as_deref(), &response.body)?;
         let page = content::decode(&response.body, response.charset.as_deref(), kind);
         let results = match kind {
@@ -373,8 +426,14 @@ impl WebSearch {
             today,
             filter,
         };
-        let found =
-            search_providers::search(&self.client, &providers, &request, &env, &config.user_dir)?;
+        let found = search_providers::search(
+            &self.client,
+            &self.readiness,
+            &providers,
+            &request,
+            &env,
+            &config.user_dir,
+        )?;
         let note = join_notes([
             recency.and_then(|recency| found.provider.recency_note(recency)),
             found.domain_note,
@@ -580,28 +639,25 @@ impl Tool for WebSearch {
             })
     }
 
-    web_tool_policy!();
+    web_tool_policy!(readiness);
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         if let Err(denied) = require_network(ctx.config, "web_search") {
             return *denied;
         }
-        let fetch_top = match opt_u64(args, "fetch_top") {
-            Ok(None) => 0,
-            Ok(Some(count)) if count <= MAX_FETCH_TOP => count as usize,
-            Ok(Some(_)) | Err(_) => {
-                return ToolOutput::err(
-                    "web_search failed: fetch_top must be an integer from 0 to 3",
-                );
-            }
+        let input = match SearchArgs::parse(args) {
+            Ok(input) => input,
+            Err(message) => return search_error("invalid_invocation", message),
         };
+        let fetch_top = input.fetch_top;
         let _operation = self.client.begin_operation();
         self.client.set_timeout_secs(ctx.config.web.timeout_secs);
-        match self.search(ctx.config, args) {
+        match self.search(ctx.config, args, input) {
             Ok((text, results)) => {
                 ToolOutput::ok(self.fetch_results(ctx, text, &results, fetch_top))
             }
-            Err(message) => ToolOutput::err(format!("web_search failed: {message}")),
+            Err(message) if self.client.is_interrupted() => search_error("cancelled", message),
+            Err(message) => search_error("provider_unavailable", message),
         }
     }
 }

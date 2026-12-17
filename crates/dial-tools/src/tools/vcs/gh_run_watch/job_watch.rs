@@ -54,7 +54,7 @@ impl JobWatch {
             repo
         };
         if head.len() != 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("head_sha must be the full 40-character GitHub commit SHA".into());
+            return Err("head_sha must be the full 40-character GitHub commit SHA. Resolve the intended commit first (e.g. `git rev-parse --verify HEAD` for the local tip); don't pass a branch or short SHA.".into());
         }
         let webhook = github_webhook::subscribe(&repo, head);
         Ok(Self {

@@ -29,6 +29,12 @@ const MAX_CODE: usize = 64 * 1024;
 /// Controllers without batch support refuse it, and the driver then calls each entry serially.
 pub const BATCH_CALLBACK: &str = "dial.batch";
 
+pub fn callback_unavailable(name: &str) -> String {
+    format!(
+        "tool {name:?} is not available in this code-mode scope. Check tool.schemas for callbacks; use a direct call only if offered. Inspect prior effects before retrying."
+    )
+}
+
 pub(super) mod cells;
 pub(super) mod checks;
 pub use checks::{check_source_digest, is_check_source_path};
@@ -300,7 +306,7 @@ impl Tool for EvalTool {
             "eval",
             &crate::tools::surface::catalog::execution_description(
                 "eval",
-                "Prefer Python 3.8+ (language=py) when available. Use JavaScript (language=js) for JS semantics or if Python is unavailable. Separate persistent sessions retain bindings (use var in JS). Embedded JS can only require fs/path; no subprocesses or native addons. Helpers on dial.* (await in JS, plain calls in Python): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (to overwrite, pass expectedSha256, Python expected_sha256=, from a whole-file read; never read implicitly); writeBytes (new files only); run; batch (raises on failure unless collect:true); check(name, bool, optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Max 1 MiB per whole-file call; paths are relative to the project. Call tools with tool.<name>({...}) or tool.batch([{name,args},...]); a denial raises ToolError. To generate a file, read inputs, compute, write and re-check the saved bytes in one cell; test tricky logic on a tiny known answer; never print a result and retype it. For big scans, check sizes first and read each file once. Print short summaries; printed output is not check evidence. A failed cell may still have made changes.",
+                "Cells require language and code. Prefer Python 3.8+ (language=py) when available. JavaScript (language=js): use var; embedded require only fs/path. Separate persistent sessions; no subprocesses. Call dedicated tools directly. In cells use only callbacks listed in tool.schemas: tool.<name>({...}) or tool.batch([{name,args},...]); denial raises ToolError. Helpers on dial.* (await in JS): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (overwrite needs expectedSha256, Python expected_sha256=, from whole-file read); writeBytes (new only); run; batch (throws unless collect:true); check(name,bool,optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Project-relative paths; 1 MiB/whole file. Check sizes before scans. Read once, compute, write and verify saved bytes in one cell; test tricky logic on a known answer. Never retype printed data. Print summaries, not proof. Failed cells may have effects.",
             ),
             json!({
                 "language":{"type":"string","enum":["js","py"],"description":"Required for code. Windows Python needs explicit unsandboxed opt-in."},
@@ -315,10 +321,10 @@ impl Tool for EvalTool {
         if !self.js.config.portable_helpers
             && let Some(description) = schema["function"]["description"].as_str()
             && let Some((start, remaining)) = description.split_once("Helpers on dial.*")
-            && let Some((_, rest)) = remaining.split_once("tool.<name>")
+            && let Some((_, rest)) = remaining.split_once("Project-relative paths;")
         {
             schema["function"]["description"] = json!(format!(
-                "{start}Portable helpers are disabled. Call tools with tool.<name>{rest}"
+                "{start}Portable helpers are disabled. Project-relative paths;{rest}"
             ));
         }
         schema
@@ -374,6 +380,7 @@ impl Tool for EvalTool {
         let mut captures = Vec::new();
         let mut files = CallbackFiles::default();
         let mut images = Vec::new();
+        let mut refusal = None;
         let result =
             self.run(
                 ctx,
@@ -400,7 +407,12 @@ impl Tool for EvalTool {
                             ));
                         }
                     }
+                    let unavailable = match &callback {
+                        ToolCallback::Call { name, .. } => Some(callback_unavailable(name)),
+                        _ => None,
+                    };
                     let output = dispatch(callback);
+                    refusal = unavailable.filter(|msg| output.is_error && msg == &output.text);
                     files.observe(ctx.workspace.root(), read, &batch_reads, &output);
                     if !output.is_error && !output.execution.captures.is_empty() {
                         for image in output
@@ -422,6 +434,16 @@ impl Tool for EvalTool {
         let uncertain = result.is_err() && started.load(Ordering::Acquire);
         let mut output = match result {
             Ok(CellOutcome::Value(mut value)) => {
+                // Never trust classification fields from a cell. Require the controller's
+                // own refusal and an uncaught ToolError carrying that exact receipt.
+                let unsupported = refusal.is_some_and(|msg| value["tool_error"]["text"] == msg);
+                if let Some(data) = value.as_object_mut() {
+                    data.remove("call_form");
+                    data.remove("error_kind");
+                    if unsupported {
+                        data.insert("error_kind".into(), json!("unsupported_operation"));
+                    }
+                }
                 if let Some(Value::String(error)) = value.get_mut("error")
                     && let Some(hint) = super::shell::scratch_write_hint(ctx.workspace.root(), error)
                 {
@@ -439,8 +461,11 @@ impl Tool for EvalTool {
                 output.data = Some(json!({"background_job": job}));
                 output
             }
-            Err(EvalError::Invalid(error)) => ToolOutput::err(error)
-                .with_effects(crate::runtime::execution::Effects::None),
+            Err(EvalError::Invalid(error)) => ToolOutput {
+                data: Some(json!({"call_form":{"kind":"invalid_arguments","executed":false,"effects":"none"}})),
+                ..ToolOutput::err(error)
+            }
+            .with_effects(crate::runtime::execution::Effects::None),
             Err(EvalError::Runtime(error)) => {
                 let output = code_output(Err(error));
                 if uncertain {
