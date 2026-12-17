@@ -54,6 +54,7 @@ node_modules/
 benchmarks/
 !/examples/benchmarks/
 /examples/benchmarks/**
+!/examples/benchmarks/cross-agent-codegraff.toml
 !/examples/benchmarks/engine-tools.toml
 !/examples/benchmarks/engine-tools-fixture/
 !/examples/benchmarks/engine-tools-fixture/setup.py
