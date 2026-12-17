@@ -605,6 +605,23 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
         )
     };
     with_agent("[compaction]\nenabled=false", |agent| {
+        agent.modes.launch.unattended = true;
+        agent.step_checks.uncheckpointed_shell_commands = 1;
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+    });
+    with_agent("[compaction]\nenabled=false", |agent| {
+        prepared(agent, shape);
+        agent.modes.launch.unattended = true;
+        agent.step_checks.shell_check_runs.clear();
+        agent.step_checks.shell_check_passed = None;
+        let Decision::Continue(reason) = decide(agent) else {
+            panic!("expected an unread input reminder");
+        };
+        assert!(reason.contains("[word]"), "{reason}");
+        assert!(!reason.contains("Next attempt"));
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+    });
+    with_agent("[compaction]\nenabled=false", |agent| {
         prepared(agent, shape);
         // Attended runs keep the user as the judge.
         assert!(matches!(decide(agent), Decision::Accept(_)));

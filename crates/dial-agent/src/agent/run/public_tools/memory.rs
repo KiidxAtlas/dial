@@ -100,7 +100,18 @@ pub(super) fn decode_arguments(route: &Route, arguments: &mut Value) -> bool {
     !facts_route(route) || arguments.get("store").is_none()
 }
 
-pub(super) fn argument_recovery(route: &Route, arguments: &Value) -> Option<&'static str> {
+pub(super) fn argument_recovery(
+    route: &Route,
+    arguments: &Value,
+    history_offered: bool,
+) -> Option<&'static str> {
+    if route.action == "session" && arguments.get("id").is_some() {
+        return Some(if history_offered {
+            r#"Search snippets with memory.session using `query`, not `id`. For a session recap by ID, call memory with {"action":"history","operation":"session","id":"<session id>"}."#
+        } else {
+            "Search snippets with memory.session using `query`, not `id`. Session lookup by ID is not offered here."
+        });
+    }
     (route.action == "session" && arguments.get("max_bytes").is_some()).then_some(
         "Omit `max_bytes` when retrying `memory.session`. `limit` limits the number of results, not bytes.",
     )

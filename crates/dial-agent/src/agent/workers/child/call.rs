@@ -1052,9 +1052,8 @@ fn execute_child_call(
                 crate::agent::run::tool_compat::canonical_name(&entry.name, &callback_names)
                     .into_owned();
             if !callback_names.contains(&entry.name) {
-                return Err(format!(
-                    "tool {:?} is not available in this code-mode scope",
-                    entry.name
+                return Err(crate::agent::run::dispatch::callback_unavailable(
+                    &entry.name,
                 ));
             }
             crate::agent::run::dispatch::prepare_callback_arguments(

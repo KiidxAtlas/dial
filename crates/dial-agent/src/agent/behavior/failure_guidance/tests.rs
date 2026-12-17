@@ -915,3 +915,17 @@ fn eval_spawn_denial_points_to_shell_without_matching_other_failures() {
     // The same text from another tool keeps that tool's own rules.
     assert!(command_shape_hint(&shell("python3 x.py"), &python).is_none());
 }
+
+#[test]
+fn eval_module_advice_requires_a_failed_js_cell_not_printed_text() {
+    let mut eval = call("eval");
+    eval.arguments = json!({"language":"js","code":"import fs from 'node:fs'"});
+    let error = "SyntaxError: Cannot use import statement outside a module";
+    let mut output = ToolOutput::err(error);
+    assert!(command_shape_hint(&eval, &output).is_none());
+    output.data = Some(json!({"error":error}));
+    let hint = command_shape_hint(&eval, &output).unwrap();
+    assert!(hint.contains("await import") && hint.contains("language=py"));
+    eval.arguments["language"] = json!("py");
+    assert!(command_shape_hint(&eval, &output).is_none());
+}

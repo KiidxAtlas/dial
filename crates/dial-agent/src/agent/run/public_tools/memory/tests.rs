@@ -17,8 +17,7 @@ fn call(arguments: Value) -> ToolCall {
     }
 }
 
-#[test]
-fn grouped_history_lowers_recent_failures_to_the_archive_owner() {
+fn with_history(test: impl FnOnce(&crate::tools::integrations::ext::Registry, Value)) {
     use crate::tools::integrations::ext::Registry;
 
     let home = tempfile::tempdir().unwrap();
@@ -30,15 +29,55 @@ fn grouped_history_lowers_recent_failures_to_the_archive_owner() {
         ..Config::default()
     };
     let registry = Registry::standard(&config, Vec::new());
-    let mut schemas = vec![registry.get("history").unwrap().schema()];
-    project_with(&mut schemas, |_| true, Some(&registry));
-    let mut request = call(json!({"action":"history","operation":"failures","limit":100}));
-    decode(&mut request, &schemas).unwrap();
-    assert_eq!(request.name, "history");
-    assert_eq!(
-        request.arguments,
-        json!({"source":"sessions","action":"failures","limit":100})
-    );
+    let history = registry.get("history").unwrap().schema();
+    test(&registry, history);
+}
+
+#[test]
+fn session_id_refusal_only_suggests_an_offered_history_lookup() {
+    with_history(|registry, history| {
+        let args = json!({"action":"session","id":"abc123","max_bytes":1024});
+        for offered in [true, false] {
+            let mut tools = vec![history.clone(), session_search_tool::schema_owned()];
+            project_with(
+                &mut tools,
+                |route| offered || route.action != "history",
+                Some(registry),
+            );
+            let mut request = call(args.clone());
+            let error = decode(&mut request, &tools).unwrap_err();
+            assert!(error.contains("query"), "{error}");
+            let example = error
+                .find('{')
+                .map(|start| &error[start..=error.rfind('}').unwrap()]);
+            assert_eq!(example.is_some(), offered, "{error}");
+            assert_eq!(request.arguments, args);
+            if let Some(example) = example {
+                let mut corrected = call(serde_json::from_str(example).unwrap());
+                corrected.arguments["id"] = json!("abc123");
+                decode(&mut corrected, &tools).unwrap();
+                assert_eq!(
+                    corrected.arguments,
+                    json!({"source":"sessions","action":"session","id":"abc123"})
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn grouped_history_lowers_recent_failures_to_the_archive_owner() {
+    with_history(|registry, history| {
+        let mut schemas = vec![history];
+        project_with(&mut schemas, |_| true, Some(registry));
+        let mut request = call(json!({"action":"history","operation":"failures","limit":100}));
+        decode(&mut request, &schemas).unwrap();
+        assert_eq!(request.name, "history");
+        assert_eq!(
+            request.arguments,
+            json!({"source":"sessions","action":"failures","limit":100})
+        );
+    });
 }
 
 #[test]

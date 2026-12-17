@@ -4,6 +4,37 @@ use super::*;
 const HOSTED: &str = "[endpoint]\nbase_url='https://example.com/v1'";
 
 #[test]
+fn projected_eval_requires_language_for_cells_but_not_controls() {
+    for profile in [HOSTED, "[assistance]\nlean_local=true"] {
+        with_agent(profile, |agent| {
+            let mut tools = agent.schemas(&["eval".into()]).unwrap();
+            crate::agent::run::public_tools::project(&mut tools);
+            let function = &tools[0]["function"];
+            let params = &function["parameters"];
+            for (args, valid) in [
+                (json!({"code":"for s in skills: print(s)"}), false),
+                (json!({"action":"eval","language":"py"}), false),
+                (json!({"action":"eval","code":"1"}), false),
+                (json!({"language":"py","code":"1"}), true),
+                (json!({"action":"eval","language":"js","code":"1"}), true),
+                (json!({"action":"status"}), true),
+                (json!({"action":"reset"}), true),
+                (json!({"action":"cancel"}), true),
+            ] {
+                assert_eq!(
+                    crate::runtime::schema::validate(params, &args).is_ok(),
+                    valid,
+                    "{profile}: {args}"
+                );
+            }
+            // Some providers strip root alternatives and property descriptions.
+            let help = function["description"].as_str().unwrap();
+            assert!(help.contains("require language") && help.contains("tool.schemas"));
+        });
+    }
+}
+
+#[test]
 fn notebook_recovery_is_callable_within_the_stable_budget_and_on_small_window_retries() {
     let notebook = "[compaction]\nexperimental_context_management=true";
     for profile in [

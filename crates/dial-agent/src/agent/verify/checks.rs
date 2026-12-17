@@ -2872,8 +2872,9 @@ impl<'a> Agent<'a> {
     }
 
     /// Once per turn in an unattended run with effects, when the request names an existing input
-    /// (a directory or data file this turn's edits did not touch) that no passing shell check on
-    /// the delivered state mentions: such a check can only restate how this run read the input.
+    /// (a directory or data file this turn's edits did not touch) that neither a passing shell
+    /// check on the delivered state nor a direct file read covered: such a run can only restate
+    /// its own unverified assumptions about that input.
     pub(in crate::agent) fn unread_input_gap(&self) -> Option<String> {
         if !self.modes.launch.unattended
             || self.hermetic
@@ -2884,7 +2885,7 @@ impl<'a> Agent<'a> {
         }
         let revision = self.step_checks.revision();
         // Focused and configured checks are the project's own evidence. Only a check the model
-        // wrote for this delivery is in question.
+        // wrote for this delivery (or an unchecked delivery) is in question.
         if self
             .step_checks
             .evidence
@@ -2900,10 +2901,9 @@ impl<'a> Agent<'a> {
             .map(|(command, _, _)| command.as_str())
             .collect();
         let configured = &self.config.verification.commands;
-        if checks.is_empty()
-            || checks
-                .iter()
-                .any(|command| configured.iter().any(|check| check.command == *command))
+        if checks
+            .iter()
+            .any(|command| configured.iter().any(|check| check.command == *command))
         {
             return None;
         }
@@ -2915,17 +2915,79 @@ impl<'a> Agent<'a> {
             .zip(self.checkpoints.as_ref())
             .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
             .unwrap_or_default();
-        let unread: Vec<String> =
+        let no_checks = checks.is_empty();
+        let unread: Vec<_> =
             super::targets::requested_inputs(&self.workspace, instruction, &changed)
                 .into_iter()
                 .filter(|input| {
-                    !checks
-                        .iter()
-                        .any(|command| input.named_by(&self.workspace, command))
+                    if no_checks {
+                        !input.visited_in(&self.step_checks.visited_paths)
+                    } else {
+                        !checks
+                            .iter()
+                            .any(|command| input.named_by(&self.workspace, command))
+                    }
                 })
-                .map(|input| input.requested)
                 .collect();
-        (!unread.is_empty()).then(|| unread_input_reason(&unread))
+        let first = unread.first()?;
+        let sample = self.input_layout(first);
+        let names: Vec<_> = unread.into_iter().map(|input| input.requested).collect();
+        let mut reason = if no_checks {
+            unread_input_without_check_reason(&names)
+        } else {
+            unread_input_reason(&names)
+        };
+        if let Some(layout) = sample {
+            reason.push_str("\nFirst input, masked record layout (not evidence):\n");
+            reason.push_str(&layout);
+        }
+        Some(reason)
+    }
+
+    fn input_layout(&self, input: &super::targets::Target) -> Option<String> {
+        use crate::agent::safety::approval;
+        let root = self.workspace.root();
+        let allowed = |path: &std::path::Path| {
+            let call = ToolCall {
+                id: String::new(),
+                name: "read".into(),
+                arguments: json!({"path": self.workspace.rel(path)}),
+                malformed_arguments: false,
+            };
+            !approval::denied_by_rule(&self.always, &call, root)
+                && approval::asked_by_rule(&self.always, &call, root).is_none()
+        };
+        if !self.controller_operation_available("read") || !allowed(&root.join(&input.path)) {
+            return None;
+        }
+        let path = input.sample_path(&self.workspace)?;
+        if !allowed(&path) {
+            return None;
+        }
+        let text = self.workspace.verification_prefix(&path)?;
+        // Completion reasons also reach UI notices. Never echo arbitrary words or control codes.
+        static FIELD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"[^ ,.:;|/\[\](){}"=\t-]+"#).expect("valid field pattern")
+        });
+        let lines: Vec<_> = text
+            .lines()
+            .take(3)
+            .map(|line| {
+                FIELD
+                    .replace_all(line, |m: &regex::Captures<'_>| {
+                        if m[0].bytes().all(|b| b.is_ascii_digit()) {
+                            "#"
+                        } else {
+                            "word"
+                        }
+                    })
+                    .chars()
+                    .take(120)
+                    .collect::<String>()
+            })
+            .collect();
+        let layout = lines.join("\n");
+        (!layout.trim().is_empty()).then_some(layout)
     }
 
     /// Describe each applicable check from one selection and one refreshed evidence snapshot.
@@ -3846,6 +3908,17 @@ pub(in crate::agent) fn unread_input_reason(inputs: &[String]) -> String {
         .join(", ");
     format!(
         "The check never reads {list} directly by name. Unless already covered, identify the relevant fields in raw records and compare a value recomputed from them against the saved result with check:true."
+    )
+}
+
+pub(in crate::agent) fn unread_input_without_check_reason(inputs: &[String]) -> String {
+    let list = inputs
+        .iter()
+        .map(|input| format!("`{input}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "No check or direct file read inspected {list}. Sample raw records inside the files, not just filenames. Identify the exact fields and verify the saved result against values recomputed from those fields with check:true."
     )
 }
 

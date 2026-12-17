@@ -561,6 +561,8 @@ pub(in crate::agent) fn code_batch_calls(
         .collect()
 }
 
+pub(in crate::agent) use crate::tools::exec::eval::callback_unavailable;
+
 /// Make validation, rule matching, grouping and approval see the same executable arguments.
 pub(in crate::agent) fn prepare_callback_arguments(
     call: &mut ToolCall,
@@ -3013,10 +3015,7 @@ impl<'a> Agent<'a> {
             call.name = super::tool_compat::canonical_name(&call.name, names).into_owned();
         }
         if !names.contains(&call.name) {
-            return Err(format!(
-                "tool {:?} is not available in this code-mode scope",
-                call.name
-            ));
+            return Err(callback_unavailable(&call.name));
         }
         let schemas = match definitions.entry(call.name.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),

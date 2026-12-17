@@ -1,6 +1,31 @@
 use super::{elapsed_note, format_elapsed};
 
 #[test]
+fn outcome_receipts_keep_only_recognized_fields() {
+    use super::{ToolOutput, outcome_receipt};
+    use serde_json::json;
+    let mut error = ToolOutput::err("failed");
+    error.data = Some(
+        json!({"call_form":{"kind":"invalid_arguments","executed":false,"problem":"details"}}),
+    );
+    assert_eq!(
+        outcome_receipt("eval", &error).unwrap(),
+        json!({"call_form":{"kind":"invalid_arguments","executed":false}})
+    );
+    error.data = Some(json!({"error_kind":"provider_unavailable","text":"details"}));
+    assert_eq!(
+        outcome_receipt("web_search", &error).unwrap(),
+        json!({"error_kind":"provider_unavailable"})
+    );
+    assert!(outcome_receipt("read", &error).is_none());
+    let accepted = ToolOutput::structured(json!({"expected_exit_codes":[0,1],"stdout":"details"}));
+    assert_eq!(
+        outcome_receipt("bash", &accepted).unwrap(),
+        json!({"expected_exit_codes":[0,1]})
+    );
+}
+
+#[test]
 fn long_running_tools_always_report_elapsed_time() {
     assert_eq!(
         elapsed_note("eval", 0.42).as_deref(),

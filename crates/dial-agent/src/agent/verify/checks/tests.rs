@@ -2985,3 +2985,53 @@ fn unattended_visual_evidence_requires_the_declared_target_at_the_current_revisi
     agent.step_checks.mutations += 1;
     assert!(agent.unattended_verification_gap().is_some());
 }
+
+#[test]
+fn unread_input_with_zero_checks_samples_only_bounded_visible_text() {
+    let root = tempfile::tempdir().unwrap();
+    let logs = root.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("2025-08-12_app.log"),
+        "2025-08-12 00:00:01 [WARNING] Next attempt will ERROR.\nA,B\n12,34\n[]\n",
+    )
+    .unwrap();
+    let config = Config::default();
+    assert!(!config.verification.completion_evidence);
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    let mut control = agent.session.control_state();
+    control["current_instruction"] = json!(format!(
+        "Analyze all logs in {} and write summary.csv.",
+        agent.workspace.root().join("logs").display()
+    ));
+    agent.session.set_control_state(control).unwrap();
+    std::fs::write(logs.join(".hidden.log"), "[]").unwrap();
+    agent.step_checks.uncheckpointed_extension_calls = 1;
+    let unread = agent
+        .unread_input_gap()
+        .expect("unread named input should fire even with zero checks");
+    assert!(unread.contains("Sample raw records"), "{unread}");
+    assert!(
+        unread.ends_with("#-#-# #:#:# [word] word word word word.\nword,word\n#,#"),
+        "{unread}"
+    );
+    let file = logs.join("2025-08-12_app.log");
+    std::fs::write(&file, b"binary\0content").unwrap();
+    assert!(!agent.unread_input_gap().unwrap().contains("masked record"));
+    std::fs::write(&file, format!("{}\0", ",".repeat(4096))).unwrap();
+    assert_eq!(
+        agent.unread_input_gap().unwrap().lines().last().unwrap(),
+        ",".repeat(120)
+    );
+    agent.modes.launch.text_only = true;
+    assert!(!agent.unread_input_gap().unwrap().contains("masked record"));
+    agent.modes.launch.text_only = false;
+    // Reading a file inside logs satisfies direct input inspection when no check ran.
+    agent
+        .step_checks
+        .visited_paths
+        .insert("logs/2025-08-12_app.log".to_owned());
+    assert!(agent.unread_input_gap().is_none());
+}

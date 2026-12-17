@@ -631,8 +631,11 @@ value, recompute at least one delivered value from the input by reading only tha
 compare it with the saved deliverable. A check that reads only the output shows its shape, not
 that the input was read correctly. The match is lexical (the path's final component in the
 command, or in a small workspace script the command names), so it cannot prove a read, and it is
-skipped when a focused or configured check passed. A request path outside the workspace is not
-resolved.
+skipped when a focused or configured check passed. Without a passing check, a direct file read
+of the named input (or a file under it) also avoids the reminder. Effects alone don't trigger
+this reminder. When possible it shows the layout of up to three lines from one workspace data
+file, masking words and numbers. This preview is not verification evidence. It reads at most
+4 KiB and looks at most 32 entries into a named directory, without descending into subdirectories.
 In an unattended run, when a `bash` command wrote to a service or repository through its client
 (`git push`, `curl`/`wget` sending data or a write method, or a database client running
 `INSERT`, `UPDATE`, `DELETE` or `DROP TABLE`, or `redis-cli` running a write such as `SET`), completion is

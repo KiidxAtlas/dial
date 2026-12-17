@@ -38,7 +38,7 @@ pub(crate) const TOOL_POLICY_PREFIX: &str = "
 pub(crate) const ASK_AMBIGUITY_RULE: &str = "
 - Ask one question only when investigation leaves an ambiguity that materially changes correctness, scope or authorization.";
 pub(crate) const TOOL_POLICY_SUFFIX: &str = "
-- Read before editing; use `edit` for local changes. When practical, compute, write and validate in one run.";
+- Read before editing; use `edit` for local changes. Sample unknown inputs first. When practical, compute, write and validate in one run.";
 pub(crate) const LEAN_BATCHING: &str = "
 - Batch independent probes: send all calls with known arguments in one response. Wait for results that decide the next call; `&&`-chain dependent commands. Finish last.";
 pub(crate) const LEAN_ONE_CALL: &str = "
@@ -100,8 +100,7 @@ pub(crate) const SEARCH_SCOPE_RULE: &str = "Use `search` action=text once you kn
 pub(crate) const VERIFY_REPRO_RULE: &str = "Use `verify` for focused tests. For bug fixes, reproduce the failure before editing. For live responses, assert status and fields.";
 pub(crate) const ATTACHED_TEST_RULE: &str = "Attach known test targets as `verify: [...]` on the final source change instead of a separate call. Inspect the result.";
 pub(crate) const SEARCH_SHELL_RULE: &str = "Prefer `search` action=text to shell searches. Use `shell` action=run for builds, tests or pipelines the search tools can't express.";
-pub(crate) const EVAL_SHELL_RULE: &str =
-    "Compute data in `eval`; run external programs with `shell` action=run.";
+pub(crate) const EVAL_SHELL_RULE: &str = "Call dedicated tools directly, not through `eval` just to batch them. Use `eval` for computation (language=py or js), `shell` action=run for programs.";
 pub(crate) const PROJECT_MAP_RULE: &str =
     "Saved project maps locate code; they are not current behavior evidence.";
 pub(crate) const LSP_RULE: &str = "Use `code_intel` action=language_server for definitions and references; otherwise search and disclose ambiguity.";

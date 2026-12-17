@@ -82,6 +82,7 @@ pub fn guidance(visual: bool) -> String {
             one_call: false,
             concise: false,
             unattended: false,
+            eval_deferred: false,
         },
         &every,
     )
@@ -95,6 +96,7 @@ struct Presentation {
     one_call: bool,
     concise: bool,
     unattended: bool,
+    eval_deferred: bool,
 }
 
 /// `has` decides which tool-specific sentences are included.
@@ -105,6 +107,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         one_call,
         concise,
         unattended,
+        eval_deferred,
     } = presentation;
     let visual = if visual { VISUAL_VERIFICATION } else { "" };
     let lean = lean || one_call;
@@ -157,6 +160,9 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     ]
     .into_iter()
     .filter(|(tools, _)| {
+        if eval_deferred && tools.contains(&"eval") {
+            return false;
+        }
         tools
             .iter()
             .all(|tool| has(tool) || (*tool == "codebase_memory" && has("memory")))
@@ -216,11 +222,12 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
 /// loading, so the system prefix remains stable throughout a turn.
 #[cfg(test)]
 fn scoped_guidance(offer: &Offer<'_>, concise: bool, prefer_subagents: bool) -> String {
-    scoped_guidance_for(offer, concise, prefer_subagents, false)
+    scoped_guidance_for(offer, &[], concise, prefer_subagents, false)
 }
 
 fn scoped_guidance_for(
     offer: &Offer<'_>,
+    discoverable: &[(String, String)],
     concise: bool,
     prefer_subagents: bool,
     unattended: bool,
@@ -229,6 +236,7 @@ fn scoped_guidance_for(
     let lean = offer.lean || offer.one_call;
     // Compact prose must not change tool policy, capability scoping or visual rules.
     let visual = (!lean && !unattended) || has("browser") || has("computer");
+    let eval_deferred = discoverable.iter().any(|(tool, _)| tool == "eval");
     let mut out = full_guidance(
         Presentation {
             visual,
@@ -236,6 +244,7 @@ fn scoped_guidance_for(
             one_call: offer.one_call,
             concise,
             unattended,
+            eval_deferred,
         },
         &has,
     );
@@ -340,6 +349,7 @@ fn policy_prompt(
                 };
                 let mut guidance = scoped_guidance_for(
                     &offer,
+                    i.discoverable,
                     i.concise_guidance,
                     i.prefer_subagents,
                     i.unattended,

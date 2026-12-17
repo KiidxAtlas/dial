@@ -1243,6 +1243,11 @@ fn tool_outcome(
             .get("data")
             .filter(|data| !data.is_null())
             .or_else(|| body.get("dial_verify").filter(|data| data.is_object()))
+            .or_else(|| {
+                body["dial_evidence"]
+                    .get("outcome")
+                    .filter(|data| data.is_object())
+            })
             .cloned(),
     }
 }

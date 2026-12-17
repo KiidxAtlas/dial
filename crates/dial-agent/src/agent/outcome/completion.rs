@@ -108,7 +108,7 @@ impl Finish {
 pub fn schema() -> Value {
     json!({"type":"function","function":{
         "name":"finish",
-        "description":"End the request; call last. Give the result in summary. A plain final reply works the same. completed: work done, jobs settled, required evidence observed. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
+        "description":"Call last with outcome and nonempty summary (reply), or reply directly. completed: work done, jobs settled, required evidence observed. answered: information only. blocked: state missing prerequisite in reason. needs_input: ask question in reason; optionally give 1–8 options.",
         "parameters":{"type":"object","properties":{
             "outcome":{"type":"string","enum":["completed","answered","blocked","needs_input"]},
             "summary":{"type":"string","minLength":1,"maxLength":8192,"description":"The user-facing reply itself: give the answer, or the result and how it was checked. Keep routine reports to a sentence or two, not a step recap."},

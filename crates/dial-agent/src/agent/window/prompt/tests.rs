@@ -541,6 +541,22 @@ fn cross_tool_rules_require_every_named_tool() {
             }
         }
     }
+    // When `eval` is deferred (present in `discoverable`), `EVAL_SHELL_RULE` must be omitted.
+    let tools = names(&["eval", "bash", "read", "write"]);
+    let offer = Offer {
+        tools: &tools,
+        lean: false,
+        one_call: false,
+    };
+    let discoverable = vec![("eval".to_owned(), "Run quick calculations".to_owned())];
+    assert!(
+        !scoped_guidance_for(&offer, &discoverable, false, false, true).contains(EVAL_SHELL_RULE),
+        "deferred eval should not inject EVAL_SHELL_RULE"
+    );
+    assert!(
+        scoped_guidance_for(&offer, &[], false, false, true).contains(EVAL_SHELL_RULE),
+        "active eval should still inject EVAL_SHELL_RULE"
+    );
 }
 
 /// Preview guidance must not require a capability absent from the configured catalog.
@@ -1590,6 +1606,7 @@ fn visual_selection_preserves_the_rest_of_each_presentation() {
             one_call,
             concise,
             unattended: false,
+            eval_deferred: false,
         };
         let without = full_guidance(presentation, &|_| true);
         let with = full_guidance(

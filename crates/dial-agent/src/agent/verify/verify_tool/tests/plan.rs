@@ -168,7 +168,13 @@ fn plan_refuses_execution_arguments_and_invalid_types_without_running_them() {
         json!({"plan":true,"acceptance":{"name":"bad","command":"touch must-not-run"}}),
         json!({"plan":true,"repro":{"name":"bad","command":"touch must-not-run"}}),
     ] {
-        assert!(agent.verify_tool(&args, &mut NullUi).is_error, "{args}");
+        let result = agent.verify_tool(&args, &mut NullUi);
+        assert!(result.is_error, "{args}");
+        assert_eq!(
+            result.data.unwrap()["call_form"]["executed"],
+            false,
+            "{args}"
+        );
     }
     assert!(!root.path().join("must-not-run").exists());
     assert_eq!(agent.step_checks.evidence.latest_status(UNIT), None);

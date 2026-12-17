@@ -4,6 +4,42 @@ use super::*;
 /// Truncated-output artifacts remembered for the recovery metric; older ones are forgotten.
 const TRUNCATED_ARTIFACTS_KEPT: usize = 256;
 
+/// Keep live and replayed labels aligned without journaling arbitrary callback data.
+fn outcome_receipt(name: &str, output: &ToolOutput) -> Option<Value> {
+    let data = output.data.as_ref()?;
+    if output.is_error {
+        let form = &data["call_form"];
+        if form["executed"] == false
+            && let Some(
+                kind @ ("schema"
+                | "malformed_arguments"
+                | "invalid_arguments"
+                | "batch_contract"
+                | "unknown_tool"),
+            ) = form["kind"].as_str()
+        {
+            return Some(json!({"call_form":{"kind":kind,"executed":false}}));
+        }
+        let kind = data["error_kind"].as_str()?;
+        if matches!(
+            (name, kind),
+            (
+                "web_search",
+                "invalid_invocation" | "provider_unavailable" | "cancelled"
+            ) | ("eval", "unsupported_operation")
+        ) {
+            return Some(json!({"error_kind":kind}));
+        }
+    } else if name == "bash"
+        && let Some(codes) = data["expected_exit_codes"].as_array()
+        && (1..=8).contains(&codes.len())
+        && codes.iter().all(|v| v.as_u64().is_some_and(|n| n <= 255))
+    {
+        return Some(json!({"expected_exit_codes":codes}));
+    }
+    None
+}
+
 pub(super) use crate::agent::run::dispatch::result_budget::ResultBudget;
 
 impl Agent<'_> {
@@ -150,6 +186,9 @@ impl Agent<'_> {
             message["dial_evidence"]["error_class"] = json!(class);
         }
         message["is_error"] = json!(output.is_error);
+        if let Some(receipt) = outcome_receipt(&call.name, &output) {
+            message["dial_evidence"]["outcome"] = receipt;
+        }
         // Carry compact, typed receipts, never the file contents or arbitrary tool text.
         if call.name == "write"
             && !output.is_error

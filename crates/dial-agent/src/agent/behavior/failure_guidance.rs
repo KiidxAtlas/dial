@@ -535,6 +535,19 @@ pub(in crate::agent) fn command_shape_hint(call: &ToolCall, output: &ToolOutput)
     let notice = |kind: &str, body: String| recovery_notice(kind, &body);
     // A raised cell is reported with unknown effects, so this check precedes the effects guard.
     if call.name == "eval" {
+        if output.is_error
+            && call.arguments["language"] == "js"
+            && output.data.as_ref().is_some_and(|data| {
+                data["error"].as_str().is_some_and(|error| {
+                    error.contains("SyntaxError: Cannot use import statement outside a module")
+                })
+            })
+        {
+            return Some(notice(
+                "eval_module",
+                "Cells are scripts. For Python imports set language=py; for Node use await import('node:…'), not a static import. Embedded JS supports require('fs') and require('path') only.".into(),
+            ));
+        }
         return (output.is_error && eval_spawn_denied(&output.text))
             .then(|| notice("eval_no_subprocess", policy::EVAL_NO_SUBPROCESS.to_owned()));
     }
