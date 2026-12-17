@@ -17,6 +17,104 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Harness loop and tool-surface improvements: unattended runs now use an 11 KiB core schema budget (deferring `glob` and `eval` alongside session helpers while keeping them loadable and directly callable); loop-breaking advisories (`RepeatGuard`, `EditChurnGuard`, `StallGuard`) are delivered as separate transient harness turns via `NoticeBus`; repeated identical tool calls at the loop threshold temporarily withhold the looped tool from the next request's schema; `CallCycle` now detects period-4 cycles; committed file edits reset failure streaks and red test runs no longer escalate failure streaks; completion nudges are capped at 2; zero-LLM `Shake` compaction runs first on default routes; per-hop prompt `cache_read_delta` and cache-drop diagnostics are recorded; and non-hashline `edit` adds deterministic multi-tier matching (trailing/trimmed/collapsed whitespace, Unicode-normalized, and stripped `LINE:` prefixes) plus a post-edit current-state hint.
+- Focused `make test-module` runs skip the CLI build for ten more libraries that do not use the embedded shell.
+- Removed the fox from the Moonlit Bamboo background.
+- Slim CLI builds no longer compile Tokio or Futures for disabled integrations. Default builds retain all capabilities. See [optional integrations](docs/release-and-install.md#faster-builds-and-optional-integrations).
+- CLI builds share SHA-256 and XZ implementations across integrations and reuse Desktop’s channel library. Linux desktop input uses the existing XXH64 implementation.
+- Embedded shell builds reuse the existing LRU cache library and exclude Brush’s snapshot test framework. Slim macOS builds request only the Apple framework bindings needed for clipboard support.
+- Automatic adaptive reasoning can lower effort after productive tool rounds. Dial also detects dense reasoning loops earlier, folds more repeated observations and accepts combined verification batches above 16 targets while retaining each call's limit.
+- Dial skips automatic coaching and live round reviews when no step remains to use the advice. Session review prompts now report each metric once.
+- Background waits can yield to other job and worker results, and plans can declare `depends_on` to surface independent work before waiting. See [background jobs](docs/background-services.md) and [plans](docs/tools.md).
+- Four reusable parts of Dial are now standalone crates prepared for crates.io: `dial-json-repair` (repairs the JSON models write for tool arguments), `dial-redact` (secret detection and redaction for text and JSON), `dial-tool-calls` (reads tool calls that open-weight models write as text and renders requests in each family's text tool protocol) and `dial-hashline` (tagged line-anchored reads and the `PUT`/`CUT` patch grammar). Dial consumes them from the workspace; tool behaviour and module paths are unchanged.
+- `eval` code cells now require `language=py` or `language=js`. Missing languages and obvious syntax mismatches get a correction before any code runs.
+- Local phase thinking now switches off for interrupted reasoning retries and no longer carries a plan change past a failed round. Session review avoids repeatedly redacting the same reasoning excerpt during streaming.
+- Rust verification focuses nested test files and avoids duplicate runs when a broader target covers them. Security, schema and shared-directory changes select the owning target. See [focused tests](docs/rust-focused-tests.md).
+- Verification plans reject execution arguments, standalone acceptance checks reject mixed registrations, and ambiguous Computer window filters report candidates rather than choosing one. Oversized plan text and partial unloads of shared tool owners are refused instead of silently changing state.
+- Desktop agents can edit or delete Identities selected in other chats. Deletion still requires confirmation and returns affected chats to the default. The agent lock and approval rules still apply.
+- A context overflow no longer stops with "compaction could not make room (immutable ... cannot fit)" when history compaction could have helped. The provider's prompt count now scales with the request after compaction instead of charging the whole gap measured on the full history to the fixed context. When overflow compaction still cannot make room, Dial retries once with lean instructions and tools (releasing discovery-loaded tools; explicit loads and `tools` discovery stay) and, for a fixed-context overflow, the compaction response reserve. The stop message no longer suggests "continue" when nothing can shrink. [Agent loop](docs/agent-loop.md).
+- Desktop automatically moves abandoned blank chats to Recently Deleted instead of showing an Empty chats section.
+- RPC `auth_accounts` now supports listing, selecting and removing individual ChatGPT accounts with `provider: "openai"`. The terminal provider panel honors `DIAL_SUBSCRIPTION_AUTH_HOME` for Claude and ChatGPT.
+- Terminal: long lookup runs collapse around the first and latest targets, routine lookup answers close in one line, and prompt history shows matches in context. Queue shortcuts follow the active input and steering previews stay readable in split panes.
+- Live workers now share a session team board. `message` takes an optional `kind` (`finding`, `question`, `blocker`, `answer`, `interface_change`) that posts to the board and routes by kind. New workers get a board digest. Mutating workers claim the paths their scope names, with overlaps reported at start and published to project peers. Identical check commands reuse or await a teammate's run on the same source tree. Workers reach project peers by asking the parent to relay. `tasks[]` starts accept `after` dependencies that pass each prerequisite's `task-N/result`. Worker results and benchmark `worker_execution` report collaboration counters. The new `task_board` RPC method returns the board. [Subagents](docs/subagents.md#team-board).
+- Team board posts are stamped with the revision of each workspace file their text names (for example `src/lib.rs:12-40`). When a cited file changes or is removed, the worker digest marks the post stale and `task_board` lists the paths in `stale_cites`. [Subagents](docs/subagents.md#team-board).
+- Desktop adds **Moonlit Bamboo** under Appearance → Background, with a high-resolution animated grove and a still scene for reduced motion.
+- Desktop: a chat whose engine was busy when Desktop registered its Identity tools now registers them again before the next prompt. Previously the refusal was ignored, so the agent could not find `identity_manage` and fell back to other routes.
+- Terminal turn recaps wrap follow-up shortcuts with their labels instead of cutting off actions. Narrow panes also show the shortcuts without a frame.
+- Desktop model picker now supports favoriting models (in-place star toggle, `Ctrl+F` shortcut, a `Favorites` filter pill, and `Favorites` + `Recent` sections sorted to the top of the list), persisted in the engine's `model_favorites` setting so favorites stay in sync with the terminal UI.
+- An agent that calls an eligible tool it has not loaded no longer needs a separate load step, even when the call shares a reply with other calls (including a `tools` load) or uses an alias of the tool's name. The system prompt, skill hints and `tools` discovery now say to call such tools directly, in no more prompt text than before; local models, plan mode, pinned tool lists, request hooks and hermetic runs keep the load-first wording. Unloaded tools, restricted offers, approvals and the sandbox still apply. [Tools](docs/tools.md).
+- Removed the unused, unpublished `dial-tool-api` crate and its `dial_tools::api` re-export. Built-in tool schemas and wire contracts are unchanged.
+- Saved conversations now replay original prompts, provider reasoning and worker tool results consistently across the Rust client, terminal and ACP. [Client contracts](docs/client-contracts.md).
+- Consolidated shared low-layer primitives (`dial-core::text`, `dial-core::platform::{atomic,lock,git}`, `dial-core::runtime::{cancellation,supervisor}`, `dial-llm::llm::wire_exchange`, `dial-protocol::{events,transcript}`, and typed settings schema metadata):
+  - Native compaction now uses the shared remote auth/retry recovery path (`prepare_remote_auth` / `recover_remote_attempt`) for OAuth refresh, account failover, and cooldowns.
+  - ACP session replay now classifies harness-written `user`-role records via `dial-protocol::transcript` so internal summaries, reminders, and worker results never replay as user messages.
+  - Desktop preference and metadata writes now use crash-safe, concurrent-safe durable atomic publication (`dial_core::platform::atomic::write_durable` / `write_durable_owner_only`).
+  - Terminal UI now handles `background_compacting` in its status line alongside foreground activity.
+- Managed embedded shells on Unix stop when their direct owner disappears, so an interrupted session does not leave a shell loop running.
+- `cargo xtask test-logic` rejects missing or unknown `--only` values instead of silently skipping checks for an unknown section. The web suite now includes live pointing, browser capture and computer worker contracts.
+- Grouped agent and provider scenarios by behavior, shared repeated platform test filters across manifests, and separated browser tests from Desktop logic discovery. Python discovery now includes offline benchmark and release-policy tests.
+- Desktop again lets you read earlier turn results during a running reply. Checkpoint comparison and restore still wait for the turn to finish.
+- Test cards in the transcript keep test errors separate from test failures. A pytest run with setup, teardown or collection errors now counts them (`1 failed · 1 error`), lists erroring tests marked `error` with their reason, and no longer falls back to the raw log when every problem is an error.
+- Desktop's Context popup now shows one Model context control and the compaction trigger, instead of separate local and hosted context defaults.
+- Verification shares identical input scans within a pass and coalesces equivalent adjacent acceptance checks in a batch of edits.
+- Background cleanup budgets idle Cargo caches per workspace. Embedded shell hosts now use two runtime workers instead of one per CPU.
+- Voice releases idle recognition models after two minutes and avoids repeated draft decoding for clients that only need final transcripts.
+- Live voice reuses a resident MLX Whisper recognizer for streaming drafts and final transcripts on Apple Silicon with Dial-managed weights and runtime.
+- Live voice keeps the local turn models loaded between requests instead of launching Python for every audio and transcript check.
+- Live voice checks for speech as microphone audio arrives and starts [turn checks](docs/voice.md#speech-timing) sooner for short requests, with more time for pauses in longer speech.
+- Desktop [voice mode](docs/voice.md) shows live drafts, separates microphone and playback controls, and keeps microphone errors visible even if they arrive during startup.
+- Automatic [voice turns](docs/voice.md#speech-timing) now require local speech and completion models. Install them separately with `python3 scripts/setup-turn.py`. Silence alone no longer sends a message.
+- Dial starts background summaries earlier in fast-growing chats and keeps working past the planning threshold when the model still has room. Desktop shows background compaction alongside the current activity.
+- Desktop shows when a long conversation is being compacted instead of reporting an idle model wait. Dial asks for shorter summaries while preserving open work and essential evidence.
+- Opening or reconnecting Desktop no longer saves blank startup chats. Drafts and explicit New chats remain discoverable. Idle maintenance skips empty chats. Companion avoids reopening retired chats for text-only or throttled notices.
+- Desktop pages long chat histories, searches titles and messages together and jumps to earlier requests. Repeated answers fold without hiding warnings. Turn summaries distinguish verification from tool receipts. The composer, settings and workspace adapt to narrower windows.
+- Desktop opens turn diffs and matching checkpoint previews directly, remembers review position, and puts Git comparison and questions beside the diff. Attachments, file actions, chat pinning, plans, send options and settings take fewer steps to use.
+- Desktop groups routine tool calls, clarifies running turns and attachments, and makes long chat titles easier to scan. Settings shows default comparisons and collapsible categories. Files, diff navigation, terminal status, notifications, search recovery and confirmation dialogs are clearer in compact windows.
+- Desktop Changes keeps filenames visible ahead of long folders, supports keyboard navigation between Git views and confirms path and diff copies.
+- Checkpoint review stops formatting oversized diffs at the existing 24 KiB limit instead of building the entire rejected result.
+- Desktop restores accessible speaker markers for voiced messages and bounds checkpoint previews before sending them to the webview.
+- Desktop keeps unfinished chat, Type and Identity names intact while updates arrive.
+- Quick Open keeps file matches visible while refining a search and ignores unrelated chat updates.
+- Changes refreshes only when the comparison changes and rechecks checkpoint identity before restoring.
+- The command palette shows up to 12 chats before typing and searches the full list on demand.
+- Structured settings unlock after unsuccessful saves without losing the draft.
+- Enter and Tab wait for pending file mentions instead of sending a message or leaving the composer.
+- Unanswered question drafts survive chat switches in memory, and submission waits for image reads.
+- Desktop hides the native Browser behind dialogs, command results and the Identity editor.
+- Context menus return keyboard focus to their opener. Types and Identities expose a More actions button.
+- Removing an Identity document, link, file or action now asks for confirmation by name.
+- Identity refreshes retain unsaved fields on surviving resources.
+- Changes retains the open diff and scroll position across inspector tabs.
+- Desktop prepares engine registration alongside window startup and shows the window before Companion setup.
+- Voice setup briefly reuses ready checks and shows dismissible progress during setup.
+- Desktop avoids fetching every chat page after supported rename, pin and turn updates.
+- Identity imports reject oversized drops before reading, run off the UI thread and report individual failures.
+- Large diffs show a bounded preview and disable hunk actions on partial content.
+- Turn summaries load recorded patches when each file is first expanded.
+- Firmware build logs update in batches and flush the last output before showing the result.
+- The App pane pauses guest frame requests while hidden and catches up when shown.
+- Desktop keeps edits typed during a save, queues terminal input during startup and shares only the selection or visible terminal rows. Files reports incomplete content searches.
+- Desktop reduces repeat work in long chats, Companion, project searches and draft saves. Keyboard selection in grouped pickers follows focus, and Recently Deleted reports partial failures in bulk deletion.
+- Chat Live can share an existing App guest and let you approve one guest-only click while guidance streams. Dial checks the guest screen again before sending input.
+- Live previews can mark a tentative target while a typed answer streams. Only the final answer can trigger progress checks or desktop highlighting.
+- Live picker shares can opt into tool-free checks on large changes, including unmarked scenes (30 checks or five minutes per typed request). Companion adds global hold-to-talk during Collaborate shares and display-only local speech drafts.
+- Desktop Live chat and Companion add tool-free Dry run and manual or opt-in progress checks. Picker shares can follow up to five marked steps per typed request. Take over or Esc in chat ends sharing and requests cancellation of the running turn.
+- On macOS, physical input interrupts foreground computer actions and releases task control.
+- Desktop Live requests a slower picker preview between snapshots, points inside chat and Companion previews without moving the mouse, and clears old targets when a new request starts.
+- Dial pauses idle headless browser scripts and automatically retires unused drivers after ten minutes. On macOS 14+, single-display Screen Replay scales large frames before transfer to reduce CPU and memory traffic.
+- Desktop labels composer actions, compacts Live sharing, improves chat selection and heading contrast, and keeps Live instructions and pointing markers out of titles and replies. Completed response statistics are collapsed and empty change summaries are hidden.
+- Desktop groups recent chats by age, softens built-in artwork behind the prompt, and keeps Live previews and submission status inside the composer.
+- Desktop’s main chat now offers [Live](docs/voice.md#dial-live-in-main-chat) with Guide (typed sends without model tools), Act and Collaborate, plus shared capture status and Stop across chat and Companion.
+- Companion’s **Live** preview can attach screen snapshots on send or speech detection, show suggested targets, and briefly mark the main display on macOS. Voice snapshots are tied to the utterance that triggered them. [Sharing and retention](docs/voice.md#dial-live-in-companion).
+- Live opens a picker preview without encoding a startup screenshot. Stopping during startup releases the stream even if playback stalls or the picker returns late.
+- Live returns to the moving picker preview when the screen changes substantially behind a suggested target. The comparison stays on-device.
+- With separate consent for each picker share, Live can ask local Omni whether a change looks like an error, completion message or different page. Hints never trigger actions.
+- While Companion is open, a global shortcut can show Live sharing choices or stop sharing on macOS, Windows and X11. The in-widget shortcut remains available where global registration fails.
+- Computer use can group up to four verified accessibility actions in one approved JavaScript run. `win.act.sequence` stops if the target window changes, control is lost or a step cannot be verified.
+- Dial can redirect sustained reasoning without a tool call or answer and reduce automatic reasoning effort on the retry, without changing saved model settings.
+- Opt-in local phase reasoning can use `none` for a productive continuation and raise effort after repeated stalls or failures, within declared model capabilities.
+- Local artifact verification guidance is on by default. Dial identifies likely constraints before writing, checks literal line rules after edits and focuses repair advice on current failures.
+- Dial now checks explicit line requirements against small named files before finishing and asks for a review when a passing check may have missed required punctuation or alternatives.
 - Wake word shows that it is listening as soon as the detector hears “Hey Dial”, even when the request follows without a pause, instead of only after the whole sentence is transcribed.
 
 ## [0.4.10] - 2026-12-13
