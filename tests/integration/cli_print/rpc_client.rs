@@ -41,6 +41,70 @@ fn next(client: &mut Client) -> Message {
 }
 
 #[test]
+fn deferred_rpc_startup_only_persists_intentional_sessions() {
+    let env = Env::new();
+    let server = Server::new(vec![text("answer")]);
+    let launch = launch(&env, &server).env("DIAL_DEFER_SESSION", "1");
+    let layout =
+        dial::config::paths::Layout::with_user_dir(env.project.path(), env.home.path().into())
+            .unwrap();
+    let count = || {
+        dial::storage::session::Session::list(&layout, usize::MAX)
+            .unwrap()
+            .len()
+    };
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    let id = client.ready().session_id.clone();
+    client.call("state", json!({}), WAIT).unwrap();
+    assert!(
+        client
+            .call(
+                "save_session",
+                json!({"session_id":"ffffffffffffffff"}),
+                WAIT
+            )
+            .is_err()
+    );
+    assert_eq!(count(), 0);
+    client.call("send", json!({"text":"first"}), WAIT).unwrap();
+    assert!(client.shutdown(WAIT).unwrap().success());
+    assert_eq!(count(), 1);
+    for _ in 0..3 {
+        let mut client = Client::connect(&launch, WAIT).unwrap();
+        assert!(client.resume("ffffffffffffffff", WAIT).is_err());
+        assert_eq!(client.resume(&id, WAIT).unwrap()["session_id"], id);
+        assert!(client.shutdown(WAIT).unwrap().success());
+        assert_eq!(count(), 1);
+    }
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    client.call("new_session", json!({}), WAIT).unwrap();
+    assert!(client.shutdown(WAIT).unwrap().success());
+    assert_eq!(count(), 2);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    let draft = client.ready().session_id.clone();
+    for _ in 0..2 {
+        let saved = client
+            .call("save_session", json!({"session_id":draft}), WAIT)
+            .unwrap();
+        assert_eq!(saved["session_id"], draft);
+    }
+    let renamed = client
+        .call(
+            "rename_session",
+            json!({"session_id":draft,"title":"Draft"}),
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!(renamed["title"], "Draft");
+    assert!(client.shutdown(WAIT).unwrap().success());
+    assert_eq!(count(), 3);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    assert_eq!(client.resume(&draft, WAIT).unwrap()["session_id"], draft);
+    assert!(client.shutdown(WAIT).unwrap().success());
+    assert_eq!(count(), 3);
+}
+
+#[test]
 fn provider_admin_lists_and_cancels_without_creating_a_chat() {
     let env = Env::new();
     let layout =

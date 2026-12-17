@@ -300,18 +300,15 @@ fn assert_replayed_history(updates: &[Value], session: &str, prompt: &str, answe
     }
 }
 
-#[test]
-fn acp_parked_sessions_restore_their_own_plan_mode_and_history() {
-    let env = Env::new();
-    let server = Server::new(vec![text("answer from A"), text("answer from B")]);
-    let mut rpc = RpcChild::start_acp(&env, &server);
+fn acp_plan_session(env: &Env, server: &Server, prompt: &str) -> (RpcChild, String) {
+    let mut rpc = RpcChild::start_acp(env, server);
     initialize_acp(&mut rpc);
-    rpc.send(2, "session/new", session_params(&env, None));
+    rpc.send(2, "session/new", session_params(env, None));
     let a = rpc.result(2)["sessionId"].as_str().unwrap().to_owned();
     rpc.send(
         3,
         "session/prompt",
-        json!({"sessionId":a,"prompt":[{"type":"text","text":"prompt for A"}]}),
+        json!({"sessionId":a,"prompt":[{"type":"text","text":prompt}]}),
     );
     assert_eq!(rpc.result(3)["stopReason"], "end_turn");
     rpc.send(
@@ -320,6 +317,14 @@ fn acp_parked_sessions_restore_their_own_plan_mode_and_history() {
         json!({"sessionId":a,"modeId":"plan"}),
     );
     rpc.result(4);
+    (rpc, a)
+}
+
+#[test]
+fn acp_parked_sessions_restore_their_own_plan_mode_and_history() {
+    let env = Env::new();
+    let server = Server::new(vec![text("answer from A"), text("answer from B")]);
+    let (mut rpc, a) = acp_plan_session(&env, &server, "prompt for A");
 
     rpc.send(5, "session/new", session_params(&env, None));
     let new_b = rpc.result(5);
@@ -361,22 +366,7 @@ fn acp_parked_sessions_restore_their_own_plan_mode_and_history() {
 fn acp_forks_parked_history_and_reopens_closed_sessions_with_fresh_mode() {
     let env = Env::new();
     let server = Server::new(vec![text("original answer"), text("fork-only answer")]);
-    let mut rpc = RpcChild::start_acp(&env, &server);
-    initialize_acp(&mut rpc);
-    rpc.send(2, "session/new", session_params(&env, None));
-    let a = rpc.result(2)["sessionId"].as_str().unwrap().to_owned();
-    rpc.send(
-        3,
-        "session/prompt",
-        json!({"sessionId":a,"prompt":[{"type":"text","text":"original prompt"}]}),
-    );
-    assert_eq!(rpc.result(3)["stopReason"], "end_turn");
-    rpc.send(
-        4,
-        "session/set_mode",
-        json!({"sessionId":a,"modeId":"plan"}),
-    );
-    rpc.result(4);
+    let (mut rpc, a) = acp_plan_session(&env, &server, "original prompt");
     rpc.send(5, "session/new", session_params(&env, None));
     let b = rpc.result(5)["sessionId"].as_str().unwrap().to_owned();
 
@@ -880,21 +870,53 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
 }
 
 #[cfg(unix)]
-#[test]
-fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
-    use std::os::unix::fs::PermissionsExt;
-    let env = Env::new();
-    let project = env.project.path();
-    let program = |name, script| {
-        let path = project.join(name);
+impl Env {
+    fn voice_program(&self, name: &str, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.project.path().join(name);
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
-    };
-    let mic = program("microphone", "#!/bin/sh\nexec sleep 60\n");
-    let recognizer = program("whisper", "#!/bin/sh\nexit 0\n");
-    let tts = program("espeak", "#!/bin/sh\ncat > \"$3\"\n");
-    let player = program("player", "#!/bin/sh\ncat \"$1\" > played.txt\n");
+    }
+
+    fn speech_pcm(&self, segments: &[(i16, usize)]) -> std::path::PathBuf {
+        let path = self.project.path().join("speech.pcm");
+        let mut pcm = Vec::new();
+        for &(sample, frames) in segments {
+            pcm.extend(sample.to_le_bytes().repeat(frames));
+        }
+        std::fs::write(&path, pcm).unwrap();
+        path
+    }
+
+    fn configure_capture(
+        &self,
+        mic: &std::path::Path,
+        stt: &std::path::Path,
+        model: &std::path::Path,
+        extra: &str,
+    ) {
+        let config = self.home.path().join("config.toml");
+        let settings = format!(
+            "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n{extra}"
+        );
+        std::fs::write(
+            &config,
+            std::fs::read_to_string(&config).unwrap() + &settings,
+        )
+        .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
+    let env = Env::new();
+    let project = env.project.path();
+    let mic = env.voice_program("microphone", "#!/bin/sh\nexec sleep 60\n");
+    let recognizer = env.voice_program("whisper", "#!/bin/sh\nexit 0\n");
+    let tts = env.voice_program("espeak", "#!/bin/sh\ncat > \"$3\"\n");
+    let player = env.voice_program("player", "#!/bin/sh\ncat \"$1\" > played.txt\n");
     let model = project.join("old-model");
     let new_model = project.join("new-model");
     std::fs::write(&model, b"old").unwrap();
@@ -962,22 +984,15 @@ fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
 #[cfg(unix)]
 #[test]
 fn live_tts_queues_progress_without_blocking_tools_and_final_waits_for_it() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     let env = Env::new();
     let project = env.project.path();
-    let tts = project.join("fake-espeak");
-    let player = project.join("fake-player");
-    std::fs::write(
-        &tts,
+    let tts = env.voice_program(
+        "fake-espeak",
         "#!/bin/sh\ncat > \"$3\"\ncat \"$3\" >> synth.txt\nprintf '\\n' >> synth.txt\n",
-    )
-    .unwrap();
-    std::fs::write(&player, "#!/bin/sh\nif grep -q Checking \"$1\"; then\n  while [ ! -f release-player ]; do sleep 0.05; done\nfi\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n").unwrap();
-    for path in [&tts, &player] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    );
+    let player = env.voice_program("fake-player", "#!/bin/sh\nif grep -q Checking \"$1\"; then\n  while [ ! -f release-player ]; do sleep 0.05; done\nfi\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n");
     let say = |text| call("speech", json!({"action":"speak","text":text}));
     let server = Server::new(vec![
         say("Checking the files. Found two. Reading both. I’ll report back."),
@@ -1115,21 +1130,11 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_waits_for_it() {
 #[cfg(unix)]
 #[test]
 fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
-    use std::os::unix::fs::PermissionsExt;
-
     let env = Env::new();
     let project = env.project.path();
-    let tts = project.join("tts");
-    let player = project.join("player");
-    let recorder = project.join("mic");
-    for (path, script) in [
-        (&tts, "#!/bin/sh\ncat > \"$3\"\n"),
-        (&player, "#!/bin/sh\nexit 0\n"),
-        (&recorder, "#!/bin/sh\nexec sleep 60\n"),
-    ] {
-        std::fs::write(path, script).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let tts = env.voice_program("tts", "#!/bin/sh\ncat > \"$3\"\n");
+    let player = env.voice_program("player", "#!/bin/sh\nexit 0\n");
+    let recorder = env.voice_program("mic", "#!/bin/sh\nexec sleep 60\n");
     std::fs::write(project.join("notes.txt"), "Notes").unwrap();
     let chat_server = Server::new(vec![
         call("read", json!({"path":"notes.txt"})),
@@ -1234,35 +1239,45 @@ fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
     assert!(!has_speech(&worker_server.requests.lock()[0]));
 }
 
+// Synthetic microphones exercise RPC lifecycle and routing, not model accuracy.
+#[cfg(unix)]
+fn install_complete_turn_fixture(env: &Env) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = env.home.path().join("voice/turn-v3.2");
+    std::fs::create_dir_all(root.join("runtime/bin")).unwrap();
+    for model in ["turn.onnx", "vad.onnx", "text.onnx", "tokenizer.json"] {
+        std::fs::write(root.join(model), []).unwrap();
+    }
+    let python = root.join("runtime/bin/python");
+    std::fs::write(
+        &python,
+        r#"#!/bin/sh
+id=0
+while IFS= read -r request; do
+    id=$((id+1))
+    printf '{"id":%s,"result":0.99}\n' "$id"
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(python, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn companion_acknowledges_typed_and_spoken_work_before_tools() {
-    use std::os::unix::fs::PermissionsExt;
-
     let env = Env::new();
+    install_complete_turn_fixture(&env);
     let project = env.project.path();
-    let tts = project.join("espeak");
-    let player = project.join("player");
-    let mic = project.join("mic");
-    let stt = project.join("stt");
-    for (path, script) in [
-        (&tts, "#!/bin/sh\ncat > \"$3\"\n"),
-        (
-            &player,
-            "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n",
-        ),
-        (&mic, "#!/bin/sh\ncat speech.pcm\nexec sleep 5\n"),
-        (&stt, "#!/bin/sh\nprintf 'Read the voice notes.\\n'\n"),
-    ] {
-        std::fs::write(path, script).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let pcm = project.join("speech.pcm");
-    std::fs::write(
-        &pcm,
-        [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 60_000]].concat(),
-    )
-    .unwrap();
+    let tts = env.voice_program("espeak", "#!/bin/sh\ncat > \"$3\"\n");
+    let player = env.voice_program(
+        "player",
+        "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n",
+    );
+    let mic = env.voice_program("mic", "#!/bin/sh\ncat speech.pcm\nexec sleep 5\n");
+    let stt = env.voice_program("stt", "#!/bin/sh\nprintf 'Read the voice notes.\\n'\n");
+    let pcm = env.speech_pcm(&[(0x2000, 12_000), (0, 30_000)]);
     std::fs::write(project.join("notes.txt"), "Notes").unwrap();
     let read = |lead: &str| {
         let mut reply = call("read", json!({"path":"notes.txt"}));
@@ -1447,25 +1462,16 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
 #[cfg(unix)]
 #[test]
 fn live_reply_plays_as_one_clip_once_the_whole_reply_is_ready() {
-    use std::os::unix::fs::PermissionsExt;
-
     let env = Env::new();
     let project = env.project.path();
-    let tts = project.join("fake-espeak");
-    let player = project.join("fake-player");
-    std::fs::write(
-        &tts,
+    let tts = env.voice_program(
+        "fake-espeak",
         "#!/bin/sh\nset -eu\ncat > \"$3\"\ncat \"$3\" >> synth.txt\nprintf '\\n' >> synth.txt\n",
-    )
-    .unwrap();
-    std::fs::write(
-        &player,
+    );
+    let player = env.voice_program(
+        "fake-player",
         "#!/bin/sh\nset -eu\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n",
-    )
-    .unwrap();
-    for path in [&tts, &player] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    );
     let server = Server::new(vec![json!({"split_after_release":[
         "First sentence. Second", " sentence. Third sentence. Fourth sentence."
     ]})]);
@@ -1565,7 +1571,6 @@ fn live_reply_plays_as_one_clip_once_the_whole_reply_is_ready() {
 #[cfg(unix)]
 #[test]
 fn companion_uses_separate_models_and_speaks_the_settled_reply_as_one_clip() {
-    use std::os::unix::fs::PermissionsExt;
     let env = Env::new();
     let server = Server::new(vec![
         json!({"split_after_release":["First sentence. Later", " sentence.\n```collab\n{\"action\":\"answer\"}\n```"]}),
@@ -1585,17 +1590,11 @@ fn companion_uses_separate_models_and_speaks_the_settled_reply_as_one_clip() {
             + &route("task", "worker-fixture", &worker_server.url),
     )
     .unwrap();
-    let tts = env.project.path().join("fake-espeak");
-    let player = env.project.path().join("fake-player");
-    std::fs::write(
-        &tts,
+    let tts = env.voice_program(
+        "fake-espeak",
         "#!/bin/sh\ncat > \"$3\"\ncat \"$3\" >> spoken.txt\nprintf '\\n' >> spoken.txt\n",
-    )
-    .unwrap();
-    std::fs::write(&player, "#!/bin/sh\nexit 0\n").unwrap();
-    for path in [&tts, &player] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    );
+    let player = env.voice_program("fake-player", "#!/bin/sh\nexit 0\n");
     let mut worker = RpcChild::start_with_companion_kind(&env, &worker_server, "rpc", "worker");
     assert_eq!(worker.next()["event"], "ready");
     worker.send(1, "send", json!({"text":"Run the task"}));
@@ -2156,38 +2155,21 @@ const VOICE_TEST_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKk
 #[test]
 fn live_listen_passes_images_to_the_provider() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use std::os::unix::fs::PermissionsExt;
 
     let env = Env::new();
+    install_complete_turn_fixture(&env);
     let server = Server::new(vec![text("Seen"), text("Okay"), text("Okay")]);
     let project = env.project.path();
-    let mic = project.join("mic");
-    let stt = project.join("stt");
-    std::fs::write(&mic, "#!/bin/sh\ncat speech.pcm\nexec sleep 5\n").unwrap();
-    std::fs::write(
-        &stt,
+    let mic = env.voice_program("mic", "#!/bin/sh\ncat speech.pcm\nexec sleep 5\n");
+    let stt = env.voice_program(
+        "stt",
         "#!/bin/sh\nif [ ! -f blank ]; then printf 'Describe the input.\\n'; fi\n",
-    )
-    .unwrap();
-    for path in [&mic, &stt] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    // Trailing silence must outlast the default live endpoint (1800 ms at 16 kHz).
-    let pcm: Vec<_> = [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 60_000]].concat();
-    let model = project.join("speech.pcm");
-    std::fs::write(&model, pcm).unwrap();
+    );
+    let model = env.speech_pcm(&[(0x2000, 12_000), (0, 30_000)]);
+    env.configure_capture(&mic, &stt, &model, "");
     std::fs::write(
         project.join("input.png"),
         STANDARD.decode(VOICE_TEST_PNG).unwrap(),
-    )
-    .unwrap();
-    let config = env.home.path().join("config.toml");
-    let settings = format!(
-        "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n"
-    );
-    std::fs::write(
-        &config,
-        std::fs::read_to_string(&config).unwrap() + &settings,
     )
     .unwrap();
     let mut rpc = RpcChild::start(&env, &server);
@@ -2223,7 +2205,9 @@ fn live_listen_passes_images_to_the_provider() {
         "no image in the spoken user message: {content}"
     );
     assert!(
-        content.contains("Answer briefly."),
+        server.requests.lock()[0]["messages"]
+            .to_string()
+            .contains("Answer briefly."),
         "live instructions were lost"
     );
     rpc.send(4, "live_listen", json!({}));
@@ -2232,6 +2216,14 @@ fn live_listen_passes_images_to_the_provider() {
         !prompt().contains("image_url"),
         "an explicit image leaked into the next user message"
     );
+    rpc.send(30, "state", json!({}));
+    let session = rpc.result(30)["session_id"].clone();
+    rpc.send(31, "session_messages", json!({"session_id":session}));
+    let saved = rpc.result(31)["messages"].to_string();
+    assert_eq!(saved.matches("Describe the input.").count(), 2);
+    assert!(!saved.contains("Answer briefly."));
+    assert!(!content.contains("Answer briefly."));
+    assert!(!prompt().contains("Answer briefly."));
 
     rpc.send(
         5,
@@ -2271,40 +2263,20 @@ fn live_listen_passes_images_to_the_provider() {
 #[cfg(unix)]
 #[test]
 fn named_companion_wake_releases_the_source_recorder_without_sending_a_turn() {
-    use std::os::unix::fs::PermissionsExt;
     let env = Env::new();
+    install_complete_turn_fixture(&env);
     let server = Server::new(vec![]);
     let project = env.project.path();
-    let mic = project.join("wake-mic");
-    let stt = project.join("wake-stt");
-    std::fs::write(
-        &mic,
+    let mic = env.voice_program(
+        "wake-mic",
         "#!/bin/sh\necho $$ > recorder-pid\ncat speech.pcm\nexec sleep 20\n",
-    )
-    .unwrap();
-    std::fs::write(
-        &stt,
-        "#!/bin/sh\nprintf 'Hey Release Notes, show the log\\n'\n",
-    )
-    .unwrap();
-    for path in [&mic, &stt] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let model = project.join("speech.pcm");
-    std::fs::write(
-        &model,
-        [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 64_000]].concat(),
-    )
-    .unwrap();
-    let config = env.home.path().join("config.toml");
-    let settings = format!(
-        "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n"
     );
-    std::fs::write(
-        &config,
-        std::fs::read_to_string(&config).unwrap() + &settings,
-    )
-    .unwrap();
+    let stt = env.voice_program(
+        "wake-stt",
+        "#!/bin/sh\nprintf 'Hey Release Notes, show the log\\n'\n",
+    );
+    let model = env.speech_pcm(&[(0x2000, 12_000), (0, 32_000)]);
+    env.configure_capture(&mic, &stt, &model, "");
     let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
     let ready = rpc.next();
     assert_eq!(ready["features"]["live_wake_chats"], true);
@@ -2355,34 +2327,17 @@ fn named_companion_wake_releases_the_source_recorder_without_sending_a_turn() {
 #[cfg(unix)]
 #[test]
 fn live_identity_switches_without_reopening_the_microphone() {
-    use std::os::unix::fs::PermissionsExt;
-
     let env = Env::new();
+    install_complete_turn_fixture(&env);
     let server = Server::new(vec![text("Acknowledged."); 6]);
     let project = env.project.path();
-    let program = |name: &str, script: &str| {
-        let path = project.join(name);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let mic = program(
+    let mic = env.voice_program(
         "identity-mic",
         "#!/bin/sh\necho opened >> capture-starts\nfor n in 1 2 3 4 5 6; do\n  until [ -f speak-$n ]; do sleep .02; done\n  cat speech.pcm\ndone\nexec sleep 20\n",
     );
-    let stt = program("identity-stt", "#!/bin/sh\nexec cat transcript.txt\n");
-    let model = project.join("speech.pcm");
-    let pcm: Vec<_> = [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 64_000]].concat();
-    std::fs::write(&model, pcm).unwrap();
-    let config = env.home.path().join("config.toml");
-    let settings = format!(
-        "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n"
-    );
-    std::fs::write(
-        &config,
-        std::fs::read_to_string(&config).unwrap() + &settings,
-    )
-    .unwrap();
+    let stt = env.voice_program("identity-stt", "#!/bin/sh\nexec cat transcript.txt\n");
+    let model = env.speech_pcm(&[(0x2000, 12_000), (0, 32_000)]);
+    env.configure_capture(&mic, &stt, &model, "");
 
     let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
     let ready = rpc.next();
@@ -2570,6 +2525,7 @@ fn live_session_microphone_closes_on_mute_and_stop_but_not_on_abort() {
 #[cfg(unix)]
 fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
     let env = Env::new();
+    install_complete_turn_fixture(&env);
     // Over-provision ordinary replies; an auxiliary request (e.g. a title) must not
     // make this test depend on which scripted reply the new voice turn receives.
     let mut replies = if progress {
@@ -2587,22 +2543,15 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
     ]);
     let server = Server::new(replies);
     let project = env.project.path();
-    let program = |name, body: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        let path = project.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
     // The player emits no sound in this test; give the live gate a real silent PCM
     // clip, with the synthesized words appended for the player's ordering assertions.
     let reference = dial::voice::wav::encode_pcm16(&[0.0; 16_000], 16_000);
     std::fs::write(project.join("reference.wav"), &reference).unwrap();
-    let tts = program(
+    let tts = env.voice_program(
         "fake-espeak",
         "#!/bin/sh\n{ cat reference.wav; cat; } > \"$3\"\n",
     );
-    let piper = program(
+    let piper = env.voice_program(
         "fake-piper",
         "#!/bin/sh\ni=0\nwhile IFS= read -r text; do\n  i=$((i+1))\n  { cat reference.wav; printf '%s' \"$text\"; } > \"$4/$i.wav\"\n  printf '%s\\n' \"$4/$i.wav\"\ndone\n",
     );
@@ -2610,41 +2559,28 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         "#!/bin/sh\ntail -c +{} \"$1\" >> played.txt\nprintf '\\n' >> played.txt\nif [ ! -f playing ]; then touch playing; sleep 20; touch finished-first; fi\n",
         reference.len() + 1
     );
-    let player = program("fake-player", &player_script);
-    let recorder = program(
+    let player = env.voice_program("fake-player", &player_script);
+    let recorder = env.voice_program(
         "fake-mic",
         "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do sleep .01; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nexec sleep 20\n",
     );
-    let recognize = program(
+    let recognize = env.voice_program(
         "fake-whisper",
         "#!/bin/sh\ncp \"$4\" recognized.wav\nprintf 'Please pause there.\\n'\n",
     );
-    let mut pcm = Vec::new();
-    // Trailing silence must outlast the live end-of-speech pause (1.8 s at 16 kHz).
-    for (sample, frames) in [(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 32_000)] {
-        for _ in 0..frames {
-            pcm.extend(sample.to_le_bytes());
-        }
-    }
-    std::fs::write(project.join("speech.pcm"), pcm).unwrap();
+    let model = env.speech_pcm(&[(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 32_000)]);
     if progress {
         std::fs::write(project.join("mic-go"), []).unwrap();
     }
-    let config = env.home.path().join("config.toml");
     let settings = format!(
-        "\n[voice.live]\nbarge_in=true\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{recorder:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={recognize:?}\nwhisper_cpp_model={model:?}\n[voice.tts]\nbackend={backend:?}\nespeak_program={tts:?}\nplayer=[{player:?}]\npiper_program={piper:?}\npiper_model={model:?}\n",
-        model = project.join("speech.pcm"),
+        "\n[voice.live]\nbarge_in=true\n[voice.tts]\nbackend={backend:?}\nespeak_program={tts:?}\nplayer=[{player:?}]\npiper_program={piper:?}\npiper_model={model:?}\n",
     );
     std::fs::write(
         project.join("speech.pcm.json"),
         r#"{"audio":{"sample_rate":16000},"phoneme_id_map":{}}"#,
     )
     .unwrap();
-    std::fs::write(
-        &config,
-        std::fs::read_to_string(&config).unwrap() + &settings,
-    )
-    .unwrap();
+    env.configure_capture(&recorder, &recognize, &model, &settings);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     assert_eq!(rpc.next()["event"], "ready");
     rpc.send(2, "live_start", json!({"listen":true,"muted":false}));
@@ -2848,6 +2784,7 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
 #[test]
 fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     let env = Env::new();
+    install_complete_turn_fixture(&env);
     let server = Server::new(vec![
         call(
             "bash",
@@ -2861,51 +2798,32 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
         text("Acknowledged."),
     ]);
     let project = env.project.path();
-    let program = |name, body| {
-        use std::os::unix::fs::PermissionsExt;
-        let path = project.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let tts = program("fake-espeak", "#!/bin/sh\ncat > \"$3\"\n");
-    let player = program(
+    let tts = env.voice_program("fake-espeak", "#!/bin/sh\ncat > \"$3\"\n");
+    let player = env.voice_program(
         "fake-player",
         "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n",
     );
     // Speech reaches the microphone only once the test allows it, and only once.
-    let recorder = program(
+    let recorder = env.voice_program(
         "fake-mic",
         "#!/bin/sh\nwhile [ ! -f mic-go ]; do sleep .01; done\nsleep .5\nif [ ! -f speech-sent ]; then touch speech-sent; cat speech.pcm; fi\nexec sleep 120\n",
     );
-    let recognize = program(
+    let recognize = env.voice_program(
         "fake-whisper",
         "#!/bin/sh\n# Only recognize audio that contains both phrases and the pause between them.\ntest \"$(wc -c < \"$4\")\" -gt 80000 || exit 1\nprintf 'And check the tests too.\\n'\n",
     );
     // A mid-sentence pause must not route half the request to the running turn.
-    let mut pcm = Vec::new();
-    for (sample, frames) in [
+    let model = env.speech_pcm(&[
         (0_i16, 8_000),
         (0x0600, 8_000),
         (0, 24_000),
         (0x0500, 8_000),
         (0, 32_000),
-    ] {
-        for _ in 0..frames {
-            pcm.extend(sample.to_le_bytes());
-        }
-    }
-    std::fs::write(project.join("speech.pcm"), pcm).unwrap();
-    let config = env.home.path().join("config.toml");
+    ]);
     let settings = format!(
-        "\n[voice.live]\nbarge_in=true\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{recorder:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={recognize:?}\nwhisper_cpp_model={model:?}\n[voice.tts]\nbackend='espeak'\nespeak_program={tts:?}\nplayer=[{player:?}]\n",
-        model = project.join("speech.pcm"),
+        "\n[voice.live]\nbarge_in=true\n[voice.tts]\nbackend='espeak'\nespeak_program={tts:?}\nplayer=[{player:?}]\n",
     );
-    std::fs::write(
-        &config,
-        std::fs::read_to_string(&config).unwrap() + &settings,
-    )
-    .unwrap();
+    env.configure_capture(&recorder, &recognize, &model, &settings);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     assert_eq!(rpc.next()["event"], "ready");
     rpc.send(2, "live_start", json!({"listen":true,"muted":false}));
@@ -3010,18 +2928,20 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     assert!(aside < last, "{played:?}");
     let requests = server.requests.lock();
     // The request after the tool: its result, then the words as a user message.
-    let next = requests
+    // The command itself also contains "built". Match the actual tool output.
+    let (messages, tool) = requests
         .iter()
-        .find(|request| {
-            let text = request["messages"].to_string();
-            text.contains("built") && !text.contains("on a voice call")
+        .find_map(|request| {
+            let messages = request["messages"].as_array()?;
+            if request["messages"].to_string().contains("on a voice call") {
+                return None;
+            }
+            let tool = messages.iter().position(|message| {
+                message["role"] == "tool" && message["content"].to_string().contains("built")
+            })?;
+            Some((messages, tool))
         })
-        .expect("the turn sent a request after the tool");
-    let messages = next["messages"].as_array().unwrap();
-    let tool = messages
-        .iter()
-        .position(|message| message["role"] == "tool")
-        .expect("tool result");
+        .expect("the turn sent a request with the build result");
     let steer = messages
         .iter()
         .rposition(|message| {

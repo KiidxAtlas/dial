@@ -1,0 +1,11 @@
+test-lib dial-tools tools::exec::
+test-lib dial-tools tools::integrations::ssh::
+test-lib dial-tools tools::vcs::
+test-lib dial-tools tools::edit::
+test-lib dial-agent agent::safety::approval::
+test-lib dial-agent agent::workers::
+test-lib dial-agent learn::runtime::processes::
+test-lib dial-app schedule::
+test-integration dial integration isolation::
+test-integration dial integration shell_sessions::
+test-integration dial integration terminal_lifecycle::

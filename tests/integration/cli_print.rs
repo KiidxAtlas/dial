@@ -1531,14 +1531,15 @@ fn rpc_reports_worker_status_during_a_turn_without_tree_events() {
     );
     let started = rpc.result(6);
     let worker = started[0]["id"].as_str().unwrap();
-    let reference = format!("{worker}/notes@1");
+    // A standalone `inputs` worker publishes only its drafts, not an `after` batch result.
+    let outputs = json!([format!("{worker}/notes@1")]);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         rpc.send(7, "task_status", json!({"id":worker}));
         let status = rpc.result(7);
         if status["status"] != "running" {
             assert_eq!(status["status"], "done", "{status}");
-            assert_eq!(status["collaboration"]["outputs"], json!([reference]));
+            assert_eq!(status["collaboration"]["outputs"], outputs);
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{status}");
@@ -1556,7 +1557,7 @@ fn rpc_reports_worker_status_during_a_turn_without_tree_events() {
     let rows = live.as_array().unwrap();
     assert_eq!(rows.len(), 1, "{live}");
     assert_eq!(rows[0]["id"], worker);
-    assert_eq!(rows[0]["collaboration"]["outputs"], json!([reference]));
+    assert_eq!(rows[0]["collaboration"]["outputs"], outputs);
     assert!(!live.to_string().contains(draft));
     rpc.send(4, "abort", json!({}));
     rpc.result(4);

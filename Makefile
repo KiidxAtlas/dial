@@ -128,10 +128,15 @@ test-integration:
 	$(HOST_RUN) $(CARGO_FEATURE_FLAGS) -- $(CARGO) test --locked -p dial --test integration $(CARGO_FEATURE_FLAGS)
 
 # Fast loop for one lib module: make test-module MOD=llm::provider (searches every workspace crate).
-# CRATE=dial-llm builds only that crate's test binary instead of every crate's.
+# Library tests without a dependency path to dial-tools cannot use its embedded shell.
+# Keep the verified host for unknown or workspace-wide selections.
+HOSTLESS_CRATES := dial-build-info dial-client dial-commands dial-config dial-core dial-daemon \
+	dial-desktop dial-desktop-companion dial-hashline dial-json-repair dial-llm dial-local-ipc \
+	dial-protocol dial-redact dial-storage dial-tool-calls
+MODULE_HOST = $(if $(filter $(HOSTLESS_CRATES),$(CRATE)),,$(HOST_RUN) --profile $(TEST_PROFILE) $(CARGO_FEATURE_FLAGS) --)
 test-module:
 	@test -n "$(MOD)" || { printf '%s\n' 'Usage: make test-module MOD=llm::provider [CRATE=dial-llm]' >&2; exit 2; }
-	$(HOST_RUN) $(CARGO_FEATURE_FLAGS) -- $(CARGO) test --locked $(if $(strip $(CRATE)),-p $(CRATE),--workspace) --lib $(CARGO_FEATURE_FLAGS) $(MOD)
+	$(MODULE_HOST) $(CARGO) test --locked --profile $(TEST_PROFILE) $(if $(strip $(CRATE)),-p $(CRATE),--workspace) --lib $(CARGO_FEATURE_FLAGS) $(MOD)
 
 test-nextest:
 	@command -v cargo-nextest >/dev/null 2>&1 || { printf '%s\n' 'cargo-nextest is not installed: https://nexte.st (or use make test)' >&2; exit 2; }
@@ -147,10 +152,13 @@ lint-deps:
 	$(CARGO) machete --skip-target-dir "$(CURDIR)/Cargo.toml" "$(CURDIR)/crates"
 
 test-drivers:
-	DIAL_TEST_PYTHON="$(PYTHON)" $(NODE) --test crates/dial-tools/src/tools/net/browser/driver.test.cjs crates/dial-tools/src/tools/exec/eval/driver.test.cjs packages/viewers/src/collab-web/viewer.test.cjs
+	DIAL_TEST_PYTHON="$(PYTHON)" $(NODE) --test \
+		'packages/viewers/src/**/*.test.cjs' \
+		'crates/dial-computer/src/**/*.test.mjs' \
+		'crates/dial-tools/src/**/*.test.cjs'
 
 test-python:
-	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PYTHON) -m pytest -rs runtimes/python/test_*.py
+	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PYTHON) -m pytest -rs runtimes/python
 	$(PYTHON) -m unittest discover -s packages/sdk-python/tests
 
 test-bench-offline:

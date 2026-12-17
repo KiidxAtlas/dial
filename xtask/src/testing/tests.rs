@@ -1,5 +1,30 @@
 use super::*;
 
+#[test]
+fn shared_contracts_fail_closed_on_missing_nested_or_duplicate_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("linux-cli.txt");
+    let shared = dir.path().join("shared-cli.txt");
+    fs::write(&root, "shared cli\ntest-lib local a::\n").unwrap();
+    assert!(parse_contract(&root).is_err());
+    for invalid in [
+        "",
+        "shared cli",
+        "shared unix",
+        "test-lib local a::",
+        "test-bin pkg",
+    ] {
+        fs::write(&shared, invalid).unwrap();
+        assert!(parse_contract(&root).is_err(), "{invalid:?}");
+    }
+    fs::write(&shared, "test-lib other a::\nskip a::slow # fixture").unwrap();
+    let manifest = parse_contract(&root).unwrap();
+    assert_eq!(manifest.entries.len(), 2);
+    assert_eq!(manifest.entries[0].target, TargetKind::Lib("other".into()));
+    assert_eq!(manifest.entries[1].target, TargetKind::Lib("local".into()));
+    assert_eq!(manifest.skips[0].reason, "fixture");
+}
+
 const LIST: &str =
     "a::one: test\na::two: test\na::ignored: test\na::skip: test\nb::one: test\nother: test\n";
 const RUN: &str = "ok a::one\nok a::two\nok b::one\nignored: fixture needs network a::ignored\n";
