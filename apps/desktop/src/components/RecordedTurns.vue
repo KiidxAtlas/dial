@@ -31,7 +31,10 @@ const shown = computed(() => asked.value || unusual.value || !!loadError.value |
 async function reveal() {
   asked.value = true;
   await nextTick();
-  if (panel.value) { panel.value.open = true; panel.value.scrollIntoView({ block: 'center' }); }
+  if (!panel.value) return;
+  panel.value.open = true;
+  panel.value.querySelector('summary')?.focus({ preventScroll: true });
+  panel.value.scrollIntoView({ block: 'center' });
 }
 /** Open the results at `path`'s retained checkpoints, or every recorded turn when empty. */
 let requestedTurn: number | null = null;
@@ -117,8 +120,8 @@ async function restoreHunk(hunkIndex: number) {
 }
 </script>
 <template>
-  <details v-if="shown" ref="panel" class="recorded" @toggle="asked ||= !!panel?.open">
-    <summary><Icon class="chevron" name="chevronRight" :size="12" />Turn results<span v-if="turns[0]" class="status">&nbsp;· {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span></summary>
+  <details v-if="shown" ref="panel" class="recorded" :class="{ unusual }" @toggle="asked ||= !!panel?.open">
+    <summary><Icon class="chevron" name="chevronRight" :size="12" />Turn results<span v-if="loadError" class="status">Unavailable</span><span v-else-if="turns[0]" class="status">Latest · {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span></summary>
     <p v-if="loadError" role="alert">{{ loadError }} <button class="btn btn-secondary" @click="load">Reload</button></p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="loading && !turns.length">Loading recorded results…</p>
@@ -128,7 +131,9 @@ async function restoreHunk(hunkIndex: number) {
     <select v-else-if="choices.length" v-model="selected" aria-label="Recorded turns (newest first)" @change="selectTurn"><option v-if="reviewPath" disabled value="">Choose a turn…</option><option v-for="t in choices" :key="t.id" :value="t.id">{{ t.label }} · {{ t.outcome.replaceAll('_', ' ') }}</option></select>
     <template v-if="turn">
       <p><b>{{ turn.outcome.replaceAll('_', ' ') }}</b>{{ turn.step_limit ? ' · Step limit reached' : '' }} · Recorded at turn end, not rechecked now.</p>
-      <p v-for="(line, index) in turn.details" :key="index">{{ line }}</p>
+      <div v-if="turn.details?.length" :key="turn.id" class="details" tabindex="0" role="region" aria-label="Recorded details">
+        <p v-for="(line, index) in turn.details" :key="index">{{ line }}</p>
+      </div>
       <div v-if="turn.turn && turn.files.length"><b>Checkpoint review</b>
         <p v-if="running">Wait for the current turn to finish before reviewing checkpoint files.</p>
         <p v-else>Compare the file before this turn with its contents now. Later edits may appear.</p>
@@ -160,5 +165,8 @@ async function restoreHunk(hunkIndex: number) {
 .recorded[open] { padding-bottom: var(--space-sm); }
 summary { display: flex; align-items: center; gap: var(--space-xxs); margin: 0 -12px; padding: 7px 12px; border-radius: var(--radius-md); cursor: pointer; list-style: none; color: var(--text); } summary::-webkit-details-marker { display: none; } summary:hover { background: var(--hover); color: var(--text-strong); } select { max-width: 100%; margin-top: var(--space-sm); } p { margin: var(--space-xs-sm) 0; } .btn { margin: 3px; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
 .chevron { flex: none; margin-right: var(--space-xs-sm); color: var(--text-faint); transition: transform var(--dur-base) var(--ease); } .recorded[open] > summary > .chevron { transform: rotate(90deg); }
-.status { color: var(--text-muted); }
+.status { margin-inline-start: auto; color: var(--text-muted); font-size: var(--text-xs); }
+.unusual .status { color: var(--warning); }
+.details { max-height: 12rem; overflow: auto; user-select: text; }
+.details:focus-visible, summary:focus-visible { outline: 1px solid var(--focus-border); }
 </style>

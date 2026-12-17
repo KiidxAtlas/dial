@@ -1,25 +1,36 @@
 use super::resized_frame;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-const PILL: NSSize = NSSize::new(396.0, 122.0);
-const EXPANDED: NSSize = NSSize::new(396.0, 448.0);
-
 #[test]
 fn resize_round_trip_keeps_the_dragged_top_left_corner() {
-    let pill = NSRect::new(NSPoint::new(-430.0, 650.0), PILL);
-    let expanded = resized_frame(pill, EXPANDED, Some(24.0));
-    assert_eq!(expanded, NSRect::new(NSPoint::new(-430.0, 324.0), EXPANDED));
-    assert_eq!(resized_frame(expanded, PILL, Some(24.0)), pill);
+    let mut placement = super::Placement::default();
+    let pill = NSRect::new(NSPoint::new(-430.0, 650.0), NSSize::new(124.0, 40.0));
+    let area = Some(NSRect::new(
+        NSPoint::new(-430.0, 24.0),
+        NSSize::new(800.0, 900.0),
+    ));
+    let expanded = resized_frame(&mut placement, pill, true, area);
+    assert_eq!(
+        expanded,
+        NSRect::new(NSPoint::new(-430.0, 242.0), NSSize::new(420.0, 448.0))
+    );
+    assert_eq!(resized_frame(&mut placement, expanded, false, area), pill);
 }
 
 #[test]
 fn expansion_shifts_up_if_needed_to_fit_the_current_display() {
-    let pill = NSRect::new(NSPoint::new(150.0, -800.0), PILL);
-    let expanded = resized_frame(pill, EXPANDED, Some(-1000.0));
+    let mut placement = super::Placement::default();
+    let pill = NSRect::new(NSPoint::new(450.0, -800.0), NSSize::new(124.0, 40.0));
+    let area = Some(NSRect::new(
+        NSPoint::new(0.0, -1000.0),
+        NSSize::new(800.0, 900.0),
+    ));
+    let expanded = resized_frame(&mut placement, pill, true, area);
     assert_eq!(
         expanded,
-        NSRect::new(NSPoint::new(150.0, -1000.0), EXPANDED)
+        NSRect::new(NSPoint::new(154.0, -1000.0), NSSize::new(420.0, 448.0))
     );
+    assert_eq!(resized_frame(&mut placement, expanded, false, area), pill);
 }
 
 #[test]

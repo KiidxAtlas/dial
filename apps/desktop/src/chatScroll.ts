@@ -1,4 +1,29 @@
 // Scroll helpers shared by transcript rendering and history pagination.
+import type { Entry } from './types';
+import { recordingPrompt, attachmentChip } from './recordingPrompt.ts';
+
+/** Use request order, not raw entry offsets (tool and progress rows can change on
+ * reload). Fingerprint the request to reject an edited/replaced turn without storing text. */
+export function requestOutline(entries: Entry[]) {
+  const requests: { index: number; title: string; id: string }[] = [];
+  entries.forEach((entry, index) => {
+    if (entry.kind !== 'user') return;
+    let hash = 2166136261;
+    for (let i = 0; i < entry.text.length; i++) hash = Math.imul(hash ^ entry.text.charCodeAt(i), 16777619);
+    const staged = entry.text.includes('.dial-attachments-') ? recordingPrompt(entry.text) : undefined;
+    const title = (staged?.caption ?? entry.text).trim().slice(0, 96).replace(/\s+/g, ' ')
+      || (staged?.otherFiles.length ? attachmentChip(staged.otherFiles[0]).label : staged?.videos[0]?.name)
+      || (entry.images ? 'Image' : 'Request');
+    requests.push({ index, title, id: `${requests.length}:${entry.images}:${hash >>> 0}` });
+  });
+  return requests;
+}
+
+/** A streaming tail isn't a read reply until it finishes. */
+export function readBoundary(entries: Entry[]) {
+  const tail = entries.at(-1);
+  return entries.length - Number(tail?.kind === 'assistant' && tail.streaming === true);
+}
 
 /** The entry at the top of the view and its offset from the viewport's top (px). */
 export interface ScrollAnchor {

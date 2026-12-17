@@ -1,13 +1,13 @@
 //! AppKit presentation for the existing Tauri-owned Companion webview.
 //! Called on the UI thread from setup, the widget commands, and the window event loop.
 
-use super::LABEL;
+use super::{LABEL, Placement, widget_size};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSFloatingWindowLevel, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
     NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalRect, LogicalSize, Manager, WebviewWindow};
 use tauri_nspanel::{ManagerExt, PanelHandle, WebviewWindowExt, tauri_panel};
 
 tauri_panel! {
@@ -96,16 +96,26 @@ pub(super) fn restore_window(app: &AppHandle, label: &str) {
     }
 }
 
-pub(super) fn resize(app: &AppHandle, width: f64, height: f64) -> tauri::Result<()> {
+pub(super) fn resize(
+    app: &AppHandle,
+    placement: &mut Placement,
+    expanded: bool,
+) -> tauri::Result<()> {
     let panel = panel(app, LABEL)?;
     let window = panel.as_panel();
+    if let Some(layer) = panel.content_view().layer() {
+        layer.setCornerRadius(if expanded {
+            16.0
+        } else {
+            super::PILL.height / 2.0
+        });
+    }
     let current = window.frame();
-    let size = objc2_foundation::NSSize::new(width, height);
-    if current.size == size {
+    let work_area = window.screen().map(|screen| screen.visibleFrame());
+    let frame = resized_frame(placement, current, expanded, work_area);
+    if current == frame {
         return Ok(());
     }
-    let work_area_bottom = window.screen().map(|screen| screen.visibleFrame().origin.y);
-    let frame = resized_frame(current, size, work_area_bottom);
     // A hidden resize must finish before placement inspects the frame. Use AppKit's
     // frame resize API for both paths so another toggle sees the updated frame.
     let animate = window.isVisible()
@@ -115,17 +125,25 @@ pub(super) fn resize(app: &AppHandle, width: f64, height: f64) -> tauri::Result<
 }
 
 fn resized_frame(
-    mut frame: objc2_foundation::NSRect,
-    size: objc2_foundation::NSSize,
-    work_area_bottom: Option<f64>,
+    placement: &mut Placement,
+    frame: objc2_foundation::NSRect,
+    expanded: bool,
+    work_area: Option<objc2_foundation::NSRect>,
 ) -> objc2_foundation::NSRect {
-    // AppKit's Y-axis goes up. Keep the top edge fixed unless growth hits the work area.
-    frame.origin.y += frame.size.height - size.height;
-    if let Some(bottom) = work_area_bottom {
-        frame.origin.y = frame.origin.y.max(bottom);
-    }
-    frame.size = size;
-    frame
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    // AppKit measures from the bottom, while placement uses top-left coordinates.
+    let top_left =
+        |rect: NSRect| LogicalPosition::new(rect.origin.x, -rect.origin.y - rect.size.height);
+    let area = work_area.map(|rect| LogicalRect {
+        position: top_left(rect),
+        size: LogicalSize::new(rect.size.width, rect.size.height),
+    });
+    let pos = placement.reposition(top_left(frame), area, expanded);
+    let size = widget_size(expanded);
+    NSRect::new(
+        NSPoint::new(pos.x, -pos.y - size.height),
+        NSSize::new(size.width, size.height),
+    )
 }
 
 // The panel is AppKit-owned UI state, never sent to a worker or made an IPC client.

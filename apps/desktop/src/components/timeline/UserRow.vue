@@ -5,7 +5,7 @@ import { engine } from "../../bridge";
 import type { TextMatch } from "../../chatFind";
 import { viewAttachment } from "../../imageViewer";
 import { isLongPrompt } from "../../quote";
-import { recordingPrompt } from "../../recordingPrompt";
+import { attachmentChip, recordingPrompt } from "../../recordingPrompt";
 import { copyText, editFromHere, editLastPrompt, promptOccurrence, sentImagesFor } from "../../sessionActions";
 import type { Entry, OpenSnapshot } from "../../types";
 import { entryKey, toggle, ui } from "../../ui";
@@ -32,8 +32,9 @@ const props = defineProps<{
   live: boolean;
 }>();
 
-/** A screen recording sent with the prompt, and the prompt's text without its attachment notes. */
+/** Only presentation and Copy prompt use the caption. Find and fork need the original text. */
 const recording = computed(() => recordingPrompt(props.entry.text));
+const chips = computed(() => recording.value?.otherFiles.map(file => ({ ...file, ...attachmentChip(file) })));
 const caption = computed(() => recording.value?.caption ?? props.entry.text);
 
 function fork() {
@@ -46,7 +47,32 @@ function fork() {
 
 <template>
   <div class="user">
-    <div class="speaker">You</div>
+    <div class="prompt-head">
+      <div class="actions" :class="{ shown: last && !running }">
+        <button v-if="caption" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(caption)">
+          <Icon name="copy" :size="14" />
+        </button>
+        <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
+        <template v-if="last && undoable">
+          <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snapshot())">
+            <Icon name="pencil" :size="14" />
+          </button>
+          <button class="act" title="Undo this turn: restore its files and remove it" aria-label="Undo this turn" @click="engine.undoTurn(snapshot())">
+            <Icon name="undo" :size="14" />
+          </button>
+        </template>
+        <button
+          v-else-if="session && !running && live"
+          class="act"
+          title="Edit from here: copy the conversation before this prompt and put the prompt in the box (files unchanged)"
+          aria-label="Edit from here in a copy"
+          @click="editFromHere(snapshot(), index)"
+        >
+          <Icon name="pencil" :size="14" />
+        </button>
+      </div>
+      <div class="speaker">You<span v-if="entry.voice" class="voice-badge"><Icon name="mic" :size="12" />Voice</span></div>
+    </div>
     <div class="bubble">
       <div v-if="caption" class="user-text" :class="{ clamped: !highlighted && isLongPrompt(caption) && !ui.expanded.has(entryKey(session, 'prompt', index)) }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
       <button v-if="!highlighted && isLongPrompt(caption)" class="more" :aria-expanded="ui.expanded.has(entryKey(session, 'prompt', index))" @click="toggle(entryKey(session, 'prompt', index))">
@@ -62,43 +88,28 @@ function fork() {
             <button type="button" class="btn btn-secondary" @click="copyText(`read ${clip.path}:9s-12s@4fps`, 'Video inspection example copied')">Copy inspection example</button>
           </details>
         </div>
-        <details v-if="recording!.otherFiles.length" class="video-input">
-          <summary>Other attached files</summary>
-          <div v-for="file in recording!.otherFiles" :key="file.path"><code>{{ file.path }}</code><p v-for="(note, n) in file.notes" :key="n">{{ note }}</p></div>
-        </details>
+        <div v-if="chips?.length" class="attachments">
+          <details v-for="file in chips" :key="file.path" class="attachment">
+            <summary>
+              <Icon :name="file.audio ? 'volume' : 'file'" :size="14" />
+              <span>{{ file.label }}</span>
+              <span v-if="file.status" class="chip-status">{{ file.status }}</span>
+              <span aria-hidden="true" class="chevron">›</span>
+            </summary>
+            <code>{{ file.path }}</code>
+            <p v-for="(note, n) in file.notes" :key="n">{{ note }}</p>
+          </details>
+        </div>
         <details v-if="match && match.end > caption.length" open class="video-input">
           <summary>Attachment search match</summary>
           <p>…<mark class="find-current">{{ entry.text.slice(match.start, match.end) }}</mark>…</p>
         </details>
       </template>
       <div v-if="entry.images" class="images">
-        <template v-if="!recording"><Icon name="image" :size="13" />
+        <template v-if="!recording?.videos.length"><Icon name="image" :size="13" />
         {{ entry.images === 1 ? "1 image" : `${entry.images} images` }}</template>
         <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :aria-label="`Enlarge ${image.name}`" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
       </div>
-    </div>
-    <div class="actions" :class="{ shown: last && !running }">
-      <button v-if="caption" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(caption)">
-        <Icon name="copy" :size="14" />
-      </button>
-      <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
-      <template v-if="last && undoable">
-        <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snapshot())">
-          <Icon name="pencil" :size="14" />
-        </button>
-        <button class="act" title="Undo this turn: restore its files and remove it" aria-label="Undo this turn" @click="engine.undoTurn(snapshot())">
-          <Icon name="undo" :size="14" />
-        </button>
-      </template>
-      <button
-        v-else-if="session && !running && live"
-        class="act"
-        title="Edit from here: copy the conversation before this prompt and put the prompt in the box (files unchanged)"
-        aria-label="Edit from here in a copy"
-        @click="editFromHere(snapshot(), index)"
-      >
-        <Icon name="pencil" :size="14" />
-      </button>
     </div>
   </div>
 </template>
@@ -107,7 +118,28 @@ function fork() {
 <style scoped>
 .images { flex-wrap: wrap; }
 .sent-image img { display: block; max-width: 90px; max-height: 66px; border-radius: var(--radius-sm); object-fit: contain; }
-.user > .speaker { padding-inline-end: var(--space-xs); }
+.prompt-head, .voice-badge, .attachments, .attachment summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs-sm);
+}
+.prompt-head { justify-content: flex-end; max-width: 100%; margin-bottom: var(--space-xxs); }
+.prompt-head .actions { margin: 0; flex-wrap: wrap; justify-content: flex-end; }
+.prompt-head .speaker { margin: 0; padding-inline-end: var(--space-xs); color: var(--text-muted); }
+.voice-badge { font-size: var(--text-xs); color: var(--accent); gap: 3px; }
+.attachments, .sent-video, .video-input { margin-top: var(--space-xs-sm); }
+.attachments:first-child, .sent-video:first-child { margin-top: 0; }
+.attachment, .video-input { font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.attachment { max-width: 100%; border-radius: var(--radius-md); background: var(--surface); border: 1px solid var(--border); }
+.attachment summary, .video-input summary { cursor: pointer; }
+.attachment summary { padding: 5px 8px; list-style: none; color: var(--text); }
+.attachment summary::-webkit-details-marker { display: none; }
+.attachment summary:hover, .video-input summary:hover { color: var(--accent); }
+.attachment code, .attachment p { display: block; margin: 0 8px 6px; font-size: var(--text-xs); }
+.chip-status { color: var(--text-muted); font-size: var(--text-xs); }
+.chevron { margin-inline-start: auto; }
+.attachment[open] .chevron { transform: rotate(90deg); }
 .user-text.clamped {
   max-height: calc(1.5em * 10);
   overflow: hidden;

@@ -25,7 +25,7 @@ import { timelineFinder, transcriptCandidates } from '../chatFind';
 import FindText from './FindText.vue';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
 import { identityMarks, identityNames } from "../identityTurns";
-import { HISTORY_BATCH, readingOffsetChange, scrollKey, type ScrollAnchor } from "../chatScroll";
+import { HISTORY_BATCH, readBoundary, readingOffsetChange, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
 import PlanCard from './PlanCard.vue';
 import SelectionActions from './SelectionActions.vue';
@@ -174,19 +174,48 @@ function findKey(event: KeyboardEvent) {
 }
 
 // Only build the outline while Find is open, not on every streaming delta.
-const outline = computed(() => conversation.value.flatMap((entry, index) => entry.kind === 'user'
-  ? [{ index, title: entry.text.trim().slice(0, 96).replace(/\s+/g, ' ') || (entry.images ? 'Image' : 'Request') }] : []));
-function choosePrompt(event: Event) {
-  const select = event.currentTarget as HTMLSelectElement;
-  if (!select.value) return;
-  const index = Number(select.value);
-  closeFind();
+const outline = computed(() => requestOutline(conversation.value));
+const requestNumber = ref(0);
+const selectedRequest = computed(() => outline.value[requestNumber.value]);
+const positionKey = computed(() => scrollKey(props.snap.workspace.root, props.snap.sessionId));
+const bookmarks = ref(new Set<string>());
+const bookmarkKey = computed(() => positionKey.value && `dial.requestBookmarks.${positionKey.value}`);
+watch([conversationFindOpen, bookmarkKey], ([open]) => {
+  if (!open) return;
+  const top = scroller.value && topAnchor(scroller.value);
+  const entry = pinned.value ? lastUser.value : top?.entry ?? 0;
+  const after = outline.value.findIndex(request => request.index > entry);
+  requestNumber.value = Math.max(0, (after < 0 ? outline.value.length : after) - 1);
+  bookmarks.value = new Set();
+  if (!bookmarkKey.value) return;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(bookmarkKey.value) ?? '[]');
+    if (Array.isArray(saved)) bookmarks.value = new Set(saved.filter(id => typeof id === 'string'));
+  } catch { /* A corrupt or unavailable store should not prevent navigation. */ }
+});
+function toggleBookmark() {
+  const key = bookmarkKey.value, request = selectedRequest.value;
+  if (!key || !request) return;
+  const next = new Set(bookmarks.value);
+  if (!next.delete(request.id)) next.add(request.id);
+  try {
+    if (next.size) localStorage.setItem(key, JSON.stringify([...next]));
+    else localStorage.removeItem(key);
+    bookmarks.value = next;
+  } catch { showToast('Could not save conversation bookmarks'); }
+}
+function choosePrompt(number: number) {
+  const request = outline.value[number];
+  if (!request) return;
+  query.value = '';
+  requestNumber.value = number;
   pinned.value = false;
-  revealEntry(index, 'prompt');
+  revealEntry(request.index, 'prompt');
 }
 
 /** Scroll to the previous or next prompt you sent, relative to the top of the view. */
 function stepPrompt(step: 1 | -1) {
+  if (conversationFindOpen.value && !props.snap.historyLoading) return choosePrompt(requestNumber.value + step);
   const el = scroller.value;
   if (!el) return;
   const top = el.getBoundingClientRect().top + 8;
@@ -271,7 +300,6 @@ function onScroll() {
   else if (el.scrollTop < lastTop - 1) pinned.value = false;
   else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
   lastTop = el.scrollTop;
-  if (pinned.value) seen.value = props.snap.entries.length;
   selectionActions.value?.clear();
 }
 /** Scrolling up by wheel, trackpad or keys stops following at once, before the scroll lands, so a
@@ -305,12 +333,18 @@ function onDisclosure(event: MouseEvent) {
 const seen = ref(0);
 const unseen = computed(() => {
   if (pinned.value) return 0;
-  return conversation.value.slice(seen.value).filter((e) => e.kind === 'assistant' && !!e.text.trim() && !e.streaming).length;
+  let count = 0;
+  for (const index of closingAnswers.value) {
+    if (index < seen.value) break;
+    const entry = conversation.value[index];
+    if (entry.kind === 'assistant' && !entry.streaming && !entry.abandoned) count++;
+  }
+  return count;
 });
 watch(pinned, (now) => {
   if (now) { requestedStart.value = null; return; }
   stopFollowing();
-  seen.value = Math.min(seen.value || props.snap.entries.length, props.snap.entries.length);
+  seen.value = readBoundary(source.value);
   requestedStart.value ??= windowStart.value;
 });
 
@@ -421,6 +455,7 @@ function placeAnchor(el: HTMLElement, anchor: ScrollAnchor): boolean {
 function jumpToEnd() {
   const el = scroller.value;
   if (!el) return;
+  revealVersion++;
   pinned.value = true;
   if (hasNewer.value) {
     requestedStart.value = null;
@@ -488,7 +523,6 @@ function toggleReading(index: number, text: string) {
   void engine.readAloud(stop ? null : text);
 }
 
-const positionKey = computed(() => scrollKey(props.snap.workspace.root, props.snap.sessionId));
 
 const endRequest = computed(() => {
   const request = ui.transcriptEndRequest;
@@ -713,13 +747,6 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   <EmptyState v-else-if="empty" :snap="snap" />
   <div v-if="conversationFindOpen && !empty" class="find-bar" @keydown.esc.stop.prevent="closeFind">
     <Icon name="search" :size="15" />
-    <label v-if="outline.length > 1 && !snap.historyLoading" class="outline" title="Jump to a request">
-      <Icon name="list" :size="15" />
-      <select aria-label="Jump to a request" @change="choosePrompt">
-        <option value="" disabled selected>Conversation outline</option>
-        <option v-for="(request, n) in outline" :key="request.index" :value="request.index">{{ n + 1 }}. {{ request.title }}</option>
-      </select>
-    </label>
     <input
       ref="searchInput" v-model="query" placeholder="Find in conversation" aria-label="Find in conversation"
       @keydown.enter.prevent="stepMatch($event.shiftKey ? -1 : 1)"
@@ -728,6 +755,15 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button aria-label="Previous occurrence" title="Previous occurrence" :disabled="!matches.length" @click="stepMatch(-1)"><Icon name="arrowUp" :size="14" /></button>
     <button aria-label="Next occurrence" title="Next occurrence" :disabled="!matches.length" @click="stepMatch(1)"><Icon name="arrowDown" :size="14" /></button>
     <button aria-label="Close conversation search" title="Close conversation search" @click="closeFind"><Icon name="cross" :size="14" /></button>
+    <nav v-if="!snap.historyLoading && outline.length" class="outline" aria-label="Conversation outline">
+      <button aria-label="Show selected request" title="Show selected request" :disabled="!selectedRequest" @click="choosePrompt(requestNumber)"><Icon name="list" :size="15" /></button>
+      <button aria-label="Previous request" title="Previous request" :disabled="!requestNumber" @click="stepPrompt(-1)"><Icon name="arrowUp" :size="14" /></button>
+      <button aria-label="Next request" title="Next request" :disabled="requestNumber >= outline.length - 1" @click="stepPrompt(1)"><Icon name="arrowDown" :size="14" /></button>
+      <select aria-label="Jump to a request" :value="requestNumber" @change="choosePrompt(Number(($event.target as HTMLSelectElement).value))">
+        <option v-for="(request, n) in outline" :key="request.id" :value="n">{{ bookmarks.has(request.id) ? '★ ' : '' }}{{ n + 1 }}. {{ request.title }}</option>
+      </select>
+      <button v-if="bookmarkKey && selectedRequest" aria-label="Bookmark selected request" :title="bookmarks.has(selectedRequest.id) ? 'Remove bookmark' : 'Bookmark selected request'" :aria-pressed="bookmarks.has(selectedRequest.id)" @click="toggleBookmark"><Icon name="bookmark" :size="15" /></button>
+    </nav>
   </div>
   <div v-if="transcriptHit && !conversationFindOpen && (transcriptMatch < 0 || candidates.length > 1)" class="search-preview" role="status">
     <Icon name="search" :size="14" />
@@ -735,7 +771,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button v-if="candidates.length > 1" class="btn btn-secondary" @click="nextCandidate">{{ transcriptMatch < 0 ? 'Show first' : `Next (${candidates.indexOf(transcriptMatch) + 1}/${candidates.length})` }}</button>
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
-  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
+  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
@@ -779,9 +815,6 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template>
           </div>
-          <details v-else-if="entry.kind === 'notice' && entry.noticeKind === 'omni' && entry.message === 'Omni · Strategy: none' && highlighted !== index" class="routine">
-            <summary>No special strategy selected</summary>{{ entry.message }}
-          </details>
           <div v-else-if="entry.kind === 'notice'" class="divider">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><span v-else>{{ entry.message }}</span>
           </div>
@@ -814,6 +847,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       </div>
     </div>
     <div v-if="!pinned && !matches.length" class="jump">
+      <button v-if="!conversationFindOpen && !snap.historyLoading && lastUser >= 0" aria-label="Conversation outline" title="Conversation outline and bookmarks" @click="conversationFindOpen = true"><Icon name="list" :size="16" /></button>
       <button :class="{ wide: unseen || snap.turnRunning }" :title="unseen ? 'Jump to the new replies' : 'Jump to the latest message'" :aria-label="snap.turnRunning ? 'Return to live' : 'Jump to the latest message'" @click="jumpToEnd">
         <Icon name="arrowDown" :size="16" />
         <span v-if="unseen">{{ unseen === 1 ? "1 new reply" : `${unseen} new replies` }}</span>
@@ -850,6 +884,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+  flex-wrap: wrap;
   margin: 0 var(--space-xl);
   padding: var(--space-xs) var(--space-sm);
   border: 1px solid var(--border-strong);
@@ -857,10 +892,10 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   background: var(--glass);
   color: var(--text-muted);
 }
-.outline { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius-sm); }
-.outline:hover, .outline:focus-within { background: var(--hover); color: var(--text); }
-.outline:focus-within { outline: 2px solid var(--accent); }
-.outline select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.outline { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: 4px; min-width: 0; border-top: 1px solid var(--border); padding-top: 4px; }
+.outline select { flex: 1; min-width: 0; color: var(--text); background: var(--raised); border: 0; border-radius: var(--radius-sm); padding: 5px; font-size: var(--text-sm); text-overflow: ellipsis; cursor: pointer; }
+.outline button[aria-pressed=true] { background: var(--hover); color: var(--accent); }
+.outline button[aria-pressed=true] :deep(svg) { fill: currentColor; }
 .find-bar input {
   flex: 1;
   min-width: 0;
@@ -907,10 +942,10 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   position: relative;
   max-width: var(--content);
   margin: 0 auto;
-  padding: var(--space-lg) var(--space-xl) var(--space-xxl);
+  padding: var(--space-lg) var(--space-xl) var(--space-lg-xl);
 }
 .row {
-  margin-top: var(--space-lg);
+  margin-top: var(--space-md);
 }
 /* Leave the same inset that the previous/next prompt shortcuts measure. */
 .row.k-user { scroll-margin-top: 8px; }
@@ -929,12 +964,10 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 }
 .row.k-run { position: relative; margin-top: var(--space-sm); padding-right: 30px; }
 .row.k-run + .row:not(.k-user, .closing) { margin-top: var(--space-sm-md); }
-.row.k-run + .row.closing { margin-top: var(--space-xl); }
-.row.k-user + .row.k-run { margin-top: var(--space-md-lg); }
+.row.k-run + .row.closing { margin-top: var(--space-lg); }
+.row.k-user + .row.k-run { margin-top: var(--space-sm); }
 .row.k-run:first-child { margin-top: 0; }
-.row.k-notice:has(.divider, .routine), .row.k-notice:has(.divider, .routine) + .k-run { margin-top: var(--space-xs); }
-.routine { color: var(--text-muted); font-size: var(--text-xs); }
-.routine summary { cursor: pointer; }
+.row.k-notice:has(.divider), .row.k-notice:has(.divider) + .k-run { margin-top: var(--space-xs); }
 .inspect {
   position: absolute; top: 0; right: 0; width: 26px; height: 26px;
   display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--text-muted);
@@ -950,16 +983,18 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .row.k-user {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--space-xl);
-  padding-top: var(--space-lg);
+  margin-top: var(--space-lg-xl);
 }
-.row + .row.k-user {
-  border-top: 1px solid var(--border);
+.row.k-user:first-child { margin-top: 0; }
+.row.k-user + .row.k-user, .row.k-assistant + .row.k-assistant { margin-top: var(--space-sm); }
+.row.k-user + .row.k-assistant { margin-top: var(--space-sm); }
+.voice-conversation, .reading-focus .scroller { --reading-size: calc(var(--transcript-size, 15px) + 2px); }
+.row.k-assistant:has(.voice-state.active) {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: var(--space-md);
 }
-.row.k-user:first-child {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
+@media (max-width: 600px) {
+  .column { padding-inline: var(--space-md); }
 }
 .k-notice > .user { margin-inline-start: auto; }
 /* A row whose actions wait out of sight keeps their room; the next row closes up to it, so
@@ -976,6 +1011,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   bottom: 8px;
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
   height: 0;
   padding-right: max(var(--space-xl), calc((100% - var(--content)) / 2 - 20px));
   overflow: visible;
@@ -1035,7 +1071,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   background: color-mix(in srgb, var(--hover) 60%, transparent);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .row.enter, .summary-enter { animation: row-enter var(--dur-slow) var(--ease); }
+  .row.enter, .summary-enter { animation: row-enter var(--dur-base) var(--ease); }
   @keyframes row-enter { from { opacity: .45; transform: translateY(4px); } }
 }
 </style>

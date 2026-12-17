@@ -165,6 +165,8 @@ pub enum EntryView {
         images: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         identity_name: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        voice: bool,
     },
     Assistant {
         text: String,
@@ -299,6 +301,11 @@ impl ToolActivity {
 #[serde(rename_all = "camelCase")]
 pub enum TranscriptOutcome {
     ToolError,
+    InvalidInvocation,
+    UnsupportedOperation,
+    ProviderUnavailable,
+    Cancelled,
+    ExpectedExit,
     Blocked,
     Skipped,
     TimedOut,
@@ -323,15 +330,41 @@ fn transcript_outcome(
     let Some(ok) = result.succeeded() else {
         return (None, None);
     };
+    let process = result.process.as_ref();
     let stopped = match result.status.as_deref() {
         Some("blocked") => Some(Blocked),
         Some("skipped") => Some(Skipped),
         Some("timeout") => Some(TimedOut),
+        _ if process.is_some_and(|p| p["cancelled"] == true) => Some(Cancelled),
+        _ if process.is_some_and(|p| p["timed_out"] == true) => Some(TimedOut),
         Some("aborted") => Some(Aborted),
         _ => None,
     };
     if stopped.is_some() {
         return (stopped, None);
+    }
+    // Classify only typed refusals, never a diagnostic printed by a command.
+    if !ok
+        && process.is_none()
+        && let Some(data) = &result.data
+    {
+        let form = &data["call_form"];
+        let refusal = match form["kind"].as_str().filter(|_| form["executed"] == false) {
+            Some("schema" | "malformed_arguments" | "invalid_arguments" | "batch_contract") => {
+                Some(InvalidInvocation)
+            }
+            Some("unknown_tool") => Some(UnsupportedOperation),
+            _ => match (tool.name.as_str(), data["error_kind"].as_str()) {
+                ("web_search", Some("invalid_invocation")) => Some(InvalidInvocation),
+                ("eval", Some("unsupported_operation")) => Some(UnsupportedOperation),
+                ("web_search", Some("provider_unavailable")) => Some(ProviderUnavailable),
+                ("web_search", Some("cancelled")) => Some(Cancelled),
+                _ => None,
+            },
+        };
+        if refusal.is_some() {
+            return (refusal, None);
+        }
     }
     if tool.name == "verify" && activity == ToolActivity::Verify {
         if let Some(rows) = result.data.as_ref().and_then(|d| d["results"].as_array())
@@ -388,6 +421,25 @@ fn transcript_outcome(
         && process["started"] == true
     {
         let exit = process["exit_code"].as_i64();
+        // An explicitly accepted inspection exit is not a pass, a successful
+        // rerun, or evidence of what the command found.
+        if ok
+            && activity == ToolActivity::Run
+            && process["signal"].is_null()
+            && let Some(code @ 1..=255) = exit
+            && result
+                .data
+                .as_ref()
+                .and_then(|d| d["expected_exit_codes"].as_array())
+                .is_some_and(|codes| codes.iter().any(|v| v.as_i64() == Some(code)))
+        {
+            return (Some(ExpectedExit), None);
+        }
+        let (success, failure) = if activity == ToolActivity::Verify {
+            (CheckPassed, CheckFailed)
+        } else {
+            (CommandSucceeded, CommandFailed)
+        };
         let key = args["command"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -401,9 +453,9 @@ fn transcript_outcome(
                 .to_string()
             });
         return match (ok, exit, process["signal"].is_number()) {
-            (true, Some(0), false) => (Some(CommandSucceeded), key),
-            (false, Some(code), _) if code != 0 => (Some(CommandFailed), key),
-            (false, _, true) => (Some(CommandFailed), key),
+            (true, Some(0), false) => (Some(success), key),
+            (false, Some(code), _) if code != 0 => (Some(failure), key),
+            (false, _, true) => (Some(failure), key),
             _ => ((!ok).then_some(ToolError), None),
         };
     }
@@ -526,6 +578,14 @@ impl ToolView {
                 .collect();
             if let Some(status) = result.status.as_deref().filter(|s| *s != "ok") {
                 facts.push(format!("status: {status}"));
+            }
+            if let Some(code) = result
+                .process
+                .as_ref()
+                .and_then(|p| p["exit_code"].as_i64())
+                && code != 0
+            {
+                facts.push(format!("exit code: {code}"));
             }
             if result.effects.as_deref() == Some("unknown") {
                 facts.push("side effects unknown".to_owned());
@@ -984,6 +1044,9 @@ pub struct VoiceView {
     /// The session microphone is open: speech is heard at any time, including during a turn
     /// or a reply.
     pub listening: bool,
+    pub mic_pending: Option<crate::voice::MicPending>,
+    pub mic_attempt: Option<u64>,
+    pub source: Option<String>,
     pub wake_word: bool,
     pub wake_enabled: bool,
     pub wake_active: bool,
@@ -1205,6 +1268,9 @@ impl Snapshot {
                 hearing: model.voice.hearing,
                 reading: model.voice.reading,
                 listening: model.voice.listening,
+                mic_pending: model.voice.mic_pending,
+                mic_attempt: model.voice.mic_attempt,
+                source: model.voice.source.clone(),
                 wake_word: model.voice.wake_word,
                 wake_enabled: false,
                 wake_active: model.voice.wake_active,
@@ -1331,13 +1397,14 @@ impl Published {
 
 /// The rows of the last snapshot with the entries they were made from.
 ///
-/// Reuse a row when its entry, its mail provenance and its workspace are unchanged. This keeps
+/// Reuse a row when its entry, provenance and workspace are unchanged. This keeps
 /// a streaming frame from rebuilding every tool row (and copying its output) on each publish.
 #[derive(Default)]
 pub struct EntryViews {
     workspace: Option<Workspace>,
     rows: Vec<(Entry, Arc<EntryView>)>,
     received_from: HashMap<usize, (String, bool)>,
+    voice_prompts: HashSet<usize>,
 }
 
 impl EntryViews {
@@ -1349,9 +1416,10 @@ impl EntryViews {
             self.rows.clear();
         }
         self.rows.truncate(entries.len());
-        // Mail provenance rarely changes. Don't hash a row index per historical entry on
-        // every streaming frame; only compare individual senders when the map changed.
+        // Provenance rarely changes. Don't hash a row index per historical entry on
+        // every streaming frame; only compare individual rows when a collection changed.
         let same_senders = self.received_from == model.received_from;
+        let same_voice = self.voice_prompts == model.voice_prompts;
         for (index, entry) in entries.iter().enumerate() {
             if self
                 .rows
@@ -1359,16 +1427,14 @@ impl EntryViews {
                 .is_some_and(|(cached, _)| cached == entry)
                 && (same_senders
                     || self.received_from.get(&index) == model.received_from.get(&index))
+                && (same_voice
+                    || self.voice_prompts.contains(&index) == model.voice_prompts.contains(&index))
             {
                 continue;
             }
-            let sender = model
-                .received_from
-                .get(&index)
-                .map(|(from, journal)| (from.as_str(), *journal));
             let row = (
                 entry.clone(),
-                Arc::new(entry_view(index, entry, workspace, sender)),
+                Arc::new(entry_view(index, entry, workspace, model)),
             );
             match self.rows.get_mut(index) {
                 Some(old) => *old = row,
@@ -1378,16 +1444,18 @@ impl EntryViews {
         if !same_senders {
             self.received_from.clone_from(&model.received_from);
         }
+        if !same_voice {
+            self.voice_prompts.clone_from(&model.voice_prompts);
+        }
         self.rows.iter().map(|(_, view)| Arc::clone(view)).collect()
     }
 }
 
-fn entry_view(
-    index: usize,
-    entry: &Entry,
-    workspace: &Workspace,
-    sender: Option<(&str, bool)>,
-) -> EntryView {
+fn entry_view(index: usize, entry: &Entry, workspace: &Workspace, model: &Model) -> EntryView {
+    let sender = model
+        .received_from
+        .get(&index)
+        .map(|(from, journal)| (from.as_str(), *journal));
     match entry {
         Entry::User(user) if let Some((sender, _)) = sender => EntryView::Received {
             sender: sender.to_owned(),
@@ -1398,6 +1466,7 @@ fn entry_view(
             text: user.text.clone(),
             images: user.images,
             identity_name: user.identity_name.clone(),
+            voice: model.voice_prompts.contains(&index),
         },
         Entry::Assistant(answer) => EntryView::Assistant {
             text: answer.text.clone(),

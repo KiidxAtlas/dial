@@ -103,18 +103,28 @@ watch(
 );
 const unread = computed(() => !view.value.expanded && !live.value.working
   && !!view.value.reply && view.value.reply[0] !== seenReply.value);
-// Folded, the status shares the header row so the widget keeps its compact height.
-const foldedLine = computed(() => {
-  if (view.value.expanded) return '';
-  if (line.value || live.value.working) return line.value || 'Working…';
-  return unread.value ? 'New reply' : aside.value;
-});
+const expandButton = ref<HTMLButtonElement>();
 const isResearching = computed(() => !!mind.value?.tasks.some((task) => task.state === 'running'));
 const canCapture = computed(() => !!view.value.canCapture && !!transport.capture);
 const busy = computed(() => live.value.working && !asking.value);
 const voiceBlocksDraft = computed(() => !!view.value.voice && !live.value.wakeWord);
 const canStop = computed(() => !asking.value && (busy.value || voiceBlocksDraft.value || !!live.value.reading));
 const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (voiceBlocksDraft.value ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
+// No conversation text in the compact surface. Capture controls remain accessible even
+// when a question temporarily replaces Stop with Send answer in the full composer.
+const liveShare = computed(() => !!remote.value || sharing.value);
+const pillLabel = computed(() => {
+  if (liveShare.value) return 'Live';
+  if (live.value.approval || live.value.question) return 'Review';
+  if (view.value.voice) return live.value.wakeWord ? 'Wake' : 'Voice';
+  if (stopping.value) return 'Stopping';
+  if (live.value.reading) return 'Reading';
+  if (live.value.working) return 'Working';
+  if (unread.value) return 'New reply';
+  if (status.value || (view.value.notice && view.value.notice[0] !== notice.value)) return 'Update';
+  if (isResearching.value) return 'Research';
+  return draft.value || images.value.length ? 'Draft' : 'Dial';
+});
 const liveMode = ref<LiveMode>('Collaborate');
 watch(consent, open => { if (open) liveMode.value = 'Collaborate'; }, { flush: 'sync' });
 async function submitLive(text: string, mode: LiveMode, data: string, hint: string, current: () => boolean) {
@@ -275,7 +285,7 @@ watch([draft, () => view.value.expanded], async () => {
   const field = composer.value;
   if (!field) return;
   field.style.height = '';
-  field.style.height = `${Math.min(field.scrollHeight, view.value.expanded ? 76 : 24)}px`;
+  field.style.height = `${Math.min(field.scrollHeight, 76)}px`;
 });
 
 watch(text, async () => {
@@ -400,10 +410,10 @@ async function switchMicrophone() {
   const { generation, voice } = view.value;
   if (generation === null || startingVoice.value) return;
   if (voice && sharing.value) session.stopVoiceCapture();
-  startingVoice.value = !voice;
+  startingVoice.value = true;
   const pending = voice ? undefined : images.value.map(({ id, data }) => ({ id, data }));
   voiceImageUpdate = voiceImageUpdate.then(() => {
-    if (view.value.generation === generation) return voiceAction(g => transport.voice(g, pending));
+    if (view.value.generation === generation && !!view.value.voice === !!voice) return voiceAction(g => transport.voice(g, pending));
   });
   await voiceImageUpdate;
   if (view.value.generation === generation) startingVoice.value = false;
@@ -550,9 +560,25 @@ function removeImage(index: number) {
   syncVoiceImages();
 }
 
+// Focus follows explicit fold controls, not an automatic expansion for approval.
+let focusRequest: { generation: number; expanded: boolean } | undefined;
+watch([() => view.value.generation, () => view.value.expanded], ([generation, expanded]) => {
+  const request = focusRequest;
+  focusRequest = undefined;
+  if (!expanded) captureMenu.value = false;
+  if (!document.hasFocus() || request?.generation !== generation || request.expanded !== expanded) return;
+  if (expanded) composer.value?.focus({ preventScroll: true });
+  else expandButton.value?.focus({ preventScroll: true });
+}, { flush: 'post' });
+
 async function toggleReply() {
   // Folding from the widget's own control is remembered for the next time it opens.
-  await act((generation) => transport.expand(generation, !view.value.expanded, true));
+  await act(async generation => {
+    const expanded = !view.value.expanded;
+    focusRequest = { generation, expanded };
+    try { await transport.expand(generation, expanded, true); }
+    catch (error) { focusRequest = undefined; throw error; }
+  });
 }
 
 async function voiceAction(run: (generation: number) => Promise<unknown>) {
@@ -620,12 +646,26 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 
 <template>
   <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
-    <CafeArtwork v-if="view.expanded && prefs.companionCafe !== 'off'" class="widget-cafe" :animated="prefs.companionCafe === 'animated'" />
+    <template v-if="!view.expanded">
+      <button ref="expandButton" class="pill-open" type="button" aria-expanded="false"
+        :aria-label="unread ? 'Expand · new reply' : 'Expand'" aria-describedby="pill-state"
+        :title="`Open Companion · ${pillLabel}`" @click="toggleReply">
+        <span class="signal" :class="{ unread, attention: live.approval || live.question }" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+        <span id="pill-state" role="status">{{ pillLabel }}</span>
+        <Icon v-if="!liveShare && !view.voice && !canStop && pillLabel.length <= 5" name="chevronUp" :size="13" />
+      </button>
+      <button v-if="liveShare" type="button" class="quick-stop screen" aria-label="Stop Live" title="Stop Live" @click="toggleLive"><Icon name="stop" :size="14" /></button>
+      <button v-if="view.voice" type="button" class="quick-stop voice" aria-label="Turn microphone off" :title="`${view.voice} · Turn microphone off`"
+        :disabled="stopping || startingVoice || view.pttArmed" @click="view.voice && switchMicrophone()"><Icon name="mic" :size="15" /></button>
+      <button v-else-if="canStop && !liveShare" type="button" class="quick-stop" aria-label="Stop" title="Stop" :disabled="stopping" @click="stopTurn"><Icon name="stop" :size="14" /></button>
+      <div class="pill-grip" title="Drag to move" @mousedown.left.prevent="drag"><span /></div>
+    </template>
+    <template v-else>
+    <CafeArtwork v-if="prefs.companionCafe !== 'off'" class="widget-cafe" :animated="prefs.companionCafe === 'animated'" />
     <header class="top" @mousedown.left.self.prevent="drag">
-      <div class="brand" :title="foldedLine || (view.project ? `Companion · ${view.project}` : 'Companion')">
-        <span class="brand-dot" :class="{ live: live.working, unread }" aria-hidden="true" />
-        <span v-if="foldedLine" class="project folded-line" role="status">{{ foldedLine }}</span>
-        <span v-else class="project">{{ view.chats?.chats.find(chat => chat.id === view.chats?.selected)?.title || view.project || 'Companion' }}</span>
+      <div class="brand" :title="view.project ? `Companion · ${view.project}` : 'Companion'">
+        <span class="signal" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+        <span class="project">{{ view.chats?.chats.find(chat => chat.id === view.chats?.selected)?.title || view.project || 'Companion' }}</span>
       </div>
       <div class="grip" title="Drag to move" @mousedown.left.prevent="drag"><span /></div>
       <div class="top-actions">
@@ -639,13 +679,16 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <button type="button" class="icon-btn" title="Open Companion chat in Dial" aria-label="Open Companion chat in Dial" @click="act((g) => transport.open(g))">
           <Icon name="external" :size="13" />
         </button>
+        <button type="button" class="icon-btn fold" aria-expanded="true" aria-label="Collapse" title="Minimize to pill" @click="toggleReply">
+          <Icon name="chevronDown" :size="16" />
+        </button>
         <button type="button" class="icon-btn" title="Close Companion" aria-label="Close Companion" @click="act((g) => transport.close(g))">
           <Icon name="cross" :size="13" />
         </button>
       </div>
     </header>
 
-    <section v-if="view.expanded" class="card">
+    <section class="card">
         <div v-if="consent && !remote" class="live-consent" role="group" aria-label="Dial Live">
           <strong>Share with {{ view.model || 'your Companion model' }}</strong>
           <div class="live-modes"><button v-for="(_, name) in liveModes" :key="name" type="button" class="btn btn-secondary" :aria-pressed="liveMode === name" @click="liveMode = name">{{ name }}</button></div>
@@ -739,7 +782,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         </div>
 
         <div v-else class="reply empty">
-          {{ live.working ? '' : 'Ask anything or talk through what you’re working on.' }}
+          <span v-if="!live.working">Ask anything or talk through what you’re working on.</span>
         </div>
 
         <CompanionResearchResults v-if="mind?.findings?.length" :key="view.generation" :findings="mind.findings" :add-to-draft="canAddFinding ? addFindingToDraft : undefined" />
@@ -764,7 +807,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         </div>
     </section>
 
-    <div v-if="view.expanded && (line || aside || live.working)" class="status" role="status" :title="line || aside">
+    <div v-if="line || aside || live.working" class="status" role="status" :title="line || aside">
       <span v-if="live.working" class="status-dot" aria-hidden="true" />
       <span class="status-line">{{ line || aside }}</span>
       <button
@@ -778,7 +821,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       </button>
     </div>
 
-    <VoiceSetupPrompt v-if="view.expanded" :setup="setup" />
+    <VoiceSetupPrompt :setup="setup" />
 
     <div v-if="images.length" class="attachments" aria-label="Attached images">
       <div v-for="(image, index) in images" :key="image.id" class="thumb" :title="image.source">
@@ -821,6 +864,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       </button>
     </form>
 
+    <div class="message-dock">
     <form class="composer" @submit.prevent="primary">
       <textarea
         ref="composer"
@@ -907,20 +951,10 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <span class="model-chip-label">{{ chipModel }}</span>
         <Icon name="chevronDown" :size="11" />
       </button>
-      <button
-        type="button"
-        class="tool-btn fold"
-        :class="{ unread }"
-        :aria-expanded="view.expanded"
-        :aria-label="view.expanded ? 'Collapse' : unread ? 'Expand · new reply' : 'Expand'"
-        :title="view.expanded ? 'Collapse' : unread ? 'Expand to read the new reply' : 'Expand'"
-        @click="toggleReply"
-      >
-        <Icon :name="view.expanded ? 'chevronDown' : 'chevronUp'" :size="14" />
-      </button>
     </footer>
+    </div>
 
-    <ModelPicker v-if="menu && view.expanded"
+    <ModelPicker v-if="menu"
       :widget="{ options: menu.choices, current: menu.current, loading: loadingModels, working: busy, choose: pickModel }"
       @close="closeModels" @refresh="loadModels" />
 
@@ -940,6 +974,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
     </div>
     <ContextMenu />
     <ConfirmationDialog />
+    </template>
   </main>
 
   <main v-else-if="status" class="widget" aria-label="Dial Companion">
@@ -968,12 +1003,12 @@ function focusEditor(event: FocusEvent | PointerEvent) {
   box-sizing: border-box;
   height: 100vh;
   overflow: hidden;
-  padding: var(--space-xs-sm) var(--space-md) var(--space-sm-md);
+  padding: 9px 10px 10px;
   display: flex;
   flex-direction: column;
   gap: var(--space-xs-sm);
   color: var(--text);
-  background: var(--bg);
+  background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--accent) 8%, transparent), transparent 65%), var(--bg);
   border-radius: 16px;
   border: 1px solid var(--border-strong);
   font-family: var(--font-ui);
@@ -993,15 +1028,15 @@ function focusEditor(event: FocusEvent | PointerEvent) {
   background: linear-gradient(var(--bg), transparent 16% 78%, var(--bg));
 }
 .widget:has(.widget-cafe) .reply {
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
 }
 
-html[data-companion-panel] .widget {
-  background: color-mix(in srgb, var(--bg) 66%, transparent);
+html[data-companion-panel] .widget:not(.folded) {
+  background-color: color-mix(in srgb, var(--bg) 80%, transparent);
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  html[data-companion-panel] .widget { background: var(--bg); }
+  html[data-companion-panel] .widget:not(.folded) { background: var(--bg); }
 }
 
 .widget.working {
@@ -1010,9 +1045,9 @@ html[data-companion-panel] .widget {
 
 .top {
   flex: none;
-  height: 24px;
+  height: 32px;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) 32px auto;
   align-items: center;
   cursor: grab;
   user-select: none;
@@ -1026,47 +1061,49 @@ html[data-companion-panel] .widget {
   pointer-events: none;
 }
 
-.brand-dot {
+.signal {
   flex: none;
-  width: 6px;
-  height: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  background: var(--text-faint);
-  transition: background-color var(--dur-slow) var(--ease);
+  color: var(--accent);
+  position: relative;
 }
-
-.brand-dot.live {
-  background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite alternate;
+.signal i { width: 2.5px; height: 5px; border-radius: 4px; background: currentColor; }
+.signal i:nth-child(2) { height: 12px; animation-delay: -0.35s; }
+.signal i:nth-child(3) { height: 18px; animation-delay: -0.2s; }
+.signal i:nth-child(4) { height: 10px; animation-delay: -0.05s; }
+.signal.unread::after, .signal.attention::after {
+  content: ''; position: absolute; top: 0; right: -2px; width: 6px; height: 6px;
+  border-radius: 50%; background: #80f2c1; box-shadow: 0 0 0 2px #25252a;
 }
-
-.brand-dot.unread {
-  background: var(--accent);
+.signal.attention::after { background: #ff997a; }
+@media (prefers-reduced-motion: no-preference) {
+  .working .signal:not(.attention) i { animation-name: breathe; animation-duration: .7s; animation-iteration-count: infinite; animation-direction: alternate; }
+  .widget:not(.folded) .card { animation: reveal .18s var(--ease); }
 }
-
-.folded-line {
-  font-weight: 400;
-}
-
-.working .folded-line {
-  color: var(--text);
-}
+@keyframes breathe { to { transform: scaleY(.52); } }
+@keyframes reveal { from { opacity: .45; transform: translateY(4px); } }
 
 @keyframes pulse {
   to { opacity: 0.35; }
 }
 
 .project {
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--text-muted);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .grip {
-  width: 56px;
+  width: 32px;
   height: 18px;
   display: grid;
   place-items: center;
@@ -1078,7 +1115,7 @@ html[data-companion-panel] .widget {
 }
 
 .grip span {
-  width: 28px;
+  width: 20px;
   height: 3px;
   border-radius: 999px;
   background: var(--border-strong);
@@ -1093,8 +1130,8 @@ html[data-companion-panel] .widget {
 }
 
 .icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 28px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
@@ -1120,10 +1157,9 @@ html[data-companion-panel] .widget {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: var(--space-sm-md) var(--space-md);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  border: 1px solid var(--border);
+  padding: 14px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 52%, transparent);
   user-select: text;
 }
 
@@ -1176,8 +1212,8 @@ html[data-companion-panel] .widget {
 }
 
 .widget-prose {
-  font-size: 13px;
-  line-height: 1.52;
+  font-size: 14px;
+  line-height: 1.58;
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -1538,20 +1574,21 @@ html[data-companion-panel] .widget {
   color: var(--text-faint);
 }
 
+.message-dock {
+  flex: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 7px;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.message-dock:focus-within { border-color: var(--focus-border); }
 .composer {
   flex: none;
   display: flex;
   align-items: flex-end;
   gap: var(--space-xs-sm);
-  padding: 5px 5px 5px 10px;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  transition: border-color var(--dur-fast) var(--ease);
-}
-
-.composer:focus-within {
-  border-color: var(--focus-border);
+  padding: 0 0 6px 6px;
 }
 
 textarea {
@@ -1576,11 +1613,11 @@ textarea::placeholder {
 
 .send {
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
   transition: background-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
@@ -1640,8 +1677,8 @@ textarea::placeholder {
 }
 
 .tool-btn {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
@@ -1670,8 +1707,10 @@ textarea::placeholder {
 }
 
 .model-chip {
-  height: 24px;
-  max-width: 170px;
+  margin-left: auto;
+  min-width: 0;
+  height: 28px;
+  max-width: 48%;
   padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   display: inline-flex;
@@ -1694,27 +1733,39 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
-.fold {
-  position: relative;
-  margin-left: auto;
+.widget.folded {
+  width: min(124px, 100vw);
+  height: min(40px, 100vh);
+  padding: 3px 2px 3px 4px;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  border-radius: 999px;
+  border: 1px solid #ffffff40;
+  background: linear-gradient(155deg, #38383e, #19191e 74%);
+  color: #fff;
+  box-shadow: inset 0 1px 0 #ffffff12;
 }
-
-.fold.unread::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px var(--bg);
+.pill-open {
+  flex: 1; min-width: 0; height: 100%; display: flex; gap: 5px; align-items: center;
+  padding: 0 0 0 4px; border-radius: 20px; font: 600 12px/1 var(--font-ui); color: inherit;
 }
-
-/* Folded: header, composer and controls only, within the compact window height. */
-.widget.folded textarea {
-  max-height: 24px;
-}
+.pill-open:hover, .pill-grip:hover { background: #ffffff14; }
+.pill-open .signal { color: #ffca82; }
+.pill-open :deep(svg) { margin-left: auto; color: #cccbd1; flex: none; }
+.pill-open [role=status] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pill-grip { display: grid; place-items: center; width: 23px; height: 100%; cursor: grab; border-radius: 0 20px 20px 0; }
+.pill-grip:active { cursor: grabbing; }
+.pill-grip span { width: 10px; height: 15px; background: radial-gradient(circle, #b0afb8 1px, transparent 1.4px) 0 0/5px 5px; }
+.quick-stop { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: white; background: #ffffff26; }
+.quick-stop.screen { background: #c12e46; }
+.quick-stop.voice { color: #251507; background: #f59a46; }
+.quick-stop:hover { filter: brightness(1.18); }
+.folded button:focus-visible { outline-color: white; }
+.folded .pill-open:not(:has(svg)) .signal { width: 16px; gap: 1px; }
+.folded .pill-open:not(:has(svg)) { font-size: 11px; gap: 4px; padding-left: 2px; }
+.folded:has(.quick-stop:not(.voice)) .signal { display: none; }
+.folded:has(.quick-stop:not(.voice)) .pill-open { justify-content: center; }
 
 .lightbox {
   position: absolute;
@@ -1789,7 +1840,7 @@ button:focus-visible,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .brand-dot.live,
+  .widget,
   .status-dot {
     animation: none;
   }

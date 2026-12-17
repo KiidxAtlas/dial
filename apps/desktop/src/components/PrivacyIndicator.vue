@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { waitingForMic } from '../voiceSignal';
 import { computed, ref, watch } from 'vue';
 import { engine, showToast, capturePaused as paused } from '../bridge';
 import { engineCall } from '../engineTools';
@@ -24,7 +25,7 @@ const wake = computed(() => voice.value.wakeWord && voice.value.listening
   ? voice.value.wakeActive ? 'active' : 'standby' : voice.value.companionWake);
 const controlling = computed(() => props.snap.entries.some(entry => entry.kind === 'tool'
   && entry.state === 'running' && /^(desktop|computer)$/i.test(entry.label)));
-const active = computed(() => replay.value?.recording || voice.value.listening || wake.value || controlling.value);
+const active = computed(() => replay.value?.recording || voice.value.listening || waitingForMic(voice.value) || wake.value || controlling.value);
 const pauseRequested = computed(() => paused.value ?? replay.value?.capture_paused);
 const summary = computed(() => problem.value || (busy.value ? 'Changing capture…' : active.value ? 'Capture or computer use active'
   : pauseRequested.value ? 'Capture pause requested' : 'Capture privacy'));
@@ -101,7 +102,7 @@ async function changePause(next: boolean) {
         <dt>Screen replay</dt><dd>{{ !replay ? 'Unknown' : replay.capture_paused ? 'Paused' : replay.error ? 'Unavailable' : replay.recording ? 'Recording' : 'Off' }}</dd>
         <dt>System audio</dt><dd>{{ audio(replay?.audio, replay?.audio_error, replay?.audio_secs) }}</dd>
         <dt>Replay microphone</dt><dd>{{ audio(replay?.microphone, replay?.microphone_error, replay?.microphone_secs) }}</dd>
-        <dt>Voice microphone</dt><dd>{{ voice.listening || wake ? 'Listening' : voice.phase === 'starting' ? 'Starting' : voice.phase === 'paused' ? 'Paused' : 'Not listening' }}</dd>
+        <dt>Voice microphone</dt><dd>{{ waitingForMic(voice) ?? (voice.listening || wake ? 'Listening' : voice.phase === 'paused' ? 'Paused' : 'Not listening') }}</dd>
         <dt>Wake word</dt><dd>{{ wake === 'active' ? 'Awake · local' : wake ? 'Standby · local' : 'Not armed' }}</dd>
         <dt>Recognition setting</dt><dd>{{ recognition }}</dd>
         <dt>Computer control</dt><dd>{{ controlling ? 'Running' : computer == null ? 'Unknown' : computer ? 'Enabled' : 'Disabled in settings' }}</dd>

@@ -11,10 +11,11 @@
 }
 .bubble {
   max-width: 100%;
-  padding: var(--space-sm-md) var(--space-lg);
-  border-radius: 16px 16px 5px 16px;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: 13px 13px 4px 13px;
   background: var(--user-bubble);
-  font-size: 15px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+  font-size: var(--reading-size, 15px);
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
@@ -23,15 +24,15 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-bottom: 8px;
+  margin-bottom: var(--space-xs);
   color: var(--text);
   font: 600 13px / 1.4 var(--font-ui);
 }
 .user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: var(--reading-size, 15px);
+  line-height: 1.5;
 }
 /* Old actions surface on hover or keyboard focus; keep the latest and touch controls visible. */
 .actions {
@@ -48,8 +49,9 @@
   margin-top: 0;
   opacity: 0;
 }
-@media (hover: none) {
-  .actions, .actions.mid { opacity: .75; }
+@media (hover: none), (any-pointer: coarse) {
+  .actions, .actions.mid { opacity: 1; }
+  .actions .act { min-width: 32px; min-height: 32px; }
 }
 .row:hover .actions,
 .row:focus-within .actions,
@@ -60,10 +62,10 @@
 .act {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-sm);
-  color: var(--text-faint);
+  color: var(--text-muted);
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -76,9 +78,9 @@
   padding: 0 var(--space-sm);
   font-size: var(--text-sm);
 }
-.act:hover {
+.act:hover, .act:focus-visible {
   background: var(--hover);
-  color: var(--text);
+  color: var(--accent);
 }
 .act.off {
   opacity: 0.45;

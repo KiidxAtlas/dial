@@ -88,6 +88,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   <ToolRow
     v-if="only?.entry.kind === 'tool' && !activity.running && !interrupted"
     :tool="only.entry"
+    :standalone="!keyPrefix"
     :open-key="rowKey(only)"
     :rerun="run.reruns.has(only.entry.key)"
     :occurrence="hit(only)"

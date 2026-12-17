@@ -132,6 +132,7 @@
   --text-lg: 16px; /* figures in stat tiles */
   --text-title: 26px; /* Settings page titles */
   --text-mono: 12.5px;
+  --reading-size: var(--transcript-size, 15px);
 
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in-out: cubic-bezier(.4, 0, .2, 1);
@@ -459,12 +460,24 @@ kbd {
     transition-duration: 0.01ms !important;
   }
 }
+@media (prefers-contrast: more) {
+  .scroller, .composer { background: var(--bg) !important; }
+  .scroller, .composer, .topbar {
+    --text-muted: var(--text);
+    --text-faint: var(--text);
+    --border: var(--focus-border);
+  }
+}
+@media (forced-colors: active) {
+  button:focus-visible, summary:focus-visible { outline-color: Highlight; }
+  .user .bubble, .composer, .code-block { border: 1px solid CanvasText; }
+}
 
 /* Rendered markdown (answers). */
 .prose {
   color: var(--text);
-  font-size: 15px;
-  line-height: 1.65;
+  font-size: var(--reading-size);
+  line-height: 1.6;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
@@ -484,13 +497,14 @@ kbd {
 .prose ol,
 .prose blockquote,
 .prose table {
-  margin: 0 0 0.9em;
+  margin: 0 0 .75em;
 }
 .prose h1,
 .prose h2,
 .prose h3,
 .prose h4 {
-  margin: 1.3em 0 0.5em;
+  margin: 1.15em 0 .45em;
+  color: var(--text-strong);
   line-height: 1.3;
   letter-spacing: -.018em;
   text-wrap: balance;
@@ -510,13 +524,14 @@ kbd {
   padding-left: 1.4em;
 }
 .prose li + li {
-  margin-top: 0.35em;
+  margin-top: .28em;
 }
 .prose li::marker {
   color: var(--text-faint);
 }
 .prose strong {
-  font-weight: 600;
+  font-weight: 650;
+  color: var(--text-strong);
 }
 .prose a {
   color: var(--text);
@@ -722,10 +737,6 @@ kbd {
 .reply-diagram details { border-top: 1px solid var(--border); }
 .reply-diagram summary { padding: 7px 12px; }
 .reply-diagram .code-block { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
-.prose h1,
-.prose h2 {
-  letter-spacing: -0.01em;
-}
 .prose li > input[type="checkbox"] {
   margin: 0 0.4em 0 -1.2em;
   accent-color: var(--accent);
@@ -738,7 +749,8 @@ kbd {
 .prose table {
   border-collapse: separate;
   border-spacing: 0;
-  font-size: var(--text-ui);
+  font-size: .94em;
+  font-variant-numeric: tabular-nums;
   display: block;
   overflow-x: auto;
   max-width: 100%;
@@ -763,12 +775,11 @@ kbd {
 .prose tr:last-child td {
   border-bottom: none;
 }
-/* Column headings read like the mono labels on tool rows and cards. */
 .prose th {
   background: var(--hover);
-  font: 500 var(--text-xs) / 1.4 var(--font-mono);
-  letter-spacing: 0.03em;
-  color: var(--text-muted);
+  font-size: .94em;
+  font-weight: 650;
+  color: var(--text-strong);
 }
 .prose tbody tr:hover td {
   background: var(--hover);
@@ -781,7 +792,7 @@ kbd {
 .code-block {
   margin: 0 0 0.9em;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--bubble);
   color: var(--text);
   overflow: hidden;

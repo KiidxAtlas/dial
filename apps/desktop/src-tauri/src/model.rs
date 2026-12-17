@@ -576,6 +576,8 @@ pub struct Model {
     /// User rows originating from tool-enabled requests in this worker. Replayed
     /// history has no such authority to execute Companion action envelopes.
     action_prompts: HashSet<usize>,
+    /// Session microphone prompts. History does not carry input provenance.
+    pub(crate) voice_prompts: HashSet<usize>,
     pub live_images_supported: bool,
     pub live_utterance_images_supported: bool,
     pub live_identity_supported: bool,
@@ -1272,6 +1274,9 @@ impl Model {
                     return follow; // The worker-owning Tab settles the presentation receipt.
                 }
                 let (purpose, _, _) = command.request();
+                if purpose == Purpose::LiveMicOpen {
+                    self.voice.reopening();
+                }
                 if matches!(purpose, Purpose::Turn | Purpose::Recover) {
                     self.model_progress = None;
                     self.compacting = false;
@@ -1496,6 +1501,7 @@ impl Model {
             return false;
         }
         self.action_prompts.clear();
+        self.voice_prompts.clear();
         self.approval_previews = snapshot["pending_approvals"]
             .as_array()
             .into_iter()
@@ -1521,6 +1527,7 @@ impl Model {
         self.approval_previews.clear();
         if self.conversation.entries().is_empty() {
             self.received_from.clear();
+            self.voice_prompts.clear();
             self.turn_files.clear();
         }
         self.pending.clear();
@@ -1573,6 +1580,7 @@ impl Model {
             self.session_cache_ready = false;
             self.session_turn_refresh = None;
             self.received_from.clear();
+            self.voice_prompts.clear();
             self.turn_files.clear();
             self.action_prompts.clear();
             self.pending_notes.clear();
@@ -1808,6 +1816,7 @@ impl Model {
                                                 .load_history(sid.as_deref(), &messages);
                                         }
                                         self.action_prompts.clear();
+                                        self.voice_prompts.clear();
                                         (self.received_from, self.turn_files) =
                                             replay_metadata(&messages);
                                         if !has_compaction_truncation(&messages)
@@ -1852,6 +1861,17 @@ impl Model {
                                 .map_or(Command::ListSessions, |r| self.turn_refresh(r)),
                         );
                         self.apply_after_turn(follow);
+                    }
+                    (Purpose::LiveMicOpen, result) => {
+                        if self.voice.mic_pending == Some(voice::MicPending::Opening)
+                            && !matches!(result, Ok(reply) if reply["listening"] == true)
+                        {
+                            self.voice.listening_changed(
+                                false,
+                                Some("error"),
+                                Some("Could not reopen the microphone"),
+                            );
+                        }
                     }
                     (Purpose::LiveMicClose, result) if self.voice.push_to_talk => {
                         // An old engine can accept live_mute but ignore the microphone
@@ -2382,8 +2402,9 @@ impl Model {
                             .extend(ids.iter().filter_map(|id| id.as_str().map(str::to_owned)));
                     }
                     self.pending.insert(id, Purpose::Listen);
-                    self.action_prompts
-                        .insert(self.conversation.entries().len());
+                    let row = self.conversation.entries().len();
+                    self.action_prompts.insert(row);
+                    self.voice_prompts.insert(row);
                     self.conversation.push_turn(text, 0, id);
                     self.conversation
                         .set_prompt_identity_name(event.body["identity_name"].as_str());
@@ -2391,11 +2412,24 @@ impl Model {
                         follow.push(Command::Abort);
                     }
                 }
-                "live_listening" => self.voice.listening_changed(
-                    event.body["listening"].as_bool().unwrap_or_default(),
-                    event.body["reason"].as_str(),
-                    event.body["message"].as_str(),
-                ),
+                "live_listening" if self.live_event_here(&event.body) => {
+                    let listening = event.body["listening"].as_bool().unwrap_or_default();
+                    self.voice.listening_changed(
+                        listening,
+                        event.body["reason"].as_str(),
+                        event.body["message"].as_str(),
+                    );
+                    if self.voice.mic_pending == Some(voice::MicPending::Recovering) {
+                        self.voice.mic_attempt = event.body["attempt"].as_u64();
+                    }
+                    if listening && self.voice.listening {
+                        self.voice.source = event.body["source"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.contains(['/', '\\']))
+                            .map(str::to_owned);
+                    }
+                }
                 "live_wake" if self.live_event_here(&event.body) => {
                     self.voice.wake_changed(event.body["active"] == true);
                 }
@@ -2748,6 +2782,7 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::Listen => "Could not listen",
         Purpose::LiveImages => "Could not attach images to voice",
         Purpose::LiveMute => "Could not mute voice replies",
+        Purpose::LiveMicOpen => "Could not open the microphone",
         Purpose::LiveMicClose => "Could not close the microphone",
         Purpose::LiveStop => "Could not end voice mode",
         Purpose::Speak => "Could not read aloud",

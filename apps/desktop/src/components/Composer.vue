@@ -283,18 +283,8 @@ watch(() => voiceImageKeys().join(','), (next, previous) => {
   }
 });
 const queueKey = computed(() => (props.snap.platform === "macos" ? "⌘ Enter" : "Ctrl+Enter"));
-/** What Enter does while a turn runs: a note now, or (with files, which a note cannot carry) a
- *  queued prompt. Kept short: the bar shows one hint; the rest is in its tooltip and the ⌘/ sheet. */
-const runningHint = computed(() => {
-  if (!props.snap.turnRunning || draft.value.sending || !hasContent.value || slash.value.length || mentionOpen.value) return "";
-  if (draft.value.attachments.length || queuesFirst.value) return canQueue.value ? "queue" : "";
-  return steering.value ? "add note" : "";
-});
-const runningTitle = computed(() => draft.value.attachments.length
-  ? "Enter queues this for the next turn: files can't go in a note"
-  : queuesFirst.value
-    ? "Enter queues this for when Dial finishes; the arrow menu can add it to the current turn as a note"
-    : `Enter adds a note to this turn; ${queueKey.value} queues it for the next turn instead`);
+// The primary button names Enter's action. Teach only the alternate shortcut.
+const showQueueShortcut = computed(() => steering.value && canQueue.value && !queue.value.stopping && !slash.value.length && !mentionOpen.value);
 const turnStatus = computed(() => {
   if (queue.value.stopping) return 'Stopping…';
   if (approval.value) return 'Waiting for approval';
@@ -302,11 +292,20 @@ const turnStatus = computed(() => {
   if (props.snap.waitingForBackground) return 'Waiting for background work';
   return 'Running';
 });
+// Fast acknowledgements should not flash a separate status row. Switching
+// drafts or finishing the send cancels the old payload's timer.
+const showSending = ref(false);
+watch(() => draft.value.pending, (pending, _, cleanup) => {
+  showSending.value = false;
+  if (!pending) return;
+  const timer = setTimeout(() => { showSending.value = true; }, 350);
+  cleanup(() => clearTimeout(timer));
+}, { immediate: true });
 const draftStatus = computed(() => {
   if (draft.value.loading) return 'Restoring draft…';
   if (draft.value.reading) return 'Preparing attachments…';
   if (draft.value.attachments.length > MAX_ATTACHMENTS) return `Remove files to send ${MAX_ATTACHMENTS} or fewer.`;
-  if (draft.value.sending && props.snap.connection.state !== 'starting') return queue.value.saving ? 'Queuing…' : 'Sending…';
+  if (showSending.value && props.snap.connection.state !== 'starting') return queue.value.saving ? 'Queuing…' : 'Sending…';
   return '';
 });
 const starting = computed(() => props.snap.connection.state === 'starting' && !!props.snap.startupDraftKey && !ui.typeOpen);
@@ -763,7 +762,9 @@ onMounted(focus);
         <button v-else-if="queue.paused" class="btn btn-secondary" :disabled="queue.loading || queue.saving || queue.sending || snap.connection.state !== 'live'" @click="queue.paused = false; queue.recovered = false">Resume after this turn</button>
       </section>
       <Transition name="pop">
-        <VoicePanel v-if="voiceActive || snap.voice.companionWake || snap.voice.wakeEnabled" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
+        <VoicePanel v-if="voiceActive || snap.voice.companionWake || snap.voice.wakeEnabled"
+          :key="JSON.stringify([snap.workspace.root, snap.engineId, snap.sessionId])"
+          :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
@@ -836,7 +837,7 @@ onMounted(focus);
           spellcheck="true"
           autocorrect="off"
           autocapitalize="off"
-          :placeholder="draft.pending ? 'Write your next message…' : snap.turnRunning ? queuesFirst || draft.attachments.length ? 'Queue a follow-up…' : 'Add a note for Dial while it works…' : ui.typeOpen ? `Ask Dial to change ${types.list.find((t) => t.id === ui.typeOpen)?.name ?? 'this type'}…` : snap.entries.length ? 'Message Dial…' : 'What would you like to do in this project?'"
+          :placeholder="draft.pending ? 'Write your next message…' : snap.turnRunning ? queuesFirst || draft.attachments.length ? 'Queue a follow-up…' : 'Add a note to this turn…' : ui.typeOpen ? `Ask Dial to change ${types.list.find((t) => t.id === ui.typeOpen)?.name ?? 'this type'}…` : snap.entries.length ? 'Message Dial…' : 'What would you like to do?'"
           :readonly="draft.sending && !draft.pending"
           @keydown="onKey"
           @input="trackCaret" @click="trackCaret" @select="trackCaret" @keyup.left="trackCaret" @keyup.right="trackCaret"
@@ -846,7 +847,7 @@ onMounted(focus);
           Sending to <strong class="truncate">{{ sendingTo }}</strong>
         </div>
         <div class="bar" @click.stop>
-          <div class="setup-group">
+          <div class="setup-group" role="group" aria-label="Attachments and chat settings">
             <button
               class="attach"
               aria-label="Attach files"
@@ -858,10 +859,6 @@ onMounted(focus);
             >
               <Icon name="plus" :size="17" />
             </button>
-            <button v-if="chatLive?.canStart && !chatLive.open" type="button" class="attach live-trigger" aria-label="Live"
-              @click="chatLive?.toggle()" title="Share a screen with Dial">
-              <Icon name="monitor" :size="15" /><span>Live</span>
-            </button>
             <ModelPicker ref="modelPicker" :snap="snap" />
             <ApprovalMenu ref="approvalMenu" :snap="snap" @modes="modelPicker?.showModes()" />
             <IdentityPicker :snap="snap" />
@@ -869,10 +866,10 @@ onMounted(focus);
           <!-- One short hint in leftover room (the rest is in its tooltip and the ⌘/ sheet); when it doesn't fit it wraps out of sight instead of pushing the send button onto its own row. -->
           <span class="hint-slot">
             <span v-if="typedName && !slash.length && !mentionOpen" class="keyhint"><kbd>Enter</kbd> run /{{ typedName }}</span>
-            <span v-else-if="runningHint && !queue.stopping" class="keyhint always" :title="runningTitle"><kbd>Enter</kbd> {{ runningHint }}</span>
+            <span v-else-if="showQueueShortcut" class="keyhint always" title="Enter adds a note to this turn instead"><kbd>{{ queueKey }}</kbd> queue</span>
             <span v-else-if="!draft.sending && !snap.turnRunning && hasContent && !slash.length && !mentionOpen" class="keyhint" title="Enter sends; Shift+Enter starts a new line"><kbd>⇧ Enter</kbd> new line</span>
           </span>
-          <div class="action-group">
+          <div class="action-group" role="group" aria-label="Context, capture and sending">
             <ContextMeter
               v-if="snap.context || snap.connection.state === 'live'"
               :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.model?.modelId, snap.model?.provider])"
@@ -884,6 +881,10 @@ onMounted(focus);
               @compact="engine.compact(snap)"
             />
             <PrivacyIndicator :snap="snap" />
+            <button v-if="chatLive?.canStart && !chatLive.open" type="button" class="attach live-trigger" aria-label="Live"
+              @click="chatLive?.toggle()" title="Share a screen with Dial">
+              <Icon name="monitor" :size="15" /><span>Live</span>
+            </button>
             <div v-if="replay?.enabled && !replay.capture_paused" class="replay-control" :class="{ dismissed: replayHintDismissed }"
               @mouseenter="revealReplayHint" @focusin="revealReplayHint">
               <button type="button" class="attach action-label replay" aria-label="Attach screen replay"
@@ -935,7 +936,7 @@ onMounted(focus);
                 </button>
               </span>
               <span v-if="steering || (!sharing && hasContent && snap.turnRunning && snap.sessionId && snap.connection.state === 'live')" class="split">
-                <button v-if="steering" class="send labeled" :disabled="!canSend" title="Send note now (Enter)" @click.stop="send()">Send note</button>
+                <button v-if="steering" class="send labeled" :disabled="!canSend" :title="showQueueShortcut ? `Send note now (Enter) · Queue for next turn (${queueKey})` : 'Send note now (Enter)'" @click.stop="send()">Send note</button>
                 <button v-else
                   class="send labeled"
                   aria-label="Queue for next turn" :disabled="!canQueue"
@@ -1109,7 +1110,7 @@ onMounted(focus);
 }
 .composer {
   position: relative;
-  padding: 10px 10px 8px 14px;
+  padding: var(--space-md) var(--space-sm-md) var(--space-sm) var(--space-md-lg);
   border-radius: var(--radius-xl);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -1235,10 +1236,10 @@ onMounted(focus);
 .replay-control { display: flex; }
 .replay-control .replay, .composer .mic.wake-listening {
   color: var(--warning);
-  background: rgb(255 204 82 / 12%);
-  box-shadow: 0 0 10px rgb(255 204 82 / 30%);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--warning) 30%, transparent);
 }
-.replay-control .replay:hover { background: rgb(255 204 82 / 22%); }
+.replay-control .replay:hover { background: color-mix(in srgb, var(--warning) 22%, transparent); }
 .replay[aria-disabled="true"] { cursor: default; }
 .replay-hint {
   visibility: hidden;
@@ -1260,21 +1261,19 @@ onMounted(focus);
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
 .replay-hint span { display: block; color: var(--text-muted); }
 .action-label, .live-trigger { display: flex; justify-content: center; gap: 4px; padding: 0 7px; width: auto; font-size: var(--text-sm); }
-/* Idle audio and sharing stay one tab away. Only their labels and emphasis change. */
-@media (hover: hover) {
-  .composer:not(:hover, :focus-within) :is(.live-trigger, .mic:not(.wake-listening), .speech-toggle):not([aria-pressed="true"]) {
-    background: transparent;
-    color: var(--text-faint);
-  }
+/* Keep all controls in tab order. Drop secondary labels before splitting the bar. */
+@container composer-bar (max-width: 900px) {
+  .live-trigger span, .replay span, .action-group:has(.split) .mic span { display: none; }
+  .live-trigger, .replay, .action-group:has(.split) .mic { width: 28px; padding: 0; }
 }
-@container composer-bar (max-width: 780px) {
-  .action-label span, .live-trigger span { display: none; }
-  .action-label, .live-trigger { width: 28px; padding: 0; }
+@container composer-bar (max-width: 640px) {
+  .mic span { display: none; }
+  .mic { width: 28px; padding: 0; }
 }
 .submitting { color: var(--text-muted); font-size: var(--text-sm); }
 .mic, .speech-toggle { background: var(--hover); }
 .mic { border-radius: var(--radius-md) 0 0 var(--radius-md); }
-.speech-toggle { margin: 0 var(--space-xs) 0 calc(-1 * var(--space-xxs)); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+.speech-toggle { margin-inline-start: calc(-1 * var(--space-xxs)); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .mic[aria-pressed="true"], .speech-toggle[aria-pressed="true"] {
   color: var(--accent);
   background: var(--active);
@@ -1400,8 +1399,8 @@ onMounted(focus);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--composer-focus));
-  box-shadow: 0 4px 22px color-mix(in srgb, var(--accent) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--border-strong));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .composer.dropping {
   border-color: var(--accent);
@@ -1434,7 +1433,7 @@ textarea::placeholder {
   flex-wrap: wrap;
   gap: var(--space-xxs);
   /* Pulls the first 28px button out so its icon, not its hover box, lines up with the text. */
-  margin: 6px 0 0 -6px;
+  margin: var(--space-sm) 0 0 -6px;
   cursor: default;
   /* ModelPicker drops its effort label when this gets narrow. */
   container: composer-bar / inline-size;
@@ -1447,15 +1446,15 @@ textarea::placeholder {
   max-width: 100%;
 }
 .setup-group, .action-group { flex-wrap: wrap; }
-.setup-group { flex: 1 1 340px; min-width: 0; max-width: min(100%, 530px); }
+.setup-group { flex: 1 1 288px; min-width: 0; max-width: min(100%, 530px); }
 .setup-group > .picker { flex: 1 1 104px; }
 .setup-group > .picker:has(.mode-chip) { flex-basis: 250px; max-width: 100%; }
 @container composer-bar (max-width: 280px) {
   .setup-group > .picker { flex-wrap: wrap; }
 }
 .action-group { margin-left: auto; justify-content: flex-end; }
-.send-group { margin-left: auto; }
-@container composer-bar (max-width: 620px) {
+.send-group { margin-left: auto; padding-inline-start: var(--space-xs); gap: var(--space-xs-sm); }
+@container composer-bar (max-width: 640px) {
   .hint-slot { display: none; }
   .setup-group, .action-group { flex-basis: 100%; max-width: 100%; }
   .action-group { justify-content: flex-start; }
@@ -1477,9 +1476,9 @@ textarea::placeholder {
     color var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
-.send.labeled { display: inline-block; white-space: nowrap; width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); }
+.send.labeled { display: inline-block; white-space: nowrap; width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); border-radius: var(--radius-md); }
 .split { display: inline-flex; gap: 1px; }
-@container composer-bar (max-width: 640px) {
+@container composer-bar (max-width: 820px) {
   .send.labeled span { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -1494,7 +1493,7 @@ textarea::placeholder {
   from { opacity: .25; transform: scale(.65); }
 }
 .split .send.labeled:not(:only-child) { border-radius: var(--radius-md) 0 0 var(--radius-md); }
-.split .send.caret { width: 22px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+.split .send.caret { width: 26px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .send:active:not(:disabled) {
   transform: scale(0.92);
 }
@@ -1511,8 +1510,9 @@ textarea::placeholder {
   align-items: center;
   gap: var(--space-xs);
   padding: 0 var(--space-sm);
-  height: 28px;
-  border-radius: var(--radius-sm);
+  height: 32px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
   background: var(--hover);
   color: var(--text);
 }

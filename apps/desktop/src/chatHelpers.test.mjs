@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findOccurrences, transcriptCandidates } from "./chatFind.ts";
-import { scrollKey } from "./chatScroll.ts";
+import { readBoundary, requestOutline, scrollKey } from "./chatScroll.ts";
 import { entryKey, parseLayout } from "./ui.ts";
 
 const tool = (over) => ({ kind: "tool", key: "t", label: "bash", target: "npm test", input: null, output: null, ...over });
@@ -37,6 +37,24 @@ test("transcript keys distinguish sessions and workspaces", () => {
   assert.notEqual(scrollKey("/p", "a"), scrollKey("/p", "b"));
   assert.notEqual(scrollKey("/p", "a"), scrollKey("/q", "a"));
   assert.equal(scrollKey("/p", null), null);
+});
+
+test('bookmarks follow requests across tool changes, distinguishing repeats and edits', () => {
+  const request = { kind: 'user', text: 'same\n request', images: 0 };
+  const [first, second] = requestOutline([request, tool(), request]);
+  assert.equal(second.title, 'same request');
+  assert.equal(second.index, 2);
+  assert.notEqual(first.id, second.id);
+  assert.equal(second.id, requestOutline([request, request])[1].id);
+  assert.notEqual(second.id, requestOutline([request, { ...request, text: 'edited' }])[1].id);
+});
+
+test('leaving live output while streaming keeps the pending reply outside the read boundary', () => {
+  const entries = [{ kind: 'user' }, { kind: 'assistant', streaming: true }];
+  assert.equal(readBoundary(entries), 1);
+  entries[1].streaming = false;
+  assert.equal(readBoundary(entries), 2);
+  assert.equal(readBoundary([]), 0);
 });
 
 test("expanded keys differ between sessions", () => {

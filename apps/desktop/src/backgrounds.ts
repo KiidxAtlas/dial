@@ -24,8 +24,10 @@ export interface BackgroundPrefs {
   id: string;
   /** The user's image file, kept when another background is chosen. */
   path: string | null;
-  /** How much a conversation darkens the background, 0 to `MAX_DIM`. */
+  /** How much a conversation fades the background toward the theme, 0 to `MAX_DIM`. */
   dim: number;
+  /** Artwork blur in CSS pixels during conversations. */
+  blur: number;
   /** Behind every session, or only behind an empty one. */
   placement: Placement;
   /** Animated backgrounds move; off keeps them still. */
@@ -33,7 +35,8 @@ export interface BackgroundPrefs {
 }
 
 export const MAX_DIM = 0.9;
-export const DEFAULT_PREFS: BackgroundPrefs = { id: "none", path: null, dim: 0.62, placement: "empty", motion: true };
+export const MAX_BLUR = 16;
+export const DEFAULT_PREFS: BackgroundPrefs = { id: "none", path: null, dim: 0.62, blur: 3, placement: "empty", motion: true };
 const STORAGE_KEY = "dial.background";
 
 /** Saved preferences, with anything missing or unknown replaced by its default. */
@@ -50,9 +53,10 @@ export function parsePrefs(text: string | null): BackgroundPrefs {
   const known = raw.id === "none" || raw.id === CAFE.id || PRESETS.some((p) => p.id === raw.id);
   const id = raw.id === "custom" && path ? "custom" : known ? (raw.id as string) : DEFAULT_PREFS.id;
   const dim = typeof raw.dim === "number" && Number.isFinite(raw.dim) ? Math.min(MAX_DIM, Math.max(0, raw.dim)) : DEFAULT_PREFS.dim;
+  const blur = typeof raw.blur === "number" && Number.isFinite(raw.blur) ? Math.min(MAX_BLUR, Math.max(0, Math.round(raw.blur))) : DEFAULT_PREFS.blur;
   const placement = raw.placement === "empty" || raw.placement === "always" ? raw.placement : DEFAULT_PREFS.placement;
   const motion = typeof raw.motion === "boolean" ? raw.motion : DEFAULT_PREFS.motion;
-  return { id, path, dim, placement, motion };
+  return { id, path, dim, blur, placement, motion };
 }
 
 function stored(): string | null {

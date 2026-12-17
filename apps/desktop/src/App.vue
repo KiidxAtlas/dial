@@ -14,6 +14,7 @@ import { openCollabChat, startNewSession } from "./commands";
 import { background, hasBackground, preset, restoreImage } from "./backgrounds";
 import { stopTurn, syncQueue } from "./queue";
 import type { OpenSnapshot } from "./types";
+import { layoutName } from "./workspaceLayout";
 import { sidebarView, type SidebarView } from "./sidebarView";
 import Sidebar from "./components/Sidebar.vue";
 import ConfirmationDialog from './components/ConfirmationDialog.vue';
@@ -149,7 +150,9 @@ const fresh = computed(() => {
 // to show yet. It comes back on its own once Dial makes a plan or edits a file, unless you opened
 // or closed it yourself in between. A parked panel is still saved as open for the next launch.
 watch(empty, (now) => {
-  if (now && ui.inspectorOpen && !ui.settingsOpen && !opened.value?.plan.length && !opened.value?.changes.length) {
+  if (now && ui.inspectorOpen && !ui.settingsOpen && !ui.terminalDocked &&
+      (ui.inspectorTab === "plan" || ui.inspectorTab === "changes") &&
+      !opened.value?.plan.length && !opened.value?.changes.length) {
     ui.inspectorParked = true;
     ui.inspectorOpen = false;
   }
@@ -554,7 +557,7 @@ onBeforeUnmount(() => {
       </div>
       <!-- Kept mounted behind an open type, so the transcript keeps its scroll. Timeline has several
            root nodes, so it is hidden through this wrapper. -->
-      <div v-show="!showingType" class="transcript" :class="{ fresh, switching }" @animationend.self="switching = false">
+      <div v-show="!showingType" class="transcript" :class="{ fresh, switching, 'reading-focus': layoutName(ui) === 'Focus' }" @animationend.self="switching = false">
         <Timeline :snap="viewed" @reading="readingHistory = $event" />
       </div>
       <TypeView v-if="showingType && ui.typeOpen" :id="ui.typeOpen" :key="ui.typeOpen" :snap="viewed" />

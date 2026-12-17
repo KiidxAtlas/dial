@@ -64,6 +64,8 @@ fn voice_dispatch_refusals_dont_leave_a_dead_microphone_active() {
             .started(Ok(&json!({"listening":true})))
             .is_empty()
     );
+    assert!(!model.voice.listening);
+    model.voice.listening_changed(true, None, None);
     assert_eq!(model.voice.phase, Phase::Listening);
     // The session microphone fails: voice pauses with a hint and a tap reopens it.
     model.apply(Update::Message(dial_client::Message::Event(dial_client::Event {

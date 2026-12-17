@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bookkeeping, conversationEntries, keepRuns, liveActivity, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, routineGroups, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns, toolTarget } from "./toolFolds.ts";
+import { bookkeeping, compactCommand, conversationEntries, keepRuns, liveActivity, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, routineGroups, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns, toolTarget } from "./toolFolds.ts";
 import { findOccurrences, transcriptCandidates } from "./chatFind.ts";
 
 const tool = (key, activity, state = "succeeded", extra = {}) =>
@@ -18,6 +18,17 @@ test('mixed runs condense only consecutive routine successes without losing sour
   const groups = routineGroups(toolRuns(entries).get(0));
   assert.deepEqual(groups.map(g => [g.start, g.label]), [[0, 'Read 3 files'], [3, undefined], [5, 'Ran 3 commands'], [8, undefined]]);
   assert.deepEqual(groups.flatMap(g => g.items.map(item => item.entry)), entries);
+});
+
+test('only verbose successful commands without changes collapse to a receipt', () => {
+  const script = tool('cmd', 'run', 'succeeded', { target: 'echo one\necho two' });
+  assert.ok(compactCommand(script));
+  assert.ok(compactCommand({ ...script, target: 'x'.repeat(73), activity: 'verify', outcome: 'checkPassed' }));
+  assert.ok(compactCommand({ ...script, target: 'shell {"command":"test"}' }));
+  for (const extra of [
+    { target: 'pnpm test' }, { state: 'failed' }, { state: 'running' }, { state: 'unknown' },
+    { activity: 'search' }, { changedPaths: ['a.ts'] }, { images: ['a.png'] }, { outcome: 'blocked' },
+  ]) assert.equal(compactCommand({ ...script, ...extra }), false, JSON.stringify(extra));
 });
 
 test("one run per burst of calls; dividers, alerts and questions to the user break it, reasoning-only rows do not", () => {
@@ -60,8 +71,13 @@ test("engine bookkeeping lines are hidden: never shown, folded or found", () => 
     "About 92% of the context budget is used before automatic compaction.",
   ];
   for (const message of hidden) assert.ok(bookkeeping(status(message)), message);
+  const omni = status('Omni · Strategy: none', null, 'omni');
+  assert.ok(bookkeeping(omni));
+  assert.ok(bookkeeping({ ...omni, lane: 'context' }));
   // Everything else still shows: other status lines, the same text in an alert or a steer, and messages.
   for (const entry of [
+    { ...omni, lane: 'alert' }, { ...omni, lane: 'divider' }, { ...omni, speechQueued: true },
+    { ...omni, message: 'Omni · Strategy: none available' }, status(omni.message),
     status("Context compacted · 42k tokens freed", "divider"),
     status("Retrying in 4 s"),
     status("About 92% of the context budget is used before automatic compaction.", "alert"),
@@ -69,11 +85,12 @@ test("engine bookkeeping lines are hidden: never shown, folded or found", () => 
     { kind: "assistant", text: "Workspace VCS: clean", reasoning: "" },
   ]) assert.ok(!bookkeeping(entry), entry.message ?? entry.text);
   // Between two calls they neither join the run as rows nor split it; search skips them.
-  const entries = [tool("a", "read"), status(hidden[1]), tool("b", "run"), status(hidden[2])];
+  const entries = [tool("a", "read"), status(hidden[1]), tool("b", "run"), status(hidden[2]), omni];
   const runs = [...toolRuns(entries).values()];
   assert.deepEqual(runs.map(({ start, end }) => [start, end]), [[0, 2]]);
   assert.deepEqual(runs[0].items.map((item) => item.index), [0, 2]);
   assert.deepEqual(findOccurrences(entries, "Client context"), []);
+  assert.deepEqual(findOccurrences(entries, 'Strategy'), []);
   assert.equal(findOccurrences([status("Retrying in 4 s")], "Retrying").length, 1);
 });
 

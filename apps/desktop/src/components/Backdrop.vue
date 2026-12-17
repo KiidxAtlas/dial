@@ -50,14 +50,16 @@ watch(
 onBeforeUnmount(() => stop());
 </script>
 <template>
-  <div class="backdrop" aria-hidden="true">
-    <slot>
-      <canvas v-if="preset" ref="canvas" />
-      <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion && !paused" />
-      <img v-else-if="customUrl" :src="customUrl" alt="" />
-    </slot>
-    <div class="scrim" :style="{ '--dim': props.dimmed ? background.dim : 0 }" />
-    <div class="reading-mask" :style="{ opacity: props.dimmed ? background.dim : 0 }" />
+  <div class="backdrop" aria-hidden="true" :class="{ reading: dimmed, history: paused }" :style="{ '--dim': background.dim }">
+    <div class="artwork" :style="{ filter: dimmed && background.blur ? `blur(${background.blur}px)` : 'none' }">
+      <slot>
+        <canvas v-if="preset" ref="canvas" />
+        <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion && !paused" />
+        <img v-else-if="customUrl" :src="customUrl" alt="" />
+      </slot>
+    </div>
+    <div class="scrim" />
+    <div class="reading-mask" />
     <div class="floor" />
   </div>
 </template>
@@ -70,6 +72,10 @@ onBeforeUnmount(() => stop());
   overflow: hidden;
   pointer-events: none;
   animation: fade 500ms var(--ease) both;
+}
+.artwork {
+  position: absolute;
+  inset: 0;
 }
 canvas,
 img {
@@ -84,26 +90,40 @@ canvas {
   opacity: 0.78;
   mask-image: radial-gradient(ellipse at center, rgb(0 0 0 / 44%) 14%, black 78%);
 }
-.scrim {
-  position: absolute;
-  inset: 0;
-  background: var(--bg);
-  opacity: var(--dim);
-  transition: opacity var(--dur-slow) var(--ease);
-}
-/* Add contrast only behind the text column. The mask tracks the dim control,
-   including zero; keep the artwork at the edges and on an empty page. */
+.scrim,
 .reading-mask {
   position: absolute;
   inset: 0;
-  max-width: calc(var(--content) + 320px);
-  margin: auto;
-  background: linear-gradient(to right, transparent, var(--bg) 12% 88%, transparent);
+  background: var(--bg);
+  opacity: 0;
   transition: opacity var(--dur-slow) var(--ease);
 }
-/* Light text-on-dark is not an option here: wash the art enough for dark text to read. */
-:root[data-theme="light"] .conversing .scrim {
-  opacity: max(var(--dim), 0.74);
+/* Keep more of the original colour at the sides. On a narrow pane the
+   feather shrinks to the available gutter, never under the message text. */
+.reading .scrim {
+  opacity: calc(var(--dim) * 0.72);
+}
+.reading-mask {
+  --edge: clamp(0px, (100% - var(--content)) / 2, 160px);
+  max-width: calc(var(--content) + 320px);
+  margin: auto;
+  background: linear-gradient(to right, transparent, var(--bg) var(--edge) calc(100% - var(--edge)), transparent);
+}
+.reading .reading-mask {
+  opacity: min(0.96, var(--dim) * 1.3);
+}
+.reading.history .reading-mask {
+  opacity: min(0.98, var(--dim) * 1.5);
+}
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .reading .reading-mask,
+  .reading.history .reading-mask {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backdrop { animation: none; }
+  .scrim, .reading-mask { transition: none; }
 }
 /* Keeps the composer and its caption readable over bright artwork. */
 .floor {

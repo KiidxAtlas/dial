@@ -15,6 +15,14 @@ stay visible before recent sessions in short windows.
 On a first visit, a three-step tour explains the essentials. **Esc** or sending your first
 request dismisses it permanently. Its marker is kept in Dial's private user state, not the project.
 
+## Reading conversations in Desktop
+
+Open **Workspace layout** in the title bar. **Chat** keeps your chat list, **Development** also shows the tools panel, and **Focus** puts the conversation first with larger text and both side panels tucked away. Choose **Restore previous layout** to go back. Layout choices do not start recording. Adjust transcript size in Appearance and soften artwork with the background blur control.
+
+Use **Find in conversation** for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.
+
+Hover over a message or tab to its actions. Expand an attachment for its staging details or a command receipt for its output. A past check receipt isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
+
 ## Plan and delegate
 
 For a small fix, the request is enough. For work that spans turns, use `/goal set <objective>`
