@@ -1585,6 +1585,8 @@ multiple calls. The small local tier's one-call contract, and any later one-call
 recovery, permit a standalone todo update without contradictory advice to pair it with real work.
 This does not force a plan or change which tools are eligible.
 
+For generated files, the built-in guidance favors one `eval` cell that reads the inputs, computes the result, writes it and checks the saved bytes. Use `shell` for external programs.
+
 On multi-call routes, Dial can send several `eval` calls in one model response. Each has its own approval and result. Use foreground cells for ordered work in a shared language namespace; wait for a result before composing a cell whose source depends on it.
 
 Plain final replies and `finish` use the shared state gate and final configured verification/repair
