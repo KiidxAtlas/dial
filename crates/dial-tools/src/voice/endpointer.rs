@@ -19,7 +19,7 @@ pub struct EndpointerConfig {
     pub max_segment_ms: u32,
     /// Audio retained before onset so the first phoneme is never clipped.
     pub pre_roll_ms: u32,
-    /// Speech threshold is `max(min_threshold, noise_floor * energy_ratio)`.
+    /// Multiplier for the room noise floor, even during quiet live continuations.
     pub energy_ratio: f32,
     /// EMA weight tracking the ambient noise floor on quiet, non-broadband frames.
     pub floor_attack: f32,
@@ -116,6 +116,31 @@ impl Ring {
     }
 }
 
+/// Earshot consumes 16 ms frames; the acoustic endpointer and recorder use
+/// different clocks. Carry every sample and require four votes in 128 ms.
+#[cfg(feature = "voice")]
+#[derive(Default)]
+pub(super) struct SpeechGate {
+    detector: earshot::Detector,
+    pending: Vec<f32>,
+    votes: u8,
+}
+
+#[cfg(feature = "voice")]
+impl SpeechGate {
+    pub(super) fn push(&mut self, samples: &[f32]) -> bool {
+        self.pending.extend_from_slice(samples);
+        let (frames, remainder) = self.pending.as_chunks::<{ earshot::FRAME_SIZE }>();
+        for frame in frames {
+            let voice = self.detector.predict(frame.as_slice()).is_voice();
+            self.votes = (self.votes << 1) | u8::from(voice);
+        }
+        let consumed = self.pending.len() - remainder.len();
+        self.pending.drain(..consumed);
+        self.votes.count_ones() >= 4
+    }
+}
+
 pub struct Endpointer {
     cfg: EndpointerConfig,
     frame_samples: usize,
@@ -123,12 +148,16 @@ pub struct Endpointer {
     leftover: Vec<f32>,
     in_speech: bool,
     live: bool,
+    #[cfg(feature = "voice")]
+    speech_gate: Option<Box<SpeechGate>>,
     /// Once confirmed, stays set across internal STT segment boundaries until the endpoint.
     confirmed: bool,
     recent_voice: bool,
     voice_run_ms: u32,
     noise_floor: f32,
     silence_ms: u32,
+    defer: bool,
+    revision: u64,
     /// Frames in the current segment that were above the threshold.
     voiced_ms: u32,
     barge_voiced_ms: u32,
@@ -156,6 +185,8 @@ impl Endpointer {
             leftover: Vec::with_capacity(frame_samples),
             in_speech: false,
             live: false,
+            #[cfg(feature = "voice")]
+            speech_gate: None,
             confirmed: false,
             recent_voice: false,
             voice_run_ms: 0,
@@ -167,6 +198,8 @@ impl Endpointer {
             calibration: (cfg.calibrate_ms > 0).then(Vec::new),
             noise_floor: cfg.min_threshold,
             silence_ms: 0,
+            defer: false,
+            revision: 0,
             segment_ms: 0.0,
             onset_ms: 0.0,
             segment: Vec::new(),
@@ -182,8 +215,49 @@ impl Endpointer {
         }
     }
 
+    #[cfg(feature = "voice")]
+    pub(super) fn speech_gate_enabled(&self) -> bool {
+        self.speech_gate.is_some()
+    }
+
+    #[cfg(feature = "voice")]
+    pub(super) fn enable_speech_gate(&mut self) {
+        self.speech_gate = Some(Box::default());
+        // Cover the detector's vote window in addition to acoustic pre-roll.
+        self.pre_roll = Ring::new((self.cfg.pre_roll_ms + 128) as usize * 16);
+    }
+
     pub(super) fn confirmed_speech(&self) -> bool {
         self.confirmed && self.voiced_ms > 0
+    }
+
+    pub(super) fn pause_ms(&self) -> u32 {
+        self.silence_ms
+    }
+
+    /// In automatic mode a pause proposes a snapshot, never a commit. Keep
+    /// the live floor and all audio until the matching inference returns.
+    pub(super) fn defer_endpoint(&mut self) {
+        self.defer = true;
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn confirmed(&self) -> bool {
+        self.confirmed
+    }
+
+    pub(super) fn pending_voice(&self) -> bool {
+        !self.leftover.is_empty() && super::wav::rms(&self.leftover) > 0.004
+    }
+
+    pub(super) fn candidate(&self) -> Vec<f32> {
+        if self.voiced_ms == 0 {
+            return Vec::new();
+        }
+        self.segment[..self.endpoint_keep()].to_vec()
     }
 
     /// Uncommitted audio for a local recognition preview; never advances the endpoint.
@@ -308,12 +382,30 @@ impl Endpointer {
             return;
         }
         let energy = super::wav::rms(frame);
-        let threshold = self
-            .cfg
-            .min_threshold
-            .max(self.noise_floor * self.cfg.energy_ratio);
+        // Only gate onset. Once speech starts, a quiet continuation must
+        // invalidate a pending result immediately, before neural votes accrue.
+        #[cfg(feature = "voice")]
+        let speech_evidence = self.speech_gate.as_mut().map(|gate| gate.push(frame));
+        #[cfg(not(feature = "voice"))]
+        let speech_evidence: Option<bool> = None;
+        // Neural evidence can rescue a soft onset even when calibration
+        // included speech. Without it the adaptive room gate still applies.
+        let minimum = if self.live && (self.confirmed || speech_evidence == Some(true)) {
+            self.cfg.min_threshold.min(0.004)
+        } else {
+            self.cfg.min_threshold
+        };
+        let threshold = if speech_evidence == Some(true) {
+            minimum
+        } else {
+            minimum.max(self.noise_floor * self.cfg.energy_ratio)
+        };
         let speech_like = speech_like(frame);
-        let voiced = speech_like && energy > threshold;
+        let voiced =
+            speech_like && energy > threshold && (self.in_speech || speech_evidence != Some(false));
+        if voiced {
+            self.revision += 1;
+        }
         // Broadband noise neither counts as speech nor raises the threshold for speech.
         if speech_like && !voiced {
             self.noise_floor =
@@ -326,6 +418,21 @@ impl Endpointer {
                 self.pre_roll.push(frame);
             }
             return;
+        }
+        // Retain both edges of a long pause, including soft onsets, without
+        // displacing earlier words from the eight-second model context.
+        if voiced
+            && self.defer
+            && self.confirmed
+            && self.silence_ms > self.cfg.end_silence_ms.max(600)
+        {
+            let drop = ((self.silence_ms - 600) as usize * self.cfg.sample_rate as usize) / 1000;
+            let end = self
+                .segment
+                .len()
+                .saturating_sub(self.cfg.sample_rate as usize * 300 / 1000);
+            self.segment.drain(end.saturating_sub(drop)..end);
+            self.segment_ms -= f64::from(self.silence_ms - 600);
         }
         self.segment.extend_from_slice(frame);
         self.segment_ms += self.cfg.frame_ms as f64;
@@ -348,7 +455,7 @@ impl Endpointer {
                 self.recent_voice &= self.silence_ms < 150;
             }
         }
-        if self.silence_ms >= self.cfg.end_silence_ms {
+        if self.silence_ms >= self.cfg.end_silence_ms && !(self.defer && self.confirmed) {
             self.finalize_segment(events);
             return;
         }

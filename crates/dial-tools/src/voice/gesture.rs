@@ -64,7 +64,7 @@ impl Gesture {
         }
     }
 
-    /// Clears the state after the worker finished on its own (silence or cap).
+    /// Clears the state after the worker finished on its own (turn completion or cap).
     pub fn finished(&mut self) {
         self.state = State::Idle;
     }

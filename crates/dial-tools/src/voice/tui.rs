@@ -13,8 +13,7 @@ pub struct PushToTalk {
     result: Receiver<Result<String>>,
 }
 impl PushToTalk {
-    /// `hold` ends the recording only on [`stop`](Self::stop) (key release); otherwise trailing
-    /// silence ends it.
+    /// Hold ends on key release; toggle also accepts a completed semantic turn.
     pub fn start(env: VoiceEnv, hold: bool) -> Result<Self> {
         ensure!(env.voice.stt.enabled, "speech recognition is disabled");
         let stop = Arc::new(AtomicBool::new(false));

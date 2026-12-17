@@ -157,3 +157,182 @@ fn recording_stops_before_segment_transcription_and_caps_queued_audio() {
         44 + 16_000 * 2
     );
 }
+
+fn automatic(
+    rx: std::sync::mpsc::Receiver<Chunk>,
+    stop: impl FnOnce(),
+    check: impl Fn(&[Vec<f32>], &Arc<AtomicBool>) -> Result<(Decision, String)> + Sync,
+) -> Result<String> {
+    let mut env = VoiceEnv::default();
+    env.voice.stt.end_silence_ms = 300;
+    env.voice.stt.min_speech_ms = 200;
+    env.voice.stt.max_recording_secs = 20;
+    capture_until_end(
+        &env,
+        rx,
+        stop,
+        "fixture",
+        &[],
+        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
+        EndRule::Silence,
+        &mut |_| {},
+        check,
+        &SttBackend::WhisperCpp {
+            program: Default::default(),
+            model: Default::default(),
+        },
+    )
+}
+
+fn phrase(frames: usize, amplitude: f32) -> Chunk {
+    Ok(super::super::capture::Captured::new(
+        [
+            vec![0.0; 4800],
+            vec![amplitude; frames * 480],
+            vec![0.0; 4800],
+        ]
+        .concat(),
+    ))
+}
+
+#[test]
+fn delayed_result_cannot_cut_off_a_quiet_continuation() {
+    for decision in [Decision::Hold, Decision::Complete] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(phrase(410, 0.1)).unwrap();
+        let first = AtomicBool::new(true);
+        let text = automatic(
+            rx,
+            || {},
+            |pieces, cancel| {
+                if first.swap(false, Ordering::SeqCst) {
+                    tx.send(phrase(8, 0.005)).unwrap();
+                    let until = Instant::now() + Duration::from_secs(3);
+                    while !cancel.load(Ordering::SeqCst) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    return Ok((decision, "stale".into()));
+                }
+                let audio = pieces.concat();
+                assert_eq!(audio.iter().filter(|&&v| v == 0.1).count(), 410 * 480);
+                assert_eq!(audio.iter().filter(|&&v| v == 0.005).count(), 8 * 480);
+                Ok((Decision::Complete, "merged".into()))
+            },
+        )
+        .unwrap();
+        assert_eq!(text, "merged");
+    }
+}
+
+#[test]
+fn automatic_endpoint_rejects_stale_shutdown_audio_and_capture_failures() {
+    for tail in [phrase(8, 0.005), phrase(700, 0.0), Err("mic failed".into())] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(phrase(20, 0.1)).unwrap();
+        let result = automatic(
+            rx,
+            || tx.send(tail).unwrap(),
+            |_, _| Ok((Decision::Complete, "stale".into())),
+        );
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn cap_and_disconnect_never_submit_a_partial_turn() {
+    for frames in [20, 700] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(phrase(frames, 0.1)).unwrap();
+        drop(tx);
+        let error = automatic(rx, || {}, |_, _| panic!("cannot submit stale audio")).unwrap_err();
+        let expected = if frames == 20 {
+            "disconnected"
+        } else {
+            "limit"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn manual_finish_and_abort_supersede_an_inflight_turn_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("recognizer");
+    std::fs::write(&program, "#!/bin/sh\necho called >> \"$2\"\necho manual\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = VoiceEnv::default();
+    env.voice.stt.end_silence_ms = 300;
+    env.voice.stt.min_speech_ms = 200;
+    env.voice.stt.max_recording_secs = 5;
+    for discard in [false, true] {
+        let model = dir.path().join(format!("calls-{discard}"));
+        std::fs::write(&model, []).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(phrase(20, 0.1)).unwrap();
+        let finish = AtomicBool::new(false);
+        let abort = Arc::new(AtomicBool::new(false));
+        let cancelled = AtomicBool::new(false);
+        let result = capture_until_end(
+            &env,
+            rx,
+            || drop(tx),
+            "fixture",
+            &[],
+            &finish,
+            &abort,
+            EndRule::Silence,
+            &mut |_| {},
+            |_, cancel| {
+                let control = if discard { abort.as_ref() } else { &finish };
+                control.store(true, Ordering::SeqCst);
+                let until = Instant::now() + Duration::from_secs(2);
+                while !cancel.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                cancelled.store(cancel.load(Ordering::SeqCst), Ordering::SeqCst);
+                Ok((Decision::Complete, "stale".into()))
+            },
+            &SttBackend::WhisperCpp {
+                program: program.clone(),
+                model: model.clone(),
+            },
+        );
+        assert!(cancelled.load(Ordering::SeqCst));
+        let calls = std::fs::read_to_string(model).unwrap();
+        if discard {
+            assert!(result.unwrap_err().to_string().contains("cancelled"));
+            assert!(calls.is_empty());
+        } else {
+            assert_eq!(result.unwrap(), "manual");
+            assert_eq!(calls, "called\n");
+        }
+    }
+}
+
+#[test]
+fn unprovisioned_toggle_never_sends_on_pause_or_cap() {
+    let mut env = VoiceEnv::default();
+    env.voice.stt.max_recording_secs = 1;
+    env.voice.stt.end_silence_ms = 100;
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(phrase(12, 0.1)).unwrap();
+    tx.send(phrase(12, 0.0)).unwrap();
+    let result = capture_until_end(
+        &env,
+        rx,
+        || drop(tx),
+        "fixture",
+        &[],
+        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
+        EndRule::PressAgain,
+        &mut |_| {},
+        |_, _| panic!("automatic admission unavailable"),
+        &SttBackend::WhisperCpp {
+            program: Default::default(),
+            model: Default::default(),
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("limit"));
+}

@@ -1,0 +1,277 @@
+use super::*;
+
+fn fixture(n: usize) -> Vec<f32> {
+    let root = std::path::PathBuf::from(std::env::var_os("DIAL_TURN_FIXTURES").unwrap());
+    std::fs::read(root.join(format!("{n}.pcm")))
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| f32::from_le_bytes(bytes))
+        .collect()
+}
+
+fn installed() -> VoiceEnv {
+    VoiceEnv {
+        user_dir: std::env::var_os("DIAL_HOME").unwrap().into(),
+        ..Default::default()
+    }
+}
+
+/// Matched acoustic-only vs semantic admission, using reference transcripts.
+#[test]
+#[ignore = "requires DIAL_TURN_FIXTURES and provisioned DIAL_HOME"]
+fn local_turn_replay() {
+    let env = installed();
+    let detector = turn::Detector::new(&env);
+    let mut cases = vec![
+        ("incomplete-adverb", fixture(0), false),
+        ("incomplete-infinitive", fixture(1), false),
+        ("incomplete-reason", fixture(2), false),
+        ("request", fixture(3), true),
+        ("question", fixture(4), true),
+        ("command", fixture(5), true),
+        (
+            "long-complete",
+            [fixture(6), fixture(6), fixture(3)].concat(),
+            true,
+        ),
+        (
+            "long-incomplete",
+            [fixture(6), fixture(6), fixture(2)].concat(),
+            false,
+        ),
+        ("tone", fixture(9), false),
+        ("hiss", fixture(10), false),
+        ("silence", fixture(11), false),
+    ];
+    for (name, gain) in [("pause", 1.0), ("quiet", 0.08)] {
+        cases.push((
+            name,
+            [
+                fixture(1),
+                silence(3000),
+                fixture(7).into_iter().map(|v| v * gain).collect(),
+            ]
+            .concat(),
+            true,
+        ));
+    }
+    let mut failures = Vec::new();
+    let prefix = "Before we finish today I need a report describing the changes we made and all the results we got from the last review. Please send it to me tomorrow. ".repeat(2);
+    for (name, audio, complete) in cases {
+        let frames = [silence(600), audio, silence(4000)].concat();
+        for semantic in [false, true] {
+            let start = Instant::now();
+            let mut p = pipeline();
+            if semantic {
+                p.defer_endpoint();
+                #[cfg(feature = "voice")]
+                p.endpointer.enable_speech_gate();
+            }
+            let mut revision = None;
+            let mut checks = 0;
+            let mut first_pause = None;
+            let mut texts = 0;
+            let mut submitted = 0;
+            let mut early = false;
+            for (i, frame) in frames.chunks(FRAME).enumerate() {
+                submitted += utterances(&p.push(frame, Gate::Open));
+                if semantic && p.ready() && revision != Some(p.endpointer.revision()) {
+                    revision = Some(p.endpointer.revision());
+                    first_pause.get_or_insert(p.endpointer.pause_ms());
+                    checks += 1;
+                    let mut answer = detector
+                        .evaluate(&p.snapshot(), &AtomicBool::new(false))
+                        .unwrap();
+                    if answer == Decision::Complete {
+                        let text = match name {
+                            "incomplete-adverb" => "There's obviously",
+                            "incomplete-infinitive" => "I would like you to",
+                            "incomplete-reason" => "The reason I called is because",
+                            "request" => "Please open the window.",
+                            "question" => "What time is it?",
+                            "command" => "Run the tests.",
+                            "long-complete" => &format!("{prefix}Please open the window."),
+                            "long-incomplete" => &format!("{prefix}The reason I called is because"),
+                            "pause" | "quiet" if checks == 1 => "I would like you to",
+                            "pause" | "quiet" => "I would like you to open the window.",
+                            _ => panic!("nonspeech admitted: {name}"),
+                        };
+                        texts += 1;
+                        answer = detector.confirm(text, &AtomicBool::new(false)).unwrap();
+                    }
+                    if answer != Decision::Hold {
+                        submitted += usize::from(answer == Decision::Complete);
+                        p.settle();
+                    }
+                }
+                early |= submitted > 0 && (i + 1) * FRAME < frames.len() - 64000;
+            }
+            let passed = !early && submitted == usize::from(complete);
+            println!(
+                "{name} semantic={semantic} pause_ms={first_pause:?} elapsed_us={} checks={checks} texts={texts} endpoints={submitted} pass={passed}",
+                start.elapsed().as_micros()
+            );
+            if semantic && !passed {
+                failures.push(name);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "model misses: {failures:?}");
+}
+
+#[test]
+#[ignore = "requires DIAL_TURN_FIXTURES and provisioned DIAL_HOME"]
+fn local_turn_recovers_after_invalid_audio() {
+    let env = installed();
+    let mut detector = turn::Detector::new(&env);
+    let abort = AtomicBool::new(false);
+    detector.prewarm();
+    assert!(detector.evaluate(&[vec![f32::NAN]], &abort).is_err());
+    assert_eq!(
+        detector.evaluate(&[fixture(3)], &abort).unwrap(),
+        Decision::Complete
+    );
+    assert_eq!(
+        detector.evaluate(&[fixture(11)], &abort).unwrap(),
+        Decision::Noise
+    );
+}
+
+/// The real local models run before each STT call. The recognizer deliberately
+/// stalls until the microphone has resumed, then returns an obsolete result.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires DIAL_TURN_FIXTURES and provisioned DIAL_HOME"]
+fn local_turn_delayed_stt() {
+    use crate::config::voice::SttBackendChoice;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = installed();
+    let stt = &mut env.voice.stt;
+    let program = dir.path().join("recognizer");
+    let signal = dir.path().join("started");
+    std::fs::write(&program, "#!/bin/sh\nif test ! -s \"$2\"; then echo first > \"$2\"; sleep 1; echo stale; else test $(wc -c < \"$4\") -gt 70000 || exit 1; echo merged; fi\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    stt.enabled = true;
+    stt.backend = SttBackendChoice::WhisperCpp;
+    stt.whisper_cpp_program = program;
+    stt.whisper_cpp_model = Some(signal.clone());
+    // An empty model file marks the first decode for the simulated recognizer.
+    std::fs::write(&signal, []).unwrap();
+    let audio = dir.path().join("speech");
+    let pcm: Vec<_> = [silence(600), fixture(3), silence(2400)]
+        .concat()
+        .into_iter()
+        .flat_map(|x| ((x * 32767.) as i16).to_le_bytes())
+        .collect();
+    std::fs::write(&audio, pcm).unwrap();
+    stt.capture = CaptureChoice::Command;
+    stt.capture_command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "cat \"$1\"; while [ ! -s \"$2\" ]; do sleep .02; done; cat \"$1\"; exec sleep 30".into(),
+        "mic".into(),
+        audio.display().to_string(),
+        signal.display().to_string(),
+    ];
+    let (tx, rx) = mpsc::channel();
+    let started = Instant::now();
+    let listener = Listener::start(
+        &env,
+        Arc::default(),
+        Arc::new(move |event| {
+            if let ListenEvent::Transcript { id, text } = event {
+                let _ = tx.send((id, text));
+            }
+        }),
+    )
+    .unwrap();
+    let result = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    println!("delayed: {:?}", started.elapsed());
+    assert_eq!(result, (1, Ok("merged".into())));
+    listener.stop();
+    assert!(rx.try_recv().is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires DIAL_TURN_FIXTURES and managed MLX Whisper and turn models"]
+fn local_turn_streams_mlx_before_capture_finishes() {
+    use crate::config::voice::SttBackendChoice;
+    let mut env = installed();
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("speech");
+    let ready = dir.path().join("ready");
+    let pcm: Vec<_> = [silence(600), fixture(3)]
+        .concat()
+        .into_iter()
+        .flat_map(|x| ((x * 32767.) as i16).to_le_bytes())
+        .collect();
+    std::fs::write(&audio, pcm).unwrap();
+    let cfg = &mut env.voice.stt;
+    cfg.enabled = true;
+    cfg.backend = SttBackendChoice::MlxWhisper;
+    cfg.capture = CaptureChoice::Command;
+    // Hold back the last word until the listener has delivered a draft.
+    cfg.capture_command = vec![
+        "/bin/sh".into(), "-c".into(),
+        "sleep 1; dd if=\"$1\" bs=38200 count=1 2>/dev/null; while [ ! -f \"$2\" ]; do sleep .02; done; dd if=\"$1\" bs=38200 skip=1 2>/dev/null; dd if=/dev/zero bs=32000 count=2 2>/dev/null; exec sleep 30".into(),
+        "mic".into(), audio.display().to_string(), ready.display().to_string(),
+    ];
+    let backend = stt::resolve_backend(&env).unwrap();
+    let stream = stt::Stream::new(&env, backend);
+    assert!(stream.resident());
+    let abort = Arc::default();
+    for (id, n, expected) in [
+        (1, 3, "Please open the window."),
+        (2, 4, "What time is it?"),
+    ] {
+        let samples = fixture(n);
+        let started = Instant::now();
+        assert_eq!(
+            stream.preview(id, samples.clone(), &abort).unwrap(),
+            expected
+        );
+        let decoded = started.elapsed();
+        assert_eq!(stream.finish(id, &samples, &abort).unwrap(), expected);
+        println!(
+            "MLX {id}: decode {decoded:?}, exact final {:?}",
+            started.elapsed() - decoded
+        );
+    }
+    drop(stream);
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start_preview(
+        &env,
+        Arc::default(),
+        Arc::new(move |event| {
+            if matches!(
+                event,
+                ListenEvent::Preview { .. } | ListenEvent::Transcript { .. }
+            ) {
+                let _ = tx.send(event);
+            }
+        }),
+    )
+    .unwrap();
+    let expected = "Please open the window.";
+    let recv = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let ListenEvent::Preview { id: 1, text } = recv() else {
+        panic!("expected a draft before the last word");
+    };
+    assert!(
+        text.starts_with("Please open") && !text.contains("window"),
+        "{text}"
+    );
+    std::fs::write(ready, []).unwrap();
+    assert_eq!(
+        recv(),
+        ListenEvent::Transcript {
+            id: 1,
+            text: Ok(expected.into())
+        }
+    );
+    listener.stop();
+}

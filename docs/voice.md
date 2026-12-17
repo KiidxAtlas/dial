@@ -39,7 +39,7 @@ Kokoro uses the Apache-2.0 [hexgrad Kokoro-82M](https://huggingface.co/hexgrad/K
 
 - Enable **Dictation** in `/settings` → **Voice** and choose a **Recognition program**. The microphone only listens after you press the speech key; it is not an always-on listener.
 - The default speech keys are `Option+V` on macOS (`Alt+V` elsewhere) and `F9`. `/hotkeys` shows the active bindings and lets you remap them.
-- Press once, speak, then pause: recording ends after trailing silence and the transcript is sent as a normal user turn. You can also press again to finish sooner. A short key tap no longer selects hold-to-talk just because the terminal supports key releases.
+- Press once and speak. After a pause, [local turn detection](#speech-timing) checks whether you finished your thought before sending. Press again to finish manually. A short tap doesn't select hold-to-talk even if the terminal supports key releases.
 - On macOS, terminals that send `√` instead of an Alt key event are supported too: Dial treats that key as Option+V while `Alt+V` is bound to speech input. This reserves typed `√` for the shortcut (even when speech recognition is off); bracketed paste still inserts it literally. Remapping away from `Alt+V` disables this fallback. Other layouts can use `F9` or remap in `/hotkeys`.
 - `voice.stt.backend` picks the recognition program: `auto`, `openai`, `whisper-cpp` (whisper-cli), or `mlx-whisper`.
 - `voice.stt.input_device` (**Microphone**) records from a named microphone, matched exactly or by a unique part of the name System Settings → Sound → Input shows; empty uses the system default. An unknown name fails with the list of available microphones.
@@ -50,7 +50,7 @@ Kokoro uses the Apache-2.0 [hexgrad Kokoro-82M](https://huggingface.co/hexgrad/K
 
 In Settings, **Speech key behavior** (`voice.stt.input_mode`) offers:
 
-- **Press to talk** (`toggle`, default): press once to listen; pause or press again to finish.
+- **Press to talk** (`toggle`, default): press once to listen; finish your thought or press again to finish manually.
 - **Hold to talk** (`hold`): hold the key while speaking and release it to finish. This requires terminal key-release reporting; otherwise Dial falls back to press-to-talk. Silence does not end a held recording.
 
 The composer shows the active shortcut and how to stop. Both modes stop at `voice.stt.max_recording_secs`.
@@ -100,8 +100,12 @@ close and reopen the microphone to apply them, including in wake-word standby.
 
 In Desktop, Companion shows **Microphone listening** while voice mode is on and **Hearing you…**
 while you talk. When you pause and the recognizer finishes, **You said** shows the transcript while
-Companion works on its reply. The current recognizers return complete phrases, not words as you
-speak them.
+Companion works on its reply. With Dial's managed MLX Whisper installation and cached weights,
+one offline recognizer decodes successive audio snapshots for up to 12 seconds of live drafts.
+Longer requests still use the full recording for the final transcript. Drafts can change; they never submit a turn. Dial can reuse a decode
+only for identical audio in the same utterance after the speech checks, and still checks the
+transcript for completion. Custom commands keep their normal launch behavior. Remote recognition
+does not receive speculative audio.
 
 If Companion misheard you, select **Edit in composer** to stop voice and add the phrase to
 your draft. Review it before sending; the edit does not send anything or abort a turn already
@@ -119,6 +123,133 @@ replies** and a shortcut to the project's **Companion Memory** tab. Restart voic
 changing the voice settings.
 
 Use **+** next to the sidebar’s Companion row or the Companion header picker to start a separate chat in this project. Open the header picker to switch chats. Right-click the sidebar row, current chat title, or any chat in the picker to rename or delete it. Deletion asks for confirmation and removes that chat’s history and memory; deleting the last chat opens a fresh one.
+
+### Dial Live in main chat
+
+In an idle Desktop chat with a vision model, an empty queue and the mic off, click
+**Live** next to Attach files in the composer toolbar. Select a mode, then **Choose source** (where supported)
+or **Share main display** (macOS snapshots). Click the compact Live status bar or its thumbnail to expand or shrink the preview. **Stop Live** stays beside the sharing status. A typed
+send attaches a fresh screenshot alongside your draft attachments. Suggested targets
+appear inside the preview, not on the desktop. The picker’s optional local Omni
+comparison and screenshot retention limits below apply here too.
+
+In both chat and Companion, a typed Live reply can show a **Draft target** in the
+preview while the explanation is still streaming. Wait for the final reply: it can
+correct or remove that target. Drafts never move the pointer, draw on the desktop,
+or trigger another screenshot or tool call.
+
+In main chat, **Guide → Use App guest** shares only the running guest for this project.
+Enable Agent access in App first. Live takes a preview and a fresh frame per typed send;
+picker options, voice, automatic checks and model tools are off for this path. **Review click**
+opens the captured image. **Click once in guest** explicitly sends one left click, even
+while the answer is streaming. A changed target or final answer closes a draft review.
+New input, changed pixels, expired approval or revoked access can invalidate a click.
+Check the result in App; sending input does not verify its effect. This never drives the
+host pointer, but guest actions can affect shared files and accounts. VMware is unavailable
+because its cached screen cannot establish a fresh match.
+
+- **Guide** (default) disables model tools for that typed send. An older engine without
+  `send_no_tools` refuses Guide. This does not disable hooks, automatic checks, or
+  tools on separate retries or later ordinary sends.
+- **Dry run** also disables model tools. It asks for a plan, first target, likely
+  outcomes, risks and confirmation points. It does not enable automatic checks.
+- **Act** asks Dial to check the target, act under the chat’s existing permissions,
+  and report fresh evidence. This is a model instruction, not a guarantee of verification.
+- **Collaborate** asks for step-by-step help and also allows speech snapshots when
+  you start the microphone. These require utterance image support. Voice uses ordinary
+  chat permissions, not a tool restriction. Starting voice outside Collaborate ends
+  main-chat sharing. No mode streams live video to the model.
+
+While sharing in Companion **Collaborate**, enable **global hold to talk** to use
+Ctrl (⌘ on Mac) + Alt/Option + Shift + V outside Dial. Wait for listening before
+speaking. Release closes the mic and lets captured speech finish; releasing before
+startup cancels the pending start. Wake word must be off. Stop sharing, collapse
+Companion or disable the shortcut to disarm it. A 60-second hold also disarms it.
+Local recognition can show a temporary draft. Only final speech can start work.
+
+In both chat and Companion, **Check progress** sends a fresh screenshot after a typed
+reply and asks what happened and what to do next. **Auto-check progress** is off by
+default. Enable it for one check per typed request after a large change to a marked
+picker preview in Guide or Collaborate, or after the Act reply (either source).
+**Follow marked steps** raises the limit to five checks total on a picker share.
+Each further check requires another marked reply and a large scene change.
+Alternatively **Stream changes** watches even unmarked replies for large changes
+on the picker source. It sends at most 30 checks over five minutes per typed
+request, at least ten seconds apart, waiting for each reply before comparing again.
+Act still checks immediately after the first reply. Hiding the page pauses checks. A change
+is a trigger, not evidence of success. Each check saves another screenshot and may
+incur another provider request. Checks use Guide without model tools even in Act,
+exclude draft attachments and are separate from local Omni. They are skipped while
+a draft, voice or another turn is active. **Pause checks** ends the current sequence;
+the next typed request starts a new one. Stop sharing to reset these options.
+
+Stop sharing to use slash commands, queue or steer. **Stop Live** from either window
+ends main-chat screen capture. **Take over** or **Esc** in the sharing chat also requests
+cancellation of the running turn. This cannot undo inputs already sent, cancel all external
+work or stop a separate microphone session. Changing chat, project, model or worker or
+pausing capture ends the share. Already submitted data cannot be recalled.
+The two windows exchange only sharing status and stop requests, never screenshots.
+Live requires Web Locks and BroadcastChannel for exclusive sharing across windows.
+
+### Dial Live in Companion
+
+With Companion idle and its microphone off, click **Live** or press **Ctrl/⌘+Shift+L**
+in the widget. Choose a window or display in the system picker where the webview supports
+screen sharing. **Share main display** on macOS uses native screenshots instead. Neither
+option enables computer control or changes approval settings. Use a vision-capable model.
+The same four modes and progress options apply here, with **Collaborate** selected
+by default. Only Collaborate allows starting the microphone during a share. Guide,
+Dry run and progress checks cannot dispatch Companion actions from a reply.
+
+While Companion is open, hover over **Live** to check whether the global shortcut
+registered. Use **⌘+Option+Shift+L** on macOS or **Ctrl+Alt+Shift+L** on Windows
+and X11 to open the sharing choices from another app or stop an active share.
+It never picks a source or turns on the microphone. On Wayland, or if the shortcut
+is unavailable, use the widget controls. Closing Companion releases the shortcut.
+
+- A picker-selected source plays locally without taking a startup screenshot. The native
+  main-display option previews snapshots instead. Each typed request takes a fresh screenshot. Ask “Where is
+  Export?” and a model that returns a target can freeze that screenshot and
+  mark it with a pointer and ring in the preview. Neither moves your mouse. A new typed
+  request or eligible speech onset clears the old target before waiting for a snapshot.
+  In both chat and Companion the picker requests 2 fps locally and briefly requests 8 fps
+  while waiting for a snapshot. Actual rates depend on the webview. With a target visible,
+  Dial checks new frames up to twice a second, then once a second after a stable spell.
+  A large visual change clears the marker and restores live video. Small
+  changes can go unnoticed. This pixel check runs locally without saving or sending images.
+  Native main-display capture can also show a brief click-through
+  ring on macOS. A marker is a suggestion, not a click. It may be wrong if the UI moved.
+- For optional hints, check **Use local Omni for this share** before **Choose source**.
+  It starts unchecked each time. When a large change clears a target, Dial sends one pair
+  of JPEG previews (the sent screenshot and the changed view, up to 640 pixels per edge)
+  to the already-running [local Decision model](model-routing.md). Dial does not save the
+  pair as attachments or forward it to chat. Use only a trusted local service. Stopping
+  discards late hints but cannot recall previews already sent. Possible errors, completion
+  messages and page changes are guesses, never proof of success or permission to act.
+  If Omni is unavailable or unsure, the marker still clears. Normal chat snapshots follow
+  the separate retention rules below.
+- Turn on **Microphone** for **Snapshot on speech**. When Dial detects speech it samples
+  the screen for that utterance, not on a timer or when you open the microphone. A late
+  image cannot attach to a different utterance. Quick follow-ups, steering during a turn
+  or slow capture can mean a request goes through without an image. **Voice without screen**
+  means scoped capture is unavailable; update the engine or type instead. Wake standby
+  does not trigger snapshots. This uses normal speech recognition and chat steering,
+  not a continuous audio/video connection to the model.
+  With barge-in enabled and the mic listening, speaking over Dial interrupts playback.
+  Saying “stop talking” stops readout, not the running task or screen sharing.
+- Screenshots staged for voice (even unused ones) and sent attachments are saved locally
+  like pasted images. Messages can enter chat history and go to a remote provider. Avoid
+  sharing sensitive windows. No screen replay setting is needed.
+- If computer use is already enabled and you grant task control, the agent can run
+  up to four approved accessibility actions in the same focused window using
+  `win.act.sequence` (fill a field or press a control). Each step checks the window,
+  process, focus and control grant again. Only a verified result advances the sequence.
+  If a result is uncertain, inspect the app before retrying: input may already have landed.
+  The shared preview does not grant control or identify the action target by itself.
+- **Stop Live** or **Esc** in the widget ends sharing and requests cancellation of active
+  Companion work. If the system picker is still open, Dial releases any late selection
+  without playing it. Folding or switching chats ends sharing too. Stopping does not remove
+  saved images, recall sent data, or undo actions.
 
 ### Desktop capture privacy
 
@@ -230,11 +361,66 @@ spoken clip in memory and is cleared when listening ends or you switch chats.
 
 ### Speech timing
 
-Hands-free voice waits for about **1.8 seconds of silence** by default before submitting. A
-continuation during that pause stays in the same recording and goes to the agent as one request.
-The continuous microphone adds 600 ms to `voice.stt.end_silence_ms` (default 1200, total capped
-at 5000 ms); press-to-talk timing is unchanged. A continuation after the endpoint is a new
-utterance, not a rewrite of a request Dial has already started.
+Automatic submission needs a separate local model installation. With Python 3 and `uv` installed,
+run `python3 scripts/setup-turn.py` from the Dial source tree (`py -3 scripts/setup-turn.py` on
+Windows) as the same user, with the same `DIAL_HOME` as Dial. This downloads digest-checked
+[Silero VAD v6.2](https://github.com/snakers4/silero-vad), [Smart Turn v3.2 CPU](https://huggingface.co/pipecat-ai/smart-turn-v3)
+and [Namo multilingual v1](https://huggingface.co/videosdk-live/Namo-Turn-Detector-v1-Multilingual)
+weights and tokenizer (about 355 MB total) and creates a Python 3.12 environment with NumPy,
+Tokenizers and ONNX Runtime under
+`$DIAL_HOME/voice/turn-v3.2` (default `~/.dial/voice/turn-v3.2`). Requires compatible wheels.
+Capture never installs anything. Missing or failed inference cannot authorize a send. Explicit
+key release and press-again dictation do not require the models. Without installation, press
+the toggle key again to finish before the recording cap; the cap discards the recording.
+
+In Desktop chat, Companion, wake requests, terminal toggle and RPC, a pause proposes a check,
+not a send. `voice.stt.end_silence_ms` defaults to 540 ms (100–5000 ms). Continuous
+listening allows at least 900 ms after four seconds of speech and internal pauses, to avoid
+splitting longer requests between sentences. These are check times, not response times.
+Native live microphones in voice-enabled builds also check speech onset with streaming
+Earshot votes (four of eight 16 ms frames), retaining audio from before confirmation.
+Custom capture, wake standby and talk-over have separate onset rules.
+Live recognition preloads local workers alongside capture. Wake standby waits until recognition
+is needed. After two minutes without a turn check, Dial releases idle models and loads them again
+on demand. Automatic dictation reuses them within a recording. Cancelled or failed inference never authorizes a send. The next check
+can start a fresh worker. The detector checks the last eight seconds of audio locally for
+speech and semantic completion. After transcription a local text classifier can veto completion
+using up to 512 tokens of the last sentence. It cannot override an audio hold. A held thought waits for new speech;
+silence cannot change the verdict. Resuming during recognition invalidates the old result. The recording limit can
+discard an unfinished turn. Detection is probabilistic and can misread intonation or pauses.
+Bare wake addresses open the follow-up window without submitting a request.
+
+<details>
+<summary>Replaying the local detector without a microphone</summary>
+
+Set `DIAL_HOME` to the provisioned absolute directory and `DIAL_TURN_FIXTURES` to a test
+directory. Run `cargo test --locked -p dial-tools --lib --features voice local_turn_ -- --ignored --nocapture --test-threads=1`.
+The replay compares acoustic endpoints with model admission using reference transcripts.
+The Unix delayed-transcription test uses a simulated microphone and recognizer.
+
+Use 16 kHz mono little-endian float32 files named `0.pcm` through `7.pcm`, in this order:
+
+```text
+There's obviously
+I would like you to
+The reason I called is because
+Please open the window.
+What time is it?
+Run the tests.
+Before we finish today I need a report describing the changes we made and all the results we got from the last review. Please send it to me tomorrow.
+open the window.
+```
+
+The original synthetic run used macOS `say`, converted with `afconvert -f WAVE -d LEI16@16000 -c 1`,
+divided signed samples by 32768 and trimmed after the last absolute amplitude above 0.005.
+The test builds the paused variants itself (no `8.pcm`). For `9.pcm`, `10.pcm`, `11.pcm` use
+NumPy `0.1 * np.sin(np.arange(16000) * 0.25)`, `np.random.default_rng(1).normal(0, 0.05, 16000)`
+and `np.zeros(16000)` respectively, each converted to `<f4`. Voice and prosody can change verdicts.
+
+</details>
+
+The checks work offline. Transcription still uses your selected provider, including OpenAI
+if configured; choose local transcription for offline use. Standby stays local.
 
 **Hearing you…** means Dial has confirmed speech and still detects recent voiced audio. The
 level meter can move for background noise without showing that label, and the label can clear
@@ -246,8 +432,13 @@ microphone keep going, and what you said is queued like any other utterance. Wit
 plays on and your words wait for it to finish. Dial keeps roughly 420 ms of audio before the 300 ms
 confirmation window so it can recognize the first words.
 
-Tap the orb while Dial is listening to turn the microphone off, and tap again to turn it back on.
-Anything you said before turning it off is still transcribed and sent. **Mute replies** only shows
+In Desktop chat, the voice panel’s microphone button pauses or resumes capture even while Dial
+works or speaks. The meter shows input level. **Draft** shows tentative words when available;
+only the final transcript starts a request. **Stop reading aloud** interrupts playback without
+changing the microphone. Cmd/Ctrl+Shift+V starts voice, stops playback if speaking, or toggles
+the microphone. Push-to-talk still requires the physical shortcut. **Edit** stops the spoken
+request and adds its text after any existing draft.
+Only complete thoughts captured before mute can still be sent. **Mute replies** only shows
 replies as text; the microphone keeps listening. **Cancel** stops a misheard request without
 closing the microphone. **End voice mode** closes the microphone and discards speech that was not
 sent yet. Typing works as usual.
@@ -289,14 +480,17 @@ Protocol clients (not the TUI) run hands-free sessions over the RPC control chan
 
 - `live_start` (optional `voice` and `instructions`) starts a session, replacing any previous one; `[voice.live]` supplies the defaults. With `listen: true` (needs `voice.stt.enabled`) the engine opens one session microphone and keeps it open until `live_mute` with `microphone: false`, `live_stop`, another `live_start`, or shutdown. It hears, endpoints and transcribes every utterance and runs each as a turn, in order: at once when the engine is idle and nothing is being read aloud, otherwise after the running turn and playback end. `client_context` and `identity_context` passed to `live_start` are used for those turns unless updated. The response's `listening` says whether the microphone opened. Clients must not send `live_listen` in this mode; it is refused while the microphone is open. `barge_in_events` is accepted and ignored.
   Set `muted: true` on `live_start` to keep replies silent from the start without closing the microphone.
+  For Companion outside wake mode, `live_voice_preview` carries a replaceable local
+  draft (`utterance_id`, `text`). Display only for the current session and hearing ID;
+  clear when hearing ends. Never submit it.
   With `wake_word: true`, `live_wake_preview` replaces the draft for the active follow-up
   (`utterance_id`, `text`). Clear on empty text, wake close or session change. Never turn
   a preview into a prompt: only the final transcript goes through wake routing.
 - `live_identity` replaces `identity_context` for subsequent turns from the session microphone, including queued utterances that have not started a turn. Pass `{"identity_context":null}` to clear it. It does not restart capture or change a turn already admitted. Clients can check `ready.methods` for support.
-- `live_mute` takes `muted`, `microphone`, or both. `muted` silences spoken replies and stops one being read; the microphone keeps listening. In a Desktop chat or Companion conversation, `muted` changes the session's speaker switch even without an active microphone session. `microphone: false` closes the session microphone (speech already heard is still transcribed and stays queued); `microphone: true` reopens it. The response reports `muted` and `listening`.
+- `live_mute` takes `muted`, `microphone`, or both. `muted` silences spoken replies and stops one being read; the microphone keeps listening. In a Desktop chat or Companion conversation, `muted` changes the session's speaker switch even without an active microphone session. `microphone: false` closes the session microphone (already queued turns remain; trailing speech still needs completion); `microphone: true` reopens it. The response reports `muted` and `listening`.
 - `live_stop` ends the session: it closes the microphone, discards speech not yet sent, and stops queued or playing audio. It does not abort a turn that has already started or stop any delegated sessions. `abort` stops the running turn and its audio but leaves the session microphone open.
 - `live_speak` (`text`) reads `text` aloud, with the session's voice when one is active or the configured `voice.tts` voice otherwise, replacing any reply being read; it works outside a live session and while replies are muted, because the user asked for it. Without `text` it stops reading. Playback is bracketed by `live_speech` events like a spoken reply, and the session microphone stays open while it plays.
-- `live_listen` records one utterance (ends on silence; needs `voice.stt.enabled`), returns the `transcript`, and runs it as a turn. `abort` cancels the recording. It is for clients that start sessions without `listen`.
+- `live_listen` records one complete thought (needs `voice.stt.enabled` and local turn detection), returns the `transcript`, and runs it as a turn. `abort` cancels the recording. It is for clients that start sessions without `listen`.
 - When `ready.features.live_listen_images` is true, `live_listen` accepts `images`, `inline_images`, and `media` using the same validation as `send`. These are for that request only. Desktop also uses `live_images` to replace the pending list of `{id, path}` pairs before or during live voice, so turns started from the session microphone can use the same attachments. Staged images are used by the next accepted utterance unless it supplies explicit `images`. The `live_transcript.image_ids` acknowledgement lists only the staged images used; cancelled or empty recordings do not consume them.
 
 `live_start` and explicit `live_speak` load the currently saved voice settings, including changes made in another client. A running live session keeps the settings it started with; stop and restart it to pick up changes. Explicit read-aloud events include `speech_request_id`, so clients can distinguish their completion or failure from automatic live replies.

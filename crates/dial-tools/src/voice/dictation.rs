@@ -1,36 +1,43 @@
-//! Bounded microphone recording and energy-endpointed transcription for push-to-talk.
+//! Bounded microphone recording for held and automatically submitted dictation.
 use super::{
     VoiceEnv,
     capture::{Capture, Chunk},
     endpointer::{Endpointer, EndpointerConfig, EndpointerEvent},
     stt::{self, SttBackend},
+    turn::{self, Decision},
 };
 use anyhow::{Result, ensure};
 use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     },
     time::{Duration, Instant},
 };
 
-/// When a recording ends on its own. Toggle and live modes end on trailing silence; a held key
-/// ends only when released (finish) or at the hard cap.
+/// Silence proposes a local turn check. Held keys end on release or at the hard cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndRule {
     Silence,
+    /// Unprovisioned toggle: only a second press may submit, never the cap.
+    PressAgain,
     Manual,
 }
 
-/// Record until trailing silence or the configured hard cap, transcribing complete segments.
+/// Record until semantic completion. Reaching the cap without completion discards the turn.
 /// `finish` ends the recording early and transcribes what was heard; `abort` discards it.
 pub fn record_and_transcribe(
     env: &VoiceEnv,
     finish: &Arc<AtomicBool>,
     abort: &Arc<AtomicBool>,
 ) -> Result<String> {
-    record(env, finish, abort, EndRule::Silence, &mut |_| {})
+    let end = if turn::installed(env) {
+        EndRule::Silence
+    } else {
+        EndRule::PressAgain
+    };
+    record(env, finish, abort, end, &mut |_| {})
 }
 
 /// [`record_and_transcribe`], reporting the microphone level while it records.
@@ -164,8 +171,83 @@ pub(super) fn record_capture(
     end: EndRule,
     level: &mut dyn FnMut(Level),
 ) -> Result<String> {
+    let detector = turn::Detector::new(env);
+    capture_until_end(
+        env,
+        rx,
+        || capture.stop(),
+        source,
+        pre_roll,
+        finish,
+        abort,
+        end,
+        level,
+        |pieces, cancel| {
+            let decision = detector.evaluate(pieces, cancel)?;
+            if decision != Decision::Complete {
+                return Ok((decision, String::new()));
+            }
+            ensure!(!cancel.load(Ordering::SeqCst), "speech input was cancelled");
+            let text = super::listener::transcribe(pieces, |piece| {
+                stt::transcribe(env, backend, piece, cancel)
+            })
+            .map_err(anyhow::Error::msg)?;
+            ensure!(
+                !text.trim().is_empty(),
+                "transcription backend returned no text"
+            );
+            Ok((detector.confirm(&text, cancel)?, text))
+        },
+        backend,
+    )
+}
+
+// One model/STT worker at a time. Cancel on resumed speech and every exit (including
+// capture errors), without changing the caller's abort flag for a replacement turn.
+struct Candidate<'a> {
+    revision: u64,
+    cancel: Arc<AtomicBool>,
+    worker: std::thread::ScopedJoinHandle<'a, Result<(Decision, String)>>,
+}
+
+impl<'a> Candidate<'a> {
+    fn start<'env: 'a>(
+        scope: &'a std::thread::Scope<'a, 'env>,
+        endpoint: &Endpointer,
+        pending: &[Vec<f32>],
+        check: &'a (impl Fn(&[Vec<f32>], &Arc<AtomicBool>) -> Result<(Decision, String)> + Sync),
+    ) -> Self {
+        let mut pieces = pending.to_vec();
+        let tail = endpoint.candidate();
+        if !tail.is_empty() {
+            pieces.push(tail);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = cancel.clone();
+        Self {
+            revision: endpoint.revision(),
+            cancel,
+            worker: scope.spawn(move || check(&pieces, &token)),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_until_end(
+    env: &VoiceEnv,
+    rx: Receiver<Chunk>,
+    stop: impl FnOnce(),
+    source: &str,
+    pre_roll: &[f32],
+    finish: &AtomicBool,
+    abort: &Arc<AtomicBool>,
+    end: EndRule,
+    level: &mut dyn FnMut(Level),
+    check: impl Fn(&[Vec<f32>], &Arc<AtomicBool>) -> Result<(Decision, String)> + Sync,
+    backend: &SttBackend,
+) -> Result<String> {
     let config = &env.voice.stt;
-    let mut endpointer = Endpointer::new(EndpointerConfig {
+    let cfg = EndpointerConfig {
         // The monitor has already confirmed onset and measured it against playback.
         // Calibrating again on this buffer could mistake the first word for room noise.
         calibrate_ms: if pre_roll.is_empty() {
@@ -176,12 +258,18 @@ pub(super) fn record_capture(
         end_silence_ms: config.end_silence_ms.clamp(100, 5000),
         min_speech_ms: config.min_speech_ms.clamp(50, 5000),
         ..Default::default()
-    });
+    };
+    let automatic = end == EndRule::Silence;
+    let mut endpointer = if automatic {
+        let mut live = Endpointer::live(cfg);
+        live.defer_endpoint();
+        live
+    } else {
+        Endpointer::new(cfg)
+    };
     let max_secs = config.max_recording_secs.clamp(1, 600);
     let deadline = Instant::now() + Duration::from_secs(max_secs);
     let sample_limit = max_secs as usize * super::wav::SAMPLE_RATE as usize;
-    // Backend calls can block for minutes. Keep recording responsive to release/cancellation,
-    // then decode only after capture is stopped. The sample cap bounds buffered speech too.
     let pre_roll = &pre_roll[..pre_roll.len().min(sample_limit)];
     let mut pending = endpointer
         .push(pre_roll)
@@ -191,52 +279,105 @@ pub(super) fn record_capture(
             segment
         })
         .collect::<Vec<_>>();
-    let mut completed = end == EndRule::Silence && !pending.is_empty() && !endpointer.in_speech();
+    let mut completed = None;
     let mut sample_count = pre_roll.len();
     let mut loudest = 0f32;
     let mut reported = Instant::now();
-    while !completed
-        && sample_count < sample_limit
-        && !finish.load(Ordering::SeqCst)
-        && !abort.load(Ordering::SeqCst)
-    {
-        if Instant::now() >= deadline {
-            break;
-        }
-        match rx.recv_timeout(Duration::from_millis(40)) {
-            Ok(Ok(chunk)) => {
-                let samples =
-                    &chunk.samples[..chunk.samples.len().min(sample_limit - sample_count)];
-                sample_count += samples.len();
-                loudest = loudest.max(super::wav::rms(samples));
-                for event in endpointer.push(samples) {
-                    let EndpointerEvent::Segment(segment) = event;
-                    pending.push(segment);
-                    if end == EndRule::Silence && !endpointer.in_speech() {
-                        completed = true;
-                        break;
+    std::thread::scope(|scope| -> Result<()> {
+        let mut active: Option<Candidate<'_>> = None;
+        let mut checked = None;
+        let check = &check;
+        let outcome = loop {
+            if finish.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
+                break Ok(());
+            }
+            if sample_count >= sample_limit || Instant::now() >= deadline {
+                if end != EndRule::Manual {
+                    break Err(anyhow::anyhow!(
+                        "recording limit reached before turn completion"
+                    ));
+                }
+                break Ok(());
+            }
+            let revision = endpointer.revision();
+            if let Some(job) = &active
+                && job.revision != revision
+            {
+                job.cancel.store(true, Ordering::SeqCst);
+            }
+            // Consume queued audio before trusting a result, including continuations
+            // that arrived during a slow transcription or in the same microphone read.
+            let chunk = match rx.try_recv() {
+                Ok(chunk) => Ok(chunk),
+                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+                Err(TryRecvError::Empty) => {
+                    if active.as_ref().is_some_and(|job| job.worker.is_finished())
+                        && !endpointer.pending_voice()
+                        && let Some(job) = active.take()
+                    {
+                        let result = job.worker.join();
+                        if job.revision == revision {
+                            match result {
+                                Ok(Ok((Decision::Complete, text))) => {
+                                    completed = Some((revision, text));
+                                    break Ok(());
+                                }
+                                Ok(Ok((Decision::Hold, _))) => {}
+                                Ok(Ok((Decision::Noise, _))) => {
+                                    pending.clear();
+                                    endpointer.finish_at_limit();
+                                }
+                                Ok(Err(error)) => break Err(error),
+                                Err(_) => break Err(anyhow::anyhow!("turn check failed")),
+                            }
+                        }
+                    }
+                    if automatic
+                        && active.is_none()
+                        && checked != Some(revision)
+                        && endpointer.confirmed()
+                        && endpointer.pause_ms() >= cfg.end_silence_ms
+                        && !endpointer.pending_voice()
+                    {
+                        active = Some(Candidate::start(scope, &endpointer, &pending, check));
+                        checked = Some(revision);
+                    }
+                    rx.recv_timeout(Duration::from_millis(40))
+                }
+            };
+            match chunk {
+                Ok(Ok(chunk)) => {
+                    let samples =
+                        &chunk.samples[..chunk.samples.len().min(sample_limit - sample_count)];
+                    sample_count += samples.len();
+                    loudest = loudest.max(super::wav::rms(samples));
+                    for EndpointerEvent::Segment(segment) in endpointer.push(samples) {
+                        pending.push(segment);
+                    }
+                    if reported.elapsed() >= LEVEL_INTERVAL {
+                        level(Level {
+                            rms: std::mem::take(&mut loudest),
+                            speech: endpointer.in_speech(),
+                        });
+                        reported = Instant::now();
                     }
                 }
-                if reported.elapsed() >= LEVEL_INTERVAL {
-                    level(Level {
-                        rms: std::mem::take(&mut loudest),
-                        speech: endpointer.in_speech(),
-                    });
-                    reported = Instant::now();
+                Ok(Err(error)) => break Err(anyhow::anyhow!("microphone capture failed: {error}")),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) if end != EndRule::Manual => {
+                    break Err(anyhow::anyhow!(
+                        "microphone disconnected before turn completion"
+                    ));
                 }
+                Err(RecvTimeoutError::Disconnected) => break Ok(()),
             }
-            Ok(Err(error)) => anyhow::bail!("microphone capture failed: {error}"),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Some(job) = &active {
+            job.cancel.store(true, Ordering::SeqCst);
         }
-    }
-    stop_and_drain(
-        &rx,
-        || capture.stop(),
-        abort,
-        |chunk| {
-            // Silence completion is already an endpoint; never admit beyond the hard cap.
-            if completed || sample_count == sample_limit {
+        outcome?;
+        stop_and_drain(&rx, stop, abort, |chunk| {
+            if sample_count == sample_limit {
                 return Ok(());
             }
             let samples = chunk
@@ -249,9 +390,20 @@ pub(super) fn record_capture(
                 pending.push(segment);
             }
             Ok(())
-        },
-    )?;
+        })
+    })?;
     ensure!(!abort.load(Ordering::SeqCst), "speech input was cancelled");
+    if let Some((revision, text)) = completed {
+        ensure!(
+            sample_count < sample_limit && Instant::now() < deadline,
+            "recording limit reached before turn completion"
+        );
+        ensure!(
+            revision == endpointer.revision() && !endpointer.pending_voice(),
+            "speech resumed while closing the microphone; turn discarded"
+        );
+        return Ok(text);
+    }
     if endpointer.in_speech() {
         // Finishing only ends recording: trailing speech is still transcribed, not aborted.
         for event in endpointer.flush() {

@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 
+mod stream;
+pub(super) use stream::Stream;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SttBackend {
     WhisperCpp { program: PathBuf, model: PathBuf },
