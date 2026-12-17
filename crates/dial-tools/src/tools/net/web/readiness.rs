@@ -1,5 +1,7 @@
 //! Short-lived search failures belong to a tool instance, not a global blacklist.
-use super::{Provider, Response, is_scraper, scrapers, search};
+use super::fetch::Response;
+use super::search;
+use super::search_providers::{ALL, Provider, is_scraper, scraper_wall};
 use std::hash::{BuildHasher, Hash, RandomState};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -88,7 +90,7 @@ impl Readiness {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Bound rejected request history, without evicting account-level refusals.
-        if blocks.len() >= super::ALL.len() + 32
+        if blocks.len() >= ALL.len() + 32
             && let Some(index) = blocks.iter().position(|block| block.request.is_some())
         {
             blocks.remove(index);
@@ -147,7 +149,7 @@ fn challenged(provider: Option<Provider>, body: &[u8]) -> bool {
     let page = String::from_utf8_lossy(body);
     match provider {
         Some(Provider::DuckDuckGo) | None => search::bot_check(&page),
-        Some(provider) => scrapers::wall(provider, &page).is_some(),
+        Some(provider) => scraper_wall(provider, &page),
     }
 }
 

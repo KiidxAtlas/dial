@@ -19,9 +19,8 @@ mod openai;
 mod openrouter;
 mod perplexity;
 mod public;
-mod readiness;
 
-pub(super) use readiness::{Readiness, send_search};
+use super::readiness::{Readiness, send_search};
 mod scrapers;
 mod searxng;
 mod synthetic;
@@ -78,7 +77,7 @@ pub enum Provider {
 
 /// Every provider, in the order `names()` lists them. Providers added after the first release are
 /// appended after the first [`ORIGINAL_COUNT`].
-const ALL: [Provider; 29] = [
+pub(super) const ALL: [Provider; 29] = [
     Provider::Brave,
     Provider::Tavily,
     Provider::Exa,
@@ -430,11 +429,16 @@ pub fn search(
 
 /// Keyless HTML scrapers. A page that parses to no results usually means a changed layout or a soft
 /// block rather than a query nothing matches.
-fn is_scraper(provider: Provider) -> bool {
+pub(super) fn is_scraper(provider: Provider) -> bool {
     matches!(
         provider,
         Provider::DuckDuckGo | Provider::Startpage | Provider::Mojeek | Provider::Ecosia
     )
+}
+
+/// Whether a scraper page is a provider wall (captcha or consent) rather than results.
+pub(super) fn scraper_wall(provider: Provider, page: &str) -> bool {
+    scrapers::wall(provider, page).is_some()
 }
 
 /// [`search`] with the network attempt supplied. An empty scraper reply moves on to the next provider

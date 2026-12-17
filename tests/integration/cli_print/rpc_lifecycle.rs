@@ -880,10 +880,31 @@ impl Env {
     }
 
     fn speech_pcm(&self, segments: &[(i16, usize)]) -> std::path::PathBuf {
+        self.write_speech(segments, |sample, _| sample)
+    }
+
+    /// Like [`Env::speech_pcm`], but each level is a 200 Hz square wave: the barge-in echo
+    /// gate rejects a constant level as hum, as it would mains hum on a real microphone.
+    fn voiced_speech_pcm(&self, segments: &[(i16, usize)]) -> std::path::PathBuf {
+        self.write_speech(
+            segments,
+            |sample, i| {
+                if (i / 40) % 2 == 0 { sample } else { -sample }
+            },
+        )
+    }
+
+    fn write_speech(
+        &self,
+        segments: &[(i16, usize)],
+        shape: impl Fn(i16, usize) -> i16,
+    ) -> std::path::PathBuf {
         let path = self.project.path().join("speech.pcm");
         let mut pcm = Vec::new();
         for &(sample, frames) in segments {
-            pcm.extend(sample.to_le_bytes().repeat(frames));
+            for i in 0..frames {
+                pcm.extend(shape(sample, i).to_le_bytes());
+            }
         }
         std::fs::write(&path, pcm).unwrap();
         path
@@ -2560,15 +2581,17 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         reference.len() + 1
     );
     let player = env.voice_program("fake-player", &player_script);
+    // A real microphone keeps delivering (silent) samples; the live stall detector closes a
+    // capture that goes quiet for five seconds.
     let recorder = env.voice_program(
         "fake-mic",
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do sleep .01; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nexec sleep 20\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nsilence() { head -c 320 /dev/zero; sleep .01; }\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do silence; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nwhile :; do silence; done\n",
     );
     let recognize = env.voice_program(
         "fake-whisper",
         "#!/bin/sh\ncp \"$4\" recognized.wav\nprintf 'Please pause there.\\n'\n",
     );
-    let model = env.speech_pcm(&[(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 32_000)]);
+    let model = env.voiced_speech_pcm(&[(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 32_000)]);
     if progress {
         std::fs::write(project.join("mic-go"), []).unwrap();
     }
@@ -2753,7 +2776,15 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         assert!(played.matches("Queued tail.").count() <= 1, "{played:?}");
     }
     let wav = std::fs::read(project.join("recognized.wav")).unwrap();
-    let onset = i16::from_le_bytes(wav[44..46].try_into().unwrap());
+    // The recording may begin with the microphone's silent pre-roll; the first sound must be
+    // the quiet lead-in, not the louder segment after it.
+    let onset = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| i16::from_le_bytes(pair))
+        .find(|&sample| sample != 0)
+        .unwrap_or(0);
     assert!(
         (onset - 0x0a00).abs() <= 1,
         "lost audio before confirmation: {onset}"

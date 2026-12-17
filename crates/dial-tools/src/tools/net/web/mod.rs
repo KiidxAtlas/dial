@@ -19,6 +19,7 @@ mod pipeline;
 pub(in crate::tools) mod read;
 pub use read::is_url;
 mod reader;
+mod readiness;
 mod search;
 mod search_providers;
 mod sites;
@@ -264,7 +265,7 @@ pub(in crate::tools) fn fetch_read(
 
 struct WebSearch {
     client: Arc<Client>,
-    readiness: Arc<search_providers::Readiness>,
+    readiness: Arc<readiness::Readiness>,
 }
 
 struct SearchArgs<'a> {
@@ -354,9 +355,7 @@ impl WebSearch {
         let response = self
             .readiness
             .exchange(None, (template, &token), &url, || {
-                search_providers::send_search(true, || {
-                    self.client.get(&url, API_ACCEPT, token.as_deref())
-                })
+                readiness::send_search(true, || self.client.get(&url, API_ACCEPT, token.as_deref()))
             })?;
         let kind = content::classify(response.media_type.as_deref(), &response.body)?;
         let page = content::decode(&response.body, response.charset.as_deref(), kind);

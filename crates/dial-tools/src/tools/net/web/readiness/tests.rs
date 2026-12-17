@@ -46,7 +46,7 @@ fn cooldown_spans_queries_but_not_engines_and_expires() {
         (
             Provider::Mojeek,
             200,
-            include_str!("../scrapers/fixtures/mojeek_captcha.html"),
+            include_str!("../search_providers/scrapers/fixtures/mojeek_captcha.html"),
             300,
         ),
         (Provider::Brave, 429, "", 60),
