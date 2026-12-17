@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ask } from "../confirmation";
 import { engineCall, readable } from '../engineTools';
-import { diffHunks } from '../diff';
+import { checkpointPreview, diffHunks } from '../diff';
 import { showToast } from '../bridge';
 import { showDiff } from '../workspace';
 import CodeBlock from './CodeBlock.vue';
@@ -11,7 +11,7 @@ import Icon from './Icon.vue';
 const props = defineProps<{ root: string; session: string; engineId?: number | null; running: boolean }>();
 const scope = () => ({ sessionId: props.session, engineId: props.engineId });
 interface Turn { id: string; label: string; outcome: string; step_limit: boolean; turn: number | null; files: string[]; details: string[] }
-interface Diff { path: string; turn: number; token: string; diff: string; safe_restore?: boolean; conflict?: string }
+interface Diff { path: string; turn: number; token: string; diff: string; truncated?: boolean; safe_restore?: boolean; conflict?: string }
 const turns = ref<Turn[]>([]), selected = ref(''), error = ref(''), pending = ref(false), loading = ref(false);
 const loadError = ref('');
 const panel = ref<HTMLDetailsElement>();
@@ -23,24 +23,34 @@ const hunks = computed(() => (diff.value?.diff ? diffHunks(diff.value.diff) : []
 let revision = 0;
 let listRequest = 0;
 function reset() { revision++; diff.value = null; error.value = ''; }
-/** The results stay out of the way under the turn's summary line until asked for, or until the
- *  last turn ended unusually (stopped, failed, hit the step limit). */
+/** Idle chats tuck ordinary results under the turn summary. While checkpoint actions are
+ *  unavailable, keep recorded receipts accessible here instead. */
 const asked = ref(false);
 const unusual = computed(() => !!turns.value[0] && (turns.value[0].step_limit || !/^(complete|completed)$/i.test(turns.value[0].outcome)));
-const shown = computed(() => !props.running && (asked.value || unusual.value || !!loadError.value));
+const shown = computed(() => asked.value || unusual.value || !!loadError.value || (props.running && turns.value.length > 0));
 async function reveal() {
   asked.value = true;
   await nextTick();
   if (panel.value) { panel.value.open = true; panel.value.scrollIntoView({ block: 'center' }); }
 }
 /** Open the results at `path`'s retained checkpoints, or every recorded turn when empty. */
-function chooseCheckpoint(path: string) {
+let requestedTurn: number | null = null;
+function previewMatch() {
+  if (props.running || loading.value || loadError.value || !reviewPath.value || selected.value) return;
+  const matches = requestedTurn == null ? choices.value : choices.value.filter(t => t.turn === requestedTurn);
+  if (matches.length !== 1) return;
+  selected.value = matches[0].id;
+  void review(reviewPath.value);
+}
+function chooseCheckpoint(path: string, checkpoint?: number | null) {
   if (props.running) return;
   void reveal();
   if (!path) { showAll(); return; }
   reset();
   reviewPath.value = path.startsWith(props.root + '/') ? path.slice(props.root.length + 1) : path;
   selected.value = '';
+  requestedTurn = checkpoint ?? null;
+  previewMatch();
 }
 function selectTurn() { reset(); if (reviewPath.value && turn.value) void review(reviewPath.value); }
 function showAll() { reset(); reviewPath.value = ''; selected.value = turns.value[0]?.id ?? ''; }
@@ -60,7 +70,12 @@ async function load() {
       selected.value = reviewPath.value ? '' : data.turns[0]?.id ?? '';
     }
   } catch (e) { if (request === listRequest) loadError.value = readable(e); }
-  finally { if (request === listRequest) loading.value = false; }
+  finally {
+    if (request === listRequest) {
+      loading.value = false;
+      previewMatch();
+    }
+  }
 }
 watch(() => props.running, (running, previous) => {
   // A checkpoint comparison uses current files, unlike the recorded results above it.
@@ -72,7 +87,7 @@ async function review(path: string) {
   reset(); const request = revision;
   try {
     const result = await engineCall<Diff>('checkpoint_diff', {session_id: props.session, turn: turn.value?.turn, path}, props.root, scope());
-    if (request === revision) diff.value = result;
+    if (request === revision) diff.value = { ...result, ...checkpointPreview(result.diff, result.truncated) };
   } catch (e) { if (request === revision) error.value = readable(e); }
 }
 async function restore() {
@@ -88,7 +103,7 @@ async function restore() {
 }
 async function restoreHunk(hunkIndex: number) {
   const file = diff.value, request = revision, destination = scope();
-  if (props.running || !file?.safe_restore || pending.value) return;
+  if (props.running || !file?.safe_restore || file.truncated || pending.value) return;
   pending.value = true;
   try {
     if (!await ask(`Revert hunk #${hunkIndex + 1} of ${file.path} without rewinding chat?`, {title: 'Revert checkpoint hunk', kind: 'warning', okLabel: 'Revert hunk'}) || props.running || request !== revision) return;
@@ -102,14 +117,15 @@ async function restoreHunk(hunkIndex: number) {
 }
 </script>
 <template>
-  <details v-if="shown" ref="panel" class="recorded">
+  <details v-if="shown" ref="panel" class="recorded" @toggle="asked ||= !!panel?.open">
     <summary><Icon class="chevron" name="chevronRight" :size="12" />Turn results<span v-if="turns[0]" class="status">&nbsp;· {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span></summary>
     <p v-if="loadError" role="alert">{{ loadError }} <button class="btn btn-secondary" @click="load">Reload</button></p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="loading && !turns.length">Loading recorded results…</p>
     <p v-else-if="!turns.length && !loadError">No recorded turn result available.</p>
-    <p v-if="reviewPath && !loading && !error">{{ choices.length ? 'Choose a retained turn for' : 'No retained checkpoint for' }} <code>{{ reviewPath }}</code>. <button class="btn btn-secondary" @click="showAll">Show all turns</button></p>
-    <select v-if="choices.length" v-model="selected" aria-label="Recorded turns (newest first)" @change="selectTurn"><option v-if="reviewPath" disabled value="">Choose a turn…</option><option v-for="t in choices" :key="t.id" :value="t.id">{{ t.label }} · {{ t.outcome.replaceAll('_', ' ') }}</option></select>
+    <p v-if="reviewPath && !loading && !error">{{ turn ? 'Checkpoint for' : choices.length ? 'Choose a retained turn for' : 'No retained checkpoint for' }} <code>{{ reviewPath }}</code>. <button class="btn btn-secondary" @click="showAll">Show all turns</button></p>
+    <p v-if="choices.length === 1 && turn">{{ turn.label }}</p>
+    <select v-else-if="choices.length" v-model="selected" aria-label="Recorded turns (newest first)" @change="selectTurn"><option v-if="reviewPath" disabled value="">Choose a turn…</option><option v-for="t in choices" :key="t.id" :value="t.id">{{ t.label }} · {{ t.outcome.replaceAll('_', ' ') }}</option></select>
     <template v-if="turn">
       <p><b>{{ turn.outcome.replaceAll('_', ' ') }}</b>{{ turn.step_limit ? ' · Step limit reached' : '' }} · Recorded at turn end, not rechecked now.</p>
       <p v-for="(line, index) in turn.details" :key="index">{{ line }}</p>
@@ -119,20 +135,21 @@ async function restoreHunk(hunkIndex: number) {
         <button v-for="path in turn.files" :key="path" class="btn btn-secondary" :disabled="running" @click="review(path)">{{ path }}</button>
       </div>
       <template v-if="diff && !running">
+        <p v-if="diff.truncated" role="status">Partial preview. Hunk actions are unavailable. Restoring affects the entire file.</p>
         <div v-if="diff.diff && hunks.length" class="hunk-list">
           <div v-for="(hunk, idx) in hunks" :key="idx" class="hunk-card">
             <div class="hunk-head">
               <code>{{ hunk.header }}</code>
-              <button v-if="diff.safe_restore" class="btn btn-secondary" :disabled="pending" @click="restoreHunk(idx)">Undo hunk</button>
+              <button v-if="diff.safe_restore && !diff.truncated" class="btn btn-secondary" :disabled="pending" @click="restoreHunk(idx)">Undo hunk</button>
             </div>
             <pre class="hunk-body"><span v-for="(line, li) in hunk.lines" :key="li" class="hunk-line" :class="line.kind">{{ line.text }}
 </span></pre>
           </div>
         </div>
         <CodeBlock v-else-if="diff.diff" :caption="`Checkpoint → current · ${diff.path}`" :text="diff.diff" lang="diff" :max-height="280" />
-        <p v-else>No text differences.</p>
+        <p v-else-if="!diff.truncated">No text differences.</p>
         <p v-if="!diff.safe_restore">Restore unavailable: {{ diff.conflict || 'Final edit could not be verified.' }}</p>
-        <button v-if="diff.safe_restore && diff.diff" class="btn btn-secondary" :disabled="pending" @click="restore">Restore this file to before the turn…</button>
+        <button v-if="diff.safe_restore && (diff.diff || diff.truncated)" class="btn btn-secondary" :disabled="pending" @click="restore">Restore this file to before the turn…</button>
         <button class="btn btn-secondary" @click="showDiff(diff.path)">Open Git working-tree diff</button>
       </template>
     </template>

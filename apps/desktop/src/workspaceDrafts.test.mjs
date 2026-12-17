@@ -37,3 +37,37 @@ test('DraftStore isolates workspaces and handles rename and clear', () => {
   assert.equal(store.count('/ws/a'), 0);
   assert.equal(store.count('/ws/b'), 1);
 });
+
+test('save rebases later edits including undo to the old baseline', async () => {
+  for (const latest of ['later', 'original', 'submitted']) {
+    const store = new DraftStore();
+    store.update('/ws', 'a', 'submitted', 'original', 'sha1');
+    const write = Promise.withResolvers();
+    const saving = store.save('/ws', 'a', snapshot => {
+      assert.equal(snapshot.text, 'submitted');
+      assert.equal(snapshot.baseSha256, 'sha1');
+      return write.promise;
+    });
+    const pending = store.pendingSave('/ws', 'a');
+    assert.ok(pending);
+    store.update('/ws', 'a', latest, 'original', 'sha1');
+    write.resolve({ text: 'submitted', sha256: 'sha2' });
+    await pending;
+    await saving;
+    assert.equal(store.isSaving('/ws', 'a'), false);
+    assert.deepEqual(store.get('/ws', 'a'), latest === 'submitted' ? undefined : {
+      root: '/ws', path: 'a', text: latest, baseText: 'submitted', baseSha256: 'sha2',
+    });
+  }
+});
+
+test('a failed save keeps the latest draft and original conflict guard', async () => {
+  const store = new DraftStore();
+  store.update('/ws', 'a', 'submitted', 'original', 'sha1');
+  const saving = store.save('/ws', 'a', async () => { throw new Error('conflict'); });
+  store.update('/ws', 'a', 'later', 'original', 'sha1');
+  await assert.rejects(saving, /conflict/);
+  assert.equal(store.isSaving('/ws', 'a'), false);
+  assert.equal(store.get('/ws', 'a').text, 'later');
+  assert.equal(store.get('/ws', 'a').baseSha256, 'sha1');
+});

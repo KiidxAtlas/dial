@@ -1,7 +1,32 @@
+import { checksLabel, type TurnSummary } from './toolFolds.ts';
 import type { Entry, ToolEntry, TurnFiles } from './types';
 
 type Receipt = { index: number; tool: ToolEntry };
 export interface Review { start: number; calls: Receipt[]; checks: Receipt[]; files: { path: string; calls: Receipt[] }[]; tracking?: TurnFiles }
+
+/** Turn-end proof supersedes individual attempts, including successful calls before later edits. */
+export function verificationSummary(review: Review, attempts: TurnSummary) {
+  const cs = review.tracking?.changeset;
+  if (!cs) {
+    const tone = attempts.failed ? 'failed' : attempts.unknown || review.tracking?.incomplete ? 'partial' : 'plain';
+    return { label: review.checks.length ? `Receipts only · ${checksLabel(attempts)}` : 'No checks recorded', tone };
+  }
+  const s = cs.summary;
+  const parts: string[] = [];
+  const unfinished = cs.outcome && !['completed', 'answered'].includes(cs.outcome);
+  if (unfinished) parts.push(`Turn ${cs.outcome.replaceAll('_', ' ')}`);
+  if (s.regressions) parts.push(`${s.regressions} regression${s.regressions === 1 ? '' : 's'}`);
+  const newFailures = s.checks_failed - s.regressions - s.pre_existing_failures;
+  if (newFailures > 0) parts.push(`${newFailures} failed`);
+  if (s.pre_existing_failures) parts.push(`${s.pre_existing_failures} pre-existing failure${s.pre_existing_failures === 1 ? '' : 's'}`);
+  if (s.checks_stale) parts.push(`${s.checks_stale} stale`);
+  if (s.checks_not_run) parts.push(`${s.checks_not_run} not run`);
+  if (s.checks_passed) parts.push(`${s.checks_passed} passed`);
+  if (!s.checks_passed && !s.checks_failed && !s.checks_stale && !s.checks_not_run) parts.push('No checks recorded');
+  const partial = unfinished || review.tracking?.incomplete || s.pre_existing_failures || s.checks_stale || s.checks_not_run;
+  const tone = s.regressions || newFailures > 0 ? 'failed' : partial ? 'partial' : s.checks_passed ? 'passed' : 'plain';
+  return { label: parts.join(' · '), tone };
+}
 
 /** The settled filesystem receipt owns the file list; tool receipts supply supporting detail. */
 export function turnReviews(entries: Entry[], running: boolean, receipts: Record<number, TurnFiles> = {}, root = '') {

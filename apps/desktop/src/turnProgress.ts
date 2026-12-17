@@ -1,6 +1,6 @@
 import type { ModelProgress, Snapshot, ToolEntry } from './types';
 
-type Turn = Pick<Snapshot, 'turnRunning' | 'waitingForBackground' | 'approvals' | 'question' | 'entries' | 'modelProgress' | 'stats'>;
+type Turn = Pick<Snapshot, 'turnRunning' | 'waitingForBackground' | 'compacting' | 'backgroundCompacting' | 'approvals' | 'question' | 'entries' | 'modelProgress' | 'stats'>;
 /** `waiting`: the turn is paused on the user, not working (so Esc-to-stop is not the next step).
  * `tool`: the newest call still running, so the view can name its phase ("Reading", "Editing").
  * `fraction`: determinate 0..1 prefill ratio when processed and prompt token counts are both known.
@@ -33,13 +33,18 @@ function formatCache(cached: number | null | undefined, prompt: number | null | 
 }
 function formatEta(etaSecs: number | null | undefined): string {
   if (etaSecs == null || !Number.isFinite(etaSecs) || etaSecs < 1) return '';
-  const s = Math.ceil(etaSecs);
-  return s < 60 ? `~${s}s left` : `~${Math.floor(s / 60)}m ${s % 60}s left`;
+  return `~${formatElapsed(Math.ceil(etaSecs))} left`;
 }
 
-function formatElapsed(elapsedSecs: number): string {
-  const s = Math.floor(elapsedSecs);
-  return s < 60 ? `${s}s elapsed` : `${Math.floor(s / 60)}m ${s % 60}s elapsed`;
+/** Keep at most two units, including when a turn stays open overnight. */
+export function formatElapsed(seconds?: number): string {
+  if (seconds == null || !Number.isFinite(seconds)) return '';
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
+  if (h) return `${h}h ${m % 60}m`;
+  return m ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
 /** Compact summary of the most recent inference step (speed and KV cache reuse) for local models. */
@@ -51,11 +56,19 @@ export function formatLastInference(p: ModelProgress | null | undefined): string
 
 /** Present the latest evidence, without assuming a slow first token means the model is loading. */
 export function turnProgress(snap: Turn, elapsedSecs?: number): Progress | null {
+  const progress = primaryProgress(snap, elapsedSecs);
+  if (!snap.backgroundCompacting || snap.compacting || !progress || progress.waiting || progress.tool) return progress;
+  return { ...progress, meta: [progress.meta, 'Compacting in background'].filter(Boolean).join(' · ') };
+}
+
+function primaryProgress(snap: Turn, elapsedSecs?: number): Progress | null {
   if (!snap.turnRunning) return null;
   if (snap.approvals.length) return { label: 'Waiting for your approval', waiting: true };
   if (snap.question) return { label: 'Waiting for your answer', waiting: true };
-  const elapsed = elapsedSecs == null ? undefined : formatElapsed(elapsedSecs);
+  const duration = formatElapsed(elapsedSecs);
+  const elapsed = duration ? `${duration} elapsed` : undefined;
   if (snap.waitingForBackground) return { label: 'Waiting for background work…', showElapsed: true, meta: elapsed };
+  if (snap.compacting) return { label: 'Compacting conversation…', showElapsed: true, meta: elapsed };
   if (snap.stats.running) {
     let tool: ToolEntry | undefined;
     for (let i = snap.entries.length - 1; i >= 0 && !tool; i--) {

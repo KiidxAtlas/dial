@@ -3,6 +3,7 @@
 // actions under it (save, quote, copy, regenerate, read aloud).
 import { computed } from "vue";
 import type { TextMatch } from "../../chatFind";
+import { reportedAnswer } from '../../timelineEntries';
 import type { TurnMark, TurnSource } from "../../identityTurns";
 import { pendingSave, saveMenu } from "../../savedTypes";
 import { copyText, moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
@@ -14,8 +15,12 @@ import Markdown from "../Markdown.vue";
 import ReasoningDisclosure from "../ReasoningDisclosure.vue";
 
 const props = defineProps<{
-  snap: OpenSnapshot;
+  snapshot: () => OpenSnapshot;
+  root: string;
+  preview: boolean;
+  inference?: OpenSnapshot['lastInference'];
   entry: Extract<Entry, { kind: "assistant" }>;
+  earlierCopy: boolean;
   /** The find occurrence in this row, if the current one is here. */
   match?: TextMatch;
   /** The Identity that shaped this answer: its name above, what it drew on below. */
@@ -50,16 +55,15 @@ function sourceTitle(source: TurnSource): string {
 }
 
 const voiceLabels = { queued: 'Queued for speech', speaking: 'Speaking', spoken: 'Spoken', unavailable: 'Audio unavailable', interrupted: 'Interrupted' };
+const report = computed(() => !props.entry.streaming && !props.entry.abandoned && !props.move ? reportedAnswer(props.entry.text) : null);
 const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.voiceState ? voiceLabels[props.entry.voiceState] : '');
 /** "Regenerate" on the last answer: why not, or `""` when it can. */
-const regenerateNote = computed(() => regenerateBlocker(props.snap));
+const regenerateNote = computed(() => regenerateBlocker(props.snapshot()));
 const lastInferenceLabel = computed(() =>
-  !props.snap.turnRunning ? formatLastInference(props.snap.lastInference) : "",
+  formatLastInference(props.inference),
 );
 const lastInferenceCacheState = computed(() =>
-  !props.snap.turnRunning
-    ? cacheHitState(props.snap.lastInference?.cachedTokens, props.snap.lastInference?.promptTokens)
-    : undefined,
+  cacheHitState(props.inference?.cachedTokens, props.inference?.promptTokens),
 );
 </script>
 
@@ -73,16 +77,24 @@ const lastInferenceCacheState = computed(() =>
   ><span class="glyph">{{ mark!.turn.icon || "✦" }}</span>{{ mark!.turn.name }}</button>
   <div v-else-if="name" class="speaker answer-mark"><span aria-hidden="true" />{{ name }}</div>
   <ReasoningDisclosure v-if="entry.reasoning" :text="entry.reasoning" :open="reasoningOpen"
-    :active="entry.streaming && !entry.text" :preview="snap.showThinking !== false"
+    :active="entry.streaming && !entry.text" :preview="preview"
     :match="match?.field === 'reasoning' ? match : undefined" @toggle="emit('toggle-thought')" />
   <div v-if="entry.abandoned" class="aside">Discarded attempt</div>
-  <div class="message-body">
+  <details v-if="earlierCopy && !match" class="aside earlier-copy">
+    <summary>Earlier copy of this answer</summary>
+    <div class="search-source">{{ entry.text }}</div>
+  </details>
+  <div v-else class="message-body" :class="{ voiced: voiceLabel }">
+    <span v-if="voiceLabel" class="voice-marker" role="img" :aria-label="voiceLabel" :title="voiceLabel">
+      <Icon name="volume" :size="13" />
+    </span>
     <div v-if="match?.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="match" /></div>
-    <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="move ? move.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
+    <p v-else-if="report" class="report-warning">{{ report.warning }}</p>
+    <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="move ? move.before : report ? report.body : entry.text" :streaming="entry.streaming" :workspace-root="root" />
   </div>
   <div v-if="move" class="chat-move-proposal">
     <p>Proposed move: <strong>{{ move.session?.title ?? move.chat ?? 'Current chat' }}</strong> → <span class="mono">{{ move.path }}</span></p>
-    <button v-if="move.session" class="btn btn-secondary" @click="moveChatToProject(snap.workspace.root, move.session, move.path)">Review move…</button>
+    <button v-if="move.session" class="btn btn-secondary" @click="moveChatToProject(root, move.session, move.path)">Review move…</button>
     <p v-else>No unique chat matches. Use the chat’s sidebar menu or ask Dial again with the exact chat ID.</p>
   </div>
   <div
@@ -97,14 +109,14 @@ const lastInferenceCacheState = computed(() =>
     </span>
   </div>
   <div v-if="!entry.streaming && entry.text.trim()" class="message-footer">
-    <span v-if="voiceLabel" class="voice-state" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading }">
-      <Icon name="volume" :size="13" />{{ voiceLabel }}
+    <span v-if="voiceLabel" class="voice-state" aria-hidden="true" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading }">
+      {{ voiceLabel }}
     </span>
     <div class="actions" :class="{ shown: last || reading, mid: !closing }">
       <button
         class="act save"
         title="Save to a type…"
-        @click="saveMenu($event, pendingSave(entry.text, [], snap.workspace.root, snap.sessionId), $event.currentTarget as HTMLElement)"
+        @click="saveMenu($event, pendingSave(entry.text, [], root, snapshot().sessionId), $event.currentTarget as HTMLElement)"
       >
         <Icon name="bookmark" :size="14" /> Save
       </button>
@@ -121,7 +133,7 @@ const lastInferenceCacheState = computed(() =>
         :title="regenerateNote || 'Regenerate: undo this turn (files included) and send the same prompt again'"
         aria-label="Regenerate answer"
         :aria-disabled="!!regenerateNote"
-        @click="regenerateLast(snap)"
+        @click="regenerateLast(snapshot())"
       >
         <Icon name="refresh" :size="14" />
       </button>
@@ -134,12 +146,14 @@ const lastInferenceCacheState = computed(() =>
       >
         <Icon :name="reading ? 'volumeOff' : 'volume'" :size="14" />
       </button>
-      <span
-        v-if="last && lastInferenceLabel"
-        class="inference-stat"
-        :class="lastInferenceCacheState ? `cache-${lastInferenceCacheState}` : undefined"
-        :title="lastInferenceCacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt on this turn' : 'Last turn speed and prompt cache reuse'"
-      >{{ lastInferenceLabel }}</span>
+      <details v-if="last && lastInferenceLabel" class="inference">
+        <summary>Stats</summary>
+        <span
+          class="inference-stat"
+          :class="lastInferenceCacheState ? `cache-${lastInferenceCacheState}` : undefined"
+          :title="lastInferenceCacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt on this turn' : 'Last turn speed and prompt cache reuse'"
+        >{{ lastInferenceLabel }}</span>
+      </details>
     </div>
   </div>
 </template>
@@ -148,20 +162,31 @@ const lastInferenceCacheState = computed(() =>
 <style scoped>
 .answer-mark > span { width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 50%; }
 .message-footer { display: flex; align-items: center; gap: var(--space-md); flex-wrap: wrap; }
-.message-footer .actions { flex: 1; margin-left: -6px; align-items: center; }
+.message-footer .actions { flex: 1; margin-left: -6px; align-items: center; flex-wrap: wrap; }
 .message-footer .actions.mid .act { height: 22px; }
-.voice-state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--text-muted); }
+.message-body.voiced { position: relative; padding-inline-start: 20px; }
+.voice-marker { position: absolute; inset-inline-start: 0; top: 0.3em; display: flex; color: var(--text-muted); }
+.voice-state { font-size: var(--text-xs); color: var(--text-muted); }
 .voice-state.active { color: var(--accent); }
 .voice-state.warning { color: var(--warning); }
+.earlier-copy summary { cursor: pointer; color: var(--text-muted); }
+.report-warning { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--warning); border-left: 2px solid currentColor; margin: 0 0 var(--space-md); padding-left: var(--space-md); font-size: var(--text-sm); }
 .aside {
   margin-bottom: var(--space-xs);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
-.inference-stat {
+.inference {
   margin-left: auto;
   font-size: var(--text-xs);
   color: var(--text-faint);
+  text-align: right;
+}
+.inference summary { cursor: pointer; }
+.inference summary:hover { color: var(--text); }
+.inference-stat {
+  display: block;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 .inference-stat.cache-low {

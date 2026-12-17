@@ -311,6 +311,7 @@ fn commands_map_to_documented_wire_requests() {
         identity_context: None,
         text: "hi".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
     }
@@ -328,6 +329,7 @@ fn commands_map_to_documented_wire_requests() {
         identity_context: None,
         text: "  \n".into(),
         images: vec!["/tmp/a.png".into()],
+        live: None,
         inline_images: vec!["iVBORw==".into()],
         media: Vec::new(),
     }
@@ -352,6 +354,7 @@ fn commands_map_to_documented_wire_requests() {
         identity_context: None,
         text: "Only describe the layout.".into(),
         images: vec!["/tmp/a.png".into()],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
     }
@@ -603,6 +606,7 @@ fn a_type_context_an_older_engine_cannot_take_is_framed_in_the_text() {
     let (_, _, params) = Command::Send {
         text: "make it warmer".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: Some(TypeScope::Framed(TypeContext {
@@ -627,6 +631,7 @@ fn a_modern_plain_turn_sends_null_and_keeps_an_exact_legacy_literal_as_typed() {
     let (_, _, params) = Command::Send {
         text: literal.into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: Some(TypeScope::Plain),
@@ -643,6 +648,7 @@ fn an_engine_that_predates_the_field_gets_no_type_key_for_a_plain_turn() {
     let (_, _, params) = Command::Send {
         text: "hi".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: None,
@@ -659,6 +665,7 @@ fn a_structured_type_context_rides_beside_the_unchanged_text() {
     let (purpose, method, params) = Command::Send {
         text: "make it warmer".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: Some(TypeScope::Typed(TypeContext {
@@ -682,6 +689,7 @@ fn client_context_serializes_when_present_and_is_omitted_when_empty() {
     let (_, _, empty_params) = Command::Send {
         text: "hi".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: None,
@@ -694,6 +702,7 @@ fn client_context_serializes_when_present_and_is_omitted_when_empty() {
     let (_, _, params) = Command::Send {
         text: "fix this".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: None,
@@ -779,6 +788,7 @@ fn client_context_serializes_when_present_and_is_omitted_when_empty() {
     let (_, _, plain) = Command::Send {
         text: "hi".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: None,
@@ -818,6 +828,7 @@ fn identity_context_serializes_on_send_retry_and_live_listen() {
     let (_, _, send_params) = Command::Send {
         text: "hi".into(),
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: None,
@@ -1408,5 +1419,33 @@ esac
                 }
             }
         }
+    }
+}
+
+#[test]
+fn live_prompt_instructions_and_guide_apply_only_to_wire_request() {
+    for guide in [false, true] {
+        let command = Command::Send {
+            type_context: None,
+            client_context: None,
+            identity_context: None,
+            text: "Next?".into(),
+            images: vec!["screen.jpg".into()],
+            live: Some(LivePrompt {
+                guide,
+                instruction: "Observe the screen".into(),
+            }),
+            inline_images: vec![],
+            media: vec![],
+        };
+        let (_, method, params) = command.request();
+        assert_eq!(method, "send");
+        assert_eq!(params["text"], "Next?\n\nObserve the screen");
+        assert_eq!(
+            params.get("no_tools"),
+            guide.then_some(json!(true)).as_ref()
+        );
+        assert_eq!(params.get("literal"), guide.then_some(json!(true)).as_ref());
+        assert!(matches!(command, Command::Send {text, ..} if text == "Next?"));
     }
 }

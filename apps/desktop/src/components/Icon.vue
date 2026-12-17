@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Stroke icons on a 24-unit grid, drawn as vectors so they look the same with any font.
-const props = defineProps<{ name: keyof typeof PATHS; size?: number }>();
+const props = defineProps<{ name: keyof typeof PATHS; size?: number; filled?: boolean }>();
 </script>
 
 <script lang="ts">
@@ -68,6 +68,7 @@ export const PATHS = {
   book: "M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5a1.5 1.5 0 0 0 1.5-1.5z",
   palette: "M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4.1-4-7.4-9-7.4zM7.5 12h.01M9.5 8h.01M14.5 8h.01",
   bookmark: "M6 4h12v17l-6-4.5L6 21z",
+  star: "M12 3.5l2.7 5.5 6 .9-4.35 4.25 1 6L12 17.3 6.65 20.15l1-6L3.3 9.9l6-.9z",
   identity: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20a8 8 0 0 1 16 0",
   link: "M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07L13 19.07",
 } as const;
@@ -78,7 +79,7 @@ export const PATHS = {
     :width="props.size ?? 16"
     :height="props.size ?? 16"
     viewBox="0 0 24 24"
-    fill="none"
+    :fill="props.filled ? 'currentColor' : 'none'"
     stroke="currentColor"
     stroke-width="2"
     stroke-linecap="round"

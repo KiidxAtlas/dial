@@ -38,6 +38,21 @@ type ReconnectOutcome = (
 
 type EditReply = tauri::async_runtime::Sender<Result<bool, String>>;
 pub type EditReceipt = tauri::async_runtime::Receiver<Result<bool, String>>;
+
+type RegistrationOutcome =
+    Result<Result<serde_json::Value, crate::engine::RpcFailure>, mpsc::RecvTimeoutError>;
+
+/// The engine refused a host tool registration because its actor was busy, so nothing was
+/// registered. An unsupported method, an existing registration or a pending reply is final.
+fn refused_as_busy(outcome: &RegistrationOutcome) -> bool {
+    use crate::engine::RpcFailure;
+    match outcome {
+        Ok(Err(RpcFailure::Coded { code, .. })) => code == "busy",
+        Ok(Err(RpcFailure::Message(message))) => message.starts_with("agent busy"),
+        _ => false,
+    }
+}
+
 pub type NewSessionReply = Sender<Result<String, String>>;
 
 enum NewSessionAttempt {
@@ -448,11 +463,35 @@ impl Tab {
         self.host_tools = Some(reply);
     }
 
-    /// Wait (bounded) for an in-flight host tool registration; its outcome does not matter here.
+    /// Wait (bounded) for an in-flight host tool registration before a prompt. A registration the
+    /// engine refused as busy never applied, so the chat would silently lack Desktop's tools (the
+    /// agent cannot find `identity_manage` and falls back to other routes). The engine is idle
+    /// now that a prompt may be sent, so register once more.
     fn settle_host_tools(&mut self) {
-        if let Some(reply) = self.host_tools.take() {
-            let _ = reply.recv_timeout(std::time::Duration::from_secs(5));
+        self.settle_host_tools_with(|engine| engine.and_then(crate::identities::agent::register));
+    }
+
+    /// [`Tab::settle_host_tools`] with the registration call supplied; returns whether the chat
+    /// ends with its host tools registered or still pending.
+    fn settle_host_tools_with(
+        &mut self,
+        register: impl FnOnce(Option<&Engine>) -> Option<crate::engine::RpcReply>,
+    ) -> bool {
+        let Some(reply) = self.host_tools.take() else {
+            return true;
+        };
+        let wait = std::time::Duration::from_secs(5);
+        if !refused_as_busy(&reply.recv_timeout(wait)) {
+            return true;
         }
+        let retried = register(self.engine.as_ref()).map(|retry| retry.recv_timeout(wait));
+        if retried.as_ref().is_none_or(refused_as_busy) {
+            eprintln!(
+                "dial-desktop: Identity tools are unavailable in this chat: the engine stayed busy"
+            );
+            return false;
+        }
+        true
     }
 
     pub fn submit_prompt(&mut self, command: Command) -> Result<crate::engine::RpcReply, String> {
@@ -813,7 +852,24 @@ impl Tab {
             _ => {}
         }
         let was_running = self.model.conversation.turn_running();
+        // A queued resume refreshes history on success. Don't start paging through
+        // the same project for the temporary session as well.
+        let connecting_to_saved = matches!(update, Update::Connected(_)) && self.opening.is_some();
+        let failed_open = reconnected.as_ref().is_some_and(Result::is_err)
+            && matches!(
+                update,
+                Update::Message(Message::Response { .. }) | Update::RequestFailed { .. }
+            );
         let mut follow = self.model.apply(update);
+        if connecting_to_saved {
+            follow.retain(|command| !matches!(command, Command::ListSessions));
+        } else if failed_open
+            && !follow
+                .iter()
+                .any(|command| matches!(command, Command::ListSessions))
+        {
+            follow.push(Command::ListSessions);
+        }
         if let Some(result) = created
             && let Some(reply) = self.new_session_reply.take()
         {
@@ -1074,36 +1130,40 @@ pub struct SessionNotice {
 
 /// The open tabs; one is on screen.
 pub struct Tabs {
-    tabs: Vec<Tab>,
-    active: usize,
+    mux: dial_client::state::tabs::TabSet<Tab>,
     // The tab id distinguishes repeated retirements of the same journal.
     closing: HashMap<String, (u64, Weak<AtomicBool>)>,
 }
 
 impl Tabs {
     pub fn new(tab: Tab) -> Self {
+        let mut mux = dial_client::state::tabs::TabSet::default();
+        mux.push_active(tab);
         Self {
-            tabs: vec![tab],
-            active: 0,
+            mux,
             closing: HashMap::new(),
         }
     }
 
     pub fn active(&self) -> &Tab {
-        &self.tabs[self.active]
+        self.mux
+            .active_tab()
+            .expect("Desktop always has an active tab")
     }
 
     pub fn active_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
+        let index = self.active_index();
+        &mut self.mux.tabs_mut()[index]
     }
 
     pub fn protects_work(&self) -> bool {
-        self.tabs.iter().any(Tab::protects_work)
+        self.iter().any(Tab::protects_work)
     }
 
     /// Number of sessions that closing this window would interrupt, including background tabs.
     pub(crate) fn active_session_count(&self) -> usize {
-        self.tabs
+        self.mux
+            .tabs()
             .iter()
             .filter(|tab| tab.protects_work() || tab.model.voice.prevents_restart())
             .count()
@@ -1113,7 +1173,7 @@ impl Tabs {
         if self.protects_work() {
             return Err("Wait for running sessions before removing a model.".into());
         }
-        if self.tabs.iter().any(|tab| {
+        if self.iter().any(|tab| {
             tab.model
                 .current_model
                 .as_ref()
@@ -1130,30 +1190,32 @@ impl Tabs {
     }
 
     pub fn active_index(&self) -> usize {
-        self.active
+        self.mux
+            .active_index()
+            .expect("Desktop always has an active tab")
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.tabs.len()
+        self.mux.tabs().len()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter()
+        self.mux.tabs().iter()
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.tabs.iter_mut()
+        self.mux.tabs_mut().iter_mut()
     }
 
     /// Every tab, for shutdown.
     pub fn into_tabs(self) -> Vec<Tab> {
-        self.tabs
+        self.mux.into_tabs()
     }
 
     /// Where opening session `id` goes.
     pub fn route_resume(&self, id: &str) -> Route {
-        match self.tabs.iter().position(|t| t.owns(id)) {
+        match self.mux.session_index(id, Tab::owns) {
             Some(index) => Route::Switch(index),
             None if self
                 .closing
@@ -1194,10 +1256,11 @@ impl Tabs {
 
     /// Why sessions `ids` cannot be deleted from here: another tab is running one of them.
     pub fn delete_refusal(&self, ids: &[String]) -> Option<String> {
-        self.tabs
+        self.mux
+            .tabs()
             .iter()
             .enumerate()
-            .find(|(index, tab)| *index != self.active && ids.iter().any(|id| tab.owns(id)))
+            .find(|(index, tab)| *index != self.active_index() && ids.iter().any(|id| tab.owns(id)))
             .map(|(_, tab)| {
                 format!(
                     "“{}” is still running; open it and stop it before deleting",
@@ -1208,18 +1271,19 @@ impl Tabs {
 
     /// Each engine caches its own sidebar and may still be receiving an older page.
     pub fn sync_deletions(&mut self) {
-        if self.tabs.len() < 2 {
+        if self.mux.tabs().len() < 2 {
             return;
         }
         let deleted: HashSet<_> = self
-            .tabs
+            .mux
+            .tabs()
             .iter()
             .flat_map(|t| t.model.deleted.iter().cloned())
             .collect();
         if deleted.is_empty() {
             return;
         }
-        for tab in &mut self.tabs {
+        for tab in self.mux.tabs_mut() {
             tab.model.sessions.retain(|s| !deleted.contains(&s.id));
             tab.model.deleted.extend(deleted.iter().cloned());
         }
@@ -1227,14 +1291,12 @@ impl Tabs {
 
     /// Show tab `index`.
     pub fn switch(&mut self, index: usize) {
-        if index < self.tabs.len() {
-            if index != self.active {
-                // Switching engines isn't a history refresh. Keep the project list on screen
-                // until the newly visible engine returns a current list_sessions response.
-                self.tabs[index].model.sessions = self.active().model.sessions.clone();
-            }
-            self.active = index;
-            self.tabs[index].alerted = false;
+        if index != self.active_index() && index < self.mux.tabs().len() {
+            // Keep the sidebar until the newly visible engine refreshes its list.
+            self.mux.tabs_mut()[index].model.sessions = self.active().model.sessions.clone();
+        }
+        if let Some(tab) = self.mux.select(index) {
+            tab.alerted = false;
         }
     }
 
@@ -1243,8 +1305,7 @@ impl Tabs {
         if tab.model.sessions.is_empty() {
             tab.model.sessions = self.active().model.sessions.clone();
         }
-        self.tabs.push(tab);
-        self.active = self.tabs.len() - 1;
+        self.mux.push_active(tab);
     }
 
     /// Spawn a fresh worker tab and make it active, optionally resuming `resume` on connect.
@@ -1335,8 +1396,9 @@ impl Tabs {
         preview_notice: &str,
     ) -> Option<String> {
         let mut failure = None;
-        for index in 0..self.tabs.len() {
-            let tab = &mut self.tabs[index];
+        for index in 0..self.mux.tabs().len() {
+            let shown = index == self.active_index();
+            let tab = &mut self.mux.tabs_mut()[index];
             let Some(NewSessionAttempt::NeedsWorker(refusal)) = tab
                 .new_session_attempt
                 .take_if(|attempt| matches!(attempt, NewSessionAttempt::NeedsWorker(_)))
@@ -1344,7 +1406,6 @@ impl Tabs {
                 continue;
             };
             let reply = tab.new_session_reply.take();
-            let shown = index == self.active;
             if !shown && reply.is_none() {
                 continue;
             }
@@ -1414,7 +1475,7 @@ impl Tabs {
         preview_notice: &str,
     ) -> Result<(), String> {
         match self.route_resume(&session_id) {
-            Route::Switch(index) if self.tabs[index].protects_work() => {
+            Route::Switch(index) if self.mux.tabs()[index].protects_work() => {
                 return Err("Wait for that chat to finish before duplicating".into());
             }
             Route::Closing => {
@@ -1477,31 +1538,31 @@ impl Tabs {
         if tab.model.sessions.is_empty() {
             tab.model.sessions = self.active().model.sessions.clone();
         }
-        self.tabs.push(tab);
+        self.mux.push_background(tab);
     }
 
     pub(crate) fn position(&self, predicate: impl FnMut(&Tab) -> bool) -> Option<usize> {
-        self.tabs.iter().position(predicate)
+        self.iter().position(predicate)
     }
 
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Tab> {
-        self.tabs.get_mut(index)
+        self.mux.tabs_mut().get_mut(index)
     }
 
     /// Detach an idle tab after its replacement is on screen (or if it was already in the
     /// background). The caller shuts it down before removing its journal.
     pub(crate) fn detach_background(&mut self, index: usize) -> Tab {
-        assert_ne!(index, self.active);
-        let tab = self.tabs.remove(index);
+        assert_ne!(index, self.active_index());
+        let tab = self
+            .mux
+            .remove(index)
+            .expect("background tab index must exist");
         if let Some(id) = tab.session() {
             let lifetime = tab
                 .engine
                 .as_ref()
                 .map_or_else(|| Arc::downgrade(&tab.lifetime), Engine::lifetime);
             self.closing.insert(id.to_owned(), (tab.id, lifetime));
-        }
-        if index < self.active {
-            self.active -= 1;
         }
         tab
     }
@@ -1523,18 +1584,18 @@ impl Tabs {
         });
         let mut closed = Vec::new();
         let mut index = 0;
-        while index < self.tabs.len() {
-            if index != self.active
-                && !retained.contains(&self.tabs[index].id)
-                && !self.tabs[index].protects_work()
-                && !self.tabs[index].model.voice.playback_pending()
+        while index < self.mux.tabs().len() {
+            if index != self.active_index()
+                && !retained.contains(&self.mux.tabs()[index].id)
+                && !self.mux.tabs()[index].protects_work()
+                && !self.mux.tabs()[index].model.voice.playback_pending()
             {
                 closed.push(self.detach_background(index));
             } else {
                 index += 1;
             }
         }
-        for tab in &mut self.tabs {
+        for tab in self.mux.tabs_mut() {
             for (id, retired) in &released {
                 tab.model.mask_retiring_session(id, *retired);
             }
@@ -1555,8 +1616,9 @@ impl Tabs {
     /// Tabs in `quiet` work for Companion and report there instead.
     pub fn background_news(&mut self, before: &[bool], quiet: &[u64]) -> Vec<String> {
         let mut news = Vec::new();
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            if index == self.active || quiet.contains(&tab.id) {
+        let active = self.active_index();
+        for (index, tab) in self.iter_mut().enumerate() {
+            if index == active || quiet.contains(&tab.id) {
                 continue;
             }
             let title = tab.model.title();
@@ -1587,13 +1649,13 @@ impl Tabs {
 
     /// Each tab's busy state, to pass to [`Tabs::background_news`] after the next updates.
     pub fn busy_states(&self) -> Vec<bool> {
-        self.tabs.iter().map(Tab::busy).collect()
+        self.iter().map(Tab::busy).collect()
     }
 
     /// Native alerts are emitted only for new requests and live-to-idle turns, not on every poll.
     pub fn session_notices(&mut self) -> Vec<SessionNotice> {
         let mut notices = Vec::new();
-        for tab in &mut self.tabs {
+        for tab in self.mux.tabs_mut() {
             let turn_ended = std::mem::take(&mut tab.turn_ended);
             let Some(session_id) = tab.session().map(str::to_owned) else {
                 continue;
@@ -1640,7 +1702,8 @@ impl Tabs {
 
     /// What each open session is doing, by session id.
     pub fn activity(&self) -> HashMap<String, Activity> {
-        self.tabs
+        self.mux
+            .tabs()
             .iter()
             .filter_map(|tab| {
                 let id = tab.session()?;

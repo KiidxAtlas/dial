@@ -11,13 +11,14 @@ export const CONVERSATION_MIN = 540;
 export const SIDEBAR_MIN = 180;
 export const SIDEBAR_MAX = 480;
 const SIDEBAR_DEFAULT = 260;
+const SIDEBAR_COMPACT = 208;
 const SIDEBAR_RESERVE = 20;
 
 /** Whether the sidebar fits beside an open inspector in a window `width` CSS pixels wide, the
  *  inspector showing a wide panel when `wide`. When it does not, the sidebar steps aside while
  *  the inspector is open. */
 export function sidebarFits(width: number, inspectorOpen: boolean, wide = false): boolean {
-  return !inspectorOpen || width >= SIDEBAR_DEFAULT + SIDEBAR_RESERVE + CONVERSATION_MIN + (wide ? WIDE_MIN : MIN_WIDTH);
+  return !inspectorOpen || width >= SIDEBAR_COMPACT + SIDEBAR_RESERVE + CONVERSATION_MIN + (wide ? WIDE_MIN : MIN_WIDTH);
 }
 
 /** Narrow the displayed sidebar without overwriting the user's preferred width. */
@@ -32,11 +33,17 @@ export function clampSidebarWidth(width: number, max = SIDEBAR_MAX): number {
   return Math.round(Math.max(SIDEBAR_MIN, Math.min(max, width)));
 }
 
-export function defaultSidebarWidth(width: number): number {
-  return width < 800 ? 208 : SIDEBAR_DEFAULT;
+/** Give the requested panel its room before growing an automatic sidebar back to full size.
+ *  An explicitly resized sidebar instead keeps its chosen width up to maxSidebarWidth. */
+export function defaultSidebarWidth(width: number, panelWidth = 0): number {
+  if (width < 800) return SIDEBAR_COMPACT;
+  if (!panelWidth) return SIDEBAR_DEFAULT;
+  return Math.max(SIDEBAR_COMPACT, Math.min(SIDEBAR_DEFAULT, width - CONVERSATION_MIN - SIDEBAR_RESERVE - panelWidth));
 }
 
-/** The widest the inspector may get, leaving the conversation (and a shown sidebar) their room. */
-export function maxInspectorWidth(width: number, sidebarWidth = 0): number {
-  return Math.max(MIN_WIDTH, width - CONVERSATION_MIN - (sidebarWidth ? sidebarWidth + SIDEBAR_RESERVE : 0));
+/** Leave room for the conversation and sidebar. A hidden sidebar takes 0, an automatic
+ *  sidebar (null) can give up space down to compact size during an inspector resize. */
+export function maxInspectorWidth(width: number, sidebarWidth: number | null = 0): number {
+  const sidebar = sidebarWidth ?? SIDEBAR_COMPACT;
+  return Math.max(MIN_WIDTH, width - CONVERSATION_MIN - (sidebar ? sidebar + SIDEBAR_RESERVE : 0));
 }

@@ -67,6 +67,10 @@ test("the sidebar lists engine pages only with a project, and only those the eng
   const loaded = ids(navGroups({ project: true, engineIds: new Set(["model", "tools", "engine:Plugins"]) }));
   assert.ok(loaded.includes("model") && loaded.includes("engine:Plugins"));
   assert.ok(!loaded.includes("experimental") && !loaded.includes("keyboard"));
-  const titles = navGroups({ project: true, engineIds: null }).map((g) => g.title);
-  assert.deepEqual(titles, ["General", "Models", "Agent", "Features", "This project", "System"]);
+  const groups = navGroups({ project: true, engineIds: null });
+  assert.deepEqual(groups.map(g => g.title), ["General", "Models", "Agent", "Features", "This project", "System", "Advanced tools"]);
+  assert.ok(groups.find(g => g.id === "project").pages.every(p => !p.noProject));
+  assert.deepEqual(ids(groups).sort(), PAGES.map(p => p.id).sort());
+  const compact = groups.flatMap(g => g.pages.map(p => p.shortLabel ?? p.label));
+  assert.equal(new Set(compact).size, compact.length, "compact navigation labels are unambiguous");
 });

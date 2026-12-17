@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import { engine, showToast } from "./bridge";
+import { rememberRecentModel } from "./modelPreferences";
 import type { ModelInfo, ModelOption, OpenSnapshot } from "./types";
 
 const engineNames: Record<string, string> = {
@@ -74,7 +75,9 @@ export function useConversationModelChoice(active: () => OpenSnapshot | null) {
       const apply = snap.turnRunning || !isCurrentConversationModel(m, snap.model) || m.local || m.provider === 'mlx';
       const pending = apply ? engine.setModel(snap, m.provider, m.modelId, m.roleReadiness !== undefined) : Promise.resolve(true);
       afterDispatch?.();
-      return await pending; // Keep the guard until the original worker confirms or rejects the choice.
+      const ok = await pending; // Keep the guard until the original worker confirms or rejects the choice.
+      if (ok) rememberRecentModel(m);
+      return ok;
     } catch (error) {
       showToast(String(error));
       return false;

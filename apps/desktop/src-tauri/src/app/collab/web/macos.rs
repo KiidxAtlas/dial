@@ -128,5 +128,112 @@ fn resized_frame(
     frame
 }
 
+// The panel is AppKit-owned UI state, never sent to a worker or made an IPC client.
+thread_local! {
+    static MARKER: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSPanel>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn hide_point() {
+    MARKER.with_borrow(|marker| {
+        if let Some(panel) = marker {
+            panel.orderOut(None);
+        }
+    });
+}
+
+pub(super) fn hide_unused(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // A newer marker may have been placed since the pump queued this hide.
+        if handle
+            .state::<super::Widget>()
+            .lock()
+            .marker_until
+            .is_none()
+        {
+            hide_point();
+        }
+    });
+}
+
+fn point_frame(
+    frame: objc2_foundation::NSRect,
+    scale: f64,
+    pixels: (u32, u32),
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<objc2_foundation::NSRect, String> {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let valid = |v: &f64| (0.0..=1000.0).contains(v);
+    let Some((x, y)) = x.filter(valid).zip(y.filter(valid)) else {
+        return Err("Supply both point coordinates from 0 to 1000".into());
+    };
+    let size = frame.size;
+    if pixels.0 == 0
+        || pixels.1 == 0
+        || !scale.is_finite()
+        || scale <= 0.0
+        || (size.width * scale).round() != f64::from(pixels.0)
+        || (size.height * scale).round() != f64::from(pixels.1)
+    {
+        return Err("The main display no longer matches the captured screen".into());
+    }
+    Ok(NSRect::new(
+        NSPoint::new(
+            frame.origin.x + size.width * x / 1000.0 - 20.0,
+            frame.origin.y + size.height * (1.0 - y / 1000.0) - 20.0,
+        ),
+        NSSize::new(40.0, 40.0),
+    ))
+}
+
+pub(super) fn point(pixels: (u32, u32), x: Option<f64>, y: Option<f64>) -> Result<(), String> {
+    use objc2_app_kit::{NSBackingStoreType, NSPanel, NSScreen};
+    let mtm = MainThreadMarker::new().ok_or("Annotations require the main UI thread")?;
+    // screencapture -m targets the menu bar display, not the focused window's screen.
+    let screen = NSScreen::screens(mtm)
+        .firstObject()
+        .ok_or("No main display")?;
+    let frame = point_frame(screen.frame(), screen.backingScaleFactor(), pixels, x, y)?;
+    MARKER.with_borrow_mut(|marker| {
+        let panel = marker.get_or_insert_with(|| {
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                NSPanel::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            panel.setIgnoresMouseEvents(true);
+            panel.setHidesOnDeactivate(false);
+            panel.setOpaque(false);
+            panel.setHasShadow(false);
+            panel.setBackgroundColor(Some(&NSColor::clearColor()));
+            panel.setLevel(NSFloatingWindowLevel + 1);
+            panel.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            panel
+        });
+        let content = panel
+            .contentView()
+            .ok_or("Annotation surface unavailable")?;
+        content.setWantsLayer(true);
+        let layer = content.layer().ok_or("Annotation layer unavailable")?;
+        layer.setCornerRadius(20.0);
+        layer.setBorderWidth(4.0);
+        let color = NSColor::systemOrangeColor().CGColor();
+        // SAFETY: CALayer's setBorderColor: accepts a CGColorRef and returns void.
+        // Keep the color alive through the call; the layer retains its own reference.
+        // The typed setter is gated behind an optional QuartzCore feature.
+        let _: () = unsafe { objc2::msg_send![&*layer, setBorderColor: &*color] };
+        panel.setFrameOrigin(frame.origin);
+        panel.orderFrontRegardless();
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests;

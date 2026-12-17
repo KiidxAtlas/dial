@@ -5,6 +5,7 @@ import { computed, ref, watch } from "vue";
 import type { OpenSnapshot } from "../types";
 import { canUseTaskRecipes, insertTaskRecipe, projectStarters, type ProjectFacts } from "../taskRecipes";
 import { goToSession, recentSession } from "../sessionActions";
+import { draftFor } from "../drafts";
 import { ui } from "../ui";
 import { workspaceGitApi } from "../workspaceGitApi";
 import Icon from "./Icon.vue";
@@ -45,7 +46,7 @@ const rows = computed(() => {
 </script>
 
 <template>
-  <div class="starters">
+  <div class="starters" :class="{ submitting: draftFor(snap).sending }">
     <div class="chips">
       <div v-for="(row, r) in rows" :key="r" class="chip-row">
         <template v-for="(chip, i) in row" :key="'resume' in chip ? 'resume' : chip.recipe.id">
@@ -90,6 +91,8 @@ const rows = computed(() => {
   gap: 18px;
   padding: var(--space-xs) var(--space-xl) var(--space-xl);
 }
+/* Preserve the prompt's position until the conversation appears. */
+.starters.submitting { visibility: hidden; }
 @media (max-height: 520px) {
   .starters {
     padding-bottom: var(--space-sm);
@@ -113,14 +116,14 @@ const rows = computed(() => {
 .chip {
   height: 32px;
   padding: 0 var(--space-md-lg);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--glass-soft);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--border);
   font-size: var(--text-base);
   color: var(--text-muted);
-  animation: rise 360ms var(--ease) both;
+  animation: rise var(--dur-base) var(--ease) both;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease),
@@ -193,7 +196,7 @@ const rows = computed(() => {
   font-size: var(--text-xs);
   color: var(--text-faint);
   text-shadow: var(--hero-shadow);
-  animation: rise 420ms 260ms var(--ease) both;
+  animation: rise var(--dur-base) 120ms var(--ease) both;
 }
 .tips kbd {
   padding: 1px 5px;

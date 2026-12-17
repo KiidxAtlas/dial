@@ -68,3 +68,42 @@ test('a draft choice hands off only to its fresh chat, never to an existing sele
   assert.equal(model.activeIdentityId(root, 'B'), 'reviewer');
   assert.equal(model.activeIdentityId(root, null), null);
 });
+
+test('Identity resource refresh merges untouched fields and respects typing during save', async (t) => {
+  const { shallowRef, nextTick, effectScope } = await import('vue');
+  const { useResourceDrafts } = await loadIdentities(t, {});
+  const id = shallowRef('reviewer');
+  const rows = shallowRef([{ id: 'a', title: 'Example', content: 'Original' }, { id: 'b', title: '', content: '' }]);
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const { drafts, save } = scope.run(() => useResourceDrafts(() => id.value, () => rows.value, ['title', 'content']));
+  drafts.a.title = ' Local ';
+  rows.value = [{ id: 'a', title: 'Remote', content: 'Updated' }];
+  await nextTick();
+  assert.deepEqual(drafts, { a: { title: ' Local ', content: 'Updated' } });
+  const pending = save('a', async values => ({ ...values, title: values.title.trim() }));
+  drafts.a.content = 'Still typing';
+  await pending;
+  assert.deepEqual(drafts.a, { title: 'Local', content: 'Still typing' });
+  id.value = 'writer';
+  await nextTick();
+  assert.deepEqual(drafts.a, { title: 'Remote', content: 'Updated' });
+});
+
+test('Identity imports reject oversized drops before reading and continue after failures', async (t) => {
+  const { identityApi, importIdentityResources } = await loadIdentities(t, {});
+  const attached = [];
+  let refreshes = 0;
+  identityApi.list = async () => { refreshes++; return []; };
+  identityApi.addFile = async (id, path) => {
+    if (path === '/missing.pdf') throw new Error('Not found');
+    attached.push([id, path]);
+  };
+  const message = await importIdentityResources('reviewer', [
+    '/first.pdf', { name: 'huge.pdf', size: 64 * 1024 * 1024 + 1 }, '/missing.pdf', '/last.pdf',
+  ], 'file');
+  assert.match(message, /huge.pdf: .*64 MiB/);
+  assert.match(message, /missing.pdf: .*Not found/);
+  assert.deepEqual(attached, [['reviewer', '/first.pdf'], ['reviewer', '/last.pdf']]);
+  assert.equal(refreshes, 1);
+});

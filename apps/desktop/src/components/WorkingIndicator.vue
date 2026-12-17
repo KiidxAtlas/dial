@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
-import type { CacheState } from "../turnProgress";
+import { formatElapsed, type CacheState } from "../turnProgress";
 
 // `waiting`: the turn is paused on the user (an approval or a question), so it reads as a prompt
 // to act rather than as work in progress, and Esc-to-stop is not offered as the next step.
@@ -33,11 +33,7 @@ watch(() => props.label, () => {
 // Only measured prompt prefill has a denominator. Other phases indicate activity, not completion.
 const measured = computed(() => !props.waiting && props.fraction !== undefined);
 
-const elapsedLabel = computed(() => {
-  if (props.elapsed == null) return '';
-  const s = Math.floor(props.elapsed);
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-});
+const elapsedLabel = computed(() => formatElapsed(props.elapsed));
 </script>
 
 <template>

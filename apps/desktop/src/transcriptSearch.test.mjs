@@ -14,6 +14,24 @@ function setup(t) {
   return { ...state, root, filter, enabled, requests, tick: () => t.mock.timers.runAll() };
 }
 
+test('typing only scans messages after a pause; short queries require explicit submission', async t => {
+  const s = setup(t);
+  s.enabled.value = true;
+  s.filter.value = 'abc';
+  s.filter.value = ' 🐾a ';
+  s.tick();
+  assert.equal(s.requests.length, 0);
+  void s.searchTranscripts();
+  s.requests[0].resolve({ hits: [], has_more: false });
+  await Promise.resolve();
+  void s.searchTranscripts();
+  s.filter.value = 'second';
+  s.filter.value = 'second query';
+  assert.equal(s.results.value, null);
+  s.tick();
+  assert.deepEqual(s.requests.map(r => r.query), ['🐾a', 'second query']);
+});
+
 test("reconnect runs the pending query; stale results or errors cannot cross a project or connection change", async t => {
   const s = setup(t);
   s.tick();

@@ -2,16 +2,17 @@
 
 use super::{Command, Inner, Model, PREVIEW_NOTICE, Shared, Tab, Tabs, launcher};
 use crate::identities::Store;
+use crate::view::EntryView;
 use dial_desktop_companion::mind::{
     Board, Delegation, DelegationNotice, Liveness, MAX_ACTIVE_DELEGATIONS, Mind, SELF_STEPS,
     delegation_speech, notice_reply_speech,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::Manager;
 use tauri::{AppHandle, State, Webview};
 
@@ -258,7 +259,7 @@ pub(super) struct Chat {
     /// The latest reply's requested work that still needs a status line.
     reply_status: Option<ReplyStatus>,
     /// Status lines shown after recent replies in the Companion chat, keyed by raw reply text.
-    shown_status: Vec<(String, Vec<String>)>,
+    shown_status: Arc<ShownStatus>,
     /// Short announcements waiting for the mic and playback to be free.
     unspoken_status: VecDeque<(String, Vec<serde_json::Value>)>,
     /// The check-in a wake-up is already scheduled for.
@@ -296,6 +297,65 @@ enum Work {
 
 const NO_RESEARCH_ROW: &str = "its research record could not be saved";
 const SHOWN_STATUS_LIMIT: usize = 20;
+
+type ShownStatus = Vec<(String, Vec<String>)>;
+type CompanionRow = (Arc<EntryView>, Arc<EntryView>);
+
+/// Mirror EntryViews for the on-screen transcript only. A status can arrive (or be
+/// evicted) after the engine row is final, so row identity alone is not enough.
+#[derive(Default)]
+pub(super) struct CompanionViews {
+    status: std::sync::Weak<ShownStatus>,
+    rows: Vec<Option<CompanionRow>>,
+}
+
+impl CompanionViews {
+    pub(super) fn apply(&mut self, chat: &Chat, entries: &mut [Arc<EntryView>]) {
+        let status = Arc::downgrade(&chat.shown_status);
+        if !self.status.ptr_eq(&status) {
+            self.rows.clear();
+            self.status = status;
+        }
+        self.rows.resize_with(entries.len(), || None);
+        for (entry, slot) in entries.iter_mut().zip(&mut self.rows) {
+            if let Some((source, shown)) = slot
+                && Arc::ptr_eq(source, entry)
+            {
+                *entry = Arc::clone(shown);
+                continue;
+            }
+            let EntryView::Assistant {
+                text,
+                reasoning,
+                streaming,
+                abandoned,
+                speech_queued,
+            } = entry.as_ref()
+            else {
+                *slot = None;
+                continue;
+            };
+            let clean = if *streaming {
+                dial_desktop_companion::mind::visible_partial(text).to_owned()
+            } else if *abandoned {
+                dial_desktop_companion::mind::split_plan(text).0
+            } else {
+                chat.shown_with_status(text, dial_desktop_companion::mind::split_action(text).0)
+            };
+            let source = Arc::clone(entry);
+            if clean != *text {
+                *entry = Arc::new(EntryView::Assistant {
+                    text: clean,
+                    reasoning: reasoning.clone(),
+                    streaming: *streaming,
+                    abandoned: *abandoned,
+                    speech_queued: *speech_queued,
+                });
+            }
+            *slot = Some((source, Arc::clone(entry)));
+        }
+    }
+}
 
 /// A real Dial session Companion spun up for concrete work. Uses the user's normal approvals; it is
 /// reached from the Companion chat's strip, not listed among the user's chats.
@@ -590,6 +650,7 @@ fn text_command(text: String) -> Command {
     Command::Send {
         text,
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: vec![],
         type_context: None,
@@ -845,7 +906,7 @@ impl Chat {
         if tabs.iter().any(|tab| tab.id == self.tab) {
             return; // An initial open/resume is still settling, or already failed.
         }
-        let Some(engine) = (host.spawn)("conversation") else {
+        let Some(engine) = (host.spawn)("resume-conversation") else {
             return;
         };
         let mut tab = Tab::new(Model::starting(), Some(engine));
@@ -964,11 +1025,12 @@ impl Chat {
             }
         }
         let text = fresh.then(|| {
-            self.shown_status.retain(|(raw, _)| *raw != status.raw);
-            self.shown_status
-                .push((status.raw.clone(), status.lines.clone()));
-            let excess = self.shown_status.len().saturating_sub(SHOWN_STATUS_LIMIT);
-            self.shown_status.drain(..excess);
+            // make_mut also dissociates CompanionViews' weak reference on a change.
+            let shown = Arc::make_mut(&mut self.shown_status);
+            shown.retain(|(raw, _)| *raw != status.raw);
+            shown.push((status.raw.clone(), status.lines.clone()));
+            let excess = shown.len().saturating_sub(SHOWN_STATUS_LIMIT);
+            shown.drain(..excess);
             with_status(status.visible.clone(), &status.lines)
         });
         if !status.work.is_empty() {
@@ -2252,7 +2314,7 @@ fn home_of(shared: &Shared) -> Option<&Path> {
 
 fn binding_path(dir: &Path, root: &str) -> PathBuf {
     dir.join("collab-chats")
-        .join(format!("{:x}.json", Sha256::digest(root.as_bytes())))
+        .join(format!("{}.json", dial_core::sha256_hex(root.as_bytes())))
 }
 
 fn owned_path(binding: &Path) -> PathBuf {
@@ -3058,11 +3120,16 @@ fn reset(
     })
 }
 
+fn check_prompt(model: &Model, prompt: &Command) -> Result<(), String> {
+    model.check_guide(matches!(prompt, Command::Send { live: Some(live), .. } if live.guide))
+}
+
 fn send_prompt(
     app: &AppHandle,
     root: &str,
     text: String,
     images: Vec<String>,
+    live: Option<crate::engine::LivePrompt>,
     owner: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let text = text.trim().to_owned();
@@ -3073,6 +3140,7 @@ fn send_prompt(
     let command = Command::Send {
         text,
         images,
+        live,
         inline_images: vec![],
         media: vec![],
         type_context: None,
@@ -3720,6 +3788,7 @@ fn route_locked(
                 {
                     return Err("Stop voice mode before sending a typed message".into());
                 }
+                check_prompt(&tab.model, &prompt)?;
                 if tab.model.client_context_supported
                     && let Command::Send { client_context, .. } = &mut prompt
                     && let Some(browser) = browser
@@ -3773,7 +3842,12 @@ fn route_locked(
         {
             return Err("Companion chat just finished. Try again in a moment.".into());
         }
-        let Some(engine) = shared.spawn_companion(Path::new(root), "conversation") else {
+        let kind = if chat.session.is_some() {
+            "resume-conversation"
+        } else {
+            "conversation"
+        };
+        let Some(engine) = shared.spawn_companion(Path::new(root), kind) else {
             chat.creation = None;
             return Err(PREVIEW_NOTICE.into());
         };
@@ -3921,9 +3995,6 @@ impl Chat {
         let pending_delegation = self.has_delegation_follow_up();
         let can_publish = pending_delegation && host.allow_work && !self.held();
         let can_wake = deliver_notices && can_publish;
-        if can_wake && self.pending.is_none() && self.delegation_wake.is_none() {
-            self.reopen_for_delegation(tabs, host);
-        }
         let collab_on_screen = self.session.is_some() && self.matches(tabs.active());
         let notice_at = can_publish
             .then(|| self.mind()?.delegation_notice_at().ok().flatten())
@@ -3934,6 +4005,29 @@ impl Chat {
         {
             self.wake_for_delegation_notice = Some(at);
             (host.wake_at)(at);
+        }
+        // A retired conversation is only needed for speech. Don't keep starting and
+        // retiring engines while a notice is throttled or another mic is busy.
+        let wants_speech = can_wake && notice_due && self.voice.speak_replies;
+        // Actionable requests can still queue a short local readout during capture.
+        let actionable = |chat: &mut Self| {
+            chat.mind()
+                .and_then(|mind| mind.unreported_delegations().ok())
+                .is_some_and(|updates| {
+                    !updates.is_empty()
+                        && updates.iter().all(|item| {
+                            matches!(item.state.as_str(), "needs_approval" | "needs_answer")
+                        })
+                })
+        };
+        if wants_speech
+            && self.pending.is_none()
+            && self.delegation_wake.is_none()
+            && ((!self.speech.retains_tab()
+                && tabs.iter().all(|tab| tab.model.voice.idle_for_notice()))
+                || actionable(self))
+        {
+            self.reopen_for_delegation(tabs, host);
         }
         // Parked projects persist their own text. Only the foreground project may present
         // a delegation update through the widget or open a conversation to speak it.
@@ -4060,16 +4154,7 @@ impl Chat {
                     });
                 // Keep terminal notices out of the middle of speech. An actionable request can
                 // be shown immediately; its short local read-out still waits for silence.
-                let actionable = capture_busy
-                    && self
-                        .mind()
-                        .and_then(|mind| mind.unreported_delegations().ok())
-                        .is_some_and(|updates| {
-                            updates.iter().all(|item| {
-                                matches!(item.state.as_str(), "needs_approval" | "needs_answer")
-                            })
-                        });
-                if opening || closing || (capture_busy && !actionable) {
+                if opening || (closing && wants_speech) || (capture_busy && !actionable(self)) {
                     // Take the update once the conversation has settled. In voice mode that is
                     // once nothing is heard, queued or read aloud; the microphone stays open.
                 } else if let Some(mut notice) = self.take_delegation_follow_up() {
@@ -4279,6 +4364,22 @@ impl Chat {
         }
     }
 
+    /// RPC no_tools covers the model, not Companion's own delegation parser.
+    /// Require a known ordinary request for the *same* turn, even when a later
+    /// prompt is already queued or the transcript was replaced during recovery.
+    fn record_observed_reply(&mut self, model: &Model, reply: String) -> String {
+        if self
+            .last_reply
+            .as_ref()
+            .is_some_and(|(index, _)| model.permits_companion_action(*index))
+        {
+            self.record_reply(reply)
+        } else {
+            self.reply_status = None;
+            dial_desktop_companion::mind::split_action(&reply).0
+        }
+    }
+
     fn observe_reply(&mut self, tabs: &mut Tabs, host: &Host) -> Result<Option<String>, String> {
         let live_summary = self.live_sessions_summary(tabs);
         let index = tabs
@@ -4374,7 +4475,7 @@ impl Chat {
                     .as_ref()
                     .is_some_and(|(index, _)| *index < start)
             {
-                self.record_reply(reply);
+                self.record_observed_reply(&tab.model, reply);
             }
             if !self.notice_current(&notice.facts) {
                 // The durable history already contains this transition. A later turn
@@ -4408,7 +4509,7 @@ impl Chat {
         let reply = if restored {
             None
         } else {
-            reply.map(|reply| self.record_reply(reply))
+            reply.map(|reply| self.record_observed_reply(&tab.model, reply))
         };
         if std::mem::take(&mut self.delegation_plan_recorded) {
             let ts = now();
@@ -4419,6 +4520,8 @@ impl Chat {
             return Ok(reply);
         }
         if let Some(mut prompt) = self.pending.take() {
+            // A queued send may have preceded the actual worker's handshake.
+            check_prompt(&tab.model, &prompt)?;
             if !tab.model.client_context_supported
                 && let Command::Send { client_context, .. } = &mut prompt
             {
@@ -5378,6 +5481,91 @@ done
         );
     }
 
+    fn finish_send(model: &mut Model, command: super::Command, reply: &str) {
+        use crate::engine::Update;
+        let id = dial_client::Event {
+            kind: "request".into(),
+            body: json!({"request_id": 1}),
+        }
+        .request_id()
+        .unwrap();
+        model.apply(Update::Requested { command, id });
+        model.apply(Update::Message(dial_client::Message::Response {
+            id,
+            method: "send".into(),
+            result: Ok(json!({"text":reply})),
+        }));
+    }
+
+    #[test]
+    fn guide_requires_support_and_never_executes_companion_envelopes() {
+        let reply = "Look here.\n```collab\n{\"action\":\"delegate\",\"delegate\":[{\"goal\":\"Fix login\",\"prompt\":\"Fix login\"}]}\n```";
+        for guide in [true, false] {
+            let mut model = Model::starting();
+            let mut command = super::text_command("Next?".into());
+            let super::Command::Send { live, .. } = &mut command else {
+                unreachable!()
+            };
+            *live = Some(crate::engine::LivePrompt {
+                guide,
+                instruction: "Explain".into(),
+            });
+            assert_eq!(super::check_prompt(&model, &command).is_err(), guide);
+            model.send_no_tools_supported = true;
+            super::check_prompt(&model, &command).unwrap();
+            finish_send(&mut model, command, reply);
+            let mut chat = Chat::default();
+            let answer = chat.take_reply(model.conversation.entries()).unwrap();
+            assert_eq!(chat.record_observed_reply(&model, answer), "Look here.");
+            assert_eq!(chat.delegation_plan_recorded, !guide);
+        }
+        let model = preview_model(&[json!({"role":"assistant", "content":reply})]);
+        let mut chat = Chat::default();
+        let answer = chat.take_reply(model.conversation.entries()).unwrap();
+        assert_eq!(chat.record_observed_reply(&model, answer), "Look here.");
+        assert!(!chat.delegation_plan_recorded);
+    }
+
+    #[test]
+    fn companion_snapshot_reuses_clean_rows_until_status_or_reply_changes() {
+        use super::super::{Preview, Source, project_tests::test_shared, snapshot_of};
+        use crate::view::EntryView;
+        use std::path::Path;
+        use std::sync::Arc;
+
+        let shared = test_shared(Source::Preview(Preview::Empty));
+        let root = "/projects/first";
+        shared.open(Path::new(root)).unwrap();
+        let mut inner = shared.lock();
+        let raw = "Hello.\n```collab\n{\"action\":\"answer\"}\n```";
+        let load = |inner: &mut super::Inner, reply: &str| {
+            inner
+                .sessions
+                .tabs_mut()
+                .active_mut()
+                .model
+                .conversation
+                .load_history(
+                    Some("companion"),
+                    &[json!({"role":"assistant", "content":reply})],
+                );
+        };
+        load(&mut inner, raw);
+        inner.collab_chats.get_mut(root).unwrap().session = Some("companion".into());
+        let row = |inner: &mut super::Inner, expected: &str| {
+            let row = snapshot_of(inner).entries.remove(0);
+            assert!(matches!(row.as_ref(), EntryView::Assistant { text, .. } if text == expected));
+            row
+        };
+        let first = row(&mut inner, "Hello.");
+        assert!(Arc::ptr_eq(&first, &row(&mut inner, "Hello.")));
+        Arc::make_mut(&mut inner.collab_chats.get_mut(root).unwrap().shown_status)
+            .push((raw.into(), vec!["Started".into()]));
+        row(&mut inner, "Hello.\n\nStarted");
+        load(&mut inner, "Another reply");
+        row(&mut inner, "Another reply");
+    }
+
     #[test]
     fn parked_collab_records_a_reply_and_republishes_status_without_replaying_it() {
         use super::super::{Preview, Source, project_tests::test_shared};
@@ -5408,9 +5596,11 @@ done
                 model_id: "fixture".into(),
                 ..Default::default()
             });
-            tab.model.conversation.load_history(Some("collab"), &[json!({
-                "role":"assistant", "content":"I found a lead.\n```collab\n{\"action\":\"answer\",\"leads\":[{\"title\":\"Parked lead\",\"why\":\"Relevant\"}]}\n```",
-            })]);
+            finish_send(
+                &mut tab.model,
+                super::text_command("Find a lead".into()),
+                "I found a lead.\n```collab\n{\"action\":\"answer\",\"leads\":[{\"title\":\"Parked lead\",\"why\":\"Relevant\"}]}\n```",
+            );
             let chat = inner.collab_chats.get_mut(root).unwrap();
             chat.session = Some("collab".into());
             chat.binding = Some(dir.path().join("binding.json"));

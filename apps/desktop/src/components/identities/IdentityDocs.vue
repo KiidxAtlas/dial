@@ -3,7 +3,7 @@
 // the editor's header opens it.
 import { ref, watch } from "vue";
 import { showToast } from "../../bridge";
-import { formatBytes, identityApi, loadIdentity, refreshIdentities, type IdentityDocFull } from "../../identities";
+import { formatBytes, confirmResourceRemoval, useResourceDrafts, importIdentityResources, identityApi, loadIdentity, refreshIdentities, type IdentityDocFull } from "../../identities";
 import { leftGroup } from "./leftGroup";
 import Icon from "../Icon.vue";
 
@@ -20,17 +20,7 @@ const newDocTopic = ref("");
 const newDocContent = ref("");
 const addingDoc = ref(false);
 const expandedDocId = ref<string | null>(null);
-const docDrafts = ref<Record<string, { title: string; topic: string; content: string }>>({});
-
-watch(
-  () => props.docs,
-  (docs) => {
-    const next: Record<string, { title: string; topic: string; content: string }> = {};
-    for (const d of docs) next[d.id] = { title: d.title, topic: d.topic, content: d.content };
-    docDrafts.value = next;
-  },
-  { immediate: true },
-);
+const { drafts: docDrafts, save: saveDraft } = useResourceDrafts(() => props.id, () => props.docs, ["title", "topic", "content"]);
 
 async function addDoc() {
   const title = newDocTitle.value.trim();
@@ -53,20 +43,17 @@ async function addDoc() {
   }
 }
 
+const importingDocs = ref(false);
 async function importDocs() {
+  if (importingDocs.value) return;
+  importingDocs.value = true;
   try {
-    const picked = await identityApi.pickDocFiles();
-    if (!picked.length) return;
-    let count = 0;
-    for (const path of picked) {
-      await identityApi.importDoc(props.id, path);
-      count++;
-    }
-    await loadIdentity(props.id);
-    await refreshIdentities();
-    showToast(`Imported ${count} ${count === 1 ? "doc" : "docs"}`);
+    const message = await importIdentityResources(props.id, await identityApi.pickDocFiles(), "doc");
+    if (message) showToast(message);
   } catch (error) {
     showToast(String(error));
+  } finally {
+    importingDocs.value = false;
   }
 }
 
@@ -82,20 +69,16 @@ async function toggleDocEnabled(doc: IdentityDocFull) {
 const savingDocId = ref<string | null>(null);
 
 function docChanged(doc: IdentityDocFull): boolean {
-  const draft = docDrafts.value[doc.id];
+  const draft = docDrafts[doc.id];
   return !!draft && (draft.title !== doc.title || draft.topic !== doc.topic || draft.content !== doc.content);
 }
 
 async function saveDoc(doc: IdentityDocFull) {
-  const draft = docDrafts.value[doc.id];
+  const draft = docDrafts[doc.id];
   if (!draft || savingDocId.value === doc.id) return;
   savingDocId.value = doc.id;
   try {
-    await identityApi.updateDoc(props.id, doc.id, {
-      title: draft.title,
-      topic: draft.topic,
-      content: draft.content,
-    });
+    await saveDraft(doc.id, values => identityApi.updateDoc(props.id, doc.id, values));
     await loadIdentity(props.id);
     showToast("Documentation saved");
   } catch (error) {
@@ -110,10 +93,12 @@ function saveDocOnLeave(event: FocusEvent, doc: IdentityDocFull) {
 }
 
 async function removeDoc(doc: IdentityDocFull) {
+  const id = props.id;
+  if (!await confirmResourceRemoval("doc", doc.title) || id !== props.id) return;
   try {
-    await identityApi.removeDoc(props.id, doc.id);
+    await identityApi.removeDoc(id, doc.id);
     if (expandedDocId.value === doc.id) expandedDocId.value = null;
-    await loadIdentity(props.id);
+    await loadIdentity(id);
     await refreshIdentities();
   } catch (error) {
     showToast(String(error));
@@ -137,7 +122,7 @@ watch(() => props.id, () => (expandedDocId.value = null));
         <span>Add framework notes, architecture overviews, API docs, or conventions so this Identity is well-versed on your stack.</span>
       </div>
       <div class="pane-actions">
-        <button type="button" class="btn btn-secondary" @click="importDocs">
+        <button type="button" class="btn btn-secondary" :disabled="importingDocs" @click="importDocs">
           <Icon name="file" :size="13" /> Import .md…
         </button>
         <button type="button" class="btn btn-primary" @mousedown.prevent @click="showNewDoc = !showNewDoc">

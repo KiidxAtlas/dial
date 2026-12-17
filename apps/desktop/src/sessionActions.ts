@@ -1,31 +1,41 @@
 // What can be done to a session, shared by its sidebar menu, the title bar menu and the palette.
 
-import { engine, files, folders, hiddenSessions, lastSubmission, showToast, snapshot } from './bridge';
+import { engine, files, folders, hiddenSessions, lastSubmission, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
 import { engineCall, engineTooOld, goal, goalAction, readable } from './engineTools';
-import { beginSend, draftFor, hasDraft } from './drafts';
+import { beginSend, draftFor, draftIndexReady, hasDraft } from './drafts';
 import { draftReady, lastPrompt, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
 import type { OpenSnapshot, Session } from "./types";
 import { focusComposer, ui, type MenuItem } from "./ui";
 import { dismissType, isTypeSession, typeIdFor, typeState } from "./savedTypes";
-import { watch } from "vue";
+import { ref, watch } from "vue";
 import { undoFollowUp } from "./undoReport";
 import { ask } from "./confirmation";
 import { chatFolders, fileChats, nameChatFolder, type ChatFolder } from './chatFolders';
-import { hasQueuedFollowUp } from './queue';
+import { hasQueuedFollowUp, queueIndexReady } from './queue';
 import { selectIdentityForNewSession } from './identities';
+import { historyPage } from './sidebarView';
 
 /** Start editing the name of session `id` in `place`. */
 export function startRename(id: string, place: "sidebar" | "title") {
   ui.renaming = { id, place };
 }
 
-/** Save the edited name; an unchanged or empty one just closes the editor. */
-export function finishRename(id: string, before: string, after: string) {
-  // Enter and Esc close the editor first; the blur that follows must not save again.
-  if (ui.renaming?.id !== id) return;
-  ui.renaming = null;
-  const title = after.trim();
-  if (title && title !== before) engine.renameSession(id, title);
+/** Take the original title once, not from the live row on every snapshot or blur. */
+export function useSessionRename(place: 'sidebar' | 'title', row: (id: string) => Session | undefined | null) {
+  const renameDraft = ref('');
+  let before = '';
+  watch(() => ui.renaming, edit => {
+    if (edit?.place === place) renameDraft.value = before = row(edit.id)?.title ?? '';
+  }, { immediate: true });
+
+  function finishRename(id: string) {
+    // Enter and Esc close the editor first; the blur that follows must not save again.
+    if (ui.renaming?.id !== id || ui.renaming.place !== place) return;
+    ui.renaming = null;
+    const title = renameDraft.value.trim();
+    if (title && title !== before) engine.renameSession(id, title);
+  }
+  return { renameDraft, finishRename };
 }
 
 /** The session on screen as its sidebar row, when it has one. */
@@ -35,14 +45,34 @@ export function openSession(snap: OpenSnapshot): Session | null {
 
 type SidebarSnapshot = Pick<OpenSnapshot, 'sessions' | 'workspace' | 'collabSessionId' | 'collabSessions'>;
 
-export function listedSession(s: Session, snap: SidebarSnapshot): boolean {
+function ordinarySession(s: Session, snap: SidebarSnapshot): boolean {
   if (s.id === snap.collabSessionId) return false; // It has its own permanent sidebar row.
   // Companion's research and delegated work stays inside the Companion chat.
   if (snap.collabSessions?.includes(s.id)) return false;
   // Deleted with Undo still offered: gone from the list (and ⌘1–9) until Undo brings it back.
   if (hiddenSessions.has(s.id)) return false;
-  if (isTypeSession(s.id) || (s.selected && typeState.pending)) return false;
-  return !s.empty || s.running || s.waiting || s.pinned || s.selected || hasDraft(snap.workspace.root, s.id);
+  return !isTypeSession(s.id) && !(s.selected && typeState.pending);
+}
+
+function dormant(s: Session, root: string): boolean {
+  return s.empty === true && !s.running && !s.waiting && !s.pinned && !s.selected &&
+    (!s.activity || s.activity === 'idle') && !hasDraft(root, s.id) && !hasQueuedFollowUp(root, s.id) &&
+    !wasRestored(root, s.id);
+}
+
+/** Wait for both local indexes before moving anything. An unavailable store is not evidence of emptiness. */
+export function useEmptyChatCleanup(current: () => SidebarSnapshot) {
+  return watch(() => {
+    const snap = current(), root = snap.workspace.root;
+    const filed = new Set(chatFolders(root).flatMap(folder => folder.sessions));
+    const ids = snap.sessions.filter(s => s.empty && ordinarySession(s, snap) && !omitFromRecents(s) &&
+      !filed.has(s.id) && s.id !== ui.renaming?.id && s.id !== ui.opening?.id && dormant(s, root)).map(s => s.id);
+    return { root, ids: draftIndexReady.value && queueIndexReady.value ? ids : [] };
+  }, ({ root, ids }) => trashEmptySessions(root, ids), { immediate: true });
+}
+
+export function listedSession(s: Session, snap: SidebarSnapshot): boolean {
+  return ordinarySession(s, snap) && !dormant(s, snap.workspace.root);
 }
 
 /** External sessions are attachable by explicit search, not suggestions to continue. */
@@ -93,14 +123,32 @@ export function sessionStatus(s: Session, snap: Pick<OpenSnapshot, 'approvals' |
  */
 type SessionGroup = { name: string; sessions: Session[]; folder?: ChatFolder; activity?: { working: number; waiting: number } };
 
+// Shared with keyboard navigation, scoped to one project and never persisted.
+export const historySize = 30;
+export const historyLimit = ref(historySize);
+export const historyFilter = ref('');
+
+/** Keep the sidebar, number shortcuts and next/previous on the same visible rows. */
+export function visibleHistory(snap: SidebarSnapshot) {
+  const root = snap.workspace.root, filter = historyFilter.value;
+  const matches = (s: Session) => filter === 'Pinned' ? s.pinned : filter === 'Active' ? s.running || s.waiting : ageGroup(s.meta ?? '') === filter;
+  const groups = sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter);
+  return historyPage(groups, historyLimit.value, s => hasDraft(root, s.id) || hasQueuedFollowUp(root, s.id) ||
+    (ui.opening?.root === root && s.id === ui.opening.id) || s.id === ui.renaming?.id);
+}
+
 export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollapsed = false): SessionGroup[] {
   const f = filter.trim().toLowerCase();
-  const matching = snap.sessions.filter((s) => listedSession(s, snap) && (!f || s.title.toLowerCase().includes(f)));
-  const busy = stableBusyOrder(snap.sessions.filter((s) => listedSession(s, snap) && (s.running || s.waiting)));
-  const ordered = [...busy.filter(s => s.waiting), ...busy.filter(s => !s.waiting), ...matching.filter(s => !s.running && !s.waiting)];
-  const visible = new Set(matching);
+  const ordinary = snap.sessions.filter(s => ordinarySession(s, snap));
   const folders = chatFolders(snap.workspace.root);
   const filed = new Set(folders.flatMap(folder => folder.sessions));
+  const matching = ordinary.filter(s => {
+    if (!filed.has(s.id) && dormant(s, snap.workspace.root) && !(f && omitFromRecents(s))) return false;
+    return !f || s.title.toLowerCase().includes(f);
+  });
+  const busy = stableBusyOrder(ordinary.filter(s => s.running || s.waiting));
+  const ordered = [...busy.filter(s => s.waiting), ...busy.filter(s => !s.waiting), ...matching.filter(s => !s.running && !s.waiting)];
+  const visible = new Set(matching);
   const idle = matching.filter(s => !filed.has(s.id) && !s.pinned && !s.running && !s.waiting);
   const folderGroups = folders.flatMap(folder => {
     const ids = new Set(folder.sessions);
@@ -128,10 +176,10 @@ export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollaps
     : ["Today", "Yesterday", "This week", "Older"].map((name) => ({ name, sessions: byAge.get(name) ?? [] }));
   const unfiledBusy = busy.filter(s => visible.has(s) && !filed.has(s.id));
   return [
+    ...folderGroups,
     { name: "Needs you", sessions: unfiledBusy.filter((s) => s.waiting) },
     { name: "Working", sessions: unfiledBusy.filter((s) => !s.waiting) },
     { name: "Pinned", sessions: matching.filter((s) => !filed.has(s.id) && s.pinned && !s.running && !s.waiting) },
-    ...folderGroups,
     ...aged,
     { name: "New chat", sessions: blank ? [blank] : [] },
   ].filter((g) => 'folder' in g || g.sessions.length);
@@ -155,7 +203,7 @@ function stableBusyOrder(busy: Session[]): Session[] {
 
 /** The sidebar's sessions top to bottom: what ⌘1–9 and next/previous session step through. */
 export function sessionOrder(snap: OpenSnapshot): Session[] {
-  return sessionGroups(snap, ui.sessionFilter).flatMap((g) => g.sessions);
+  return visibleHistory(snap).visible.flatMap(g => g.sessions);
 }
 
 /** Open `session` from the keyboard or a list. */

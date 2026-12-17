@@ -2,7 +2,7 @@
 // internalized site links, and stack/project documentation.
 // Mirrors `src-tauri/src/identities.rs`; Rust owns disk storage and validates every value.
 
-import { reactive } from "vue";
+import { reactive, shallowReactive, watch } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -261,6 +261,91 @@ export async function recordIdentityTurn(root: string, sessionId: string | null,
 /** The recorded Identity turns of a session, oldest first. */
 export function identityTurnsFor(root: string, sessionId: string | null): IdentityTurn[] {
   return identities.turns[sessionId ? sessionKey(root, sessionId) : `${root}\0`] ?? [];
+}
+
+/** A refresh may be caused by another resource, or arrive while a save is in flight.
+ * Only replace fields that still match the last snapshot, scoped to this Identity. */
+export function useResourceDrafts<K extends string>(
+  owner: () => string,
+  items: () => ({ id: string } & Record<K, string>)[],
+  fields: K[],
+) {
+  const drafts = shallowReactive<Record<string, Record<K, string>>>({});
+  watch([owner, items], ([id, rows], [previousId, previous]) => {
+    const baseline = new Map(previousId === id ? previous?.map(row => [row.id, row]) : []);
+    const present = new Set(rows.map(row => row.id));
+    for (const key of Object.keys(drafts)) if (!present.has(key)) delete drafts[key];
+    for (const row of rows) {
+      const before = baseline.get(row.id);
+      if (!before) drafts[row.id] = shallowReactive({} as Record<K, string>);
+      const draft = drafts[row.id];
+      for (const field of fields) {
+        if (!before || draft[field] === before[field]) draft[field] = row[field];
+      }
+    }
+  }, { immediate: true });
+
+  // Adopt native trimming and length limits without losing typing during the request.
+  async function save(key: string, update: (values: Record<K, string>) => Promise<Record<K, string>>) {
+    const draft = drafts[key];
+    const submitted = { ...draft };
+    const saved = await update(submitted);
+    for (const field of fields) {
+      if (draft[field] === submitted[field]) draft[field] = saved[field];
+    }
+  }
+  return { drafts, save };
+}
+
+export function confirmResourceRemoval(kind: "file" | "link" | "doc" | "action", label: string) {
+  return ask(`Remove “${label}” from this Identity? This cannot be undone.`, {
+    title: `Remove ${kind}?`, okLabel: "Remove", kind: "warning",
+  });
+}
+
+// Match MAX_FILE_BYTES in identities.rs before allocating a data URL or sending it over IPC.
+function readIdentityFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (file.size > 64 * 1024 * 1024) throw new Error("Files are limited to 64 MiB each");
+    const reader = new FileReader();
+    reader.onload = () => {
+      const str = String(reader.result ?? "");
+      resolve(str.slice(str.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
+    reader.onabort = () => reject(new Error("File read cancelled"));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Native sends identities-changed per item. Defer those reloads until the batch settles.
+const importing = new Map<string, number>();
+export async function importIdentityResources(id: string, files: (string | File)[], kind: "file" | "doc") {
+  if (!files.length) return;
+  importing.set(id, (importing.get(id) ?? 0) + 1);
+  const failures: string[] = [];
+  try {
+    for (const file of files) {
+      try {
+        if (typeof file !== "string") await identityApi.addFileData(id, file.name, await readIdentityFile(file));
+        else if (kind === "file") await identityApi.addFile(id, file);
+        else await identityApi.importDoc(id, file);
+      } catch (error) {
+        const name = typeof file === "string" ? file.split(/[\\/]/).pop() : file.name;
+        failures.push(`${name}: ${error}`);
+      }
+    }
+  } finally {
+    const pending = (importing.get(id) ?? 1) - 1;
+    if (pending) importing.set(id, pending);
+    else {
+      importing.delete(id);
+      await Promise.all([refreshIdentities(), ui.identityEditorId === id && loadIdentity(id)]);
+    }
+  }
+  const added = files.length - failures.length;
+  const summary = `${kind === "file" ? "Attached" : "Imported"} ${added} ${kind}${added === 1 ? "" : "s"}`;
+  return failures.length ? `${summary}; ${failures.length} failed. ${failures.join("; ")}` : summary;
 }
 
 export const identityApi = {
@@ -576,6 +661,7 @@ export function initIdentities() {
       await emit(payload.reply, confirmed);
     }, { target: { kind: 'Webview', label: 'main' } });
     void listen<string | null>("identities-changed", ({ payload }) => {
+      if (payload && importing.has(payload)) return;
       if (!payload) {
         for (const [root, id] of Object.entries(identities.draftByRoot)) {
           if (id) void refreshIdentities().then(() => {

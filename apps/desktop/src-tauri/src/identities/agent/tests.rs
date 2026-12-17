@@ -83,11 +83,19 @@ fn unlocked_operations_attribute_changes_and_protect_other_chats() {
     let store = Store::new(Some(dir.path().to_owned()));
     assert!(!store.preferences(None).unwrap().agent_locked);
     manage(&store, json!({"action":"create","name":"Reviewer"})).unwrap();
+    store
+        .select("/other", "chat-a", Some("reviewer".into()), false)
+        .unwrap();
     manage(
         &store,
         json!({"action":"update","id":"reviewer","patch":{"agentsMd":"Check tests."}}),
     )
     .unwrap();
+    assert_eq!(store.get("reviewer").unwrap().agents_md, "Check tests.");
+    assert_eq!(
+        store.selected_identity("/other", "chat-a").unwrap(),
+        Some(Some("reviewer".into()))
+    );
     let file = manage(
         &store,
         json!({"action":"add_file","id":"reviewer","name":"notes.txt","content":"notes"}),
@@ -139,28 +147,6 @@ fn unlocked_operations_attribute_changes_and_protect_other_chats() {
         json!({"action":"remove_doc","id":"reviewer","doc_id":doc}),
     )
     .unwrap();
-    store
-        .select("/other", "chat-a", Some("reviewer".into()), false)
-        .unwrap();
-    assert!(
-        manage(
-            &store,
-            json!({"action":"update","id":"reviewer","patch":{"name":"Blocked"}})
-        )
-        .unwrap_err()
-        .contains("another chat")
-    );
-    assert!(
-        call(
-            &store,
-            "/workspace",
-            "chat-a",
-            DELETE_TOOL,
-            json!({"id":"reviewer"})
-        )
-        .unwrap_err()
-        .contains("another chat")
-    );
     assert!(
         manage(
             &store,
@@ -185,6 +171,9 @@ fn unlocked_operations_attribute_changes_and_protect_other_chats() {
     );
     assert!(prefs.selections["/workspace\0chat-a"].changed_by_agent);
     assert!(!prefs.selections["/other\0chat-a"].changed_by_agent);
+    store
+        .select("/other", "chat-b", Some(copy.clone()), false)
+        .unwrap();
     assert!(
         call(
             &store,
@@ -199,6 +188,14 @@ fn unlocked_operations_attribute_changes_and_protect_other_chats() {
     assert_eq!(
         store.selected_identity("/workspace", "chat-a").unwrap(),
         Some(None)
+    );
+    assert!(store.get(&copy).is_err());
+    let prefs = store.preferences(None).unwrap();
+    assert_eq!(prefs.selections["/other\0chat-b"].id, None);
+    assert!(prefs.selections["/other\0chat-b"].changed_by_agent);
+    assert_eq!(
+        prefs.selections["/other\0chat-a"].id.as_deref(),
+        Some("reviewer")
     );
     manage(&store, json!({"action":"use_default"})).unwrap();
     store.set_agent_locked(true).unwrap();

@@ -31,6 +31,37 @@ export function phaseOf(tool: Pick<ToolEntry, "activity">): string {
   return PHASE[tool.activity];
 }
 
+/** Some engine cards fall back to a serialized (sometimes clipped) argument list.
+ * Keep that evidence in the disclosure, never as a live announcement. */
+export function structuredSummary(text: string): boolean {
+  const payload = text.trimStart().replace(/^[\w.:-]+\s+/, '');
+  if (payload.startsWith('[')) return /^\[\s*(?:["{\[\]]|(?:-?\d+(?:\.\d+)?|true|false|null)\s*[,\]]|$)/.test(payload);
+  return /^\{\s*(?:"|\}|$)/.test(payload);
+}
+
+export function toolTarget(tool: ToolEntry): string {
+  const target = tool.target.trim();
+  if (!structuredSummary(target)) return target;
+  if (target.length <= 4096) {
+    try {
+      const args = JSON.parse(target.slice(target.search(/\{|\[/)));
+      for (const field of ['command', 'query', 'pattern', 'path', 'url', 'name', 'action']) {
+        const value = args[field];
+        if (typeof value === 'string' && value.trim() && !structuredSummary(value)) return value.trim();
+      }
+      if (Array.isArray(args.paths) && args.paths.length) return plural(args.paths.length, 'path');
+    } catch { /* A clipped summary isn't necessarily complete JSON. */ }
+  }
+  return tool.changedPaths.join(', ');
+}
+
+export function liveActivity(tool: ToolEntry): string {
+  const phase = tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
+  const target = toolTarget(tool).replace(/\s+/g, ' ');
+  if (!target || target === tool.label) return `${phase}…`;
+  return `${phase} · ${target.slice(0, 80)}…`;
+}
+
 /** Calls that operate on a file can offer a link when the target is a single project path. */
 export function namesFile(tool: Pick<ToolEntry, "activity">): boolean {
   return tool.activity === "read" || tool.activity === "edit" || tool.activity === "write";
@@ -256,8 +287,11 @@ export function runOutcomes(run: ToolRun) {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 type Part = { kind: Kind | "message"; text: string };
+const SUBJECT: Partial<Record<ToolActivity, string>> = {
+  inspect: 'inspection', jobs: 'job action', verifyPlan: 'check plan review', plan: 'planning step', workers: 'worker action', ask: 'question',
+};
 
-function summaryParts(run: ToolRun): Part[] {
+function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
   const order: (Kind | "message")[] = [];
   const calls = new Map<Kind, ToolEntry[]>();
   let messages = 0;
@@ -272,9 +306,17 @@ function summaryParts(run: ToolRun): Part[] {
     calls.get(k)!.push(entry);
   }
   const distinct = (values: string[]) => new Set(values.filter(Boolean)).size;
-  return order.map((k) => {
+  return order.flatMap<Part>((k) => {
     if (k === "message") return { kind: k, text: `received ${plural(messages, "message")}` };
     const list = calls.get(k)!;
+    if (k === 'other') {
+      const counts = new Map<string, number>();
+      for (const tool of list) {
+        const subject = SUBJECT[tool.activity] ?? `${tool.label} call`;
+        counts.set(subject, (counts.get(subject) ?? 0) + 1);
+      }
+      return [...counts].map(([subject, n]) => ({ kind: k, text: plural(n, subject) }));
+    }
     const text = (() => {
       switch (k) {
         case "read": return `read ${plural(distinct(list.map((t) => t.target)) || list.length, "file")}`;
@@ -287,7 +329,6 @@ function summaryParts(run: ToolRun): Part[] {
         case "check": return plural(list.length, "check call");
         case "web": return plural(list.length, "web lookup");
         case "image": return `generated ${plural(list.reduce((n, t) => n + Math.max(1, t.images.length), 0), "image")}`;
-        case "other": return `used ${plural(list.length, "tool")}`;
       }
     })();
     return { kind: k, text };
@@ -297,8 +338,36 @@ function summaryParts(run: ToolRun): Part[] {
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** "Read 3 files, 2 searches, edited 2 files, ran 1 command, received 1 message", in the order the work happened. */
-export function runSummary(run: ToolRun): string {
+export function runSummary(run: Pick<ToolRun, 'items'>): string {
   return capital(summaryParts(run).map((p) => p.text).join(", "));
+}
+
+/** Inside mixed runs, tuck repeated routine successes behind one disclosure. Never
+ * make the reader open a second identical summary for a homogeneous run. */
+export function routineGroups(run: ToolRun) {
+  const groups: { start: number; items: RunItem[]; label?: string }[] = [];
+  const routine = ({ entry }: RunItem) => {
+    if (entry.kind !== 'tool' || entry.state !== 'succeeded' || entry.images.length || entry.changedPaths.length
+        || rowOutcome(entry, run.reruns.has(entry.key))) return;
+    const k = kind(entry);
+    if (k === 'read' || k === 'search' || k === 'run' || k === 'web') return k;
+  };
+  const { items } = run;
+  let start = 0;
+  for (let i = 0; i < items.length;) {
+    const k = routine(items[i]);
+    let end = i + 1;
+    while (k && end < items.length && routine(items[end]) === k) end++;
+    if (end - i >= 3 && end - i < items.length) {
+      if (start < i) groups.push({ start, items: items.slice(start, i) });
+      const calls = items.slice(i, end);
+      groups.push({ start: i, items: calls, label: runSummary({ items: calls }) });
+      start = end;
+    }
+    i = end;
+  }
+  if (start < items.length) groups.push({ start, items: start ? items.slice(start) : items });
+  return groups;
 }
 
 /** What a run changed, before what it looked at. */

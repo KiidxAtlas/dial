@@ -5,6 +5,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { downloadDir } from "@tauri-apps/api/path";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "./confirmation";
+import { paged, patchEntries } from './entryPages';
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -13,15 +14,16 @@ import { computed, reactive, ref, shallowRef, watch } from "vue";
 import { alreadyDeleted, readTrash, trashKey, updateTrash, type Deletable } from './deferredDelete';
 import { attachmentPayload, voiceImagePayload } from './attachmentFormats';
 import { lastPrompt, sameSessionWorker } from './draftInput';
-import { draftFor } from './drafts';
+import { draftFor, hasDraft } from './drafts';
 import type { KeyProvider } from './providerKeys';
 import { LastSubmission } from './promptEdit';
+import { displayChatTitle } from './features/companion/liveInstructions';
 import { restartDone, settingOwner, trackSettingChange } from './settingsFeedback';
 import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
-import { isPiperModelChoice, useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
+import { createVoiceReadiness, isPiperModelChoice, useVoiceSetup, type VoiceProgress, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
 import type {
   Answer,
   ApprovalMode,
@@ -63,6 +65,7 @@ export function share<T>(prev: unknown, next: T): T {
   if (prev === next || typeof prev !== "object" || typeof next !== "object" || !prev || !next) return next;
   if (Array.isArray(prev) !== Array.isArray(next)) return next;
   if (Array.isArray(next)) {
+    if (paged(next)) return next; // Already shared by applyPatch.
     const old = prev as unknown[];
     let same = old.length === next.length;
     for (let i = 0; i < next.length; i++) {
@@ -282,6 +285,12 @@ let resyncAgain = false;
 function accept(seq: number, next: Snapshot) {
   snapshotSeq = seq;
   if (next.workspace?.root !== snapshot.value?.workspace?.root) loadTrash(next.workspace?.root);
+  // Clean generated titles once for all readers, including search, tooltips and rename.
+  // Streaming patches normally share the previous session list.
+  next.title = displayChatTitle(next.title);
+  if (next.sessions !== snapshot.value?.sessions) {
+    for (const session of next.sessions) session.title = displayChatTitle(session.title);
+  }
   snapshot.value = share(snapshot.value, next);
   lastSubmission.observe(snapshot.value);
   startupError.value = null;
@@ -291,10 +300,8 @@ function accept(seq: number, next: Snapshot) {
 export function applyPatch(prev: Snapshot, patch: NonNullable<SnapshotEvent["patch"]>): Snapshot {
   const { entriesFrom, entriesTail, entriesUpdates, ...fields } = patch;
   const next = { ...prev, ...fields };
-  if (entriesFrom !== undefined) next.entries = prev.entries.slice(0, entriesFrom).concat(entriesTail ?? []);
-  if (entriesUpdates?.length) {
-    if (entriesFrom === undefined) next.entries = next.entries.slice();
-    for (const [index, entry] of entriesUpdates) next.entries[index] = entry;
+  if (entriesFrom !== undefined || entriesUpdates?.length) {
+    next.entries = patchEntries(prev.entries, entriesFrom, entriesTail, entriesUpdates);
   }
   return next;
 }
@@ -393,19 +400,40 @@ function changeTrash(root: string, ids: string[], restore: boolean): boolean {
     return true;
   } catch { showToast('Could not save Recently Deleted. No local change was made.'); return false; }
 }
-export function restoreSessions(root: string, ids: string[]) { return changeTrash(root, ids, true); }
+// Explicitly restored blanks stay available for the rest of this window's lifetime.
+const restoredBlanks = reactive(new Set<string>());
+export function wasRestored(root: string, id: string) {
+  return restoredBlanks.has(JSON.stringify([root, id]));
+}
+export function restoreSessions(root: string, ids: string[]) {
+  if (!changeTrash(root, ids, true)) return false;
+  const restored = new Set(ids);
+  if (snapshot.value?.workspace?.root === root) {
+    for (const row of snapshot.value.sessions) {
+      if (row.empty && restored.has(row.id)) restoredBlanks.add(JSON.stringify([root, row.id]));
+    }
+  }
+  return true;
+}
+export function trashEmptySessions(root: string, ids: string[]) {
+  if (ids.length && snapshot.value?.workspace?.root === root) changeTrash(root, ids, false);
+}
 export async function purgeSessions(root: string, sessions: Deletable[]) {
   if (!sessions.length || snapshot.value?.workspace?.root !== root) return;
   const subject = sessions.length === 1 ? `“${sessions[0].title || 'Untitled session'}”` : `${sessions.length} sessions`;
   if (!await ask(`${subject} and all associated history will be deleted. This cannot be undone.`, { title: 'Delete permanently?', okLabel: 'Delete permanently', kind: 'warning' })) return;
-  for (const { id } of sessions) {
-    if (snapshot.value?.workspace?.root !== root) break;
-    if (!hiddenSessions.has(id)) continue;
-    // An engine without `missing_ok` answers not_found for a journal that is already gone: the
-    // session is deleted all the same, so forget it and go on with the rest.
-    const gone = await invoke('delete_sessions', { workspaceRoot: root, sessionIds: [id], confirmRemoval: true })
-      .then(() => true, error => alreadyDeleted(error) || (showToast(String(error)), false));
-    if (!gone || !restoreSessions(root, [id])) break;
+  if (snapshot.value?.workspace?.root !== root) return;
+  const sessionIds = sessions.map(s => s.id).filter(id => hiddenSessions.has(id));
+  if (!sessionIds.length) return;
+  try {
+    const errors = await invoke<(string | null)[]>('delete_sessions', { workspaceRoot: root, sessionIds, confirmRemoval: true });
+    if (errors?.length !== sessionIds.length) throw new Error('Dial did not confirm the deletion');
+    const gone = sessionIds.filter((_, i) => errors[i] === null || alreadyDeleted(errors[i]));
+    if (gone.length && !changeTrash(root, gone, true)) return;
+    const failure = errors.find(error => error !== null && !alreadyDeleted(error));
+    if (failure != null) showToast(`Deleted ${gone.length} of ${sessionIds.length}. ${failure}`);
+  } catch (error) {
+    showToast(String(error));
   }
 }
 
@@ -455,8 +483,15 @@ export const runtimeSetup = ref("");
 export const runtimeProgress = ref("");
 
 export const engine = {
-  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } }) {
+  liveSnapshot: (scope: PromptScope) => invoke<string>('live_screen_snapshot', scope),
+  liveChange: (scope: PromptScope, before: string, after: string) => invoke<string>('live_screen_change', { ...scope, before, after }),
+  liveSpeech: (snap: OpenSnapshot, liveFrame: string, utteranceId: number) => invoke<void>('voice_start', {
+    ...sessionDestination(snap), updateOnly: true, images: [], liveFrame, utteranceId,
+  }),
+  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } },
+    live?: { frame: string; guide: boolean; instruction: string; current: () => boolean }) {
     await settleIdentitySelection();
+    if (live && !live.current()) return false;
     const current = snapshot.value;
     if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
       showToast('The conversation changed. The prompt was not sent.');
@@ -469,6 +504,7 @@ export const engine = {
       const receipt = await invoke<{ displayed: string | null; identityId: string | null }>('send_prompt', {
         workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
         identityAction: scope.identityAction,
+        ...(live && { liveFrame: live.frame, liveGuide: live.guide, liveInstruction: live.instruction }),
         ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
       });
       settle?.(receipt?.displayed ?? undefined);
@@ -516,8 +552,11 @@ export const engine = {
       return false as const;
     }
   },
-  searchTranscripts: (workspaceRoot: string, query: string, limit: number) =>
-    invoke<import("./types").TranscriptResults>("search_transcripts", { workspaceRoot, query, limit }),
+  async searchTranscripts(workspaceRoot: string, query: string, limit: number) {
+    const results = await invoke<import("./types").TranscriptResults>("search_transcripts", { workspaceRoot, query, limit });
+    for (const hit of results.hits) hit.title = displayChatTitle(hit.title);
+    return results;
+  },
   setupAtomic: () => invoke<boolean>('atomic_engine_setup'),
   async setupRuntime(runtime: string) {
     if (runtimeSetup.value) throw new Error(`Already setting up ${runtimeSetup.value}. Wait for it to finish.`);
@@ -562,11 +601,17 @@ export const engine = {
     showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`, { action: { label: 'Undo', run: () => restoreSessions(root, ids) } });
     return true;
   },
-  renameSession: (sessionId: string, title: string) => {
-    const root = snapshot.value?.workspace?.root;
-    return root ? call("rename_session", { workspaceRoot: root, sessionId, title }) : Promise.resolve(false);
+  async renameSession(sessionId: string, title: string) {
+    const snap = snapshot.value;
+    const root = snap?.workspace?.root;
+    if (!root || (snap?.sessionId === sessionId && !await saveStartupSession(snap))) return false;
+    return call("rename_session", { workspaceRoot: root, sessionId, title });
   },
-  pinSession: (sessionId: string, pinned: boolean) => call("pin_session", { sessionId, pinned }),
+  async pinSession(sessionId: string, pinned: boolean) {
+    const snap = snapshot.value;
+    if (pinned && snap?.sessionId === sessionId && !await saveStartupSession(snap)) return false;
+    return call("pin_session", { sessionId, pinned });
+  },
   /** Copy a session into a new one and open the copy. */
   forkSession: (sessionId: string, workspaceRoot = snapshot.value?.workspace?.root) =>
     workspaceRoot ? call("fork_session", { workspaceRoot, sessionId }) : Promise.resolve(false),
@@ -670,8 +715,8 @@ export const engine = {
       : setVoiceImages(open, false);
   },
   voiceImages: (snap: OpenSnapshot) => setVoiceImages(snap, true),
-  /** Talk over the reply being read, or stop recording. */
-  voiceTap: () => call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus() }),
+  voiceTap: (intent?: { microphone: boolean } | { stopPlayback: true }) =>
+    call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus(), ...intent }),
   voiceCancel: () => call("voice_cancel"),
   voiceMute: (snap: OpenSnapshot, muted: boolean) => {
     const change = () => call('voice_mute', { ...sessionDestination(snap), muted });
@@ -838,8 +883,8 @@ export async function restartForSettings(snap: OpenSnapshot) {
 }
 
 export const desktopVoiceSetup = useVoiceSetup();
-type PiperProgress = { done: number; total: number } | null;
-export const piperJob = shallowRef<{ root: string; choice: string; progress: PiperProgress; error?: string }>();
+const voiceReadiness = createVoiceReadiness();
+export const piperJob = shallowRef<{ root: string; choice: string; progress: VoiceProgress; error?: string }>();
 export const piperSetupBusy = computed(() => !!piperJob.value && !piperJob.value.error);
 export const piperSetupRevision = ref(0);
 let piperSetupOffer: number | undefined;
@@ -857,19 +902,26 @@ export function piperSetupProgress(problem?: string, choice?: string) {
   return piperProgress.get(problem ?? '') ?? 'Setting up Piper…';
 }
 
-export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget | 'wake', choice?: string) {
+export function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget | 'wake', choice?: string, reportProgress?: (event: VoiceProgress) => void) {
+  return voiceReadiness.request(snap.workspace.root, kind, choice, () => runVoiceSetup(snap, kind, choice, reportProgress));
+}
+
+async function runVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget | 'wake', choice?: string, reportProgress?: (event: VoiceProgress) => void) {
   const installingPiper = kind === 'speaker' && choice && (choice === 'piper' || isPiperModelChoice(choice));
-  let progress: ((event: PiperProgress) => void) | undefined;
+  let progress = reportProgress;
   if (installingPiper) {
     if (piperSetupBusy.value) throw new Error('Piper setup is already running.');
     const job = { root: snap.workspace.root, choice, progress: null };
     piperJob.value = job;
-    progress = value => { piperJob.value = { ...job, progress: value }; };
+    progress = value => {
+      piperJob.value = { ...job, progress: value };
+      reportProgress?.(value);
+    };
     if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
     piperSetupOffer = undefined;
   }
   try {
-    const report = await withProgress<VoiceSetupReport, PiperProgress>('voice_setup', { ...sessionDestination(snap), kind, choice }, progress);
+    const report = await withProgress<VoiceSetupReport, VoiceProgress>('voice_setup', { ...sessionDestination(snap), kind, choice }, progress);
     if (installingPiper && !report.ready) throw new Error(report.setupBlocker || report.problem || 'Piper is not ready yet.');
     if (installingPiper && report.ready && sameSessionWorker(snapshot.value, snap)) {
       const outcome = await applySettingsChange({ ...snap, turnRunning: snapshot.value.turnRunning });
@@ -928,6 +980,7 @@ async function offerPiperSetup(open: OpenSnapshot, problem: string) {
 function voiceToast(message: string) {
   const snap = snapshot.value;
   const problem = message.startsWith('Voice: ') ? message.slice('Voice: '.length) : '';
+  if (problem) voiceReadiness.invalidate();
   if (!piperProgress.has(problem) || !snap?.workspace) {
     showToast(message);
     return;
@@ -935,19 +988,40 @@ function voiceToast(message: string) {
   if (!piperSetupBusy.value) void offerPiperSetup({ ...snap, workspace: snap.workspace }, problem);
 }
 function checkVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, resume: () => unknown) {
-  return desktopVoiceSetup.check(kind, (kind, choice) => requestDesktopVoiceSetup(snap, kind, choice), () => {
-    const current = snapshot.value;
-    if (current?.workspace?.root === snap.workspace.root && current.engineId === snap.engineId && current.sessionId === snap.sessionId) return resume();
+  return desktopVoiceSetup.check(kind, (kind, choice, progress) => requestDesktopVoiceSetup(snap, kind, choice, progress), async () => {
+    if (!sameSessionWorker(snapshot.value, snap)) return;
+    try {
+      if (await resume() === false) voiceReadiness.invalidate();
+    } catch (error) {
+      voiceReadiness.invalidate();
+      throw error;
+    }
   });
 }
 watch(() => [snapshot.value?.workspace?.root, snapshot.value?.sessionId, snapshot.value?.engineId].join('\0'), desktopVoiceSetup.clear);
+watch(() => settingsPage.value?.savedRevision, voiceReadiness.invalidate);
+
+// IndexedDB stores the input; the journal makes its ID discoverable after restart.
+function saveStartupSession(snap: Snapshot) {
+  if (!snap.workspace || !snap.sessionId || snap.connection.state !== 'live' || snap.turnRunning ||
+      snap.sessions.some(s => s.id === snap.sessionId && !s.empty)) return true;
+  return call('engine_call', {
+    workspaceRoot: snap.workspace.root, method: 'save_session', params: { session_id: snap.sessionId },
+    expectSession: { sessionId: snap.sessionId, engineId: snap.engineId },
+  });
+}
+watch(() => {
+  const snap = snapshot.value;
+  if (!snap?.workspace || !snap.sessionId || snap.connection.state !== 'live' || snap.historyLoading ||
+      (snap.startupDraftKey && !snap.startupDraftKey.startsWith('startup:') && snap.startupDraftKey !== snap.sessionId)) return;
+  if (hasDraft(snap.workspace.root, snap.sessionId)) return JSON.stringify([snap.workspace.root, snap.engineId, snap.sessionId]);
+}, key => { if (key && snapshot.value) void saveStartupSession(snapshot.value); });
 
 export function repairDesktopMicrophone() {
   const snap = snapshot.value;
   if (!snap?.workspace) return;
-  return checkVoiceSetup({ ...snap, workspace: snap.workspace }, 'microphone', () => {
-    void engine.voiceTap();
-  });
+  voiceReadiness.invalidate();
+  return checkVoiceSetup({ ...snap, workspace: snap.workspace }, 'microphone', () => engine.voiceTap({ microphone: true }));
 }
 
 let voiceImagesSent: Promise<unknown> = Promise.resolve();
@@ -960,6 +1034,7 @@ function setVoiceImages(snap: OpenSnapshot, updateOnly: boolean) {
       return call('voice_start', { ...args, images: voiceImagePayload(images) });
     } catch (error) {
       showToast(String(error));
+      return false;
     }
   };
   voiceImagesSent = voiceImagesSent.then(send, send);
@@ -976,7 +1051,11 @@ type SettingWrite = { action: "set"; key: string; value: unknown; linked?: Recor
 function writeSettingRow(snap: OpenSnapshot, s: Setting, scope: SettingScope, write: SettingWrite) {
   const destination = sessionDestination(snap);
   return trackSettingChange({ ...s, owner: settingOwner(snap), scope },
-    () => invoke("write_setting", { ...destination, scope, write }), showToast, write.action === "set" ? "save" : "reset");
+    async () => {
+      const reply = await invoke("write_setting", { ...destination, scope, write });
+      if (s.key.startsWith('voice.')) voiceReadiness.invalidate();
+      return reply;
+    }, showToast, write.action === "set" ? "save" : "reset");
 }
 
 export function saveSettingRow(snap: OpenSnapshot, s: Setting, value: unknown, scope: SettingScope, linked?: Record<string, unknown>) {

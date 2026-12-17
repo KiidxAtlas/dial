@@ -6,7 +6,7 @@ use super::{
 };
 use std::collections::BTreeMap;
 use std::path::Path;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub fn identities_save_action(
@@ -171,53 +171,73 @@ pub fn identities_delete(
     Ok(())
 }
 
+// Importing may read large files and wait for the store lock. Resolve the managed
+// store on the blocking worker so no borrowed State needs to outlive the command.
+async fn import_resource<T: Send + 'static>(
+    app: AppHandle,
+    id: String,
+    import: impl FnOnce(&Store, &str) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resource = import(&app.state::<Store>(), &id)?;
+        changed(&app, Some(&id));
+        Ok(resource)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
-pub fn identities_import_agents_md(
+pub async fn identities_import_agents_md(
     webview: tauri::Webview,
     app: AppHandle,
-    store: State<'_, Store>,
     id: String,
     path: String,
 ) -> Result<IdentityFull, String> {
     crate::app::main_only(&webview, "import AGENTS.md")?;
-    let full = store.import_agents_md(&id, Path::new(&path))?;
-    changed(&app, Some(&id));
-    Ok(full)
+    import_resource(app, id, move |store, id| {
+        store.import_agents_md(id, Path::new(&path))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn identities_add_file(
+pub async fn identities_add_file(
     webview: tauri::Webview,
     app: AppHandle,
-    store: State<'_, Store>,
     id: String,
     path: String,
     note: Option<String>,
 ) -> Result<IdentityFile, String> {
     crate::app::main_only(&webview, "add identity file")?;
-    let file = store.import_file(&id, Path::new(&path), note.as_deref())?;
-    changed(&app, Some(&id));
-    Ok(file)
+    import_resource(app, id, move |store, id| {
+        store.import_file(id, Path::new(&path), note.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn identities_add_file_data(
+pub async fn identities_add_file_data(
     webview: tauri::Webview,
     app: AppHandle,
-    store: State<'_, Store>,
     id: String,
     name: String,
     data: String,
     note: Option<String>,
 ) -> Result<IdentityFile, String> {
     crate::app::main_only(&webview, "add identity file")?;
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.trim())
-        .map_err(|_| "Could not decode uploaded file data".to_owned())?;
-    let file = store.import_file_bytes(&id, &name, &bytes, note.as_deref())?;
-    changed(&app, Some(&id));
-    Ok(file)
+    import_resource(app, id, move |store, id| {
+        use base64::Engine as _;
+        let data = data.trim();
+        if data.len() > (super::MAX_FILE_BYTES as usize).div_ceil(3) * 4 {
+            return Err("Files are limited to 64 MiB each".into());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "Could not decode uploaded file data".to_owned())?;
+        store.import_file_bytes(id, &name, &bytes, note.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -358,18 +378,18 @@ pub fn identities_add_doc(
 }
 
 #[tauri::command]
-pub fn identities_import_doc(
+pub async fn identities_import_doc(
     webview: tauri::Webview,
     app: AppHandle,
-    store: State<'_, Store>,
     id: String,
     path: String,
     topic: Option<String>,
 ) -> Result<IdentityDocFull, String> {
     crate::app::main_only(&webview, "import identity documentation")?;
-    let doc = store.import_doc_file(&id, Path::new(&path), topic.as_deref())?;
-    changed(&app, Some(&id));
-    Ok(doc)
+    import_resource(app, id, move |store, id| {
+        store.import_doc_file(id, Path::new(&path), topic.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]

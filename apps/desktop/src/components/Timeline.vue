@@ -19,9 +19,9 @@ import WorkingIndicator from "./WorkingIndicator.vue";
 import { keepReviews, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
 import TurnSummary from "./TurnSummary.vue";
-import { bookkeeping, conversationEntries, keepRuns, toolRuns, type ToolRun as Run } from "../toolFolds";
+import { bookkeeping, keepRuns, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { turnProgress } from "../turnProgress";
-import { findOccurrences, transcriptCandidates } from '../chatFind';
+import { timelineFinder, transcriptCandidates } from '../chatFind';
 import FindText from './FindText.vue';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
 import { identityMarks, identityNames } from "../identityTurns";
@@ -30,23 +30,25 @@ import { chatMoveProposal } from '../chatMoveProposal';
 import PlanCard from './PlanCard.vue';
 import SelectionActions from './SelectionActions.vue';
 import AssistantRow from './timeline/AssistantRow.vue';
+import { earlierCopies, timelineEntries, type TimelineEntries } from '../timelineEntries';
 import ErrorRow from './timeline/ErrorRow.vue';
 import UserRow from './timeline/UserRow.vue';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
+const emit = defineEmits<{ reading: [active: boolean] }>();
 const recorded = ref<InstanceType<typeof RecordedTurns> | null>(null);
-const conversation = computed(() => conversationEntries(props.snap.entries));
-// Folds/receipts depend on row kinds, tools, received messages, notices and the notes between
-// calls, not on the contents of the answer that is streaming at the end. The bridge shares
-// unchanged rows. Reuse the grouping input instead of rebuilding every run and handing every
-// historical ToolRun new props while only the last answer grows.
-const folds = (kind: string) => kind === 'tool' || kind === 'received' || kind === 'notice';
-const grouping = computed<OpenSnapshot['entries']>((previous) => {
-  const entries = conversation.value;
-  return previous?.length === entries.length && entries.every((e, i) => e === previous[i] || (!folds(e.kind) && e.kind === previous[i].kind && (e.kind !== 'assistant' || i === entries.length - 1))) ? previous : entries;
-});
+// Event handlers read the latest snapshot without invalidating every historical row.
+const snapshot = () => props.snap;
+const source = computed(() => props.snap.entries);
+const session = computed(() => props.snap.sessionId);
+const root = computed(() => props.snap.workspace.root);
+const running = computed(() => props.snap.turnRunning);
+const turnFiles = computed(() => props.snap.turnFiles);
+const display = computed<TimelineEntries>(previous => timelineEntries(source.value, previous));
+const conversation = computed(() => display.value.rows);
+const copies = computed(() => earlierCopies(conversation.value));
 // Runs and reviews that did not change keep their objects, so a new entry redraws only its own.
-const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previous, turnReviews(grouping.value, props.snap.turnRunning, props.snap.turnFiles, props.snap.workspace.root)));
+const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previous, turnReviews(conversation.value, running.value, turnFiles.value, root.value)));
 /** Git status for the project, so each turn card can say which of its files no longer differ, as
  *  the Changes panel does. Refreshed when a turn ends and when files change; null outside git. */
 const gitView = ref<GitStatusView | null>(null);
@@ -72,10 +74,7 @@ function evidence(index: number, key: string) {
   ui.expanded.add(key);
   revealEntry(index);
 }
-function chooseCheckpoint(path: string) {
-  recorded.value?.chooseCheckpoint(path);
-}
-const requestedStart = ref(Infinity);
+const requestedStart = ref<number | null>(null);
 /** Bring the destination into the rendered history before aligning it. */
 let revealVersion = 0;
 function revealEntry(index: number, kind: 'row' | 'occurrence' | 'prompt' = 'row') {
@@ -93,6 +92,12 @@ function revealEntry(index: number, kind: 'row' | 'occurrence' | 'prompt' = 'row
 const scroller = ref<HTMLElement | null>(null);
 /** Follow new output only while the reader is at the bottom. */
 const pinned = ref(true);
+const selecting = ref(false);
+function selectionChanged() {
+  const selection = window.getSelection();
+  selecting.value = !!selection && !selection.isCollapsed && !!scroller.value?.contains(selection.anchorNode);
+}
+watch(() => !pinned.value || selecting.value || conversationFindOpen.value, active => emit('reading', active));
 const searchInput = ref<HTMLInputElement | null>(null);
 const query = ref("");
 /** What is searched for: `query` at once in a short conversation, and after a pause in typing in
@@ -119,17 +124,15 @@ function visitCandidate(index: number) {
   pinned.value = false;
   revealEntry(index);
 }
-watch([transcriptHit, candidates], ([hit, rows], old) => {
-  if (hit === old?.[0] && rows.includes(transcriptMatch.value)) return;
-  transcriptMatch.value = -1;
-  if (rows.length === 1) visitCandidate(rows[0]);
-}, { flush: 'post', immediate: true });
 function nextCandidate() {
   const rows = candidates.value;
   if (rows.length) visitCandidate(rows[(rows.indexOf(transcriptMatch.value) + 1) % rows.length]);
 }
-const matches = computed(() => conversationFindOpen.value ? findOccurrences(props.snap.entries, term.value) : []);
-const current = computed(() => matches.value[activeMatch.value]);
+const find = timelineFinder();
+const matches = computed(() => conversationFindOpen.value
+  ? find(conversation.value, display.value.tail, term.value)
+  : find([], undefined, ''));
+const current = computed(() => matches.value.get(activeMatch.value));
 const matchNumber = computed(() => current.value ? activeMatch.value + 1 : 0);
 
 function showMatch(index: number) {
@@ -170,6 +173,18 @@ function findKey(event: KeyboardEvent) {
   }
 }
 
+// Only build the outline while Find is open, not on every streaming delta.
+const outline = computed(() => conversation.value.flatMap((entry, index) => entry.kind === 'user'
+  ? [{ index, title: entry.text.trim().slice(0, 96).replace(/\s+/g, ' ') || (entry.images ? 'Image' : 'Request') }] : []));
+function choosePrompt(event: Event) {
+  const select = event.currentTarget as HTMLSelectElement;
+  if (!select.value) return;
+  const index = Number(select.value);
+  closeFind();
+  pinned.value = false;
+  revealEntry(index, 'prompt');
+}
+
 /** Scroll to the previous or next prompt you sent, relative to the top of the view. */
 function stepPrompt(step: 1 | -1) {
   const el = scroller.value;
@@ -180,13 +195,12 @@ function stepPrompt(step: 1 | -1) {
     ? rows.filter((row) => row.getBoundingClientRect().top < top - 4).at(-1)
     : rows.find((row) => row.getBoundingClientRect().top > top + 4);
   if (!target) {
-    if (step < 0) {
-      for (let i = firstEntry.value - 1; i >= 0; i--) {
-        if (props.snap.entries[i].kind !== 'user') continue;
-        pinned.value = false;
-        revealEntry(i, 'prompt');
-        break;
-      }
+    const rows = conversation.value;
+    for (let i = step < 0 ? firstEntry.value - 1 : endEntry.value; i >= 0 && i < rows.length; i += step) {
+      if (rows[i].kind !== 'user') continue;
+      pinned.value = false;
+      revealEntry(i, 'prompt');
+      return;
     }
     if (step > 0) jumpToEnd();
     return;
@@ -211,9 +225,12 @@ function quote(text: string) {
 
 onMounted(() => {
   window.addEventListener("keydown", findKey);
+  document.addEventListener('selectionchange', selectionChanged);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", findKey);
+  document.removeEventListener('selectionchange', selectionChanged);
+  emit('reading', false);
   revealVersion++;
   conversationFindOpen.value = false;
 });
@@ -249,7 +266,8 @@ function onScroll() {
   // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
   // (otherwise the next streamed update snaps them straight back down). Moving down near the
   // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
-  if (distance <= 2) pinned.value = true;
+  if (hasNewer.value) pinned.value = false;
+  else if (distance <= 2) pinned.value = true;
   else if (el.scrollTop < lastTop - 1) pinned.value = false;
   else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
   lastTop = el.scrollTop;
@@ -290,10 +308,10 @@ const unseen = computed(() => {
   return conversation.value.slice(seen.value).filter((e) => e.kind === 'assistant' && !!e.text.trim() && !e.streaming).length;
 });
 watch(pinned, (now) => {
-  if (now) return;
+  if (now) { requestedStart.value = null; return; }
   stopFollowing();
   seen.value = Math.min(seen.value || props.snap.entries.length, props.snap.entries.length);
-  if (props.snap.entries.length) showFrom(firstEntry.value);
+  requestedStart.value ??= windowStart.value;
 });
 
 /** Follow actual layout growth, not each token. Retarget the same glide when several lines,
@@ -404,7 +422,10 @@ function jumpToEnd() {
   const el = scroller.value;
   if (!el) return;
   pinned.value = true;
-  followEnd(el);
+  if (hasNewer.value) {
+    requestedStart.value = null;
+    void nextTick(() => { if (scroller.value === el && pinned.value) followEnd(el, true); });
+  } else followEnd(el);
 }
 
 /** Index of the last entry that matches, or -1. */
@@ -416,7 +437,7 @@ function lastIndex(test: (entry: OpenSnapshot["entries"][number]) => boolean) {
 /** The last prompt can be undone (files included) once its turn has ended. */
 const lastUser = computed(() => lastIndex((e) => e.kind === "user"));
 /** Answers an Identity shaped: its name above the first, what it drew on under the last. */
-const idMarks = computed(() => identityMarks(conversation.value, identityTurnsFor(props.snap.workspace.root, props.snap.sessionId), props.snap.turnRunning));
+const idMarks = computed(() => identityMarks(conversation.value, identityTurnsFor(root.value, session.value), running.value));
 const answerNames = computed(() => identityNames(conversation.value));
 /** Edit the Identity named on an answer, if it still exists. */
 function editMarked(id: string) {
@@ -446,7 +467,7 @@ const proposedMove = computed(() => {
 const closingAnswers = computed(() => {
   const closing = new Set<number>();
   const entries = conversation.value;
-  let wanted = !props.snap.turnRunning;
+  let wanted = !running.value;
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.kind === "user") wanted = true;
@@ -489,7 +510,7 @@ watch(
     const loaded = wasLoading && !loading;
     const reopened = request && request !== previousRequest;
     // Never carry the previous chat's or preview's requested start into full history.
-    if (switched || loaded) requestedStart.value = Infinity;
+    if (switched || loaded || reopened) requestedStart.value = null;
     if (switched || loaded || reopened) {
       pinned.value = true;
       seen.value = props.snap.entries.length;
@@ -528,7 +549,7 @@ async function wrapUpThinking() {
     showToast(String(error));
   }
 }
-const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(grouping.value, props.snap.sessionId)));
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversation.value, session.value)));
 /** Entries drawn by their run's line rather than as rows of their own. */
 const inRun = computed(() => {
   const out = new Set<number>();
@@ -577,49 +598,95 @@ function toggleFold(run: Run, event: MouseEvent) {
 }
 /** The entry a search highlights, or -1. */
 const highlighted = computed(() => current.value?.entry ?? transcriptMatch.value);
-// Mount only the readable suffix; unrendered rows never contribute estimated scroll height.
-// Keep transcript indices absolute for search, reviews and disclosures.
-// Keep already drawn rows mounted as the conversation grows. Sliding the start forward on
-// every append removes height above the viewport just as new height is added below it.
-const historyWindow = computed<{ key: string | null; start: number; loading: boolean }>((previous) => {
-  const key = positionKey.value;
-  const loading = props.snap.historyLoading;
-  let start = Math.min(loading ? Infinity : requestedStart.value, Math.max(0, props.snap.entries.length - HISTORY_BATCH));
-  if (previous?.key === key && previous.loading === loading) start = Math.min(start, previous.start);
-  while (inRun.value.has(start) && !runs.value.has(start)) start--;
-  return { key, start, loading };
+// Page by visible rows, not raw RPC entries: a folded run is one row and a turn's
+// summary stays with its last row even if the last source entry was bookkeeping.
+const rowIndices = computed(() => {
+  const rows: number[] = [];
+  conversation.value.forEach((entry, i) => {
+    if (runs.value.has(i) || (!inRun.value.has(i) && !bookkeeping(entry)) || reviews.value.has(i)) rows.push(i);
+  });
+  return rows;
 });
-const firstEntry = computed(() => historyWindow.value.start);
-const renderedEntries = computed(() => conversation.value.slice(firstEntry.value)
-  .map((entry, offset) => ({ entry, index: firstEntry.value + offset })));
+const capacity = HISTORY_BATCH * 2;
+// Leave one batch of headroom for new output. Evict only once that fills, so the
+// scrolling animation can follow ordinary appends without removing height above it.
+const page = computed<{ key: string | null; loading: boolean; start: number }>(previous => {
+  const key = positionKey.value, loading = props.snap.historyLoading;
+  const count = rowIndices.value.length;
+  const latest = Math.max(0, count - HISTORY_BATCH);
+  const fits = previous?.key === key && previous.loading === loading && count <= previous.start + capacity;
+  const start = Math.min(latest, requestedStart.value ?? (fits ? previous.start : latest));
+  return { key, loading, start };
+});
+const windowStart = computed(() => page.value.start);
+const firstEntry = computed(() => rowIndices.value[windowStart.value] ?? 0);
+const endEntry = computed(() => rowIndices.value[windowStart.value + capacity] ?? conversation.value.length);
+const hasNewer = computed(() => endEntry.value < conversation.value.length);
+const renderedEntries = computed(() => {
+  const { rows, tail } = display.value;
+  return rowIndices.value.slice(windowStart.value, windowStart.value + capacity)
+    .map(index => ({ entry: index === rows.length - 1 ? tail! : rows[index], index }));
+});
 function showFrom(index: number) {
-  requestedStart.value = Math.min(requestedStart.value, index);
+  if (index >= firstEntry.value && index < endEntry.value) return;
+  const rows = rowIndices.value;
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid] <= index) lo = mid + 1; else hi = mid;
+  }
+  requestedStart.value = Math.max(0, lo - 1 - HISTORY_BATCH);
 }
+// Sliding the window can remove more height than it adds, so a resize alone cannot
+// signal that we must follow. Never carry a page lock back into live output.
+watch(windowStart, () => {
+  if (scroller.value && pinned.value && !matches.value.length) followEnd(scroller.value, true);
+}, { flush: 'post' });
+
+watch([transcriptHit, candidates], ([hit, rows], old) => {
+  if (hit === old?.[0] && rows.includes(transcriptMatch.value)) return;
+  transcriptMatch.value = -1;
+  if (rows.length === 1) visitCandidate(rows[0]);
+}, { flush: 'post', immediate: true });
 
 const historyEdge = ref<HTMLElement | null>(null);
+const newerEdge = ref<HTMLElement | null>(null);
 const drawingOlder = ref(false);
-watch([scroller, historyEdge, firstEntry, () => props.snap.historyLoading], ([el, edge, first, loading], _, onCleanup) => {
-  if (!el || !edge || first === 0 || loading) return;
+watch([scroller, historyEdge, newerEdge, windowStart, () => props.snap.historyLoading], ([el, older, newer, start, loading], _, onCleanup) => {
+  if (!el || (!older && !newer) || loading) return;
   let frame = 0;
   let active = true;
-  const observer = new IntersectionObserver(([entry]) => {
-    if (!active || !entry?.isIntersecting || drawingOlder.value) return;
-    // A coalesced scroll event can still leave us marked as following the end.
-    if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) pinned.value = false;
-    drawingOlder.value = true;
-    // Make the loading status paint before asking Vue to draw the next batch.
+  const observer = new IntersectionObserver(changes => {
+    const edge = changes.find(change => change.isIntersecting)?.target;
+    if (!active || !edge || frame) return;
+    const previous = edge === older;
+    if (newer || el.scrollHeight - el.scrollTop - el.clientHeight > 2) pinned.value = false;
+    drawingOlder.value = previous;
+    // Let the older-history status paint. Measure the reader's actual position after the wait.
     frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(async () => {
-        if (!active || scroller.value !== el || firstEntry.value !== first) return;
-        // If the reader scrolled down during the wait, preserve where they are now.
+        frame = 0;
+        drawingOlder.value = false;
+        if (!active || scroller.value !== el || windowStart.value !== start) return;
+        const rect = edge.getBoundingClientRect(), view = el.getBoundingClientRect();
+        if (rect.bottom < view.top || rect.top > view.bottom) return;
         const anchor = pinned.value ? null : topAnchor(el);
-        showFrom(Math.max(0, first - HISTORY_BATCH));
+        requestedStart.value = Math.max(0, start + (previous ? -HISTORY_BATCH : HISTORY_BATCH));
         await nextTick();
-        if (anchor && scroller.value === el && !pinned.value) placeAnchor(el, anchor);
+        if (!anchor || scroller.value !== el || pinned.value || !placeAnchor(el, anchor)) return;
+        // Newly mounted rows can finish layout after nextTick, even on WebKit
+        // with native anchoring. Correct once before paint unless the reader moved.
+        const top = el.scrollTop;
+        const settled = new ResizeObserver(() => {
+          settled.disconnect();
+          if (scroller.value === el && !pinned.value && el.scrollTop === top) placeAnchor(el, anchor);
+        });
+        settled.observe(el);
       });
     });
   }, { root: el });
-  observer.observe(edge);
+  if (older) observer.observe(older);
+  if (newer) observer.observe(newer);
   onCleanup(() => {
     active = false;
     cancelAnimationFrame(frame);
@@ -646,6 +713,13 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   <EmptyState v-else-if="empty" :snap="snap" />
   <div v-if="conversationFindOpen && !empty" class="find-bar" @keydown.esc.stop.prevent="closeFind">
     <Icon name="search" :size="15" />
+    <label v-if="outline.length > 1 && !snap.historyLoading" class="outline" title="Jump to a request">
+      <Icon name="list" :size="15" />
+      <select aria-label="Jump to a request" @change="choosePrompt">
+        <option value="" disabled selected>Conversation outline</option>
+        <option v-for="(request, n) in outline" :key="request.index" :value="request.index">{{ n + 1 }}. {{ request.title }}</option>
+      </select>
+    </label>
     <input
       ref="searchInput" v-model="query" placeholder="Find in conversation" aria-label="Find in conversation"
       @keydown.enter.prevent="stepMatch($event.shiftKey ? -1 : 1)"
@@ -663,7 +737,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   </div>
   <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
-      <div v-if="firstEntry > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
+      <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
         <span v-if="drawingOlder">Loading older messages…</span>
       </div>
@@ -672,13 +746,17 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           <button class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(index)"><Icon name="arrowUp" :size="14" /></button>
           <ToolRun :run="runs.get(index)!" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
-        <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
-          <UserRow v-if="entry.kind === 'user'" :snap="snap" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />
+        <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { closing: closingAnswers.has(index), 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
+          <UserRow v-if="entry.kind === 'user'" :snapshot="snapshot" :session="snap.sessionId" :root="snap.workspace.root" :running="snap.turnRunning" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />
 
           <AssistantRow
             v-else-if="entry.kind === 'assistant'"
-            :snap="snap"
+            :snapshot="snapshot"
+            :root="snap.workspace.root"
+            :preview="snap.showThinking !== false"
+            :inference="index === lastAnswer ? snap.lastInference : undefined"
             :entry="entry"
+            :earlier-copy="copies.has(index) && highlighted !== index"
             :match="current?.entry === index ? current : undefined"
             :mark="idMarks.get(index)"
             :name="answerNames.get(index)"
@@ -701,11 +779,14 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template>
           </div>
+          <details v-else-if="entry.kind === 'notice' && entry.noticeKind === 'omni' && entry.message === 'Omni · Strategy: none' && highlighted !== index" class="routine">
+            <summary>No special strategy selected</summary>{{ entry.message }}
+          </details>
           <div v-else-if="entry.kind === 'notice'" class="divider">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><span v-else>{{ entry.message }}</span>
           </div>
 
-          <ErrorRow v-else-if="entry.kind === 'error'" :snap="snap" :entry="entry" :match="current?.entry === index ? current : undefined" :last="index === lastError" />
+          <ErrorRow v-else-if="entry.kind === 'error'" :snapshot="snapshot" :entry="entry" :match="current?.entry === index ? current : undefined" :last="index === lastError" />
         </div>
         <TurnSummary
           v-for="review in reviews.get(index)"
@@ -717,14 +798,15 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           :undoable="review.start === lastUser && undoable"
           :checkpoints="!!recorded && !snap.turnRunning"
           @evidence="evidence"
-          @checkpoint="chooseCheckpoint"
+          @checkpoint="recorded?.chooseCheckpoint($event, review.tracking?.changeset?.checkpoint_turn)"
           @undo="engine.undoTurn(snap)"
           @work="showSummaryWork(review.start, $event)"
         />
       </template>
 
+      <div v-if="hasNewer" ref="newerEdge" class="newer-history" aria-hidden="true" />
       <!-- Reserve one footer slot through session hydration and the working/results handoff. -->
-      <div v-if="reserveResultsSlot || (progress && !progress.tool && !progress.waiting && !stalled) || planShown" class="transcript-footer">
+      <div v-show="!hasNewer" v-if="reserveResultsSlot || (progress && !progress.tool && !progress.waiting && !stalled) || planShown" class="transcript-footer">
         <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" :running="snap.turnRunning" />
         <PlanCard v-if="planShown" :plan="snap.plan" />
         <!-- Running calls and speech own their live status; requests have their own card. -->
@@ -775,6 +857,10 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   background: var(--glass);
   color: var(--text-muted);
 }
+.outline { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius-sm); }
+.outline:hover, .outline:focus-within { background: var(--hover); color: var(--text); }
+.outline:focus-within { outline: 2px solid var(--accent); }
+.outline select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .find-bar input {
   flex: 1;
   min-width: 0;
@@ -824,10 +910,11 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   padding: var(--space-lg) var(--space-xl) var(--space-xxl);
 }
 .row {
-  margin-top: 18px;
+  margin-top: var(--space-lg);
 }
 /* Leave the same inset that the previous/next prompt shortcuts measure. */
 .row.k-user { scroll-margin-top: 8px; }
+.newer-history { height: 28px; overflow-anchor: none; }
 .older-history {
   min-height: 28px;
   display: grid;
@@ -840,9 +927,14 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .row:first-child {
   margin-top: 0;
 }
-.row.k-run { position: relative; margin-top: 10px; padding-right: 30px; }
-.row.k-run + .row:not(.k-user) { margin-top: 12px; }
+.row.k-run { position: relative; margin-top: var(--space-sm); padding-right: 30px; }
+.row.k-run + .row:not(.k-user, .closing) { margin-top: var(--space-sm-md); }
+.row.k-run + .row.closing { margin-top: var(--space-xl); }
+.row.k-user + .row.k-run { margin-top: var(--space-md-lg); }
 .row.k-run:first-child { margin-top: 0; }
+.row.k-notice:has(.divider, .routine), .row.k-notice:has(.divider, .routine) + .k-run { margin-top: var(--space-xs); }
+.routine { color: var(--text-muted); font-size: var(--text-xs); }
+.routine summary { cursor: pointer; }
 .inspect {
   position: absolute; top: 0; right: 0; width: 26px; height: 26px;
   display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--text-muted);
@@ -858,10 +950,16 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .row.k-user {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--space-xxl);
+  margin-top: var(--space-xl);
+  padding-top: var(--space-lg);
+}
+.row + .row.k-user {
+  border-top: 1px solid var(--border);
 }
 .row.k-user:first-child {
   margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .k-notice > .user { margin-inline-start: auto; }
 /* A row whose actions wait out of sight keeps their room; the next row closes up to it, so

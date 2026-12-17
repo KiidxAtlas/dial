@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // Review a file against Git or a turn checkpoint. Outside Git, the default is the file
 // as it was before Dial first edited it in this chat, compared with the file now.
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ask } from "../../confirmation";
-import { diffHunks, type DiffHunk } from "../../diff";
+import { checkpointPreview, diffHunks, type DiffHunk } from "../../diff";
 import { showToast, workspaceChange, workspaceFiles } from "../../bridge";
-import { addToPrompt, mention, showFile } from "../../workspace";
+import { activeReview, addToPrompt, mention, showFile } from "../../workspace";
 import { openMenu } from "../../ui";
+import { copyText } from "../../sessionActions";
 import { paneError, paneErrorText, type PaneError } from "../../paneErrors";
 import { relativeTo } from "../../paths";
 import { workspaceGitApi } from "../../workspaceGitApi";
@@ -20,7 +21,9 @@ const props = defineProps<{
   root: string;
   revision?: number;
   expanded: boolean;
-  position: { index: number; total: number } | null;
+  active: boolean;
+  index: number;
+  total: number;
   session?: SessionScope | null;
   turn?: number | null;
   canCompareGit?: boolean;
@@ -29,6 +32,22 @@ const emit = defineEmits<{ back: []; expand: []; move: [step: -1 | 1]; compareGi
 
 const view = ref<DiffView | null>(null);
 const scope = ref<DiffScope>("all");
+const modes: DiffScope[] = ["all", "unstaged", "staged"];
+function navigateScope(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const current = modes.indexOf(scope.value);
+  let index: number;
+  switch (event.key) {
+    case "Home": index = 0; break;
+    case "End": index = modes.length - 1; break;
+    case "ArrowLeft": index = (current + modes.length - 1) % modes.length; break;
+    case "ArrowRight": index = (current + 1) % modes.length; break;
+    default: return;
+  }
+  event.preventDefault();
+  scope.value = modes[index];
+  (event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')[index].focus();
+}
 const error = ref<PaneError | null>(null);
 const currentFile = ref<FileView | null>(null);
 const fileError = ref<PaneError | null>(null);
@@ -40,32 +59,47 @@ const checkpoint = ref<Checkpoint | null>(null);
 const tracked = computed(() => !!props.session?.sessionId);
 
 async function checkpointDiff() {
-  const scope = props.session!, path = relativeTo(props.root, props.path);
+  const scope = props.session!, root = props.root, path = relativeTo(root, props.path);
   let turn = props.turn;
   if (turn == null) {
     const turns = await engineCall<{ session_id: string; turns: { turn: number | null; files: string[] }[] }>(
-      "evidence", { action: "turns" }, props.root, scope);
+      "evidence", { action: "turns" }, root, scope);
     if (turns.session_id !== scope.sessionId) throw new Error("The chat changed. Open the file again.");
-    turn = turns.turns.filter((t) => t.turn && t.files.includes(path)).map((t) => t.turn!).sort((a, b) => a - b)[0];
+    for (const candidate of turns.turns) {
+      if (candidate.turn && (turn == null || candidate.turn < turn) && candidate.files.includes(path)) turn = candidate.turn;
+    }
   }
   if (!turn) throw new Error("Dial kept no copy of this file from before its edits in this chat.");
-  const checkpoint = await engineCall<Checkpoint & { path: string; diff: string }>(
-    "checkpoint_diff", { session_id: scope.sessionId, turn, path }, props.root, scope);
-  const view: DiffView = { path: checkpoint.path, diff: checkpoint.diff, base: "checkpoint", deleteOnRevert: false };
+  const { diff, truncated, ...checkpoint } = await engineCall<Checkpoint & { path: string; diff: string; truncated?: boolean }>(
+    "checkpoint_diff", { session_id: scope.sessionId, turn, path }, root, scope);
+  const view: DiffView = { path: checkpoint.path, ...checkpointPreview(diff, truncated), base: "checkpoint", deleteOnRevert: false };
   return { view, checkpoint };
 }
 
 let request = 0;
+let comparisonId = 0;
+let deferred = false;
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; request++; comparisonId++; });
+// A hidden pane keeps its scroll and scope. Coalesce changes until it is visible again.
+watch(() => props.active, (active) => {
+  // Returning from Files can follow a save before any watcher event arrives.
+  if (active && (deferred || currentFile.value || fileError.value)) void load();
+}, { flush: "post" });
 async function load() {
+  if (disposed) return;
   const current = ++request;
-  error.value = null;
+  deferred = !props.active;
+  if (deferred) return;
   try {
+    if (props.turn != null && !tracked.value) throw new Error('The chat changed. Reopen the turn to review its checkpoint.');
     const result = tracked.value ? await checkpointDiff() : null;
     const next = result?.view ?? await workspaceFiles.diff(props.path, props.root, scope.value);
     if (current === request) {
+      error.value = null;
       checkpoint.value = result?.checkpoint ?? null;
       view.value = next;
-      if (!next.diff) await loadCurrentFile(current);
+      if (!next.diff && !next.truncated) await loadCurrentFile(current);
       else currentFile.value = fileError.value = null;
     }
   } catch (e) {
@@ -79,10 +113,9 @@ async function load() {
 }
 
 async function loadCurrentFile(current: number) {
-  fileError.value = null;
   try {
     const file = await workspaceFiles.read(relative.value, props.root);
-    if (current === request) currentFile.value = file;
+    if (current === request) { fileError.value = null; currentFile.value = file; }
   } catch (e) {
     if (current !== request) return;
     currentFile.value = null;
@@ -93,14 +126,18 @@ async function loadCurrentFile(current: number) {
 /** Restore the displayed checkpoint, after the user confirms. */
 async function restoreCheckpoint(hunk?: number) {
   const path = relative.value, root = props.root, saved = checkpoint.value, scope = props.session;
-  if (!saved?.safe_restore || !scope) return;
+  const id = comparisonId;
+  if (!saved?.safe_restore || !scope || (hunk !== undefined && view.value?.truncated)) return;
   const confirmed = await ask(
     hunk === undefined
       ? `Restore ${path} to ${props.turn != null ? 'how it was before this turn' : 'how it was before Dial edited it in this chat'}? Only this file changes.`
       : `Undo this change in ${path}? The rest of the file stays as it is.`,
     { title: hunk === undefined ? "Restore file" : "Undo change", kind: "warning", okLabel: hunk === undefined ? "Restore file" : "Undo change" },
   );
-  if (!confirmed || root !== props.root || path !== relative.value || saved !== checkpoint.value) return;
+  const latest = checkpoint.value;
+  if (!confirmed || !props.active || id !== comparisonId || root !== props.root || path !== relative.value
+      || !latest?.safe_restore || latest.turn !== saved.turn || latest.token !== saved.token
+      || (hunk !== undefined && view.value?.truncated)) return;
   reverting.value = true;
   try {
     if (hunk === undefined) {
@@ -120,6 +157,7 @@ async function restoreCheckpoint(hunk?: number) {
 /** Discard every uncommitted change to this file, after the user confirms. */
 async function revert() {
   if (tracked.value) return restoreCheckpoint();
+  const id = comparisonId;
   const path = relative.value, root = props.root;
   // A staged addition can be diffed against HEAD but still has no committed version.
   const untracked = view.value?.deleteOnRevert;
@@ -129,7 +167,7 @@ async function revert() {
       : `Revert ${path} to the last commit? This discards every uncommitted change to the file, including your own edits and staged changes, not just Dial's.`,
     { title: untracked ? "Delete new file" : "Revert file", kind: "warning", okLabel: untracked ? "Delete file" : "Revert file" },
   );
-  if (!confirmed || root !== props.root || path !== relative.value) return;
+  if (!confirmed || !props.active || id !== comparisonId || root !== props.root || path !== relative.value) return;
   reverting.value = true;
   try {
     await workspaceGitApi.revert(path, root);
@@ -150,13 +188,14 @@ function hunkText(hunk: DiffHunk) {
  *  the file is refused by the backend rather than guessed at. */
 async function revertHunk(hunk: DiffHunk) {
   const path = relative.value, root = props.root;
+  const id = comparisonId;
   const added = hunk.lines.filter((line) => line.kind === "add").length;
   const removed = hunk.lines.filter((line) => line.kind === "del").length;
   const confirmed = await ask(
     `Undo this change in ${path} (+${added} −${removed} lines at ${hunk.header.replace(/^@@ (.*?) @@.*$/, "$1")})? The rest of the file stays as it is. Your own edits in these lines are lost too.`,
     { title: "Revert hunk", kind: "warning", okLabel: "Revert hunk" },
   );
-  if (!confirmed || root !== props.root || path !== relative.value) return;
+  if (!confirmed || !props.active || id !== comparisonId || root !== props.root || path !== relative.value) return;
   reverting.value = true;
   try {
     await workspaceGitApi.revertHunk(path, hunkText(hunk), root);
@@ -202,13 +241,14 @@ async function unstageHunk(hunk: DiffHunk) {
 /** Resolve an active merge conflict on this file using ours, theirs, or manual resolution. */
 async function resolveConflict(strategy: "ours" | "theirs" | "resolved") {
   const path = relative.value, root = props.root;
+  const id = comparisonId;
   if (strategy === "ours" || strategy === "theirs") {
     const label = strategy === "ours" ? "Keep ours" : "Take theirs";
     const confirmed = await ask(
       `${label} for ${path}? This replaces the file with ${strategy === "ours" ? "your branch's" : "the incoming"} version and stages it as resolved.`,
       { title: "Resolve merge conflict", kind: "warning", okLabel: label },
     );
-    if (!confirmed || root !== props.root || path !== relative.value) return;
+    if (!confirmed || !props.active || id !== comparisonId || root !== props.root || path !== relative.value) return;
   }
   reverting.value = true;
   try {
@@ -227,6 +267,33 @@ async function resolveConflict(strategy: "ours" | "theirs" | "resolved") {
 }
 
 const hunks = computed(() => diffHunks(view.value?.diff ?? ""));
+const diffLines = ref<HTMLElement | null>(null);
+const selectedHunk = ref(0);
+// Remember only the last comparison for this review. Capture its owner before
+// navigation clears activeReview, while the outgoing element still has layout.
+watch([diffLines, activeReview, () => view.value?.base], ([lines, review, base], _, cleanup) => {
+  if (!lines || !review || !base) return;
+  const key = JSON.stringify([props.path, props.turn, base, scope.value, props.revision]);
+  const saved = review.position;
+  if (saved?.key === key) {
+    lines.scrollTo(saved.left, saved.top);
+    selectedHunk.value = Math.min(saved.hunk, Math.max(0, hunks.value.length - 1));
+  }
+  cleanup(() => {
+    review.position = { key, top: lines.scrollTop, left: lines.scrollLeft, hunk: selectedHunk.value };
+  });
+}, { flush: 'sync' });
+watch(hunks, (next) => {
+  selectedHunk.value = Math.min(selectedHunk.value, Math.max(0, next.length - 1));
+});
+
+function moveHunk(step: -1 | 1) {
+  const count = hunks.value.length;
+  if (count < 2) return;
+  selectedHunk.value = (selectedHunk.value + step + count) % count;
+  diffLines.value?.children[selectedHunk.value]?.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
 const rows = computed(() => hunks.value.flatMap((hunk) => hunk.lines));
 const added = computed(() => rows.value.filter((line) => line.kind === "add").length);
 const removed = computed(() => rows.value.filter((line) => line.kind === "del").length);
@@ -243,17 +310,21 @@ const baseLabel = computed(() => {
   }
 });
 const relative = computed(() => view.value?.path ?? relativeTo(props.root, props.path));
+const directory = computed(() => relative.value.slice(0, relative.value.lastIndexOf('/') + 1));
 
 function openInFiles(source?: HTMLElement) {
   showFile(relative.value, null, source);
 }
 
-const comparison = computed(() => [props.root, props.path, scope.value, props.session?.sessionId, props.session?.engineId, props.turn] as const);
-watch([comparison, () => props.revision], ([next], [previous]) => {
-  // Only a refresh of the same comparison can retain its hunks and actions.
-  if (!previous || next.some((value, i) => value !== previous[i])) {
-    view.value = null;
-    checkpoint.value = null;
+// Primitive sources keep unrelated snapshot updates from restarting checkpoint reads.
+watch([
+  () => props.root, () => props.path, scope, () => props.session?.sessionId,
+  () => props.session?.engineId, () => props.turn, () => props.revision,
+], (next, previous) => {
+  // A revision-only refresh keeps the current diff or error visible until replaced.
+  if (!previous.length || next.slice(0, -1).some((value, i) => value !== previous[i])) {
+    comparisonId++;
+    view.value = checkpoint.value = error.value = null;
     currentFile.value = fileError.value = null;
   }
   void load();
@@ -270,23 +341,26 @@ function askAbout(hunk: DiffHunk) {
 }
 
 function copy() {
-  navigator.clipboard.writeText(view.value?.diff ?? "").catch(() => showToast("Could not copy to the clipboard"));
+  if (view.value?.diff && !view.value.truncated) void copyText(view.value.diff, "Diff copied");
+}
+
+function askAboutFile() {
+  addToPrompt(`About the ${baseLabel.value} diff for ${mention(relative.value)}: `);
 }
 
 /** The less-used file actions, behind "⋯" so the header stays one row. */
 function more(event: MouseEvent) {
   const source = event.currentTarget as HTMLElement;
   openMenu(event, [
-    { label: "Ask Dial about this change", icon: "chat", run: () => addToPrompt(`About the ${tracked.value ? 'checkpoint' : 'current working-tree'} diff for ${mention(relative.value)}: `) },
     { label: "Open in Files", icon: "file", run: () => openInFiles(source) },
-    { label: "Copy diff", icon: "copy", disabled: !view.value?.diff, run: copy },
-    ...(props.turn != null && props.canCompareGit ? [{ label: "Compare current Git diff", icon: "diff" as const, run: () => emit("compareGit") }] : []),
+    { label: "Copy relative path", icon: "copy", run: () => copyText(relative.value, "Path copied") },
+    { label: "Copy diff", icon: "copy", disabled: !view.value?.diff || view.value.truncated, run: copy },
     { label: "Refresh", icon: "refresh", run: () => void load() },
     ...(view.value?.nested ? [] : [
       { divider: true as const },
       tracked.value
-        ? { label: "Restore file…", icon: "undo", danger: true, disabled: !view.value?.diff || !checkpoint.value?.safe_restore || reverting.value, run: () => void revert() }
-        : { label: view.value?.deleteOnRevert ? "Delete file…" : "Revert file…", icon: "undo", danger: true, disabled: !view.value?.diff || reverting.value, run: () => void revert() },
+        ? { label: "Restore file…", icon: "undo", danger: true, disabled: !(view.value?.diff || view.value?.truncated) || !checkpoint.value?.safe_restore || reverting.value, run: () => void revert() }
+        : { label: view.value?.deleteOnRevert ? "Delete file…" : "Revert file…", icon: "undo", danger: true, disabled: !(view.value?.diff || view.value?.truncated) || reverting.value, run: () => void revert() },
     ]),
   ], event.currentTarget as HTMLElement);
 }
@@ -299,12 +373,12 @@ function more(event: MouseEvent) {
       <button class="icon-btn" title="All changed files" aria-label="All changed files" @click="emit('back')">
         <Icon name="arrowLeft" :size="14" />
       </button>
-      <span class="mono truncate" :title="relative">{{ relative }}</span>
-      <span v-if="view" class="counts"><b class="add">+{{ added }}</b> <b class="del">−{{ removed }}</b></span>
-      <div v-if="position && position.total > 1" class="file-nav" aria-label="Changed files navigation">
-        <button class="icon-btn" title="Previous file" aria-label="Previous file" :disabled="position.index === 0" @click="emit('move', -1)"><Icon name="chevronLeft" :size="14" /></button>
-        <span>{{ position.index + 1 }}/{{ position.total }}</span>
-        <button class="icon-btn" title="Next file" aria-label="Next file" :disabled="position.index + 1 === position.total" @click="emit('move', 1)"><Icon name="chevronRight" :size="14" /></button>
+      <span class="mono file-path" :title="relative"><span class="truncate directory">{{ directory }}</span><span class="truncate filename">{{ relative.slice(directory.length) }}</span></span>
+      <span v-if="view && !view.truncated" class="counts"><b class="add">+{{ added }}</b> <b class="del">−{{ removed }}</b></span>
+      <div v-if="index >= 0 && total > 1" class="file-nav" aria-label="Changed files navigation">
+        <button class="icon-btn" title="Previous file" aria-label="Previous file" :disabled="index === 0" @click="emit('move', -1)"><Icon name="chevronLeft" :size="14" /></button>
+        <span>{{ index + 1 }}/{{ total }}</span>
+        <button class="icon-btn" title="Next file" aria-label="Next file" :disabled="index + 1 === total" @click="emit('move', 1)"><Icon name="chevronRight" :size="14" /></button>
       </div>
       <button class="icon-btn" title="Open file in Files to view or edit" aria-label="Open file" @click="openInFiles($event.currentTarget as HTMLElement)"><Icon name="file" :size="14" /></button>
       <button
@@ -314,13 +388,21 @@ function more(event: MouseEvent) {
         :aria-pressed="expanded"
         @click="emit('expand')"
       ><Icon :name="expanded ? 'compress' : 'expand'" :size="14" /></button>
-      <button class="icon-btn" title="More: ask Dial, open in Files, copy, revert" aria-label="More file actions" @click="more"><Icon name="more" :size="14" /></button>
+      <button class="icon-btn" title="More file actions" aria-label="More file actions" @click="more"><Icon name="more" :size="14" /></button>
     </div>
     <div class="scope-bar">
-      <div v-if="!tracked" class="scopes" role="tablist" aria-label="Diff view">
-        <button v-for="mode in (['all', 'unstaged', 'staged'] as const)" :key="mode" role="tab" :aria-selected="scope === mode" class="scope-tab" :class="{ on: scope === mode }" @click="scope = mode">
+      <div v-if="!tracked" class="scopes" role="tablist" aria-label="Diff view" @keydown="navigateScope">
+        <button v-for="mode in modes" :key="mode" role="tab" :aria-selected="scope === mode" :tabindex="scope === mode ? 0 : -1" class="scope-tab" :class="{ on: scope === mode }" @click="scope = mode">
           {{ mode === 'all' ? 'All' : mode === 'unstaged' ? 'Unstaged' : 'Staged' }}
         </button>
+      </div>
+      <button v-if="turn != null && canCompareGit" class="btn btn-secondary" aria-label="Compare current Git diff" @click="emit('compareGit')">Compare with Git</button>
+      <button v-if="baseLabel" class="icon-btn" title="Ask Dial about this change" aria-label="Ask Dial about this change" @click="askAboutFile"><Icon name="chat" :size="14" /></button>
+      <div v-if="hunks.length > 1" class="hunk-nav" role="group" aria-label="Diff hunks"
+        @keydown.up.exact.prevent.stop="moveHunk(-1)" @keydown.down.exact.prevent.stop="moveHunk(1)">
+        <button class="icon-btn" title="Previous hunk (↑)" aria-label="Previous hunk" @click="moveHunk(-1)"><Icon name="chevronUp" :size="14" /></button>
+        <span role="status">Hunk {{ selectedHunk + 1 }}/{{ hunks.length }}</span>
+        <button class="icon-btn" title="Next hunk (↓)" aria-label="Next hunk" @click="moveHunk(1)"><Icon name="chevronDown" :size="14" /></button>
       </div>
       <p v-if="view" class="note"><strong>{{ baseLabel }}</strong><template v-if="view.nested"> · Open this repository as a project to stage, revert or commit changes.</template><template v-if="tracked && checkpoint && !checkpoint.safe_restore && view.diff"> · Restore unavailable: {{ checkpoint.conflict || 'the file changed after Dial’s last edit' }}</template></p>
     </div>
@@ -333,7 +415,12 @@ function more(event: MouseEvent) {
         <button class="btn btn-secondary" @click="openInFiles($event.currentTarget as HTMLElement)">Edit in Files</button>
       </div>
     </div>
-    <template v-if="error || (view && !view.diff)">
+    <div v-if="view?.truncated" class="file-context" role="status">
+      <strong>Large diff · partial preview</strong>
+      <span>Hunk actions are unavailable. File actions still affect the entire file.</span>
+      <button class="btn btn-secondary" @click="openInFiles($event.currentTarget as HTMLElement)">Open file</button>
+    </div>
+    <template v-if="error || (view && !view.diff && !view.truncated)">
       <div class="file-context" role="status">
         <template v-if="error">
           <strong>Comparison unavailable: {{ error.title }}</strong>
@@ -351,12 +438,13 @@ function more(event: MouseEvent) {
       <div v-else-if="fileError" class="empty"><strong>Cannot show the current file</strong><span class="mono detail">{{ fileError.detail }}</span></div>
       <div v-else class="empty" role="status">Opening current file…</div>
     </template>
-    <div v-else-if="view" class="lines mono">
+    <div v-else-if="view" ref="diffLines" class="lines mono">
       <template v-if="hunks.length">
-        <section v-for="(hunk, i) in hunks" :key="i">
+        <section v-for="(hunk, i) in hunks" :key="i" @focusin="selectedHunk = i"
+          :aria-current="hunks.length > 1 && i === selectedHunk ? 'true' : undefined">
           <header class="hunk">
             <span class="truncate" :title="hunk.header">{{ hunk.header }}</span>
-            <span class="hunk-actions">
+            <span v-if="!view.truncated" class="hunk-actions">
               <button
                 v-if="tracked && checkpoint?.safe_restore"
                 class="btn btn-secondary"
@@ -418,10 +506,14 @@ function more(event: MouseEvent) {
   padding-bottom: var(--space-sm);
   font-size: var(--text-sm);
 }
-.head .mono {
+.file-path {
+  display: flex;
   flex: 1;
   min-width: 0;
 }
+.directory { color: var(--text-muted); min-width: 0; }
+.filename { flex: none; max-width: 100%; font-weight: 500; }
+.hunk-nav,
 .file-nav {
   display: flex;
   flex: none;
@@ -431,6 +523,7 @@ function more(event: MouseEvent) {
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
 }
+.hunk-nav { color: var(--text-muted); margin-left: auto; }
 .counts {
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -463,14 +556,19 @@ function more(event: MouseEvent) {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  tab-size: 4;
   user-select: text;
   -webkit-user-select: text;
 }
+.lines > section:not(:first-child) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 200px;
+}
 .line {
   display: grid;
-  grid-template-columns: 5ch 5ch auto;
+  grid-template-columns: 6ch 6ch auto;
   white-space: pre;
   padding-right: var(--space-sm-md);
   min-width: max-content;
@@ -478,10 +576,15 @@ function more(event: MouseEvent) {
 .line-no {
   text-align: right;
   padding-right: 1ch;
-  color: var(--text-faint);
+  color: var(--text-muted);
+  border-right: 1px solid var(--border);
   user-select: none;
   -webkit-user-select: none;
 }
+.line > :last-child { padding-left: 1ch; }
+.line.add, .line.del { color: var(--text); }
+.line.add .line-no:not(:empty) { color: var(--success); }
+.line.del .line-no:not(:empty) { color: var(--danger); }
 .line:hover {
   background: var(--hover);
 }
@@ -501,6 +604,7 @@ function more(event: MouseEvent) {
 }
 .hunk {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-xs-sm);
@@ -508,10 +612,13 @@ function more(event: MouseEvent) {
   position: sticky;
   left: 0;
   color: var(--info);
-  background: color-mix(in srgb, var(--info) 9%, transparent);
+  background: color-mix(in srgb, var(--info) 9%, var(--bg));
   border-block: 1px solid color-mix(in srgb, var(--info) 18%, transparent);
 }
-.hunk-actions { display: flex; gap: var(--space-xs); flex: none; }
+section[aria-current] .hunk { box-shadow: inset 3px 0 var(--info); }
+.hunk > .truncate { flex: 1 1 20ch; }
+.hunk-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.hunk-actions .btn { font-family: var(--font-ui); }
 .scope-bar {
   display: flex;
   align-items: center;
@@ -530,13 +637,16 @@ function more(event: MouseEvent) {
 .scope-tab {
   border: 0;
   background: transparent;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font: inherit;
   font-size: var(--text-xs);
-  padding: 2px 7px;
+  min-height: 28px;
+  padding: 3px 10px;
   border-radius: calc(var(--radius-sm) - 1px);
   cursor: pointer;
 }
+.scope-tab:hover { background: var(--hover); color: var(--text); }
+.scope-tab:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .scope-tab.on {
   background: var(--active);
   color: var(--text);

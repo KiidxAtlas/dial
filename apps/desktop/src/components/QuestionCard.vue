@@ -1,25 +1,25 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { computed, ref, toRefs, watch } from "vue";
 import { trackOverflow } from "../scrollFade";
-import type { Answer, Attachment, OpenSnapshot, Question, QuestionItem } from "../types";
+import type { Answer, OpenSnapshot, Question, QuestionItem } from "../types";
 import { engine, files, showToast } from "../bridge";
 import { addBlobs, addPaths, IMAGE_FILE } from "../attachments";
 import { imageMime } from "../attachmentFormats";
+import { readingFiles } from "../draftInput";
+import { closeQuestionDraft, questionDraft, questionOwner } from "../questionDrafts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; question: Question }>();
 
-/** Per question id: chosen option labels, free text and images attached to it. */
-const picks = reactive<Record<string, { selected: string[]; custom: string; attachments: Attachment[] }>>({});
+// Composer keys the card by worker and question, not by the changing snapshot.
+const owner = questionOwner(props.snap);
+const form = questionDraft(owner, props.question);
+const { picks, sent, step } = toRefs(form);
 /** Images need a model that can see them; unknown (`null`) is allowed and the engine decides. */
 const canAttach = computed(() => props.snap.model?.acceptsImages !== false);
-/** Set once an answer or skip went out, until the engine closes the question. */
-const sent = ref(false);
 const presentation = ref<"pending" | "accepted" | "failed">("pending");
 let presentationAttempt = 0;
-let questionEpoch = 0;
 /** With several questions, the one on screen; they are answered one at a time. */
-const step = ref(0);
 const item = computed(() => props.question.items[Math.min(step.value, props.question.items.length - 1)]);
 const last = computed(() => step.value >= props.question.items.length - 1);
 /** The scrolling question: its edges fade where more options wait (scrollbars hide at rest). */
@@ -29,18 +29,6 @@ watch(scrollBox, (el, _, cleanup) => { if (el) cleanup(trackOverflow(el)); }, { 
 const answerable = computed(() => props.question.id !== "");
 const canPresent = computed(() => answerable.value && !props.snap.historyLoading
   && (props.snap.connection.state === "live" || props.snap.connection.state === "preview"));
-const identity = [() => props.snap.workspace.root, () => props.snap.engineId, () => props.snap.sessionId, () => props.question.id] as const;
-
-function reset() {
-  for (const key of Object.keys(picks)) delete picks[key];
-  for (const item of props.question.items) {
-    const suggested = item.recommended === null ? null : item.options[item.recommended]?.label;
-    picks[item.id] = { selected: suggested ? [suggested] : [], custom: "", attachments: [] };
-  }
-  sent.value = false;
-  step.value = 0;
-}
-
 async function present() {
   if (!canPresent.value) return;
   const attempt = ++presentationAttempt;
@@ -49,20 +37,15 @@ async function present() {
   if (attempt === presentationAttempt) presentation.value = accepted ? "accepted" : "failed";
 }
 
-// A new question resets the form. Retry only presentation; keep the user's answers intact.
-watch(identity, () => {
-  ++questionEpoch;
-  reset();
-  presentation.value = "pending";
-}, { immediate: true });
-watch([...identity, canPresent], (_, __, cleanup) => {
+// Presentation is specific to this view; the answer belongs to the question.
+watch(canPresent, (_, __, cleanup) => {
   cleanup(() => { ++presentationAttempt; });
   if (canPresent.value) void present();
   else presentation.value = "pending";
 }, { immediate: true, flush: "post" });
 
 function toggle(item: QuestionItem, label: string) {
-  const pick = picks[item.id];
+  const pick = picks.value[item.id];
   if (!pick || sent.value) return;
   if (item.multi) {
     pick.selected = pick.selected.includes(label)
@@ -75,19 +58,21 @@ function toggle(item: QuestionItem, label: string) {
 
 /** Whether `item` can be sent: a single choice needs a pick, text or an image; "any that apply" may be none. */
 function done(item: QuestionItem) {
-  const pick = picks[item.id];
+  const pick = picks.value[item.id];
   return !!pick && (item.multi || pick.selected.length > 0 || pick.custom.trim() !== "" || pick.attachments.length > 0);
 }
 
 const readyToAnswer = computed(() => canPresent.value && presentation.value === "accepted" && !sent.value);
-const canSubmit = computed(() => readyToAnswer.value && props.question.items.every(done));
+const canSubmit = computed(() => readyToAnswer.value && !form.reading && props.question.items.every(done));
 
 async function chooseImages(item: QuestionItem) {
-  const pick = picks[item.id];
+  const pick = picks.value[item.id];
   if (!pick || sent.value) return;
   try {
-    const paths = (await files.chooseFiles()).filter((path) => IMAGE_FILE.test(path));
-    await addPaths(pick, paths);
+    await readingFiles(form, async () => {
+      const paths = (await files.chooseFiles()).filter((path) => IMAGE_FILE.test(path));
+      await addPaths(pick, paths);
+    });
   } catch (error) {
     showToast(`Could not attach the image: ${error}`);
   }
@@ -95,37 +80,39 @@ async function chooseImages(item: QuestionItem) {
 
 /** Pasting an image into the answer attaches it; text pastes stay normal. */
 function onPaste(item: QuestionItem, event: ClipboardEvent) {
-  const pick = picks[item.id];
+  const pick = picks.value[item.id];
   const images = Array.from(event.clipboardData?.files ?? []).filter((f) => imageMime(f));
   if (!pick || sent.value || !images.length || !canAttach.value) return;
   event.preventDefault();
-  void addBlobs(pick, images);
+  void readingFiles(form, () => addBlobs(pick, images));
 }
 
 function detach(item: QuestionItem, key: string) {
-  const pick = picks[item.id];
+  const pick = picks.value[item.id];
   if (pick && !sent.value) pick.attachments = pick.attachments.filter((a) => a.key !== key);
 }
 
 async function submit() {
   if (!canSubmit.value) return;
   const answers: Answer[] = props.question.items.map((item) => {
-    const pick = picks[item.id];
+    const pick = picks.value[item.id];
     const custom = pick.custom.trim();
     const images = pick.attachments.flatMap((a) => (a.path !== null ? [a.path] : []));
     const inlineImages = pick.attachments.flatMap((a) => (a.data !== null ? [a.data] : []));
     return { id: item.id, selected: pick.selected, custom: custom || null, images, inlineImages };
   });
-  sent.value = true;
-  const epoch = questionEpoch;
-  if (!(await engine.answerQuestion(props.snap, props.question.id, answers)) && questionEpoch === epoch) sent.value = false;
+  await reply(() => engine.answerQuestion(props.snap, props.question.id, answers));
 }
 
 async function skip() {
   if (!readyToAnswer.value) return;
-  sent.value = true;
-  const epoch = questionEpoch;
-  if (!(await engine.skipQuestion(props.snap, props.question.id)) && questionEpoch === epoch) sent.value = false;
+  await reply(() => engine.skipQuestion(props.snap, props.question.id));
+}
+
+async function reply(send: () => Promise<boolean>) {
+  form.sent = true;
+  if (await send()) closeQuestionDraft(owner, form);
+  else form.sent = false;
 }
 
 /** Enter moves to the next question, and on the last one sends every answer. */
@@ -229,6 +216,7 @@ function onKey(event: KeyboardEvent) {
       </button>
       <button v-if="step > 0" class="btn btn-secondary" :disabled="sent" @click="step--">Back</button>
       <button v-if="canPresent && presentation === 'failed'" class="btn btn-secondary" @click="present">Retry showing question</button>
+      <span v-else-if="form.reading" class="hint">Attaching images…</span>
       <span v-else-if="presentation === 'pending'" class="hint">Waiting for Dial…</span>
       <span v-else class="hint"><kbd aria-hidden="true">↩</kbd> {{ last ? "Enter sends" : "Enter continues" }}</span>
       <span class="grow" />

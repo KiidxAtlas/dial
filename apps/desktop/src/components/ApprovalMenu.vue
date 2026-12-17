@@ -1,42 +1,64 @@
 <script setup lang="ts">
 // How much Dial may do without asking, like a terminal agent's permission modes.
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import type { ApprovalMode, OpenSnapshot } from "../types";
 import { engine } from "../bridge";
 import { APPROVAL_MODES as MODES } from "../approvalModes";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
+const emit = defineEmits<{ modes: [] }>();
 
 const root = ref<HTMLElement | null>(null);
+const trigger = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
 const current = computed(() => MODES.find((m) => m.mode === props.snap.approval) ?? null);
 const usable = computed(() => props.snap.connection.state === "live" || props.snap.connection.state === "preview");
-defineExpose({ show: () => { if (usable.value && current.value) open.value = true; } });
+defineExpose({ show: () => {
+  if (!usable.value || !current.value) return;
+  open.value = true;
+  trigger.value?.focus();
+} });
+
+function close() {
+  open.value = false;
+  trigger.value?.focus();
+}
+
+function escape(event: KeyboardEvent) {
+  if (!open.value) return;
+  event.stopPropagation();
+  close();
+}
 
 function pick(mode: ApprovalMode) {
   void engine.setApproval(props.snap, mode);
-  open.value = false;
+  close();
 }
 
-function onOutside(event: MouseEvent) {
-  if (root.value && !root.value.contains(event.target as Node)) open.value = false;
-}
-
-watch(open, (isOpen) =>
-  isOpen ? document.addEventListener("mousedown", onOutside) : document.removeEventListener("mousedown", onOutside),
-);
-onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
+watch(open, (shown, _, cleanup) => {
+  if (!shown) return;
+  const outside = (event: Event) => { if (!root.value?.contains(event.target as Node)) open.value = false; };
+  document.addEventListener('pointerdown', outside);
+  document.addEventListener('focusin', outside);
+  cleanup(() => {
+    document.removeEventListener('pointerdown', outside);
+    document.removeEventListener('focusin', outside);
+  });
+});
+watch([usable, () => props.snap.workspace.root, () => props.snap.engineId, () => props.snap.sessionId], () => { open.value = false; });
 </script>
 
 <template>
-  <div ref="root" class="approval-menu">
+  <div ref="root" class="approval-menu" @keydown.esc="escape">
     <button
+      ref="trigger"
       class="trigger"
       :class="current?.mode"
       :disabled="!usable || !current"
       :title="current ? `${current.label}: ${current.detail}` : 'Approval mode'"
       :aria-label="`Approval mode: ${current?.label ?? 'not set'}`"
+      :aria-description="current?.detail"
       :aria-expanded="open"
       @click.stop="open = !open"
     >
@@ -45,21 +67,23 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
       <Icon name="chevronDown" :size="12" />
     </button>
     <Transition name="pop">
-      <div v-if="open" class="menu" @keydown.esc.stop="open = false">
-        <button v-for="m in MODES" :key="m.mode" class="row" :class="{ on: m.mode === snap.approval }" @click="pick(m.mode)">
+      <div v-if="open" class="menu" role="group" aria-label="Approval mode">
+        <button v-for="m in MODES" :key="m.mode" class="row" :class="{ on: m.mode === snap.approval }" :aria-pressed="m.mode === snap.approval" @click="pick(m.mode)">
           <span class="label">{{ m.label }}</span>
-          <span class="detail">{{ m.detail }}</span>
+          <span class="detail" :class="m.mode">{{ m.mode === 'auto' ? 'Dial can edit files and run commands without asking.' : m.detail }}</span>
           <Icon v-if="m.mode === snap.approval" class="tick" name="check" :size="14" />
         </button>
+        <p class="note">
+          Plan mode and read-only tools can still limit changes.
+          <button v-if="snap.connection.state === 'live'" @click="close(); emit('modes')">Review session modes</button>
+        </p>
       </div>
     </Transition>
   </div>
 </template>
 
 <style scoped>
-.approval-menu {
-  position: relative;
-}
+.approval-menu { display: flex; }
 .trigger {
   display: inline-flex;
   align-items: center;
@@ -82,19 +106,18 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
 .trigger:disabled {
   opacity: 0.5;
 }
-.trigger.auto {
-  color: var(--warning);
-}
-/* In a narrow composer the shield and its color carry the mode; the name is in the tooltip. */
-@container composer-bar (max-width: 440px) {
-  .mode-label { display: none; }
+.trigger.auto, .detail.auto { color: var(--warning); }
+@container composer-bar (max-width: 520px) {
+  .trigger > svg:last-child { display: none; }
 }
 .menu {
   position: absolute;
   left: 0;
   bottom: calc(100% + var(--pop-gap));
   z-index: var(--z-popover);
-  width: 300px;
+  width: min(300px, 100%);
+  max-height: 55vh;
+  overflow-y: auto;
   padding: var(--space-xs-sm);
   border-radius: var(--radius-md);
   background: var(--raised);
@@ -120,9 +143,11 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
 .on .label {
   font-weight: 500;
 }
-.detail {
+.note { margin: var(--space-sm); }
+.note button { color: var(--text); text-decoration: underline; }
+.detail, .note {
   font-size: var(--text-sm);
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 .tick {
   position: absolute;

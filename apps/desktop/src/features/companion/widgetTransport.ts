@@ -40,7 +40,11 @@ export type Live = {
   activity: string | null;
   partial: string | null;
   transcript?: string | null;
+  speechPreview?: string | null;
+  pushToTalk?: boolean;
   acceptedVoiceImages?: string[];
+  hearingId?: number | null;
+  utteranceImages?: boolean;
   approval: Approval | null;
   question: Question | null;
   image?: string | null;
@@ -58,6 +62,11 @@ export type View = {
   project?: string | null;
   speakReplies?: boolean;
   canCapture?: boolean;
+  capturePaused?: boolean;
+  globalLiveKey?: boolean;
+  pttArmed?: boolean;
+  pttHeld?: boolean;
+  toggleLive?: boolean;
   mind?: Mind | null;
   chats?: CompanionChats;
 };
@@ -72,7 +81,7 @@ export type Transport = {
   subscribe: (update: (view: View) => void) => Promise<() => void>;
   changeChat: (generation: number, change: CompanionChatChange) => Promise<void>;
   /** `images` are supported raster image bytes in base64 without a data: prefix. */
-  send: (generation: number, text: string, images?: string[]) => Promise<void>;
+  send: (generation: number, text: string, images?: string[], live?: { guide: boolean; instruction: string }) => Promise<void>;
   /** `remember` saves the folded state for the next time the widget opens. */
   expand: (generation: number, expanded: boolean, remember?: boolean) => Promise<void>;
   drag: (generation: number) => Promise<void>;
@@ -87,7 +96,8 @@ export type Transport = {
   research: (generation: number, topic?: string | null) => Promise<void>;
   open: (generation: number) => Promise<void>;
   close: (generation: number) => Promise<void>;
-  voice: (generation: number, images?: { id: string; data: string }[], updateOnly?: boolean) => Promise<void>;
+  voice: (generation: number, images?: { id: string; data: string; utteranceId?: number }[], updateOnly?: boolean) => Promise<void>;
+  ptt?: (generation: number, enabled: boolean) => Promise<void>;
   voiceSetup: (generation: number, ...args: Parameters<import('../../voiceSetup').VoiceSetupRequest>) => ReturnType<import('../../voiceSetup').VoiceSetupRequest>;
   models: (generation: number) => Promise<ModelMenu>;
   chooseModel: (generation: number, provider: string, modelId: string) => Promise<void>;
@@ -95,6 +105,8 @@ export type Transport = {
   image: (generation: number, uri: string) => Promise<ImageResult>;
   openUrl: (generation: number, url: string) => Promise<void>;
   capture?: (generation: number, mode: CaptureMode) => Promise<string | null>;
+  point?: (generation: number, x: number | null, y: number | null) => Promise<void>;
+  screenChange?: (generation: number, before: string, after: string) => Promise<string>;
   cancelCapture?: (generation: number) => Promise<void>;
 };
 

@@ -17,9 +17,22 @@ watch(confirmation, prompt => { if (prompt) dialog.value?.showModal(); else dial
   </dialog>
 </template>
 <style scoped>
-dialog { margin: auto; width: min(380px, 90vw); padding: var(--space-lg-xl); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 48px #0004; }
+dialog {
+  margin: auto;
+  width: min(420px, 92vw);
+  max-height: 90vh;
+  padding: var(--space-lg-xl);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+}
+dialog[open] { display: flex; flex-direction: column; gap: var(--space-lg); }
 dialog::backdrop { background: #0006; }
-h2 { margin: 0; font-size: 17px; }
-p { white-space: pre-wrap; max-height: 55vh; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; }
-footer { display: flex; justify-content: flex-end; gap: var(--space-sm); margin-top: 18px; }
+h2 { margin: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
+p { margin: 0; white-space: pre-wrap; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
+footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }
+footer .btn { min-width: 80px; height: auto; min-height: var(--control-height); white-space: normal; overflow-wrap: anywhere; }
+footer .btn-danger { box-shadow: inset 0 0 0 1px currentColor; }
 </style>

@@ -358,6 +358,8 @@ pub struct ModelOption {
     pub video: Option<bool>,
     /// Configured by the user: the main model, a favorite, a profile or a role.
     pub configured: bool,
+    /// Saved in `model_favorites`.
+    pub favorite: bool,
     /// Discovered in a downloaded local model store.
     pub local: bool,
     /// Present in the provider's live `/models` or account listing.
@@ -429,6 +431,7 @@ impl ModelOption {
         let provider = value["provider"].as_str().filter(|s| !s.is_empty())?;
         let model_id = value["model_id"].as_str().filter(|s| !s.is_empty())?;
         let sources = strings(&value["sources"]);
+        let favorite = sources.iter().any(|source| source == "favorite");
         let configured = sources.iter().any(|source| {
             matches!(source.as_str(), "main" | "favorite")
                 || source.starts_with("profile:")
@@ -452,6 +455,7 @@ impl ModelOption {
             audio: value["audio"].as_bool(),
             video: value["video"].as_bool(),
             configured,
+            favorite,
             local: sources.iter().any(|source| source == "local"),
             listed,
             catalog_only,
@@ -534,6 +538,10 @@ pub struct Model {
     /// Ignore late pages from a history refresh superseded by a new one.
     session_page: Option<(RequestId, u64)>,
     session_pages: Vec<SessionSummary>,
+    /// Only complete, modern lists support local edits and a single-row move.
+    session_cache_ready: bool,
+    session_pages_cacheable: bool,
+    session_turn_refresh: Option<String>,
     /// Local writer locks, keyed by journal and retiring tab, that a list can report as external.
     retiring_sessions: HashMap<String, u64>,
     /// Confirmed deletions: outstanding list pages (including other tabs') may predate them.
@@ -564,10 +572,16 @@ pub struct Model {
     pub companion_ack_supported: bool,
     /// This engine handles typed playback and speech-tool access using the speaker toggle.
     pub spoken_replies_supported: bool,
+    pub send_no_tools_supported: bool,
+    /// User rows originating from tool-enabled requests in this worker. Replayed
+    /// history has no such authority to execute Companion action envelopes.
+    action_prompts: HashSet<usize>,
     pub live_images_supported: bool,
+    pub live_utterance_images_supported: bool,
     pub live_identity_supported: bool,
     pub live_identity_address_supported: bool,
     pub live_wake_word_supported: bool,
+    pub live_mic_control_supported: bool,
     pub live_wake_routes_supported: bool,
     /// Image IDs acknowledged by accepted voice transcripts, including after a late stop.
     pub accepted_voice_images: Vec<String>,
@@ -608,6 +622,8 @@ pub struct Model {
     pub session_review: Option<Value>,
     /// Latest telemetry for the active inference request, never conversation history.
     pub model_progress: Option<ModelProgress>,
+    pub compacting: bool,
+    pub background_compacting: bool,
     /// Latest safe phase from this engine's single extension job.
     pub extension_progress: Option<ExtensionProgress>,
     /// Scoped by the caller's per-apply identifier, not retained in transcript history.
@@ -694,16 +710,7 @@ pub struct ContextUsage {
     pub estimated: bool,
 }
 
-/// One saved setting's effective value (`get_settings`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SavedSetting {
-    pub value: Value,
-    /// A credential: `value` is a placeholder, never the secret.
-    pub redacted: bool,
-    /// The saved layer that sets it (`"project"` or `"global"`); `None` when neither does or
-    /// the engine predates the `scope` field.
-    pub scope: Option<String>,
-}
+pub use dial_client::state::settings_tree::SavedSetting;
 
 impl Model {
     /// A model waiting for its engine.
@@ -737,6 +744,85 @@ impl Model {
             });
     }
 
+    fn turn_refresh(&self, result: &Value) -> Command {
+        if self.session_cache_ready
+            && let Some(id) = result["session_id"].as_str()
+            && Some(id) == self.conversation.session_id()
+            && self.sessions.iter().any(|s| s.current && s.id == id)
+        {
+            return Command::ListSessionsAfterTurn(id.to_owned());
+        }
+        Command::ListSessions
+    }
+
+    /// The active row can jump from any page. Reuse the suffix only if removing that
+    /// row leaves exactly the same prefix; otherwise continue the normal page walk.
+    fn merge_turn_page(&mut self, id: &str) -> bool {
+        let Some(index) = self.sessions.iter().position(|s| s.current && s.id == id) else {
+            return false;
+        };
+        let Some(new) = self
+            .session_pages
+            .iter()
+            .position(|s| s.current && s.id == id)
+        else {
+            return false;
+        };
+        if new > index
+            || self.session_pages[new].pinned != self.sessions[index].pinned
+            || self.session_pages[new].updated < self.sessions[index].updated
+            || !self.session_pages.iter().filter(|s| s.id != id).eq(self
+                .sessions
+                .iter()
+                .filter(|s| s.id != id)
+                .take(self.session_pages.len() - 1))
+        {
+            return false;
+        }
+        self.sessions[new..=index].rotate_right(1);
+        self.sessions[new] = self.session_pages.swap_remove(new);
+        self.session_pages.clear();
+        true
+    }
+
+    /// Modern list_sessions uses pinned-first, then descending conversation activity.
+    /// Neither rename nor pin changes that activity. Let the engine break cross-group ties.
+    fn patch_session(&mut self, purpose: Purpose, result: &Value) -> Option<()> {
+        if !self.session_cache_ready {
+            return None;
+        }
+        if purpose == Purpose::Rename {
+            let id = self.conversation.session_id()?;
+            let row = self.sessions.iter_mut().find(|s| s.current && s.id == id)?;
+            let title = result["title"].as_str()?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            row.title = first_line(title, 80);
+        } else {
+            let id = result["session_id"].as_str()?;
+            let pinned = result["pinned"].as_bool()?;
+            let index = self.sessions.iter().position(|s| s.id == id)?;
+            let row = &self.sessions[index];
+            if row.pinned != pinned {
+                if self
+                    .sessions
+                    .iter()
+                    .any(|s| s.pinned == pinned && s.updated == row.updated)
+                {
+                    return None;
+                }
+                let mut row = self.sessions.remove(index);
+                row.pinned = pinned;
+                let at = self
+                    .sessions
+                    .partition_point(|s| (s.pinned, &s.updated) > (pinned, &row.updated));
+                self.sessions.insert(at, row);
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn mask_retiring_session(&mut self, id: &str, tab: u64) {
         self.retiring_sessions.insert(id.to_owned(), tab);
         for row in self.sessions.iter_mut().filter(|row| row.id == id) {
@@ -747,6 +833,25 @@ impl Model {
     /// Current connection state.
     pub fn connection(&self) -> &Connection {
         self.connection.as_ref().unwrap_or(&Connection::Starting)
+    }
+
+    pub(crate) fn check_guide(&self, guide: bool) -> Result<(), String> {
+        if guide && !self.send_no_tools_supported {
+            return Err("Update the Dial engine to use Live Guide without tools".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn permits_companion_action(&self, reply: usize) -> bool {
+        self.conversation
+            .entries()
+            .get(..reply)
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .rposition(|entry| matches!(entry, Entry::User(_)))
+            })
+            .is_some_and(|row| self.action_prompts.contains(&row))
     }
 
     /// Whether a new prompt can be sent now.
@@ -1149,6 +1254,7 @@ impl Model {
         match update {
             Update::Connected(ready) => {
                 self.connect(&ready);
+                self.session_cache_ready = false;
                 self.session_review = None;
                 if self.spoken_replies_supported && self.spoken_replies() {
                     follow.push(Command::LiveMute(false));
@@ -1168,13 +1274,25 @@ impl Model {
                 let (purpose, _, _) = command.request();
                 if matches!(purpose, Purpose::Turn | Purpose::Recover) {
                     self.model_progress = None;
+                    self.compacting = false;
+                    self.background_compacting = false;
                     self.last_inference = None;
                 }
                 match &command {
                     Command::Steer { text, .. } => {
                         self.pending_notes.insert(id, text.clone());
                     }
-                    Command::ListSessions | Command::ListSessionsAfterRetirement(_) => {
+                    Command::ListSessions
+                    | Command::ListSessionsAfterTurn(_)
+                    | Command::ListSessionsAfterRetirement(_) => {
+                        self.session_turn_refresh = match &command {
+                            Command::ListSessionsAfterTurn(id) if self.session_cache_ready => {
+                                Some(id.clone())
+                            }
+                            _ => None,
+                        };
+                        self.session_cache_ready = false;
+                        self.session_pages_cacheable = true;
                         if let Command::ListSessionsAfterRetirement(released) = &command {
                             // This request went out after release and supersedes earlier pages.
                             for (session, tab) in released {
@@ -1216,9 +1334,16 @@ impl Model {
                     images,
                     inline_images,
                     identity_context,
+                    live,
                     ..
                 } = &command
                 {
+                    let row = self.conversation.entries().len();
+                    if live.as_ref().is_some_and(|prompt| prompt.guide) {
+                        self.action_prompts.remove(&row);
+                    } else {
+                        self.action_prompts.insert(row);
+                    }
                     self.conversation
                         .push_turn(text, images.len() + inline_images.len(), id);
                     if self.identity_context_supported {
@@ -1252,6 +1377,11 @@ impl Model {
                     Command::LiveMute(_) | Command::LiveMicrophone(_)
                         if self.voice.active() || self.spoken_replies_supported =>
                     {
+                        if self.voice.push_to_talk
+                            && matches!(command, Command::LiveMicrophone(false))
+                        {
+                            follow.extend(self.voice.stop_listening());
+                        }
                         self.toast = Some(format!("Voice: {error}"));
                     }
                     Command::LiveStop | Command::LiveStopListening => self.voice.stopped(),
@@ -1341,6 +1471,8 @@ impl Model {
             || !matches!(self.connection(), Connection::Live { .. })
         {
             self.model_progress = None;
+            self.compacting = false;
+            self.background_compacting = false;
         }
         // A frame may be published before the worker acknowledges the follow-up request.
         self.recovering |= follow.contains(&Command::Recover);
@@ -1363,6 +1495,7 @@ impl Model {
         if !self.conversation.load_snapshot(snapshot) {
             return false;
         }
+        self.action_prompts.clear();
         self.approval_previews = snapshot["pending_approvals"]
             .as_array()
             .into_iter()
@@ -1384,6 +1517,7 @@ impl Model {
     fn connect(&mut self, ready: &Ready) {
         self.voice.reset();
         self.conversation.new_connection(ready);
+        self.action_prompts.clear();
         self.approval_previews.clear();
         if self.conversation.entries().is_empty() {
             self.received_from.clear();
@@ -1418,6 +1552,11 @@ impl Model {
                 .as_array()
                 .is_some_and(|methods| methods.iter().any(|m| m == method))
         };
+        self.send_no_tools_supported = ready.raw["features"]["send_no_tools"] == true;
+        self.live_utterance_images_supported = self.live_images_supported
+            && supports("live_images")
+            && ready.raw["features"]["live_utterance_images"] == true;
+        self.live_mic_control_supported = supports("live_mute") && supports("live_stop");
         self.live_identity_supported = supports("live_identity");
         self.session_messages_supported = supports("session_messages");
         self.rename_session_supported = supports("rename_session");
@@ -1431,8 +1570,11 @@ impl Model {
         if self.conversation.apply(message)
             && matches!(message, Message::Event(e) if e.kind == "active_session")
         {
+            self.session_cache_ready = false;
+            self.session_turn_refresh = None;
             self.received_from.clear();
             self.turn_files.clear();
+            self.action_prompts.clear();
             self.pending_notes.clear();
             self.recovering = false;
             self.recovery_failed = false;
@@ -1476,12 +1618,33 @@ impl Model {
                         }
                         match result {
                             Ok(page) => {
-                                let items = page["sessions"].as_array().into_iter().flatten();
+                                let items =
+                                    page["sessions"].as_array().map_or(&[][..], Vec::as_slice);
+                                self.session_pages_cacheable &= items.iter().all(|row| {
+                                    row["last_conversation_activity"]
+                                        .as_str()
+                                        .is_some_and(|s| !s.is_empty())
+                                });
                                 self.session_pages
-                                    .extend(items.filter_map(SessionSummary::from_wire));
+                                    .extend(items.iter().filter_map(SessionSummary::from_wire));
+                                self.session_pages_cacheable &= page["offset"] == offset
+                                    && (self.session_pages.len() as u64).checked_sub(offset)
+                                        == Some(items.len() as u64);
                                 if let Some(next) =
                                     page["next_offset"].as_u64().filter(|n| *n > offset)
                                 {
+                                    if let Some(id) = self.session_turn_refresh.take()
+                                        && self.session_pages_cacheable
+                                        && next == items.len() as u64
+                                        && page["total"] == self.sessions.len()
+                                        && self.sessions.len() > items.len()
+                                        && !self.deleted.contains(&id)
+                                        && self.merge_turn_page(&id)
+                                    {
+                                        self.session_cache_ready = true;
+                                        self.session_page = None;
+                                        return;
+                                    }
                                     follow.push(Command::ListSessionsPage {
                                         offset: next,
                                         after: *id,
@@ -1489,6 +1652,7 @@ impl Model {
                                 } else {
                                     self.session_page = None;
                                     let mut seen = HashSet::new();
+                                    let count = self.session_pages.len();
                                     let fresh = std::mem::take(&mut self.session_pages)
                                         .into_iter()
                                         .filter(|s| {
@@ -1513,6 +1677,12 @@ impl Model {
                                         } else {
                                             keep_session_order(&self.sessions, fresh)
                                         };
+                                    self.session_cache_ready = self.session_pages_cacheable
+                                        && count == self.sessions.len()
+                                        && page["total"] == count
+                                        && self.sessions.iter().is_sorted_by(|a, b| {
+                                            (a.pinned, &a.updated) >= (b.pinned, &b.updated)
+                                        });
                                 }
                             }
                             Err(error) => {
@@ -1637,6 +1807,7 @@ impl Model {
                                             self.conversation
                                                 .load_history(sid.as_deref(), &messages);
                                         }
+                                        self.action_prompts.clear();
                                         (self.received_from, self.turn_files) =
                                             replay_metadata(&messages);
                                         if !has_compaction_truncation(&messages)
@@ -1674,11 +1845,32 @@ impl Model {
                         follow.extend(self.voice.started(result));
                     }
                     // A turn started from heard speech finished (`live_turn_done`).
-                    (Purpose::Listen, _) => {
-                        follow.push(Command::ListSessions);
+                    (Purpose::Listen, result) => {
+                        follow.push(
+                            result
+                                .as_ref()
+                                .map_or(Command::ListSessions, |r| self.turn_refresh(r)),
+                        );
                         self.apply_after_turn(follow);
                     }
-                    (Purpose::LiveImages | Purpose::LiveMute | Purpose::Speak, Ok(_)) => {}
+                    (Purpose::LiveMicClose, result) if self.voice.push_to_talk => {
+                        // An old engine can accept live_mute but ignore the microphone
+                        // field. Fail closed rather than leave a hands-free mic running.
+                        if !matches!(result, Ok(reply) if reply["listening"] == false) {
+                            follow.extend(self.voice.stop_listening());
+                            self.voice.problem = Some(
+                                "Could not confirm microphone release. Update the Dial engine."
+                                    .into(),
+                            );
+                        }
+                    }
+                    (
+                        Purpose::LiveImages
+                        | Purpose::LiveMute
+                        | Purpose::LiveMicClose
+                        | Purpose::Speak,
+                        Ok(_),
+                    ) => {}
                     // A spoken worker update could not start; let the microphone carry on.
                     (Purpose::Speak, Err(error)) if self.voice.active() => {
                         self.voice.announcement_speech(false);
@@ -1802,7 +1994,11 @@ impl Model {
                     (Purpose::Fork, Ok(_)) => {
                         follow.extend([Command::Recover, Command::ListSessions, Command::State])
                     }
-                    (Purpose::Rename | Purpose::Pin, Ok(_)) => follow.push(Command::ListSessions),
+                    (Purpose::Rename | Purpose::Pin, Ok(result)) => {
+                        if self.patch_session(purpose, result).is_none() {
+                            follow.push(Command::ListSessions);
+                        }
+                    }
                     (Purpose::Export, Ok(result)) => {
                         let path = result["path"].as_str().unwrap_or("the project folder");
                         self.toast = Some(format!("Exported to {path}"));
@@ -1854,22 +2050,7 @@ impl Model {
                         let Some(rows) = crate::engine::saved_settings_rows(saved) else {
                             return;
                         };
-                        self.settings = Some(
-                            rows.iter()
-                                .filter_map(|entry| {
-                                    let key = entry["key"].as_str()?;
-                                    let setting = SavedSetting {
-                                        value: entry["value"].clone(),
-                                        redacted: entry["redacted"].as_bool().unwrap_or_default(),
-                                        scope: entry["scope"]
-                                            .as_str()
-                                            .filter(|s| matches!(*s, "project" | "global"))
-                                            .map(str::to_owned),
-                                    };
-                                    Some((key.to_owned(), setting))
-                                })
-                                .collect(),
-                        );
+                        self.settings = Some(SavedSetting::from_rows(rows));
                         self.settings_saved_revision = id.get();
                         self.rebuild_settings_view();
                     }
@@ -1895,7 +2076,7 @@ impl Model {
                         {
                             follow.push(Command::LiveSpeak(Some(text.to_owned())));
                         }
-                        follow.push(Command::ListSessions);
+                        follow.push(self.turn_refresh(result));
                         if method == "retry" && self.identity_context_supported {
                             // A retry may replace the journaled prompt or append a continuation.
                             // Reload that turn's attribution instead of relabeling the old prompt.
@@ -2021,8 +2202,20 @@ impl Model {
                             matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
                         }) =>
                 {
-                    let next: Option<ModelProgress> =
-                        serde_json::from_value(event.body["progress"].clone()).ok();
+                    // A single compaction can span several inference and retry boundaries.
+                    if let Some(active) = event.body["compacting"].as_bool() {
+                        self.compacting = active;
+                        if active {
+                            self.background_compacting = false;
+                        }
+                    }
+                    if let Some(active) = event.body["background_compacting"].as_bool() {
+                        self.background_compacting = active;
+                    }
+                    let next: Option<ModelProgress> = match event.body.get("progress") {
+                        Some(value) => serde_json::from_value(value.clone()).ok(),
+                        None => self.model_progress,
+                    };
                     // Older engines can report delayed prefill after generation has begun.
                     let next = match (self.model_progress, next) {
                         (Some(prev), Some(p))
@@ -2189,6 +2382,8 @@ impl Model {
                             .extend(ids.iter().filter_map(|id| id.as_str().map(str::to_owned)));
                     }
                     self.pending.insert(id, Purpose::Listen);
+                    self.action_prompts
+                        .insert(self.conversation.entries().len());
                     self.conversation.push_turn(text, 0, id);
                     self.conversation
                         .set_prompt_identity_name(event.body["identity_name"].as_str());
@@ -2203,6 +2398,20 @@ impl Model {
                 ),
                 "live_wake" if self.live_event_here(&event.body) => {
                     self.voice.wake_changed(event.body["active"] == true);
+                }
+                "live_voice_preview"
+                    if event.session_id().is_some()
+                        && self.live_event_here(&event.body)
+                        && !self.voice.wake_word
+                        && !self.voice.stopping()
+                        && self.voice.hearing_id().is_some()
+                        && self.voice.hearing_id() == event.body["utterance_id"].as_u64() =>
+                {
+                    self.voice.speech_preview = event.body["text"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned);
                 }
                 "live_wake_preview"
                     if event.session_id().is_some() && self.live_event_here(&event.body) =>
@@ -2467,6 +2676,7 @@ fn describe(command: &Command) -> &'static str {
         Command::Approve { .. } => "answer the approval",
         Command::Abort => "stop the turn",
         Command::ListSessions
+        | Command::ListSessionsAfterTurn(_)
         | Command::ListSessionsAfterRetirement(_)
         | Command::ListSessionsPage { .. } => "load sessions",
         Command::NewSession => "start a session",
@@ -2538,6 +2748,7 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::Listen => "Could not listen",
         Purpose::LiveImages => "Could not attach images to voice",
         Purpose::LiveMute => "Could not mute voice replies",
+        Purpose::LiveMicClose => "Could not close the microphone",
         Purpose::LiveStop => "Could not end voice mode",
         Purpose::Speak => "Could not read aloud",
     }

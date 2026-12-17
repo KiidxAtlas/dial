@@ -7,6 +7,7 @@ import { engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, 
 import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
 import { buildPickerGroups, isOnDeviceModel, pickerProviders, usableModels } from "../modelPicker";
+import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel } from "../modelPreferences";
 import { displayModelName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { lastRequestLabel, selectedRoute, type RequestObservation } from '../setupState';
@@ -49,6 +50,8 @@ const active = ref(0);
 const filter = props.role || props.widget ? ref('all') : toRef(ui, 'modelPickerFilter');
 const expandedProviders = ref<Set<string>>(new Set());
 const onDeviceOnly = computed(() => filter.value === "on-device");
+const favoritesOnly = computed(() => filter.value === "favorites");
+const canFavorite = computed(() => !props.role && props.snap?.connection.state === "live");
 const details = ref<{ row: ModelOption; plan?: LocalModelRemoval; error?: string } | null>(null);
 const managing = ref(false);
 const page = ref<"model" | "modes" | "voice">("model");
@@ -119,10 +122,15 @@ const defaultModel = computed(() => {
 watch(() => ui.modelPickerOpen, (open) => {
   if (!props.role && open && !settingsPage.value && props.snap?.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
 });
-function changeDefault() {
+function openModelSettings(tab: "" | "providers" | "library" | "roles") {
   close(false);
-  ui.settingsTab = "";
+  if (tab === "library") ui.modelLibrarySection = "Language models";
+  ui.settingsTab = tab;
   ui.settingsOpen = true;
+}
+function manageModels(event: Event) {
+  const tab = (event.currentTarget as HTMLSelectElement).value;
+  if (tab === "providers" || tab === "library" || tab === "roles") openModelSettings(tab);
 }
 const lastRequest = ref<RequestObservation | null>(null);
 watch([
@@ -154,9 +162,10 @@ function refreshModels() {
 }
 const providers = computed(() => pickerProviders(cleanedModels.value));
 const hasOnDeviceModels = computed(() => cleanedModels.value.some(isOnDeviceModel));
+const favoriteCount = computed(() => cleanedModels.value.filter(isFavoriteModel).length);
 
 watch(providers, (list) => {
-  if (filter.value !== "all" && !onDeviceOnly.value && !list.some((p) => p.provider === filter.value)) {
+  if (filter.value !== "all" && !onDeviceOnly.value && !favoritesOnly.value && !list.some((p) => p.provider === filter.value)) {
     filter.value = "all";
   }
 });
@@ -174,6 +183,8 @@ const groups = computed(() =>
     sort: ui.modelPickerSort,
     expandedProviders: expandedProviders.value,
     isCurrent,
+    isFavorite: isFavoriteModel,
+    recentKeys: props.role ? [] : recentModelKeys.value,
   }),
 );
 const flat = computed(() => [...(props.role ? [null] : []), ...groups.value.flatMap((g) => g.rows)]);
@@ -290,9 +301,13 @@ async function chooseRole(option: RolePickerOption | null, level?: string) {
   finally { savingRole.value = false; }
 }
 function choose(m: ModelOption | null) {
-  if (props.widget && m) { props.widget.choose(m); close(); }
+  if (props.widget && m) { rememberRecentModel(m); props.widget.choose(m); close(); }
   else if (props.role) void chooseRole(m ? roleOption(m)! : null);
   else if (m) void chooseConversationModel(m, close);
+}
+function toggleFavorite(m: ModelOption) {
+  if (!canFavorite.value) return;
+  void toggleFavoriteModel(props.snap, m);
 }
 function think(level: string) {
   if (props.role) void chooseRole(props.role.selected ?? null, level);
@@ -315,6 +330,10 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     const pick = flat.value[active.value];
     if (pick !== undefined) choose(pick);
+  } else if (canFavorite.value && event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "f" && n) {
+    event.preventDefault();
+    const pick = flat.value[active.value];
+    if (pick) toggleFavorite(pick);
   } else if (key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
@@ -432,6 +451,10 @@ watch([query, filter, () => ui.modelPickerSort], () => {
         <!-- One row of filters: where models come from, then each provider. -->
         <div class="providers" role="group" aria-label="Show models from">
           <button :aria-pressed="filter === 'all'" @click="filter = 'all'">All</button>
+          <button :aria-pressed="favoritesOnly" @click="filter = favoritesOnly ? 'all' : 'favorites'">
+            <Icon name="star" :size="11" :filled="favoritesOnly || favoriteCount > 0" />
+            Favorites <span v-if="favoriteCount" class="count">{{ favoriteCount }}</span>
+          </button>
           <button :aria-pressed="onDeviceOnly" @click="filter = 'on-device'">On-device</button>
           <template v-if="providers.length > 1">
             <button
@@ -451,7 +474,10 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             <span class="name">{{ fallback }}</span>
             <Icon v-if="!role.savedLabel" class="tick" name="check" :size="14" />
           </button>
-          <p v-if="onDeviceOnly && cleanedModels.length && !hasOnDeviceModels" class="empty">
+          <p v-if="favoritesOnly && cleanedModels.length && !favoriteCount" class="empty">
+            No favorite models yet. Click the star on any model or press Ctrl+F to pin it here.
+          </p>
+          <p v-else-if="onDeviceOnly && cleanedModels.length && !hasOnDeviceModels" class="empty">
             No on-device models found by Dial. After adding a local model, reload this list.
           </p>
           <p v-else-if="widget?.loading && !cleanedModels.length" class="empty" role="status">Loading models…</p>
@@ -487,6 +513,18 @@ watch([query, filter, () => ui.modelPickerSort], () => {
                   <span v-if="context(m)" class="tag">{{ context(m) }}</span>
                 </span>
                 <Icon v-if="isCurrent(m)" class="tick" name="check" :size="14" />
+              </button>
+              <button
+                v-if="canFavorite"
+                type="button"
+                class="fav-btn"
+                :class="{ on: isFavoriteModel(m) }"
+                :aria-pressed="isFavoriteModel(m)"
+                :aria-label="isFavoriteModel(m) ? `Remove ${m.label} from favorites` : `Favorite ${m.label}`"
+                :title="isFavoriteModel(m) ? 'Remove from favorites (Ctrl+F)' : 'Add to favorites (Ctrl+F)'"
+                @click.stop="toggleFavorite(m)"
+              >
+                <Icon name="star" :size="13" :filled="isFavoriteModel(m)" />
               </button>
               <select v-if="!role && m.local && m.localEngine && snap?.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine || snap.turnRunning" @change="changeEngine(m, $event)">
                 <option v-if="!m.localEngine.choices.includes(m.localEngine.selected)" value="" disabled>Choose an engine…</option>
@@ -539,17 +577,20 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             </button>
           </div>
         </div>
-        <div v-if="!widget" class="more-links">
-          <button class="link" @click="close(false); ui.settingsTab = 'providers'; ui.settingsOpen = true"><Icon name="globe" :size="13" /> Providers…</button>
-          <button class="link" @click="close(false); ui.modelLibrarySection = 'Language models'; ui.settingsTab = 'library'; ui.settingsOpen = true"><Icon name="download" :size="13" /> Get models…</button>
-          <button class="link" title="Helper models for background work, and saved model sets" @click="close(false); ui.settingsTab = 'roles'; ui.settingsOpen = true"><Icon name="list" :size="13" /> Roles &amp; presets…</button>
-        </div>
         <div class="foot">
-          <span v-if="!role && snap?.connection.state === 'live'" class="default-model">
-            New sessions use <span :class="{ mono: defaultModel }" :title="defaultModel ?? undefined">{{ defaultModel ?? "the engine default" }}</span> ·
-            <button class="link" title="Change the default in Settings" @click="changeDefault">Change</button>
-          </span>
-          <span class="keys"><kbd>↑↓</kbd> <kbd>↵</kbd> <kbd>esc</kbd></span>
+          <template v-if="!role && snap?.connection.state === 'live'">
+            <span class="default-model">
+              New sessions use <span :class="{ mono: defaultModel }" :title="defaultModel ?? undefined">{{ defaultModel ?? "the engine default" }}</span>
+            </span>
+            <button class="link" title="Change the default in Settings" @click="openModelSettings('')">Change</button>
+          </template>
+          <select v-if="!widget" class="manage-models" aria-label="Manage models" @change="manageModels">
+            <option value="" disabled selected>Manage models…</option>
+            <option value="providers">Providers…</option>
+            <option value="library">Get models…</option>
+            <option value="roles">Roles &amp; presets…</option>
+          </select>
+          <span class="keys"><kbd>↑↓</kbd> <kbd>↵</kbd> <kbd v-if="canFavorite" title="Toggle favorite">^F</kbd> <kbd>esc</kbd></span>
         </div>
         </template>
       </dialog>
@@ -693,7 +734,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   font: inherit;
   font-size: var(--text-ui);
 }
-.sort {
+.sort, .manage-models {
   max-width: 42%;
   padding: var(--space-xxs) var(--space-xs);
   color: var(--text);
@@ -788,6 +829,36 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .model-line { display: flex; align-items: center; gap: var(--space-xs); }
 .model-line .row { flex: 1; min-width: 0; }
+.fav-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  opacity: 0.25;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.model-line:hover .fav-btn,
+.model-line:has(.row.active) .fav-btn,
+.fav-btn:focus-visible,
+.fav-btn.on {
+  opacity: 1;
+}
+.fav-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.fav-btn.on {
+  color: var(--accent);
+}
+.fav-btn.on:hover {
+  color: var(--accent);
+}
 .model-details { border-top: 1px solid var(--border); padding: var(--space-sm) var(--space-md); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .model-details p { margin: var(--space-xs) 0; color: var(--text-faint); }
 .list {
@@ -809,26 +880,6 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   align-items: flex-start;
   gap: var(--space-sm-md);
   line-height: 1.5;
-}
-.more-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xxs) var(--space-xs);
-  padding: var(--space-xs-sm) var(--space-sm);
-  border-top: 1px solid var(--border);
-}
-.more-links .link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-.more-links .link:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 /* Section labels read like the command palette's: small, faint, sentence case. */
 .group {

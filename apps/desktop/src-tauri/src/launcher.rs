@@ -349,11 +349,8 @@ pub fn save_choice(app_dir: &Path, choice: Option<&EngineChoice>) -> Result<(), 
             _ => Ok(()),
         };
     };
-    std::fs::create_dir_all(app_dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec_pretty(choice).map_err(|e| e.to_string())?;
-    let partial = file.with_extension("json.partial");
-    std::fs::write(&partial, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&partial, &file).map_err(|e| e.to_string())
+    dial_core::platform::atomic::write_durable(&file, &json).map_err(|e| e.to_string())
 }
 
 /// Why a saved choice did not pick the engine, for the startup warnings; `None` when it did or

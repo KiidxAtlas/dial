@@ -186,31 +186,41 @@ const urlError = ref("");
 const list = computed(() => (Array.isArray(s.value.value) ? s.value.value.map(String) : []));
 const editing = ref(false);
 const structured = ref<unknown>(null);
-const submitted = ref(false);
+const editorKey = computed(() => rowKey(props.pageScope));
+const submission = ref<{ key: string; value: string }>();
+const feedback = computed(() => settingFeedback.rows[editorKey.value]);
+const submitted = computed(() => submission.value?.key === editorKey.value && feedback.value === "saving");
 const entries = computed(() => {
   const v = s.value.value;
   if (Array.isArray(v)) return v.length;
   return v && typeof v === "object" ? Object.keys(v).length : 0;
 });
 function startEditing() {
+  submission.value = undefined;
   structured.value = JSON.parse(JSON.stringify(s.value.value ?? (Array.isArray(s.value.default) ? [] : {})));
   editing.value = true;
 }
 function saveStructure() {
   if (submitted.value) return;
   if (JSON.stringify(structured.value) === JSON.stringify(s.value.value)) { editing.value = false; return; }
-  submitted.value = true;
+  submission.value = { key: editorKey.value, value: JSON.stringify(structured.value) };
   save(structured.value);
 }
-// Refreshes (including unrelated saves) can settle row feedback. Only dismiss a submitted
-// draft when the refreshed setting actually matches it; a rejected edit stays retryable.
-watch(() => settingFeedback.rows[s.value.key], (state) => {
-  if (!submitted.value || state === "saving") return;
-  submitted.value = false;
-  if (state && state !== "failed" && JSON.stringify(s.value.value) === JSON.stringify(structured.value)) editing.value = false;
+// Feedback and refreshed values can arrive in either order. Unlock immediately on
+// settlement, but never dismiss a failed, unconfirmed or subsequently edited draft.
+watch([editorKey, feedback, () => s.value.value], ([key, state, value]) => {
+  const pending = submission.value;
+  if (!pending) return;
+  if (pending.key !== key || !state || state === "failed" || state === "unconfirmed") {
+    submission.value = undefined;
+  } else if (state !== "saving" && JSON.stringify(value) === pending.value) {
+    submission.value = undefined;
+    if (JSON.stringify(structured.value) === pending.value) editing.value = false;
+  }
 }, { flush: "post" });
 
-const keyHint = computed(() => `${s.value.key}${defaultText.value && typeof s.value.default !== "object" ? ` · default ${defaultText.value}` : ""}`);
+const defaultHint = computed(() => !s.value.redacted && typeof s.value.default !== 'object' ? defaultText.value : '');
+const keyHint = computed(() => `${s.value.key}${defaultHint.value ? ` · default ${defaultHint.value}` : ''}`);
 const multiline = computed(() => s.value.key === "voice.live.instructions" && c.value.type === "text");
 const stacked = computed(() => multiline.value || c.value.type === "list" || (c.value.type === "table" && editing.value));
 /** Table descriptions go on about the raw editor, so the first sentence says what it is; lists
@@ -229,13 +239,14 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
   <SRow
     :label="s.label"
     :description="description"
-    :modified="s.modified"
+    :modified="!s.redacted && s.modified"
+    :comparison="s.redacted ? undefined : !s.modified ? 'Default' : defaultHint && defaultHint.length <= 24 ? `Changed · Default: ${defaultHint}` : 'Changed'"
     :restart="s.restart"
     :stacked="stacked"
     :hint="keyHint"
     :status="status"
     :badge="badge"
-    :reset-title="resetTitle(s.source)"
+    :reset-title="s.redacted ? undefined : resetTitle(s.source)"
     @reset="reset"
   >
     <button v-if="s.redacted" class="btn btn-secondary" title="Credentials are added, replaced and removed on the Providers page" @click="manageProviders">

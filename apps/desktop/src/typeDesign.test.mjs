@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'vite';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 
 test('build steps accrue only for the matching type and never invent progress', async () => {
   const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } });
@@ -42,8 +43,7 @@ test('answers name the local images they show', async () => {
 });
 
 test('failed Types lookup and stale workspace replies never hide ordinary sessions', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const { typeApi, types, refreshTypes, followTypeSession, isTypeSession } = await vite.ssrLoadModule('/src/savedTypes.ts');
   const { sessionGroups } = await vite.ssrLoadModule('/src/sessionActions.ts');
   t.mock.method(typeApi, 'list', async () => { throw Error('offline'); });
@@ -113,8 +113,7 @@ test('a busy session row says what it is doing; the one on screen says what exac
 });
 
 test('switching selection keeps the same rows in Recents, including around a blank session', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const { sessionGroups } = await vite.ssrLoadModule('/src/sessionActions.ts');
   const rows = ['blank', 'one', 'two'].map(id => ({ id, title: id, empty: id === 'blank', meta: 'just now' }));
   for (const selected of ['one', 'blank', 'two', 'one']) {
@@ -123,6 +122,18 @@ test('switching selection keeps the same rows in Recents, including around a bla
     assert.equal(groups[0].name, 'Recents', 'selecting the blank must not shift Recents down');
     assert.equal(groups.some(g => g.sessions.some(s => s.id === 'blank')), selected === 'blank');
   }
+});
+
+test('abandoned blanks disappear from history, title search, shortcuts and deletion fallbacks', async t => {
+  const vite = await bridgeServer(t);
+  const { sessionGroups, sessionOrder } = await vite.ssrLoadModule('/src/sessionActions.ts');
+  const sessions = [{}, { selected: true }, { pinned: true }, { activity: 'queued' }, { running: true }, {}, {}]
+    .map((extra, id) => ({ id: `s${id}`, title: `empty ${id}`, empty: true, ...extra }));
+  const snap = { sessions, workspace: { root: 'project' }, collabSessionId: 's5', collabSessions: ['s6'] };
+  assert.equal(sessionGroups(snap).some(g => g.name === 'Empty chats'), false);
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['s4', 's2', 's3', 's1']);
+  assert.deepEqual(sessionGroups(snap, 'empty 0'), []);
+  assert.equal(sessionGroups(snap, '', true).some(g => g.sessions.includes(sessions[0])), false);
 });
 
 test('opening a working session does not reorder the Working group', async t => {
@@ -143,4 +154,49 @@ test('opening a working session does not reorder the Working group', async t => 
   assert.deepEqual(working([row('c'), row('a'), row('b')]), ['a', 'b', 'c']);
   working([row('b'), row('c'), row('a', { running: false })]);
   assert.deepEqual(working([row('a'), row('b'), row('c')]), ['b', 'c', 'a']);
+});
+
+test('chat folders sort to the top of the sidebar list ahead of unfiled groups', async t => {
+  const store = new Map();
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => store.get(key) ?? null,
+      setItem: (key, val) => store.set(key, String(val)),
+      removeItem: key => store.delete(key),
+    },
+  });
+  t.after(() => {
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    else delete globalThis.localStorage;
+  });
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
+  t.after(() => vite.close());
+  const { nameChatFolder } = await vite.ssrLoadModule('/src/chatFolders.ts');
+  const { sessionGroups, sessionOrder } = await vite.ssrLoadModule('/src/sessionActions.ts');
+  const root = 'folders-top';
+  nameChatFolder(root, 'Alpha', undefined, ['filed']);
+  nameChatFolder(root, 'Empty');
+  const row = (id, extra = {}) => ({ id, title: id, meta: 'just now', empty: false, pinned: false, running: false, waiting: false, ...extra });
+  const snap = {
+    workspace: { root },
+    sessions: [
+      row('recent'),
+      row('pinned', { pinned: true }),
+      row('work', { running: true }),
+      row('ask', { waiting: true, running: true }),
+      row('filed'),
+    ],
+  };
+  const groups = sessionGroups(snap);
+  assert.deepEqual(groups.map(g => `${g.name}:${g.sessions.map(s => s.id).join(',')}`), [
+    'Alpha:filed',
+    'Empty:',
+    'Needs you:ask',
+    'Working:work',
+    'Pinned:pinned',
+    'Recents:recent',
+  ]);
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['filed', 'ask', 'work', 'pinned', 'recent']);
 });

@@ -14,7 +14,10 @@ import Icon from "../Icon.vue";
 import TranscriptMedia from "../TranscriptMedia.vue";
 
 const props = defineProps<{
-  snap: OpenSnapshot;
+  snapshot: () => OpenSnapshot;
+  session: string | null;
+  root: string;
+  running: boolean;
   entry: Extract<Entry, { kind: "user" }>;
   index: number;
   /** The find occurrence in this row, if the current one is here. */
@@ -34,7 +37,7 @@ const recording = computed(() => recordingPrompt(props.entry.text));
 const caption = computed(() => recording.value?.caption ?? props.entry.text);
 
 function fork() {
-  const snap = props.snap;
+  const snap = props.snapshot();
   if (!snap.sessionId) return;
   const { occurrence, matches } = promptOccurrence(snap.entries, props.index);
   void engine.forkBefore(snap, props.entry.text, occurrence, matches);
@@ -45,13 +48,13 @@ function fork() {
   <div class="user">
     <div class="speaker">You</div>
     <div class="bubble">
-      <div v-if="caption" class="user-text" :class="{ clamped: !highlighted && isLongPrompt(caption) && !ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
-      <button v-if="!highlighted && isLongPrompt(caption)" class="more" :aria-expanded="ui.expanded.has(entryKey(snap.sessionId, 'prompt', index))" @click="toggle(entryKey(snap.sessionId, 'prompt', index))">
-        {{ ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) ? "Show less" : `Show all ${caption.split("\n").length} lines` }}
+      <div v-if="caption" class="user-text" :class="{ clamped: !highlighted && isLongPrompt(caption) && !ui.expanded.has(entryKey(session, 'prompt', index)) }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
+      <button v-if="!highlighted && isLongPrompt(caption)" class="more" :aria-expanded="ui.expanded.has(entryKey(session, 'prompt', index))" @click="toggle(entryKey(session, 'prompt', index))">
+        {{ ui.expanded.has(entryKey(session, 'prompt', index)) ? "Show less" : `Show all ${caption.split("\n").length} lines` }}
       </button>
       <template v-if="recording">
         <div v-for="clip in recording!.videos" :key="clip.path" class="sent-video">
-          <TranscriptMedia kind="video" :path="clip.path" :label="clip.name" :workspace-root="snap.workspace.root" />
+          <TranscriptMedia kind="video" :path="clip.path" :label="clip.name" :workspace-root="root" />
           <details class="video-input">
             <summary>Prepared model input: {{ clip.input }}</summary>
             <p v-for="(note, n) in clip.notes" :key="n">{{ note }}</p>
@@ -74,25 +77,25 @@ function fork() {
         <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :aria-label="`Enlarge ${image.name}`" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
       </div>
     </div>
-    <div class="actions" :class="{ shown: last && !snap.turnRunning }">
+    <div class="actions" :class="{ shown: last && !running }">
       <button v-if="caption" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(caption)">
         <Icon name="copy" :size="14" />
       </button>
-      <button v-if="snap.sessionId && !snap.turnRunning && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
+      <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
       <template v-if="last && undoable">
-        <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snap)">
+        <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snapshot())">
           <Icon name="pencil" :size="14" />
         </button>
-        <button class="act" title="Undo this turn: restore its files and remove it" aria-label="Undo this turn" @click="engine.undoTurn(snap)">
+        <button class="act" title="Undo this turn: restore its files and remove it" aria-label="Undo this turn" @click="engine.undoTurn(snapshot())">
           <Icon name="undo" :size="14" />
         </button>
       </template>
       <button
-        v-else-if="snap.sessionId && !snap.turnRunning && live"
+        v-else-if="session && !running && live"
         class="act"
         title="Edit from here: copy the conversation before this prompt and put the prompt in the box (files unchanged)"
         aria-label="Edit from here in a copy"
-        @click="editFromHere(snap, index)"
+        @click="editFromHere(snapshot(), index)"
       >
         <Icon name="pencil" :size="14" />
       </button>

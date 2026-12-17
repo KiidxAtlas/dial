@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1kAAAAASUVORK5CYII=';
 
 test('Copy image writes the displayed PNG even when connect-src blocks data URLs', async t => {
-  const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const { imageMenuItems } = await vite.ssrLoadModule('/src/imageActions.ts');
   t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('Blocked by connect-src'); });
   let payload;

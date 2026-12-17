@@ -16,24 +16,24 @@ function toggle() {
 
 /** The name field: a new type (`null` id) or a rename. */
 const naming = ref<{ id: string | null; before: string } | null>(null);
-const field = ref<HTMLInputElement | null>(null);
+const draft = ref('');
+// A template ref inside v-for would be an array, even with only one editor.
+const vSelectName = { mounted(input: HTMLInputElement) { input.focus(); input.select(); } };
 const busy = ref(false);
 
 /** What had focus before the name field took it. */
 let opener: HTMLElement | null = null;
 
-async function startNaming(id: string | null = null, before = "") {
+function startNaming(id: string | null = null, before = "") {
   open.value = true;
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  draft.value = before;
   naming.value = { id, before };
-  await nextTick();
-  field.value?.focus();
-  field.value?.select();
 }
 
 async function finishNaming() {
   const target = naming.value;
-  const name = field.value?.value.trim() ?? "";
+  const name = draft.value.trim();
   if (!target || busy.value) return;
   if (!name || name === target.before) return cancelNaming();
   busy.value = true;
@@ -88,7 +88,7 @@ function menu(event: MouseEvent, t: Summary) {
     { label: "Rename", icon: "pencil", run: () => void startNaming(t.id, t.name) },
     { divider: true },
     { label: "Delete", icon: "trash", danger: true, run: () => void remove(t) },
-  ]);
+  ], event.type === 'click' ? event.currentTarget as HTMLElement : null);
 }
 </script>
 
@@ -107,7 +107,7 @@ function menu(event: MouseEvent, t: Summary) {
       <button v-if="types.listError" class="row" @click="refreshTypes">Couldn’t load Types · Retry</button>
       <div v-if="naming && !naming.id" class="row naming">
         <span class="glyph">✦</span>
-        <input ref="field" class="name-field" placeholder="Name it — Cookbook, Routine…" aria-label="Type name" maxlength="60" :disabled="busy" @keydown="onKey" @blur="finishNaming" />
+        <input v-model="draft" v-select-name class="name-field" placeholder="Name it — Cookbook, Routine…" aria-label="Type name" maxlength="60" :disabled="busy" @keydown="onKey" @blur="finishNaming" />
       </div>
       <button v-else-if="types.loaded && !types.list.length" class="row hint" title="Keep things in a place of their own: a cookbook, a routine, a reading list…" @click="startNaming()">
         <span class="glyph">✦</span>
@@ -116,21 +116,25 @@ function menu(event: MouseEvent, t: Summary) {
       <template v-for="t in types.list" :key="t.id">
         <div v-if="naming?.id === t.id" class="row naming">
           <span class="glyph">{{ t.icon }}</span>
-          <input ref="field" class="name-field" :value="t.name" aria-label="Type name" maxlength="60" :disabled="busy" @keydown="onKey" @blur="finishNaming" />
+          <input v-model="draft" v-select-name class="name-field" aria-label="Type name" maxlength="60" :disabled="busy" @keydown="onKey" @blur="finishNaming" />
         </div>
-        <button
-          v-else
-          class="row"
-          :class="{ on: ui.typeOpen === t.id && !ui.settingsOpen }"
-          :title="t.description || t.name"
-          :style="{ '--type-accent': t.accent || 'var(--accent)' }"
-          @click="openType(t.id)"
-          @contextmenu.prevent="menu($event, t)"
-        >
-          <span class="glyph">{{ t.icon }}</span>
-          <span class="truncate name">{{ t.name }}</span>
-          <span class="count">{{ t.count }}</span>
-        </button>
+        <div v-else class="row-wrap">
+          <button
+            class="row"
+            :class="{ on: ui.typeOpen === t.id && !ui.settingsOpen }"
+            :title="t.description || t.name"
+            :style="{ '--type-accent': t.accent || 'var(--accent)' }"
+            @click="openType(t.id)"
+            @contextmenu.prevent="menu($event, t)"
+          >
+            <span class="glyph">{{ t.icon }}</span>
+            <span class="truncate name">{{ t.name }}</span>
+            <span class="count">{{ t.count }}</span>
+          </button>
+          <button class="add" :aria-label="`More actions for ${t.name}`" aria-haspopup="menu" @click="menu($event, t)">
+            <Icon name="more" :size="14" />
+          </button>
+        </div>
       </template>
     </div>
   </section>
@@ -190,6 +194,8 @@ function menu(event: MouseEvent, t: Summary) {
   text-align: left;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
+.row-wrap { display: flex; align-items: center; }
+.row-wrap .row { flex: 1; min-width: 0; }
 .row:hover {
   background: var(--hover);
   color: var(--text);

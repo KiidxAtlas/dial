@@ -342,16 +342,8 @@ fn is_inline_text_kind(kind: &str) -> bool {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create directory: {e}"))?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", now_ms()));
-    fs::write(&tmp, bytes).map_err(|e| format!("Could not write file: {e}"))?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Could not save file: {err}"));
-    }
-    Ok(())
+    dial_core::platform::atomic::write_durable(path, bytes)
+        .map_err(|err| format!("Could not save file: {err}"))
 }
 
 pub struct Store {

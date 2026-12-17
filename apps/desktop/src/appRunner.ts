@@ -362,9 +362,21 @@ export type AppInput =
   | { kind: "key"; code: string; down: boolean }
   | { kind: "release" };
 
+export interface LiveGuestFrame {
+  image: string;
+  frameSeq: number;
+  token: string;
+  width: number;
+  height: number;
+}
+
 export const appRunnerApi = {
   state: (workspaceRoot: string, guestTarget: AppRunTarget) =>
     invoke<AppRunnerState>("app_runner_state", { workspaceRoot, guestTarget }),
+  liveFrame: (workspaceRoot: string, runId: string) =>
+    invoke<LiveGuestFrame>('app_runner_live_frame', { workspaceRoot, runId }),
+  liveClick: (workspaceRoot: string, runId: string, { frameSeq, token }: LiveGuestFrame, x: number, y: number) =>
+    invoke<void>('app_runner_live_click', { workspaceRoot, runId, frameSeq, token, x, y }),
   importDisk: (workspaceRoot: string, guestTarget: AppGuestTarget) =>
     invoke<boolean>("app_runner_import", { workspaceRoot, guestTarget }),
   /** Progress of a running disk import (`app_disk.rs` `ImportProgress`), in bytes. */

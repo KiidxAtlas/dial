@@ -244,7 +244,6 @@ fn install_separate(
     install: impl FnOnce(&Path) -> Result<String, String>,
 ) -> Result<(PathBuf, String), String> {
     use crate::launcher::{DIAL_NAME, ENGINE_SELECTION};
-    use std::io::Write;
     std::fs::create_dir_all(app_dir).map_err(|e| e.to_string())?;
     let directory = tempfile::Builder::new()
         .prefix("engine-")
@@ -258,17 +257,12 @@ fn install_separate(
             binary.display()
         ));
     }
-    let mut selection = tempfile::NamedTempFile::new_in(app_dir).map_err(|e| e.to_string())?;
     let name = directory
         .path()
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid engine directory")?;
-    selection
-        .write_all(name.as_bytes())
-        .map_err(|e| e.to_string())?;
-    selection
-        .persist(app_dir.join(ENGINE_SELECTION))
+    dial_core::platform::atomic::write_durable(&app_dir.join(ENGINE_SELECTION), name.as_bytes())
         .map_err(|e| e.to_string())?;
     let _ = directory.keep();
     Ok((binary, log))

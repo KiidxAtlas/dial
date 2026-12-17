@@ -5,6 +5,7 @@
 
 import { ref } from "vue";
 import { ask } from "./confirmation";
+import { checkpointPreview } from "./diff";
 import { engine, folders, openExternal, sessionToolsApi, setupApi, showToast, snapshot, type TerminalTask } from "./bridge";
 import { workspaceGitApi, type ReviewTarget } from "./workspaceGitApi";
 import { copyText } from "./sessionActions";
@@ -789,7 +790,10 @@ function openChanges() { ui.diffPath = null; showPanel("changes"); }
 function reviewFiles(snap: OpenSnapshot, args: string[]) {
   const turn = Number(args[0]);
   if (!(turn >= 0) || !args[1]) return openChanges();
-  return call(`Turn ${turn} · ${args[1]}`, "checkpoint_diff", { turn, path: args[1] }, (r) => ({ text: r.diff || "No difference." }), snap.workspace.root, sessionScope(snap));
+  return call(`Turn ${turn} · ${args[1]}`, "checkpoint_diff", { turn, path: args[1] }, (r) => {
+    const { diff, truncated } = checkpointPreview(r.diff ?? "", r.truncated);
+    return { text: truncated ? `Partial preview · large diff\n${diff}` : diff || "No difference." };
+  }, snap.workspace.root, sessionScope(snap));
 }
 
 const HANDLERS: Record<string, Handler> = {

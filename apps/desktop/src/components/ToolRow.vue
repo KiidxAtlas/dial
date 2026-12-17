@@ -5,7 +5,7 @@ import { toggle, ui } from "../ui";
 import { snapshot } from "../bridge";
 import { addToPrompt, showDiff, showFile } from "../workspace";
 import { relativeTo } from "../paths";
-import { namesFile, rowOutcome } from "../toolFolds";
+import { namesFile, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
 import Icon from "./Icon.vue";
 import CodeBlock from "./CodeBlock.vue";
 import GeneratedImage from "./GeneratedImage.vue";
@@ -16,6 +16,7 @@ const props = defineProps<{ tool: ToolEntry; openKey: string; rerun?: boolean; o
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
 const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
+const target = computed(() => toolTarget(props.tool));
 const openDiff = showDiff;
 function askAboutFailure() {
   const t = props.tool;
@@ -25,7 +26,7 @@ function askAboutFailure() {
 /** The project file a read or edit call names, to open in the Files panel. */
 const file = computed(() => {
   const t = props.tool;
-  if (!namesFile(t)) return null;
+  if (!namesFile(t) || structuredSummary(t.target)) return null;
   const root = snapshot.value?.workspace?.root ?? "";
   // `relativeTo` accepts either separator under a Windows root and returns a `/`-separated path.
   const path = root ? relativeTo(root, t.target.trim()) : t.target.trim();
@@ -38,7 +39,7 @@ const result = computed(() => {
   const t = props.tool;
   if (interrupted.value) return 'Interrupted';
   if (t.state === "failed") return null;
-  if (t.progress) return t.progress;
+  if (t.progress && !structuredSummary(t.progress)) return t.progress;
   if (t.changedPaths.length === 1) return t.changedPaths[0] === t.target ? null : `Updated ${t.changedPaths[0]}`;
   if (t.changedPaths.length > 1) return `Updated ${t.changedPaths.length} files`;
   if (t.state === "unknown") return "Outcome unknown";
@@ -55,7 +56,7 @@ const result = computed(() => {
         <span v-else class="dot" />
       </span>
       <span class="label"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ tool.label }}</template></span>
-      <span class="target mono" :class="{ truncate: occurrence?.field !== 'target' }"><FindText v-if="occurrence?.field === 'target'" :text="tool.target" :match="occurrence" /><template v-else>{{ tool.target }}</template></span>
+      <span v-if="target" class="target mono truncate" :title="target">{{ target }}</span>
       <span v-if="outcome" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
@@ -67,6 +68,9 @@ const result = computed(() => {
       <GeneratedImage v-for="path in tool.images" :key="path" :path="path" />
     </div>
     <div v-if="open" class="details">
+      <div v-if="occurrence?.field === 'target'" class="search-block"><small>target</small><pre><FindText :text="tool.target" :match="occurrence" /></pre></div>
+      <CodeBlock v-else-if="structuredSummary(tool.target) && tool.target !== tool.input?.text" caption="target" :text="tool.target" lang="json" :max-height="200" />
+      <CodeBlock v-if="tool.progress && structuredSummary(tool.progress)" caption="progress" :text="tool.progress" lang="json" :max-height="200" />
       <div v-if="tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
       <CodeBlock
         v-else-if="tool.input"

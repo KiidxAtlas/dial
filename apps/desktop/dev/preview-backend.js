@@ -386,6 +386,7 @@ export async function startPreview() {
     convertFileSrc(path) { return path; },
     async invoke(cmd, args) {
       window.__preview.calls.push(cmd);
+      if (cmd === 'delete_sessions' && args.confirmRemoval) return args.sessionIds.map(id => window.__preview.deleteErrors?.[id] ?? null);
       if (cmd === 'plugin:app|version') return version;
       if (cmd === 'plugin:dialog|open') return window.__preview.settingsFile?.input ? '/preview/import-settings.json' : null;
       if (cmd === 'plugin:dialog|save') {
@@ -522,12 +523,20 @@ export async function startPreview() {
         }
         return { toolchain: 'PlatformIO', commands: own || usual, custom: !!own, needs: 'Needs PlatformIO Core (pip install platformio).', python: false, sources };
       }
-      if (cmd === 'read_file' || cmd === 'write_file' || cmd === 'file_create') {
+      if (['read_file', 'write_file', 'file_create', 'file_grep', 'search_files'].includes(cmd)) {
         const files = (window.__preview.boardFiles ||= {
           'src/main.cpp': '#include <Arduino.h>\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));\n  Serial.printf("temp=%.2f\\n", readTemp());\n  delay(500);\n}\n',
           'src/blink.py': 'from machine import Pin\nled = Pin(25, Pin.OUT)\nled.toggle()\nprint("toggled")\n',
           'platformio.ini': '[env:pico]\nplatform = raspberrypi\nboard = pico\nframework = arduino\n',
         });
+        if (cmd === 'search_files') {
+          return Object.keys(files).filter(path => path.toLowerCase().includes(args.query.toLowerCase())).slice(0, args.limit);
+        }
+        if (cmd === 'file_grep') {
+          const matches = Object.entries(files).flatMap(([path, text]) => text.split('\n').flatMap((line, i) =>
+            line.toLowerCase().includes(args.query.toLowerCase()) ? [{ path, line: i + 1, text: line }] : []));
+          return { matches: matches.slice(0, args.limit), truncated: matches.length > args.limit, partial: false };
+        }
         if (cmd === 'file_create' && Object.hasOwn(files, args.path)) throw new Error('File already exists');
         if (cmd !== 'read_file') files[args.path] = args.content;
         const text = files[args.path] ?? '';

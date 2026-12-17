@@ -1,11 +1,12 @@
 // The App panel's picture of the guest's screen: frames are announced by sequence number, pulled as
 // raw bytes (whole, or only the rectangles that changed) and drawn onto the canvas, newest first.
-import { watch } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { appRunnerApi, appRunnerMessage, parseFramePacket, type AppFrame, type AppRunInfo, type FramePacket } from "./appRunner";
 
 type Read<T> = { readonly value: T };
 
 export function useGuestFrames(pane: {
+  active: () => boolean;
   root: () => string;
   /** The pane's current scope: a pull started under an older one is dropped. */
   scope: () => number;
@@ -17,6 +18,11 @@ export function useGuestFrames(pane: {
   error: { value: string | null };
 }) {
   const { run, live, frame, canvas, error } = pane;
+  const hidden = ref(document.hidden);
+  const visibility = () => { hidden.value = document.hidden; };
+  document.addEventListener("visibilitychange", visibility);
+  onScopeDispose(() => document.removeEventListener("visibilitychange", visibility));
+  const visible = computed(() => pane.active() && !hidden.value);
   /** The newest frame Dial has announced, and whether a pull of the bytes is running. */
   let wanted = 0;
   let pulling = false;
@@ -27,7 +33,7 @@ export function useGuestFrames(pane: {
   function want(seq: number) {
     wanted = Math.max(wanted, seq);
     const r = run.value;
-    if (!pulling && r) void pull(pane.scope(), r.runId, pane.root());
+    if (!pulling && r && visible.value) void pull(pane.scope(), r.runId, pane.root());
   }
 
   /**
@@ -37,11 +43,13 @@ export function useGuestFrames(pane: {
    */
   async function pull(mine: number, runId: string, root: string) {
     pulling = true;
+    const current = () => mine === pane.scope() && run.value?.runId === runId && live.value && visible.value;
     try {
-      while (mine === pane.scope() && run.value?.runId === runId && live.value && (!frame.value || wanted > frame.value.seq)) {
+      while (current() && (!frame.value || wanted > frame.value.seq)) {
         const since = picture && frame.value ? frame.value.seq : null;
-        const packet = parseFramePacket(await appRunnerApi.frameBytes(runId, root, since));
-        if (mine !== pane.scope() || run.value?.runId !== runId || !live.value) return;
+        const bytes = await appRunnerApi.frameBytes(runId, root, since);
+        if (!current()) return;
+        const packet = parseFramePacket(bytes);
         if (!packet || (frame.value && packet.seq < frame.value.seq)) break;
         if (!apply(packet)) {
           // A delta that does not fit what is drawn: start over from the whole frame.
@@ -52,9 +60,11 @@ export function useGuestFrames(pane: {
         if (packet.seq >= wanted) break;
       }
     } catch (e) {
-      if (mine === pane.scope() && run.value?.runId === runId && live.value) error.value = appRunnerMessage(e);
+      if (current()) error.value = appRunnerMessage(e);
     } finally {
       pulling = false;
+      // A new run may have announced its only frame while the old pull was in flight.
+      if (wanted && (mine !== pane.scope() || run.value?.runId !== runId)) want(wanted);
     }
   }
 
@@ -92,12 +102,19 @@ export function useGuestFrames(pane: {
     }
     el.getContext("2d")?.putImageData(pic, 0, 0);
   }
-  watch(canvas, paint);
+  watch([canvas, visible], () => {
+    if (visible.value) paint();
+  });
+  watch(visible, shown => {
+    if (shown && wanted) want(wanted);
+  });
 
   /** Drop the picture, so the next pull starts from a whole frame. */
   function forgetPicture() {
+    wanted = 0;
     picture = null;
   }
+  watch(() => run.value?.runId, forgetPicture, { flush: "sync" });
 
   return { want, forgetPicture };
 }

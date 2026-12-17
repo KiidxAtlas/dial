@@ -21,6 +21,40 @@ export function draftKey(root: string, path: string): string {
 
 export class DraftStore {
   readonly entries = new Map<string, FileDraft>();
+  readonly pending = new Map<string, Promise<void>>();
+
+  isSaving(root: string, path: string): boolean {
+    return this.pending.has(draftKey(root, path));
+  }
+
+  /** A remounted editor should not read a stale baseline mid-save. */
+  pendingSave(root: string, path: string): Promise<void> | undefined {
+    return this.pending.get(draftKey(root, path));
+  }
+
+  /** Save a snapshot, not the live buffer. A later edit (even undo to the old base)
+   * must remain a draft against the bytes and conflict guard returned by this write. */
+  async save<T extends { text: string | null; sha256?: string }>(
+    root: string, path: string, write: (snapshot: FileDraft) => Promise<T>,
+  ): Promise<T> {
+    const snapshot = this.get(root, path);
+    const key = draftKey(root, path);
+    if (!snapshot || this.pending.has(key)) throw new Error("No draft available to save");
+    const writing = write(snapshot);
+    this.pending.set(key, writing.then(() => {}, () => {}));
+    try {
+      const updated = await writing;
+      const latest = this.get(root, path);
+      if (latest) {
+        this.set({ ...latest, baseText: updated.text ?? snapshot.text, baseSha256: updated.sha256 });
+      }
+      return updated;
+    } finally {
+      this.pending.delete(key);
+      const latest = this.get(root, path);
+      if (latest && latest.text === latest.baseText) this.clear(root, path);
+    }
+  }
 
   get(root: string, path: string): FileDraft | undefined {
     return this.entries.get(draftKey(root, path));
@@ -38,7 +72,7 @@ export class DraftStore {
   /** Store or update a draft. If `text === baseText`, cleans up the entry so unmodified buffers don't linger. */
   set(draft: FileDraft): void {
     const key = draftKey(draft.root, draft.path);
-    if (draft.text === draft.baseText) {
+    if (draft.text === draft.baseText && !this.pending.has(key)) {
       this.entries.delete(key);
       return;
     }

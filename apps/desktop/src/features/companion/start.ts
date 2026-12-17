@@ -6,6 +6,7 @@ import { idle, type Transport, type View } from './widgetTransport';
 import { previewPiperVoices } from '../../../dev/piper-voices';
 import { changePreviewCompanionChats } from '../../../dev/companion-chats';
 import type { CompanionChats } from '../../types';
+import type { VoiceProgress, VoiceSetupReport } from '../../voiceSetup';
 
 import { appearancePreference, applyAppearanceTo, systemThemeQuery } from "../../appearancePrefs";
 
@@ -33,7 +34,7 @@ const native: Transport = {
     return () => { updates.onmessage = () => {}; };
   },
   changeChat: (generation, change) => invoke('collab_widget_chat_change', { generation, ...change }),
-  send: (generation, text, images) => invoke('collab_widget_send', { generation, text, images: images?.length ? images : null }),
+  send: (generation, text, images, live) => invoke('collab_widget_send', { generation, text, images: images?.length ? images : null, ...live }),
   expand: (generation, expanded, remember) => invoke('collab_widget_expand', { generation, expanded, remember: remember ?? false }),
   drag: (generation) => invoke('collab_widget_drag', { generation }),
   focusEditor: nativePanel ? (generation) => invoke('collab_widget_focus_editor', { generation }) : undefined,
@@ -45,13 +46,20 @@ const native: Transport = {
   open: (generation) => invoke('collab_widget_open', { generation }),
   close: (generation) => invoke('collab_widget_close', { generation }),
   voice: (generation, images, updateOnly) => invoke('collab_widget_voice', { generation, images, updateOnly }),
-  voiceSetup: (generation, kind, choice) => invoke('voice_setup', { generation, kind, choice }),
+  ptt: (generation, enabled) => invoke('collab_widget_ptt', { generation, enabled }),
+  async voiceSetup(generation, kind, choice, report) {
+    const progress = report ? new Channel<VoiceProgress>(report) : undefined;
+    try { return await invoke<VoiceSetupReport>('voice_setup', { generation, kind, choice, progress }); }
+    finally { if (progress) progress.onmessage = () => {}; }
+  },
   models: (generation) => invoke('collab_widget_models', { generation }),
   chooseModel: (generation, provider, modelId) => invoke('collab_widget_choose_model', { generation, provider, modelId }),
   prefs: (generation, speakReplies) => invoke('collab_widget_prefs', { generation, speakReplies }),
   image: (generation, uri) => invoke('collab_widget_image', { generation, uri }),
   openUrl: (generation, url) => invoke('collab_widget_open_url', { generation, url }),
   capture: (generation, mode) => invoke('collab_widget_capture', { generation, mode }),
+  point: (generation, x, y) => invoke('collab_widget_point', { generation, x, y }),
+  screenChange: (generation, before, after) => invoke('collab_widget_screen_change', { generation, before, after }),
   cancelCapture: (generation) => invoke('collab_widget_cancel_capture', { generation }),
 };
 
@@ -211,10 +219,10 @@ function preview(): Transport {
         publish({ voice: wakeLabel, live: { ...idle, wakeWord } });
         return;
       }
-      publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
-      later(500, () => publish({ live: { ...idle, working: true, activity: 'Hearing you…' } }));
-      later(1200, () => publish({ voice: 'Processing voice message', live: { ...idle, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
-      later(2800, () => publish({ voice: 'Microphone listening', live: { ...idle, transcript: 'What did we decide?' }, reply: [view.revision + 1, 'Preview reply: let’s keep that plan.'] }));
+      publish({ voice: 'Microphone listening', live: { ...idle, utteranceImages: true, working: true, activity: 'Microphone listening' } });
+      later(500, () => publish({ live: { ...idle, utteranceImages: true, hearingId: 1, working: true, activity: 'Hearing you…' } }));
+      later(1200, () => publish({ voice: 'Processing voice message', live: { ...idle, utteranceImages: true, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
+      later(2800, () => publish({ voice: 'Microphone listening', live: { ...idle, utteranceImages: true, transcript: 'What did we decide?' }, reply: [view.revision + 1, 'Preview reply: let’s keep that plan.'] }));
     },
     async voiceSetup(_generation, kind, choice) {
       if (choice) voiceReady[kind] = true;

@@ -11,6 +11,7 @@ import { LiveSignal, type SignalSource } from "../liveSignal";
 const props = defineProps<{
   /** A conversation is on screen; darken for legibility. */
   dimmed: boolean;
+  paused?: boolean;
   /** The session on screen, for backgrounds that react to it. */
   snap?: SignalSource | null;
 }>();
@@ -39,10 +40,10 @@ const feed = (now: number, still: boolean) => live.sample(now, windowTheme(), st
 const stillKey = computed(() => (observed.value, preset.value?.reactive && !(background.motion && motionAllowed()) ? live.still : ""));
 
 watch(
-  [canvas, preset, () => background.motion, motionChanged, resolvedTheme, stillKey],
+  [canvas, preset, () => background.motion, motionChanged, resolvedTheme, stillKey, () => props.paused],
   ([el, p]) => {
     stop();
-    stop = el && p ? show(el, p, false, p.reactive ? feed : undefined) : () => {};
+    stop = el && p ? show(el, p, props.paused, p.reactive ? feed : undefined) : () => {};
   },
   { flush: "post" },
 );
@@ -52,11 +53,11 @@ onBeforeUnmount(() => stop());
   <div class="backdrop" aria-hidden="true">
     <slot>
       <canvas v-if="preset" ref="canvas" />
-      <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion" />
+      <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion && !paused" />
       <img v-else-if="customUrl" :src="customUrl" alt="" />
     </slot>
     <div class="scrim" :style="{ '--dim': props.dimmed ? background.dim : 0 }" />
-    <div class="reading-mask" :style="{ opacity: props.dimmed ? background.dim * 0.6 : 0 }" />
+    <div class="reading-mask" :style="{ opacity: props.dimmed ? background.dim : 0 }" />
     <div class="floor" />
   </div>
 </template>
@@ -78,6 +79,11 @@ img {
   height: 100%;
   object-fit: cover;
 }
+/* Keep the edges of built-in scenes vivid while quieting the area behind the prompt. */
+canvas {
+  opacity: 0.78;
+  mask-image: radial-gradient(ellipse at center, rgb(0 0 0 / 44%) 14%, black 78%);
+}
 .scrim {
   position: absolute;
   inset: 0;
@@ -92,7 +98,7 @@ img {
   inset: 0;
   max-width: calc(var(--content) + 320px);
   margin: auto;
-  background: linear-gradient(to right, transparent, var(--bg) 18% 82%, transparent);
+  background: linear-gradient(to right, transparent, var(--bg) 12% 88%, transparent);
   transition: opacity var(--dur-slow) var(--ease);
 }
 /* Light text-on-dark is not an option here: wash the art enough for dark text to read. */

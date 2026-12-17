@@ -2,10 +2,11 @@
 //! values (`get_settings`) into typed controls the UI renders without knowing the schema.
 //!
 //! The reference declares each setting with a `kind` and JSON-Schema-like `constraints`; values
-//! come back as leaf keys (`providers.openai.base_url`), so table settings are folded back
-//! together here. Credentials are never shown or round-tripped: a redacted value is read-only.
+//! come back as leaf keys (`providers.openai.base_url`). The shared client folds tables and
+//! tracks redaction; Desktop chooses controls and display order.
 
 use crate::model::SavedSetting;
+use dial_client::state::{SettingsTreeBuilder, settings_tree::setting_kind};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -191,24 +192,7 @@ pub fn view(schema: &[Value], saved: &HashMap<String, SavedSetting>) -> Settings
         }
         let control = control(entry);
         let default = entry["default"].clone();
-        let (value, redacted, source, member_sources, leaf_sources) = match &control {
-            Control::Table => table_value(key, saved),
-            _ => match saved.get(key) {
-                Some(s) => (
-                    s.value.clone(),
-                    s.redacted,
-                    s.scope.clone(),
-                    HashMap::new(),
-                    HashMap::new(),
-                ),
-                None => (Value::Null, false, None, HashMap::new(), HashMap::new()),
-            },
-        };
-        let value = if value.is_null() {
-            default.clone()
-        } else {
-            value
-        };
+        let field = SettingsTreeBuilder::resolve(key, entry, saved);
         // A number's label may name its unit, which the control shows instead.
         let (label, label_unit) = if matches!(control, Control::Number { .. }) {
             split_unit(&text("label"))
@@ -222,16 +206,16 @@ pub fn view(schema: &[Value], saved: &HashMap<String, SavedSetting>) -> Settings
                 .unwrap_or_else(|| key.to_owned()),
             description: text("description"),
             section: text("section"),
-            modified: !redacted && !same(&value, &default),
+            modified: field.modified,
             tab,
             control: with_unit(control, label_unit.or_else(|| key_unit(key))),
-            value,
+            value: field.value,
             default,
-            redacted,
+            redacted: field.redacted,
             restart: entry["restart"].as_bool().unwrap_or_default(),
-            source,
-            member_sources,
-            leaf_sources,
+            source: field.source,
+            member_sources: field.member_sources,
+            leaf_sources: field.leaf_sources,
         });
     }
     // "Common" leads; the rest keep the reference's order.
@@ -246,16 +230,25 @@ pub fn view(schema: &[Value], saved: &HashMap<String, SavedSetting>) -> Settings
     }
 }
 
-/// The control for one reference entry, from its kind and constraints.
+/// The control for one reference entry, from its typed `kind_name` (falling back to legacy
+/// `Debug`-formatted `kind` for older engine binaries) and constraints.
 fn control(entry: &Value) -> Control {
-    let kind = entry["kind"].as_str().unwrap_or_default();
     let key = entry["path"].as_str().unwrap_or_default();
     let c = &entry["constraints"];
-    let name = kind
-        .split(|ch: char| !ch.is_alphanumeric())
-        .next()
-        .unwrap_or_default();
-    match name {
+    let normalized = setting_kind(entry);
+    let typed_choices = || -> Option<Vec<Choice>> {
+        entry["choices"].as_array().map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let value = item["value"].as_str()?;
+                    let label = item["label"].as_str().unwrap_or(value);
+                    Some(choice(value, label))
+                })
+                .collect()
+        })
+    };
+    match normalized {
         "Bool" => Control::Toggle,
         "AutoBool" => Control::Select {
             options: vec![
@@ -265,7 +258,7 @@ fn control(entry: &Value) -> Control {
             ],
         },
         "Enum" => Control::Select {
-            options: choices(&c["labels"], &c["enum"]),
+            options: typed_choices().unwrap_or_else(|| choices(&c["labels"], &c["enum"])),
         },
         "Int" | "Float" | "AutoInt" | "AutoFloat" => {
             // `Auto*` kinds wrap the numeric bounds in `anyOf` beside `{const: "auto"}`.
@@ -280,9 +273,9 @@ fn control(entry: &Value) -> Control {
                 min: bounds["minimum"].as_f64(),
                 max: bounds["maximum"].as_f64(),
                 step: c["step"].as_f64().or_else(|| bounds["step"].as_f64()),
-                integer: name.ends_with("Int"),
-                auto: name.starts_with("Auto"),
-                unit: None,
+                integer: normalized.ends_with("Int"),
+                auto: normalized.starts_with("Auto"),
+                unit: entry["unit"].as_str().map(str::to_owned),
             }
         }
         "StringList" => Control::List,
@@ -298,15 +291,18 @@ fn control(entry: &Value) -> Control {
             }
         }
         _ if key == "web.search_provider" => Control::Select {
-            options: SEARCH_PROVIDERS.iter().map(|(v, l)| choice(v, l)).collect(),
+            options: typed_choices()
+                .unwrap_or_else(|| SEARCH_PROVIDERS.iter().map(|(v, l)| choice(v, l)).collect()),
         },
         // Image models are not chat models: offer the ones the engine documents, by provider.
         _ if key == "image.model" => Control::Text {
-            suggestions: IMAGE_MODELS.iter().map(|(v, l)| choice(v, l)).collect(),
+            suggestions: typed_choices()
+                .unwrap_or_else(|| IMAGE_MODELS.iter().map(|(v, l)| choice(v, l)).collect()),
             hint: TextHint::Plain,
         },
         _ => Control::Text {
-            suggestions: choices(&c["suggestions"], &Value::Null),
+            suggestions: typed_choices()
+                .unwrap_or_else(|| choices(&c["suggestions"], &Value::Null)),
             hint: text_hint(key),
         },
     }
@@ -454,88 +450,5 @@ pub fn offer_image_models(view: &mut SettingsView, rows: &[Value]) {
             suggestions: options,
             hint: TextHint::Plain,
         };
-    }
-}
-
-type Sources = HashMap<String, String>;
-type TableValue = (Value, bool, Option<String>, Sources, Sources);
-
-/// Fold saved leaves, keeping layer information for the table and each immediate member.
-fn table_value(key: &str, saved: &HashMap<String, SavedSetting>) -> TableValue {
-    if let Some(whole) = saved.get(key) {
-        return (
-            whole.value.clone(),
-            whole.redacted,
-            whole.scope.clone(),
-            Sources::new(),
-            Sources::new(),
-        );
-    }
-    let prefix = format!("{key}.");
-    let mut leaves: Vec<(&String, &SavedSetting)> = saved
-        .iter()
-        .filter(|(k, _)| k.starts_with(&prefix))
-        .collect();
-    if leaves.is_empty() {
-        return (Value::Null, false, None, Sources::new(), Sources::new());
-    }
-    leaves.sort_by(|a, b| a.0.cmp(b.0));
-    let mut table = Map::new();
-    let mut redacted = false;
-    let mut source: Option<String> = None;
-    let mut member_sources = HashMap::new();
-    let mut leaf_sources = HashMap::new();
-    for (leaf, setting) in leaves {
-        redacted |= setting.redacted;
-        if let Some(scope @ ("project" | "global")) = setting.scope.as_deref() {
-            if scope == "project" || source.is_none() {
-                source = Some(scope.into());
-            }
-            let path = &leaf[prefix.len()..];
-            leaf_sources.insert(path.to_owned(), scope.into());
-            let member = path.split_once('.').map_or(path, |(member, _)| member);
-            let current = member_sources
-                .entry(member.to_owned())
-                .or_insert_with(|| scope.into());
-            if scope == "project" {
-                *current = scope.into();
-            }
-        }
-        insert(&mut table, &leaf[prefix.len()..], setting.value.clone());
-    }
-    (
-        Value::Object(table),
-        redacted,
-        source,
-        member_sources,
-        leaf_sources,
-    )
-}
-
-/// Put `value` at dotted `path` inside `table`, creating intermediate tables.
-fn insert(table: &mut Map<String, Value>, path: &str, value: Value) {
-    match path.split_once('.') {
-        None => {
-            table.insert(path.to_owned(), value);
-        }
-        Some((head, rest)) => {
-            let child = table
-                .entry(head.to_owned())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if !child.is_object() {
-                *child = Value::Object(Map::new());
-            }
-            if let Value::Object(child) = child {
-                insert(child, rest, value);
-            }
-        }
-    }
-}
-
-/// Equal values, treating `1` and `1.0` alike (TOML keeps integers and floats apart).
-fn same(a: &Value, b: &Value) -> bool {
-    match (a.as_f64(), b.as_f64()) {
-        (Some(x), Some(y)) => x == y,
-        _ => a == b,
     }
 }

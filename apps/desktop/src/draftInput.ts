@@ -36,17 +36,21 @@ export function readyForFollowUp(current: Snapshot | null, target: FollowUpTarge
     !current.turnRunning && !current.historyLoading && !current.question && !current.approvals.length;
 }
 
-export async function readingFiles(draft: Draft, read: () => Promise<void>): Promise<void> {
+export async function readingFiles(draft: Pick<Draft, "reading">, read: () => Promise<void>): Promise<void> {
   draft.reading++;
   try { await read(); } finally { draft.reading--; }
 }
 
 /** Recover the earlier prompt ahead of any work already in the box, without dropping files. */
-export function combinedInput(earlier: DraftContent, later: DraftContent): DraftContent {
+export function combinedAttachments(earlier: DraftContent, later: DraftContent) {
   const keys = new Set(earlier.attachments.map(file => file.key));
+  return [...earlier.attachments, ...later.attachments.filter(file => !keys.has(file.key))];
+}
+
+export function combinedInput(earlier: DraftContent, later: DraftContent): DraftContent {
   return {
     text: [earlier.text, later.text].filter(Boolean).join('\n\n'),
-    attachments: [...earlier.attachments, ...later.attachments.filter(file => !keys.has(file.key))],
+    attachments: combinedAttachments(earlier, later),
   };
 }
 

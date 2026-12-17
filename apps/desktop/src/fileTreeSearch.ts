@@ -1,13 +1,13 @@
 import { computed, ref, watch } from "vue";
 
 /** Search independently of the expanded tree. Invalidate even in-flight lookups on clear or retry. */
-export function useFileTreeSearch(search: (query: string) => Promise<string[]>) {
+export function useFileTreeSearch(search: (query: string) => Promise<string[]>, enabled = () => true) {
   const filter = ref("");
   const query = computed(() => filter.value.trim());
   const revision = ref(0);
   const paths = ref<string[]>([]);
   const status = ref("");
-  watch([query, revision], ([q], _, cleanup) => {
+  watch([() => enabled() ? query.value : "", revision], ([q], _, cleanup) => {
     paths.value = [];
     status.value = q ? "Searching…" : "";
     if (!q) return;

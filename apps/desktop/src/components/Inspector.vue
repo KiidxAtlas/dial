@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "vue";
 import type { Change, OpenSnapshot, ToolEntry } from "../types";
 import { entryKey, openMenu, runItemKey, toggle, ui, type InspectorTab } from "../ui";
-import { addToPrompt, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showPanel, workspace } from "../workspace";
+import { activeReview, addToPrompt, inspectorLimit, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showDiff, showPanel, workspace } from "../workspace";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
 import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
 import { queuedRefresh } from "../queuedRefresh";
@@ -404,9 +404,10 @@ const canCompareGit = computed(() => {
   return gitRepo.value || !!(path && inNestedRepo(path, nestedRepos.value));
 });
 /** An explicit turn review uses its checkpoint regardless of Git status. */
-const checkpointScope = computed(() => {
+const checkpointScope = computed<{ sessionId: string; engineId?: number | null } | null>((previous) => {
   if (!props.snap.sessionId || (ui.diffTurn === null && canCompareGit.value)) return null;
-  return { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
+  const { sessionId, engineId } = props.snap;
+  return previous?.sessionId === sessionId && previous.engineId === engineId ? previous : { sessionId, engineId };
 });
 const rows = computed(() => changeRows(props.snap.changes, sessionPath, gitFiles.value, gitRepo.value, nestedRepos.value));
 const nestedChanges = computed(() => otherNestedChanges(gitFiles.value, nestedRepos.value, props.snap.changes.map(sessionPath)));
@@ -444,10 +445,15 @@ function toggleExpanded() {
   setProjectPref("diffExpanded", props.snap.workspace.root, ui.diffExpanded);
 }
 // Step through the same rows the user picked from, including nested repository changes.
-const diffFiles = computed(() => [
-  ...rows.value.map(({ item }) => ({ path: item.path, revision: item.revision })),
-  ...nestedChanges.value.map(({ path }) => ({ path, revision: undefined })),
-]);
+const diffFiles = computed(() => {
+  const files = [
+    ...rows.value.map(({ item }) => ({ path: item.path, revision: item.revision })),
+    ...nestedChanges.value.map(({ path }) => ({ path, revision: undefined })),
+  ];
+  if (!activeReview.value) return files;
+  const revisions = new Map(files.map(file => [relativeTo(props.snap.workspace.root, file.path), file.revision]));
+  return activeReview.value.paths.map(path => ({ path, revision: revisions.get(relativeTo(props.snap.workspace.root, path)) }));
+});
 const fileIndex = computed(() => {
   const root = props.snap.workspace.root, path = ui.diffPath && relativeTo(root, ui.diffPath);
   return diffFiles.value.findIndex(file => relativeTo(root, file.path) === path);
@@ -455,7 +461,7 @@ const fileIndex = computed(() => {
 function moveFile(step: -1 | 1) {
   if (fileIndex.value < 0) return;
   const file = diffFiles.value[fileIndex.value + step];
-  if (file) ui.diffPath = file.path;
+  if (file) showDiff(file.path, ui.diffTurn, activeReview.value);
 }
 
 function taskClass(status: string) {
@@ -502,6 +508,7 @@ function resizeByKey(event: KeyboardEvent) {
       aria-label="Resize the panel"
       :aria-valuenow="width"
       :aria-valuemin="MIN_WIDTH"
+      :aria-valuemax="inspectorLimit()"
       title="Drag or use the arrow keys to resize"
       @pointerdown="startResize"
       @keydown="resizeByKey"
@@ -547,18 +554,18 @@ function resizeByKey(event: KeyboardEvent) {
       <BoardsPane v-if="visited.has('boards')" v-show="ui.inspectorTab === 'boards'" :key="snap.workspace.root" :root="snap.workspace.root" :active="shown('boards')" />
     </div>
 
-    <div v-if="ui.inspectorTab === 'changes' && ui.diffPath" class="panel">
+    <div v-if="ui.diffPath" v-show="ui.inspectorTab === 'changes'" class="panel">
       <DiffPane
-        :path="ui.diffPath" :root="snap.workspace.root" :expanded="expanded"
+        :path="ui.diffPath" :root="snap.workspace.root" :expanded="expanded" :active="shown('changes')"
         :revision="diffFiles[fileIndex]?.revision"
-        :position="ui.diffTurn !== null || fileIndex < 0 ? null : { index: fileIndex, total: diffFiles.length }"
+        :index="ui.diffTurn !== null && !activeReview ? -1 : fileIndex" :total="diffFiles.length"
         :session="checkpointScope" :turn="ui.diffTurn" :can-compare-git="canCompareGit"
         @compare-git="ui.diffTurn = null"
         @back="ui.diffPath = null" @expand="toggleExpanded" @move="moveFile"
       />
     </div>
 
-    <div v-else-if="watchKind || ['plan', 'changes', 'activity'].includes(ui.inspectorTab)" :key="ui.inspectorTab" class="body">
+    <div v-if="watchKind || (ui.inspectorTab === 'changes' && !ui.diffPath) || ['plan', 'activity'].includes(ui.inspectorTab)" :key="ui.inspectorTab" class="body">
       <!-- Plan -->
       <template v-if="ui.inspectorTab === 'plan'">
         <div v-if="!snap.plan.length" class="empty">
@@ -621,6 +628,7 @@ function resizeByKey(event: KeyboardEvent) {
         <div v-if="!snap.changes.length && !nestedChanges.length" class="empty">
           <strong>No changes yet</strong>
           <span>Files Dial edits in this session appear here.</span>
+          <button class="btn btn-secondary" @click="showPanel('files')">Browse project files</button>
         </div>
         <template v-if="snap.changes.length">
           <div class="head files-head" :title="gitRepo ? 'Files Dial edited in this session. Diffs show every current change to a file, not just Dial’s.' : 'Files Dial edited in this session, compared with how they were before Dial’s first edit. No Git repository needed.'">
@@ -997,7 +1005,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-xxs);
+  gap: var(--space-sm);
   margin-top: var(--space-xl);
   text-align: center;
 }
@@ -1007,7 +1015,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .empty span {
   font-size: var(--text-sm);
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 .head {
   display: flex;

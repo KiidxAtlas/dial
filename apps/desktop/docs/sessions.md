@@ -1,6 +1,20 @@
 # Sessions in Dial Desktop
 
+Opening a project, reconnecting or reopening a saved chat does not save an extra blank chat. A draft, pin, rename or first prompt saves the startup chat under its own ID. Explicit New chat still creates a saved session. Idle maintenance waits for conversation messages.
+
 How the sidebar lists sessions and what happens when you open one.
+
+## Reading and navigating a session
+
+In a mixed run, expand a summary to see individual routine successes. Find reveals matching calls, and Activity keeps the full log. Expand **Plan** to see all steps. Use **Stop** or Escape to request cancellation. While Dial works, the send button shows the primary action; its menu offers other available destinations.
+
+Use **+** to choose attachments directly. On macOS, right-click it or press Shift+F10 for clipboard options. Removing an attachment moves focus to the next removal button or back to the prompt.
+
+Hover over or focus a chat to pin it without switching chats. In **Files**, hover over or focus a row to mention it or copy its path. Select a file’s Git marker to review changes. **New file** goes straight to the filename prompt.
+
+Expand the +count on a notification to review earlier confirmations before they expire. Quick Open offers **Try again** after a failed file search and **Clear search** for an empty result. Confirmation dialogs focus Cancel first; Escape cancels.
+
+Settings categories collapse and show changed counts. A saved override can equal the default; resetting it restores inheritance. Files marks the selected path. In a multi-hunk diff, focus a hunk navigation button and use Up/Down to cycle. Terminal command rows give outcomes in text; a finished shell alone does not indicate a successful exit.
 
 ## The sidebar
 
@@ -8,6 +22,25 @@ The sidebar follows **Settings → Appearance → Theme** (Light, Dark, or Match
 selected color theme.
 
 The sidebar has three blocks: **Companion chat** at the top, **Chats** in the middle, and a panel at the bottom with **Identities** and then **Types**. Types starts collapsed by default, and Desktop remembers whether you leave it open or closed. While Companion or its research and delegated sessions are running, the Companion chat row shows **Working · N**, where N is the number of those sessions currently running.
+
+Use **More actions** beside a Type or Identity to open its menu with the keyboard. The command palette lists up to 12 chats before you type; enter a search to match older chats too.
+In conversation Find, use **Jump to a request** to move to an earlier prompt without scrolling through the intervening messages. When a final status repeats an answer, the warning stays visible and **Earlier copy of this answer** opens the original text. Finished plans stay available in Plan without showing as active work.
+
+Select the check status in a turn summary to review stale, skipped or failed checks. **Show receipt** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
+
+The composer’s approval control explains when Dial asks first, separately from sandbox restrictions. Open the context meter to see remaining capacity and compaction options. Settings groups specialized pages under **Advanced tools**; search still reaches them.
+
+
+Desktop keeps up to eight unanswered question forms in memory across chat switches, including attached images. Answering or skipping clears the form. These drafts do not survive quitting Desktop.
+
+In **Changes**, focus the Git comparison tabs and use Left or Right to switch views, or Home and End to jump to the first or last view. **More file actions → Copy relative path** copies the project-relative file path.
+
+**Review changes** opens a file from the turn. Use the arrows to move between its files, or expand the summary for individual files and evidence. Reopen the same review to resume. **Ask Dial** drafts a question without sending it. **Compare with Git** switches from the turn checkpoint to the Git comparison when available.
+
+Under **Evidence**, a matching retained checkpoint opens a read-only preview directly. If the choice is unclear, select a turn. Restoring a file or hunk still requires confirmation.
+
+The **Changes** tab keeps your open comparison when you switch tabs. Changes, recorded checkpoint results and `/review files` previews stop at 2,000 lines or 512 KiB. When a preview is partial, use **Open file** in Changes to inspect the file. Hunk actions are unavailable; whole-file actions still apply to the entire file.
+The engine can refuse a checkpoint comparison before Desktop receives it: interactive checkpoint diffs over 24 KiB require manual inspection and restoration.
 
 Sessions are grouped, top to bottom. Filed chats appear in their folders instead of the status, pin or age groups.
 
@@ -19,6 +52,10 @@ Sessions are grouped, top to bottom. Filed chats appear in their folders instead
 | **Chat folders** | Chats you've filed, including working, waiting and pinned chats. |
 | **Recents** | Every other session with messages or a saved draft, newest activity first. When they span more than one age, Recents splits into **Today**, **Yesterday**, **This week** and **Older**. |
 | **New chat** | The blank session on screen, until it has a message or a draft. |
+
+When you leave an empty chat, Desktop moves it to **Recently Deleted**. Pinned or filed chats,
+active work, drafts and queued follow-ups stay put. Restore a blank to keep it for this window,
+or pin it to keep it across restarts. Cleanup never permanently deletes a transcript.
 
 A folder header shows how many of its chats are **Working** or **Needs you**, even when collapsed.
 A working or waiting row says so under its title; the session on screen names its question, the
@@ -34,8 +71,7 @@ activity, not attention:
 Click a chat in the sidebar to go to its newest message, even if it’s already open. Selecting a
 message search result instead takes you to that message.
 
-The search and folder icons are always visible just to the left of **New chat**. Use search to
-filter titles, or switch to **Messages** to search saved conversations.
+Use **Show older chats** for more history. Search covers the whole project, not just visible rows. Filter chat titles by pin, activity or age. Titles match immediately; saved message results follow after three characters, or press Enter for a shorter query. **Find files** sends the same query to Quick Open. No chat is deleted or reused automatically.
 
 Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. Use `/clear`
 to start fresh and move the current chat to **Recently Deleted**, where you can restore it.
@@ -46,9 +82,10 @@ Companion chats for this project. Clicking the sidebar chat name still opens the
 Names and selection are saved across restarts. Each chat keeps its own transcript, Identity,
 research, and delegated work; switching does not stop a turn or move a worker's updates to another chat.
 
-For all chats, choose **Rainy Day Café** in **Settings → Appearance → Background**.
+For all chats, choose **Rainy Day Café** or **Moonlit Bamboo** in **Settings → Appearance → Background**.
+Moonlit Bamboo shows a moonlit grove with drifting leaves and fireflies.
 Set **Show behind** to **Every session** to keep it visible after the first prompt.
-Turn **Motion** off for the still image.
+Motion pauses while reading earlier messages, selecting conversation text or using Find. Turn **Motion** off for the still image.
 
 In **Settings → Appearance → Companion background**, set **Rainy Day Café** to **Still** or
 **Animated** for Companion chats and the expanded widget. Reduce Motion or unavailable video
@@ -95,6 +132,7 @@ the transcript skips the glide and text appears without a fade.
 is off by default. Turn it on to hear replies to typed or spoken prompts in this open chat.
 The microphone works with spoken replies off, and **Read aloud** still plays a single reply on
 request. Other chats and Companion keep their own settings.
+A speaker beside a message identifies its playback status. **Queued for speech** does not mean playback has finished.
 In Companion chat, a spoken acknowledgment appears once, even if the speech tool also reports it.
 Distinct spoken updates still appear separately.
 
@@ -126,6 +164,8 @@ Drag a folder by its header and drop it before or after another folder to change
 Use **Shift-click** to select a range of chats and folders, or **Ctrl-click** (**⌘-click** on Mac)
 to toggle individual rows. **Delete** removes selected folders and moves selected chats to
 **Recently Deleted**. Chats you didn't select are kept, even if their folder is removed.
+Permanent deletion asks for confirmation once for the selection. If only some deletions succeed,
+the failed sessions stay in Recently Deleted so you can retry them.
 
 Right-click a folder (or use its **…** button) to set its **Default Identity**. **New chat in folder**
 files the chat there and starts it with that Identity. Choose **Default Dial** to clear the folder
@@ -133,6 +173,8 @@ default. Changing a default or moving a chat between folders does not change any
 Identity. You can still switch Identities in each chat.
 
 ## Choosing a model
+
+Use **Manage models** in the picker to open providers, the model library or roles and presets. Settings search lists matching controls before related pages.
 
 In the model picker, switch **Sort models** from **Grouped** to **Newest** to see models with
 provider-reported creation dates first, most recent first. Models without a date stay selectable

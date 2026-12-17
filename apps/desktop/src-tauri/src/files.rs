@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 
 mod diff;
 mod git_ops;
+mod index;
 mod search;
+pub(crate) use diff::limit_checkpoint_diff;
 #[cfg(test)]
 use diff::split_hunks;
 pub use diff::{diff, diff_scoped, revert_hunk, stage_hunk, unstage_hunk};
@@ -24,7 +26,8 @@ pub use git_ops::{
     GitSyncCanceller, git_branches, git_checkout, git_resolve_conflict, git_stash, git_sync,
     git_sync_cancellable,
 };
-pub use search::grep;
+pub(crate) use index::WorkspaceIndex;
+pub use search::{GrepResult, grep};
 
 /// Larger files are shown truncated.
 const MAX_READ: u64 = 512 * 1024;
@@ -130,6 +133,9 @@ pub struct DiffView {
     pub path: String,
     /// Empty when the file has no uncommitted changes.
     pub diff: String,
+    /// Only complete preview lines are included. Never apply a hunk from this prefix.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     pub base: DiffBase,
     /// Reverting deletes this entry rather than restoring a committed version.
     pub delete_on_revert: bool,
@@ -479,24 +485,36 @@ fn is_worktree_root(dir: &Path) -> bool {
 
 /// Aggregate files, not branches or indexes: commit controls always describe the workspace.
 pub fn status(root: &Path, counts: bool) -> Result<GitStatusView, String> {
+    status_with_index(root, counts, &WorkspaceIndex::default())
+}
+
+pub(crate) fn status_with_index(
+    root: &Path,
+    counts: bool,
+    index: &WorkspaceIndex,
+) -> Result<GitStatusView, String> {
     let root = root
         .canonicalize()
         .map_err(|e| format!("The project folder is unavailable: {e}"))?;
     let prefix = git_prefix(&root);
-    let children = nested_worktrees(&root);
+    let children = index.worktrees(&root);
     let mut files = match &prefix {
         Some(prefix) => repo_status(&root, prefix, counts)?,
         None => Vec::new(),
     };
     let mut nested_repos = Vec::new();
-    for child in children {
-        if !is_worktree_root(&child) {
+    for child in children.iter() {
+        // A cached directory (or an ancestor) may have been replaced with a link.
+        if !child.canonicalize().is_ok_and(|path| path == *child)
+            || !worktree_marker(child)
+            || !is_worktree_root(child)
+        {
             continue;
         }
-        let Ok(changes) = repo_status(&child, "", counts) else {
+        let Ok(changes) = repo_status(child, "", counts) else {
             continue;
         };
-        let path = relative(&root, &child);
+        let path = relative_to(&root, child);
         let prefix = format!("{path}/");
         // Git lists an embedded repository as an untracked directory. Its own status
         // supersedes that placeholder (but not an actual staged submodule pointer).
@@ -1176,7 +1194,7 @@ pub fn commit_review(root: &Path) -> Result<CommitReview, String> {
     Ok(CommitReview {
         paths,
         branch: current_branch(&canonical),
-        fingerprint: format!("{:x}", hash.finalize()),
+        fingerprint: dial_core::hex(&hash.finalize()),
     })
 }
 
@@ -1440,32 +1458,7 @@ fn decode_text(bytes: &[u8], truncated: bool) -> Option<String> {
 /// `/`-separated paths relative to `root`. Prefers `git ls-files` (respecting `.gitignore`) and
 /// falls back to a bounded directory walk. Every returned path is verified to stay inside `root`.
 pub fn search(root: &Path, query: &str, limit: usize) -> Result<Vec<String>, String> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| format!("The project folder is unavailable: {e}"))?;
-    let cap = limit.clamp(1, 100);
-    let candidates = git_files(&root).unwrap_or_else(|| walk_files(&root));
-    let q = query.trim().to_lowercase();
-
-    let mut scored: Vec<((u8, usize, usize), String)> = candidates
-        .into_iter()
-        .filter_map(|path| score_path(&path, &q).map(|score| (score, path)))
-        .collect();
-    scored.sort_unstable();
-
-    let mut out = Vec::with_capacity(cap.min(scored.len()));
-    for (_, path) in scored {
-        if out.len() >= cap {
-            break;
-        }
-        // Skip deleted tracked files and any symlink pointing outside the workspace.
-        if let Ok(real) = resolve(&root, &path)
-            && real.is_file()
-        {
-            out.push(path);
-        }
-    }
-    Ok(out)
+    WorkspaceIndex::default().search(root, query, limit)
 }
 
 /// Tracked and non-ignored untracked files via `git ls-files`; `None` outside a Git work tree.
@@ -1506,21 +1499,35 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
 
 /// Bounded breadth-first walk for non-Git folders; skips hidden/build folders and symlinked dirs.
 fn walk_files(root: &Path) -> Vec<String> {
+    walk_files_with_limits(root).0
+}
+
+fn walk_files_with_limits(root: &Path) -> (Vec<String>, bool) {
+    let mut partial = false;
     let mut out = Vec::new();
     let mut queue = std::collections::VecDeque::new();
     queue.push_back(root.to_path_buf());
     while let Some(dir) = queue.pop_front() {
         let Ok(entries) = fs::read_dir(&dir) else {
+            partial = true;
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                partial = true;
+                continue;
+            };
             let Ok(name) = entry.file_name().into_string() else {
+                partial = true;
                 continue;
             };
             if HIDDEN.contains(&name.as_str()) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(meta) = entry.metadata() else {
+                partial = true;
+                continue;
+            };
             if directory_reparse_point(&meta) {
                 continue;
             }
@@ -1531,24 +1538,23 @@ fn walk_files(root: &Path) -> Vec<String> {
                     queue.push_back(path);
                 }
             } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {
-                out.push(relative(root, &path));
                 if out.len() >= MAX_WALK_FILES {
-                    return out;
+                    return (out, true);
                 }
+                out.push(relative_to(root, &path));
             }
         }
     }
-    out
+    (out, partial)
 }
 
 /// Lower tuples rank higher; `None` means `path` does not match `query` (already lowercased).
-fn score_path(path: &str, query: &str) -> Option<(u8, usize, usize)> {
+fn score_path(path: &str, lower: &str, query: &str) -> Option<(u8, usize, usize)> {
     if query.is_empty() {
         let depth = path.bytes().filter(|&b| b == b'/').count();
         return Some((0, depth, path.len()));
     }
-    let lower = path.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let name = lower.rsplit('/').next().unwrap_or(lower);
     if name == query {
         return Some((0, 0, path.len()));
     }
@@ -1567,7 +1573,7 @@ fn score_path(path: &str, query: &str) -> Option<(u8, usize, usize)> {
     if let Some(gaps) = subsequence_gaps(name, query) {
         return Some((5, gaps, path.len()));
     }
-    subsequence_gaps(&lower, query).map(|gaps| (6, gaps, path.len()))
+    subsequence_gaps(lower, query).map(|gaps| (6, gaps, path.len()))
 }
 
 /// Total character gaps between matched characters of `needle` inside `haystack`, or `None`.

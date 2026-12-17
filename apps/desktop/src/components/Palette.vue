@@ -3,7 +3,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import type { OpenSnapshot } from "../types";
 import { ui } from "../ui";
-import { commands, filterCommands, highlightMatch, slashOf, type Command } from "../commands";
+import { commandSnapshot, commands, filterCommands, highlightMatch, slashOf, type Command } from "../commands";
 import Icon, { PATHS } from "./Icon.vue";
 import Overlay from "./Overlay.vue";
 import { shortcutLabel } from "../keysGuard";
@@ -21,56 +21,75 @@ const list = ref<HTMLElement | null>(null);
 
 const paths = ref<string[]>([]);
 const status = ref("");
-watch(() => [ui.filePalette, ui.paletteOpen, props.snap.workspace.root, query.value] as const, ([files, open, , q], _, cleanup) => {
-  paths.value = [];
+const searching = ref(false);
+const failed = ref(false);
+const retry = ref(0);
+watch([() => ui.filePalette, () => ui.paletteOpen, () => props.snap.workspace.root, query, retry], ([files, open, root, q], previous, cleanup) => {
+  failed.value = false;
+  if (!files || !open || !q.trim() || root !== previous[2]) paths.value = [];
+  searching.value = false;
   status.value = "Type part of a file path";
   if (!files || !open || !q.trim()) return;
+  // Keep the previous matches in place until the next search settles.
   status.value = "Searching…";
+  searching.value = true;
   let current = true;
   const timer = setTimeout(async () => {
     try {
       const found = await workspaceFiles.search(q.trim());
       if (current) { paths.value = found; status.value = "No matching files"; }
-    } catch (e) { if (current) status.value = String(e); }
+    } catch (e) {
+      if (current) {
+        paths.value = [];
+        failed.value = true;
+        status.value = `Could not search project files. ${String(e)}`;
+      }
+    }
+    finally { if (current) searching.value = false; }
   }, 100);
   cleanup(() => { current = false; clearTimeout(timer); });
 });
 /** The last few commands run, newest first, shown above everything else before you type. */
 const RECENT_KEY = "dial.paletteRecent";
 const RECENT_MAX = 4;
+const repeatable = (id: string) => !id.startsWith("session-") && !id.startsWith("project-");
 function readRecent(): string[] {
   try {
     const ids = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
-    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string").slice(0, RECENT_MAX) : [];
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && repeatable(id)).slice(0, RECENT_MAX) : [];
   } catch {
     return [];
   }
 }
 const recent = ref<string[]>(readRecent());
 function remember(id: string) {
+  if (!repeatable(id)) return;
   recent.value = [id, ...recent.value.filter((r) => r !== id)].slice(0, RECENT_MAX);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(recent.value));
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent.value)); } catch { /* Still run the command. */ }
 }
+const indexSnapshot = computed<OpenSnapshot | undefined>(previous =>
+  ui.paletteOpen && !ui.filePalette ? commandSnapshot(props.snap, previous) : undefined);
+const sessionLimit = computed(() => query.value.trim() ? Infinity : 12);
+const index = computed(() => indexSnapshot.value ? commands(indexSnapshot.value, sessionLimit.value) : []);
 const results = computed<Command[]>(() => {
   if (ui.filePalette) return paths.value.map(path => ({ id: path, group: "Project files", label: path, icon: "file", run: () => showFile(path) }));
-  const found = filterCommands(commands(props.snap), query.value);
+  const found = filterCommands(index.value, query.value);
   if (query.value.trim()) return found;
   // Sessions and projects change between visits; only actions are worth repeating.
-  const again = recent.value.map((id) => found.find((c) => c.id === id)).filter((c): c is Command => !!c && !c.id.startsWith("session-") && !c.id.startsWith("project-"));
+  const again = recent.value.map((id) => found.find((c) => c.id === id)).filter((c): c is Command => !!c);
   return [...again.map((c) => ({ ...c, group: "Recent" })), ...found.filter((c) => !again.includes(c))];
 });
-/** Results under group headings, keeping their ranked order; `index` counts across groups. */
-const groups = computed(() => {
-  const out: { name: string; items: { command: Command; index: number }[] }[] = [];
+/** One keyed loop lets Vue memoize every option, not just the last group.
+ * Keep rank indices for selection but walk in displayed group order. */
+const ordered = computed(() => {
+  const groups = new Map<string, { command: Command; index: number; heading?: string }[]>();
   results.value.forEach((command, index) => {
-    let group = out.find((g) => g.name === command.group);
-    if (!group) out.push((group = { name: command.group, items: [] }));
-    group.items.push({ command, index });
+    const rows = groups.get(command.group);
+    if (rows) rows.push({ command, index });
+    else groups.set(command.group, [{ command, index, heading: command.group }]);
   });
-  return out;
+  return [...groups.values()].flat();
 });
-/** Display order, which can differ from rank order once grouped. */
-const ordered = computed(() => groups.value.flatMap((g) => g.items));
 
 const icon = (name?: string) => (name && name in PATHS ? (name as keyof typeof PATHS) : null);
 
@@ -88,14 +107,16 @@ watch(
   () => [ui.paletteOpen, ui.filePalette] as const,
   async ([open]) => {
     if (!open) return;
-    void loadRecentProjects();
-    query.value = "";
+    if (!ui.filePalette) void loadRecentProjects();
+    query.value = ui.filePalette ? ui.filePaletteQuery : '';
+    ui.filePaletteQuery = '';
     active.value = 0;
     await nextTick();
     input.value?.focus();
   },
 );
 watch(query, () => (active.value = 0));
+watch(results, items => { if (active.value >= items.length) active.value = 0; });
 
 function close() {
   ui.paletteOpen = false;
@@ -103,8 +124,13 @@ function close() {
 }
 
 function run(command: Command | undefined) {
-  if (!command) return;
-  if (!ui.filePalette) remember(command.id);
+  if (!command || searching.value) return;
+  if (!ui.filePalette) {
+    // Cached closures may capture an earlier transcript (copy, export, undo…).
+    if (props.snap !== indexSnapshot.value) command = commands(props.snap, sessionLimit.value).find(c => c.id === command?.id);
+    if (!command) return;
+    remember(command.id);
+  }
   close();
   command.run();
 }
@@ -120,11 +146,15 @@ async function move(by: number) {
 
 function onKey(event: KeyboardEvent) {
   if (event.isComposing) return;
-  if (event.key === "Tab" && !event.ctrlKey && !event.metaKey) {
-    // The combobox is the dialog's tab stop; its active option is navigated with arrows.
+  if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
-    input.value?.focus();
-  } else if (event.key === "ArrowDown" || (mac && event.ctrlKey && event.key === "n")) {
+    const controls = (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('input, .recover button');
+    const index = Array.from(controls).indexOf(event.target as HTMLElement);
+    controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+    return;
+  }
+  if (event.target !== input.value) return;
+  if (event.key === "ArrowDown" || (mac && event.ctrlKey && event.key === "n")) {
     event.preventDefault();
     move(1);
   } else if (event.key === "ArrowUp" || (mac && event.ctrlKey && event.key === "p")) {
@@ -163,14 +193,20 @@ function onKey(event: KeyboardEvent) {
       />
       <kbd>Esc</kbd>
     </label>
-    <div id="palette-results" ref="list" class="results" role="listbox">
-      <p v-if="!results.length" class="none">{{ ui.filePalette ? status : `Nothing matches “${query}”.` }}</p>
-      <template v-for="group in groups" :key="group.name">
-        <div class="group">{{ group.name }}</div>
+    <div v-if="!results.length" class="none">
+      <span role="status">{{ ui.filePalette ? status : `Nothing matches “${query}”.` }}</span>
+      <div v-if="!searching && query.trim()" class="recover">
+        <button v-if="failed" class="btn btn-secondary" @click="retry++; input?.focus()">Try again</button>
+        <button class="btn btn-secondary" @click="query = ''; input?.focus()">Clear search</button>
+      </div>
+    </div>
+    <div id="palette-results" ref="list" class="results" role="listbox" :aria-busy="searching">
+      <template v-for="{ command, index, heading } in ordered" :key="command.id"
+        v-memo="[command, index, heading, index === active, query, searching]">
+        <div v-if="heading" class="group">{{ heading }}</div>
         <button
-          v-for="{ command, index } in group.items"
-          :key="command.id"
           role="option"
+          :disabled="searching"
           :id="`palette-option-${index}`"
           tabindex="-1"
           @mousedown.prevent
@@ -288,6 +324,13 @@ kbd {
 .none {
   margin: var(--space-md-lg) var(--space-sm-md);
   font-size: var(--text-base);
-  color: var(--text-faint);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+.recover {
+  display: flex;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
 }
 </style>

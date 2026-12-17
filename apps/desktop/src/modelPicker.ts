@@ -2,9 +2,44 @@ import type { ModelOption } from "./types";
 import type { ListedRoleModel, Selection } from "./roles";
 
 export const DEFAULT_INLINE_LIMIT = 12;
+export const DEFAULT_RECENT_LIMIT = 5;
 
-export type PickerFilter = "all" | "on-device" | (string & {});
+export type PickerFilter = "all" | "favorites" | "on-device" | (string & {});
 export type PickerSort = "grouped" | "newest";
+
+export function modelKey(m: Pick<ModelOption, "provider" | "modelId">): string {
+  return `${m.provider}/${m.modelId}`;
+}
+
+export interface SavedFavoriteEntry {
+  provider: string;
+  model: string;
+  [key: string]: unknown;
+}
+
+/** Add or remove a model in the engine's `model_favorites` array while preserving any extra route metadata on other entries. */
+export function toggleFavoriteSelection(
+  existing: readonly SavedFavoriteEntry[],
+  target: Pick<ModelOption, "provider" | "modelId">,
+  wantFavorite: boolean,
+): SavedFavoriteEntry[] {
+  const matches = (entry: SavedFavoriteEntry) =>
+    entry.provider === target.provider && entry.model === target.modelId;
+  const kept = existing.filter((entry) => !matches(entry));
+  if (!wantFavorite) return kept;
+  const current = existing.find(matches);
+  return [...kept, current ?? { provider: target.provider, model: target.modelId }];
+}
+
+/** Record a recently chosen model key at the front of the list, deduplicated and capped. */
+export function recordRecentModel(
+  recents: readonly string[],
+  key: string,
+  limit = DEFAULT_RECENT_LIMIT,
+): string[] {
+  if (!key || limit <= 0) return [];
+  return [key, ...recents.filter((item) => item !== key)].slice(0, limit);
+}
 
 export interface PickerGroup {
   title: string;
@@ -36,12 +71,12 @@ export function usableModels(
   const activeProviders = new Set<string>();
   for (const m of models) {
     if (m.listed) listedProviders.add(m.provider);
-    if (m.listed || m.configured || m.local || isCurrent(m)) {
+    if (m.listed || m.favorite || m.configured || m.local || isCurrent(m)) {
       activeProviders.add(m.provider);
     }
   }
   return models.filter((m) => {
-    if (isCurrent(m) || m.configured || m.local || m.listed) return true;
+    if (isCurrent(m) || m.favorite || m.configured || m.local || m.listed) return true;
     if (!m.catalogOnly) return true;
     if (ACCOUNT_SCOPED_PROVIDERS.has(m.provider)) return false;
     if (listedProviders.has(m.provider)) return false;
@@ -71,22 +106,36 @@ export interface BuildGroupsOptions {
   sort?: PickerSort;
   expandedProviders?: ReadonlySet<string>;
   isCurrent: (m: ModelOption) => boolean;
+  isFavorite?: (m: ModelOption) => boolean;
+  recentKeys?: readonly string[];
   inlineLimit?: number;
+}
+
+function floatFavorites(rows: ModelOption[], isFavorite: (m: ModelOption) => boolean): ModelOption[] {
+  const favs: ModelOption[] = [];
+  const rest: ModelOption[] = [];
+  for (const m of rows) {
+    if (isFavorite(m)) favs.push(m);
+    else rest.push(m);
+  }
+  return favs.length ? [...favs, ...rest] : rows;
 }
 
 /**
  * Group models for the composer picker.
  * - Typing a query always searches across every matching usable model without collapsing.
- * - Selecting a specific provider shows all of that provider's usable models.
- * - The default "all" view keeps Your models, Downloaded models, and compact providers inline,
- *   while collapsing large catalogs (such as OpenRouter) behind a single expand row until
- *   searched, filtered by provider, or explicitly expanded.
+ * - Selecting a specific provider shows all of that provider's usable models, with favorites first.
+ * - The default "all" view leads with Favorites and Recent models, then Your models, Downloaded
+ *   models, and compact providers inline, while collapsing large catalogs (such as OpenRouter)
+ *   behind a single expand row until searched, filtered by provider, or explicitly expanded.
  */
 export function buildPickerGroups(
   models: ModelOption[],
   options: BuildGroupsOptions,
 ): PickerGroup[] {
   const { query, filter, isCurrent } = options;
+  const isFavorite = options.isFavorite ?? ((m: ModelOption) => !!m.favorite);
+  const recentKeys = options.recentKeys ?? [];
   const expanded = options.expandedProviders ?? new Set<string>();
   const inlineLimit = options.inlineLimit ?? DEFAULT_INLINE_LIMIT;
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -102,8 +151,12 @@ export function buildPickerGroups(
     const undated: ModelOption[] = [];
     for (const m of models) {
       if (!matches(m)) continue;
-      const local = isOnDeviceModel(m);
-      if (filter === "on-device" ? !local : filter !== "all" && (local || m.provider !== filter)) continue;
+      if (filter === "favorites") {
+        if (!isFavorite(m)) continue;
+      } else {
+        const local = isOnDeviceModel(m);
+        if (filter === "on-device" ? !local : filter !== "all" && (local || m.provider !== filter)) continue;
+      }
       const date = m.createdAt ?? 0;
       if (Number.isSafeInteger(date) && date > 0) dated.push({ model: m, date });
       else undated.push(m);
@@ -115,29 +168,55 @@ export function buildPickerGroups(
     return groups;
   }
 
+  if (filter === "favorites") {
+    const rows = models.filter((m) => isFavorite(m) && matches(m));
+    return rows.length ? [{ title: "Favorites", rows, hiddenCount: 0 }] : [];
+  }
+
   if (filter === "on-device") {
-    const rows = models.filter((m) => isOnDeviceModel(m) && matches(m));
+    const rows = floatFavorites(models.filter((m) => isOnDeviceModel(m) && matches(m)), isFavorite);
     return rows.length ? [{ title: "On-device models", rows, hiddenCount: 0 }] : [];
   }
 
   if (filter !== "all") {
-    const rows = models.filter((m) => !isOnDeviceModel(m) && m.provider === filter && matches(m));
+    const rows = floatFavorites(
+      models.filter((m) => !isOnDeviceModel(m) && m.provider === filter && matches(m)),
+      isFavorite,
+    );
     return rows.length ? [{ title: filter, provider: filter, rows, hiddenCount: 0 }] : [];
   }
 
   const rows = models.filter(matches);
-  const local = rows.filter((m) => m.local);
-  const mine = rows.filter((m) => !m.local && (m.configured || isCurrent(m)));
+  const favorites = rows.filter(isFavorite);
+  const favoriteSet = new Set(favorites);
+  const recent: ModelOption[] = [];
+  if (recentKeys.length) {
+    const byKey = new Map<string, ModelOption>();
+    for (const m of rows) {
+      if (favoriteSet.has(m)) continue;
+      const key = modelKey(m);
+      if (!byKey.has(key)) byKey.set(key, m);
+    }
+    for (const key of recentKeys) {
+      const hit = byKey.get(key);
+      if (hit) recent.push(hit);
+    }
+  }
+  const topSet = new Set([...favorites, ...recent]);
+  const local = rows.filter((m) => m.local && !topSet.has(m));
+  const mine = rows.filter((m) => !m.local && !topSet.has(m) && (m.configured || isCurrent(m)));
   const mineSet = new Set(mine);
   const byProvider = new Map<string, ModelOption[]>();
   for (const m of rows) {
-    if (m.local || mineSet.has(m)) continue;
+    if (m.local || topSet.has(m) || mineSet.has(m)) continue;
     const list = byProvider.get(m.provider);
     if (list) list.push(m);
     else byProvider.set(m.provider, [m]);
   }
 
   const out: PickerGroup[] = [];
+  if (favorites.length) out.push({ title: "Favorites", rows: favorites, hiddenCount: 0 });
+  if (recent.length) out.push({ title: "Recent", rows: recent, hiddenCount: 0 });
   if (mine.length) out.push({ title: "Your models", rows: mine, hiddenCount: 0 });
   if (local.length) out.push({ title: "Downloaded models", rows: local, hiddenCount: 0 });
   for (const [provider, list] of byProvider) {

@@ -22,6 +22,29 @@ fn event(body: Value) -> Update {
 }
 
 #[test]
+fn live_utterance_images_require_both_features_and_the_method_on_every_connection() {
+    let mut model = Model::starting();
+    for (method, images, scoped, expected) in [
+        (true, true, true, true),
+        (true, true, false, false),
+        (true, false, true, false),
+        (false, true, true, false),
+    ] {
+        let mut hello = ready("s1");
+        if method {
+            hello.raw["methods"] = json!(["live_images"]);
+        }
+        hello.raw["features"] = json!({
+            "live_listen_images": images,
+            "live_utterance_images": scoped,
+        });
+        model.apply(Update::Connected(Box::new(hello)));
+        assert_eq!(model.live_images_supported, images);
+        assert_eq!(model.live_utterance_images_supported, expected);
+    }
+}
+
+#[test]
 fn voice_dispatch_refusals_dont_leave_a_dead_microphone_active() {
     use crate::voice::Phase;
     let mut model = Model::starting();
@@ -158,6 +181,7 @@ fn prompt(text: &str, images: usize) -> Command {
         identity_context: None,
         text: text.into(),
         images: vec!["/tmp/shot.png".into(); images],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
     }
@@ -230,6 +254,42 @@ fn progress_belongs_only_to_the_active_prompt() {
     let last = serde_json::to_value(model.last_inference).unwrap();
     assert_eq!(last["cachedTokens"], 12);
     assert_eq!(last["tokensPerSecond"], 42.5);
+}
+
+#[test]
+fn background_compaction_keeps_live_generation_progress() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    requested(&mut model, prompt("hello", 0), 7);
+    model.apply(event(json!({"event":"model_progress", "request_id":7,
+        "progress":{"phase":"generating","output_tokens":12}})));
+    assert_eq!(model.model_progress.unwrap().output_tokens, Some(12));
+    for (id, active, expected) in [(8, true, false), (7, true, true), (7, false, false)] {
+        model.apply(event(json!({"event":"model_progress", "request_id":id,
+            "background_compacting":active})));
+        assert_eq!(model.background_compacting, expected);
+        assert_eq!(model.model_progress.unwrap().output_tokens, Some(12));
+    }
+}
+
+#[test]
+fn foreground_compaction_spans_internal_inference_only_for_its_request() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    requested(&mut model, prompt("hello", 0), 7);
+    let boundary = |id: u64, active: bool| {
+        event(
+            json!({"event":"model_progress", "session_id":"s1", "request_id":id,
+                     "progress":null, "compacting":active}),
+        )
+    };
+    model.apply(boundary(8, true));
+    assert!(!model.compacting);
+    model.apply(boundary(7, true));
+    model.apply(event(json!({"event":"inference_done","id":"summary"})));
+    assert!(model.compacting);
+    model.apply(boundary(7, false));
+    assert!(!model.compacting);
 }
 
 #[test]
@@ -376,6 +436,7 @@ fn a_type_turn_shows_the_users_own_words_and_a_literal_marker_stays() {
         let command = Command::Send {
             text: text.into(),
             images: vec![],
+            live: None,
             inline_images: vec![],
             media: Vec::new(),
             type_context: Some(crate::engine::TypeScope::Framed(
@@ -455,6 +516,117 @@ fn session_listing_follows_the_engine_offset() {
             .map(|s| s.id.as_str())
             .collect::<Vec<_>>(),
         ["s1", "s2"]
+    );
+}
+
+#[test]
+fn modern_session_edits_and_turn_reuse_the_unchanged_tail() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("c"))));
+    let row = |id: &str, activity: &str| json!({"session_id":id,"current":id=="c","last_conversation_activity":activity});
+    let ids = |model: &Model| {
+        model
+            .sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let (id, _) = requested(&mut model, Command::ListSessions, 1);
+    let mut pages = respond(
+        &mut model,
+        id,
+        "list_sessions",
+        json!({
+            "sessions":[row("a","40"),row("b","30")],"offset":0,"next_offset":2,"total":4
+        }),
+    );
+    let (id, _) = requested(&mut model, pages.remove(0), 2);
+    respond(
+        &mut model,
+        id,
+        "list_sessions",
+        json!({
+            "sessions":[row("c","20"),row("d","10")],"offset":2,"total":4
+        }),
+    );
+    let (id, _) = requested(&mut model, Command::Rename("new".into()), 3);
+    assert!(respond(&mut model, id, "rename", json!({"title":"New"})).is_empty());
+    assert_eq!(model.sessions[2].title, "New");
+    for (n, pinned, order) in [
+        (4, true, ["c", "a", "b", "d"]),
+        (5, false, ["a", "b", "c", "d"]),
+    ] {
+        let (id, _) = requested(
+            &mut model,
+            Command::PinSession {
+                session_id: "c".into(),
+                pinned,
+            },
+            n,
+        );
+        assert!(
+            respond(
+                &mut model,
+                id,
+                "pin_session",
+                json!({"session_id":"c","pinned":pinned})
+            )
+            .is_empty()
+        );
+        assert_eq!(ids(&model), order);
+    }
+    let (id, _) = requested(&mut model, prompt("go", 0), 6);
+    let mut follow = respond(&mut model, id, "send", json!({"session_id":"c"}));
+    let (id, _) = requested(&mut model, follow.remove(0), 7);
+    let first =
+        json!({"sessions":[row("c","50"),row("a","40")],"offset":0,"next_offset":2,"total":4});
+    assert!(respond(&mut model, id, "list_sessions", first.clone()).is_empty());
+    assert_eq!(ids(&model), ["c", "a", "b", "d"]);
+    assert_eq!(model.sessions[0].updated, "50");
+
+    // A deletion outside the first page invalidates suffix reuse, even for an identical prefix.
+    let (id, _) = requested(&mut model, prompt("again", 0), 8);
+    let mut follow = respond(&mut model, id, "send", json!({"session_id":"c"}));
+    let (id, _) = requested(&mut model, follow.remove(0), 9);
+    let mut smaller = first;
+    smaller["total"] = json!(3);
+    let mut pages = respond(&mut model, id, "list_sessions", smaller);
+    let (id, _) = requested(&mut model, pages.remove(0), 10);
+    respond(
+        &mut model,
+        id,
+        "list_sessions",
+        json!({"sessions":[row("b","30")],"offset":2,"total":3}),
+    );
+    assert_eq!(ids(&model), ["c", "a", "b"]);
+}
+
+#[test]
+fn legacy_sessions_still_refresh_on_pin() {
+    let mut model = Model::starting();
+    let (id, _) = requested(&mut model, Command::ListSessions, 1);
+    respond(
+        &mut model,
+        id,
+        "list_sessions",
+        json!({"sessions":[{"session_id":"a","updated":"20"}],"offset":0,"total":1}),
+    );
+    let (id, _) = requested(
+        &mut model,
+        Command::PinSession {
+            session_id: "a".into(),
+            pinned: true,
+        },
+        2,
+    );
+    assert_eq!(
+        respond(
+            &mut model,
+            id,
+            "pin_session",
+            json!({"session_id":"a","pinned":true})
+        ),
+        vec![Command::ListSessions]
     );
 }
 
@@ -2160,4 +2332,24 @@ fn local_model_paths_display_as_their_model_name() {
         (row.label.as_str(), row.model_id.as_str()),
         ("mlx-community/Qwen3-8B-4bit", hub)
     );
+}
+
+#[test]
+fn model_option_from_wire_marks_favorite_source() {
+    let fav = ModelOption::from_wire(&json!({
+        "provider": "anthropic",
+        "model_id": "claude-sonnet-4-6",
+        "sources": ["favorite", "listing"],
+    }))
+    .unwrap();
+    assert!(fav.favorite);
+    assert!(fav.configured);
+
+    let plain = ModelOption::from_wire(&json!({
+        "provider": "anthropic",
+        "model_id": "claude-haiku-4-5",
+        "sources": ["listing"],
+    }))
+    .unwrap();
+    assert!(!plain.favorite);
 }

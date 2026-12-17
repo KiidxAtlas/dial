@@ -3,6 +3,7 @@
 
 import { nextTick, reactive, shallowRef, watch } from "vue";
 import type { Entry, OpenSnapshot } from "./types";
+import type { Review } from "./turnReview";
 import { focusComposer, ui, type InspectorTab, type LineRange } from "./ui";
 import { appRevealRequest, appRunnerApi } from "./appRunner";
 import { listen } from "@tauri-apps/api/event";
@@ -127,8 +128,13 @@ export function sidebarWidthLimit(): number {
   return maxSidebarWidth(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide());
 }
 
+function preferredInspectorWidth(): number {
+  return Math.max(MIN_WIDTH, isWide() ? workspace.wideWidth : workspace.narrowWidth);
+}
+
 export function sidebarWidth(): number {
-  return clampSidebarWidth(workspace.sidebarWidth ?? defaultSidebarWidth(viewport.width), sidebarWidthLimit());
+  const panel = ui.inspectorOpen && !ui.settingsOpen ? preferredInspectorWidth() : 0;
+  return clampSidebarWidth(workspace.sidebarWidth ?? defaultSidebarWidth(viewport.width, panel), sidebarWidthLimit());
 }
 
 export function setSidebarWidth(width: number) {
@@ -136,19 +142,20 @@ export function setSidebarWidth(width: number) {
   if (clamped !== sidebarWidth()) workspace.sidebarWidth = clamped;
 }
 
-function maxWidth(): number {
-  return maxInspectorWidth(viewport.width, sidebarShown() ? sidebarWidth() : 0);
+export function inspectorLimit(): number {
+  const sidebar = !sidebarShown() ? 0 : workspace.sidebarWidth === null ? null : sidebarWidth();
+  return maxInspectorWidth(viewport.width, sidebar);
 }
 
 /** The inspector's width: the chosen one, narrowed when the window leaves too little room. */
 export function inspectorWidth(): number {
-  const chosen = isWide() ? workspace.wideWidth : workspace.narrowWidth;
-  return Math.min(chosen, maxWidth());
+  return Math.min(preferredInspectorWidth(), inspectorLimit());
 }
 
 /** Resize the inspector to `width` CSS pixels, keeping room for the conversation. */
 export function setInspectorWidth(width: number) {
-  const clamped = Math.round(Math.min(maxWidth(), Math.max(MIN_WIDTH, width)));
+  const clamped = Math.round(Math.min(inspectorLimit(), Math.max(MIN_WIDTH, width)));
+  if (clamped === inspectorWidth()) return;
   if (isWide()) workspace.wideWidth = clamped;
   else workspace.narrowWidth = clamped;
 }
@@ -167,13 +174,37 @@ export function inspectActivity(index: number) {
   ui.activityRequest = { index };
 }
 
-// List navigation and session changes select paths without a turn baseline.
-watch(() => ui.diffPath, () => { ui.diffTurn = null; }, { flush: "sync" });
+// Timeline keeps a Review's identity while its receipts are unchanged. Remember its place
+// across virtualized card remounts, without retaining old turns or crossing sessions.
+interface ReviewSelection {
+  paths: string[];
+  selected?: string;
+  position?: { key: string; top: number; left: number; hunk: number };
+}
+let selections = new WeakMap<Review, ReviewSelection>();
+export const activeReview = shallowRef<ReviewSelection | null>(null);
+export function reviewSelection(review: Review, paths: string[]) {
+  let selection = selections.get(review);
+  if (!selection) {
+    selection = { paths };
+    selections.set(review, selection);
+  }
+  return selection;
+}
+watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId, () => snapshot.value?.engineId], () => {
+  selections = new WeakMap();
+  if (activeReview.value) ui.diffPath = null;
+}, { flush: "sync" });
+
+// List navigation selects paths without a turn baseline.
+watch(() => ui.diffPath, () => { ui.diffTurn = null; activeReview.value = null; }, { flush: "sync" });
 
 /** Open a file review in the sidebar, optionally against a specific turn's checkpoint. */
-export function showDiff(path: string, turn: number | null = null) {
+export function showDiff(path: string, turn: number | null = null, selection: ReviewSelection | null = null) {
   ui.diffPath = path;
   ui.diffTurn = turn;
+  activeReview.value = selection;
+  if (selection) selection.selected = path;
   showPanel("changes");
 }
 
@@ -231,7 +262,7 @@ export async function followAgentBrowser(): Promise<() => void> {
         return;
       }
       if (event.kind !== "activity" || event.busy) workspace.agentBrowserUnseen = true;
-      if (event.kind === "open") browserApi.load(event.url).catch((error) => console.warn("browser load failed", error));
+      if (event.kind === "open") openInBrowser(event.url);
     });
   } catch {
     // Outside Tauri there is no browser.

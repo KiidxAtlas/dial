@@ -4,12 +4,13 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Decision, OpenSnapshot } from "../types";
 import { desktopVoiceSetup, engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
 import VoiceSetupPrompt from './VoiceSetupPrompt.vue';
+import ChatLive from '../features/companion/ChatLive.vue';
 import * as attachments from "../attachments";
 import { clipboardAction, MAX_ATTACHMENTS, MAX_FILE_BYTES } from '../attachmentFormats';
 import { viewAttachment } from "../imageViewer";
 import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaTools, reviewingMedia } from "../mediaTools";
 import { sendsNatively } from "../attachmentFormats";
-import { openMenu, ui } from "../ui";
+import { openMenu, ui, type MenuItem } from "../ui";
 import { beginSend, draftFor } from "../drafts";
 import { draftReady, readingFiles } from '../draftInput';
 import { startupDestination } from '../startupPrompt';
@@ -32,12 +33,21 @@ import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
 import ApprovalMenu from "./ApprovalMenu.vue";
 import IdentityPicker from "./identities/IdentityPicker.vue";
+import { closeQuestionDraft, questionOwner } from "../questionDrafts";
 import QuestionCard from "./QuestionCard.vue";
 import ContextMeter from "./ContextMeter.vue";
 import VoicePanel from "./VoicePanel.vue";
 import PrivacyIndicator from "./PrivacyIndicator.vue";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
+// Only an authoritative empty question closes this worker's form. Switching away
+// unmounts the card but leaves the previous worker's answers intact.
+watch([() => questionOwner(props.snap), () => props.snap.question?.id, () => props.snap.historyLoading,
+  () => props.snap.connection.state], ([owner, id, loading, state]) => {
+  if (!loading && !id && (state === "live" || state === "preview")) closeQuestionDraft(owner);
+}, { immediate: true });
+const chatLive = ref<InstanceType<typeof ChatLive> | null>(null);
+const sharing = computed(() => !!chatLive.value?.active);
 const input = ref<HTMLTextAreaElement | null>(null);
 const draft = computed(() => draftFor(props.snap));
 /** Tools the attached video or audio needs that aren't installed. */
@@ -64,6 +74,8 @@ const queue = computed(() => queueFor(props.snap));
 const selected = ref(0);
 const caret = ref(-1);
 const paths = ref<string[]>([]);
+const searching = ref(false);
+const mentionOpen = computed(() => searching.value || !!paths.value.length);
 function trackCaret() {
   const el = input.value;
   if (el && sanitizeEditable(el)) draft.value.text = el.value;
@@ -74,21 +86,31 @@ const token = computed(() => {
   if (caret.value < 0 || (text[caret.value] && !/\s/.test(text[caret.value]))) return null;
   return /(?:^|\s)@([^\s@`]*)$/.exec(text.slice(0, caret.value))?.[1] ?? null;
 });
-watch([token, draft], ([query], _, cleanup) => {
-  paths.value = [];
+// Batch the text and caret changes from a single keystroke. While refining a
+// query keep the old menu in place, but never let it complete the new token.
+watch([token, draft, () => props.snap.workspace.root], ([query, target, root], [, oldTarget, oldRoot], cleanup) => {
+  if (query === null || target !== oldTarget || root !== oldRoot) paths.value = [];
   selected.value = 0;
+  searching.value = query !== null;
   if (query === null) return;
   let current = true;
   const timer = setTimeout(async () => {
     try {
       const found = await workspaceFiles.search(query, 8);
       if (current) paths.value = found;
-    } catch (e) { if (current) showToast(`File search failed: ${e}`); }
+    } catch (e) {
+      if (current) {
+        paths.value = [];
+        showToast(`File search failed: ${e}`);
+      }
+    } finally {
+      if (current) searching.value = false;
+    }
   }, 150);
   cleanup(() => { current = false; clearTimeout(timer); });
-}, { flush: "sync" });
+});
 function pickPath(path: string) {
-  if (token.value === null || !paths.value.includes(path)) return;
+  if (searching.value || token.value === null || !paths.value.includes(path)) return;
   const start = caret.value - token.value.length - 1;
   const insert = mention(path) + " ";
   draft.value.text = draft.value.text.slice(0, start) + insert + draft.value.text.slice(caret.value);
@@ -146,21 +168,34 @@ const slashDismissed = ref(false);
 // A lone `/word` or a partial hub action (`/review f`) opens suggestions. After a trailing
 // space, the user is filling in arguments; custom commands and skills still go to the engine.
 const slash = computed(() => {
+  if (sharing.value) return [];
   const text = draft.value.text;
   if (slashDismissed.value || !draftReady(draft.value) || draft.value.attachments.length || !/^\/\S*(?: [\w-]+)?$/.test(text) || isManualSlash(text, engineCommands.value)) return [];
   return matchSlash(allCommands.value, text).slice(0, 60);
 });
 /** Voice misheard: the request was stopped, so put what was heard in the box to fix and send. */
 function editHeard(text: string) {
-  draft.value.text = text;
+  draft.value.text = draft.value.text ? `${draft.value.text}\n${text}` : text;
   focus();
 }
 const attachmentHelp = `Choose, paste or drop up to ${MAX_ATTACHMENTS} files (${MAX_FILE_BYTES / (1024 * 1024)} MiB each). Copies may be saved in this project when you send.`;
+function removeAttachment(key: string) {
+  const target = draft.value;
+  const index = target.attachments.findIndex(file => file.key === key);
+  if (index < 0) return;
+  target.attachments.splice(index, 1);
+  nextTick(() => {
+    if (target !== draft.value) return;
+    // TransitionGroup keeps departing chips in the DOM until the animation ends.
+    const buttons = input.value?.parentElement?.querySelectorAll<HTMLButtonElement>('.thumb:not([inert]) .remove');
+    (buttons?.[index] ?? buttons?.[index - 1] ?? input.value)?.focus();
+  });
+}
 const hasContent = computed(() => !!draft.value.text.trim() || draft.value.attachments.length > 0);
 const ready = computed(() => draftReady(draft.value) && draft.value.attachments.length <= MAX_ATTACHMENTS);
 const canQueue = computed(() => props.snap.connection.state === "live" && !!props.snap.sessionId && props.snap.turnRunning && ready.value && !queue.value.loading && !queue.value.saving && !queue.value.sending && hasContent.value);
 async function queueDraft() {
-  if (!canQueue.value) return;
+  if (sharing.value || !canQueue.value) return;
   const target = draft.value;
   const text = target.text;
   const attached = [...target.attachments];
@@ -168,13 +203,14 @@ async function queueDraft() {
   focus();
   let queued = false;
   try {
-    queued = await enqueuePrompt(props.snap, text, attached);
+    queued = await enqueuePrompt(props.snap, text, attached, target);
   } finally {
     finish(queued);
   }
 }
 const canSendToWorker = computed(() => props.snap.connection.state === "live" && ready.value && hasContent.value);
 async function sendToWorker() {
+  if (sharing.value) return;
   if (!canSendToWorker.value) return;
   const target = draft.value;
   const text = target.text;
@@ -194,7 +230,7 @@ async function sendToWorker() {
 const queuesFirst = computed(() => props.snap.turnRunning && typeSessionOnScreen());
 /** While a turn runs, typed text can go to it as guidance (files cannot). */
 const canNote = computed(
-  () => props.snap.turnRunning && props.snap.connection.state === "live" && !!draft.value.text.trim() && !draft.value.attachments.length,
+  () => !sharing.value && props.snap.turnRunning && props.snap.connection.state === "live" && !!draft.value.text.trim() && !draft.value.attachments.length,
 );
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
@@ -250,7 +286,7 @@ const queueKey = computed(() => (props.snap.platform === "macos" ? "⌘ Enter" :
 /** What Enter does while a turn runs: a note now, or (with files, which a note cannot carry) a
  *  queued prompt. Kept short: the bar shows one hint; the rest is in its tooltip and the ⌘/ sheet. */
 const runningHint = computed(() => {
-  if (!props.snap.turnRunning || draft.value.sending || !hasContent.value || slash.value.length || paths.value.length) return "";
+  if (!props.snap.turnRunning || draft.value.sending || !hasContent.value || slash.value.length || mentionOpen.value) return "";
   if (draft.value.attachments.length || queuesFirst.value) return canQueue.value ? "queue" : "";
   return steering.value ? "add note" : "";
 });
@@ -259,8 +295,24 @@ const runningTitle = computed(() => draft.value.attachments.length
   : queuesFirst.value
     ? "Enter queues this for when Dial finishes; the arrow menu can add it to the current turn as a note"
     : `Enter adds a note to this turn; ${queueKey.value} queues it for the next turn instead`);
+const turnStatus = computed(() => {
+  if (queue.value.stopping) return 'Stopping…';
+  if (approval.value) return 'Waiting for approval';
+  if (props.snap.question) return 'Waiting for your answer';
+  if (props.snap.waitingForBackground) return 'Waiting for background work';
+  return 'Running';
+});
+const draftStatus = computed(() => {
+  if (draft.value.loading) return 'Restoring draft…';
+  if (draft.value.reading) return 'Preparing attachments…';
+  if (draft.value.attachments.length > MAX_ATTACHMENTS) return `Remove files to send ${MAX_ATTACHMENTS} or fewer.`;
+  if (draft.value.sending && props.snap.connection.state !== 'starting') return queue.value.saving ? 'Queuing…' : 'Sending…';
+  return '';
+});
 const starting = computed(() => props.snap.connection.state === 'starting' && !!props.snap.startupDraftKey && !ui.typeOpen);
-const canSend = computed(() => ready.value && !props.snap.historyLoading && (slash.value.length > 0 || steering.value || (
+const canSend = computed(() => ready.value && !props.snap.historyLoading && (sharing.value
+  ? !chatLive.value?.opening && props.snap.canSend && !props.snap.turnRunning && hasContent.value && !draft.value.text.trimStart().startsWith('/')
+  : slash.value.length > 0 || steering.value || (
   (props.snap.canSend || starting.value) && hasContent.value
 )));
 /** Files are being dragged over the window. */
@@ -286,7 +338,7 @@ if (!globalThis.CSS?.supports?.('field-sizing', 'content')) {
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`; // The CSS max-height caps this even as the window resizes.
   }
-  watch([() => draft.value.text, () => !!approval.value], resize, { flush: 'post' });
+  watch(() => draft.value.text, resize, { flush: 'post' });
   let observer: ResizeObserver | undefined;
   onMounted(() => {
     resize();
@@ -307,6 +359,7 @@ function focus() {
 }
 
 function runCommand(command: SlashCommand) {
+  if (sharing.value) return;
   if (command.insert) {
     draft.value.text = `${command.name} `;
     focus();
@@ -344,6 +397,10 @@ async function send(asNote = false) {
   try {
     const snap = props.snap;
     const scope = { workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, engineId: snap.engineId, typeId: typeIdFor(snap.sessionId), identityId: activeIdentityId(snap.workspace.root, snap.sessionId) };
+    if (sharing.value && chatLive.value) {
+      accepted = await chatLive.value.send(text, attached, scope);
+      return;
+    }
     if (starting.value) {
       const destination = await startupDestination(snap, () => ui.typeOpen ? null : snapshot.value, lifetime.signal);
       if (!destination) { showToast('Startup prompt was not sent. It is still in its draft.'); return; }
@@ -386,8 +443,15 @@ async function paste(action: ReturnType<typeof clipboardAction>) {
   if (!unmounted && target === draft.value && target.attachments.length > before) focus();
 }
 
-function attachmentMenu(event: MouseEvent) {
-  if (props.snap.platform !== 'macos') return void chooseFiles();
+function attachmentMenu(event: MouseEvent | KeyboardEvent) {
+  if (!mac.value) return;
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    (event.currentTarget as HTMLElement).dispatchEvent(new MouseEvent('contextmenu', { cancelable: true }));
+    return;
+  }
   openMenu(event, [
     { label: 'Choose files…', run: chooseFiles },
     { label: 'Paste files or image from clipboard', run: () => paste({ kind: 'nativeFiles' }) },
@@ -437,7 +501,10 @@ function onKey(event: KeyboardEvent) {
   if (event.isComposing) return;
   const key = normalizeArrowKey(event.key);
   const legacy = isLegacyFunctionKey(event.key);
-  const count = paths.value.length || slash.value.length;
+  if (searching.value && !event.shiftKey && (key === "Tab" || key === "Enter")) {
+    event.preventDefault(); return;
+  }
+  const count = searching.value ? 0 : paths.value.length || slash.value.length;
   if (key === "Enter" && (event.metaKey || event.ctrlKey) && props.snap.turnRunning) {
     event.preventDefault(); queueDraft(); return;
   }
@@ -449,7 +516,7 @@ function onKey(event: KeyboardEvent) {
   if (paths.value.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
     event.preventDefault(); pickPath(paths.value[selected.value] ?? paths.value[0]); return;
   }
-  if (token.value !== null && key === "Escape") {
+  if (mentionOpen.value && key === "Escape") {
     event.stopPropagation(); event.preventDefault(); caret.value = -1; return;
   }
   // Esc closes the command menu first; it does not also stop the running turn.
@@ -577,13 +644,16 @@ function remember(decision: "project" | "always") {
   scopeTarget.value = null;
   decide(decision);
 }
-/** While a turn runs: the note goes now by default; queueing and independent workers wait in this menu. */
+/** Only offer destinations other than the primary send button. Files can't go in a note. */
+const sendAlternatives = computed(() => {
+  const items: MenuItem[] = [];
+  if (steering.value && canQueue.value) items.push({ label: "Queue for next turn", hint: queueKey.value, run: () => void queueDraft() });
+  if (!steering.value && ready.value && canNote.value) items.push({ label: "Send note now", run: () => void send(true) });
+  if (canSendToWorker.value) items.push({ label: "Send to independent worker", run: () => void sendToWorker() });
+  return items;
+});
 function noteMenu(event: MouseEvent) {
-  openMenu(event, [
-    { label: "Send note now", hint: queuesFirst.value ? undefined : "Enter", disabled: !(ready.value && canNote.value), run: () => void send(true) },
-    { label: "Queue for next turn", hint: queuesFirst.value ? "Enter" : queueKey.value, disabled: !canQueue.value, run: () => void queueDraft() },
-    { label: "Send to independent worker", disabled: !canSendToWorker.value, run: () => void sendToWorker() },
-  ], event.currentTarget as HTMLElement);
+  openMenu(event, sendAlternatives.value, event.currentTarget as HTMLElement);
 }
 const mac = computed(() => props.snap.platform === "macos");
 const denyKey = computed(() => denyKeyLabel(mac.value));
@@ -678,7 +748,7 @@ onMounted(focus);
       </Transition>
 
       <Transition name="pop">
-        <QuestionCard v-if="snap.question" :key="`${snap.engineId}:${snap.question.id}`" :snap="snap" :question="snap.question" />
+        <QuestionCard v-if="snap.question" :key="`${questionOwner(snap)}:${snap.question.id}`" :snap="snap" :question="snap.question" />
       </Transition>
       <section v-if="queue.items.length" class="queue card" aria-label="Follow-up queue">
         <strong>{{ queue.paused ? 'Queue paused' : 'Queued follow-ups' }}</strong>
@@ -706,6 +776,8 @@ onMounted(focus);
       </section>
       <div class="composer" :class="{ dropping, offline }" @click="input?.focus()">
         <div v-if="dropping" class="drop-hint"><Icon name="file" :size="16" /> Drop files to attach</div>
+        <ChatLive ref="chatLive" :snap="snap" :draft-busy="hasContent || !ready" :blocked="!!ui.typeOpen || !!typeIdFor(snap.sessionId) || snap.sessionId === snap.collabSessionId || !!queue.items.length || queue.sending" />
+        <div v-if="sharing && draft.text.trimStart().startsWith('/')" class="caption">Stop Live to use slash commands.</div>
         <Transition name="pop">
           <div v-if="slash.length" class="slash" @click.stop>
             <div class="slash-head">Commands</div>
@@ -717,23 +789,24 @@ onMounted(focus);
             <div class="slash-foot"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> complete <kbd>Enter</kbd> run</div>
           </div>
         </Transition>
-        <div v-if="paths.length" class="slash" aria-label="Matching files" @mousedown.prevent @click.stop>
-          <div class="slash-head">Files</div>
-          <button v-for="(path, i) in paths" :key="path" class="slash-row file-row" :class="{active: i === selected}" @click="pickPath(path)" @mouseenter="selected = i">
+        <div v-if="mentionOpen" class="slash" :aria-busy="searching" aria-label="Matching files" @mousedown.prevent @click.stop>
+          <div class="slash-head">{{ searching ? 'Searching files…' : 'Files' }}</div>
+          <button v-for="(path, i) in paths" :key="path" class="slash-row file-row" :disabled="searching" :class="{active: !searching && i === selected}" @click="pickPath(path)" @mouseenter="selected = i">
             <Icon name="file" :size="13" />
             <span class="mono truncate">{{ path }}</span>
           </button>
-          <div class="slash-foot"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> insert <kbd>Esc</kbd> dismiss</div>
+          <div class="slash-foot"><template v-if="!searching"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> insert </template> <kbd>Esc</kbd> dismiss</div>
         </div>
         <TransitionGroup tag="div" name="attachment" class="thumbs" :key="JSON.stringify([snap.workspace.root, snap.sessionId])"
-          @click.stop @before-leave="(el: Element) => el.setAttribute('inert', '')">
-          <div v-for="a in draft.attachments" :key="a.key" class="thumb" :class="{ 'file-chip': !a.url }" :title="`${a.name} · ${attachmentHelp}`">
+          role="group" aria-label="Attachments" @click.stop @before-leave="(el: Element) => el.setAttribute('inert', '')">
+          <div v-for="a in draft.attachments" :key="a.key" class="thumb" :title="a.path || a.name">
             <button v-if="a.url" class="preview-thumb" :aria-label="`Preview ${a.name}`" :title="`Preview ${a.name}`" @click="viewAttachment({ name: a.name, url: a.url! })">
-              <img :src="a.url" alt="" />
+              <img :src="a.url" alt="" decoding="async" />
+              <span class="truncate">{{ a.name }}</span>
             </button>
-            <template v-else><Icon :name="mediaKind(a.name) === 'video' ? 'monitor' : mediaKind(a.name) === 'audio' ? 'volume' : 'file'" :size="15" /><span class="truncate">{{ a.name }}</span></template>
-            <button class="remove" :aria-label="`Remove ${a.name}`" :title="`Remove ${a.name}`" @click="draft.attachments = draft.attachments.filter((file) => file.key !== a.key)">
-              <Icon name="cross" :size="11" />
+            <template v-else><Icon :name="mediaKind(a.name) === 'video' ? 'monitor' : mediaKind(a.name) === 'audio' ? 'volume' : 'file'" :size="17" /><span class="truncate">{{ a.name }}</span></template>
+            <button class="remove" :aria-label="`Remove ${a.name}`" :title="`Remove ${a.name}`" @click="removeAttachment(a.key)">
+              <Icon name="cross" :size="14" />
             </button>
           </div>
         </TransitionGroup>
@@ -759,144 +832,143 @@ onMounted(focus);
           v-model="draft.text"
           aria-label="Prompt"
           data-prompt
-          :rows="approval ? 1 : 2"
+          rows="1"
           spellcheck="true"
           autocorrect="off"
           autocapitalize="off"
-          :placeholder="draft.pending ? 'Write your next message…' : snap.turnRunning ? 'Add a note for Dial while it works…' : ui.typeOpen ? `Ask Dial to change ${types.list.find((t) => t.id === ui.typeOpen)?.name ?? 'this type'}…` : snap.entries.length ? 'Message Dial…' : 'What would you like to do in this project?'"
+          :placeholder="draft.pending ? 'Write your next message…' : snap.turnRunning ? queuesFirst || draft.attachments.length ? 'Queue a follow-up…' : 'Add a note for Dial while it works…' : ui.typeOpen ? `Ask Dial to change ${types.list.find((t) => t.id === ui.typeOpen)?.name ?? 'this type'}…` : snap.entries.length ? 'Message Dial…' : 'What would you like to do in this project?'"
           :readonly="draft.sending && !draft.pending"
           @keydown="onKey"
           @input="trackCaret" @click="trackCaret" @select="trackCaret" @keyup.left="trackCaret" @keyup.right="trackCaret"
         />
+        <div v-if="draftStatus" class="submitting" role="status">{{ draftStatus }}</div>
+        <div v-if="sendingTo" class="sending-to" :title="`Prompts go to ${sendingTo}'s own conversation, not the chat that was on screen`">
+          Sending to <strong class="truncate">{{ sendingTo }}</strong>
+        </div>
         <div class="bar" @click.stop>
-          <button
-            class="attach"
-            aria-label="Attach files"
-            :title="attachmentHelp"
-            @click="attachmentMenu"
-          >
-            <Icon name="file" :size="15" />
-          </button>
-          <ModelPicker ref="modelPicker" :snap="snap" />
-          <ApprovalMenu ref="approvalMenu" :snap="snap" />
-          <IdentityPicker :snap="snap" />
-          <span v-if="sendingTo" class="sending-to" :title="`Prompts go to ${sendingTo}'s own conversation, not the chat that was on screen`">
-            Sending to <strong class="truncate">{{ sendingTo }}</strong>
-          </span>
+          <div class="setup-group">
+            <button
+              class="attach"
+              aria-label="Attach files"
+              :title="mac ? `${attachmentHelp} Right-click or press Shift+F10 for clipboard options.` : attachmentHelp"
+              :aria-keyshortcuts="mac ? 'Shift+F10' : undefined"
+              @click="chooseFiles"
+              @contextmenu="attachmentMenu"
+              @keydown="attachmentMenu"
+            >
+              <Icon name="plus" :size="17" />
+            </button>
+            <button v-if="chatLive?.canStart && !chatLive.open" type="button" class="attach live-trigger" aria-label="Live"
+              @click="chatLive?.toggle()" title="Share a screen with Dial">
+              <Icon name="monitor" :size="15" /><span>Live</span>
+            </button>
+            <ModelPicker ref="modelPicker" :snap="snap" />
+            <ApprovalMenu ref="approvalMenu" :snap="snap" @modes="modelPicker?.showModes()" />
+            <IdentityPicker :snap="snap" />
+          </div>
           <!-- One short hint in leftover room (the rest is in its tooltip and the ⌘/ sheet); when it doesn't fit it wraps out of sight instead of pushing the send button onto its own row. -->
           <span class="hint-slot">
-            <span v-if="draft.loading" class="keyhint status" role="status">Restoring draft…</span>
-            <span v-else-if="draft.reading" class="keyhint status" role="status">Preparing attachments…</span>
-            <span v-else-if="draft.attachments.length > MAX_ATTACHMENTS" class="keyhint status" role="status">Remove files to send {{ MAX_ATTACHMENTS }} or fewer.</span>
-            <span v-else-if="typedName && !slash.length && !paths.length" class="keyhint"><kbd>Enter</kbd> run /{{ typedName }}</span>
-            <span v-else-if="!draft.sending && !snap.turnRunning && hasContent && !slash.length && !paths.length" class="keyhint" title="Enter sends; Shift+Enter starts a new line"><kbd>⇧ Enter</kbd> new line</span>
-            <span v-else-if="runningHint" class="keyhint always" role="status" :title="runningTitle"><kbd>Enter</kbd> {{ runningHint }}</span>
+            <span v-if="typedName && !slash.length && !mentionOpen" class="keyhint"><kbd>Enter</kbd> run /{{ typedName }}</span>
+            <span v-else-if="runningHint && !queue.stopping" class="keyhint always" :title="runningTitle"><kbd>Enter</kbd> {{ runningHint }}</span>
+            <span v-else-if="!draft.sending && !snap.turnRunning && hasContent && !slash.length && !mentionOpen" class="keyhint" title="Enter sends; Shift+Enter starts a new line"><kbd>⇧ Enter</kbd> new line</span>
           </span>
-          <ContextMeter
-            v-if="snap.context || snap.connection.state === 'live'"
-            :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.model?.modelId, snap.model?.provider])"
-            :context="snap.context"
-            :live="snap.connection.state === 'live'"
-            :snap="snap"
-            :can-compact="canCompact(snap)"
-            :local="snap.model?.local ?? false"
-            @compact="engine.compact(snap)"
-          />
-          <PrivacyIndicator :snap="snap" />
-          <div v-if="replay?.enabled && !replay.capture_paused" class="replay-control" :class="{ dismissed: replayHintDismissed }"
-            @mouseenter="revealReplayHint" @focusin="revealReplayHint">
-            <button type="button" class="attach replay" aria-label="Attach screen replay"
-              :aria-describedby="replayHintId" :aria-disabled="!replay.recording || savingReplay"
-              @click="saveReplay" @keydown.esc.stop="replayHintDismissed = true">
-              <Icon name="replay" :size="16" />
+          <div class="action-group">
+            <ContextMeter
+              v-if="snap.context || snap.connection.state === 'live'"
+              :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.model?.modelId, snap.model?.provider])"
+              :context="snap.context"
+              :live="snap.connection.state === 'live'"
+              :snap="snap"
+              :can-compact="canCompact(snap)"
+              :local="snap.model?.local ?? false"
+              @compact="engine.compact(snap)"
+            />
+            <PrivacyIndicator :snap="snap" />
+            <div v-if="replay?.enabled && !replay.capture_paused" class="replay-control" :class="{ dismissed: replayHintDismissed }"
+              @mouseenter="revealReplayHint" @focusin="revealReplayHint">
+              <button type="button" class="attach action-label replay" aria-label="Attach screen replay"
+                :aria-describedby="replayHintId" :aria-disabled="!replay.recording || savingReplay"
+                @click="saveReplay" @keydown.esc.stop="replayHintDismissed = true">
+                <Icon name="replay" :size="15" /><span>Replay</span>
+              </button>
+              <div :id="replayHintId" class="replay-hint" role="tooltip">
+                <strong>Screen replay is on</strong>
+                <ul>
+                  <li>Screen history: {{ replay.error ? 'Unavailable' : replay.frames ? 'Available' : 'Waiting for frames' }}</li>
+                  <li>System audio: {{ replayAudioStatus(replay.audio, replay.audio_error, replay.audio_secs) }}</li>
+                  <li>Microphone: {{ replayAudioStatus(replay.microphone, replay.microphone_error, replay.microphone_secs) }}</li>
+                </ul>
+                <span v-if="replayExample">Try asking “{{ replayExample }}”</span>
+                <span v-if="replay.recording">Click to attach the replay.</span>
+              </div>
+            </div>
+            <button
+              v-if="voiceActive || snap.connection.state === 'live'"
+              :disabled="sharing && !chatLive?.speech && !voiceActive"
+              type="button"
+              class="attach action-label mic"
+              :class="{ 'wake-listening': wakeStatus }"
+              :aria-description="wakeStatus || undefined"
+              aria-label="Voice mode"
+              :aria-pressed="voiceActive"
+              :title="[wakeStatus, voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'].filter(Boolean).join(' — ')"
+              @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
+            >
+              <Icon name="mic" :size="16" /><span>Voice</span>
             </button>
-            <div :id="replayHintId" class="replay-hint" role="tooltip">
-              <strong>Screen replay is on</strong>
-              <ul>
-                <li>Screen history: {{ replay.error ? 'Unavailable' : replay.frames ? 'Available' : 'Waiting for frames' }}</li>
-                <li>System audio: {{ replayAudioStatus(replay.audio, replay.audio_error, replay.audio_secs) }}</li>
-                <li>Microphone: {{ replayAudioStatus(replay.microphone, replay.microphone_error, replay.microphone_secs) }}</li>
-              </ul>
-              <span v-if="replayExample">Try asking “{{ replayExample }}”</span>
-              <span v-if="replay.recording">Click to attach the replay.</span>
+            <button
+              v-if="voiceActive || snap.connection.state === 'live'"
+              type="button"
+              class="attach speech-toggle"
+              aria-label="Speak replies in this chat"
+              :aria-pressed="!!snap.voice.spokenReplies"
+              :title="snap.voice.spokenReplies ? 'Turn off spoken replies for this chat' : 'Turn on spoken replies for this chat'"
+              @click="engine.voiceMute(snap, !!snap.voice.spokenReplies)"
+            >
+              <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
+            </button>
+            <div class="send-group">
+              <span v-if="snap.turnRunning" class="turn-state">
+                <span role="status">{{ turnStatus }}</span>
+                <button class="stop" :title="`${turnStatus} · Stop the running turn (Esc)`" aria-label="Stop the running turn" aria-keyshortcuts="Escape" :disabled="!!queue.stopping" @click="stopTurn(snap)">
+                  <Icon name="stop" :size="12" /> {{ queue.stopping ? 'Stopping…' : 'Stop' }}
+                </button>
+              </span>
+              <span v-if="steering || (!sharing && hasContent && snap.turnRunning && snap.sessionId && snap.connection.state === 'live')" class="split">
+                <button v-if="steering" class="send labeled" :disabled="!canSend" title="Send note now (Enter)" @click.stop="send()">Send note</button>
+                <button v-else
+                  class="send labeled"
+                  aria-label="Queue for next turn" :disabled="!canQueue"
+                  :title="queuesFirst ? 'Queue for when Dial finishes (Enter)' : 'Queue for the next turn (Enter): files can\'t go in a note'"
+                  @click.stop="queueDraft"
+                >
+                  Queue<span> for next turn</span>
+                </button>
+                <button
+                  class="send caret"
+                  v-if="sendAlternatives.length"
+                  :title="steering && canQueue ? `More ways to send (queue: ${queueKey})` : 'More ways to send'"
+                  aria-label="More ways to send"
+                  aria-haspopup="menu"
+                  @click.stop="noteMenu"
+                >
+                  <Icon name="chevronDown" :size="12" />
+                </button>
+              </span>
+              <button
+                v-else-if="!snap.turnRunning"
+                class="send"
+                :disabled="!canSend"
+                title="Send (Enter)"
+                aria-label="Send"
+                @click.stop="send()"
+              >
+                <Icon name="arrowUp" :size="16" />
+              </button>
             </div>
           </div>
-          <button
-            v-if="voiceActive || snap.connection.state === 'live'"
-            type="button"
-            class="attach mic"
-            :class="{ 'wake-listening': wakeStatus }"
-            :aria-description="wakeStatus || undefined"
-            aria-label="Voice mode"
-            :aria-pressed="voiceActive"
-            :title="[wakeStatus, voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'].filter(Boolean).join(' — ')"
-            @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
-          >
-            <Icon name="mic" :size="16" />
-          </button>
-          <button
-            v-if="voiceActive || snap.connection.state === 'live'"
-            type="button"
-            class="attach speech-toggle"
-            aria-label="Speak replies in this chat"
-            :aria-pressed="!!snap.voice.spokenReplies"
-            :title="snap.voice.spokenReplies ? 'Turn off spoken replies for this chat' : 'Turn on spoken replies for this chat'"
-            @click="engine.voiceMute(snap, !!snap.voice.spokenReplies)"
-          >
-            <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
-          </button>
-          <button v-if="snap.turnRunning" class="send stop" title="Stop the running turn (Esc)" aria-label="Stop the running turn" @click.stop="stopTurn(snap)">
-            <Icon name="stop" :size="14" />
-          </button>
-          <span v-if="snap.turnRunning && steering" class="split">
-            <button class="send labeled" :disabled="!canSend" title="Send note now (Enter)" @click.stop="send()">Send note</button>
-            <button
-              class="send caret"
-              :disabled="!canQueue && !canSendToWorker"
-              :title="`More ways to send (queue: ${queueKey})`"
-              aria-label="More ways to send"
-              aria-haspopup="menu"
-              @click.stop="noteMenu"
-            >
-              <Icon name="chevronDown" :size="12" />
-            </button>
-          </span>
-          <span
-            v-else-if="hasContent && snap.turnRunning && snap.sessionId && snap.connection.state === 'live'"
-            class="split"
-          >
-            <button
-              class="send labeled"
-              :disabled="!canQueue"
-              :title="queuesFirst ? 'Queue for when Dial finishes (Enter)' : 'Queue for the next turn (Enter): files can\'t go in a note'"
-              @click.stop="queueDraft"
-            >
-              Queue for next turn
-            </button>
-            <button
-              class="send caret"
-              :disabled="!canQueue && !canSendToWorker"
-              title="More ways to send"
-              aria-label="More ways to send"
-              aria-haspopup="menu"
-              @click.stop="noteMenu"
-            >
-              <Icon name="chevronDown" :size="12" />
-            </button>
-          </span>
-          <button
-            v-else-if="!snap.turnRunning"
-            class="send"
-            :disabled="!canSend"
-            title="Send (Enter)"
-            aria-label="Send"
-            @click.stop="send()"
-          >
-            <Icon name="arrowUp" :size="16" />
-          </button>
         </div>
       </div>
-      <div v-if="draft.sending && !snap.turnRunning && snap.connection.state !== 'starting'" class="caption" role="status">Submitting prompt…</div>
       <div v-if="caption" class="caption" :class="{ connecting: snap.historyLoading }" role="status">
         <span class="truncate">{{ caption }}</span>
       </div>
@@ -1037,13 +1109,13 @@ onMounted(focus);
 }
 .composer {
   position: relative;
-  padding: 14px 10px 10px 18px;
+  padding: 10px 10px 8px 14px;
   border-radius: var(--radius-xl);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   /* Keep the composer distinct without a solid black frame in Light mode. */
-  border: var(--edge) solid var(--ink);
+  border: 1px solid var(--border-strong);
   cursor: text;
   transition:
     border-color var(--dur-base) var(--ease),
@@ -1071,7 +1143,10 @@ onMounted(focus);
 .thumbs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-sm);
+  max-height: clamp(56px, 16vh, 132px);
+  overflow-y: auto;
+  padding: var(--space-xxs);
+  gap: var(--space-xs-sm);
   margin-bottom: var(--space-sm-md);
   cursor: default;
 }
@@ -1084,16 +1159,20 @@ onMounted(focus);
 .attachment-enter-from,
 .attachment-leave-to { opacity: 0; transform: translateY(4px) scale(.95); }
 .thumb {
-  position: relative;
-  width: 56px;
-  height: 56px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs-sm);
+  max-width: min(100%, 220px);
+  padding: 3px 4px 3px 8px;
+  font-size: var(--text-sm);
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg);
 }
-.file-chip { display: inline-flex; align-items: center; align-self: center; gap: var(--space-xs-sm); width: auto; max-width: min(100%, 220px); height: auto; padding: 7px 12px; font-size: var(--text-sm); }
-.file-chip svg { flex: none; }
-.preview-thumb { display: block; width: 100%; height: 100%; padding: 0; border-radius: inherit; cursor: zoom-in; }
+.thumb > svg { flex: none; color: var(--text-muted); }
+.thumb:has(.preview-thumb) { padding-left: 3px; }
+.preview-thumb { display: flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; padding: 0; border-radius: var(--radius-sm); cursor: zoom-in; }
+.preview-thumb:hover { color: var(--accent); }
 .media-missing {
   display: flex;
   flex-wrap: wrap;
@@ -1116,33 +1195,24 @@ onMounted(focus);
 .media-toggle { display: inline-flex; align-items: center; gap: var(--space-xs-sm); cursor: pointer; color: var(--text); }
 .media-toggle input { margin: 0; accent-color: var(--accent); }
 .thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
 }
 .remove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
+  flex: none;
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--raised);
-  border: 1px solid var(--border-strong);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
-  opacity: 0.75;
-  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
-.thumb:hover .remove,
-.remove:focus-visible {
-  opacity: 1;
-}
-.remove:hover {
+.remove:is(:hover, :focus-visible) {
   color: var(--danger);
-  transform: scale(1.1);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .attach {
   display: grid;
@@ -1162,7 +1232,7 @@ onMounted(focus);
 .attach:disabled {
   opacity: 0.4;
 }
-.replay-control { position: relative; }
+.replay-control { display: flex; }
 .replay-control .replay, .composer .mic.wake-listening {
   color: var(--warning);
   background: rgb(255 204 82 / 12%);
@@ -1177,6 +1247,8 @@ onMounted(focus);
   bottom: 100%;
   z-index: 15;
   width: max-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   background: var(--raised);
@@ -1187,10 +1259,22 @@ onMounted(focus);
 .replay-control:not(.dismissed):is(:hover, :focus-within) .replay-hint { visibility: visible; }
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
 .replay-hint span { display: block; color: var(--text-muted); }
-/* Voice and read-aloud match the other toolbar controls (28px, square); only Send is round. */
-.mic, .speech-toggle {
-  margin-right: var(--space-xs);
+.action-label, .live-trigger { display: flex; justify-content: center; gap: 4px; padding: 0 7px; width: auto; font-size: var(--text-sm); }
+/* Idle audio and sharing stay one tab away. Only their labels and emphasis change. */
+@media (hover: hover) {
+  .composer:not(:hover, :focus-within) :is(.live-trigger, .mic:not(.wake-listening), .speech-toggle):not([aria-pressed="true"]) {
+    background: transparent;
+    color: var(--text-faint);
+  }
 }
+@container composer-bar (max-width: 780px) {
+  .action-label span, .live-trigger span { display: none; }
+  .action-label, .live-trigger { width: 28px; padding: 0; }
+}
+.submitting { color: var(--text-muted); font-size: var(--text-sm); }
+.mic, .speech-toggle { background: var(--hover); }
+.mic { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.speech-toggle { margin: 0 var(--space-xs) 0 calc(-1 * var(--space-xxs)); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .mic[aria-pressed="true"], .speech-toggle[aria-pressed="true"] {
   color: var(--accent);
   background: var(--active);
@@ -1255,18 +1339,16 @@ onMounted(focus);
   color: var(--text-faint);
   white-space: nowrap;
 }
-/* Status lines stay visible however narrow the bar: they come first and end in an ellipsis. */
-.keyhint.status {
-  display: block;
-  order: -1;
-  min-width: 0;
-  max-width: 100%;
-  margin-left: auto;
-  line-height: 32px;
+.turn-state { margin-left: auto; font-size: var(--text-sm); }
+.turn-state [role="status"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-.composer:focus-within .keyhint:not(.status), .keyhint.always { display: inline-flex; }
+.composer:focus-within .keyhint, .keyhint.always { display: inline-flex; }
 .slash, .queue { max-height: 30vh; overflow-y: auto; }
 .queue-recovery { margin: 3px 0 6px; }
 .queue-row { display: flex; align-items: center; gap: var(--space-xs-sm); }
@@ -1318,8 +1400,8 @@ onMounted(focus);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--composer-focus));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--composer-focus));
+  box-shadow: 0 4px 22px color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .composer.dropping {
   border-color: var(--accent);
@@ -1327,13 +1409,12 @@ onMounted(focus);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 @supports (field-sizing: content) {
-  textarea { field-sizing: content; min-height: 2lh; }
-  textarea[rows="1"] { min-height: 1lh; }
+  textarea { field-sizing: content; min-height: 1lh; }
 }
 textarea {
   display: block;
   width: 100%;
-  max-height: max(220px, 40vh);
+  max-height: clamp(3lh, 30vh, 320px);
   padding: 0 var(--space-xs-sm) 0 0;
   border: none;
   outline: none;
@@ -1347,17 +1428,40 @@ textarea::placeholder {
   color: var(--text-faint);
 }
 .bar {
+  position: relative;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-xxs);
   /* Pulls the first 28px button out so its icon, not its hover box, lines up with the text. */
-  margin: 8px 0 0 -6px;
+  margin: 6px 0 0 -6px;
   cursor: default;
   /* ModelPicker drops its effort label when this gets narrow. */
   container: composer-bar / inline-size;
 }
-.bar > :not(.hint-slot):not(.picker):not(.sending-to) {
-  flex: none;
+/* Wrap by purpose, not individual buttons. Popovers anchor to the whole bar. */
+.setup-group, .action-group, .send-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  max-width: 100%;
+}
+.setup-group, .action-group { flex-wrap: wrap; }
+.setup-group { flex: 1 1 340px; min-width: 0; max-width: min(100%, 530px); }
+.setup-group > .picker { flex: 1 1 104px; }
+.setup-group > .picker:has(.mode-chip) { flex-basis: 250px; max-width: 100%; }
+@container composer-bar (max-width: 280px) {
+  .setup-group > .picker { flex-wrap: wrap; }
+}
+.action-group { margin-left: auto; justify-content: flex-end; }
+.send-group { margin-left: auto; }
+@container composer-bar (max-width: 620px) {
+  .hint-slot { display: none; }
+  .setup-group, .action-group { flex-basis: 100%; max-width: 100%; }
+  .action-group { justify-content: flex-start; }
+  .action-group > .privacy, .setup-group > .id-picker { position: static; }
+  .action-group :deep(.privacy-panel) { left: 0; right: auto; max-width: 100%; }
+  .setup-group :deep(.id-picker .popover) { right: 0; left: auto; max-width: 100%; }
 }
 .send {
   display: grid;
@@ -1365,7 +1469,7 @@ textarea::placeholder {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  border: var(--edge) solid var(--ink);
+  border: 1px solid transparent;
   background: var(--accent);
   color: var(--on-accent);
   transition:
@@ -1373,8 +1477,11 @@ textarea::placeholder {
     color var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
-.send.labeled { width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); }
+.send.labeled { display: inline-block; white-space: nowrap; width: auto; padding: 0 var(--space-sm-md); font-size: var(--text-sm); }
 .split { display: inline-flex; gap: 1px; }
+@container composer-bar (max-width: 640px) {
+  .send.labeled span { display: none; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .split, .keyhint, .drop-hint, .queue, .slash[aria-label] { animation: reveal var(--dur-base) var(--ease); }
   .split { transform-origin: right center; }
@@ -1386,7 +1493,7 @@ textarea::placeholder {
 @keyframes action-in {
   from { opacity: .25; transform: scale(.65); }
 }
-.split .send.labeled { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.split .send.labeled:not(:only-child) { border-radius: var(--radius-md) 0 0 var(--radius-md); }
 .split .send.caret { width: 22px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .send:active:not(:disabled) {
   transform: scale(0.92);
@@ -1399,12 +1506,19 @@ textarea::placeholder {
   background: var(--active);
   color: var(--text-faint);
 }
-.send.stop {
-  background: var(--text);
-  color: var(--bg);
+.stop {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 0 var(--space-sm);
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  color: var(--text);
 }
-.send.stop:hover:not(:disabled) {
-  background: var(--danger);
+.stop:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 /* Status under the composer. Over a background it sits on a soft glass pill so it stays legible
  * on a busy picture; on a plain window the pill is invisible. */

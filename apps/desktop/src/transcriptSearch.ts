@@ -12,6 +12,8 @@ export function useTranscriptSearch(root: () => string, filter: () => string, en
   const searchError = ref("");
   const limit = ref(FIRST);
   const canExpand = computed(() => !!results.value?.has_more && limit.value < MAX);
+  // Very short terms still filter titles instantly. Only scan journals for those on Enter.
+  const automatic = computed(() => Array.from(filter().trim()).length >= 3);
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -40,12 +42,12 @@ export function useTranscriptSearch(root: () => string, filter: () => string, en
     searching.value = false;
     searchError.value = "";
     limit.value = FIRST;
-    if (on && query) timer = setTimeout(() => void run(FIRST), 300);
+    if (on && query && automatic.value) timer = setTimeout(() => void run(FIRST), 350);
     cleanup(() => { clearTimeout(timer); revision++; });
   }, { flush: "sync", immediate: true });
 
-  return { results, searching, searchError, canExpand,
-    searchTranscripts: () => run(limit.value),
+  return { results, searching, searchError, canExpand, automatic,
+    searchTranscripts: () => { if (!results.value) return run(FIRST); },
     loadMore: () => { if (canExpand.value) void run(Math.min(MAX, limit.value * 2)); },
   };
 }

@@ -1,13 +1,14 @@
 // Drafts and follow-up queues are local to this app. Keep images in IndexedDB, not localStorage.
 export const DRAFTS = "drafts";
+export const DRAFT_ATTACHMENTS = 'draftAttachments';
 export const QUEUES = "queues";
 let database: Promise<IDBDatabase> | undefined;
 
 function open() {
   return database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("dial-desktop-drafts", 2);
+    const request = indexedDB.open("dial-desktop-drafts", 3);
     request.onupgradeneeded = () => {
-      for (const name of [DRAFTS, QUEUES]) {
+      for (const name of [DRAFTS, DRAFT_ATTACHMENTS, QUEUES]) {
         if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
       }
     };
@@ -20,13 +21,19 @@ function open() {
   });
 }
 
+/** Read a consistent snapshot, including when a queue transfer changes several stores. */
 export async function readLocal(store: string, key: string): Promise<unknown> {
+  return (await readStores([store], key))[0];
+}
+
+export async function readStores(stores: string[], key: string): Promise<unknown[]> {
   const db = await open();
-  return new Promise((resolve, reject) => {
-    const request = db.transaction(store).objectStore(store).get(key);
+  const tx = db.transaction(stores);
+  return Promise.all(stores.map(store => new Promise((resolve, reject) => {
+    const request = tx.objectStore(store).get(key);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
-  });
+  })));
 }
 
 /** Discover saved drafts without loading their text or image attachments. */

@@ -76,16 +76,15 @@ test("missing, malformed and lost replies are unconfirmed rather than saved or r
 });
 
 async function bridgeFixture(t, handle) {
-  const { createServer } = await import('vite');
-  const server = await createServer({ root: new URL('../', import.meta.url).pathname, configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  t.after(() => server.close());
+  const { bridgeServer } = await import('../dev/bridge-fixture.mjs');
+  const server = await bridgeServer(t, { appType: 'custom', root: new URL('../', import.meta.url).pathname });
   const bridge = await server.ssrLoadModule('/src/bridge.ts');
   const { settingFeedback } = await server.ssrLoadModule('/src/settingsFeedback.ts');
   const { applySettingsChange, settingsApplyNote } = await server.ssrLoadModule('/src/engineTools.ts');
   const listeners = new Map();
   const callbacks = [];
 
-  const current = { workspace: { root: '/a' }, engineId: 1, sessionId: 'second', connection: { state: 'live' }, models: [], settingsPage: null };
+  const current = { title: 'Test', sessions: [], entries: [], workspace: { root: '/a' }, engineId: 1, sessionId: 'second', connection: { state: 'live' }, models: [], settingsPage: null };
   let seq = 1;
   const previous = globalThis.window;
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
@@ -99,7 +98,7 @@ async function bridgeFixture(t, handle) {
   } };
   await bridge.connect();
   return {
-    ...bridge,
+    ...bridge, confirmation: (await server.ssrLoadModule('/src/confirmation.ts')).confirmation,
     applySettingsChange, settingsApplyNote,
     state: ({ owner, scope, key }) => settingFeedback.rows[settingRowKey(owner, scope, key)],
     current,
@@ -107,6 +106,52 @@ async function bridgeFixture(t, handle) {
     show: snap => { listeners.get('snapshot')({ payload: { seq: ++seq, full: snap } }); return seq; },
   };
 }
+
+test('read aloud reuses readiness until a voice setting changes or playback fails', async t => {
+  let checks = 0, plays = 0;
+  const b = await bridgeFixture(t, cmd => {
+    if (cmd === 'voice_setup') { checks++; return { ready: true, options: [] }; }
+    if (cmd === 'write_setting') return { saved: true };
+    if (cmd === 'read_aloud' && ++plays === 3) throw new Error('Voice unavailable');
+  });
+  const read = () => b.engine.readAloud('hello');
+  await read();
+  await read();
+  assert.deepEqual([checks, plays], [1, 2]);
+  assert.equal(await b.saveSettingRow(b.current, row('voice.tts.backend'), 'piper', 'project'), true);
+  await read();
+  assert.deepEqual([checks, plays], [2, 3]);
+  await read();
+  assert.deepEqual([checks, plays], [3, 4]);
+});
+
+test('a single purge reconciles successes, missing sessions and failures in one storage write', async t => {
+  let writes = 0, calls = 0;
+  const prior = globalThis.localStorage;
+  const values = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => values.get(key) ?? null,
+    setItem(key, value) { writes++; values.set(key, value); },
+  } });
+  t.after(() => Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prior }));
+  const ids = ['a', 'b', 'c'];
+  const b = await bridgeFixture(t, (cmd, args) => {
+    if (cmd === 'delete_sessions') {
+      calls++;
+      assert.deepEqual(args.sessionIds, ids);
+      return [null, 'busy', 'session id not found'];
+    }
+  });
+  values.set('dial.recentlyDeleted."/a"', JSON.stringify(ids));
+  b.show({ ...b.current, workspace: { root: '/b' } });
+  b.show(b.current);
+  const result = b.purgeSessions('/a', ids.map(id => ({ id, title: id })));
+  b.confirmation.value.finish(true);
+  await result;
+  assert.equal(calls, 1);
+  assert.equal(writes, 1);
+  assert.deepEqual([...b.hiddenSessions], ['b']);
+});
 
 test('model inventory follows the selected snapshot even when the conversation ID is unchanged', async t => {
   const first = [{ provider: 'first', modelId: 'm1' }];

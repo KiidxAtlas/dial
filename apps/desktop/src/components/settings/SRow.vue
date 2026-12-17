@@ -9,6 +9,8 @@ defineProps<{
   description?: string;
   /** Changed from the default: a dot, and a reset button. */
   modified?: boolean;
+  /** Engine comparison is independent of the saved layer and the last write status. */
+  comparison?: string;
   restart?: boolean;
   stacked?: boolean;
   /** Hover text for the label (the config key, the default). */
@@ -29,12 +31,13 @@ const LONG = 150;
     <div class="s-row-text">
       <div class="s-label" :title="hint">
         <span>{{ label }}</span>
-        <i v-if="modified" class="s-dot" role="img" aria-label="Changed from the default" title="Changed from the default" />
+        <span v-if="comparison" class="comparison" :class="{ modified }">{{ comparison }}</span>
+        <i v-else-if="modified" class="s-dot" role="img" aria-label="Changed from the default" title="Changed from the default" />
         <span v-if="restart" class="s-tag" title="Takes effect the next time Dial starts">Restart</span>
         <span v-if="badge" class="s-tag scope" :title="badge.title">{{ badge.label }}</span>
         <span v-if="status" class="s-tag" :class="status.kind" role="status">{{ status.text }}</span>
         <button
-          v-if="modified"
+          v-if="modified || resetTitle"
           class="reset"
           :title="resetTitle ?? 'Reset to the default'"
           :aria-label="resetTitle ?? 'Reset to the default'"
@@ -59,6 +62,19 @@ const LONG = 150;
 </template>
 
 <style scoped>
+.s-label {
+  flex-wrap: wrap;
+  row-gap: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+.comparison {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+.comparison.modified {
+  color: var(--text-muted);
+  font-weight: 500;
+}
 .reset {
   display: grid;
   place-items: center;
@@ -66,12 +82,7 @@ const LONG = 150;
   height: 20px;
   border-radius: 5px;
   color: var(--text-faint);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease);
-}
-.s-row:hover .reset,
-.reset:focus-visible {
-  opacity: 1;
+  flex: none;
 }
 .reset:hover {
   background: var(--hover);

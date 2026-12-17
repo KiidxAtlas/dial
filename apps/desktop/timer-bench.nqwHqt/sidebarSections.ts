@@ -1,0 +1,19 @@
+import { reactive, watch } from "vue";
+import { devicePreference } from "./devicePreference";
+
+const preference = devicePreference("dial.sidebar-sections", (raw) => {
+  try {
+    const saved = JSON.parse(raw ?? "null");
+    return {
+      companion: saved?.companion !== false,
+      types: saved?.types !== false,
+      identities: saved?.identities !== false,
+    };
+  } catch {
+    return { companion: true, types: true, identities: true };
+  }
+});
+
+export const sidebarSections = reactive(preference.read());
+export type SidebarSection = keyof typeof sidebarSections;
+watch(sidebarSections, (shown) => preference.write(shown), { flush: "sync" });

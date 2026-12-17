@@ -369,6 +369,7 @@ fn models() -> Vec<ModelOption> {
         audio: None,
         video: None,
         configured,
+        favorite: false,
         local: provider == "mlx",
         listed: !configured && provider != "mlx",
         catalog_only: false,

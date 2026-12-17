@@ -1,6 +1,8 @@
 //! Unified diff generation and hunk-level revert/stage/unstage operations.
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 
 use super::{
     DiffBase, DiffScope, DiffView, git_file, git_in, git_with_input, is_worktree_root,
@@ -11,6 +13,93 @@ use super::{
 pub(super) fn is_path_conflicted(root: &Path, rel: &str) -> bool {
     git_in(root, &["ls-files", "--unmerged", "-z", "--", rel])
         .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+// Keep both the IPC payload and the number of rendered lines bounded (see src/diff.ts).
+const MAX_DIFF_LINES: usize = 2000;
+
+fn diff_output(root: &Path, args: &[&str]) -> Result<Output, String> {
+    fn prefix(mut pipe: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.by_ref().take(limit).read_to_end(&mut bytes)?;
+        // Drain the remainder so Git can exit normally and report real failures.
+        io::copy(&mut pipe, &mut io::sink())?;
+        Ok(bytes)
+    }
+    let mut child = super::git_command(root, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run git: {e}"))?;
+    let stderr = child.stderr.take().expect("piped stderr");
+    let errors = std::thread::spawn(move || prefix(stderr, 8192));
+    let stdout = prefix(
+        child.stdout.take().expect("piped stdout"),
+        super::MAX_READ + 1,
+    );
+    let status = child
+        .wait()
+        .map_err(|e| format!("Could not wait for git: {e}"))?;
+    Ok(Output {
+        status,
+        stdout: stdout.map_err(|e| format!("Could not read git diff: {e}"))?,
+        stderr: errors
+            .join()
+            .map_err(|_| "Could not read git errors")?
+            .map_err(|e| e.to_string())?,
+    })
+}
+
+fn preview_end(bytes: &[u8]) -> usize {
+    let mut end = bytes.len().min(super::MAX_READ as usize);
+    if let Some((index, _)) = bytes[..end]
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .nth(MAX_DIFF_LINES - 1)
+    {
+        end = index + 1;
+    }
+    if end < bytes.len() {
+        end = bytes[..end]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+    }
+    end
+}
+
+/// Bound the Desktop response before Tauri serializes it. Keep the engine's restore
+/// token and safety metadata for whole-file actions, even for an empty prefix.
+pub(crate) fn limit_checkpoint_diff(result: &mut serde_json::Value) {
+    let Some(serde_json::Value::String(text)) = result.get_mut("diff") else {
+        return;
+    };
+    let end = preview_end(text.as_bytes());
+    if end < text.len() {
+        text.truncate(end);
+        result["truncated"] = true.into();
+    } else if result.get("truncated").is_none() {
+        result["truncated"] = false.into();
+    }
+}
+
+fn preview(bytes: &[u8]) -> (String, bool) {
+    let end = preview_end(bytes);
+    (
+        String::from_utf8_lossy(&bytes[..end]).into_owned(),
+        end < bytes.len(),
+    )
+}
+
+fn require_complete(truncated: bool) -> Result<(), String> {
+    if truncated {
+        return Err(
+            "This diff is too large for hunk actions. Use Git to edit individual hunks.".into(),
+        );
+    }
+    Ok(())
 }
 
 /// The uncommitted changes of file `path` against Git's `HEAD` (or the index in a repository
@@ -49,7 +138,7 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
                 }
                 args.extend(["--", &file.rel]);
                 (
-                    git_in(root, &args)?,
+                    diff_output(root, &args)?,
                     if file.has_head {
                         DiffBase::Head
                     } else {
@@ -61,7 +150,7 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
                     return Err(format!("Cannot diff {path} as an untracked directory link"));
                 }
                 (
-                    git_in(
+                    diff_output(
                         root,
                         &[
                             "diff",
@@ -82,13 +171,13 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
             if file.in_index {
                 let mut args = base_args.to_vec();
                 args.extend(["--", &file.rel]);
-                (git_in(root, &args)?, DiffBase::Index)
+                (diff_output(root, &args)?, DiffBase::Index)
             } else if !file.in_head {
                 if file.entry.is_dir() {
                     return Err(format!("Cannot diff {path} as an untracked directory link"));
                 }
                 (
-                    git_in(
+                    diff_output(
                         root,
                         &[
                             "diff",
@@ -110,6 +199,7 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
                     delete_on_revert: !file.in_head,
                     conflicted,
                     diff: String::new(),
+                    truncated: false,
                     base: DiffBase::Index,
                 });
             }
@@ -120,7 +210,7 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
                 args.push("--cached");
                 args.extend(["--", &file.rel]);
                 (
-                    git_in(root, &args)?,
+                    diff_output(root, &args)?,
                     if file.has_head {
                         DiffBase::Head
                     } else {
@@ -134,6 +224,7 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
                     delete_on_revert: !file.in_head,
                     conflicted,
                     diff: String::new(),
+                    truncated: false,
                     base: DiffBase::Head,
                 });
             }
@@ -147,12 +238,14 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    let (diff, truncated) = preview(&output.stdout);
     Ok(DiffView {
         path: relative(&workspace, &entry),
         nested: nested.is_some(),
         delete_on_revert: !file.in_head,
         conflicted,
-        diff: String::from_utf8_lossy(&output.stdout).into_owned(),
+        diff,
+        truncated,
         base,
     })
 }
@@ -162,6 +255,7 @@ pub fn diff_scoped(root: &Path, path: &str, scope: DiffScope) -> Result<DiffView
 /// diff, so a stale or edited hunk is refused rather than guessed at. The UI confirms first.
 pub fn revert_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
     let shown = diff(root, path)?;
+    require_complete(shown.truncated)?;
     if shown.nested {
         return Err("Open the nested repository as a project to change it".into());
     }
@@ -205,6 +299,7 @@ pub fn revert_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
 /// shown in the diff panel (`@@` header and lines); stale hunks and nested repos are refused.
 pub fn stage_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
     let shown = diff(root, path)?;
+    require_complete(shown.truncated)?;
     if shown.nested {
         return Err("Open the nested repository as a project to change it".into());
     }
@@ -214,7 +309,7 @@ pub fn stage_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
         ));
     }
     let wanted = hunk.trim_end_matches('\n');
-    let unstaged = git_in(
+    let unstaged = diff_output(
         root,
         &[
             "diff",
@@ -231,7 +326,8 @@ pub fn stage_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
             String::from_utf8_lossy(&unstaged.stderr).trim()
         ));
     }
-    let unstaged_text = String::from_utf8_lossy(&unstaged.stdout);
+    let (unstaged_text, truncated) = preview(&unstaged.stdout);
+    require_complete(truncated)?;
     let (head, unstaged_hunks) = split_hunks(&unstaged_text);
     let (_, shown_hunks) = split_hunks(&shown.diff);
     let seen = shown_hunks
@@ -287,6 +383,7 @@ pub fn stage_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
 /// Unstage one hunk of file `path`'s staged changes from Git's index while keeping the working tree.
 pub fn unstage_hunk(root: &Path, path: &str, hunk: &str) -> Result<(), String> {
     let staged = diff_scoped(root, path, DiffScope::Staged)?;
+    require_complete(staged.truncated)?;
     if staged.nested {
         return Err("Open the nested repository as a project to change it".into());
     }

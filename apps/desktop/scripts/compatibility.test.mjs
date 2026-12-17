@@ -7,20 +7,21 @@ const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 const matrix = JSON.parse(read('../docs/compatibility-matrix.json'));
 const workflow = read('../../../.github/workflows/release-build.yml');
 
-test('CLI release targets and the compatibility inventory agree exactly', () => {
-  checkTargets(matrix.targets.cli, workflow, 'CLI');
-  assert.throws(() => checkTargets(matrix.targets.cli.slice(1), workflow, 'CLI'), /differ/);
-  assert.throws(() => checkTargets(matrix.targets.cli, '', 'CLI'), /No CLI release targets/);
-  assert.throws(() => checkTargets(matrix.targets.cli, `${workflow}\n    target: unexpected-platform\n`, 'CLI'), /differ/);
-});
-
-test('Desktop target validation requires an exact match with a supplied release matrix', () => {
-  const declared = matrix.targets.desktop;
-  const fixture = declared.map(target => `    target: ${target}`).join('\n');
-  checkTargets(declared, fixture, 'Desktop');
-  assert.throws(() => checkTargets(declared, '', 'Desktop'), /No Desktop release targets/);
-  assert.throws(() => checkTargets(declared, `${fixture}\n    target: aarch64-unknown-linux-musl`, 'Desktop'), /differ/);
-});
+const { cli, desktop } = matrix.targets;
+const fixture = desktop.map(target => `    target: ${target}`).join('\n');
+for (const [surface, declared, release, extra] of [
+  ['CLI', cli, workflow, 'unexpected-platform\n'],
+  ['Desktop', desktop, fixture, 'aarch64-unknown-linux-musl'],
+]) {
+  test(`${surface} release targets match the inventory`, () => checkTargets(declared, release, surface));
+  for (const [label, inventory, source, error] of [
+    ['missing inventory entry', declared.slice(1), release, /differ/],
+    ['empty workflow', declared, '', new RegExp(`No ${surface} release targets`)],
+    ['unexpected release target', declared, `${release}\n    target: ${extra}`, /differ/],
+  ]) {
+    test(`${surface} rejects ${label}`, () => assert.throws(() => checkTargets(inventory, source, surface), error));
+  }
+}
 
 test('essential platform risks have entries on every applicable target', () => {
   const rows = expand(matrix);

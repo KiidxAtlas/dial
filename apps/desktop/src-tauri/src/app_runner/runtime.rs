@@ -20,11 +20,9 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Component ids reported as `runtime` in the `missing_runtime` state.
 pub const QEMU: &str = "qemu";
@@ -650,15 +648,8 @@ fn check_file(path: &Path, entry: &ManifestFile) -> Result<(), String> {
             entry.path, entry.size
         ));
     }
-    let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher)
-        .map_err(|error| format!("{}: {error}", path.display()))
-        .map(|_| ())?;
-    let digest: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = dial_core::runtime::fingerprint::sha256_reader(&mut file)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if !digest.eq_ignore_ascii_case(&entry.sha256) {
         return Err(format!(
             "{} does not match its sha256 in the manifest",

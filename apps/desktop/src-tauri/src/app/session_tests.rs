@@ -168,6 +168,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
             .submit_prompt(Command::Send {
                 text: text.into(),
                 images: vec![],
+                live: None,
                 inline_images: vec![],
                 media: vec![],
                 type_context: None,
@@ -1294,4 +1295,37 @@ done
             engine_id: Some(tab.id),
         }
     }
+}
+
+#[test]
+fn live_prompt_requires_current_worker_capture_permission_and_guide_support() {
+    let home = tempfile::tempdir().unwrap();
+    let mut shared = project_tests::test_shared(Source::Preview(Preview::Empty));
+    shared.home = Some(home.path().to_string_lossy().into_owned());
+    let root = "/projects/live-test";
+    shared.open(Path::new(root)).unwrap();
+    let mut model = Model::starting();
+    model.conversation.load_history(Some("chat"), &[]);
+    let mut inner = shared.lock();
+    *inner.sessions.tabs_mut().active_mut() = Tab::new(model, None);
+    let mut scope = SessionScope {
+        session_id: Some("chat".into()),
+        engine_id: Some(inner.sessions.tabs().active().id),
+    };
+    live::prompt_tab(&shared, &inner, root, &scope, false).unwrap();
+    assert!(live::prompt_tab(&shared, &inner, root, &scope, true).is_err());
+    inner
+        .sessions
+        .tabs_mut()
+        .active_mut()
+        .model
+        .send_no_tools_supported = true;
+    live::prompt_tab(&shared, &inner, root, &scope, true).unwrap();
+    let marker = privacy::marker(&shared).unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, []).unwrap();
+    assert!(live::prompt_tab(&shared, &inner, root, &scope, false).is_err());
+    std::fs::remove_file(marker).unwrap();
+    scope.engine_id = Some(scope.engine_id.unwrap() + 1);
+    assert!(live::prompt_tab(&shared, &inner, root, &scope, false).is_err());
 }

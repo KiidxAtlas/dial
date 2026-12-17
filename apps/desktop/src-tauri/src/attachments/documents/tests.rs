@@ -32,6 +32,7 @@ fn mixed_sources_are_readable_by_the_paths_in_the_actual_send_request() {
     let (_, method, params) = crate::engine::Command::Send {
         text,
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: Vec::new(),
         type_context: None,
@@ -133,6 +134,7 @@ fn native_media_is_staged_for_the_send_request_not_prepared() {
     let (_, _, params) = crate::engine::Command::Send {
         text: staged.text,
         images: vec![],
+        live: None,
         inline_images: vec![],
         media: staged.media.clone(),
         type_context: None,

@@ -95,7 +95,21 @@ const THEMES: { theme: Theme; label: string; icon: string }[] = [
   { theme: "dark", label: "Dark", icon: "moon" },
 ];
 
-export function commands(snap: OpenSnapshot): Command[] {
+/** The palette can reuse its index while streaming replaces the transcript. Compare
+ * availability, not message contents; the caller resolves the action afresh on Enter. */
+export function commandSnapshot(snap: OpenSnapshot, previous?: OpenSnapshot): OpenSnapshot {
+  if (previous && previous.sessions === snap.sessions && previous.workspace.root === snap.workspace.root
+    && previous.collabSessionId === snap.collabSessionId && previous.collabSessions === snap.collabSessions
+    && previous.sessionId === snap.sessionId && previous.startupDraftKey === snap.startupDraftKey
+    && previous.connection.state === snap.connection.state && previous.voice.phase === snap.voice.phase
+    && previous.turnRunning === snap.turnRunning && !!previous.entries.length === !!snap.entries.length
+    && (previous.entries === snap.entries || (canUndo(previous) === canUndo(snap) && canRetry(previous) === canRetry(snap)))) {
+    return previous;
+  }
+  return snap;
+}
+
+export function commands(snap: OpenSnapshot, sessionLimit = Infinity): Command[] {
   const live = snap.connection.state === "live";
   const session = openSession(snap);
   const list: Command[] = [];
@@ -161,8 +175,9 @@ export function commands(snap: OpenSnapshot): Command[] {
   add({ id: "stop", group: "Session", label: "Stop the turn", icon: "stop", hint: "Esc", run: () => stopTurn(snap) }, snap.turnRunning);
   add({ id: "find", group: "Session", label: "Find in conversation", icon: "search", hint: "⌘F", run: openConversationFind }, snap.entries.length > 0);
   add({ id: "focus-composer", group: "Session", label: "Focus the message box", icon: "chat", hint: "⌘L", keywords: "type prompt input", run: () => { ui.settingsOpen = false; focusComposer(); } });
-  add({ id: "next-session", group: "Session", label: "Next session", icon: "arrowDown", hint: "⇧⌘]", keywords: "switch down", run: () => stepSession(snap, 1) }, sessionOrder(snap).length > 1);
-  add({ id: "prev-session", group: "Session", label: "Previous session", icon: "arrowUp", hint: "⇧⌘[", keywords: "switch up", run: () => stepSession(snap, -1) }, sessionOrder(snap).length > 1);
+  const canStep = sessionOrder(snap).length > 1;
+  add({ id: "next-session", group: "Session", label: "Next session", icon: "arrowDown", hint: "⇧⌘]", keywords: "switch down", run: () => stepSession(snap, 1) }, canStep);
+  add({ id: "prev-session", group: "Session", label: "Previous session", icon: "arrowUp", hint: "⇧⌘[", keywords: "switch up", run: () => stepSession(snap, -1) }, canStep);
   add({ id: "search-sessions", group: "Session", label: "Search sessions", icon: "search", hint: "⇧⌘F", keywords: "filter find sidebar", run: () => { showSidebar(); ui.focusSearch++; } });
 
   if (canUseTaskRecipes(snap)) {
@@ -316,8 +331,10 @@ export function commands(snap: OpenSnapshot): Command[] {
       add({ id: `project-${w.root}`, group: "Switch project", label: w.name, icon: "folder", keywords: `${w.display} project open recent`, run: () => void folders.open(w.root) });
 
   // Switching sessions, most recent first.
-  for (const s of snap.sessions)
-    if (!s.selected && listedSession(s, snap))
+  for (const s of snap.sessions) {
+    if (sessionLimit <= 0) break;
+    if (!s.selected && listedSession(s, snap)) {
+      sessionLimit--;
       list.push({
         id: `session-${s.id}`,
         group: "Go to session",
@@ -329,6 +346,8 @@ export function commands(snap: OpenSnapshot): Command[] {
           engine.resume(s.id);
         },
       });
+    }
+  }
   return list;
 }
 

@@ -1,16 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { effectScope } from "vue";
+import { effectScope, ref } from "vue";
 import { useFileTreeSearch } from "./fileTreeSearch.ts";
 
-function setup(t) {
+function setup(t, enabled) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const requests = [];
   const scope = effectScope();
   t.after(() => scope.stop());
   const state = scope.run(() => useFileTreeSearch(query => new Promise((resolve, reject) => {
     requests.push({ query, resolve, reject });
-  })));
+  }), enabled));
   return { ...state, requests, run: () => t.mock.timers.runAll() };
 }
 
@@ -50,4 +50,22 @@ test("a failed search can be retried and distinguished from no matches", async t
   s.requests[1].resolve([]);
   await Promise.resolve();
   assert.equal(s.status.value, "No matching files");
+});
+
+test("contents mode cancels path searches until names are selected again", async t => {
+  const enabled = ref(true);
+  const s = setup(t, () => enabled.value);
+  s.filter.value = "first";
+  s.run();
+  enabled.value = false;
+  s.filter.value = "content";
+  s.refreshSearch();
+  s.run();
+  s.requests[0].resolve(["stale"]);
+  await Promise.resolve();
+  assert.deepEqual(s.paths.value, []);
+  assert.equal(s.requests.length, 1);
+  enabled.value = true;
+  s.run();
+  assert.equal(s.requests[1].query, "content");
 });

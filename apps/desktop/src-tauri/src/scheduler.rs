@@ -197,15 +197,8 @@ impl Prefs {
         };
         let text = serde_json::to_vec_pretty(self.loaded.as_ref().expect("loaded above"))
             .map_err(|e| e.to_string())?;
-        let save = || -> std::io::Result<()> {
-            if let Some(dir) = file.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = file.with_extension("json.tmp");
-            std::fs::write(&tmp, text)?;
-            std::fs::rename(&tmp, file)
-        };
-        save().map_err(|e| format!("Could not save the background schedules choice: {e}"))
+        dial_core::platform::atomic::write_durable(file, &text)
+            .map_err(|e| format!("Could not save the background schedules choice: {e}"))
     }
 }
 

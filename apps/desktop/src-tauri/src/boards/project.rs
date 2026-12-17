@@ -189,19 +189,9 @@ fn save(file: &Path, root: &Path, commands: Option<Commands>) -> Result<(), Stri
         Some(commands) => all.insert(key, commands),
         None => all.remove(&key),
     };
-    let dir = file
-        .parent()
-        .ok_or("Board commands file has no parent folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| format!("Could not create temporary board commands file: {e}"))?;
-    std::io::Write::write_all(&mut tmp, &bytes)
-        .and_then(|()| tmp.as_file().sync_all())
-        .map_err(|e| format!("Could not save the board commands: {e}"))?;
-    tmp.persist(file)
-        .map(|_| ())
-        .map_err(|e| format!("Could not save the board commands: {}", e.error))
+    dial_core::platform::atomic::write_durable(file, &bytes)
+        .map_err(|e| format!("Could not save the board commands: {e}"))
 }
 
 fn describe(root: &Path, saved: Option<Commands>) -> Project {

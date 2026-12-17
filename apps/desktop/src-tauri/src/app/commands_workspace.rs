@@ -127,13 +127,17 @@ pub(super) async fn file_diff(
 #[tauri::command]
 pub(super) async fn file_git_status(
     shared: State<'_, Shared>,
+    watcher: State<'_, crate::watcher::WorkspaceWatcher>,
     workspace_root: String,
     counts: Option<bool>,
 ) -> Result<files::GitStatusView, String> {
     let root = panel_root(&shared, &workspace_root)?;
-    tauri::async_runtime::spawn_blocking(move || files::status(&root, counts.unwrap_or(false)))
-        .await
-        .map_err(|e| e.to_string())?
+    let index = watcher.index.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        files::status_with_index(&root, counts.unwrap_or(false), &index)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Discard every uncommitted change to file `path` (the UI confirms first). App UI only.
@@ -468,7 +472,7 @@ pub(super) async fn file_grep(
     query: String,
     workspace_root: String,
     limit: Option<usize>,
-) -> Result<Vec<files::GrepMatch>, String> {
+) -> Result<files::GrepResult, String> {
     let root = panel_root(&shared, &workspace_root)?;
     let cap = limit.unwrap_or(200);
     tauri::async_runtime::spawn_blocking(move || files::grep(&root, &query, cap))
@@ -507,12 +511,14 @@ pub(super) async fn file_open(
 #[tauri::command]
 pub(super) async fn search_files(
     shared: State<'_, Shared>,
+    watcher: State<'_, crate::watcher::WorkspaceWatcher>,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<String>, String> {
     let root = shared.root()?;
     let cap = limit.unwrap_or(20);
-    tauri::async_runtime::spawn_blocking(move || files::search(&root, &query, cap))
+    let index = watcher.index.clone();
+    tauri::async_runtime::spawn_blocking(move || index.search(&root, &query, cap))
         .await
         .map_err(|error| error.to_string())?
 }

@@ -71,6 +71,7 @@ fn send(engine: &Engine, text: &str) -> RpcReply {
         .submit(Command::Send {
             text: text.into(),
             images: vec![],
+            live: None,
             inline_images: vec![],
             media: vec![],
             type_context: None,

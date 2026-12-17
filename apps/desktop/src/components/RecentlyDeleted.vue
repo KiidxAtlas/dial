@@ -8,7 +8,10 @@ const items = computed(() => {
   return Array.from(hiddenSessions, id => ({ id, title: byId.get(id) || `Session ${id}` })).reverse();
 });
 const picked = ref<string[]>([]);
-const selected = computed(() => items.value.filter(item => picked.value.includes(item.id)));
+const selected = computed(() => {
+  const ids = new Set(picked.value);
+  return items.value.filter(item => ids.has(item.id));
+});
 watch(() => props.root, () => { picked.value = []; });
 watch(items, () => { picked.value = selected.value.map(item => item.id); });
 const busy = ref(false);
@@ -21,7 +24,7 @@ async function purge() {
 <template>
   <details v-if="items.length" :key="root" class="trash">
     <summary><Icon class="chevron" name="chevronRight" :size="11" /><span class="truncate">Recently Deleted</span><span class="count">{{ items.length }}</span></summary>
-    <p>Kept on this computer until you restore or delete them.</p>
+    <p role="status">{{ busy ? `Deleting ${selected.length}…` : 'Kept on this computer until you restore or delete them.' }}</p>
     <fieldset :disabled="busy" aria-label="Deleted sessions">
       <label class="all"><input type="checkbox" :checked="selected.length === items.length" :indeterminate="selected.length > 0 && selected.length < items.length" @change="picked = selected.length === items.length ? [] : items.map(i => i.id)">Select all <small v-if="selected.length">{{ selected.length }} selected</small></label>
       <div class="entries"><label v-for="item in items" :key="item.id"><input v-model="picked" type="checkbox" :value="item.id"><span class="truncate" :title="item.title">{{ item.title }}</span></label></div>

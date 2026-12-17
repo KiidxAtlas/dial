@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPickerGroups, chatRoleChoices, chatRoleLabel, pickerProviders, usableModels } from "./modelPicker.ts";
+import {
+  buildPickerGroups,
+  chatRoleChoices,
+  chatRoleLabel,
+  modelKey,
+  pickerProviders,
+  recordRecentModel,
+  toggleFavoriteSelection,
+  usableModels,
+} from "./modelPicker.ts";
 
 function row(overrides) {
   return {
@@ -174,4 +183,82 @@ test("chat role pickers offer exactly the composer picker's models and keep each
   // Two routes with the same display name read differently in the closed picker.
   assert.equal(chatRoleLabel(byRoute.get("chatgpt/gpt-6.2-astra").option), "GPT-6.2 Astra · chatgpt");
   assert.equal(chatRoleLabel(byRoute.get("openrouter/openai/gpt-6.2-astra").option), "GPT-6.2 Astra · openrouter");
+});
+
+test("favorites and recent models sort to the top and bypass provider collapse", () => {
+  const openrouter = Array.from({ length: 16 }, (_, i) =>
+    row({
+      provider: "openrouter",
+      modelId: `vendor/model-${i}`,
+      label: `Model ${i}`,
+      listed: true,
+      favorite: i === 5,
+    }),
+  );
+  const currentModel = row({ provider: "anthropic", modelId: "claude-main", configured: true, listed: true });
+  const favLocal = row({ provider: "mlx", modelId: "qwen-fav", local: true, favorite: true });
+  const otherLocal = row({ provider: "mlx", modelId: "qwen-other", local: true });
+  const recentRemote = row({ provider: "chatgpt", modelId: "gpt-recent", listed: true });
+  const otherRemote = row({ provider: "chatgpt", modelId: "gpt-other", listed: true });
+  const models = [currentModel, favLocal, otherLocal, recentRemote, otherRemote, ...openrouter];
+  const isCurrent = (m) => m === currentModel;
+
+  const groups = buildPickerGroups(models, {
+    query: "",
+    filter: "all",
+    isCurrent,
+    recentKeys: [modelKey(recentRemote), modelKey(favLocal), modelKey(openrouter[2])],
+  });
+  assert.deepEqual(
+    groups.map((g) => ({ title: g.title, ids: g.rows.map(modelKey), hidden: g.hiddenCount })),
+    [
+      { title: "Favorites", ids: ["mlx/qwen-fav", "openrouter/vendor/model-5"], hidden: 0 },
+      { title: "Recent", ids: ["chatgpt/gpt-recent", "openrouter/vendor/model-2"], hidden: 0 },
+      { title: "Your models", ids: ["anthropic/claude-main"], hidden: 0 },
+      { title: "Downloaded models", ids: ["mlx/qwen-other"], hidden: 0 },
+      { title: "chatgpt", ids: ["chatgpt/gpt-other"], hidden: 0 },
+      { title: "openrouter", ids: [], hidden: 14 },
+    ],
+  );
+
+  // Favorites filter shows only favorites (both grouped and newest sort).
+  const favOnly = buildPickerGroups(models, { query: "", filter: "favorites", isCurrent });
+  assert.deepEqual(favOnly.map((g) => g.rows.map(modelKey)), [["mlx/qwen-fav", "openrouter/vendor/model-5"]]);
+
+  const favNewest = buildPickerGroups(
+    [
+      row({ provider: "anthropic", modelId: "older", favorite: true, createdAt: 100 }),
+      row({ provider: "chatgpt", modelId: "newer", favorite: true, createdAt: 300 }),
+      row({ provider: "chatgpt", modelId: "non-fav", favorite: false, createdAt: 500 }),
+    ],
+    { query: "", filter: "favorites", sort: "newest", isCurrent: () => false },
+  );
+  assert.deepEqual(favNewest.map((g) => g.rows.map(modelKey)), [["chatgpt/newer", "anthropic/older"]]);
+
+  // Filtering by a provider floats its favorites to the top.
+  const orFiltered = buildPickerGroups(models, { query: "", filter: "openrouter", isCurrent });
+  assert.equal(modelKey(orFiltered[0].rows[0]), "openrouter/vendor/model-5");
+});
+
+test("toggleFavoriteSelection preserves unrelated metadata and recordRecentModel deduplicates and caps", () => {
+  const existing = [
+    { provider: "anthropic", model: "claude-opus", thinking: "high" },
+    { provider: "openai", model: "gpt-5", account_id: "acct-1" },
+  ];
+  const added = toggleFavoriteSelection(existing, { provider: "mlx", modelId: "qwen" }, true);
+  assert.deepEqual(added, [
+    ...existing,
+    { provider: "mlx", model: "qwen" },
+  ]);
+  const removed = toggleFavoriteSelection(added, { provider: "anthropic", modelId: "claude-opus" }, false);
+  assert.deepEqual(removed, [
+    { provider: "openai", model: "gpt-5", account_id: "acct-1" },
+    { provider: "mlx", model: "qwen" },
+  ]);
+
+  let recents = [];
+  for (const k of ["a/1", "b/2", "c/3", "d/4", "e/5", "f/6", "b/2"]) {
+    recents = recordRecentModel(recents, k, 5);
+  }
+  assert.deepEqual(recents, ["b/2", "f/6", "e/5", "d/4", "c/3"]);
 });

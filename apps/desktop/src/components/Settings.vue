@@ -115,12 +115,20 @@ const piperSelected = computed(() => all.value.some(s => s.key === "voice.tts.ba
 /** The pages the engine's settings land on, or `null` until they load. */
 const engineIds = computed(() => (page.value ? new Set(all.value.map((s) => s.page)) : null));
 const nav = computed(() => buildNav({ project: !!project.value, engineIds: engineIds.value }));
+const collapsed = ref(new Set<string>(["advanced"]));
+function toggleGroup(id: string) {
+  if (!collapsed.value.delete(id)) collapsed.value.add(id);
+}
 
 const percentTrigger = computed(() => all.value.find(s => s.key === PERCENT_KEY));
 const tokenTrigger = computed(() => all.value.find(s => s.key === TOKENS_KEY));
 const hasTriggerPicker = computed(() => [percentTrigger.value, tokenTrigger.value].every(s =>
   s?.control.type === "number" && s.control.auto && !s.redacted));
-const changedOn = (id: PageId) => all.value.filter((s) => s.page === id && s.modified).length;
+const changedOn = computed(() => {
+  const totals = new Map<string, number>();
+  for (const s of all.value) if (s.modified) totals.set(s.page, (totals.get(s.page) ?? 0) + 1);
+  return totals;
+});
 /** The engine reports which layer sets each value (older engines do not). */
 const sourced = computed(() => hasSources(all.value));
 const counts = computed(() => changedCounts(all.value));
@@ -137,12 +145,12 @@ function isRawTable(s: Setting) {
 const terms = computed(() => query.value.trim().toLowerCase().split(/\s+/).filter(Boolean));
 const searching = computed(() => terms.value.length > 0);
 const has = (hay: string) => terms.value.every((t) => hay.toLowerCase().includes(t));
-const computerHit = computed(() => searching.value && live.value && !!project.value && has("computer use desktop control mouse keyboard screenshots"));
+const computerHit = computed(() => searching.value && !changedOnly.value && live.value && !!project.value && has("computer use desktop control mouse keyboard screenshots"));
 const pageLabel = (id: PageId) => pageInfo(id)?.label ?? id;
 
 const pageHits = computed(() => {
-  if (!searching.value) return [];
-  return nav.value.flatMap((g) => g.pages).filter((p) => has(`${p.label} ${p.about} ${p.words ?? ""}`) || (
+  if (!searching.value || changedOnly.value) return [];
+  return nav.value.flatMap((g) => g.pages.map(p => ({ ...p, category: g.title }))).filter((p) => has(`${p.category} ${p.label} ${p.about} ${p.words ?? ""}`) || (
     p.id === "compaction" && hasTriggerPicker.value && [percentTrigger.value, tokenTrigger.value].some(s => s && settingMatches(terms.value, s, "Compaction"))
   ));
 });
@@ -157,7 +165,7 @@ const groups = computed(() => {
     if (listing.value === "project" && s.source !== "project") continue;
     if (listing.value === "changed" && !s.modified) continue;
     if (searching.value) {
-      if (hasTriggerPicker.value && isCompactionThreshold(s.key)) continue;
+      if (!changedOnly.value && hasTriggerPicker.value && isCompactionThreshold(s.key)) continue;
       if (!settingMatches(terms.value, s, pageLabel(s.page))) continue;
     } else if (!changedOnly.value && (s.page !== current.value || isRawTable(s))) continue;
     const title = searching.value || changedOnly.value ? [pageLabel(s.page), sectionName(s)].filter((x) => x !== "General").join(" · ") || "General" : sectionName(s);
@@ -186,6 +194,12 @@ const engineWaiting = computed(() => !overlay.value && !!project.value && engine
 
 // ── Navigation ───────────────────────────────────────────────────────────────
 
+watch([query, listing], () => body.value?.scrollTo({ top: 0 }), { flush: 'post' });
+watch([current, overlay], () => {
+  if (overlay.value || !info.value) return;
+  collapsed.value.delete(info.value.group);
+  nextTick(() => sheet.value?.querySelector('.nav .active')?.scrollIntoView({ block: 'nearest' }));
+}, { immediate: true });
 function go(id: string) {
   current.value = allowed(id);
   query.value = "";
@@ -287,9 +301,8 @@ const setup = computed(() => {
   return {
     model: project.value?.model?.label || (c.state === "live" ? c.model : ""),
     versions: [updates.appVersion && `Dial Desktop ${updates.appVersion}`, engine].filter(Boolean).join(" · "),
-    changed: changedTotal.value
-      ? `${changedTotal.value} changed from the default${sourced.value && projectTotal.value ? `, ${projectTotal.value} saved for this project only` : ""}.`
-      : "Every engine setting is at its default.",
+    changed: (changedTotal.value ? `${changedTotal.value} changed from the default.` : "Every engine setting is at its default.")
+      + (projectTotal.value ? ` ${projectTotal.value} saved for this project only.` : ""),
   };
 });
 
@@ -342,7 +355,7 @@ async function restartEngine() {
         <div class="nav-top">
           <label class="find">
             <Icon name="search" :size="13" />
-            <input ref="search" v-model="query" placeholder="Search settings" spellcheck="false" @keydown.esc.stop="query = ''" />
+            <input ref="search" v-model="query" aria-label="Search settings" :placeholder="listing === 'changed' ? 'Search changed settings' : listing ? 'Search project settings' : 'Search settings'" spellcheck="false" @keydown.esc.stop="query = ''" />
             <button v-if="query" class="clear" aria-label="Clear search" @click="query = ''"><Icon name="cross" :size="11" /></button>
           </label>
           <span v-if="changedTotal || (sourced && projectTotal)" class="filters">
@@ -350,6 +363,7 @@ async function restartEngine() {
               v-if="changedTotal"
               class="changed"
               :class="{ on: listing === 'changed' }"
+              :aria-pressed="listing === 'changed'"
               :title="listing === 'changed' ? 'Show every page' : changedTitle(counts, sourced)"
               @click="toggleListing('changed')"
             >
@@ -359,6 +373,7 @@ async function restartEngine() {
               v-if="sourced && projectTotal"
               class="changed"
               :class="{ on: listing === 'project' }"
+              :aria-pressed="listing === 'project'"
               :title="listing === 'project' ? 'Show every page' : `Show the ${projectTotal} setting${projectTotal === 1 ? '' : 's'} saved for this project only`"
               @click="toggleListing('project')"
             >
@@ -368,25 +383,30 @@ async function restartEngine() {
         </div>
 
         <template v-for="g in nav" :key="g.id">
-          <div class="nav-label" :title="g.id === 'project' && project ? project.workspace.root : undefined">
-            {{ g.id === "project" && project ? `This project · ${project.workspace.name}` : g.title }}
-          </div>
+          <button class="nav-label" :aria-expanded="!collapsed.has(g.id)" :title="g.id === 'project' && project ? project.workspace.root : undefined" @click="toggleGroup(g.id)">
+            <span class="truncate">{{ g.id === "project" && project ? `This project · ${project.workspace.name}` : g.title }}</span>
+            <Icon :name="collapsed.has(g.id) ? 'chevronRight' : 'chevronDown'" :size="12" />
+          </button>
           <button
             v-for="p in g.pages"
+            v-show="!collapsed.has(g.id)"
             :key="p.id"
             class="item"
             :class="{ active: current === p.id && !overlay, off: !project && !p.noProject }"
             :aria-current="current === p.id && !overlay ? 'page' : undefined"
-            :title="!project && !p.noProject ? 'Open a project to change these settings' : undefined"
+            :aria-label="p.shortLabel ? p.label : undefined"
+            :title="!project && !p.noProject ? 'Open a project to change these settings' : p.about"
+            :aria-description="changedOn.has(p.id) ? `${changedOn.get(p.id)} changed from the default` : undefined"
             @click="go(p.id)"
           >
             <Icon :name="icon(p)" :size="15" />
-            <span class="truncate">{{ p.label }}</span>
+            <span class="truncate" :class="{ 'full-name': p.shortLabel }">{{ p.label }}</span>
+            <span v-if="p.shortLabel" class="short-name truncate">{{ p.shortLabel }}</span>
             <!-- Hidden from the button's name, so "Appearance" stays "Appearance"; described instead. -->
-            <i v-if="changedOn(p.id)" class="mark" aria-hidden="true" :title="`${changedOn(p.id)} of its settings changed from the default`" />
+            <i v-if="changedOn.has(p.id)" class="mark" aria-hidden="true" :title="`${changedOn.get(p.id)} changed from the default`">{{ changedOn.get(p.id) }}</i>
           </button>
         </template>
-        <p v-if="!project" class="nav-hint">Open a project for engine settings, models and project tools.</p>
+        <p v-if="!project" class="nav-hint">Open a project for engine settings and project tools.</p>
         <span v-else-if="!page" class="nav-hint">{{ snap.connection.state === "preview" ? "Engine settings need the engine" : live ? "Loading engine settings…" : "Engine settings load with the engine" }}</span>
       </nav>
 
@@ -413,24 +433,14 @@ async function restartEngine() {
         <!-- Search results and the changed-settings list, across every page. -->
         <SPage
           v-if="overlay"
-          :title="searching ? `“${query.trim()}”` : listing === 'project' ? 'Changed in this project' : 'Changed settings'"
-          :description="searching ? undefined : listing === 'project' ? 'Values saved for this project only; they override the everywhere value. Reset one to use the everywhere value again.' : 'Everything changed from its default. Reset one with the arrow beside its name.'"
+          :title="searching ? `“${query.trim()}”` : listing === 'project' ? 'Saved for this project' : 'Changed settings'"
+          :description="listing === 'project' ? 'Project values override Everywhere, even when they match the default. Reset to inherit again.' : listing === 'changed' ? 'Engine settings that differ from their defaults. Reset removes the saved value; another layer may still apply.' : undefined"
         >
           <template #actions>
             <button v-if="!searching && shownChanged.length" class="btn btn-secondary" @click="resetShown">Reset all shown</button>
             <button class="btn btn-secondary" @click="query = ''; listing = ''">Done</button>
           </template>
           <ComputerUseSettings v-if="computerHit && project" :key="project.workspace.root" :root="project.workspace.root" />
-          <SGroup v-if="pageHits.length" title="Pages">
-            <button v-for="p in pageHits" :key="p.id" class="s-row link-row" @click="go(p.id)">
-              <Icon :name="icon(p)" :size="15" />
-              <div class="s-row-text">
-                <div class="s-label">{{ p.label }}</div>
-                <p v-if="p.about" class="s-desc">{{ p.about }}</p>
-              </div>
-              <Icon name="external" :size="12" class="go" />
-            </button>
-          </SGroup>
           <div v-if="groups.length" class="result-scope">
             <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" />
             <span class="s-note" :title="scopeHelp">Edits apply to {{ scopeDestination }}.</span>
@@ -439,13 +449,23 @@ async function restartEngine() {
             <SettingRow
               v-for="s in g.items"
               :key="`${snap.workspace?.root}:${scope}:${s.key}`"
-              :setting="listing === 'project' && isCompactionThreshold(s.key) ? { ...s, modified: true } : s"
+              :setting="s"
               v-if="project"
               :snap="project"
               :page-scope="scope"
             />
           </SGroup>
-          <p v-if="!computerHit && !pageHits.length && !groups.length" class="nothing">Nothing matches. Try a shorter word.</p>
+          <SGroup v-if="pageHits.length" title="Pages">
+            <button v-for="p in pageHits" :key="p.id" class="s-row link-row" @click="go(p.id)">
+              <Icon :name="icon(p)" :size="15" />
+              <div class="s-row-text">
+                <div class="s-label">{{ p.label }} <span class="s-tag">{{ p.category }}</span></div>
+                <p v-if="p.about" class="s-desc">{{ p.about }}</p>
+              </div>
+              <Icon name="external" :size="12" class="go" />
+            </button>
+          </SGroup>
+          <p v-if="!computerHit && !pageHits.length && !groups.length" class="nothing">{{ searching ? 'Nothing matches. Try a shorter word.' : listing === 'project' ? 'No project overrides remain.' : 'No settings differ from the default.' }}</p>
           <p v-if="searching && project && !page" class="s-note">Engine settings are searchable once the engine is connected.</p>
           <p v-else-if="searching && !project" class="s-note">Open a project to search engine settings.</p>
         </SPage>
@@ -469,7 +489,7 @@ async function restartEngine() {
             </div>
           </SGroup>
           <SGroup title="Quick settings">
-            <template v-if="quick.length" #aside>
+            <template v-if="quick.length || essentials.length" #aside>
               <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" :title="scopeHelp" />
             </template>
             <SRow label="App theme" description="Light, dark, or follow the system. Applies to this computer.">
@@ -492,7 +512,7 @@ async function restartEngine() {
             </template>
             <p v-if="replayNote" class="s-note">{{ replayNote }}</p>
             <p v-if="replayMicNote" class="s-note">{{ replayMicNote }}</p>
-            <SRow label="Desktop notifications" description="An alert when Dial needs you or finishes in the background.">
+            <SRow label="Desktop notifications" description="An alert on this computer when Dial needs you or finishes in the background.">
               <SSwitch
                 :model-value="notifications.enabled"
                 :disabled="notifications.busy"
@@ -500,9 +520,9 @@ async function restartEngine() {
                 @update:model-value="setNotifications"
               />
             </SRow>
-            <template v-if="project && quick.length" #after>
+            <template v-if="project && (quick.length || essentials.length)" #after>
               <p class="s-note model-link">
-                Changes apply to {{ scopeDestination }}.
+                Engine changes apply to {{ scopeDestination }}. Project overrides stay local.
                 <button v-if="quick.some((q) => q.key === 'model')" class="link" @click="close(); ui.modelPickerOpen = true">Switch this session’s model…</button>
               </p>
             </template>
@@ -516,6 +536,7 @@ async function restartEngine() {
             </SRow>
             <SRow v-if="page" label="Changed settings" :description="setup.changed">
               <button v-if="changedTotal" class="btn btn-secondary" @click="toggleListing('changed')">Review</button>
+              <button v-else-if="projectTotal" class="btn btn-secondary" @click="toggleListing('project')">Review project values</button>
             </SRow>
           </SGroup>
           <p v-if="!project" class="s-note">Engine settings live with a project’s engine. Sign in to a provider, download local models, and check your setup here; open a project to change the rest.</p>
@@ -608,6 +629,7 @@ async function restartEngine() {
             <h3>{{ info.engineTitle ?? "Engine settings" }}</h3>
             <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" :title="scopeHelp" />
           </div>
+          <p class="scope-note" :title="scopeHelp">Edits save for {{ scopeDestination }}. Project values override Everywhere.</p>
           <div v-if="groups.length > 2" class="jump" aria-label="Sections">
             <button v-for="g in orderedGroups" :key="g.id" @click="jump(g.id)">{{ g.title }}</button>
           </div>
@@ -699,12 +721,14 @@ h1 {
 /* Sidebar */
 .nav {
   flex: none;
-  width: 236px;
+  width: clamp(164px, 22vw, 236px);
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 1px;
   padding: 0 var(--space-sm-md) var(--space-xl);
   overflow-y: auto;
+  scroll-padding-top: 88px;
   border-right: 1px solid var(--border);
 }
 .nav > * {
@@ -757,13 +781,19 @@ h1 {
   color: var(--text-faint);
 }
 .nav-label {
-  margin: var(--space-md) var(--space-sm-md) var(--space-xs);
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm-md);
+  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.nav-label:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 /* Needs a project: still listed so it can be found, but quieter. */
 .item.off { opacity: 0.55; }
@@ -771,6 +801,7 @@ h1 {
 .engine-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-md);
   margin-bottom: var(--space-md);
@@ -821,6 +852,13 @@ h1 {
 .item span {
   flex: 1;
 }
+.short-name { display: none; }
+@container (max-width: 205px) {
+  .full-name { display: none; }
+  .short-name { display: block; }
+  .item, .nav-label { padding-inline: var(--space-xs); gap: var(--space-xs-sm); }
+  .item { font-size: var(--text-sm); }
+}
 .item:hover {
   background: var(--hover);
   color: var(--text);
@@ -833,14 +871,16 @@ h1 {
 .item.active :deep(svg) {
   color: var(--accent);
 }
-/* Changed from the default. A hollow neutral ring: a filled accent dot means "needs you"
-   elsewhere in the app. */
+/* Counts correspond to the Changed filter, not to pending writes. */
 .mark {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border: 1.5px solid var(--text-muted);
-  border-radius: 50%;
+  padding: 0 var(--space-xs-sm);
+  color: var(--text-muted);
+  background: var(--active);
+  font-size: var(--text-xs);
+  font-style: normal;
+  line-height: 1.5;
+  border-radius: 999px;
 }
 .model-link {
   margin: var(--space-sm) var(--space-xs) 0;
@@ -897,10 +937,10 @@ h1 {
 /* The hint sits on the switch's centre line; its own top margin is for notes under a card. */
 .result-scope .s-note { margin: 0; }
 .overview-end { margin: 18px 4px 0; }
-/* Pages under "More" sit a step in. */
 
 .scope-note {
-  margin: -10px 0 18px;
+  margin: 0 0 var(--space-md);
+  overflow-wrap: anywhere;
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-faint);

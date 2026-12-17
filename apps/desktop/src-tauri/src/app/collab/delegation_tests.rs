@@ -840,13 +840,61 @@ fn a_parked_job_can_finish_after_requesting_input_and_keeps_both_reports() {
 }
 
 #[test]
+fn a_retired_companion_publishes_text_without_starting_an_engine() {
+    let mut fixture = WakeFixture::new();
+    fixture.tabs = Tabs::new(Tab::new(Model::starting(), None));
+    fixture.chat.voice.speak_replies = false;
+    fixture.set_state("done");
+    assert!(fixture.tick().unwrap().contains("done. Worker detail"));
+    assert!(!fixture.chat.has_delegation_follow_up());
+    assert!(fixture.tick().is_none());
+}
+
+#[test]
+fn a_retired_companion_waits_for_the_notice_deadline_before_resuming() {
+    let mut fixture = WakeFixture::new();
+    fixture.tabs = Tabs::new(Tab::new(Model::starting(), None));
+    fixture.set_state("needs_answer");
+    let mind = fixture.chat.mind().unwrap();
+    mind.take_delegation_notice(super::now() + 60, |_| Default::default())
+        .unwrap()
+        .unwrap();
+    let deadline = mind.delegation_notice_at().unwrap().unwrap();
+    fixture.set_state("done");
+    let wakes = std::cell::RefCell::new(Vec::new());
+    let host = Host {
+        spawn: &|_| panic!("the next notice is not due yet"),
+        wake_at: &|at| wakes.borrow_mut().push(at),
+        allow_work: true,
+        identity_scope: None,
+    };
+    for _ in 0..3 {
+        fixture.chat.observe(&mut fixture.tabs, &host).unwrap();
+        assert!(fixture.chat.has_delegation_follow_up());
+    }
+    assert_eq!(
+        wakes.borrow().iter().filter(|&&at| at == deadline).count(),
+        1
+    );
+}
+
+#[test]
 fn completion_surfaces_even_when_the_companion_engine_cannot_be_started() {
     let mut fixture = WakeFixture::new();
     fixture.chat.companion_open = false;
     fixture.tabs = Tabs::new(Tab::new(Model::starting(), None));
     fixture.set_state("done");
+    fixture.tabs.active_mut().model.voice.phase = crate::voice::Phase::Speaking;
+    assert!(fixture.tick().is_none());
+    assert!(fixture.chat.has_delegation_follow_up());
+    fixture.tabs.active_mut().model.voice.phase = crate::voice::Phase::Off;
+    let resumed = std::cell::Cell::new(false);
     let host = Host {
-        spawn: &|_| None,
+        spawn: &|kind| {
+            assert_eq!(kind, "resume-conversation");
+            resumed.set(true);
+            None
+        },
         wake_at: &|_| {},
         allow_work: true,
         identity_scope: None,
@@ -856,6 +904,7 @@ fn completion_surfaces_even_when_the_companion_engine_cannot_be_started() {
         .observe(&mut fixture.tabs, &host)
         .unwrap()
         .unwrap();
+    assert!(resumed.get());
     assert!(update.reply.unwrap().contains("done. Worker detail"));
     assert!(!fixture.chat.has_delegation_follow_up());
 }
@@ -1464,6 +1513,43 @@ fn muted_hands_free_voice_shows_the_delegation_update_as_text_only() {
     assert!(!fixture.chat.has_delegation_follow_up());
 }
 
+#[test]
+fn ptt_release_before_ack_closes_only_the_owned_mic_and_preserves_heard_speech() {
+    let mut f = WakeFixture::new();
+    f.chat.voice.press(f.tabs.active_mut(), 4).unwrap();
+    f.tick(); // live_start queued; no engine updates consumed since the request
+    assert_eq!(
+        f.tabs.active().model.voice.phase,
+        crate::voice::Phase::Starting
+    );
+    f.chat
+        .voice
+        .release(Some(f.tabs.active_mut()), 4, false)
+        .unwrap();
+    f.wait_until(|f| f.tabs.active().model.voice.phase == crate::voice::Phase::Paused);
+    assert_eq!(f.live(), ["live_start", "mic_off"]);
+    assert!(f.tabs.active_mut().model.voice_tap().is_none());
+    std::fs::write(f.dir.path().join("utterance"), "").unwrap();
+    f.tabs
+        .active_mut()
+        .enqueue(crate::engine::Command::ListSessions)
+        .unwrap();
+    assert_eq!(f.wait_for_reply(), "Next steps.");
+    assert!(!f.tabs.active().model.voice.listening);
+    f.chat.voice.press(f.tabs.active_mut(), 4).unwrap();
+    f.wait_listening(3);
+    f.chat
+        .voice
+        .release(Some(f.tabs.active_mut()), 3, true)
+        .unwrap();
+    assert!(f.tabs.active().model.voice.listening);
+    f.chat
+        .voice
+        .release(Some(f.tabs.active_mut()), 4, true)
+        .unwrap();
+    assert!(!f.tabs.active().model.voice.active());
+}
+
 struct WakeFixture {
     dir: tempfile::TempDir,
     chat: Chat,
@@ -1513,6 +1599,14 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"live":true,"muted":false,"listening":true}}\n' "$n"
       printf '%s\n' '{"event":"live_listening","listening":true,"source":"fixture","talk_over":true}'
       continue ;;
+    *'"method":"live_mute"'*'"microphone":false'*)
+      printf 'mic_off\n' >> live-requests
+      printf '%s\n' '{"event":"live_listening","listening":false,"reason":"muted"}'
+      result='{"listening":false}' ;;
+    *'"method":"live_mute"'*'"microphone":true'*)
+      printf 'mic_on\n' >> live-requests
+      printf '%s\n' '{"event":"live_listening","listening":true}'
+      result='{"listening":true}' ;;
     *'"method":"live_listen"'*)
       printf 'live_listen\n' >> live-requests
       printf '{"id":%s,"error":{"code":"refused","message":"the session microphone is already listening"}}\n' "$n"

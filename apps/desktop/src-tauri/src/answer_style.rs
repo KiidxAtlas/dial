@@ -90,13 +90,8 @@ pub fn load(path: Option<&Path>) -> AnswerStyle {
 }
 
 pub fn save(path: &Path, style: AnswerStyle) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_vec(&style).map_err(|e| e.to_string())?;
-    let partial = path.with_extension("json.partial");
-    std::fs::write(&partial, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&partial, path).map_err(|e| e.to_string())
+    dial_core::platform::atomic::write_durable(path, &json).map_err(|e| e.to_string())
 }
 
 /// Whether each engine binary takes [`FLAG`] after `rpc`; older engines refuse it and would not

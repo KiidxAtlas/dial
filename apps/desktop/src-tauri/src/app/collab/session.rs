@@ -196,6 +196,8 @@ fn apply(
 pub(super) struct Voice {
     requested: bool,
     owns_voice: bool,
+    /// Widget generation owning a pending or running push-to-talk session.
+    ptt: Option<u32>,
     pub(super) speak_replies: bool,
     pub(super) wake_word: bool,
     shown: Option<VoiceView>,
@@ -222,6 +224,11 @@ impl Voice {
         self.requested || self.owns_voice
     }
 
+    /// A frame can arrive after endpointing, but never while we only have a startup request.
+    pub(super) fn accepts_image(&self, model: &Model, id: u64) -> bool {
+        self.owns_voice && !self.requested && model.voice.accepts_image(id)
+    }
+
     pub fn set_images(
         &mut self,
         tab: &Tab,
@@ -231,6 +238,39 @@ impl Voice {
             self.pending_images = images;
         } else if self.owns_voice {
             super::super::stage_voice_images(tab, images)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn press(&mut self, tab: &mut Tab, generation: u32) -> Result<(), String> {
+        if self.ptt == Some(generation) && self.owns_voice && tab.model.voice.push_to_talk {
+            return tab.enqueue(Command::LiveMicrophone(true));
+        }
+        if self.retains_tab() || tab.model.voice.prevents_restart() {
+            return Err("Stop voice mode before using hold to talk".into());
+        }
+        self.wake_word = false;
+        self.ptt = Some(generation);
+        self.requested = true;
+        Ok(())
+    }
+
+    pub(super) fn release(
+        &mut self,
+        tab: Option<&mut Tab>,
+        generation: u32,
+        disarm: bool,
+    ) -> Result<(), String> {
+        if self.ptt != Some(generation) {
+            return Ok(());
+        }
+        // A release before the engine is ready must withdraw the request. Once
+        // live_start is queued, close in FIFO order even before the start ACK.
+        let tab = tab.filter(|tab| tab.model.voice.push_to_talk);
+        if disarm || self.requested || tab.is_none() {
+            self.stop_listening(tab);
+        } else if let Some(tab) = tab {
+            tab.enqueue(Command::LiveMicrophone(false))?;
         }
         Ok(())
     }
@@ -251,6 +291,7 @@ impl Voice {
     }
 
     pub fn request(&mut self) {
+        self.ptt = None;
         self.requested = true;
     }
 
@@ -263,6 +304,7 @@ impl Voice {
     }
 
     fn stop_inner(&mut self, tab: Option<&mut Tab>, keep_playback: bool) {
+        self.ptt = None;
         self.requested = false;
         self.pending_images.clear();
         let owned = std::mem::take(&mut self.owns_voice);
@@ -284,6 +326,12 @@ impl Voice {
         tab: &mut Tab,
         prepare: &mut dyn FnMut(&mut Command, &Tab),
     ) -> Result<(), String> {
+        if self.ptt.is_some() && !tab.model.live_mic_control_supported {
+            return Err("Update the Dial engine to use hold to talk".into());
+        }
+        if self.ptt.is_some() && (self.wake_word || tab.model.voice.prevents_restart()) {
+            return Err("Stop voice mode before using hold to talk".into());
+        }
         if tab.protects_work() || !tab.model.can_send() {
             return Err("Wait for the Companion chat to finish first".into());
         }
@@ -298,6 +346,7 @@ impl Voice {
                 prepare(&mut command, tab);
                 match tab.enqueue(command) {
                     Ok(()) => {
+                        tab.model.voice.push_to_talk = self.ptt.is_some();
                         self.owns_voice = true;
                         Ok(())
                     }
@@ -353,6 +402,12 @@ impl Voice {
         if self.owns_voice {
             problem = problem.or_else(|| voice.and_then(|voice| voice.problem.clone()));
             self.owns_voice = voice.is_some_and(|voice| voice.active());
+            if self.ptt.is_some() && !voice.is_some_and(|voice| voice.push_to_talk) {
+                self.owns_voice = false;
+            }
+        }
+        if !self.retains_tab() {
+            self.ptt = None;
         }
         let label = if self.requested {
             if self.wake_word {
@@ -574,6 +629,7 @@ pub(in crate::app) struct Live {
     pub reading: bool,
     /// A wake-word microphone can remain armed while typing in the widget.
     pub wake_word: bool,
+    pub push_to_talk: bool,
     /// One line: the tool running, "Thinking…", "Writing…".
     pub activity: Option<String>,
     #[serde(skip)]
@@ -582,6 +638,9 @@ pub(in crate::app) struct Live {
     pub partial: Option<String>,
     /// The latest recognized utterance while voice mode is active, separate from the reply.
     pub transcript: Option<String>,
+    pub speech_preview: Option<String>,
+    pub hearing_id: Option<u64>,
+    pub utterance_images: bool,
     pub accepted_voice_images: Vec<String>,
     pub approval: Option<Approval>,
     /// The open question; answerable from the companion when it is a single question.
@@ -749,9 +808,23 @@ impl Live {
             .heard
             .as_ref()
             .map(|text| tail(text, PARTIAL_LIMIT));
+        let speech_preview = model
+            .voice
+            .speech_preview
+            .as_deref()
+            .map(|text| tail(text, PARTIAL_LIMIT));
+        let hearing_id = model
+            .voice
+            .hearing_id()
+            .filter(|id| (1..=super::super::MAX_JS_INTEGER).contains(id));
+        let utterance_images = model.live_utterance_images_supported;
         if !working {
             return Self {
+                hearing_id,
+                speech_preview,
+                utterance_images,
                 wake_word: model.voice.wake_word,
+                push_to_talk: model.voice.push_to_talk,
                 image,
                 transcript,
                 accepted_voice_images: model.accepted_voice_images.clone(),
@@ -817,6 +890,9 @@ impl Live {
             Some("Thinking…".to_owned())
         };
         Self {
+            hearing_id,
+            speech_preview,
+            utterance_images,
             working,
             reading: false,
             activity,
@@ -825,6 +901,7 @@ impl Live {
             transcript,
             accepted_voice_images: model.accepted_voice_images.clone(),
             wake_word: model.voice.wake_word,
+            push_to_talk: model.voice.push_to_talk,
             approval,
             question,
             image,
@@ -1095,3 +1172,6 @@ mod tests {
         assert!(!voice.retains_tab());
     }
 }
+
+#[cfg(test)]
+mod image_tests;

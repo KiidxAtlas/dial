@@ -1,4 +1,4 @@
-// Pure helpers for the Boards panel: naming a serial device, and turning bytes into what the
+// Helpers for the Boards panel: naming a serial device, and turning bytes into what the
 // console shows or sends.
 
 export type Board = {
@@ -100,4 +100,39 @@ export function cleanLog(text: string) {
     .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+}
+
+/** Batch compiler output outside Vue. Keep the raw tail so ANSI and CRLF can span events. */
+export function firmwareLog() {
+  const limit = 200_000;
+  let target: { log: string } | undefined;
+  let pending = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function tail(text: string) {
+    if (text.length <= limit) return text;
+    const start = text.length - limit;
+    // Never start the retained text in the middle of a surrogate pair.
+    const code = text.charCodeAt(start);
+    return text.slice(code >= 0xdc00 && code <= 0xdfff ? start + 1 : start);
+  }
+  function reset() {
+    clearTimeout(timer);
+    timer = undefined;
+    pending = '';
+    target = undefined;
+  }
+  function flush() {
+    if (target) target.log = tail(pending);
+    reset();
+  }
+  function append(job: { log: string }, text: string) {
+    if (target !== job) {
+      target = job;
+      pending = job.log;
+    }
+    pending += text;
+    if (pending.length > limit + 32_768) pending = tail(pending);
+    timer ??= setTimeout(flush, 100);
+  }
+  return { append, reset, flush };
 }

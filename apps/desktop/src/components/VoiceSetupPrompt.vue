@@ -2,14 +2,20 @@
 import { computed } from 'vue';
 import { isPiperModelChoice, type useVoiceSetup } from '../voiceSetup';
 const { setup } = defineProps<{ setup: ReturnType<typeof useVoiceSetup> }>();
-const { prompt, busy, error } = setup;
+const { prompt, busy, progress, error } = setup;
 const piperModels = computed(() => prompt.value?.options.filter(option => isPiperModelChoice(option.id)) ?? []);
 const otherOptions = computed(() => prompt.value?.options.filter(option => !isPiperModelChoice(option.id)) ?? []);
 </script>
 
 <template>
   <section v-if="prompt || busy" class="voice-setup" aria-label="Voice setup">
-    <p v-if="busy" role="status">{{ prompt ? 'Setting up voice…' : 'Checking voice…' }}</p>
+    <template v-if="busy">
+      <p role="status">{{ progress ? `Downloading voice: ${progress.done} of ${progress.total} MB` : prompt ? 'Setting up voice…' : 'Checking voice…' }}</p>
+      <progress v-if="progress && progress.total > 0" aria-label="Voice download" :value="progress.done" :max="progress.total" />
+      <progress v-else aria-label="Voice setup in progress" />
+      <button type="button" class="btn btn-secondary" @click="setup.clear()">Dismiss</button>
+      <small v-if="prompt">Setup will continue in the background without starting voice.</small>
+    </template>
     <template v-else-if="prompt">
       <p v-if="prompt.problem">{{ prompt.problem }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
@@ -36,6 +42,7 @@ const otherOptions = computed(() => prompt.value?.options.filter(option => !isPi
 <style scoped>
 .voice-setup { flex: none; max-height: 150px; overflow: auto; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: 10px; background: var(--raised); font-size: 12px; }
 p { margin: 0 0 var(--space-xs); overflow-wrap: anywhere; }
+progress { margin-right: var(--space-sm); vertical-align: middle; accent-color: var(--accent); }
 .voice-setup-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .voice-setup-models { margin-bottom: var(--space-xs-sm); }
 small { display: block; margin-top: var(--space-xs); }

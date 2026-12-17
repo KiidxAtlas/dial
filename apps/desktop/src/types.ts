@@ -203,6 +203,8 @@ export interface ModelOption {
   video?: boolean;
   /** The main model, a favorite, a profile or a role in the user's Dial config. */
   configured: boolean;
+  /** Saved in `model_favorites`. */
+  favorite?: boolean;
   local: boolean;
   /** Present in the provider's live `/models` or account listing. */
   listed?: boolean;
@@ -381,6 +383,8 @@ export interface Snapshot {
   turnRunning: boolean;
   turnStartedAtMs?: number | null;
   waitingForBackground?: boolean;
+  compacting?: boolean;
+  backgroundCompacting?: boolean;
   modelProgress?: ModelProgress | null;
   extensionProgress?: { revision: number; phase: string } | null;
   runtimeProgress?: { id: number; phase: string } | null;
@@ -483,6 +487,10 @@ export interface VoiceView {
   level: number;
   /** An utterance is being heard. */
   hearing: boolean;
+  hearingId?: number | null;
+  speechPreview?: string | null;
+  pushToTalk?: boolean;
+  utteranceImages?: boolean;
   /** Something is being read aloud. */
   reading: boolean;
   /** The session microphone is open: speech is heard at any time, including during a turn or a reply. */
@@ -594,6 +602,7 @@ export interface DiffView {
   path: string;
   /** Unified diff; empty without uncommitted changes. */
   diff: string;
+  truncated?: boolean;
   /** `checkpoint`: no Git repository; compared with Dial's saved copy from before its edits. */
   base: "head" | "index" | "untracked" | "checkpoint";
   deleteOnRevert: boolean;

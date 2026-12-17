@@ -36,6 +36,7 @@ fn model(session: &str, busy: bool) -> Model {
                 identity_context: None,
                 text: format!("work in {session}"),
                 images: vec![],
+                live: None,
                 inline_images: vec![],
                 media: Vec::new(),
             },
@@ -92,19 +93,27 @@ fn switching_chats_keeps_the_companion_playback_lane_until_it_drains() {
         tabs.close_idle().is_empty(),
         "switching must not retire the player mid-utterance"
     );
-    assert!(tabs.tabs[0].model.voice.reading);
+    assert!(tabs.get_mut(0).unwrap().model.voice.reading);
     assert_eq!(tabs.route_resume("companion"), Route::Switch(0));
     tabs.switch(0);
     assert_eq!(tabs.active().id, companion, "return to the original player");
     assert!(tabs.active().model.voice.reading);
     tabs.switch(1);
 
-    speech_event(&mut tabs.tabs[0], "live_speech", json!({"speaking": false}));
+    speech_event(
+        tabs.get_mut(0).unwrap(),
+        "live_speech",
+        json!({"speaking": false}),
+    );
     assert!(
         tabs.close_idle().is_empty(),
         "the playback lane still owns queued audio"
     );
-    speech_event(&mut tabs.tabs[0], "live_speech_queue", json!({"delta": -1}));
+    speech_event(
+        tabs.get_mut(0).unwrap(),
+        "live_speech_queue",
+        json!({"delta": -1}),
+    );
     assert_eq!(tabs.close_idle().pop().unwrap().id, companion);
     assert_eq!(tabs.route_resume("saved"), Route::Here);
 }
@@ -123,7 +132,7 @@ fn switching_chats_keeps_an_explicit_readout_until_it_ends() {
     tabs.switch(1);
     assert!(tabs.close_idle().is_empty());
     speech_event(
-        &mut tabs.tabs[0],
+        tabs.get_mut(0).unwrap(),
         "live_speech",
         json!({"speaking": false, "speech_request_id": 2, "cancelled": true}),
     );
@@ -168,21 +177,37 @@ fn busy_tab_keeps_latest_model_and_effort_until_both_settle() {
             result: Ok(json!({})),
         })
     };
-    assert!(tabs.tabs[0].apply(reply("send", 1)).contains(&model));
+    assert!(
+        tabs.get_mut(0)
+            .unwrap()
+            .apply(reply("send", 1))
+            .contains(&model)
+    );
     assert!(tabs.close_idle().is_empty());
-    tabs.tabs[0].apply(Update::Requested {
+    tabs.get_mut(0).unwrap().apply(Update::Requested {
         command: model.clone(),
         id: request_id(2),
     });
-    assert!(tabs.tabs[0].apply(reply("set_model", 42)).is_empty());
+    assert!(
+        tabs.get_mut(0)
+            .unwrap()
+            .apply(reply("set_model", 42))
+            .is_empty()
+    );
     assert!(
         model_receipt.try_recv().is_err(),
         "same method is not the same request"
     );
-    assert!(tabs.tabs[0].apply(reply("set_model", 2)).contains(&high));
+    assert!(
+        tabs.get_mut(0)
+            .unwrap()
+            .apply(reply("set_model", 2))
+            .contains(&high)
+    );
     assert_eq!(model_receipt.try_recv().unwrap(), Ok(true));
     assert!(
-        tabs.tabs[0]
+        tabs.get_mut(0)
+            .unwrap()
             .model
             .toast
             .as_deref()
@@ -190,11 +215,11 @@ fn busy_tab_keeps_latest_model_and_effort_until_both_settle() {
             .contains("first prompt")
     );
     assert!(tabs.active().edits.is_empty() && tabs.active().editing.is_none());
-    tabs.tabs[0].apply(Update::Requested {
+    tabs.get_mut(0).unwrap().apply(Update::Requested {
         command: high,
         id: request_id(3),
     });
-    tabs.tabs[0].apply(reply("set_thinking", 3));
+    tabs.get_mut(0).unwrap().apply(reply("set_thinking", 3));
     assert_eq!(effort_receipt.try_recv().unwrap(), Ok(true));
     assert_eq!(tabs.close_idle().len(), 1);
 }
@@ -591,6 +616,7 @@ fn a_completed_turn_notifies_once_but_an_engine_exit_does_not() {
             identity_context: None,
             text: "quick turn".into(),
             images: vec![],
+            live: None,
             inline_images: vec![],
             media: Vec::new(),
         },
@@ -667,7 +693,7 @@ fn switching_sessions_does_not_restore_a_stale_recents_list() {
 fn a_session_cannot_be_resumed_while_its_previous_engine_shuts_down() {
     let mut tabs = Tabs::new(tab("s1", true));
     tabs.open(tab("s2", false));
-    finish(&mut tabs.tabs[0].model);
+    finish(&mut tabs.get_mut(0).unwrap().model);
     let closed = tabs.close_idle();
     assert_eq!(closed.len(), 1);
     assert_eq!(tabs.route_resume("s1"), Route::Closing);
@@ -690,7 +716,7 @@ fn switching_keeps_a_retiring_local_session_out_of_external_attach() {
     let mut tabs = Tabs::new(first);
     tabs.open(tab("two", false));
     tabs.switch(0);
-    let retiring = tabs.tabs[1].id;
+    let retiring = tabs.get_mut(1).unwrap().id;
     let stale = request_id(2);
     tabs.active_mut().apply(Update::Requested {
         command: Command::ListSessions,
@@ -807,16 +833,18 @@ fn repeated_opens_use_the_same_engine_before_resume_completes() {
     assert!(tabs.close_idle().is_empty());
 
     let id = request_id(2);
-    tabs.tabs[1].apply(Update::Requested {
+    tabs.get_mut(1).unwrap().apply(Update::Requested {
         command: Command::Resume("s2".into()),
         id,
     });
     assert_eq!(tabs.route_resume("s2"), Route::Switch(1));
-    tabs.tabs[1].apply(Update::Message(Message::Response {
-        id,
-        method: "resume".into(),
-        result: Ok(json!({})),
-    }));
+    tabs.get_mut(1)
+        .unwrap()
+        .apply(Update::Message(Message::Response {
+            id,
+            method: "resume".into(),
+            result: Ok(json!({})),
+        }));
     assert_eq!(tabs.route_resume("s2"), Route::Spawn);
 }
 
@@ -984,7 +1012,7 @@ fn model_removal_is_refused_while_background_work_is_running() {
     let mut tabs = Tabs::new(tab("working", true));
     tabs.open(tab("foreground", false));
     assert!(tabs.check_model_removal("unused").is_err());
-    finish(&mut tabs.tabs[0].model);
+    finish(&mut tabs.get_mut(0).unwrap().model);
     assert!(tabs.check_model_removal("unused").is_ok());
     tabs.active_mut().model.current_model = Some(crate::model::CurrentModel {
         model_id: "selected".into(),
@@ -1015,6 +1043,41 @@ fn busy_refusal_to_open_a_session_is_handed_to_a_second_engine() {
     assert!(!tab.opening_session());
     assert_eq!(tab.take_busy_refusal().as_deref(), Some("two"));
     assert_eq!(tab.take_busy_refusal(), None);
+}
+
+#[test]
+fn queued_resume_lists_history_once_when_the_attempt_settles() {
+    for success in [true, false] {
+        let mut tab = Tab::new(Model::starting(), None);
+        tab.opening = Some(("saved".into(), None));
+        let lists = |commands: Vec<Command>| {
+            commands
+                .iter()
+                .filter(|c| matches!(c, Command::ListSessions))
+                .count()
+        };
+        assert_eq!(lists(tab.apply(ready("temporary"))), 0);
+        tab.apply(Update::Requested {
+            command: Command::Resume("saved".into()),
+            id: request_id(7),
+        });
+        let result = if success {
+            Ok(json!({"session_id":"saved"}))
+        } else {
+            Err(dial_client::RpcError {
+                code: Some("not_found".into()),
+                message: "missing".into(),
+            })
+        };
+        assert_eq!(
+            lists(tab.apply(Update::Message(Message::Response {
+                id: request_id(7),
+                method: "resume".into(),
+                result,
+            }))),
+            1
+        );
+    }
 }
 
 #[test]
@@ -1331,5 +1394,72 @@ fn closing_or_disconnecting_settles_pending_question_presentation() {
         assert!(tab.presentation.is_none());
         reply_to_presentation(&mut tab, 4, json!({"presented":true}));
         assert!(tab.presentation.is_none());
+    }
+}
+
+#[test]
+fn a_busy_refused_tool_registration_is_sent_again_before_the_prompt() {
+    use crate::engine::RpcFailure;
+    let busy = || {
+        Err(RpcFailure::Coded {
+            code: "busy".into(),
+            message: "agent busy; use steer, abort or approve".into(),
+        })
+    };
+    let answered = |answer: Result<serde_json::Value, RpcFailure>| {
+        let (tx, rx) = mpsc::channel();
+        tx.send(answer).unwrap();
+        rx
+    };
+    // (first answer, retry answer, retries, registered afterwards)
+    let cases: [(&str, _, Option<Result<_, RpcFailure>>, usize, bool); 6] = [
+        (
+            "applied",
+            Ok(json!({"tools": ["identity_manage"]})),
+            None,
+            0,
+            true,
+        ),
+        ("busy, then applied", busy(), Some(Ok(json!({}))), 1, true),
+        ("busy twice", busy(), Some(busy()), 1, false),
+        (
+            "plain busy message",
+            Err(RpcFailure::Message("agent busy".into())),
+            Some(Ok(json!({}))),
+            1,
+            true,
+        ),
+        (
+            "already registered is final",
+            Err(RpcFailure::Message(
+                "host tools are already registered for this process".into(),
+            )),
+            None,
+            0,
+            true,
+        ),
+        (
+            "an unsupported engine is final",
+            Err(RpcFailure::Coded {
+                code: "unsupported".into(),
+                message: "set_host_tools".into(),
+            }),
+            None,
+            0,
+            true,
+        ),
+    ];
+    for (label, first, retry, retries, registered) in cases {
+        let mut tab = Tab::new(Model::starting(), None);
+        tab.registering_host_tools(answered(first));
+        let mut calls = 0;
+        let mut retry = retry;
+        let ok = tab.settle_host_tools_with(|_| {
+            calls += 1;
+            retry.take().map(answered)
+        });
+        assert_eq!((calls, ok), (retries, registered), "{label}");
+        // The pending registration is consumed; a later prompt does not wait or retry again.
+        assert!(tab.settle_host_tools_with(|_| panic!("{label}: retried twice")));
     }
 }
