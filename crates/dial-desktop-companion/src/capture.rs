@@ -54,7 +54,7 @@ impl CaptureRequest {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    /// Blocking. Must be called only for an explicit user screenshot action.
+    /// Blocking. Requires a user screenshot action or explicit opt-in to Live display sharing.
     pub fn run(&self) -> Result<Option<Vec<u8>>, String> {
         if self.cancelled() {
             return Ok(None);

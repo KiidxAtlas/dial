@@ -70,10 +70,8 @@ impl IgnoredPaths {
     /// is unavailable or fails, or when `root` itself is ignored, nothing is treated as ignored.
     pub fn of(root: &Path) -> Self {
         let child = crate::platform::process::spawn(
-            std::process::Command::new("git")
+            crate::platform::git::GitCommand::read_only(root)
                 .args([
-                    "-c",
-                    "core.fsmonitor=false",
                     "ls-files",
                     "-z",
                     "--others",
@@ -81,8 +79,8 @@ impl IgnoredPaths {
                     "--exclude-standard",
                     "--directory",
                 ])
-                .current_dir(root)
                 .stdin(std::process::Stdio::null())
+                .command_mut()
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null()),
         );
@@ -331,12 +329,12 @@ fn ignored_bin_output(root: &Path, relative: &Path) -> bool {
     // A tracked descendant keeps the directory visible; individual ignored outputs below it
     // can still be excluded. This local query runs no hooks and reads no file contents.
     let tracked = crate::platform::process::spawn(
-        std::process::Command::new("git")
+        crate::platform::git::GitCommand::read_only(root)
             .args(["ls-files", "--error-unmatch", "--"])
             .arg(format!(":(literal){}", relative.display()))
-            .current_dir(root)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
+            .stderr(std::process::Stdio::null())
+            .command_mut(),
     )
     .and_then(|mut child| child.wait());
     !tracked.is_ok_and(|status| status.success())

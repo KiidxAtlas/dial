@@ -14,6 +14,22 @@ fn policies_replace_without_leaving_temporary_files() {
 }
 
 #[test]
+fn entry_writes_require_an_existing_parent_and_clean_up_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    for write in [write_synced_entry, write_volatile_entry] {
+        let dir = root.path().join("missing");
+        let error = write(&dir.join("record"), b"new").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!dir.exists());
+        let occupied = root.path().join("occupied");
+        fs::create_dir(&occupied).unwrap();
+        assert!(write(&occupied, b"new").is_err());
+        fs::remove_dir(occupied).unwrap();
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn owner_only_store_entry_replaces_and_cleans_up_after_failed_publication() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("store");
@@ -83,6 +99,11 @@ fn workspace_preserves_symlinks_but_private_storage_rejects_links() {
     fs::hard_link(&target, &hard).unwrap();
     assert!(write_private(&hard, b"forbidden").is_err());
     assert_eq!(fs::read(&target).unwrap(), b"new");
+    write_synced_entry(&link, b"entry").unwrap();
+    write_volatile_entry(&hard, b"volatile").unwrap();
+    assert_eq!(fs::read(&link).unwrap(), b"entry");
+    assert_eq!(fs::read(&hard).unwrap(), b"volatile");
+    assert_eq!(fs::read(&target).unwrap(), b"new");
 }
 
 #[cfg(unix)]
@@ -148,6 +169,40 @@ fn private_parent_symlinks_and_failed_publication_leave_targets_intact() {
     assert!(write_replacing(&real, b"not a directory").is_err());
     assert!(real.is_dir());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn protected_publication_refuses_links_and_loose_modes_without_repair() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("home");
+    let home = prepare_protected_dir(&dir).unwrap();
+    let name = Path::new("credential");
+    let path = dir.join(name);
+    let publish = |bytes: &[u8]| write_protected_private_volatile_at(&home, name, bytes);
+    publish(b"original").unwrap();
+
+    let alias = root.path().join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(publish(b"replacement").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    fs::remove_file(alias).unwrap();
+
+    for (target, loose, private) in [(&path, 0o640, 0o600), (&dir, 0o750, 0o700)] {
+        fs::set_permissions(target, fs::Permissions::from_mode(loose)).unwrap();
+        assert!(publish(b"replacement").is_err(), "{}", target.display());
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            loose
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::set_permissions(target, fs::Permissions::from_mode(private)).unwrap();
+    }
+    publish(b"replacement").unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"replacement");
 }
 
 #[cfg(target_os = "macos")]

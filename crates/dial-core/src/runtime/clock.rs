@@ -1,4 +1,4 @@
-//! Wall-clock helpers shared by every layer: Unix seconds now, and RFC 3339 UTC rendering.
+//! Wall-clock helpers shared by every layer: Unix timestamps and RFC 3339 UTC rendering.
 
 /// Whole seconds since the Unix epoch; a clock set before 1970 reads as zero.
 pub fn unix_secs() -> u64 {
@@ -6,6 +6,18 @@ pub fn unix_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Whole milliseconds since the Unix epoch, clamped to the range of `u64`.
+pub fn unix_millis() -> u64 {
+    epoch_millis(std::time::SystemTime::now())
+}
+
+fn epoch_millis(time: std::time::SystemTime) -> u64 {
+    let elapsed = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for a Unix time in seconds.

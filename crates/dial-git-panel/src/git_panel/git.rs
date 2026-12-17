@@ -5,7 +5,7 @@ use crate::tools::vcs::{git::run_checked, git_patch::line_patch};
 use std::{
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc::RecvTimeoutError,
     time::Duration,
 };
@@ -255,11 +255,9 @@ fn run_git_bounded(
     args: &[&str],
     input: Option<&str>,
 ) -> Result<(Option<String>, std::process::Output), String> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(root)
+    let mut builder = dial_core::platform::git::GitCommand::in_dir(root);
+    builder
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -267,6 +265,7 @@ fn run_git_bounded(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let mut command = builder.into_command();
     let mut child =
         crate::platform::process::spawn_group(&mut command).map_err(|e| format!("git: {e}"))?;
     let pid = child.id();

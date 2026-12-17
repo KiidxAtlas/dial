@@ -4,6 +4,7 @@ pub mod output;
 pub mod platform;
 pub mod prose;
 pub mod runtime;
+pub mod text;
 pub mod units;
 pub mod workspace_copy;
 
@@ -56,4 +57,10 @@ pub fn hex(bytes: &[u8]) -> String {
         out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
     out
+}
+
+/// SHA-256 in the lowercase hex representation used by persisted identities.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes))
 }

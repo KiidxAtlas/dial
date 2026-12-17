@@ -4,7 +4,6 @@
 //! source. A rendered page, sampled frame or captured log window is not proof of the whole source.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Wire version of the evidence envelope stored under `ToolOutput.data.evidence`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -334,7 +333,7 @@ impl Representation {
     pub fn of_bytes(media_type: impl Into<String>, bytes: &[u8]) -> Self {
         Self {
             media_type: media_type.into(),
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: crate::sha256_hex(bytes),
         }
     }
 }

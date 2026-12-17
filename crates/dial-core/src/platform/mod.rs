@@ -51,7 +51,11 @@ pub mod atomic;
 pub mod capabilities;
 /// Environment variables a child needs when it starts with a cleared environment.
 pub mod env;
+/// Hardened `git` command builder shared across the workspace.
+pub mod git;
 pub mod interrupt;
+/// Shared owner-only file locks and locked document updates.
+pub mod lock;
 /// Commands stuck on a pipe that only a detached daemon keeps open.
 pub mod pipe_stall;
 pub mod power;
