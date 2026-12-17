@@ -32,9 +32,20 @@ use crate::tools::fs::select::{
     self, LineCoverage, MAX_READ_LINE, ReadRecovery, RecoveryPath, RecoveryStep, RecoveryUnknown,
     Selector, empty_read, plan_spans,
 };
+use dial_hashline::{
+    Anchor, AnchorTarget, Edit, OpKind, Registers, Resolved, Section, Seen, Src, apply_edits,
+    block_end, carried_witnesses, check_overlap, dropped_report, ext_of, hunks, is_body_terminator,
+    join_lines, line_map, parse_header, parse_patch, preview_rows, resolve_anchor, translate,
+};
+pub use dial_hashline::{
+    MAX_INPUT, normalize, normalize_body, proposed_sources, ranges_from_flags, split_lines, tag_of,
+    targets, transition_flags, truncate_chars, unchanged_line_map,
+};
+#[cfg(test)]
+use dial_hashline::{PREVIEW_LINE_CAP, parse_anchor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,181 +53,23 @@ use std::sync::Arc;
 mod read_context;
 mod recovery;
 
-pub const MAX_INPUT: usize = 256 * 1024;
 pub const MAX_FILE: u64 = 4 * 1024 * 1024;
-const MAX_DIFF_LINES: usize = 12_000;
-const MAX_DIFF_D: usize = 1000;
 const SNAPSHOTS_PER_FILE: usize = 6;
 const MAX_FILES: usize = 256;
 const MAX_STORE_BYTES: usize = 64 * 1024 * 1024;
 const PREVIEW_CONTEXT: usize = 2;
 const PREVIEW_MAX_ROWS: usize = 60;
-const PREVIEW_LINE_CAP: usize = 240;
 const MISMATCH_CONTEXT: usize = 3;
 const MISMATCH_MAX_ROWS: usize = 60;
 
-// ------------------------------------------------------------------ text helpers
-
-/// Normalize a raw file, removing only its first metadata BOM.
-pub fn normalize(text: &str) -> String {
-    normalize_body(text.strip_prefix('\u{feff}').unwrap_or(text)).into_owned()
-}
-/// Editable text may itself begin with a literal BOM; do not strip it twice.
-pub(crate) fn normalize_body(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.contains("\r\n") {
-        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
-    } else {
-        std::borrow::Cow::Borrowed(text)
-    }
-}
-
-/// Four uppercase hex characters from the SHA-256 of LF-normalized content.
-pub fn tag_of(lf: &str) -> String {
-    let digest = Sha256::digest(lf.as_bytes());
-    format!("{:02X}{:02X}", digest[0], digest[1])
-}
-
-/// Lines of LF content. A final newline does not start another line.
-pub fn split_lines(lf: &str) -> Vec<&str> {
-    lf.split_terminator('\n').collect()
-}
-
-fn join_lines(lines: &[String], trailing_newline: bool) -> String {
-    let mut out = lines.join("\n");
-    if trailing_newline && !lines.is_empty() {
-        out.push('\n');
-    }
-    out
-}
-
-pub(crate) fn truncate_chars(text: &str, cap: usize) -> (&str, bool) {
-    if text.len() <= cap {
-        return (text, false);
-    }
-    let end = text.floor_char_boundary(cap);
-    (&text[..end], true)
-}
-
-fn ext_of(path: &Path) -> String {
-    path.extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default()
-}
-
-// ------------------------------------------------------------------ seen ranges
-
-/// Sorted, merged, 1-based inclusive line ranges.
-#[derive(Debug, Clone, Default)]
-struct Seen(Vec<(usize, usize)>);
-
-impl Seen {
-    fn from_ranges(ranges: &[(usize, usize)]) -> Seen {
-        let mut seen = Seen::default();
-        for &(a, b) in ranges {
-            seen.0.push((a, b));
-        }
-        seen.normalize();
-        seen
-    }
-
-    fn normalize(&mut self) {
-        self.0.retain(|&(a, b)| a >= 1 && a <= b);
-        self.0.sort_unstable();
-        let mut out: Vec<(usize, usize)> = Vec::with_capacity(self.0.len());
-        for &(s, e) in &self.0 {
-            match out.last_mut() {
-                Some(last) if s <= last.1 + 1 => last.1 = last.1.max(e),
-                _ => out.push((s, e)),
-            }
-        }
-        self.0 = out;
-    }
-
-    fn add(&mut self, a: usize, b: usize) {
-        self.0.push((a, b));
-        self.normalize();
-    }
-
-    /// First sub-range of `a..=b` that is not covered.
-    fn first_unseen(&self, a: usize, b: usize) -> Option<(usize, usize)> {
-        let mut pos = a;
-        for &(s, e) in &self.0 {
-            if e < pos {
-                continue;
-            }
-            if s > pos {
-                return Some((pos, (s - 1).min(b)));
-            }
-            pos = e + 1;
-            if pos > b {
-                return None;
-            }
-        }
-        (pos <= b).then_some((pos, b))
-    }
-
-    fn unseen_ranges(&self, a: usize, b: usize) -> Vec<(usize, usize)> {
-        let mut ranges = Vec::new();
-        let mut pos = a;
-        while pos <= b {
-            let Some((lo, hi)) = self.first_unseen(pos, b) else {
-                break;
-            };
-            ranges.push((lo, hi));
-            pos = hi + 1;
-        }
-        ranges
-    }
-
-    fn flags(&self, len: usize) -> Vec<bool> {
-        let mut flags = vec![false; len];
-        for &(a, b) in &self.0 {
-            for flag in flags.iter_mut().take(b.min(len)).skip(a - 1) {
-                *flag = true;
-            }
-        }
-        flags
-    }
-}
-
-pub(crate) fn ranges_from_flags(flags: &[bool]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut start = None;
-    for (i, &flag) in flags.iter().enumerate() {
-        match (flag, start) {
-            (true, None) => start = Some(i + 1),
-            (false, Some(s)) => {
-                out.push((s, i));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        out.push((s, flags.len()));
-    }
-    out
-}
-
-/// Witnessed lines of `before` that the edit line map matches, unchanged, in `after`, as ranges of
-/// `after`. Empty when nothing was witnessed or the change is too large to map safely.
-fn carried_witnesses(before: &str, prior: &Seen, after: &str) -> Vec<(usize, usize)> {
-    if prior.0.is_empty() {
-        return Vec::new();
-    }
-    let old: Vec<String> = split_lines(before).into_iter().map(str::to_owned).collect();
-    let new: Vec<String> = split_lines(after).into_iter().map(str::to_owned).collect();
-    let Some(map) = line_map(&old, &new) else {
-        return Vec::new();
-    };
-    let seen = prior.flags(old.len());
-    let mut flags = vec![false; new.len()];
-    for (base, current) in map.into_iter().enumerate() {
-        if let Some(current) = current {
-            flags[current] = seen[base];
-        }
-    }
-    ranges_from_flags(&flags)
+// A bare line number reads through EOF, so singletons also need both endpoints.
+fn read_selector(ranges: &[(usize, usize)]) -> String {
+    Seen::from_ranges(ranges)
+        .0
+        .iter()
+        .map(|&(a, b)| format!("{a}-{b}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 // ------------------------------------------------------------------ session store
@@ -435,20 +288,29 @@ impl EditStore {
                 .find(|snap| snap.text.as_ref() == lf && snap.raw_revision == revision)
         });
         match snapshot {
-            None => Err(format!(
-                "{} has no current source/read witness for this revision; use a targeted read such as `{}:START-END` for the affected lines; for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
-                path.display(),
-                path.display()
-            )),
+            None => {
+                let mut selector = read_selector(ranges);
+                if selector.is_empty() {
+                    selector = "START-END".to_owned();
+                }
+                Err(format!(
+                    "{} has no current source/read witness for this revision; use a targeted read such as `{}:{selector}` for the affected lines; for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
+                    path.display(),
+                    path.display()
+                ))
+            }
             Some(snapshot) => {
-                for &(a, b) in ranges {
-                    if let Some((first, last)) = snapshot.seen.first_unseen(a, b) {
-                        return Err(format!(
-                            "{} lines {first}-{last} were not displayed in full; read `{}:{first}-{last}` first; for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
-                            path.display(),
-                            path.display()
-                        ));
-                    }
+                let missing: Vec<_> = ranges
+                    .iter()
+                    .flat_map(|&(a, b)| snapshot.seen.unseen_ranges(a, b))
+                    .collect();
+                if !missing.is_empty() {
+                    let selector = read_selector(&missing);
+                    return Err(format!(
+                        "{} lines {selector} were not displayed in full; read `{}:{selector}` first; for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
+                        path.display(),
+                        path.display()
+                    ));
                 }
                 Ok(())
             }
@@ -576,543 +438,6 @@ pub fn native_edit_retry_ready(
         })
 }
 
-pub(crate) fn transition_flags(before: &str, after: &str, prior: &[bool]) -> Vec<bool> {
-    let old_count = split_lines(before).len();
-    let new_count = split_lines(after).len();
-    if prior.len() == old_count && prior.iter().all(|seen| *seen) {
-        return vec![true; new_count];
-    }
-    if before == after {
-        return (0..new_count)
-            .map(|n| prior.get(n).copied().unwrap_or(false))
-            .collect();
-    }
-    let old: Vec<String> = split_lines(before).into_iter().map(str::to_owned).collect();
-    let new: Vec<String> = split_lines(after).into_iter().map(str::to_owned).collect();
-    let mut flags = vec![true; new.len()];
-    if let Some(map) = line_map(&old, &new) {
-        for (bi, ci) in map.into_iter().enumerate() {
-            if let Some(ci) = ci {
-                flags[ci] = prior.get(bi).copied().unwrap_or(false);
-            }
-        }
-    } else {
-        flags.fill(false);
-    }
-    flags
-}
-
-// ------------------------------------------------------------------ patch grammar
-
-#[derive(Debug, Clone, PartialEq)]
-enum Anchor {
-    Range(usize, usize),
-    Block(usize),
-    Before(usize),
-    After(usize),
-    AfterBlock(usize),
-    Tail,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Src {
-    Body(Vec<String>),
-    Register(Option<String>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum OpKind {
-    Put {
-        anchor: Anchor,
-        src: Src,
-    },
-    Cut {
-        anchor: Anchor,
-        name: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone)]
-struct Op {
-    line_no: usize,
-    kind: OpKind,
-    /// Body rows written without the `+` prefix (or as a bare blank line) and taken as content.
-    bare: usize,
-    /// `PUT <anchor>` omitted the trailing `:` before body rows and was repaired.
-    missing_colon: bool,
-}
-
-#[derive(Debug, Clone)]
-struct Section {
-    line_no: usize,
-    path: String,
-    tag: String,
-    ops: Vec<Op>,
-    rem: bool,
-    mv: Option<String>,
-}
-
-fn valid_register_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-fn parse_line_number(text: &str, what: &str) -> Result<usize, String> {
-    let n: usize = text
-        .trim()
-        .parse()
-        .map_err(|_| format!("{what}: expected a line number, got {text:?}"))?;
-    if n == 0 {
-        return Err(format!("{what}: lines are 1-based"));
-    }
-    Ok(n)
-}
-
-fn parse_anchor(target: &str) -> Result<Anchor, String> {
-    let target = target.trim();
-    if let Some(rest) = target.strip_prefix('<') {
-        return Ok(Anchor::Before(parse_line_number(rest, "`<N`")?));
-    }
-    if let Some(rest) = target.strip_prefix('>') {
-        if rest.trim() == "$" {
-            return Ok(Anchor::Tail);
-        }
-        if let Some(n) = rest.trim().strip_suffix('*') {
-            return Ok(Anchor::AfterBlock(parse_line_number(n, "`>N*`")?));
-        }
-        return Ok(Anchor::After(parse_line_number(rest, "`>N`")?));
-    }
-    if target.bytes().all(|c| c.is_ascii_digit()) && !target.is_empty() {
-        let n = parse_line_number(target, "line")?;
-        return Ok(Anchor::Range(n, n));
-    }
-    if let Some((a, b)) = target
-        .split_once("..=")
-        .or_else(|| target.split_once(".."))
-        .or_else(|| target.split_once(".="))
-        .or_else(|| target.split_once('-'))
-        .or_else(|| target.split_once(','))
-        .or_else(|| target.split_once(':'))
-    {
-        let (a, b) = (
-            parse_line_number(a, "range start")?,
-            parse_line_number(b, "range end").map_err(|error| {
-                format!("{error}; ranges require both endpoints: use N.=M (N.=N for one line), for example PUT {a}.={a}: to replace line {a}. Use PUT >{a}: to insert after it. Correct the target before retrying; rereading will not fix patch syntax.")
-            })?,
-        );
-        if b < a {
-            return Err(format!(
-                "reversed range {a}.={b}: the end must not be before the start"
-            ));
-        }
-        return Ok(Anchor::Range(a, b));
-    }
-    if let Some(n) = target.strip_suffix('*') {
-        return Ok(Anchor::Block(parse_line_number(n, "`N*`")?));
-    }
-    Err(format!(
-        "unknown target {target:?}; use N.=M, N*, <N, >N, >N* or >$ (a single line is N.=N). Example: `PUT 12.=12:` then `+` rows with the new text"
-    ))
-}
-
-fn parse_put(rest: &str) -> Result<OpKind, String> {
-    let rest = rest.trim();
-    if let Some(target) = rest.strip_suffix(':') {
-        return Ok(OpKind::Put {
-            anchor: parse_anchor(target)?,
-            src: Src::Body(Vec::new()),
-        });
-    }
-    let (target, name) = match rest.split_once('@') {
-        Some((target, name)) => {
-            let name = name.trim();
-            if !valid_register_name(name) {
-                return Err(format!(
-                    "invalid register name {name:?}; use ASCII letters, digits, `_` or `-`"
-                ));
-            }
-            (target, Some(name.to_owned()))
-        }
-        None => (rest, None),
-    };
-    let anchor = parse_anchor(target)?;
-    if name.is_none() && matches!(anchor, Anchor::Range(..) | Anchor::Block(_)) {
-        return Err(
-            "replacing a range or block from a register needs `@name`; to write new text end the line with `:` and add `+` rows"
-                .to_owned(),
-        );
-    }
-    Ok(OpKind::Put {
-        anchor,
-        src: Src::Register(name),
-    })
-}
-
-fn parse_cut(rest: &str) -> Result<OpKind, String> {
-    let (target, name) = match rest.split_once('@') {
-        Some((target, name)) => {
-            let name = name.trim();
-            if !valid_register_name(name) {
-                return Err(format!(
-                    "invalid register name {name:?}; use ASCII letters, digits, `_` or `-`"
-                ));
-            }
-            (target, Some(name.to_owned()))
-        }
-        None => (rest, None),
-    };
-    let anchor = parse_anchor(target)?;
-    if !matches!(anchor, Anchor::Range(..) | Anchor::Block(_)) {
-        return Err("CUT takes N.=M or N*".to_owned());
-    }
-    Ok(OpKind::Cut { anchor, name })
-}
-
-fn unquote(text: &str) -> &str {
-    let text = text.trim();
-    for quote in ['"', '\''] {
-        if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) {
-            return &text[1..text.len() - 1];
-        }
-    }
-    text
-}
-
-fn parse_header(t: &str, line_no: usize) -> Result<Section, String> {
-    let Some(inner) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
-        return Err(format!(
-            "line {line_no}: malformed section header {t:?}; expected [PATH#TAG]"
-        ));
-    };
-    let (path, tag) = match inner.rsplit_once('#') {
-        Some((path, tag)) => {
-            let tag = tag.trim();
-            // Resolve malformed tags only after loading the current source and its retained witnesses.
-            let tag = if tag.len() == 4 && tag.chars().all(|c| c.is_ascii_hexdigit()) {
-                tag
-            } else {
-                ""
-            };
-            (path, tag)
-        }
-        // Tagless `[PATH]` headers flow through the same unchanged-snapshot + witness guard.
-        None => (inner, ""),
-    };
-    let path = path.trim();
-    let path = if path.starts_with('"') {
-        serde_json::from_str::<String>(path)
-            .map_err(|e| format!("line {line_no}: invalid quoted path: {e}"))?
-    } else {
-        path.to_owned()
-    };
-    if path.is_empty() {
-        return Err(format!("line {line_no}: section header has an empty path"));
-    }
-    Ok(Section {
-        line_no,
-        path,
-        tag: tag.to_ascii_uppercase(),
-        ops: Vec::new(),
-        rem: false,
-        mv: None,
-    })
-}
-
-fn close_section(section: Section, out: &mut Vec<Section>) -> Result<(), String> {
-    if section.ops.is_empty() && !section.rem && section.mv.is_none() {
-        return Err(format!(
-            "line {}: section for {:?} has no operations; put its `PUT`/`CUT`/`REM`/`MV` lines under that header, or remove the header (one header per file holds all of its operations)",
-            section.line_no, section.path
-        ));
-    }
-    out.push(section);
-    Ok(())
-}
-
-/// The refusal for a `PUT ...:` with no body rows repeats the operation and its likely intent.
-fn empty_body_error(section: Option<&Section>, lines: &[&str]) -> String {
-    let Some(op) = section.and_then(|s| s.ops.last()) else {
-        return "a `PUT ...:` operation needs at least one `+` row (a blank line is a lone `+`)"
-            .to_owned();
-    };
-    let put = lines.get(op.line_no - 1).map_or("PUT ...:", |l| l.trim());
-    let target = put
-        .strip_prefix("PUT ")
-        .unwrap_or(put)
-        .trim_end_matches(':')
-        .trim();
-    let intent = if target.starts_with(['<', '>']) {
-        "to insert nothing, remove the operation".to_owned()
-    } else {
-        format!("to delete those lines write `CUT {target}`")
-    };
-    format!(
-        "line {}: `{put}` needs at least one `+` row; {intent}; for a blank line write a lone `+`",
-        op.line_no
-    )
-}
-
-/// Submitted literal source fragments for pre-execution structural guidance. This uses the
-/// actual patch grammar without opening files or resolving mutable source registers.
-pub fn proposed_sources(input: &str) -> Result<Vec<(String, String)>, String> {
-    let mut sources = Vec::new();
-    for section in parse_patch(input)? {
-        for op in section.ops {
-            if let OpKind::Put { src, .. } = op.kind {
-                match src {
-                    Src::Body(body) => sources.push((section.path.clone(), body.join("\n"))),
-                    Src::Register(_) => return Err("AST rules cannot inspect register-derived source before execution; submit literal PUT rows".into()),
-                }
-            }
-        }
-    }
-    Ok(sources)
-}
-
-fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
-    if input.len() > MAX_INPUT {
-        return Err(format!(
-            "patch is {} bytes; the limit is {MAX_INPUT}",
-            input.len()
-        ));
-    }
-    let lines: Vec<&str> = input.lines().collect();
-    let (mut start, mut end) = (0, lines.len());
-    let trim_blanks = |lines: &[&str], start: &mut usize, end: &mut usize| {
-        while *start < *end && lines[*start].trim().is_empty() {
-            *start += 1;
-        }
-        while *end > *start && lines[*end - 1].trim().is_empty() {
-            *end -= 1;
-        }
-    };
-    trim_blanks(&lines, &mut start, &mut end);
-    if end - start >= 2 && lines[start].trim().starts_with("```") && lines[end - 1].trim() == "```"
-    {
-        start += 1;
-        end -= 1;
-        trim_blanks(&lines, &mut start, &mut end);
-    }
-    if start < end && lines[start].trim() == "*** Begin Patch" {
-        start += 1;
-    }
-    if end > start && lines[end - 1].trim() == "*** End Patch" {
-        end -= 1;
-    }
-    let mut sections = Vec::new();
-    let mut current: Option<Section> = None;
-    let mut collecting = false;
-    let rows = &lines[start..end];
-    // Inside a PUT body, treat non-command lines as content even when the model forgot `+`.
-    // Indented lines (`  * doc`, `  - item`, `  [a, b]`, `  + 1`) stay content; only real
-    // operations, `[PATH#TAG]` / tagless `[PATH]` section headers followed by an op, or
-    // unindented unified-diff markers terminate the body.
-    let is_tagless_section = |idx: usize| -> bool {
-        let raw = rows[idx];
-        if raw.starts_with([' ', '\t']) {
-            return false;
-        }
-        let t = raw.trim();
-        if !(t.starts_with('[') && t.ends_with(']') && t.len() > 2) {
-            return false;
-        }
-        rows[idx + 1..]
-            .iter()
-            .find(|l| !l.trim().is_empty())
-            .is_some_and(|next| is_op_line(next.trim()))
-    };
-    let bare_row = |idx: usize| {
-        let raw = rows[idx];
-        let t = raw.trim();
-        if t.is_empty() {
-            return false;
-        }
-        let indented = raw.starts_with([' ', '\t']);
-        if indented {
-            return true;
-        }
-        if is_body_terminator(t) || is_tagless_section(idx) {
-            return false;
-        }
-        // Only an unindented unified-diff marker ends the body; indented lines stay content.
-        !(t.starts_with('-') || t.starts_with('+') || t.starts_with("@@") || t.starts_with("***"))
-    };
-    for (offset, raw) in rows.iter().enumerate() {
-        let line_no = start + offset + 1;
-        if collecting {
-            let t = raw.trim();
-            // A blank line continues the body when more body rows follow it; otherwise it ends the body.
-            let continues = t.is_empty()
-                && rows[offset + 1..]
-                    .iter()
-                    .enumerate()
-                    .find(|(_, l)| !l.trim().is_empty())
-                    .is_some_and(|(rel, next)| next.starts_with('+') || bare_row(offset + 1 + rel));
-            let (row, bare) = match raw.strip_prefix('+') {
-                Some(text) => (Some(text), false),
-                None if bare_row(offset) => (Some(*raw), true),
-                None if continues => (Some(""), true),
-                None => (None, false),
-            };
-            if let Some(text) = row {
-                if let Some(Op {
-                    kind:
-                        OpKind::Put {
-                            src: Src::Body(body),
-                            ..
-                        },
-                    bare: count,
-                    ..
-                }) = current.as_mut().and_then(|s| s.ops.last_mut())
-                {
-                    body.push(text.to_owned());
-                    *count += usize::from(bare);
-                }
-                continue;
-            }
-            collecting = false;
-            if body_is_empty(current.as_ref()) {
-                return Err(empty_body_error(current.as_ref(), &lines));
-            }
-        }
-        let t = raw.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if t.starts_with('[') {
-            if let Some(section) = current.take() {
-                close_section(section, &mut sections)?;
-            }
-            current = Some(parse_header(t, line_no)?);
-            continue;
-        }
-        let Some(section) = current.as_mut() else {
-            return Err(format!(
-                "line {line_no}: expected a [PATH#TAG] section header before {t:?}"
-            ));
-        };
-        if let Some(rest) = t.strip_prefix("PUT ") {
-            let rest_trimmed = rest.trim();
-            let inferred_body = if !rest_trimmed.ends_with(':') && !rest_trimmed.contains('@') {
-                parse_anchor(rest_trimmed).ok().filter(|anchor| {
-                    rows[offset + 1..]
-                        .iter()
-                        .enumerate()
-                        .find(|(_, l)| !l.trim().is_empty())
-                        .is_some_and(|(rel, next)| {
-                            next.starts_with('+')
-                                || (matches!(anchor, Anchor::Range(..) | Anchor::Block(_))
-                                    && bare_row(offset + 1 + rel))
-                        })
-                })
-            } else {
-                None
-            };
-            let (kind, missing_colon) = if let Some(anchor) = inferred_body {
-                (
-                    OpKind::Put {
-                        anchor,
-                        src: Src::Body(Vec::new()),
-                    },
-                    true,
-                )
-            } else {
-                (
-                    parse_put(rest).map_err(|e| format!("line {line_no}: {e}"))?,
-                    false,
-                )
-            };
-            collecting = matches!(
-                &kind,
-                OpKind::Put {
-                    src: Src::Body(_),
-                    ..
-                }
-            );
-            section.ops.push(Op {
-                line_no,
-                kind,
-                bare: 0,
-                missing_colon,
-            });
-        } else if let Some(rest) = t.strip_prefix("CUT ") {
-            let kind = parse_cut(rest).map_err(|e| format!("line {line_no}: {e}"))?;
-            section.ops.push(Op {
-                line_no,
-                kind,
-                bare: 0,
-                missing_colon: false,
-            });
-        } else if t == "REM" {
-            if section.rem {
-                return Err(format!("line {line_no}: duplicate REM"));
-            }
-            section.rem = true;
-        } else if let Some(dest) = t.strip_prefix("MV ") {
-            let dest = unquote(dest);
-            if dest.is_empty() || section.mv.is_some() {
-                return Err(format!(
-                    "line {line_no}: MV needs exactly one destination path"
-                ));
-            }
-            section.mv = Some(dest.to_owned());
-        } else if t.starts_with('+') {
-            return Err(format!(
-                "line {line_no}: `+` row outside a `PUT ...:` body (blank lines inside a body must be a lone `+`)"
-            ));
-        } else if t.starts_with('-') || t.starts_with("@@") || t.starts_with("***") {
-            return Err(format!(
-                "line {line_no}: {t:?} looks like a unified diff; use hashline operations (PUT/CUT/REM/MV) with final-content `+` rows"
-            ));
-        } else {
-            return Err(format!(
-                "line {line_no}: unrecognized operation {t:?}; expected PUT, CUT, REM or MV. Example: `PUT 12.=12:` then `+` rows"
-            ));
-        }
-    }
-    if collecting && body_is_empty(current.as_ref()) {
-        return Err(empty_body_error(current.as_ref(), &lines));
-    }
-    if let Some(section) = current.take() {
-        close_section(section, &mut sections)?;
-    }
-    if sections.is_empty() {
-        return Err("empty patch: expected at least one [PATH#TAG] section".to_owned());
-    }
-    Ok(sections)
-}
-
-fn body_is_empty(section: Option<&Section>) -> bool {
-    matches!(
-        section.and_then(|s| s.ops.last()),
-        Some(Op { kind: OpKind::Put { src: Src::Body(body), .. }, .. }) if body.is_empty()
-    )
-}
-
-fn is_op_line(t: &str) -> bool {
-    t.starts_with("PUT ") || t.starts_with("CUT ") || t == "REM" || t.starts_with("MV ")
-}
-
-fn is_body_terminator(t: &str) -> bool {
-    if is_op_line(t) {
-        return true;
-    }
-    let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return false;
-    };
-    let Some((path, tag)) = inner.rsplit_once('#') else {
-        return false;
-    };
-    !path.is_empty()
-        && !path.starts_with('"')
-        && !path.starts_with('\'')
-        && tag.len() == 4
-        && tag.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// A `+` row holding the `[PATH#TAG]` header of a snapshot this session read, followed by an
 /// operation or ending its body, is a later section that was prefixed by mistake: its header
 /// (and `+`-prefixed operations) would be written into this file as source text, or its
@@ -1166,623 +491,6 @@ fn embedded_section_error(
     None
 }
 
-// ------------------------------------------------------------------ block heuristic
-
-const HASH_COMMENT_EXTS: &[&str] = &[
-    "py", "sh", "bash", "zsh", "rb", "toml", "yaml", "yml", "pl", "r", "mk", "cfg", "ini", "conf",
-    "ex", "exs", "nim",
-];
-const CHAR_LITERAL_EXTS: &[&str] = &[
-    "rs", "c", "h", "cc", "cpp", "hpp", "cs", "java", "go", "kt", "swift", "scala", "zig",
-];
-
-struct Scanner {
-    balance: i64,
-    in_block_comment: bool,
-    hash_comments: bool,
-    char_literals: bool,
-}
-
-impl Scanner {
-    fn new(ext: &str) -> Scanner {
-        Scanner {
-            balance: 0,
-            in_block_comment: false,
-            hash_comments: HASH_COMMENT_EXTS.contains(&ext),
-            char_literals: CHAR_LITERAL_EXTS.contains(&ext),
-        }
-    }
-
-    /// Feed one line. Returns the line with strings/comments blanked is not
-    /// needed; only the running balance and the "ends with colon" flag matter.
-    fn line(&mut self, text: &str) -> bool {
-        let cs: Vec<char> = text.chars().collect();
-        let mut i = 0;
-        let mut last_significant = None;
-        while i < cs.len() {
-            let c = cs[i];
-            let next = cs.get(i + 1).copied();
-            if self.in_block_comment {
-                if c == '*' && next == Some('/') {
-                    self.in_block_comment = false;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            match c {
-                '/' if !self.hash_comments && next == Some('/') => break,
-                '/' if !self.hash_comments && next == Some('*') => {
-                    self.in_block_comment = true;
-                    i += 2;
-                    continue;
-                }
-                '#' if self.hash_comments => break,
-                '"' | '`' => {
-                    i = skip_string(&cs, i, c);
-                    last_significant = Some(c);
-                    continue;
-                }
-                '\'' => {
-                    if self.char_literals {
-                        i = skip_char_literal(&cs, i);
-                    } else {
-                        i = skip_string(&cs, i, '\'');
-                    }
-                    last_significant = Some(c);
-                    continue;
-                }
-                '(' | '[' | '{' => self.balance += 1,
-                ')' | ']' | '}' => self.balance -= 1,
-                _ => {}
-            }
-            if !c.is_whitespace() {
-                last_significant = Some(c);
-            }
-            i += 1;
-        }
-        last_significant == Some(':')
-    }
-}
-
-fn skip_string(cs: &[char], start: usize, quote: char) -> usize {
-    let mut i = start + 1;
-    while i < cs.len() {
-        match cs[i] {
-            '\\' => i += 2,
-            c if c == quote => return i + 1,
-            _ => i += 1,
-        }
-    }
-    cs.len()
-}
-
-fn skip_char_literal(cs: &[char], start: usize) -> usize {
-    // 'x' or '\n' / '\u{..}' ; anything else (a lifetime like 'a) is one char.
-    if cs.get(start + 1) == Some(&'\\') {
-        let end = (start + 12).min(cs.len());
-        if let Some(offset) = cs
-            .get(start + 2..end)
-            .and_then(|window| window.iter().position(|&c| c == '\''))
-        {
-            return start + 2 + offset + 1;
-        }
-    } else if cs.get(start + 2) == Some(&'\'') {
-        return start + 3;
-    }
-    start + 1
-}
-
-fn indent_of(line: &str) -> usize {
-    let mut width = 0;
-    for c in line.chars() {
-        match c {
-            ' ' => width += 1,
-            '\t' => width += 4,
-            _ => break,
-        }
-    }
-    width
-}
-
-fn is_blank(line: &str) -> bool {
-    line.trim().is_empty()
-}
-
-fn is_prefix_line(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with('@') || t.starts_with("#[") || t.starts_with("#![") || t.starts_with("///")
-}
-
-fn heading_level(line: &str) -> Option<usize> {
-    let hashes = line.chars().take_while(|&c| c == '#').count();
-    if (1..=6).contains(&hashes) {
-        let rest = &line[hashes..];
-        if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
-            return Some(hashes);
-        }
-    }
-    None
-}
-
-/// Last line (1-based, inclusive) of the construct that starts on line `n`.
-pub fn block_end<S: AsRef<str>>(lines: &[S], n: usize, ext: &str) -> Result<usize, String> {
-    let len = lines.len();
-    if n == 0 || n > len {
-        return Err(format!("line {n} is outside the file ({len} lines)"));
-    }
-    let at = |i: usize| lines[i - 1].as_ref();
-    if is_blank(at(n)) {
-        return Err(format!(
-            "line {n} is blank; anchor the first line of the construct (or use an explicit range)"
-        ));
-    }
-    if matches!(ext, "md" | "markdown" | "mdx")
-        && let Some(level) = heading_level(at(n))
-    {
-        return markdown_end(lines, n, level);
-    }
-    let mut open = n;
-    while open < len && is_prefix_line(at(open)) {
-        open += 1;
-    }
-    if is_prefix_line(at(open)) {
-        return Err(format!(
-            "line {n} is a decorator/attribute with no declaration after it; use an explicit range"
-        ));
-    }
-    let mut scanner = Scanner::new(ext);
-    scanner.line(at(open));
-    let mut end;
-    if scanner.balance < 0 {
-        return Err(format!(
-            "line {n} starts with a closing delimiter; anchor the line that OPENS the block (or use an explicit range)"
-        ));
-    }
-    if scanner.balance > 0 {
-        end = scan_until_balanced(lines, &mut scanner, open, n)?;
-        if ends_with_colon_at(lines, end, ext) {
-            end = end.max(indent_end(lines, end, indent_of(at(open))));
-        }
-    } else {
-        let allman = open < len
-            && at(open + 1).trim_start().starts_with('{')
-            && indent_of(at(open + 1)) <= indent_of(at(open));
-        if allman {
-            end = scan_until_balanced(lines, &mut scanner, open + 1, n).map(|e| e.max(open + 1))?;
-        } else {
-            end = indent_end(lines, open, indent_of(at(open)));
-        }
-    }
-    if end <= n {
-        return Err(format!(
-            "line {n} is a single-line construct; use the explicit range form `{n}.={n}` instead of `{n}*`"
-        ));
-    }
-    Ok(end)
-}
-
-fn ends_with_colon_at<S: AsRef<str>>(lines: &[S], end: usize, ext: &str) -> bool {
-    let mut scanner = Scanner::new(ext);
-    scanner.line(lines[end - 1].as_ref())
-}
-
-/// Continue feeding lines from `from` (the scanner already consumed `from` or,
-/// for Allman style, will consume it now) until the balance returns to zero.
-fn scan_until_balanced<S: AsRef<str>>(
-    lines: &[S],
-    scanner: &mut Scanner,
-    from: usize,
-    anchor: usize,
-) -> Result<usize, String> {
-    let len = lines.len();
-    let mut i = from;
-    if scanner.balance == 0 {
-        // Allman: the opener line itself has not been scanned yet.
-        scanner.line(lines[i - 1].as_ref());
-        if scanner.balance <= 0 {
-            return Ok(i);
-        }
-    }
-    while i < len {
-        i += 1;
-        scanner.line(lines[i - 1].as_ref());
-        if scanner.balance < 0 {
-            return Err(format!(
-                "line {anchor}: brackets are unbalanced near line {i}; use an explicit range"
-            ));
-        }
-        if scanner.balance == 0 {
-            return Ok(i);
-        }
-    }
-    Err(format!(
-        "line {anchor}: the bracket opened there is never closed; use an explicit range"
-    ))
-}
-
-/// Last non-blank line after `open` that belongs to an indented body; `open` if none.
-fn indent_end<S: AsRef<str>>(lines: &[S], open: usize, base_indent: usize) -> usize {
-    let mut end = open;
-    for i in open + 1..=lines.len() {
-        let line = lines[i - 1].as_ref();
-        if is_blank(line) {
-            continue;
-        }
-        if indent_of(line) > base_indent {
-            end = i;
-        } else {
-            break;
-        }
-    }
-    end
-}
-
-fn markdown_end<S: AsRef<str>>(lines: &[S], n: usize, level: usize) -> Result<usize, String> {
-    let mut in_fence = false;
-    let mut end = lines.len();
-    for i in n + 1..=lines.len() {
-        let line = lines[i - 1].as_ref();
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence && heading_level(line).is_some_and(|l| l <= level) {
-            end = i - 1;
-            break;
-        }
-    }
-    while end > n && is_blank(lines[end - 1].as_ref()) {
-        end -= 1;
-    }
-    if end <= n {
-        return Err(format!(
-            "heading on line {n} has no body; use the explicit range form `{n}.={n}` instead of `{n}*`"
-        ));
-    }
-    Ok(end)
-}
-
-// ------------------------------------------------------------------ line diff
-
-/// Matched (a_index, b_index) pairs of a shortest edit script, or `None` when
-/// the scripts exceed `max_d` edits.
-fn myers(a: &[u32], b: &[u32], max_d: usize) -> Option<Vec<(usize, usize)>> {
-    let (n, m) = (a.len() as isize, b.len() as isize);
-    if n == 0 || m == 0 {
-        return Some(Vec::new());
-    }
-    let max = ((n + m) as usize).min(max_d);
-    let off = max as isize + 1;
-    let mut v = vec![0isize; 2 * max + 3];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
-    for d in 0..=max as isize {
-        trace.push(v[(off - d - 1) as usize..=(off + d + 1) as usize].to_vec());
-        let mut k = -d;
-        while k <= d {
-            let idx = (off + k) as usize;
-            let mut x = if k == -d || (k != d && v[idx - 1] < v[idx + 1]) {
-                v[idx + 1]
-            } else {
-                v[idx - 1] + 1
-            };
-            let mut y = x - k;
-            while x < n && y < m && a[x as usize] == b[y as usize] {
-                x += 1;
-                y += 1;
-            }
-            v[idx] = x;
-            if x >= n && y >= m {
-                return Some(backtrack(&trace, n, m, d));
-            }
-            k += 2;
-        }
-    }
-    None
-}
-
-fn backtrack(trace: &[Vec<isize>], n: isize, m: isize, last_d: isize) -> Vec<(usize, usize)> {
-    let (mut x, mut y) = (n, m);
-    let mut pairs = Vec::new();
-    for d in (0..=last_d).rev() {
-        let w = &trace[d as usize];
-        let get = |k: isize| w[(k + d + 1) as usize];
-        let k = x - y;
-        let prev_k = if k == -d || (k != d && get(k - 1) < get(k + 1)) {
-            k + 1
-        } else {
-            k - 1
-        };
-        let prev_x = get(prev_k);
-        let prev_y = prev_x - prev_k;
-        while x > prev_x && y > prev_y {
-            x -= 1;
-            y -= 1;
-            pairs.push((x as usize, y as usize));
-        }
-        if d > 0 {
-            x = prev_x;
-            y = prev_y;
-        }
-    }
-    pairs.reverse();
-    pairs
-}
-
-fn intern_line<'a>(ids: &mut HashMap<&'a str, u32>, text: &'a str) -> u32 {
-    let next = ids.len() as u32;
-    *ids.entry(text).or_insert(next)
-}
-
-/// For every line of `before`, the 0-based index of the identical line of `after` it maps to.
-/// `None` overall when the change is too large to map safely.
-pub(crate) fn unchanged_line_map(before: &str, after: &str) -> Option<Vec<Option<usize>>> {
-    let old: Vec<String> = split_lines(before).into_iter().map(str::to_owned).collect();
-    let new: Vec<String> = split_lines(after).into_iter().map(str::to_owned).collect();
-    line_map(&old, &new)
-}
-
-/// For every base line, the index of the identical current line it maps to.
-/// `None` means the unmatched middle is too different to map safely.
-fn line_map(base: &[String], cur: &[String]) -> Option<Vec<Option<usize>>> {
-    // Large files remain recoverable when the changed middle is small: common prefix/suffix
-    // detection is linear and Myers sees only the unmatched region below.
-    let mut prefix = 0;
-    while prefix < base.len() && prefix < cur.len() && base[prefix] == cur[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < base.len() - prefix
-        && suffix < cur.len() - prefix
-        && base[base.len() - 1 - suffix] == cur[cur.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let mut map = vec![None; base.len()];
-    for (i, slot) in map.iter_mut().enumerate().take(prefix) {
-        *slot = Some(i);
-    }
-    for s in 0..suffix {
-        map[base.len() - 1 - s] = Some(cur.len() - 1 - s);
-    }
-    let (bm, cm) = (
-        &base[prefix..base.len() - suffix],
-        &cur[prefix..cur.len() - suffix],
-    );
-    let mut ids: HashMap<&str, u32> = HashMap::new();
-    let a: Vec<u32> = bm.iter().map(|t| intern_line(&mut ids, t)).collect();
-    let b: Vec<u32> = cm.iter().map(|t| intern_line(&mut ids, t)).collect();
-    if a.len() + b.len() > MAX_DIFF_LINES {
-        return None;
-    }
-    for (ai, bi) in myers(&a, &b, MAX_DIFF_D)? {
-        map[prefix + ai] = Some(prefix + bi);
-    }
-    Some(map)
-}
-
-/// Changed regions as half-open 0-based `(base_start, base_end, cur_start, cur_end)`.
-fn hunks(map: &[Option<usize>], cur_len: usize) -> Vec<(usize, usize, usize, usize)> {
-    let mut out = Vec::new();
-    let (mut prev_b, mut prev_c) = (0usize, 0usize); // next unmatched positions
-    for (bi, slot) in map.iter().enumerate() {
-        if let Some(ci) = *slot {
-            if bi > prev_b || ci > prev_c {
-                out.push((prev_b, bi, prev_c, ci));
-            }
-            prev_b = bi + 1;
-            prev_c = ci + 1;
-        }
-    }
-    if map.len() > prev_b || cur_len > prev_c {
-        out.push((prev_b, map.len(), prev_c, cur_len));
-    }
-    out
-}
-
-// ------------------------------------------------------------------ edits
-
-#[derive(Debug, Clone)]
-struct Edit {
-    /// Replace: first line (1-based). Insert: gap (after line `lo`, 0 = head).
-    lo: usize,
-    /// Replace: last line (inclusive). Insert: unused.
-    hi: usize,
-    insert: bool,
-    lines: Vec<String>,
-}
-
-/// Translate base-snapshot coordinates onto the current file, or return the
-/// base ranges (1-based inclusive) that changed under an anchor.
-fn translate(
-    edits: &mut [Edit],
-    map: &[Option<usize>],
-    cur_len: usize,
-) -> Result<(), Vec<(usize, usize)>> {
-    let base_len = map.len();
-    let mut blocked = Vec::new();
-    for edit in edits.iter_mut() {
-        if edit.insert {
-            let g = edit.lo;
-            let ok = if base_len == 0 {
-                cur_len == 0
-            } else if g == 0 {
-                map[0] == Some(0)
-            } else if g == base_len {
-                cur_len > 0 && map[base_len - 1] == Some(cur_len - 1)
-            } else {
-                matches!((map[g - 1], map[g]), (Some(x), Some(y)) if y == x + 1)
-            };
-            if ok {
-                edit.lo = if g == 0 {
-                    0
-                } else {
-                    map[g - 1].map_or(0, |x| x + 1)
-                };
-            } else {
-                blocked.push((g.max(1), (g + 1).min(base_len.max(1))));
-            }
-        } else {
-            let (a, b) = (edit.lo, edit.hi);
-            let contiguous = (a..=b).all(|i| map[i - 1].is_some())
-                && (a..b).all(|i| map[i] == map[i - 1].map(|x| x + 1));
-            match (contiguous, map[a - 1], map[b - 1]) {
-                (true, Some(x), Some(y)) => {
-                    edit.lo = x + 1;
-                    edit.hi = y + 1;
-                }
-                _ => blocked.push((a, b)),
-            }
-        }
-    }
-    if blocked.is_empty() {
-        Ok(())
-    } else {
-        Err(blocked)
-    }
-}
-
-fn check_overlap(edits: &[Edit]) -> Result<(), String> {
-    let mut replaces: Vec<&Edit> = edits.iter().filter(|e| !e.insert).collect();
-    replaces.sort_by_key(|e| e.lo);
-    for pair in replaces.windows(2) {
-        if pair[1].lo <= pair[0].hi {
-            return Err(format!(
-                "overlapping edits: lines {}-{} and {}-{} intersect; combine them into one operation",
-                pair[0].lo, pair[0].hi, pair[1].lo, pair[1].hi
-            ));
-        }
-    }
-    for insert in edits.iter().filter(|e| e.insert) {
-        let g = insert.lo;
-        // The gap after line g lies strictly inside a replaced range a..=b when a <= g < b.
-        let idx = replaces.partition_point(|r| r.lo <= g);
-        if idx > 0 && replaces[idx - 1].hi > g {
-            return Err(format!(
-                "an insertion after line {g} falls inside the replaced lines {}-{}; put it before or after that range",
-                replaces[idx - 1].lo,
-                replaces[idx - 1].hi
-            ));
-        }
-    }
-    Ok(())
-}
-
-struct Applied {
-    lines: Vec<String>,
-    seen: Vec<bool>,
-    /// Changed regions in new numbering: `(first, last)`; `last == first - 1` for a pure deletion.
-    regions: Vec<(usize, usize)>,
-    added: usize,
-    removed: usize,
-}
-
-fn apply_edits(cur: &[String], cur_seen: &[bool], edits: &[Edit]) -> Applied {
-    let mut inserts: BTreeMap<usize, Vec<&Edit>> = BTreeMap::new();
-    let mut replaces: BTreeMap<usize, &Edit> = BTreeMap::new();
-    for edit in edits {
-        if edit.insert {
-            inserts.entry(edit.lo).or_default().push(edit);
-        } else {
-            replaces.insert(edit.lo, edit);
-        }
-    }
-    let mut out = Applied {
-        lines: Vec::new(),
-        seen: Vec::new(),
-        regions: Vec::new(),
-        added: 0,
-        removed: 0,
-    };
-    let emit = |out: &mut Applied, body: &[String]| {
-        let first = out.lines.len() + 1;
-        out.lines.extend(body.iter().cloned());
-        out.seen.extend(std::iter::repeat_n(true, body.len()));
-        out.added += body.len();
-        out.regions.push((first, first + body.len() - 1));
-    };
-    let mut i = 1;
-    loop {
-        if let Some(list) = inserts.get(&(i - 1)) {
-            for edit in list {
-                emit(&mut out, &edit.lines);
-            }
-        }
-        if i > cur.len() {
-            break;
-        }
-        if let Some(edit) = replaces.get(&i) {
-            out.removed += edit.hi - edit.lo + 1;
-            emit(&mut out, &edit.lines);
-            i = edit.hi + 1;
-        } else {
-            out.lines.push(cur[i - 1].clone());
-            out.seen.push(cur_seen[i - 1]);
-            i += 1;
-        }
-    }
-    out
-}
-
-// ------------------------------------------------------------------ preview
-
-fn preview_rows<S: AsRef<str>>(
-    lines: &[S],
-    regions: &[(usize, usize)],
-    context: usize,
-    max_rows: usize,
-) -> (String, Vec<(usize, usize)>) {
-    let len = lines.len();
-    let mut wanted: Vec<(usize, usize)> = Vec::new();
-    for &(first, last) in regions {
-        if len == 0 {
-            continue;
-        }
-        let lo = first.saturating_sub(context).max(1);
-        let hi = (last + context).min(len);
-        if lo > hi {
-            continue;
-        }
-        match wanted.last_mut() {
-            Some(prev) if lo <= prev.1 + 1 => prev.1 = prev.1.max(hi),
-            _ => wanted.push((lo, hi)),
-        }
-    }
-    let mut text = String::new();
-    let mut rows = 0;
-    let mut shown = Vec::new();
-    let mut omitted = 0;
-    for (index, &(lo, hi)) in wanted.iter().enumerate() {
-        if rows >= max_rows {
-            omitted += hi - lo + 1;
-            continue;
-        }
-        if index > 0 {
-            text.push_str("…\n");
-        }
-        let take_hi = hi.min(lo + (max_rows - rows) - 1);
-        for n in lo..=take_hi {
-            let (shown_text, cut) = truncate_chars(lines[n - 1].as_ref(), PREVIEW_LINE_CAP);
-            text.push_str(&format!(
-                "{n}:{shown_text}{}\n",
-                if cut { " …[line truncated]" } else { "" }
-            ));
-            if !cut {
-                shown.push((n, n));
-            }
-        }
-        rows += take_hi - lo + 1;
-        omitted += hi - take_hi;
-    }
-    if omitted > 0 {
-        text.push_str(&format!(
-            "[preview truncated; {omitted} more changed/context lines not shown]\n"
-        ));
-    }
-    (text, shown)
-}
-
 // ------------------------------------------------------------------ orchestration
 
 struct Job {
@@ -1812,6 +520,27 @@ struct Job {
     rem: bool,
     mv: Option<(PathBuf, String)>,
     warnings: Vec<String>,
+}
+
+impl AnchorTarget for Job {
+    fn line_count(&self) -> usize {
+        self.base.len()
+    }
+    fn label(&self) -> String {
+        format!("{}#{}", self.rel, self.tag)
+    }
+    fn block_end(&self, line: usize) -> Result<usize, String> {
+        Job::block_end(self, line)
+    }
+    fn check_seen(&mut self, a: usize, b: usize) -> Result<(), String> {
+        Job::check_seen(self, a, b)
+    }
+    fn check_gap(&mut self, line: usize, neighbour: Option<usize>) -> Result<(), String> {
+        Job::check_gap(self, line, neighbour)
+    }
+    fn warn(&mut self, warning: String) {
+        self.warnings.push(warning);
+    }
 }
 
 impl Job {
@@ -1953,7 +682,7 @@ fn load_job(
         None if !ws.edit_settings.enforce_seen_lines && cur_tag == tag => &fallback,
         None if cur_tag == tag => {
             unread_error = Some(format!(
-                "{rel}#{tag}: no read of this file is recorded; read the affected lines with a targeted read such as `{rel}:START-END` first, then retry the edit with the fresh [path#TAG] header that read returns"
+                "{rel}#{tag}: no read of this file is recorded; use `{rel}:START-END` for affected lines, then retry the edit with the fresh [path#TAG] header that read returns"
             ));
             &fallback
         }
@@ -2021,108 +750,6 @@ fn load_job(
     })
 }
 
-#[derive(Default)]
-struct Registers {
-    anon: Option<Vec<String>>,
-    named: HashMap<String, Vec<String>>,
-    /// (name, content, job index) in authored order; published once the job's write lands.
-    pending: Vec<(String, Vec<String>, usize)>,
-}
-
-impl Registers {
-    fn get(&self, name: &Option<String>) -> Result<Vec<String>, String> {
-        match name {
-            Some(n) => self.named.get(n).cloned().ok_or_else(|| {
-                let mut known: Vec<&String> = self.named.keys().collect();
-                known.sort();
-                format!("unknown register @{n}; it must be filled by an earlier `CUT ... @{n}` (known: {known:?})")
-            }),
-            None => self
-                .anon
-                .clone()
-                .ok_or_else(|| "the anonymous register is empty; run a `CUT` without @name earlier in this call".to_owned()),
-        }
-    }
-}
-
-enum Resolved {
-    Replace(usize, usize),
-    Insert(usize),
-}
-
-fn resolve_anchor(job: &mut Job, anchor: &Anchor) -> Result<Resolved, String> {
-    let len = job.base.len();
-    let out_of_range = |job: &Job, n: usize| {
-        format!(
-            "{}#{}: line {n} is beyond the end of the file ({len} lines)",
-            job.rel, job.tag
-        )
-    };
-    Ok(match *anchor {
-        Anchor::Range(a, b) => {
-            if b > len {
-                return Err(out_of_range(job, b));
-            }
-            job.check_seen(a, b)?;
-            Resolved::Replace(a, b)
-        }
-        Anchor::Block(n) => {
-            if n > len {
-                return Err(out_of_range(job, n));
-            }
-            let end = job
-                .block_end(n)
-                .map_err(|e| format!("{}#{}: {e}", job.rel, job.tag))?;
-            job.check_seen(n, end)?;
-            Resolved::Replace(n, end)
-        }
-        Anchor::Before(n) => {
-            if len == 0 {
-                if n != 1 {
-                    return Err(out_of_range(job, n));
-                }
-                return Ok(Resolved::Insert(0));
-            }
-            if n > len {
-                return Err(out_of_range(job, n));
-            }
-            let neighbour = (n > 1).then(|| n - 1);
-            job.check_gap(n, neighbour)?;
-            Resolved::Insert(n - 1)
-        }
-        Anchor::After(n) => {
-            if n > len {
-                return Err(out_of_range(job, n));
-            }
-            job.check_gap(n, (n < len).then_some(n + 1))?;
-            Resolved::Insert(n)
-        }
-        Anchor::AfterBlock(n) => {
-            if n > len {
-                return Err(out_of_range(job, n));
-            }
-            match job.block_end(n) {
-                Ok(end) => {
-                    job.check_seen(n, end)?;
-                    Resolved::Insert(end)
-                }
-                Err(reason) => {
-                    job.warnings.push(format!("`>{n}*` did not resolve to a block ({reason}); inserting after line {n} only"));
-                    job.check_seen(n, n)?;
-                    Resolved::Insert(n)
-                }
-            }
-        }
-        Anchor::Tail => {
-            // An EOF anchor refers to the final row, not just to the snapshot tag.
-            if len > 0 {
-                job.check_seen(len, len)?;
-            }
-            Resolved::Insert(len)
-        }
-    })
-}
-
 struct Prepared {
     abs: PathBuf,
     original: super::edit_transaction::Original,
@@ -2142,56 +769,6 @@ struct Prepared {
     /// Lines a replace removed that its new text does not contain; see [`dropped_report`].
     dropped: String,
     warnings: Vec<String>,
-}
-
-/// Most rows the `removed` report lists, and the longest line it shows.
-const DROPPED_MAX_ROWS: usize = 12;
-const DROPPED_LINE_CAP: usize = 160;
-
-/// Tell the model which existing lines its replacements deleted. `PUT N.=M` replaces N through M
-/// inclusive, and an off-by-one silently destroys a neighbouring line; seeing the loss in the very
-/// result of the edit lets the model repair it in one step instead of discovering it at the next build.
-/// Lines whose text survives in the replacement (moved or re-indented) are not reported. A rewrite
-/// of three or more lines that keeps none of them is deliberate, so it is not reported either: the
-/// report is for short ranges (an insert written as a replace) and partial overlaps (an edge line
-/// lost while its neighbours were kept).
-fn dropped_report(cur: &[String], edits: &[Edit]) -> String {
-    let mut rows: Vec<String> = Vec::new();
-    let mut total = 0;
-    for edit in edits.iter().filter(|e| !e.insert) {
-        let hi = edit.hi.min(cur.len());
-        let range = edit.lo..=hi;
-        let survives = |old: &String| {
-            old.trim().is_empty() || edit.lines.iter().any(|new| new.trim() == old.trim())
-        };
-        let kept = range.clone().filter(|&n| survives(&cur[n - 1])).count();
-        let short = (hi + 1).saturating_sub(edit.lo) <= 2;
-        if kept == 0 && !short {
-            continue;
-        }
-        for n in range {
-            let old = &cur[n - 1];
-            if survives(old) {
-                continue;
-            }
-            total += 1;
-            if rows.len() < DROPPED_MAX_ROWS {
-                let (shown, cut) = truncate_chars(old, DROPPED_LINE_CAP);
-                rows.push(format!("  {n}: {shown}{}\n", if cut { " …" } else { "" }));
-            }
-        }
-    }
-    if rows.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from(
-        "removed lines not in your new text (old numbering; `PUT N.=M` is inclusive, use `PUT >N:` to only add):\n",
-    );
-    rows.iter().for_each(|row| out.push_str(row));
-    if total > rows.len() {
-        out.push_str(&format!("  …and {} more\n", total - rows.len()));
-    }
-    out
 }
 
 fn mismatch_error(
@@ -2280,7 +857,12 @@ fn show_unseen(job: &mut Job, store: &mut EditStore, error: String) -> String {
         return error;
     };
     if job.stale {
-        return error;
+        return format!(
+            "{}#{}: unread anchors refer to a stale snapshot. {}",
+            job.rel,
+            job.tag,
+            reread_hint(job)
+        );
     }
     let (rows, shown) = preview_rows(&job.cur, &ranges, 0, MISMATCH_MAX_ROWS);
     store.record_version(&job.abs, &job.cur_lf, raw_revision, &shown);
@@ -2307,13 +889,7 @@ fn show_unseen(job: &mut Job, store: &mut EditStore, error: String) -> String {
             tag = job.tag
         )
     } else {
-        // Read selectors use comma-separated ranges without spaces. A bare line number
-        // selects through EOF, so use an explicit end even for singletons.
-        let selector = remaining
-            .iter()
-            .map(|&(a, b)| format!("{a}-{b}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let selector = read_selector(&remaining);
         format!(
             "Only complete lines shown below now count as read. Before retrying, read the remaining affected ranges: `{rel}:{selector}` (ranges use snapshot numbering).",
             rel = job.rel
@@ -2331,18 +907,23 @@ fn show_unseen(job: &mut Job, store: &mut EditStore, error: String) -> String {
 fn reread_hint(job: &Job) -> String {
     let fresh = tag_of(&job.cur_lf);
     let lines = job.cur.len().max(1);
-    let (lo, hi) = if lines > 200 && !job.required.is_empty() {
-        let min_line = job.required.iter().map(|&(a, _)| a).min().unwrap_or(1);
-        let max_line = job.required.iter().map(|&(_, b)| b).max().unwrap_or(lines);
-        (
-            min_line.saturating_sub(20).max(1),
-            max_line.saturating_add(20).min(lines),
-        )
+    let selector = if lines > 200 && !job.required.is_empty() {
+        let windows: Vec<_> = job
+            .required
+            .iter()
+            .map(|&(a, b)| {
+                (
+                    a.min(lines).saturating_sub(20).max(1),
+                    b.saturating_add(20).min(lines),
+                )
+            })
+            .collect();
+        read_selector(&windows)
     } else {
-        (1, lines)
+        format!("1-{lines}")
     };
     format!(
-        "Current content is [{rel}#{fresh}] ({lines} lines): read `{rel}:{lo}-{hi}` and then retry against [{rel}#{fresh}].",
+        "Current content is [{rel}#{fresh}] ({lines} lines): read `{rel}:{selector}` and then retry against [{rel}#{fresh}].",
         rel = job.rel,
     )
 }
@@ -2494,19 +1075,6 @@ fn finalize(job: &mut Job, store: &mut EditStore) -> Result<Prepared, String> {
     })
 }
 
-pub(crate) fn targets(input: &str) -> Result<Vec<String>, String> {
-    let mut paths = Vec::new();
-    for section in parse_patch(input)? {
-        paths.push(section.path);
-        if let Some(dest) = section.mv {
-            paths.push(dest);
-        }
-    }
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
-}
-/// Apply a hashline patch. `Ok` text is the tool result; `Err` is an error the
 /// model can act on. Nothing is written unless the whole patch validated.
 #[cfg(test)]
 pub(crate) fn edit(ws: &Workspace, input: &str) -> Result<String, String> {
@@ -2569,8 +1137,12 @@ pub(crate) fn edit_output_with(
         named: store.named.clone(),
         ..Registers::default()
     };
+    // Only publish names cut by this patch: the store lock is released before approval.
+    let mut pending = HashSet::new();
     let mut jobs: Vec<Job> = Vec::new();
     let mut section_jobs = Vec::with_capacity(resolved.len());
+    let mut errors = Vec::new();
+    let mut failed_paths = HashSet::new();
     for (abs, sec) in &resolved {
         let ji = match jobs.iter().position(|j| j.abs == *abs) {
             Some(i) => {
@@ -2585,20 +1157,31 @@ pub(crate) fn edit_output_with(
                 i
             }
             None => {
+                if failed_paths.contains(abs) {
+                    continue;
+                }
                 let anchors = block_anchors.get(abs).map_or(&[][..], Vec::as_slice);
-                jobs.push(load_job(ws, &store, sec, abs.clone(), anchors)?);
+                match load_job(ws, &store, sec, abs.clone(), anchors) {
+                    Ok(job) => jobs.push(job),
+                    Err(error) => {
+                        // An unknown tag must not hide unread anchors in other files.
+                        failed_paths.insert(abs);
+                        errors.push(error);
+                        continue;
+                    }
+                }
                 jobs.len() - 1
             }
         };
         jobs[ji].enforce_seen |= sec.tag.is_empty();
-        section_jobs.push(ji);
+        section_jobs.push((ji, *sec));
     }
 
     // Validate every anchor before resolving registers or staging edits. Otherwise each retry
     // reveals just the next unread range (and a CUT can hide later blockers behind a register).
     let mut failures: Vec<Vec<String>> = vec![Vec::new(); jobs.len()];
     let mut unseen_failures: Vec<Option<String>> = vec![None; jobs.len()];
-    for ((_, sec), &ji) in resolved.iter().zip(&section_jobs) {
+    for &(ji, sec) in &section_jobs {
         let job = &mut jobs[ji];
         for op in &sec.ops {
             let anchor = match &op.kind {
@@ -2622,14 +1205,16 @@ pub(crate) fn edit_output_with(
         }
         job.warnings.clear(); // Actual execution emits fallback warnings once.
     }
-    if failures.iter().any(|errors| !errors.is_empty())
+    if !errors.is_empty()
+        || failures.iter().any(|errors| !errors.is_empty())
         || unseen_failures.iter().any(Option::is_some)
         || jobs.iter().any(|job| job.unread_error.is_some())
     {
-        let mut errors = Vec::new();
         // Mixed invalid/stale anchors must not become retry-ready merely because a preview
         // happened to reveal another operation's unread rows.
-        let witness_only = failures.iter().all(Vec::is_empty) && jobs.iter().all(|job| !job.stale);
+        let witness_only = errors.is_empty()
+            && failures.iter().all(Vec::is_empty)
+            && jobs.iter().all(|job| !job.stale);
         if witness_only {
             for job in &jobs {
                 // An anchor-free MV still requires a current native source snapshot. Empty
@@ -2645,7 +1230,11 @@ pub(crate) fn edit_output_with(
         for ((job, failures), unseen_failure) in jobs.iter_mut().zip(failures).zip(unseen_failures)
         {
             errors.extend(failures);
-            if let Some(error) = job.unread_error.take() {
+            if let Some(mut error) = job.unread_error.take() {
+                let selector = read_selector(&job.required);
+                if !selector.is_empty() {
+                    error.push_str(&format!(". Read `{}:{selector}`.", job.rel));
+                }
                 errors.push(error);
             } else if let Some(error) = unseen_failure {
                 errors.push(show_unseen(job, &mut store, error));
@@ -2664,7 +1253,7 @@ pub(crate) fn edit_output_with(
             _ => None,
         })
         .collect();
-    for ((_, sec), &ji) in resolved.iter().zip(&section_jobs) {
+    for &(ji, sec) in &section_jobs {
         if sec.tag.is_empty() {
             let job = &mut jobs[ji];
             job.warnings.push(format!(
@@ -2697,8 +1286,7 @@ pub(crate) fn edit_output_with(
                     let lines = match src {
                         Src::Body(body) => body.clone(),
                         Src::Register(Some(n))
-                            if batch_cuts.contains(n)
-                                && !regs.pending.iter().any(|(cut, ..)| cut == n) =>
+                            if batch_cuts.contains(n) && !pending.contains(n) =>
                         {
                             return Err(located(format!(
                                 "`PUT @{n}` comes before the `CUT ... @{n}` that fills it in this call; put the CUT section first"
@@ -2743,8 +1331,8 @@ pub(crate) fn edit_output_with(
                     let captured: Vec<String> = job.base[a - 1..b].to_vec();
                     match name {
                         Some(n) => {
-                            regs.named.insert(n.clone(), captured.clone());
-                            regs.pending.push((n.clone(), captured, ji));
+                            regs.named.insert(n.clone(), captured);
+                            pending.insert(n);
                         }
                         None => regs.anon = Some(captured),
                     }
@@ -2793,22 +1381,19 @@ pub(crate) fn edit_output_with(
         ));
     }
     if !multi && !noops.is_empty() {
-        let exact = resolved
-            .iter()
-            .zip(&section_jobs)
-            .all(|((_, section), &ji)| {
-                let job = &jobs[ji];
-                !job.stale
-                    && job.enforce_seen
-                    && !section.ops.is_empty()
-                    && section.ops.iter().all(|op| match &op.kind {
-                        OpKind::Put {
-                            anchor: Anchor::Range(a, b),
-                            src: Src::Body(body),
-                        } => job.base.get(a - 1..*b) == Some(body.as_slice()),
-                        _ => false,
-                    })
-            });
+        let exact = section_jobs.iter().all(|&(ji, section)| {
+            let job = &jobs[ji];
+            !job.stale
+                && job.enforce_seen
+                && !section.ops.is_empty()
+                && section.ops.iter().all(|op| match &op.kind {
+                    OpKind::Put {
+                        anchor: Anchor::Range(a, b),
+                        src: Src::Body(body),
+                    } => job.base.get(a - 1..*b) == Some(body.as_slice()),
+                    _ => false,
+                })
+        });
         if !exact {
             return Err("unchanged edit is not an exact witnessed desired-state replacement; nothing was written".into());
         }
@@ -2973,8 +1558,10 @@ pub(crate) fn edit_output_with(
                 }
             }
         }
-        for (name, lines, _) in regs.pending {
-            store.named.insert(name, lines);
+        for name in pending {
+            if let Some((key, lines)) = regs.named.remove_entry(name) {
+                store.named.insert(key, lines);
+            }
         }
         drop(store);
         for record in records {
@@ -2998,9 +1585,13 @@ pub(crate) fn edit_output_with(
     for p in &prepared {
         warnings.extend(p.warnings.iter().map(|w| format!("{}: {w}", p.rel)));
     }
+    let append_current_hint = commit && prepared.iter().any(|p| !p.rem && !p.carrier_changed);
     for text in [&mut out, &mut model] {
         if !commit {
             text.insert_str(0, "Preview only; no files modified.\n");
+        }
+        if append_current_hint {
+            text.push_str("\nFile state is current in your context; no need to read it back.");
         }
         if !warnings.is_empty() {
             text.push_str("\nWarnings:\n");

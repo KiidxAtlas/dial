@@ -9,7 +9,7 @@ publish = false
 # The stdio client shares the protocol vocabulary, not the engine implementation.
 [dependencies]
 dial-protocol.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 thiserror.workspace = true
 
 [dev-dependencies]

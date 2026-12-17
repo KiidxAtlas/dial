@@ -16,6 +16,7 @@ mod anthropic_cache;
 pub mod anthropic_oauth;
 pub mod apple;
 pub mod auth;
+pub mod auth_service;
 mod aws_credentials;
 mod azure;
 pub mod batch;
@@ -84,6 +85,7 @@ pub mod usage_report;
 mod vertex;
 mod vertex_adc;
 pub mod wire;
+pub mod wire_exchange;
 mod ws_proxy;
 mod ws_setup;
 pub(crate) use cancel::Patience;
@@ -131,7 +133,8 @@ pub(crate) fn test_origin_matches(slot: &'static FirstPartySlot, url: &str) -> b
 }
 
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Map, Value, json};
+use dial_tool_calls::normalize_arguments;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fmt;
 use std::io::Read;
@@ -308,19 +311,8 @@ pub fn input_bytes(request: &Chat) -> Result<usize> {
     Ok(counter.0)
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolCall {
-    pub id: String,
-    /// Empty when the server omitted the function name.
-    pub name: String,
-    /// A JSON object when well formed. When `malformed_arguments` is set: the raw argument text as
-    /// a `Value::String` if the provider sent text that does not parse to an object (kept so the
-    /// refusal can quote it), otherwise `Value::Null`. Replay always sends malformed calls as `{}`.
-    pub arguments: Value,
-    /// The model produced arguments that are not a JSON object. The engine
-    /// should report this back to the model instead of aborting.
-    pub malformed_arguments: bool,
-}
+/// One tool call, owned by the standalone `dial-tool-calls` crate.
+pub use dial_tool_calls::ToolCall;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reply {
@@ -867,21 +859,9 @@ fn chat_at_controlled(
     } = endpoint;
     let (body, dialect) = profiled_chat_body(url, model_label, req, timeout_secs, false, profile)?;
     let mut response = send_with_headers(url, auth, &body, timeout_secs, None, interrupt, headers)?;
-    let status = response.status().as_u16();
-    let retry_after = retry::server_delay(response.headers());
-    let success = (200..300).contains(&status);
-    let bytes = read_bounded(
-        response.body_mut().as_reader(),
-        if success {
-            MAX_RESPONSE_BYTES
-        } else {
-            ERROR_EXCERPT_BYTES
-        },
-    )
-    .context("reading chat response")?;
-    if !success {
-        return Err(http_error(status, &bytes, auth, retry_after));
-    }
+    check_http_status(&mut response, auth, Some("reading chat response"))?;
+    let bytes = read_bounded(response.body_mut().as_reader(), MAX_RESPONSE_BYTES)
+        .context("reading chat response")?;
     ensure!(
         !bytes.truncated,
         "chat response exceeds {MAX_RESPONSE_BYTES} bytes"
@@ -958,13 +938,7 @@ fn chat_stream_at_controlled(
         interrupt,
         headers,
     )?;
-    let status = response.status().as_u16();
-    let retry_after = retry::server_delay(response.headers());
-    if !(200..300).contains(&status) {
-        let bytes = read_bounded(response.body_mut().as_reader(), ERROR_EXCERPT_BYTES)
-            .context("reading chat response")?;
-        return Err(http_error(status, &bytes, auth, retry_after));
-    }
+    check_http_status(&mut response, auth, Some("reading chat response"))?;
     let is_sse = response
         .headers()
         .get("content-type")
@@ -1115,7 +1089,7 @@ fn profiled_chat_body(
             if p.force_tool_choice_none {
                 body["tools"] = json!([]);
             }
-            dialect.project(&mut body)?;
+            tool_dialect::project(dialect, &mut body)?;
         }
         if p.thinking_tool_calls {
             ensure!(
@@ -1171,7 +1145,7 @@ fn finish_chat_tools(
             "server returned a native tool call despite an empty native tool offer; reset Tool call format to use native calls"
         );
         if !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none) {
-            dialect.lift(reply, &req.tools);
+            tool_dialect::lift(dialect, reply, &req.tools);
         }
     } else if !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none) {
         if thinking_tool_offer(req, url, profile)
@@ -1532,6 +1506,43 @@ fn response_error(error: anyhow::Error, auth: Option<&str>) -> anyhow::Error {
     }
 }
 
+/// Leave successful bodies untouched for streaming or the caller's own response limit.
+fn check_http_status(
+    response: &mut ureq::http::Response<ureq::Body>,
+    auth: Option<&str>,
+    read_context: Option<&'static str>,
+) -> Result<()> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let hints = retry::server_delay(response.headers());
+    let bytes = read_bounded(response.body_mut().as_reader(), ERROR_EXCERPT_BYTES);
+    let bytes = match read_context {
+        Some(context) => bytes.context(context)?,
+        None => bytes?,
+    };
+    Err(http_error(status.as_u16(), &bytes, auth, hints))
+}
+
+/// Native streams prioritize cancellation over a failed read and redact transport details.
+fn stream_error_excerpt(
+    response: &mut ureq::http::Response<ureq::Body>,
+    auth: Option<&str>,
+    interrupt: &AtomicBool,
+) -> Result<(Bounded, retry::ServerHints)> {
+    let hints = retry::server_delay(response.headers());
+    let bytes =
+        read_bounded(response.body_mut().as_reader(), ERROR_EXCERPT_BYTES).map_err(|error| {
+            if interrupt.load(std::sync::atomic::Ordering::SeqCst) {
+                Interrupted.into()
+            } else {
+                response_error(error, auth)
+            }
+        })?;
+    Ok((bytes, hints))
+}
+
 fn http_error(
     status: u16,
     body: &Bounded,
@@ -1581,11 +1592,7 @@ fn http_error(
         None => redact(&self::excerpt(&body.data, body.truncated), auth),
     };
     if excerpt.len() > DISPLAY_EXCERPT_BYTES {
-        let mut end = DISPLAY_EXCERPT_BYTES;
-        while !excerpt.is_char_boundary(end) {
-            end -= 1;
-        }
-        excerpt.truncate(end);
+        excerpt.truncate(excerpt.floor_char_boundary(DISPLAY_EXCERPT_BYTES));
         excerpt.push('…');
     }
     // Some providers (Anthropic 429s) send only "Error"; the error type is then the only signal.
@@ -1846,24 +1853,6 @@ fn parse_tool_calls(calls: &[Value]) -> Result<Vec<ToolCall>> {
         });
     }
     Ok(parsed)
-}
-
-/// Tool-call arguments as a JSON object, plus whether they were unusable.
-/// Servers send an object, a JSON string holding one, or nothing (no
-/// parameters); anything else is malformed.
-fn normalize_arguments(raw: Option<&Value>) -> (Value, bool) {
-    match raw {
-        None | Some(Value::Null) => (Value::Object(Map::new()), false),
-        Some(Value::Object(object)) => (Value::Object(object.clone()), false),
-        Some(Value::String(text)) if text.trim().is_empty() => (Value::Object(Map::new()), false),
-        // Strict JSON first (the common case), then the repairs in `json_repair`. What still fails is cut-off or
-        // not an object at all, and is reported as malformed rather than guessed.
-        Some(Value::String(text)) => match json_repair::parse_arguments(text) {
-            Some(value) => (value, false),
-            None => (Value::String(text.clone()), true),
-        },
-        Some(_) => (Value::Null, true),
-    }
 }
 
 /// The assistant turn to append to the history before the tool results.

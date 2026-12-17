@@ -31,19 +31,21 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # Local workspace dependency on the versioned `dial rpc` client (single lockfile, atomic updates).
 dial-client.workspace = true
+dial-core.workspace = true
 dial-desktop-companion.workspace = true
 tauri = { version = "2", features = ["unstable", "devtools", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut.workspace = true
 serde = { workspace = true, features = ["rc"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 rand.workspace = true
 tempfile.workspace = true
 png.workspace = true
 sha2.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rustls.workspace = true
-zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+zip.workspace = true
 base64.workspace = true
 portable-pty = "0.9"
 serialport = { version = "4.8", default-features = false }

@@ -1,5 +1,5 @@
 use super::*;
-use dial_core::credentials::env_secrets;
+use crate::patterns::env_secrets;
 
 fn redact(text: &str) -> (String, usize) {
     let (replaced, count) = redact_with(text, &[]);
@@ -73,4 +73,13 @@ fn json_values_are_walked_and_counted() {
     assert_eq!(redact_value(&mut value), 2);
     assert!(!value.to_string().contains(&gh));
     assert_eq!(value["n"], 3);
+}
+
+#[test]
+fn explicit_secrets_are_replaced_and_clean_text_stays_borrowed() {
+    let secrets = vec!["hunter2-correct-horse".to_owned()];
+    let (out, count) = redact_with_secrets("pw=hunter2-correct-horse", &secrets);
+    assert_eq!((out.as_ref(), count), ("pw=[REDACTED:EnvSecret]", 1));
+    let (out, count) = redact_with_secrets("nothing here", &secrets);
+    assert!(matches!(out, Cow::Borrowed("nothing here")) && count == 0);
 }

@@ -7,12 +7,13 @@ publish = false
 
 [dependencies]
 dial-core.workspace = true
+dial-hashline.workspace = true
 dial-llm.workspace = true
 dial-storage.workspace = true
-dial-tool-api.workspace = true
 anyhow.workspace = true
 ast-grep-core.workspace = true
 ast-grep-language.workspace = true
+earshot = { workspace = true, optional = true }
 base64.workspace = true
 bigdecimal.workspace = true
 time.workspace = true
@@ -23,7 +24,7 @@ csv.workspace = true
 encoding_rs.workspace = true
 fancy-regex.workspace = true
 flate2.workspace = true
-futures.workspace = true
+futures-util = { workspace = true, optional = true }
 globset.workspace = true
 httparse.workspace = true
 safetensors.workspace = true
@@ -43,7 +44,7 @@ regex.workspace = true
 ring.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 serde_norway.workspace = true
 sha2.workspace = true
 shlex.workspace = true
@@ -51,7 +52,7 @@ similar.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time"] }
 toml.workspace = true
 tungstenite.workspace = true
 unicode-normalization.workspace = true
@@ -62,7 +63,7 @@ zip.workspace = true
 bzip2-rs.workspace = true
 libloading.workspace = true
 cab.workspace = true
-lzma-rs.workspace = true
+lzma-rust2.workspace = true
 ruzstd.workspace = true
 sevenz-rust2.workspace = true
 rars = { workspace = true, optional = true }
@@ -91,14 +92,15 @@ sha2.workspace = true
 [dev-dependencies]
 dial-core = { workspace = true, features = ["test-support"] }
 dial-llm = { workspace = true, features = ["test-support"] }
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 rars = { workspace = true, features = ["write"] }
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [features]
 default = ["voice", "embedded-shell", "embedded-js", "data-formats"]
-voice = ["dep:cpal"]
+voice = ["dep:cpal", "dep:earshot"]
 # Built-in POSIX shell for the `bash` tool (`shell.backend = "embedded"`); brush shell language plus coreutils builtins.
-embedded-shell = ["dep:brush-core", "dep:brush-builtins"]
+embedded-shell = ["dep:brush-core", "dep:brush-builtins", "dep:futures-util", "dep:tokio"]
 # Embedded JavaScript engine for `eval` JavaScript when no Node runtime is installed (QuickJS-ng).
 embedded-js = ["dep:rquickjs"]
 # `read` decoders for Parquet/Arrow IPC, RAR archives and ELF/Mach-O/PE/ar binaries. These are the

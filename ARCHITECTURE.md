@@ -18,6 +18,7 @@ in this table (see Dependency boundaries).
 
 | Layer | Crate | Modules and contents |
 |---|---|---|
+| — | `dial-json-repair`, `dial-redact`, `dial-tool-calls`, `dial-hashline` | Standalone libraries published to crates.io (JSON repair, secret redaction, text tool-call parsing and dialects, hashline reads and patches). They depend on no engine crate (`dial-tool-calls` uses `dial-json-repair`); engine crates consume them and keep their historical module paths as re-exports |
 | 0 | `dial-protocol` | Plain-data wire vocabulary shared by engine and clients; depends on no other workspace crate |
 | 1 | `dial-local-ipc` | Native local IPC and trusted-path primitives; `dial-core` uses its Unix and Windows filesystem helpers |
 | 2 | `dial-build-info` | `build_info`: revision, dirty state and build epoch (`build.rs` emits them) |
@@ -108,7 +109,8 @@ tool contracts and self-contained domain prompts are linked there, not duplicate
 
 Enforced by `tests/integration/architecture.rs`.
 
-- **Crate layers.** `CRATE_LAYERS` lists the workspace crates lowest first (`dial-protocol`,
+- **Crate layers.** `CRATE_LAYERS` lists the workspace crates lowest first (the standalone
+  `dial-json-repair`, `dial-redact`, `dial-tool-calls` and `dial-hashline`, then `dial-protocol`,
   `dial-local-ipc`, `dial-build-info`, `dial-core`, `dial-llm`, `dial-storage`, `dial-tools`,
   `dial-computer`, `dial-agent`, `dial-ui`, `dial-app`, `dial-client`). `crates_depend_only_on_lower_layers`
   requires every workspace-crate dependency of a crate, including dev-dependencies, to appear

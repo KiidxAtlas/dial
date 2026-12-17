@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-pub(in crate::llm) enum Header<'a> {
+pub(crate) enum Header<'a> {
     Incomplete,
     Other,
     Call {
@@ -30,10 +30,10 @@ const FRAMES: [(&str, &str, &str); 2] = [
 ];
 
 /// The message-start markers of [`FRAMES`].
-pub(in crate::llm) const STARTS: [&str; 2] = [FRAMES[0].0, FRAMES[1].0];
+pub(crate) const STARTS: [&str; 2] = [FRAMES[0].0, FRAMES[1].0];
 
 /// Probe only at the start of a message. Bound the undecided part of a streamed header.
-pub(in crate::llm) fn header(text: &str) -> Header<'_> {
+pub(crate) fn header(text: &str) -> Header<'_> {
     for (start, invoke, end) in FRAMES {
         let Some(rest) = text.strip_prefix(start) else {
             if start.starts_with(text) {
@@ -72,7 +72,7 @@ fn starts(text: &str) -> Vec<usize> {
 
 /// The first call header in `text`, paired with whether it is complete (`false`: it may still
 /// become one as more text streams in). A partial marker at the very end is not reported.
-pub(in crate::llm) fn find_call(text: &str) -> Option<(usize, bool)> {
+pub(crate) fn find_call(text: &str) -> Option<(usize, bool)> {
     starts(text)
         .into_iter()
         .find_map(|at| match header(&text[at..]) {
@@ -86,7 +86,7 @@ pub(in crate::llm) fn find_call(text: &str) -> Option<(usize, bool)> {
 /// without a text frame and sends several call frames back to back. Only a run of complete
 /// frames, with nothing but whitespace between or after them, counts: a frame quoted mid-prose,
 /// a truncated frame or conflicting fields in a payload never become calls.
-pub(in crate::llm) fn extract(text: &str) -> Option<(&str, Vec<ToolCall>)> {
+pub(crate) fn extract(text: &str) -> Option<(&str, Vec<ToolCall>)> {
     // A run that breaks off breaks off at the same place from every frame it had already read, so
     // those starts are not parsed again: many frames before trailing text stay one pass.
     let mut broken = HashSet::new();

@@ -11,7 +11,7 @@ use serde_json::{Map, Number, Value};
 
 /// The calls in `text` as `(name, arguments)`, or `None` unless `text` is exactly a list of calls to
 /// tools in `offered`.
-pub(super) fn parse(text: &str, offered: &[String]) -> Option<Vec<(String, Value)>> {
+pub fn parse(text: &str, offered: &[String]) -> Option<Vec<(String, Value)>> {
     let (calls, rest) = parse_prefix(strip_markers(text.trim()))?;
     (rest.trim().is_empty() && calls.iter().all(|(name, _)| offered.contains(name)))
         .then_some(calls)
@@ -19,7 +19,7 @@ pub(super) fn parse(text: &str, offered: &[String]) -> Option<Vec<(String, Value
 
 /// Parse one literal call list, leaving any following frame to the selected wire protocol.
 /// The enclosing decoder must validate all callees against the active offer.
-pub(in crate::llm) fn parse_prefix(text: &str) -> Option<(Vec<(String, Value)>, &str)> {
+pub(crate) fn parse_prefix(text: &str) -> Option<(Vec<(String, Value)>, &str)> {
     let mut parser = Parser { rest: text };
     let calls = parser.calls()?;
     (!calls.is_empty()).then_some((calls, parser.rest))
@@ -35,7 +35,7 @@ fn strip_markers(text: &str) -> &str {
 /// identifier that may also hold `-` and `.` after its first character: remote tool names
 /// (`mcp__my-server__list-items`) and schema property names (`max-results`) use them, and a call
 /// list holds nothing but calls, so the wider spelling cannot be read as an expression.
-pub(in crate::llm) fn name_len(text: &str) -> usize {
+pub(crate) fn name_len(text: &str) -> usize {
     let bytes = text.as_bytes();
     if !bytes
         .first()
@@ -50,7 +50,7 @@ pub(in crate::llm) fn name_len(text: &str) -> usize {
 }
 
 /// Whether the whole of `name` is a callee or keyword name this reader takes.
-pub(in crate::llm) fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     !name.is_empty() && name_len(name) == name.len()
 }
 

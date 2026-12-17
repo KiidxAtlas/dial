@@ -1,0 +1,20 @@
+[package]
+name = "dial-tool-calls"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Parse tool calls that open-weight models write as text (Hermes/Qwen, Qwen3-Coder XML, GLM, Mistral, Llama, DeepSeek, Kimi K2, gpt-oss harmony, Pythonic, fenced JSON) and render chat requests in each family's text tool protocol"
+repository = "https://github.com/KiidxAtlas/dial"
+readme = "README.md"
+keywords = ["llm", "tool-calling", "function-calling", "parser", "qwen"]
+categories = ["parser-implementations", "text-processing"]
+
+# Standalone and published: depends only on `dial-json-repair` among Dial crates.
+[dependencies]
+anyhow.workspace = true
+dial-json-repair.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

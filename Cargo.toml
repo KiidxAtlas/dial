@@ -24,7 +24,6 @@ dial-build-info = { path = "crates/dial-build-info" }
 dial-core = { path = "crates/dial-core" }
 dial-config = { path = "crates/dial-config" }
 dial-daemon = { path = "crates/dial-daemon" }
-dial-tool-api = { path = "crates/dial-tool-api" }
 dial-local-ipc = { path = "crates/dial-local-ipc" }
 dial-llm = { path = "crates/dial-llm", default-features = false }
 dial-storage = { path = "crates/dial-storage" }
@@ -38,6 +37,12 @@ dial-client = { path = "crates/dial-client" }
 dial-desktop-companion = { path = "crates/dial-desktop-companion" }
 dial-protocol = { path = "crates/dial-protocol" }
 dial-commands = { path = "crates/dial-commands" }
+# Standalone libraries published to crates.io (no Dial dependencies); `version` is required to publish
+# a crate that depends on another of them.
+dial-json-repair = { path = "crates/dial-json-repair", version = "0.1.0" }
+dial-redact = { path = "crates/dial-redact", version = "0.1.0" }
+dial-tool-calls = { path = "crates/dial-tool-calls", version = "0.1.0" }
+dial-hashline = { path = "crates/dial-hashline", version = "0.1.0" }
 anyhow = "1"
 csv = "1"
 bigdecimal = "0.4"
@@ -58,8 +63,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 base64 = "0.23"
 encoding_rs = "0.8"
 tempfile = "3"
-serde_json = { version = "1", features = ["arbitrary_precision"] }
-sha2 = "0.10"
+# Members that rely on `arbitrary_precision` enable it locally, so the published standalone crates
+# do not force it on their users.
+serde_json = "1"
+sha2 = "0.11"
 safetensors = "0.8"
 half = "2"
 ring = "0.17"
@@ -70,9 +77,9 @@ aws-credential-types = "1"
 aws-sigv4 = "1"
 aws-smithy-http-client = { version = "1.5", default-features = false, features = ["rustls-ring", "rt-tokio"] }
 crc32fast = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
+tokio = "1"
 toml = "1.1"
-ratatui = { version = "0.30", features = ["crossterm_0_29"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color"] }
 # `use-dev-tty` reads the terminal with level-triggered poll(2), so a hung-up terminal cannot
 # trap the input reader (the default mio source retries its end-of-file forever).
 crossterm = { version = "0.29", features = ["use-dev-tty"] }
@@ -89,10 +96,11 @@ ignore = "0.4.33"
 globset = "0.4"
 httpdate = "1"
 httparse = "1"
-zip = { version = "9", default-features = false, features = ["deflate"] }
-tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Dial reads archive entries without restoring filesystem extended attributes.
+tar = { version = "0.4", default-features = false }
 flate2 = "1"
-lzma-rs = "0.3"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 bzip2-rs = "0.1"
 libloading = "0.8.9"
 ruzstd = "0.9"
@@ -115,7 +123,8 @@ similar = { version = "2.7", default-features = false, features = ["text"] }
 shlex = "2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 resvg = { version = "0.50.0", default-features = false }
-fontdue = "0.9"
+# Use std collections instead of pulling a separate hashbrown version into the CLI.
+fontdue = { version = "0.9", default-features = false, features = ["std", "simd"] }
 png = "0.18"
 notify = "8"
 jaq-core = "3.1.1"
@@ -123,9 +132,9 @@ jaq-std = "3.0.3"
 jaq-json = "2.0.3"
 serde_norway = "0.9"
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
-flume = "0.12"
-futures = "0.3"
-xxhash-rust = { version = "0.8", features = ["xxh64", "xxh32"] }
+crossbeam-channel = "0.5"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 brush-core = "0.5"
 brush-builtins = "0.2"
 # Embedded ECMAScript engine (QuickJS-ng) for `eval` JavaScript when no Node runtime is installed.
@@ -140,16 +149,16 @@ xkeysym = "=0.2.1"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 xcap = { version = "=0.9.6", default-features = false }
 cpal = "0.16"
+earshot = "2.0"
 block2 = "=0.6.2"
-core-graphics = { version = "0.25", features = ["highsierra"] }
-foreign-types = "=0.5.0"
 objc2 = "=0.6.5"
-objc2-app-kit = "=0.3.2"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-application-services = "=0.3.2"
 objc2-core-foundation = "=0.3.2"
 objc2-core-graphics = "=0.3.2"
-objc2-foundation = "=0.3.2"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "3ffa93ed14e0f8e857e43619b4157f2a685d35a4" }
+tauri-plugin-global-shortcut = "2"
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_ProjectedFileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
 enigo = { version = "=0.6.1", default-features = false }
@@ -176,6 +185,8 @@ debug = "line-tables-only"
 # which Windows would otherwise run as `npx.exe` or a POSIX shim. See vendor/brush-core/DIAL.md.
 [patch.crates-io]
 brush-core = { path = "vendor/brush-core" }
+# Keep snapshot tooling test-only and share bounded parser caches with brush-core.
+brush-parser = { path = "vendor/brush-parser" }
 
 [profile.dev.package."*"]
 debug = false

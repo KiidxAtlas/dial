@@ -1034,6 +1034,11 @@ fn test_files_declared_inside_inline_modules_resolve_below_that_module() {
 /// crates before it in this list and on nothing else; an unlisted crate is a violation, so a new
 /// crate is placed in the order deliberately.
 const CRATE_LAYERS: &[&str] = &[
+    // Standalone libraries published to crates.io; they depend on no engine crate.
+    "dial-json-repair",
+    "dial-redact",
+    "dial-tool-calls",
+    "dial-hashline",
     // Plain-data wire vocabulary shared by the engine and clients; depends on nothing.
     "dial-protocol",
     // Headless command registry and discovery metadata; zero TUI or engine dependencies.
@@ -1046,8 +1051,6 @@ const CRATE_LAYERS: &[&str] = &[
     "dial-config",
     // Headless local daemon (`diald`) SessionHub, writer-lease arbiter, warm pools, lockfile.
     "dial-daemon",
-    // Shared tool contract primitives for native tools, Desktop Host Tools, and dial-learn.
-    "dial-tool-api",
     "dial-llm",
     "dial-storage",
     "dial-tools",
@@ -1462,10 +1465,6 @@ fn headless_crates_stay_decoupled_from_tui_and_http() {
                 "tiktoken-rs",
                 "tungstenite",
             ],
-        ),
-        (
-            "dial-tool-api",
-            &["ratatui", "crossterm", "dial-ui", "dial-llm"],
         ),
         (
             "dial-daemon",

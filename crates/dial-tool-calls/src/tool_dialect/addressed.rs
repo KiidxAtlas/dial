@@ -13,7 +13,7 @@
 //! string as its literal text (see [`glm_value`]).
 
 use super::ToolDialect;
-use crate::llm::text_tool_calls::{inkling, pythonic};
+use crate::text_tool_calls::{inkling, pythonic};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;

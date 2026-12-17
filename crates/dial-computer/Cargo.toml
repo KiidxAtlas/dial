@@ -11,17 +11,17 @@ dial-llm.workspace = true
 dial-tools.workspace = true
 anyhow.workspace = true
 base64.workspace = true
-flume.workspace = true
-futures.workspace = true
+crossbeam-channel.workspace = true
 image.workspace = true
 libc.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tempfile.workspace = true
-tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time", "macros", "sync", "net"] }
 pipewire = { workspace = true, optional = true }
 ashpd = { workspace = true, optional = true }
 atspi = { workspace = true, optional = true }
@@ -29,7 +29,7 @@ reis = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true }
 xkeysym = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
-xxhash-rust = { workspace = true, optional = true }
+twox-hash = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 unicode-segmentation = { workspace = true, optional = true }
@@ -39,14 +39,16 @@ xcap = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { workspace = true, optional = true }
-core-graphics = { workspace = true, optional = true }
-foreign-types = { workspace = true, optional = true }
 objc2 = { workspace = true, optional = true }
-objc2-app-kit = { workspace = true, optional = true }
+objc2-app-kit = { workspace = true, optional = true, features = [
+    "std", "NSRunningApplication", "NSWorkspace", "block2", "libc",
+] }
 objc2-application-services = { workspace = true, optional = true }
 objc2-core-foundation = { workspace = true, optional = true }
 objc2-core-graphics = { workspace = true, optional = true }
-objc2-foundation = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, optional = true, features = [
+    "std", "NSBundle", "NSError", "NSProcessInfo", "NSString", "NSURL",
+] }
 
 [target.'cfg(windows)'.dependencies]
 cpal = { workspace = true, optional = true }
@@ -60,11 +62,12 @@ winreg.workspace = true
 default = ["desktop"]
 # Native desktop capture, accessibility and input. Browser automation is independent.
 desktop = [
+    "dep:futures-util", "dep:tokio",
     "dep:xcap", "dep:ashpd", "dep:atspi", "dep:reis", "dep:x11rb", "dep:xkeysym", "dep:zbus",
-    "dep:block2", "dep:core-graphics", "dep:foreign-types", "dep:objc2", "dep:objc2-app-kit",
+    "dep:block2", "dep:objc2", "dep:objc2-app-kit",
     "dep:objc2-application-services", "dep:objc2-core-foundation", "dep:objc2-core-graphics",
     "dep:objc2-foundation", "dep:windows", "dep:enigo", "dep:uiautomation",
-    "dep:unicode-segmentation", "dep:xxhash-rust", "dep:cpal",
+    "dep:unicode-segmentation", "dep:twox-hash", "dep:cpal",
 ]
 # Linux Wayland screencast (PipeWire); off by default.
 wayland-pipewire = ["desktop", "dep:pipewire"]
