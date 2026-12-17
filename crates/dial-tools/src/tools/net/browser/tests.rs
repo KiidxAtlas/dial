@@ -677,6 +677,73 @@ fn local_http_fixture_preserves_delayed_headers_and_closes_idle_connections_on_s
 }
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires operator-installed Node/Playwright/Chromium and sandbox-exec"]
+fn chromium_idle_resume_and_autonomous_profile_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
+    let mut config = Config {
+        state_dir: dir.path().join("state"),
+        ..Config::default()
+    };
+    config.sandbox.mode = SandboxMode::Dev;
+    config.sandbox.allow_network = true;
+    config.browser.allow_install = false;
+    config.browser.playwright_module = std::env::var("DIAL_PLAYWRIGHT").unwrap();
+    config.browser.profile = Some("idle-test".into());
+    let tool = BrowserTool {
+        config: config.browser.clone(),
+        session: Arc::default(),
+        external: Mutex::new(None),
+        pid: Arc::default(),
+        interrupt: Arc::default(),
+    };
+    let ctx = ToolContext {
+        workspace: &workspace,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let call = |args| {
+        let result = tool.call(&ctx, &args);
+        assert!(!result.is_error, "{}", result.text);
+        serde_json::from_str::<Value>(&result.text).unwrap()
+    };
+    call(json!({"action":"open","url":"about:blank"}));
+    call(
+        json!({"action":"evaluate","expression":"window.ticks=0; setInterval(()=>ticks++,50); true"}),
+    );
+    std::thread::sleep(Duration::from_secs(8));
+    let ticks = call(json!({"action":"evaluate","expression":"ticks"}))["value"]
+        .as_u64()
+        .unwrap();
+    assert!((1..140).contains(&ticks), "unexpected idle ticks: {ticks}");
+    let resumed = call(
+        json!({"action":"evaluate","expression":"new Promise(r=>setTimeout(()=>r(ticks),200))"}),
+    );
+    assert!(resumed["value"].as_u64().unwrap() > ticks);
+    let mut slot = tool.session.current.lock();
+    let session = slot.as_mut().unwrap();
+    let profile = session.profile.clone().unwrap();
+    // Accelerate the real timer, holding the operation lock past its first expiry.
+    let idle = Duration::from_millis(300);
+    tool.session.watch(session, idle).unwrap();
+    std::thread::sleep(idle * 2);
+    session.last_used = Instant::now();
+    drop(slot);
+    std::thread::sleep(idle / 3);
+    assert!(tool.session.current.lock().is_some());
+    let deadline = Instant::now() + SAVE_TIMEOUT + Duration::from_secs(3);
+    while tool.session.current.lock().is_some() {
+        assert!(Instant::now() < deadline, "idle browser not retired");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(tool.pid.load(Ordering::Acquire), 0);
+    assert_eq!(*tool.session.idle_error.lock(), None);
+    assert!(profile.is_file());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires operator-installed Node/Playwright/Chromium and sandbox-exec; no public internet needed"]
 fn chromium_approved_localhost_without_manual_allowlist() {
     let dir = tempfile::tempdir().unwrap();

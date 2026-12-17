@@ -56,8 +56,7 @@ struct NavigateRequest {
 /// `tree_navigate`: continue the open session from node `entry_id`. A user message comes back
 /// as `prefill` for the client to put in its composer; it is not sent.
 pub(super) fn navigate(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
-    let params: NavigateRequest = serde_json::from_value(params.clone())
-        .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+    let params: NavigateRequest = super::decode_params(params)?;
     if params.entry_id.trim().is_empty() {
         return Err(coded(
             ErrorCode::InvalidParams,

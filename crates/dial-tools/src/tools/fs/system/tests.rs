@@ -150,7 +150,11 @@ fn live_views_show_this_process_and_its_listening_socket() {
         );
     }
 
-    assert!(run(&ws, "read", json!({"path": "sys://procs", "limit": 5})).is_error);
+    let page = run(&ws, "read", json!({"path": "sys://procs", "limit": 5}));
+    assert!(!page.is_error);
+    assert_eq!(page.text.lines().count(), procs.text.lines().count().min(5));
+    assert!(page.text.starts_with("sys://procs:"));
+    assert!(run(&ws, "read", json!({"path": "sys://procs", "limit": -1})).is_error);
 }
 
 #[test]

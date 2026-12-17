@@ -177,7 +177,7 @@ fn prompt_hash(messages: &[Value]) -> String {
             hasher.update(text.as_bytes());
         }
     }
-    format!("{:x}", hasher.finalize())
+    dial_core::hex(&hasher.finalize())
 }
 
 /// Hashes of the prompts a validated request shows the model: generation cases whole, direction
@@ -564,7 +564,7 @@ fn fingerprint(dir: &Path) -> Result<String> {
     for (name, len, modified) in entries {
         hasher.update(format!("{name}\0{len}\0{modified}\n").as_bytes());
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(dial_core::hex(&hasher.finalize()))
 }
 
 fn read_json_file(path: &Path) -> Result<Value> {

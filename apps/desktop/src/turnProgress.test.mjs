@@ -1,8 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheHitState, formatLastInference, turnProgress } from './turnProgress.ts';
+import { cacheHitState, formatElapsed, formatLastInference, turnProgress } from './turnProgress.ts';
 
 const active = { turnRunning: true, entries: [], approvals: [], question: null, stats: { running: 0 } };
+
+test('background compaction complements rather than replaces active work', () => {
+  const snap = { ...active, backgroundCompacting: true, modelProgress: { phase: 'generating', outputTokens: 12 } };
+  const progress = turnProgress(snap);
+  assert.equal(progress.label, 'Generating response…');
+  assert.equal(progress.detail, '12 tokens');
+  assert.equal(progress.meta, 'Compacting in background');
+  assert.equal(turnProgress({ ...snap, backgroundCompacting: false }).meta, undefined);
+  assert.equal(turnProgress({ ...snap, approvals: [{}] }).meta, undefined);
+  assert.equal(turnProgress({ ...snap, compacting: true }).label, 'Compacting conversation…');
+});
+
+test('foreground compaction stays visible across summary requests, not after they finish', () => {
+  const snap = { ...active, compacting: true };
+  for (const modelProgress of [null, { phase: 'generating' }]) {
+    assert.deepEqual(turnProgress({ ...snap, modelProgress }, 132), {
+      label: 'Compacting conversation…', showElapsed: true, meta: '2m 12s elapsed',
+    });
+  }
+  assert.equal(turnProgress({ ...snap, compacting: false }).label, 'Waiting for the model…');
+  assert.equal(turnProgress({ ...snap, turnRunning: false }), null);
+});
 
 test('shows reported phases and token counts without inventing a total or hiding estimates', () => {
   for (const [modelProgress, label, detail] of [
@@ -18,6 +40,15 @@ test('shows reported phases and token counts without inventing a total or hiding
     assert.equal(status.label, label);
     assert.equal(status.detail, detail);
   }
+});
+
+test('long turns and prefill estimates use compact hours and days', () => {
+  for (const [seconds, label] of [
+    [undefined, ''], [NaN, ''], [-1, '0s'], [59.9, '59s'], [60, '1m 0s'],
+    [3599.9, '59m 59s'], [3600, '1h 0m'], [86399, '23h 59m'], [86400, '1d 0h'], [180000, '2d 2h'],
+  ]) assert.equal(formatElapsed(seconds), label);
+  assert.equal(turnProgress({ ...active, modelProgress: { phase: 'processing', etaSecs: 3599.5 } }, 90000).meta,
+    '1d 1h elapsed · ~1h 0m left');
 });
 
 test('elapsed time accompanies indeterminate model phases, but not output or numeric prefill', () => {

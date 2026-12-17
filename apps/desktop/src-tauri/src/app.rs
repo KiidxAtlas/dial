@@ -11,6 +11,7 @@ pub(crate) mod collab;
 mod commands_workspace;
 #[cfg(not(target_os = "windows"))]
 mod demo;
+mod live;
 mod privacy;
 mod pump;
 mod session_host;
@@ -136,9 +137,9 @@ struct Inner {
     wake_enabled: bool,
     island: collab::island::Island,
     sessions: SessionHost,
-    recents: Recents,
     /// The on-screen tab's transcript rows, reused by the next snapshot where unchanged.
     entry_views: EntryViews,
+    companion_views: collab::CompanionViews,
     /// Saved conversations shown while their session opens, and the copies kept for that.
     previews: crate::session_preview::Previews,
     preview_views: EntryViews,
@@ -150,6 +151,8 @@ struct Inner {
 /// State shared by the pump thread and the commands.
 struct Shared {
     inner: Mutex<Inner>,
+    /// May wait on another window's file lock. Never nest with the pump lock.
+    recents: Mutex<Recents>,
     /// Starts not yet visible in the quit inventory. Reservation takes the write side before
     /// checking it; a subsequent reader must pass the reserved-tabs gate before starting work.
     service_starts: std::sync::RwLock<()>,
@@ -180,12 +183,13 @@ mod project_tests {
 
     pub(super) fn test_shared(source: Source) -> Shared {
         Shared {
+            recents: Mutex::new(Recents::load(None)),
             inner: Mutex::new(Inner {
                 capture_paused: false,
                 island: Default::default(),
                 sessions: SessionHost::default(),
-                recents: Recents::load(None),
                 entry_views: EntryViews::default(),
+                companion_views: Default::default(),
                 previews: Default::default(),
                 preview_views: EntryViews::default(),
                 last_ui_focus: None,
@@ -340,6 +344,24 @@ mod project_tests {
     }
 
     #[test]
+    fn recent_workspace_checks_release_locks_and_exclude_the_current_folder() {
+        let shared = test_shared(Source::Preview(Preview::Empty));
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let missing = dir.path().join("missing");
+        std::fs::create_dir(&first).unwrap();
+        shared.open(&first).unwrap();
+        shared.open(&missing).unwrap();
+        shared.open(dir.path()).unwrap();
+        let visible = shared.recent_workspaces(|path| {
+            assert!(shared.inner.try_lock().is_ok());
+            assert!(shared.recents.try_lock().is_ok());
+            path.is_dir()
+        });
+        assert_eq!(visible, [shared.workspace(&first)]);
+    }
+
+    #[test]
     fn switching_projects_keeps_the_original_running_session_in_this_window() {
         let shared = test_shared(Source::Preview(Preview::Empty));
         let a = Path::new("/projects/first");
@@ -490,6 +512,28 @@ impl Shared {
             .ok_or_else(|| "Open a folder first".to_owned())
     }
 
+    fn recents(&self) -> MutexGuard<'_, Recents> {
+        self.recents.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn recent_workspaces(&self, is_dir: impl Fn(&Path) -> bool) -> Vec<Workspace> {
+        let paths = {
+            let mut recents = self.recents();
+            recents.refresh();
+            recents.paths.clone()
+        };
+        let mut workspaces: Vec<_> = paths
+            .iter()
+            .filter(|path| is_dir(path))
+            .map(|path| self.workspace(path))
+            .collect();
+        // A slow network mount may have delayed this result across a project switch.
+        if let Some(current) = self.lock().sessions.root() {
+            workspaces.retain(|w| w.root != current);
+        }
+        workspaces
+    }
+
     fn terminals(&self) -> MutexGuard<'_, Terminals> {
         self.terminals
             .lock()
@@ -504,7 +548,9 @@ impl Shared {
         let previous_root = inner.sessions.root().map(str::to_owned);
         if !inner.sessions.select(workspace, || match &self.source {
             Source::Preview(kind) => Tab::new(preview::model(*kind, &root), None),
-            Source::Engine { .. } => Tab::new(Model::starting(), self.spawn(path)),
+            Source::Engine { .. } => {
+                Tab::new(Model::starting(), self.spawn_after(path, None, true))
+            }
         })? {
             return Ok(false);
         }
@@ -519,10 +565,10 @@ impl Shared {
         {
             inner.sessions.tabs_mut().active_mut().model.toast = Some(error);
         }
-        inner.recents.touch(path);
         inner.entry_views = EntryViews::default();
         drop(inner);
         self.poke();
+        self.recents().touch(path);
         Ok(true)
     }
 
@@ -543,7 +589,7 @@ impl Shared {
             .root
             .clone();
         let (old, target, reply) = inner.sessions.tabs_mut().reconnect_active(
-            |previous| self.spawn_after(Path::new(&root), previous),
+            |previous| self.spawn_after(Path::new(&root), previous, true),
             expected.is_some(),
             PREVIEW_NOTICE,
         )?;
@@ -611,7 +657,7 @@ impl Shared {
 
     /// A new engine in `path`; `None` in the design preview.
     fn spawn(&self, path: &Path) -> Option<Engine> {
-        self.spawn_after(path, None)
+        self.spawn_after(path, None, false)
     }
 
     fn spawn_companion(&self, path: &Path, kind: &'static str) -> Option<Engine> {
@@ -622,6 +668,15 @@ impl Shared {
                     launch()
                         .env("DIAL_COMPANION_SESSION", "worker")
                         .args(["--approval", "readonly"])
+                } else if kind == "resume-conversation" || kind == "cleanup" {
+                    let role = if kind == "cleanup" {
+                        kind
+                    } else {
+                        "conversation"
+                    };
+                    launch()
+                        .env("DIAL_COMPANION_SESSION", role)
+                        .env("DIAL_DEFER_SESSION", "1")
                 } else {
                     launch().env("DIAL_COMPANION_SESSION", kind)
                 }
@@ -636,10 +691,15 @@ impl Shared {
         &self,
         path: &Path,
         previous: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
+        defer_session: bool,
     ) -> Option<Engine> {
         let launch = self.launch(path)?;
         Some(Engine::spawn_with(
-            move || launch().env("DIAL_COMPANION_SESSION", "chat"),
+            move || {
+                launch()
+                    .env("DIAL_COMPANION_SESSION", "chat")
+                    .env("DIAL_DEFER_SESSION", if defer_session { "1" } else { "0" })
+            },
             self.engine_waker(),
             previous,
             true,
@@ -665,10 +725,12 @@ impl Shared {
             .workspace()
             .map(|w| PathBuf::from(&w.root))
             .ok_or("Open a folder first")?;
-        inner
-            .sessions
-            .tabs_mut()
-            .open_worker(&|| self.spawn(&root), resume, PREVIEW_NOTICE)
+        let restoring = resume.is_some();
+        inner.sessions.tabs_mut().open_worker(
+            &|| self.spawn_after(&root, None, restoring),
+            resume,
+            PREVIEW_NOTICE,
+        )
     }
 
     /// Republish now.
@@ -852,39 +914,12 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
             snapshot.voice.spoken_replies = chats.spoken_replies();
             snapshot.title = chats.title().into();
             snapshot.collab_mind = chats.last_mind_view();
-            let chat: &collab::Chat = chats;
-            for entry in &mut snapshot.entries {
-                if let crate::view::EntryView::Assistant {
-                    text,
-                    reasoning,
-                    streaming,
-                    abandoned,
-                    speech_queued,
-                } = entry.as_ref()
-                {
-                    let clean = if *streaming {
-                        dial_desktop_companion::mind::visible_partial(text).to_owned()
-                    } else if *abandoned {
-                        dial_desktop_companion::mind::split_plan(text).0
-                    } else {
-                        // Show the same handoff diagnostics and start status as the widget.
-                        chat.shown_with_status(
-                            text,
-                            dial_desktop_companion::mind::split_action(text).0,
-                        )
-                    };
-                    if clean != *text {
-                        *entry = Arc::new(crate::view::EntryView::Assistant {
-                            text: clean,
-                            reasoning: reasoning.clone(),
-                            streaming: *streaming,
-                            abandoned: *abandoned,
-                            speech_queued: *speech_queued,
-                        });
-                    }
-                }
-            }
+            inner.companion_views.apply(chats, &mut snapshot.entries);
+        } else {
+            inner.companion_views = Default::default();
         }
+    } else {
+        inner.companion_views = Default::default();
     }
     snapshot.show_activity(&activity);
     snapshot
@@ -1264,7 +1299,16 @@ fn publish(app: &AppHandle) {
 }
 
 fn pump(app: &AppHandle, wake: &Receiver<()>) {
-    pump::pump_loop(wake, FRAME, TICK, || publish(app), || privacy::sync(app));
+    pump::pump_loop(
+        wake,
+        FRAME,
+        TICK,
+        || publish(app),
+        || {
+            privacy::sync(app);
+            collab::web::sync_capture(app);
+        },
+    );
 }
 
 /// Queue one request for the engine on screen.
@@ -1505,24 +1549,22 @@ async fn apply_model_preset(
 }
 
 #[tauri::command]
-fn recent_workspaces(shared: State<'_, Shared>) -> Vec<Workspace> {
-    let mut inner = shared.lock();
-    inner.recents.refresh();
-    let current = inner.sessions.root();
-    inner
-        .recents
-        .paths
-        .iter()
-        .filter(|path| path.is_dir())
-        .map(|path| shared.workspace(path))
-        .filter(|w| Some(w.root.as_str()) != current)
-        .collect()
+async fn recent_workspaces(app: AppHandle) -> Result<Vec<Workspace>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Shared>().recent_workspaces(Path::is_dir)
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Remove a folder from the recent projects list. The folder and its sessions stay on disk.
 #[tauri::command]
-fn forget_workspace(shared: State<'_, Shared>, path: String) -> bool {
-    shared.lock().recents.forget(Path::new(&path))
+async fn forget_workspace(app: AppHandle, path: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Shared>().recents().forget(Path::new(&path))
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2369,6 +2411,7 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("restore_checkpoint_files", 60),
     ("restore_checkpoint_hunk", 60),
     ("label_session", 20),
+    ("save_session", 20),
     ("restart_model", 60),
     ("warm_local_model", 180),
     ("wrap_up_thinking", 10),
@@ -2461,6 +2504,7 @@ fn engine_call_policy(method: &str, scoped: bool) -> Result<(&'static str, u64),
             | "export"
             | "pack_session"
             | "label_session"
+            | "save_session"
             | "branch_session"
             | "list_jobs"
             | "stop_job"
@@ -2499,6 +2543,7 @@ mod engine_call_tests {
             "export",
             "pack_session",
             "label_session",
+            "save_session",
             "branch_session",
             "list_jobs",
             "stop_job",
@@ -2568,10 +2613,13 @@ async fn engine_call(
         // them or obscure their outcome; a later settings apply has its own scope check.
         rpc_reply_coded(reply, Some(Duration::from_secs(secs))).await?
     } else {
-        let result = rpc_reply(reply, Some(Duration::from_secs(secs))).await?;
+        let mut result = rpc_reply(reply, Some(Duration::from_secs(secs))).await?;
         if let Some(scope) = &expect_session {
             // Session-bound views must not act on replies after the user has switched away.
             check_scope(&shared.lock(), &workspace_root, scope)?;
+        }
+        if method == "checkpoint_diff" {
+            files::limit_checkpoint_diff(&mut result);
         }
         result
     };
@@ -2773,6 +2821,9 @@ async fn send_prompt<R: tauri::Runtime>(
     text: String,
     images: Vec<String>,
     inline_images: Vec<String>,
+    live_frame: Option<String>,
+    live_guide: Option<bool>,
+    live_instruction: Option<String>,
     documents: Option<Vec<attachments::documents::Document>>,
     type_id: Option<String>,
     identity_id: Option<String>,
@@ -2782,8 +2833,15 @@ async fn send_prompt<R: tauri::Runtime>(
     if webview.label() != "main" {
         return Err("Only the app UI can submit attachments".into());
     }
+    let guide = live_guide.unwrap_or_default();
+    let instruction = live_instruction.unwrap_or_default();
+    if live_frame.is_none() && (guide || !instruction.is_empty()) {
+        return Err("Live instructions need a fresh screen frame".into());
+    }
     let documents = documents.unwrap_or_default();
-    if images.len() + inline_images.len() + documents.len() > attachments::MAX_IMAGES {
+    if images.len() + inline_images.len() + documents.len() + usize::from(live_frame.is_some())
+        > attachments::MAX_IMAGES
+    {
         return Err(format!(
             "Attach at most {} files to one prompt",
             attachments::MAX_IMAGES
@@ -2799,8 +2857,20 @@ async fn send_prompt<R: tauri::Runtime>(
         .then_some(text.as_str())
         .and_then(|text| text.strip_prefix('@'))
         .map(str::to_owned);
-    check_worker_scope(&shared.lock(), &workspace_root, &expect_session)
-        .map_err(|error| error.to_string())?;
+    let mut frame = if let Some(data) = live_frame {
+        live::prompt_tab(
+            &shared,
+            &shared.lock(),
+            &workspace_root,
+            &expect_session,
+            guide,
+        )?;
+        Some(live::stage(data).await?)
+    } else {
+        check_worker_scope(&shared.lock(), &workspace_root, &expect_session)
+            .map_err(|error| error.to_string())?;
+        None
+    };
     attachments::check_paths(&images, inline_images.len())?;
     // Pasted images go by path like chosen files: inline base64 pushed the request past the
     // engine's 1 MiB RPC limit.
@@ -2824,9 +2894,17 @@ async fn send_prompt<R: tauri::Runtime>(
     };
     let (reply, receipt) = {
         let mut inner = shared.lock();
-        inner.sessions.allow_work()?;
-        check_worker_scope(&inner, &workspace_root, &expect_session)
-            .map_err(|error| error.to_string())?;
+        if let Some(path) = &frame {
+            live::prompt_tab(&shared, &inner, &workspace_root, &expect_session, guide)?;
+            if images.len() >= attachments::MAX_IMAGES {
+                return Err("Too many images to include a Live screen frame".into());
+            }
+            images.push(path.to_string_lossy().into_owned());
+        } else {
+            inner.sessions.allow_work()?;
+            check_worker_scope(&inner, &workspace_root, &expect_session)
+                .map_err(|error| error.to_string())?;
+        }
         inner.last_ui_focus = ui_focus.clone();
         let identity_id = session_identity(
             &identities,
@@ -2881,6 +2959,9 @@ async fn send_prompt<R: tauri::Runtime>(
         let mut command = Command::Send {
             text,
             images,
+            live: frame
+                .as_ref()
+                .map(|_| engine::LivePrompt { guide, instruction }),
             inline_images: Vec::new(),
             media,
             type_context,
@@ -2918,6 +2999,9 @@ async fn send_prompt<R: tauri::Runtime>(
             .tabs_mut()
             .active_mut()
             .submit_prompt(command)?;
+        if let Some(path) = &mut frame {
+            path.disable_cleanup(true);
+        }
         collab::mark_active_delivered(&mut inner, &reported);
         (reply, receipt)
     };
@@ -2947,6 +3031,7 @@ fn send_background(
     let build = |modern: bool| Command::Send {
         text: text.to_owned(),
         images: Vec::new(),
+        live: None,
         inline_images: Vec::new(),
         media: Vec::new(),
         type_context: crate::types::type_scope(&store, type_id.as_deref(), modern),
@@ -2962,7 +3047,7 @@ fn send_background(
     inner.sessions.tabs_mut().send_background(
         session_id,
         build,
-        &|| shared.spawn(&root),
+        &|| shared.spawn_after(&root, None, true),
         PREVIEW_NOTICE,
         OPEN_ELSEWHERE,
     )?;
@@ -3039,6 +3124,7 @@ async fn send_to_worker(
         tab.enqueue(Command::Send {
             text,
             images,
+            live: None,
             inline_images: Vec::new(),
             media: Vec::new(),
             type_context: None,
@@ -3415,9 +3501,9 @@ async fn delete_sessions(
     workspace_root: String,
     session_ids: Vec<String>,
     confirm_removal: Option<bool>,
-) -> Result<(), String> {
+) -> Result<Vec<Option<String>>, String> {
     if session_ids.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let replies = {
         let mut inner = shared.lock();
@@ -3442,19 +3528,30 @@ async fn delete_sessions(
         let commands = tab.model.delete_sessions(&session_ids)?;
         if confirm_removal != Some(true) {
             dispatch(&app, tab.engine.as_ref(), commands);
-            return Ok(());
+            return Ok(Vec::new());
         }
         let engine = tab.engine.as_ref().ok_or("Dial is not connected")?;
         commands
             .into_iter()
             .map(|cmd| engine.submit(cmd))
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Vec<_>>()
     };
-    for reply in replies {
-        rpc_reply(reply, None).await?;
+    // Confirmed batches exclude the active session: one reply per requested ID,
+    // including dispatch failures. Always drain replies already in flight.
+    let mut errors = Vec::with_capacity(replies.len());
+    let mut removed = Vec::new();
+    for (id, reply) in session_ids.into_iter().zip(replies) {
+        let error = match reply {
+            Ok(reply) => rpc_reply(reply, None).await.err(),
+            Err(error) => Some(error.to_string()),
+        };
+        if error.is_none() {
+            removed.push(id);
+        }
+        errors.push(error);
     }
-    shared.lock().previews.forget(&workspace_root, &session_ids);
-    Ok(())
+    shared.lock().previews.forget(&workspace_root, &removed);
+    Ok(errors)
 }
 
 /// Rename the exact journal in its owning worker, or via the active project if closed.
@@ -3596,6 +3693,19 @@ pub(crate) fn board_root(app: &AppHandle, expected: &str) -> Result<PathBuf, Str
     panel_root(&app.state::<Shared>(), expected)
 }
 
+/// Bind guest Live approvals to the visible worker and journal, even within one project.
+pub(crate) fn live_guest_scope(app: &AppHandle, root: &str) -> Result<(u64, String), String> {
+    let shared = app.state::<Shared>();
+    let inner = shared.lock();
+    let tab = inner.sessions.tabs().active();
+    let scope = SessionScope {
+        session_id: tab.session().map(str::to_owned),
+        engine_id: Some(tab.id),
+    };
+    live::live_tab(&shared, &inner, root, &scope)?;
+    Ok((tab.id, scope.session_id.ok_or(crate::tabs::SCOPE_CHANGED)?))
+}
+
 pub(crate) fn browser_project(app: &AppHandle, root: &str) -> bool {
     app.state::<Shared>()
         .root()
@@ -3624,7 +3734,7 @@ fn start_duplicate(
     }
     inner.sessions.tabs_mut().duplicate_session(
         session_id,
-        || shared.spawn(Path::new(workspace_root)),
+        || shared.spawn_after(Path::new(workspace_root), None, true),
         PREVIEW_NOTICE,
     )?;
     drop(inner);
@@ -3937,9 +4047,24 @@ async fn compact_session(
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VoiceImageInput {
     id: String,
     data: String,
+    #[serde(default, deserialize_with = "deserialize_utterance_id")]
+    utterance_id: Option<u64>,
+}
+
+const MAX_JS_INTEGER: u64 = (1 << 53) - 1;
+
+fn deserialize_utterance_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let id: u64 = serde::Deserialize::deserialize(deserializer)?;
+    if !(1..=MAX_JS_INTEGER).contains(&id) {
+        return Err(serde::de::Error::custom("Invalid voice utterance ID"));
+    }
+    Ok(Some(id))
 }
 
 async fn prepare_voice_images(
@@ -3958,7 +4083,7 @@ async fn prepare_voice_images(
     }
     let (ids, data): (Vec<_>, Vec<_>) = images
         .into_iter()
-        .map(|image| (image.id, image.data))
+        .map(|image| ((image.id, image.utterance_id), image.data))
         .unzip();
     let paths = tauri::async_runtime::spawn_blocking(move || save_pasted_images(&data))
         .await
@@ -3966,7 +4091,11 @@ async fn prepare_voice_images(
     Ok(ids
         .into_iter()
         .zip(paths)
-        .map(|(id, path)| LiveImage { id, path })
+        .map(|((id, utterance_id), path)| LiveImage {
+            id,
+            path,
+            utterance_id,
+        })
         .collect())
 }
 
@@ -3991,6 +4120,7 @@ fn stage_voice_images(tab: &Tab, images: Vec<LiveImage>) -> Result<(), String> {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn voice_start(
+    webview: tauri::Webview,
     app: AppHandle,
     shared: State<'_, Shared>,
     identities: State<'_, crate::identities::Store>,
@@ -4001,7 +4131,22 @@ async fn voice_start(
     expect_session: SessionScope,
     images: Vec<VoiceImageInput>,
     update_only: bool,
+    live_frame: Option<String>,
+    utterance_id: Option<u64>,
 ) -> Result<(), String> {
+    if live_frame.is_some() || utterance_id.is_some() {
+        main_only(&webview, "share a screen frame with voice")?;
+        let (Some(frame), Some(id @ 1..=MAX_JS_INTEGER)) = (live_frame, utterance_id) else {
+            return Err("A Live voice frame needs a valid utterance ID".into());
+        };
+        if !update_only || !images.is_empty() {
+            return Err("Send a Live frame separately from voice attachments".into());
+        }
+        return live::voice_frame(&shared, &workspace_root, &expect_session, id, frame).await;
+    }
+    if images.iter().any(|image| image.utterance_id.is_some()) {
+        return Err("Use a Live screen frame to target a specific utterance".into());
+    }
     let images = prepare_voice_images(images, attachments::MAX_IMAGES).await?;
     let prior_capture = if update_only {
         None
@@ -4110,15 +4255,16 @@ async fn voice_start(
     Ok(())
 }
 
-/// The voice orb: talk over the reply being read, or stop recording.
+/// Explicit panel controls, or the context-sensitive voice shortcut.
 #[tauri::command]
 fn voice_tap(
     app: AppHandle,
     shared: State<'_, Shared>,
     identities: State<'_, crate::identities::Store>,
-    browser: State<'_, crate::browser::Browser>,
     identity_id: Option<String>,
     ui_focus: Option<UiFocus>,
+    microphone: Option<bool>,
+    stop_playback: Option<bool>,
 ) {
     let mut inner = shared.lock();
     inner.last_ui_focus = ui_focus.clone();
@@ -4130,7 +4276,14 @@ fn voice_tap(
     );
     let collab_mode = collab::is_active(&inner);
     let tab = inner.sessions.tabs_mut().active_mut();
-    let mut commands: Vec<Command> = tab.model.voice_tap().into_iter().collect();
+    let command = if let Some(open) = microphone {
+        tab.model.voice.microphone(open)
+    } else if stop_playback == Some(true) {
+        (tab.model.voice.phase == crate::voice::Phase::Speaking).then_some(Command::LiveSpeak(None))
+    } else {
+        tab.model.voice_tap()
+    };
+    let mut commands: Vec<Command> = command.into_iter().collect();
     let active_identity = || {
         identity_id
             .as_deref()
@@ -4140,7 +4293,7 @@ fn voice_tap(
         &mut commands,
         tab.model.client_context_supported,
         ui_focus.as_ref(),
-        &browser.current(),
+        &app.state::<crate::browser::Browser>().current(),
         !collab_mode && tab.model.identity_context_supported,
         tab.model.live_identity_address_supported,
         &active_identity,
@@ -4845,6 +4998,15 @@ fn run_app(
     smoke: Option<ReviewSmoke>,
 ) -> tauri::Result<i32> {
     let is_review_smoke = smoke.is_some();
+    // Overlap the CLI's MCP config checks with webview runtime initialization. The
+    // login environment is final by now; registration must finish before Shared::open.
+    let registration = match &source {
+        Source::Engine { program, .. } => {
+            let program = program.clone();
+            Some(thread::spawn(move || SelectedEngine::prepare(program)))
+        }
+        Source::Preview(_) => None,
+    };
     let mut context = context();
     let configure = match smoke {
         Some((app_data, configure)) => {
@@ -4854,10 +5016,6 @@ fn run_app(
             Some(configure)
         }
         None => None,
-    };
-    let selected = match &source {
-        Source::Engine { program, .. } => Some(SelectedEngine::prepare(program.clone())),
-        Source::Preview(_) => None,
     };
     let home_path = launcher::home_dir();
     let endpoint = crate::agent_browser::endpoint_file(home_path.as_deref());
@@ -4921,11 +5079,14 @@ fn run_app(
             collab::web::collab_widget_open,
             collab::web::collab_widget_close,
             collab::web::collab_widget_voice,
+            collab::web::collab_widget_ptt,
             collab::web::collab_widget_models,
             collab::web::collab_widget_choose_model,
             collab::web::collab_widget_prefs,
             collab::web::collab_widget_open_url,
             collab::web::collab_widget_capture,
+            collab::web::collab_widget_screen_change,
+            collab::web::collab_widget_point,
             collab::web::collab_widget_cancel_capture,
             crate::boards::board_ports,
             crate::boards::usb::board_usb_devices,
@@ -5022,6 +5183,8 @@ fn run_app(
             app_updates_enabled,
             app_try_reserve_restart,
             app_release_restart,
+            live::live_screen_snapshot,
+            live::live_screen_change,
             send_prompt,
             send_background,
             send_to_worker,
@@ -5151,6 +5314,8 @@ fn run_app(
             crate::app_runner::installed::app_runner_vm_ssh_setup,
             crate::app_runner::app_runner_state,
             crate::app_runner::app_runner_frame,
+            crate::app_runner::app_runner_live_frame,
+            crate::app_runner::app_runner_live_click,
             crate::app_runner::app_runner_start,
             crate::app_runner::app_runner_stop,
             crate::app_runner::app_runner_input,
@@ -5179,13 +5344,20 @@ fn run_app(
             );
             let scheduler_prefs = launcher::app_dir(home.as_deref().map(Path::new))
                 .map(|dir| dir.join("background-schedules.json"));
+            let selected = registration
+                .map(|job| {
+                    job.join()
+                        .map_err(|_| std::io::Error::other("Engine registration panicked"))
+                })
+                .transpose()?;
             app.manage(Shared {
+                recents: Mutex::new(recents),
                 inner: Mutex::new(Inner {
                     capture_paused: false,
                     island: Default::default(),
                     sessions: SessionHost::default(),
-                    recents,
                     entry_views: EntryViews::default(),
+                    companion_views: Default::default(),
                     previews: crate::session_preview::Previews::new(launcher::app_dir(
                         home.as_deref().map(Path::new),
                     )),
@@ -5286,13 +5458,13 @@ fn run_app(
             if let Some(window) = app.get_window("main") {
                 initial_placement.restore(&window);
             }
+            webview.show()?;
             if let Err(error) = collab::web::install(app) {
                 eprintln!("Could not initialize the Companion widget: {error}");
             }
             if let Err(error) = collab::island::install(app) {
                 eprintln!("Could not initialize the voice island: {error}");
             }
-            webview.show()?;
             Ok(())
         })
         .build(context)?;

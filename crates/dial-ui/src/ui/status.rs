@@ -191,6 +191,8 @@ pub struct StatusData {
     pub testing: bool,
     pub model_progress: Option<crate::llm::ModelProgress>,
     pub model_silence_secs: u64,
+    /// Background context compaction is running concurrently with the foreground turn.
+    pub background_compacting: bool,
     /// Controller-owned wait; independent of model progress and inference timers.
     pub background_wait: Option<WorkWait>,
     pub provider_retry: Option<ProviderRetry>,
@@ -263,7 +265,7 @@ impl StatusData {
             }
             _ => {}
         }
-        self.model_activity().unwrap_or_else(|| {
+        let base = self.model_activity().unwrap_or_else(|| {
             if activity.trim().is_empty() {
                 return "working".into();
             }
@@ -275,7 +277,12 @@ impl StatusData {
                 }
                 _ => activity,
             }
-        })
+        });
+        if self.background_compacting {
+            format!("{base} · compacting in background")
+        } else {
+            base
+        }
     }
 
     pub fn stopping(&self) -> bool {

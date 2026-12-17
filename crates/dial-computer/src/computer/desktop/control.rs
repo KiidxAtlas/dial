@@ -56,6 +56,8 @@ pub(crate) enum CancelReason {
     /// The user's emergency stop key was pressed.
     #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     EmergencyStop,
+    #[cfg(dial_desktop_macos)]
+    UserInput,
     /// The caller gave up waiting for the native worker.
     OperationTimeout,
     Unknown,
@@ -75,6 +77,8 @@ impl CancelReason {
             Self::ControlReleased => "desktop control was released",
             #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
             Self::EmergencyStop => "the emergency stop key was pressed",
+            #[cfg(dial_desktop_macos)]
+            Self::UserInput => "physical input interrupted foreground control",
             Self::OperationTimeout => "a native desktop operation timed out",
             Self::Unknown => "the cancellation source was not recorded",
         }
@@ -120,8 +124,17 @@ impl CancellationSource {
     }
 
     pub(crate) fn cancel_with(&self, reason: CancelReason) {
+        self.cancel_generation(None, reason);
+    }
+
+    fn cancel_generation(&self, expected: Option<u64>, reason: CancelReason) {
         let lease = {
             let mut state = self.0.state.lock();
+            if expected
+                .is_some_and(|generation| generation != self.0.generation.load(Ordering::Acquire))
+            {
+                return;
+            }
             self.bump(reason);
             state.take()
         };
@@ -236,16 +249,25 @@ impl OperationToken {
     /// partial input. Earlier operations of the same script may have mutated,
     /// so the text stays scoped to this operation.
     fn cancelled_error(&self) -> DesktopError {
-        let reason = self.source.reason_for(self.generation).describe();
-        DesktopError::cancelled(if self.mutation_started() {
-            format!(
-                "desktop operation cancelled: {reason}; native input may be partial; inspect before retrying"
-            )
+        let cause = self.source.reason_for(self.generation);
+        let reason = cause.describe();
+        let started = self.mutation_started();
+        let effect = if started {
+            "native input may be partial"
         } else {
-            format!(
-                "desktop operation cancelled: {reason}; native mutation not started for this operation"
-            )
-        })
+            "native mutation not started for this operation"
+        };
+        let guidance = match cause {
+            #[cfg(dial_desktop_macos)]
+            CancelReason::UserInput => {
+                ". Stop and wait for the user to resume. Do not retry, switch routes or reacquire control automatically; inspect the target before continuing."
+            }
+            _ if started => "; inspect before retrying",
+            _ => "",
+        };
+        DesktopError::cancelled(format!(
+            "desktop operation cancelled: {reason}; {effect}{guidance}"
+        ))
     }
 
     #[cfg(dial_desktop_linux)]
@@ -483,14 +505,14 @@ impl ControlLease {
 }
 
 struct KernelOwner {
-    stop: Option<flume::Sender<()>>,
+    stop: Option<crossbeam_channel::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl KernelOwner {
     fn acquire() -> CoreResult<Self> {
-        let (ready, receive) = flume::bounded(1);
-        let (stop, stopped) = flume::bounded(1);
+        let (ready, receive) = crossbeam_channel::bounded(1);
+        let (stop, stopped) = crossbeam_channel::bounded(1);
         let thread = thread::Builder::new()
             .name("desktop-owner".into())
             .spawn(move || {
@@ -536,6 +558,18 @@ pub(crate) struct InputLease {
 }
 
 impl InputLease {
+    #[cfg(dial_desktop_macos)]
+    pub(super) fn foreground(
+        &self,
+        token: &OperationToken,
+    ) -> CoreResult<Option<macos::Foreground<'_>>> {
+        self.owner
+            ._escape
+            .as_ref()
+            .map(|monitor| monitor.foreground(token))
+            .transpose()
+    }
+
     pub(crate) fn acquire(token: &OperationToken) -> CoreResult<Self> {
         token.check()?;
         let owner = {

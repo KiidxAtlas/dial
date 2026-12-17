@@ -1286,7 +1286,6 @@ impl Config {
 
     /// Provider/model/use-case-specific histories isolate adapters when the user switches models.
     pub fn learning_dir(&self, layout: &Layout) -> PathBuf {
-        use sha2::{Digest, Sha256};
         let mut identity = serde_json::json!([
             self.model,
             self.endpoint
@@ -1312,7 +1311,7 @@ impl Config {
                     .push(serde_json::json!(protocol));
             }
         }
-        let digest = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
+        let digest = dial_core::sha256_hex(identity.to_string().as_bytes());
         layout.state_dir.join("models").join(&digest[..16])
     }
 

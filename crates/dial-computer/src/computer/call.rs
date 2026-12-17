@@ -164,10 +164,9 @@ pub fn validate_chain(chain: &[ComputerCallStep]) -> Result<(), String> {
     if chain.is_empty() {
         return Err("Action 'call' requires a non-empty 'chain'.".into());
     }
-    if chain.len() > 2 {
+    if chain.len() > 6 {
         return Err(
-            "Call chains support one handle hop at most; use computer.run(fn) for longer sequences."
-                .into(),
+            "Call chains support up to 6 steps; use computer.run(fn) for longer sequences.".into(),
         );
     }
     let root = &chain[0];
@@ -184,24 +183,36 @@ pub fn validate_chain(chain: &[ComputerCallStep]) -> Result<(), String> {
     if chain.len() == 1 {
         return Ok(());
     }
-    let Some((label, methods)) = handle_root(&root.method) else {
+    let Some((mut label, mut methods)) = handle_root(&root.method) else {
         return Err(format!(
             "Only desktop.window(id)/desktop.display(id)/desktop.ref(ref) results accept a chained call; got desktop.{}().",
             root.method
         ));
     };
-    let step = &chain[1];
-    if lookup(methods, &step.method).is_none() {
-        let mut cap = label.chars();
-        let capitalized = match cap.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + cap.as_str(),
-            None => String::new(),
-        };
-        return Err(format!(
-            "Unknown {label} method \"{}\". {capitalized} handles support: {}.",
-            step.method,
-            describe(methods)
-        ));
+    for (idx, step) in chain[1..].iter().enumerate() {
+        if lookup(methods, &step.method).is_none() {
+            let mut cap = label.chars();
+            let capitalized = match cap.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + cap.as_str(),
+                None => String::new(),
+            };
+            return Err(format!(
+                "Unknown {label} method \"{}\". {capitalized} handles support: {}.",
+                step.method,
+                describe(methods)
+            ));
+        }
+        if idx + 2 < chain.len() {
+            if matches!(step.method.as_str(), "ref" | "findOne") {
+                label = "element";
+                methods = ELEMENT_METHODS;
+            } else {
+                return Err(format!(
+                    "Only handle-returning steps (window/display/ref/findOne) accept further chaining; got {}().",
+                    step.method
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -213,13 +224,21 @@ pub fn is_read_only_computer_call(chain: &[ComputerCallStep]) -> Result<bool, St
     if chain.len() == 1 {
         return Ok(lookup(DESKTOP_METHODS, &root.method) == Some(Read));
     }
-    let (_, methods) = handle_root(&root.method).ok_or_else(|| {
+    let (_, mut methods) = handle_root(&root.method).ok_or_else(|| {
         format!(
             "Only handle roots accept a chained call; got {}.",
             root.method
         )
     })?;
-    Ok(lookup(methods, &chain[1].method) == Some(Read))
+    for (idx, step) in chain[1..].iter().enumerate() {
+        if lookup(methods, &step.method) != Some(Read) {
+            return Ok(false);
+        }
+        if idx + 2 < chain.len() && matches!(step.method.as_str(), "ref" | "findOne") {
+            methods = ELEMENT_METHODS;
+        }
+    }
+    Ok(true)
 }
 
 /// Renders a call chain (`id(5).click()`) with arguments as JavaScript literals.
@@ -264,18 +283,17 @@ pub fn render_function_run(fn_source: &str, scope_names: &[&str], args: &[Value]
 /// Renders a validated direct computer call as the JavaScript body run by the worker.
 pub fn render_computer_call(chain: &[ComputerCallStep]) -> Result<String, String> {
     validate_chain(chain)?;
-    let root = &chain[0];
-    if chain.len() == 1 {
-        return Ok(format!(
-            "return await desktop.{};",
-            render_call_chain(std::slice::from_ref(root))
-        ));
+    let mut expr = format!(
+        "desktop.{}",
+        render_call_chain(std::slice::from_ref(&chain[0]))
+    );
+    for step in &chain[1..] {
+        expr = format!(
+            "(await {expr}).{}",
+            render_call_chain(std::slice::from_ref(step))
+        );
     }
-    Ok(format!(
-        "return await (await desktop.{}).{};",
-        render_call_chain(std::slice::from_ref(root)),
-        render_call_chain(std::slice::from_ref(&chain[1]))
-    ))
+    Ok(format!("return await {expr};"))
 }
 
 #[cfg(test)]

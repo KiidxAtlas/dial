@@ -148,11 +148,12 @@ pub fn exchange(
 }
 const NOT_RUNNING: &str = "Dial Desktop is not running, so its Browser panel is not available";
 
-/// Never route a call to an arbitrary window when two windows have the same workspace.
+/// Route to the matching window; if multiple windows have the same workspace open, pick the most
+/// recently updated endpoint file (most recently active/opened window) instead of failing.
 fn find_window(dir: Option<&Path>, root: Option<&Path>) -> Result<agent_browser::Endpoint, String> {
     let root = root.ok_or(NOT_RUNNING)?;
     let entries = std::fs::read_dir(dir.ok_or(NOT_RUNNING)?).map_err(|_| NOT_RUNNING)?;
-    let mut found = None;
+    let mut best: Option<(Option<std::time::SystemTime>, agent_browser::Endpoint)> = None;
     for file in entries.flatten().map(|e| e.path()) {
         if file.extension().is_none_or(|ext| ext != "json") {
             continue;
@@ -161,10 +162,17 @@ fn find_window(dir: Option<&Path>, root: Option<&Path>) -> Result<agent_browser:
             continue;
         };
         if exchange(&endpoint, root, PING, &Value::Null, Duration::from_secs(2)).is_ok_and(|r| r.ok)
-            && found.replace(endpoint).is_some()
         {
-            return Err("More than one window has this project open".into());
+            let mtime = file.metadata().and_then(|m| m.modified()).ok();
+            let replace = match &best {
+                None => true,
+                Some((best_mtime, _)) => mtime > *best_mtime,
+            };
+            if replace {
+                best = Some((mtime, endpoint));
+            }
         }
     }
-    found.ok_or_else(|| "No Dial Desktop window for this project".into())
+    best.map(|(_, endpoint)| endpoint)
+        .ok_or_else(|| "No Dial Desktop window for this project".into())
 }

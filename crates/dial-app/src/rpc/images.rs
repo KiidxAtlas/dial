@@ -53,14 +53,13 @@ pub(super) fn artifact(root: &std::path::Path, params: &Value) -> anyhow::Result
     use crate::storage::artifact::{ArtifactStore, artifact_id};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use dial_protocol::ErrorCode;
-    use sha2::{Digest, Sha256};
 
     let uri = params["uri"].as_str().unwrap_or_default();
     let id = artifact_id(uri).map_err(|e| super::coded(ErrorCode::InvalidParams, e))?;
     let bytes =
         ArtifactStore::new(root)?.exact_bytes(uri, crate::llm::images::MAX_IMAGE_BYTES as usize)?;
     anyhow::ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == id,
+        dial_core::sha256_hex(&bytes) == id,
         "image artifact changed"
     );
     let mime = crate::llm::images::sniff_mime(&bytes)

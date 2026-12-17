@@ -56,6 +56,7 @@ fn configured_checks_line_lists_sorted_unique_names() {
 fn client_context_formats_voice_and_quotes_untrusted_ui_fields() {
     let ctx = ClientContext {
         voice_mode: true,
+        voice_instructions: None,
         collab_mode: false,
         active_panel: Some("files".into()),
         active_file: Some(ClientFileFocus {

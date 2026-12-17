@@ -65,15 +65,10 @@ impl Entry {
     /// sibling routes, even if today's configuration hides all the siblings. Used for `unload`
     /// so unloading a single dotted operation never silently drops sibling actions.
     pub fn selection_owner(&self, selector: &str) -> Result<String, String> {
-        if self.operation.is_some()
-            && public_tools::routes()
-                .filter(|route| route.owner == self.owner)
-                .count()
-                > 1
-        {
+        if self.shares_owner() {
             return Err(format!(
-                "Cannot unload {selector} alone: it shares persisted tool owner `{}`. To unload all its operations, use tools action=unload names:[\"{}\"]; no selection changed",
-                self.owner, self.owner
+                "Cannot unload {selector} alone. Unload {} to remove all sibling operations; no selection changed",
+                self.owner
             ));
         }
         Ok(self.owner.clone())

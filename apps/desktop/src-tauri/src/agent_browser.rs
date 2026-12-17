@@ -172,7 +172,10 @@ pub fn tools() -> Value {
             "Open a page in the visible Dial Desktop Browser panel (the default for browsing in Desktop) \
              and wait for it to load. Takes a full URL, `localhost:3000`, a bare host, or words to search. Returns the page's title and its \
              interactive elements with refs (like browser_snapshot).",
-            json!({"type": "object", "properties": {"url": {"type": "string", "description": "Address or search words"}}, "required": ["url"]}),
+            json!({"type": "object", "properties": {
+                "url": {"type": "string", "description": "Address or search words"},
+                "timeout_secs": {"type": "integer", "minimum": 5, "maximum": 90, "description": "Optional load timeout in seconds (default 20, max 90)"}
+            }, "required": ["url"]}),
         ),
         tool(
             "browser_snapshot",
@@ -197,7 +200,12 @@ pub fn tools() -> Value {
             false,
             "Click an enabled element at its visible center: a snapshot ref, CSS selector, or visible name. \
              Fails if the center is blocked or cannot be hit. Waits for a page load the click starts.",
-            with_target(json!({}), &[]),
+            with_target(
+                json!({
+                    "force": {"type": "boolean", "description": "Optional: dispatch click even if another element covers the center (default false)"}
+                }),
+                &[]
+            ),
         ),
         tool(
             "browser_type",
@@ -392,7 +400,7 @@ const HELPERS: &str = r#"(() => {
     const shiftKey = requested === 'Shift+Tab';
     const key = shiftKey ? 'Tab' : requested === 'Space' ? ' ' : requested;
     const printable = [...key].length === 1 && !/[\x00-\x1f\x7f]/.test(key);
-    const codes = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, ' ': 32, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
+    const codes = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, ' ': 32, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageDown: 34, PageUp: 33, Home: 36, End: 35, Insert: 45 };
     if (!printable && !Object.hasOwn(codes, key)) throw new Error('Unsupported page key or shortcut: ' + requested);
     const el = document.activeElement || document.body;
     const keyCode = codes[key] || (printable ? key.toUpperCase().charCodeAt(0) : 0);
@@ -413,6 +421,14 @@ const HELPERS: &str = r#"(() => {
         if (!next) return 'no further focusable page control';
         next.focus();
         return document.activeElement === next ? `focused ${A.describe(next)}` : 'page did not focus the next control';
+      }
+      if (key === 'PageDown' || key === 'PageUp' || key === 'Home' || key === 'End') {
+        const delta = Math.max(100, Math.round(window.innerHeight * 0.85));
+        if (key === 'PageDown') window.scrollBy({ top: delta, behavior: 'instant' });
+        else if (key === 'PageUp') window.scrollBy({ top: -delta, behavior: 'instant' });
+        else if (key === 'Home') window.scrollTo({ top: 0, behavior: 'instant' });
+        else if (key === 'End') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+        return `scrolled page via ${requested}`;
       }
       if (el.matches(':disabled')) return 'focused control is disabled';
       if (el.matches('select:not([multiple])') && (key === 'ArrowDown' || key === 'ArrowUp')) {
@@ -513,10 +529,35 @@ const CLICK: &str = r#"() => {
   if (!A.visible(el)) throw new Error(`Cannot click ${label}: it is not visible`);
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const r = el.getBoundingClientRect();
-  const x = r.left + r.width / 2, y = r.top + r.height / 2;
-  const hit = document.elementFromPoint(x, y);
-  if (!hit || hit !== el && hit.contains(el)) throw new Error(`Cannot click ${label}: its center cannot be hit`);
-  if (!el.contains(hit)) throw new Error(`Cannot click ${label}: ${A.describe(hit)} covers its center`);
+  const points = [
+    [r.left + r.width / 2, r.top + r.height / 2],
+    [r.left + r.width * 0.25, r.top + r.height * 0.5],
+    [r.left + r.width * 0.75, r.top + r.height * 0.5],
+    [r.left + r.width * 0.5, r.top + r.height * 0.25],
+    [r.left + r.width * 0.5, r.top + r.height * 0.75],
+  ];
+  let x = points[0][0], y = points[0][1];
+  let hit = null;
+  let blocker = null;
+  for (const [px, py] of points) {
+    const candidate = document.elementFromPoint(px, py);
+    if (candidate && el.contains(candidate) && !(candidate !== el && candidate.contains(el))) {
+      x = px; y = py; hit = candidate; break;
+    }
+    if (!blocker && candidate && !el.contains(candidate)) blocker = candidate;
+  }
+  if (!hit) {
+    if (FORCE) {
+      hit = el;
+    } else if (blocker) {
+      const refAttr = blocker.getAttribute && blocker.getAttribute('data-dial-ref');
+      const idPart = blocker.id ? `#${blocker.id}` : '';
+      const hint = refAttr ? ` (ref [${refAttr}])` : idPart ? ` (${blocker.tagName.toLowerCase()}${idPart})` : '';
+      throw new Error(`Cannot click ${label}: ${A.describe(blocker)}${hint} covers its center (pass force: true or dismiss the obstructing element)`);
+    } else {
+      throw new Error(`Cannot click ${label}: its center cannot be hit`);
+    }
+  }
   if (disabled(hit)) throw new Error(`Cannot click ${label}: the control at its center is disabled`);
   const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 0 };
   const p = Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, o);
@@ -859,18 +900,9 @@ pub fn new_token() -> String {
 
 /// Write `endpoint` to `file`, readable only by this user.
 pub fn write_endpoint(file: &Path, endpoint: &Endpoint) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let partial = file.with_extension("json.partial");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.open(&partial)?;
-    out.write_all(&serde_json::to_vec(endpoint).map_err(std::io::Error::other)?)?;
-    out.sync_all()?;
-    std::fs::rename(&partial, file)
+    let json = serde_json::to_vec(endpoint).map_err(std::io::Error::other)?;
+    dial_core::platform::atomic::write_durable_owner_only(file, &json)
+        .map_err(std::io::Error::other)
 }
 
 /// Read the endpoint the app wrote.
@@ -1090,12 +1122,18 @@ pub fn call(app: &AppHandle, tool: &str, args: &Value) -> Result<Reply, String> 
         "browser_open" => {
             let url = browser::normalize_url(string_arg(args, "url")?)?;
             let target = Url::parse(&url).map_err(|e| e.to_string())?;
+            let timeout = args
+                .get("timeout_secs")
+                .or_else(|| args.get("timeout"))
+                .and_then(Value::as_u64)
+                .map(|secs| Duration::from_secs(secs.clamp(5, 90)))
+                .unwrap_or(LOAD_TIMEOUT);
             let since = browser.navs();
             let _ = app.emit("agent-browser", json!({"kind": "open", "url": url}));
-            let nav = wait_opened(app, &target, since, LOAD_TIMEOUT).ok_or_else(|| {
+            let nav = wait_opened(app, &target, since, timeout).ok_or_else(|| {
                 format!(
                     "The page did not open in the Browser panel: {url} did not finish loading there within {} s. The panel may be hidden or showing another page; try again.",
-                    LOAD_TIMEOUT.as_secs()
+                    timeout.as_secs()
                 )
             })?;
             let text = snapshot(app)?;
@@ -1133,7 +1171,11 @@ pub fn call(app: &AppHandle, tool: &str, args: &Value) -> Result<Reply, String> 
         }
         "browser_click" => {
             ensure_open(app)?;
-            let script = fill(CLICK, &[("QUERY", required_target(args)?)]);
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let script = fill(
+                CLICK,
+                &[("QUERY", required_target(args)?), ("FORCE", json!(force))],
+            );
             let value = run_script(app, &script)?;
             let clicked = value
                 .as_str()

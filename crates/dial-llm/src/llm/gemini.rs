@@ -47,15 +47,7 @@ fn request_url(base: &str, model: &str) -> Result<String> {
     }
     let model = model.strip_prefix("models/").unwrap_or(model);
     ensure!(!model.trim().is_empty(), "Gemini model must not be empty");
-    let mut encoded = String::with_capacity(model.len());
-    for byte in model.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            write!(encoded, "%{byte:02X}").expect("writing into a String");
-        }
-    }
+    let encoded = crate::url::percent_encode(model);
     Ok(format!(
         "{base}/models/{encoded}:streamGenerateContent?alt=sse"
     ))
@@ -87,31 +79,7 @@ fn content(value: &Value, vision: bool) -> Result<Vec<Value>> {
                 }
             }
             Some("image_url") => {
-                ensure!(
-                    vision,
-                    "this Gemini model profile declares image input unsupported"
-                );
-                let url = block["image_url"]["url"]
-                    .as_str()
-                    .context("Gemini image has no URL")?;
-                let (mime, data) = url
-                    .strip_prefix("data:")
-                    .and_then(|url| url.split_once(";base64,"))
-                    .context(
-                        "Gemini supports inline base64 image data only; attach an image file",
-                    )?;
-                ensure!(
-                    matches!(
-                        mime,
-                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                    ),
-                    "unsupported Gemini inline image media type"
-                );
-                ensure!(
-                    !data.is_empty()
-                        && data.len() <= (super::images::MAX_IMAGE_BYTES as usize).div_ceil(3) * 4,
-                    "Gemini inline image is empty or exceeds 5 MiB"
-                );
+                let (mime, data) = super::images::inline_image(block, vision, "Gemini")?;
                 parts.push(json!({"inlineData":{"mimeType":mime,"data":data}}));
             }
             Some("input_audio" | "video_url") => {
@@ -1002,16 +970,7 @@ fn exchange_stream(
     })?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        let delay = super::retry::server_delay(response.headers());
-        let bytes =
-            super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)
-                .map_err(|error| {
-                    if interrupt.load(Ordering::SeqCst) {
-                        Interrupted.into()
-                    } else {
-                        super::response_error(error, endpoint.auth)
-                    }
-                })?;
+        let (bytes, delay) = super::stream_error_excerpt(&mut response, endpoint.auth, &interrupt)?;
         if status == 429
             && let Some(error) = throttle_error(&bytes, delay)
         {

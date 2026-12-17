@@ -241,7 +241,7 @@ pub(super) fn open(app: Application, activate: bool) -> CoreResult<Application> 
         configuration.setCreatesNewApplicationInstance(false);
         configuration.setAddsToRecentItems(false);
         configuration.setPromptsUserIfNeeded(false);
-        let (sender, receiver) = flume::bounded(1);
+        let (sender, receiver) = crossbeam_channel::bounded(1);
         let completion = RcBlock::new(
             move |running: *mut NSRunningApplication, error: *mut NSError| {
                 // SAFETY: AppKit supplies borrowed live objects for this callback.
@@ -298,8 +298,8 @@ pub(super) fn open(app: Application, activate: bool) -> CoreResult<Application> 
             }
             match receiver.recv_timeout(remaining.min(Duration::from_millis(20))) {
                 Ok(result) => return result,
-                Err(flume::RecvTimeoutError::Timeout) => {}
-                Err(flume::RecvTimeoutError::Disconnected) => {
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                     return Err(DesktopError::internal(
                         "Launch Services completion channel closed",
                     ));

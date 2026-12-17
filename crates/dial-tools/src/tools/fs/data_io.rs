@@ -2,7 +2,6 @@
 use crate::tools::{ToolOutput, Workspace, integrations::ext::ToolContext};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -103,7 +102,7 @@ pub(in crate::tools) fn read(ws: &Workspace, args: &Value) -> Result<ToolOutput,
         None
     };
     let mut data = json!({"path":input,"encoding":format,"bytes":bytes.len(),
-        "sha256":format!("{:x}", Sha256::digest(&bytes)),"artifact":artifact});
+        "sha256":dial_core::sha256_hex(&bytes),"artifact":artifact});
     let text = data.to_string();
     data["content"] = json!(content);
     Ok(ToolOutput {
@@ -169,7 +168,7 @@ fn read_lines(ws: &Workspace, input: &str, args: &Value) -> Result<ToolOutput, S
     }
     let content = String::from_utf8(content).map_err(|error| text_error(error, Some(offset)))?;
     let mut data = json!({"path":input,"encoding":"text","offset":offset,"lines":taken,
-        "bytes":content.len(),"sha256":format!("{:x}", Sha256::digest(content.as_bytes())),
+        "bytes":content.len(),"sha256":dial_core::sha256_hex(content.as_bytes()),
         "next_offset":next});
     let text = data.to_string();
     data["content"] = json!(content);
@@ -350,7 +349,7 @@ pub(in crate::tools) fn write(
             let _ = std::fs::set_permissions(&path, perms);
         }
     }
-    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let hash = dial_core::sha256_hex(&bytes);
     Ok(ToolOutput::structured(json!({"path":input,"bytes":bytes.len(),"sha256":hash,"created":true,
         "files":[{"path":input,"bytes":bytes.len(),"sha256":hash,"outcome":"created","changed":true}],
         "changed":true,"verification":{"status":"not_requested"}})).with_changes([path]))

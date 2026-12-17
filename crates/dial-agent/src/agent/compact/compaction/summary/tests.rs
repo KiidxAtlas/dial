@@ -519,6 +519,10 @@ fn multi_window_requests_integrate_prior_output_without_changing_format_or_trust
             assert_eq!(request.messages[1]["role"], "user");
             assert!(request.tools.is_empty());
             let text = request.messages[1]["content"].as_str().unwrap();
+            assert_eq!(
+                text.contains("600 words or fewer"),
+                prompt != Prompt::Branch
+            );
             assert_eq!(text.matches("</conversation>").count(), 1);
             assert!(text.contains(escape_boundaries(&parts[calls]).as_ref()));
             for other in 0..parts.len() {

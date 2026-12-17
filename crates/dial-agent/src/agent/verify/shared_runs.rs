@@ -10,7 +10,7 @@
 use crate::agent::*;
 use crate::storage::coordination::{RunEntry, RunResult, RunStatus};
 use sha2::{Digest as _, Sha256};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const MAX_TRACKED: usize = 64;
 const JOIN_POLL: Duration = Duration::from_secs(2);
@@ -59,11 +59,8 @@ pub(in crate::agent) fn shell_tree(workspace: &Workspace, call: &ToolCall) -> Op
 /// changed or untracked file. `None` (no sharing) outside git or when any file cannot be hashed.
 pub(in crate::agent) fn tree_fingerprint(root: &Path, command: &str, cwd: &str) -> Option<String> {
     let git = |args: &[&str]| -> Option<Vec<u8>> {
-        let output = Command::new("git")
+        let output = dial_core::platform::git::GitCommand::read_only(root)
             .args(args)
-            .current_dir(root)
-            // Never take the index lock: concurrent sessions run git too.
-            .env("GIT_OPTIONAL_LOCKS", "0")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -107,7 +104,7 @@ pub(in crate::agent) fn tree_fingerprint(root: &Path, command: &str, cwd: &str) 
         digest.update((field.len() as u64).to_le_bytes());
         digest.update(field);
     }
-    Some(format!("{:x}", digest.finalize()))
+    Some(dial_core::hex(&digest.finalize()))
 }
 
 use crate::runtime::clock::unix_secs as now;

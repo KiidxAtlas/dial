@@ -120,6 +120,22 @@ impl Agent<'_> {
             contract = crate::reliability::Contract::new(contract.schemas)?;
         }
         turn.names = contract.names.clone();
+        if step == 0
+            && backend.local_inference()
+            && self.adaptive_artifact_checks()
+            && turn
+                .names
+                .iter()
+                .any(|name| matches!(name.as_str(), "bash" | "eval" | "verify"))
+            && let Some(plan) = request_control["current_instruction"]
+                .as_str()
+                .and_then(crate::agent::verify::requirements::artifact_plan)
+        {
+            messages.push(crate::agent::run::guidance::note(
+                crate::agent::run::guidance::Priority::Review,
+                plan,
+            ));
+        }
         // Restate the tool contract only when running single-call recovery or after the model
         // just broke the contract; render from the projected public surface so names and examples
         // match the wire tools sent to the provider.
@@ -267,9 +283,33 @@ impl Agent<'_> {
             };
             messages.extend(note);
         }
+        let mut request_tools = contract.schemas;
+        // Hard tool withholding: after repeated identical calls hit the loop threshold, drop the
+        // looped tool from the next turn's schema (when alternatives exist and thinking is not
+        // prefix-pinned) so the model must switch strategy instead of hammering the same tool.
+        // A streak the retry barrier already refuses keeps its tool: the identical call cannot
+        // run again, and a corrected call of the same tool is the recovery the barrier asks for.
+        // A streak with executed results keeps it too: an identical repeat is answered with the
+        // earlier result and then stopped, so withholding would only hide the corrected call.
+        if !self.preserved_thinking_route()
+            && let Some(streak) = &repeat_streak
+            && streak.count >= crate::agent::safety::stream_guards::TOOL_CALL_LOOP_THRESHOLD
+            && !streak.barred
+            && !streak.answerable()
+            && !matches!(streak.tool_name.as_str(), "finish" | "tool_search")
+            && request_tools
+                .iter()
+                .any(|schema| schema["function"]["name"] != streak.tool_name)
+        {
+            request_tools.retain(|schema| schema["function"]["name"] != streak.tool_name);
+            ui.diagnostic(&format!(
+                "Withholding `{}` from the next request after {} identical calls.",
+                streak.tool_name, streak.count
+            ));
+        }
         let mut request = Chat {
             messages,
-            tools: contract.schemas,
+            tools: request_tools,
             temperature: selection.temperature.unwrap_or(turn.harness.temperature),
             max_tokens: selection.max_tokens,
             seed: if self.hermetic {
@@ -278,7 +318,10 @@ impl Agent<'_> {
                 None
             },
         };
-        let local_control = self.prepare_local_request(backend, &mut selection.profile);
+        let review_retry = turn.review_restart_evidence.is_some()
+            && crate::agent::behavior::session_review::carried(&request.messages);
+        let local_control =
+            self.prepare_local_request(backend, &mut selection.profile, review_retry);
         if let Some(local) = &local_control {
             self.record(step, "local_request", local.clone())?;
         }
@@ -386,7 +429,15 @@ impl Agent<'_> {
         } else {
             crate::config::compaction::CompactionReason::MidTurn
         };
-        self.poll_background_compaction(ui);
+        use crate::agent::compact::compaction_runtime::{PollState, SpeculationAction, WorkKind};
+        let poll = self.poll_background_compaction(ui);
+        let pending = poll == PollState::Running
+            && self.compaction_runtime.kind() == Some(WorkKind::Speculative);
+        if pending != turn.background_compacting {
+            turn.background_compacting = pending;
+            ui.background_compacting(pending);
+        }
+        self.compaction_runtime.observe_context(request_context);
         // Apply the same failed-attempt backoff to speculation and blocking maintenance.
         // Otherwise each small tool result can relaunch the method chain in the background.
         let safe_prompt_budget = crate::agent::compact::compaction::prompt_budget(
@@ -395,8 +446,8 @@ impl Agent<'_> {
             backend.output_budget(request.max_tokens),
         );
         let retry_ready = turn
-            .compaction_retry_floor
-            .is_none_or(|floor| request_context >= floor || request_context > safe_prompt_budget);
+            .compaction_retry
+            .ready(request_context, safe_prompt_budget);
         // Switch to a configured larger-window model before any compaction (background claim
         // included) once the request is over the compaction threshold.
         if !self.config.compaction.experimental_context_management
@@ -413,24 +464,19 @@ impl Agent<'_> {
             }
         {
             turn.max_tokens = backend.output_budget(turn.harness.max_tokens);
-            turn.compaction_failed = false;
-            turn.compaction_retry_floor = None;
+            turn.compaction_retry.reset();
             turn.budget.give_back();
             return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
         }
         let mut deferred_compaction = false;
-        if !turn.compaction_failed && retry_ready {
-            let action = self.compaction_runtime.speculation_action(
+        if retry_ready {
+            let mut action = self.compaction_runtime.speculation_action(
                 crate::agent::compact::compaction_runtime::SpeculationContext {
                     policy: &self.config.compaction,
                     identity: compaction_identity,
                     session_id: self.session.id(),
                     window: budget_window,
-                    fixed_tokens: crate::agent::compact::compaction::request_tokens_with_policy(
-                        &crate::agent::compact::compaction::replacement_request(&request, &[]),
-                        &self.config.compaction,
-                        compaction_identity,
-                    ),
+                    fixed_tokens: accounting.fixed_tokens,
                     tokens: request_context,
                     mid_turn: step != 0,
                     image_input: backend.accepts_image_input(),
@@ -442,14 +488,30 @@ impl Agent<'_> {
                     ),
                 },
             )?;
+            if action == SpeculationAction::Defer && request_context > safe_prompt_budget {
+                ui.background_compacting(false);
+                turn.background_compacting = false;
+                action = match self.finish_pending_compaction(ui) {
+                    PollState::Armed => SpeculationAction::Claim,
+                    _ => SpeculationAction::Blocking,
+                };
+                if self.interrupt.load(Ordering::SeqCst) {
+                    return Ok(ControlFlow::Break(
+                        crate::agent::run::engine::Tick::Finished(TurnReport::interrupted(
+                            step + 1,
+                        )),
+                    ));
+                }
+            }
             match action {
-                crate::agent::compact::compaction_runtime::SpeculationAction::Claim => {
+                SpeculationAction::Claim => {
                     match self.claim_background_compaction(ui, reason, Some(&request), Some(backend)) {
                             Ok(Some(outcome)) => {
                                 if !outcome.continue_allowed { return self.pause_after_compaction(ui, step).map(crate::agent::run::engine::Tick::Finished).map(ControlFlow::Break); }
                                 turn.compaction_succeeded();
                                 self.reset_ephemeral_orientation();
-                                turn.context_compacted(engine, |id| self.holds_full_result(id));
+                                let full_ids = self.full_result_ids();
+                                turn.context_compacted(engine, |id| full_ids.contains(id));
                                 turn.budget.give_back();
                                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
                             }
@@ -457,16 +519,12 @@ impl Agent<'_> {
                             Err(error) => ui.diagnostic(&format!("Prepared compaction was not claimed ({error:#}); considering blocking maintenance.")),
                         }
                 }
-                crate::agent::compact::compaction_runtime::SpeculationAction::Defer => {
-                    deferred_compaction = true
-                }
-                crate::agent::compact::compaction_runtime::SpeculationAction::Start(method)
-                | crate::agent::compact::compaction_runtime::SpeculationAction::Refresh(method) => {
-                    if action
-                        == crate::agent::compact::compaction_runtime::SpeculationAction::Refresh(
-                            method,
-                        )
-                    {
+                SpeculationAction::Defer => deferred_compaction = true,
+                SpeculationAction::Start(method) | SpeculationAction::Refresh(method)
+                    if request_context <= safe_prompt_budget
+                        && !matches!(poll, PollState::Failed(_) | PollState::TimedOut) =>
+                {
+                    if action == SpeculationAction::Refresh(method) {
                         self.compaction_runtime.cancel();
                     }
                     let native_profile = backend.compaction_profile().cloned();
@@ -474,26 +532,31 @@ impl Agent<'_> {
                         ui,
                         crate::agent::compact::compaction_runtime::BackgroundCompactionRequest {
                             template: Some(&request),
-                            kind: crate::agent::compact::compaction_runtime::WorkKind::Speculative,
+                            kind: WorkKind::Speculative,
                             method: Some(method),
                             context_tokens: request_context,
                             native_profile: native_profile.as_ref(),
                         },
                         Some(backend),
                     ) {
-                            Ok(crate::agent::compact::compaction_runtime::Launch::Started) => deferred_compaction = true,
+                            Ok(crate::agent::compact::compaction_runtime::Launch::Started) => {
+                                ui.background_compacting(true);
+                                turn.background_compacting = true;
+                                deferred_compaction = true;
+                            }
                             Ok(_) => {}
                             Err(error) => ui.diagnostic(&format!("Background compaction was not started ({error:#}); considering blocking maintenance.")),
                         }
                 }
-                crate::agent::compact::compaction_runtime::SpeculationAction::Blocking
-                | crate::agent::compact::compaction_runtime::SpeculationAction::None => {}
+                SpeculationAction::Start(_)
+                | SpeculationAction::Refresh(_)
+                | SpeculationAction::Blocking
+                | SpeculationAction::None => {}
             }
         }
         // A deferred background summary may finish later, but never let a request through that
         // leaves less than the output reserve: past that budget, compact in the foreground now.
-        if !turn.compaction_failed
-            && retry_ready
+        if retry_ready
             && (!deferred_compaction || request_context > safe_prompt_budget)
             && !self.config.compaction.experimental_context_management
             && self.config.compaction.should_compact(
@@ -530,16 +593,17 @@ impl Agent<'_> {
                     turn.compaction_succeeded();
                     self.compaction_retry_carry = None;
                     self.reset_ephemeral_orientation();
-                    turn.context_compacted(engine, |id| self.holds_full_result(id));
+                    let full_ids = self.full_result_ids();
+                    turn.context_compacted(engine, |id| full_ids.contains(id));
                     turn.budget.give_back();
                     return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
                 }
                 Err(error) => {
-                    turn.compaction_failed_at(request_context);
+                    let floor = turn.compaction_retry.failed_at(request_context);
                     if error.is::<crate::agent::compact::compaction::Unprofitable>()
                         || error.is::<crate::agent::compact::compaction::NothingToCompact>()
                     {
-                        self.compaction_retry_carry = turn.compaction_retry_floor;
+                        self.compaction_retry_carry = Some(floor);
                     }
                     ui.event(&crate::agent::ui::ui_event::UiEvent::new(
                         crate::agent::ui::ui_event::EventKind::Recovery,
@@ -556,10 +620,7 @@ impl Agent<'_> {
             }
         }
         if request_context > safe_prompt_budget && !self.lean_tools {
-            self.lean_tools = true;
-            self.rebuild_system();
-            turn.names = self.offered();
-            *schemas = self.schemas(&turn.names)?;
+            self.enter_lean_context(turn, schemas)?;
             ui.event(&crate::agent::ui::ui_event::UiEvent::new(crate::agent::ui::ui_event::EventKind::Model, format!(
                     "Context window {} needs response headroom; offering lean instructions and tools (others load on demand)",
                     self.context_window()
@@ -602,5 +663,40 @@ impl Agent<'_> {
             single_call,
             repeat_streak,
         }))
+    }
+
+    /// The context-overflow fallback tier, shared by proactive headroom checks and reactive
+    /// provider overflows: lean instructions and a lean tool offer. Tools that discovery loaded
+    /// for this session (never explicit loads or a pinned harness list) are released; `tools`
+    /// discovery stays offered so any of them can be loaded again on demand. Task routing is
+    /// already ignored by the lean offer. `lean_tools` stays set for the session, so each overflow
+    /// chain enters this tier once.
+    pub(super) fn enter_lean_context(
+        &mut self,
+        turn: &mut TurnState<'_>,
+        schemas: &mut Vec<Value>,
+    ) -> Result<()> {
+        self.lean_tools = true;
+        let discovered = self.discovered_tools();
+        let released: Vec<String> = discovered
+            .iter()
+            .filter(|name| !self.enabled_tools.contains(*name))
+            .cloned()
+            .collect();
+        if !released.is_empty() {
+            self.tool_routing.unload(&released);
+            let mut state = self.session.control_state();
+            state["discovered_tools"] = json!(
+                discovered
+                    .into_iter()
+                    .filter(|name| !released.contains(name))
+                    .collect::<Vec<_>>()
+            );
+            self.session.set_control_state(state)?;
+        }
+        self.rebuild_system();
+        turn.names = self.offered();
+        *schemas = self.schemas(&turn.names)?;
+        Ok(())
     }
 }

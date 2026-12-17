@@ -3,7 +3,6 @@
 //! Records hold digests and names only: raw argument values and tool output never enter the trace.
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most per-call records one main-agent run keeps. Later calls only increment `calls_omitted`.
@@ -241,7 +240,7 @@ impl ToolTraceCounts {
 }
 
 fn digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    dial_core::sha256_hex(text.as_bytes())
 }
 
 #[cfg(test)]

@@ -200,16 +200,15 @@ class _Dial:
         try:
             return tool.write(path=path, **args)
         except Exception as error:
-            # Kernel tool refusals are not importable into cells, so match on the message. The hinted
-            # error is raised after the handler, so the kernel reports it rather than the chained refusal.
+            # Keep the original refusal so the kernel can still report the callback receipt.
             msg = str(error)
             if "has no current source/read witness" not in msg and "were not displayed in full" not in msg:
                 raise
-            refusal = msg
-        raise RuntimeError(
-            refusal + "\n[dial] Helpers do not read files implicitly. Read " + path
-            + " with dial.read (or tool.read) first; to overwrite that revision, pass expected_sha256=<its sha256>."
-        )
+            error.args = (
+                msg + "\n[dial] Helpers do not read files implicitly. Read " + path
+                + " with dial.read (or tool.read) first; to overwrite that revision, pass expected_sha256=<its sha256>.",
+            )
+            raise
 
     def _write_args(self, expected_sha256):
         if expected_sha256 is None:

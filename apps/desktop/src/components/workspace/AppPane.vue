@@ -109,7 +109,7 @@ const preferenceDetail = ref("");
 const running = computed(() => run.value?.status === "running");
 const live = computed(() => run.value?.status === "starting" || run.value?.status === "running");
 /** The guest's screen, pulled and drawn as frames are announced. */
-const { want, forgetPicture } = useGuestFrames({ root: () => props.root, scope: () => scope, run, live, frame, canvas, error });
+const { want, forgetPicture } = useGuestFrames({ active: () => props.active, root: () => props.root, scope: () => scope, run, live, frame, canvas, error });
 /** Live pointer, wheel and key input to the guest's screen. */
 const { send, releaseAll, forgetInput, onPointerDown, onPointerMove, onPointerUp, onWheel, onKeyDown, onKeyUp } = useGuestInput({
   active: () => props.active,

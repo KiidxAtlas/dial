@@ -881,6 +881,7 @@ fn the_model_view_prefers_state_and_labels_from_the_list() {
         audio: None,
         video: None,
         configured: true,
+        favorite: false,
         local: false,
         listed: false,
         catalog_only: false,

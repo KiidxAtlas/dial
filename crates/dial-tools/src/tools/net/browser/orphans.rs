@@ -9,7 +9,6 @@
 //! cannot be verified is never signalled. Records that do not parse (including the pre-identity
 //! format) have no verifiable identity and are removed.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -116,11 +115,7 @@ pub(super) fn write(dir: &Path, owner: ProcId, driver: ProcId) -> Result<(), Str
 fn store(dir: &Path, path: &Path, record: &Record) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
-    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
-    file.write_all(&bytes).map_err(|error| error.to_string())?;
-    file.persist(path)
-        .map_err(|error| error.error.to_string())?;
-    Ok(())
+    crate::platform::atomic::write_volatile_entry(path, &bytes).map_err(|error| error.to_string())
 }
 
 /// Drop this owner's record after a normal shutdown.

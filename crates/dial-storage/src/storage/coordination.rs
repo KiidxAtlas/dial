@@ -60,13 +60,7 @@ fn is_zero(value: &u64) -> bool {
 }
 
 /// Milliseconds since the Unix epoch, for letter timestamps.
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+pub use dial_core::runtime::clock::unix_millis as now_ms;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

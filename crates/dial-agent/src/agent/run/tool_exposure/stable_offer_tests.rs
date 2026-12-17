@@ -317,20 +317,16 @@ fn hosted_and_local_core_offers_obey_the_byte_budget_and_ignore_task_routing() {
     }
 }
 
-/// Unattended hosted runs (print mode, benchmarks) defer session helpers but keep a runnable
-/// `eval` in the first request, so code-heavy work needs no `tool_search` load round.
+/// Unattended hosted runs (print mode, benchmarks) defer session helpers, `glob`, and `eval`
+/// so the first request stays under the 10 KiB unattended budget; deferred tools remain loadable.
 #[test]
-fn unattended_hosted_runs_offer_a_runnable_eval_up_front() {
+fn unattended_hosted_runs_defer_eval_under_lean_budget() {
     with_agent(HOSTED, |agent| {
         agent.modes.launch.unattended = true;
         let offered = agent.offered();
-        assert_eq!(
-            offered.iter().any(|name| name == "eval"),
-            agent.automatic_eval_ready(),
-            "{offered:?}"
-        );
+        assert!(!offered.iter().any(|name| name == "eval"), "{offered:?}");
         let schemas = agent.schemas(&offered).unwrap();
-        assert!(serde_json::to_vec(&schemas).unwrap().len() <= Agent::HOSTED_CORE_SCHEMA_BYTES);
+        assert!(serde_json::to_vec(&schemas).unwrap().len() <= Agent::UNATTENDED_CORE_SCHEMA_BYTES);
     });
 }
 
@@ -343,24 +339,18 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
         agent.modes.launch.unattended = true;
         let offered = agent.offered();
         let discoverable = agent.discoverable_tools(&offered);
-        for deferred in ["bg", "todo", "verify", "finish", "task", "message", "find"] {
+        for deferred in [
+            "bg", "todo", "verify", "finish", "task", "message", "find", "glob", "eval",
+        ] {
             assert!(!offered.iter().any(|name| name == deferred), "{offered:?}");
         }
-        for loadable in ["bg", "todo", "verify", "finish", "task", "find"] {
+        for loadable in ["bg", "todo", "verify", "finish", "task", "find", "glob"] {
             assert!(
                 discoverable.iter().any(|(name, _)| name == loadable),
                 "{loadable}: {discoverable:?}"
             );
         }
-        for core in [
-            "read",
-            "edit",
-            "write",
-            "bash",
-            "grep",
-            "glob",
-            "tool_search",
-        ] {
+        for core in ["read", "edit", "write", "bash", "grep", "tool_search"] {
             assert!(offered.iter().any(|name| name == core), "{offered:?}");
         }
         assert!(agent.bg_loadable());

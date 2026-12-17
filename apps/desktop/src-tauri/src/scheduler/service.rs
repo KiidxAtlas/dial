@@ -268,17 +268,8 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
 }
 
 fn write_atomic(file: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let dir = file.parent().ok_or("The service file has no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| format!("Could not create temporary file in {}: {e}", dir.display()))?;
-    tmp.write_all(text.as_bytes())
-        .and_then(|()| tmp.as_file().sync_all())
-        .map_err(|e| format!("Could not write {}: {e}", file.display()))?;
-    tmp.persist(file)
-        .map_err(|e| format!("Could not write {}: {}", file.display(), e.error))?;
-    Ok(())
+    dial_core::platform::atomic::write_durable(file, text.as_bytes())
+        .map_err(|e| format!("Could not write {}: {e}", file.display()))
 }
 
 #[cfg(unix)]

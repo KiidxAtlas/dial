@@ -1696,6 +1696,10 @@
                 "text": {
                   "type": "string"
                 },
+                "no_tools": {
+                  "type": "boolean",
+                  "description": "Withhold and reject all model tool calls for this interactive local turn only. Requires ready.features.send_no_tools. Not compatible with companion_notice or unattended sends."
+                },
                 "companion_notice": {
                   "const": true,
                   "description": "Native Desktop Companion status turn. The input is model-only, not a user transcript entry. Accepts text without attachments or slash expansion; the reply is returned normally and Desktop handles speech. Requires ready.features.companion_notice."
@@ -1970,6 +1974,21 @@
         {
           "type": "object",
           "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "save_session" },
+            "params": {
+              "type": "object",
+              "properties": { "session_id": { "type": "string", "minLength": 1 } },
+              "required": ["session_id"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "id": {
               "$ref": "#/$defs/id"
             },
@@ -2168,6 +2187,17 @@
           "required": [
             "method"
           ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Inspect this session's team board: typed worker posts (finding, question, blocker, answer, interface_change), advisory scope claims, shared check results, the latest project peer roster and per-worker collaboration counters. Bounded; board text is untrusted worker evidence, not verification.",
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "task_board" },
+            "params": { "type": "object", "additionalProperties": false }
+          },
+          "required": ["method"],
           "additionalProperties": false
         },
         {
@@ -2571,11 +2601,42 @@
           "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "live_screen_change"},
+            "params": {
+              "type": "object",
+              "description": "Compare two inline JPEGs (raw base64, at most 480 KiB encoded and 640 px per edge each) using only a configured, already running local Omni decision model. Advisory result: {label: error | success | navigation | other}; uncertain changes are other. Never stages attachments or starts a turn. One comparison per connection at a time.",
+              "properties": {
+                "before": {"type":"string","minLength":1,"maxLength":491520},
+                "after": {"type":"string","minLength":1,"maxLength":491520}
+              },
+              "required": ["before", "after"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
             "method": {"const": "live_images"},
             "params": {
               "type": "object",
               "properties": {
-                "images": {"type":"array","maxItems":10,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"path":{"type":"string","minLength":1}},"required":["id","path"],"additionalProperties":false}}
+                "images": {
+                  "type": "array", "maxItems": 10,
+                  "description": "Replace images for each supplied scope. An empty array clears the unscoped draft. Up to ten scoped images are retained separately, evicting the oldest utterances first. A turn uses at most ten images, draft first.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {"type":"string","minLength":1,"maxLength":128},
+                      "path": {"type":"string","minLength":1},
+                      "utterance_id": {"type":"integer","minimum":1,"maximum":18446744073709551615,"description":"Requires live_utterance_images. Only this session microphone utterance may use the image. Omit to stage for the next eligible turn."}
+                    },
+                    "required": ["id", "path"], "additionalProperties": false
+                  }
+                }
               },
               "required": ["images"],
               "additionalProperties": false
@@ -4523,7 +4584,7 @@
         },
         {
           "type": "object",
-          "description": "List, select, or remove stored OAuth accounts for a provider (protocol 2), matching `dial auth accounts`. Result: {provider, accounts: [{key, label, active, cooling}]}.",
+          "description": "List, select, or remove stored OAuth or ChatGPT (openai) accounts for a provider (protocol 2), matching `dial auth accounts`. Result: {provider, accounts: [{key, label, active, cooling}]}.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "auth_accounts" },
@@ -5340,12 +5401,15 @@
               "description": "Optional request features this engine accepts; a missing key means unsupported.",
               "properties": {
                 "client_context": {"type": "boolean"},
+                "send_no_tools": {"type": "boolean", "description": "Supports turn-only tool suppression on native send."},
                 "companion_notice": {"type": "boolean", "description": "Accepts text-only Companion status turns on send."},
                 "companion_ack": {"type": "boolean", "description": "Companion conversation engine owns acknowledgment and reply audio for typed and live turns. live_mute with only muted also works without a microphone session."},
                 "draft_review": {"type": "boolean", "description": "Supports opt-in interactive draft review on protocol 2."},
                 "identity_context": {"type": "boolean"},
                 "keyed_send_options": {"type": "boolean", "description": "Accepts literal and strict slash admission on send_once."},
+                "live_screen_change": {"type":"boolean","description":"Supports advisory, local Omni screen comparisons via live_screen_change."},
                 "live_listen_images": {"type": "boolean", "description": "Accepts attachments on live_listen and staged images for regular and barge-in voice turns."},
+                "live_utterance_images": {"type": "boolean", "description": "Accepts per-image utterance_id on live_images."},
                 "live_identity_address": {"type": "boolean", "description": "Accepts live_start.resolve_voice_identity for a per-utterance Identity lookup."},
                 "live_wake_word": {"type": "boolean", "description": "Accepts live_start.wake_word for opt-in local-only standby."},
                 "live_wake_chats": {"type": "boolean", "description": "Accepts wake_chats on live_start and live_identity and emits destination fields on live_wake."},
@@ -5869,6 +5933,8 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "compacting": {"type": "boolean", "description": "Foreground context compaction started (true) or ended (false). Absent during ordinary inference updates."},
+            "background_compacting": {"type": "boolean", "description": "A speculative summary is running alongside the turn. Does not replace inference telemetry."},
             "progress": {"description": "Request-local model telemetry (loading, processing, or generating). Null clears the last sample and leaves the request waiting for the server."}
           },
           "required": [
@@ -6348,6 +6414,20 @@
             "text": {"type": "string"}
           },
           "required": ["event", "active"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Local Companion microphone draft. Show only during live_hearing for this utterance. Never submit it or execute actions from it.",
+          "properties": {
+            "event": {"const": "live_voice_preview"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "utterance_id": {"type": "integer", "minimum": 1},
+            "text": {"type": "string"}
+          },
+          "required": ["event", "utterance_id", "text"],
           "additionalProperties": true
         },
         {

@@ -47,19 +47,22 @@ pub(super) fn strip_row(
     let room = width - lead_w;
     let head = text::ellipsize(&head, room, theme.ascii());
     let room = room.saturating_sub(text::width(&head));
+    // Keep the stage and message before the longer explanation on narrow screens.
+    const MIN_PREVIEW: usize = 7; // two spaces, two quotes and three text cells
+    let detail = match detail.split_once(" · ") {
+        Some((stage, _)) if text::width(detail) + MIN_PREVIEW > room => stage,
+        _ => detail,
+    };
     let detail = text::ellipsize(detail, room, theme.ascii());
     let room = room.saturating_sub(text::width(&detail));
-    let quoted = if room > 6 {
+    let quoted = if room >= MIN_PREVIEW {
         let (open, close) = if theme.ascii() {
             ('"', '"')
         } else {
             ('“', '”')
         };
-        text::ellipsize(
-            &format!("  {open}{}{close}", text::one_line(message)),
-            room,
-            theme.ascii(),
-        )
+        let preview = text::ellipsize(&text::one_line(message), room - 4, theme.ascii());
+        format!("  {open}{preview}{close}")
     } else {
         String::new()
     };
@@ -435,6 +438,39 @@ impl Composer {
     // Rendering
     // -----------------------------------------------------------------------------------------
 
+    fn queue_footer(&self, ctx: &ComposerCtx, w: usize, hints: &mut Vec<Hint>) -> Line<'static> {
+        let theme = ctx.theme;
+        let mut footer = format!("{} queued", self.queued.len());
+        let sep = theme.dot_sep();
+        let mut add = |item: &str| {
+            if text::width(&footer) + text::width(&sep) + text::width(item) > w {
+                return false;
+            }
+            footer.push_str(&sep);
+            footer.push_str(item);
+            true
+        };
+        // The active layer owns Enter and Up until we return to an empty draft.
+        if self.editor.text.is_empty()
+            && self.search.is_none()
+            && self.choice.is_none()
+            && self.editing_queue.is_none()
+            && !self.menu_open()
+        {
+            let submit = self.hint_key(ctx, Action::Submit);
+            let action = self.queue_submit_label();
+            if !submit.is_empty() && add(&format!("{submit} {action}")) {
+                hints.retain(|hint| hint.what != action);
+            }
+            let up = self.hint_key(ctx, Action::SelectUp);
+            if self.history_index.is_none() && !up.is_empty() {
+                add(&format!("{up} edit last"));
+            }
+        }
+        add("/queue manage");
+        Line::from(Span::styled(text::clip(&footer, w), theme.fg(Tok::Dim)))
+    }
+
     /// The composer box plus the menu or history-search rows below it, and the cursor within them.
     pub fn view(&self, width: u16, ctx: &ComposerCtx) -> ComposerView {
         self.view_parts(width, ctx, false, width as usize).0
@@ -666,6 +702,7 @@ impl Composer {
                 }) as u16,
         );
         let mut hints = self.hint_items(ctx);
+        let queue_footer = (!self.queued.is_empty()).then(|| self.queue_footer(ctx, w, &mut hints));
         if let Some(hold) = self.recording {
             let key = ctx.keys.label(Action::VoiceInput);
             let what = if hold {
@@ -840,7 +877,7 @@ impl Composer {
             }
             rows.splice(at..at, strip);
         }
-        if !self.queued.is_empty() {
+        if let Some(footer) = queue_footer {
             let mut queued = Vec::new();
             for (message, follow_up) in self.queued.iter().take(3) {
                 queued.push(strip_row(
@@ -862,28 +899,7 @@ impl Composer {
                     theme.fg(Tok::Dim),
                 )));
             }
-            // Most useful first, so a narrow terminal cuts `/queue manage` rather than the keys.
-            let submit = ctx.keys.label(Action::Submit);
-            let up = ctx.keys.label(Action::SelectUp);
-            let mut footer = vec![format!("{} queued", self.queued.len())];
-            if !submit.is_empty() {
-                footer.push(format!(
-                    "{submit} {}",
-                    if self.busy {
-                        "stop or keep"
-                    } else {
-                        "send oldest"
-                    }
-                ));
-            }
-            if !up.is_empty() {
-                footer.push(format!("{up} edit last"));
-            }
-            footer.push("/queue manage".to_owned());
-            queued.push(Line::from(Span::styled(
-                text::ellipsize(&footer.join(&theme.dot_sep()), w, theme.ascii()),
-                theme.fg(Tok::Dim),
-            )));
+            queued.push(footer);
             cursor.0 += queued.len() as u16;
             queued.extend(rows);
             rows = queued;

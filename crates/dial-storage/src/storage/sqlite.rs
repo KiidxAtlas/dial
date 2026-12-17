@@ -11,6 +11,9 @@ use std::{
 /// Version zero is the unversioned legacy schema, not an empty-database marker.
 /// Its first migration must use idempotent DDL and preserve existing rows.
 pub(super) fn migrate(conn: &Connection, migrations: &[&str]) -> Result<()> {
+    if check_version(conn, migrations.len())? == migrations.len() {
+        return Ok(());
+    }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let version = check_version(&tx, migrations.len())?;
     for (index, sql) in migrations.iter().enumerate().skip(version) {
@@ -53,7 +56,7 @@ pub fn open_private_writable(
     );
     let conn = open_private_path(&layout.state_dir.join(file), busy_timeout)?;
     check_version(&conn, supported_version)?;
-    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     Ok(conn)
 }
 

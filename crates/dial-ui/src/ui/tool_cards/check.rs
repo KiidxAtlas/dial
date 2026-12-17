@@ -115,6 +115,10 @@ pub(super) struct Report {
     /// Whether a runner summary line (`test result:`, pytest's footer, `Tests:`) was seen.
     pub summarized: bool,
     pub failing: Vec<String>,
+    /// Tests that errored rather than failed (pytest's `N errors`: setup, teardown or collection).
+    pub errored: u64,
+    /// Names of erroring tests, from pytest's `ERROR <test> - <reason>` summary lines.
+    pub erroring: Vec<String>,
     /// Each error line with the location line that follows it, when there is one.
     pub errors: Vec<(String, Option<String>)>,
     pub warnings: u64,
@@ -127,7 +131,7 @@ fn summary_line(line: &str) -> bool {
         || line.starts_with("Tests:")
         || (line.starts_with('=')
             && line.contains(" in ")
-            && (line.contains(" passed") || line.contains(" failed")))
+            && (line.contains(" passed") || line.contains(" failed") || line.contains(" error")))
 }
 
 /// Adds `<n> passed|failed|ignored|skipped` counts from one summary line.
@@ -145,6 +149,7 @@ fn add_counts(report: &mut Report, line: &str) {
             "passed" => report.passed += n,
             "failed" => report.failed += n,
             "ignored" | "skipped" => report.ignored += n,
+            "error" | "errors" => report.errored += n,
             _ => {}
         }
     }
@@ -154,6 +159,15 @@ fn is_error(line: &str) -> bool {
     let lead = line.starts_with("error:") || line.starts_with("error[");
     (lead && !line.starts_with("error: could not compile") && !line.starts_with("error: aborting"))
         || line.contains(": error TS")
+}
+
+/// The test a pytest `ERROR <test>[ - <reason>]` summary line names. Captured log lines
+/// (`ERROR    root:…`) and usage errors (`ERROR: …`) name no test.
+fn erroring_test(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("ERROR ")?;
+    let name = rest.split(" - ").next()?.trim_end();
+    (!rest.starts_with(char::is_whitespace) && (name.contains("::") || name.ends_with(".py")))
+        .then_some(name)
 }
 
 pub(super) fn parse(output: &str) -> Report {
@@ -168,6 +182,10 @@ pub(super) fn parse(output: &str) -> Report {
         if summary_line(line) {
             report.summarized = true;
             add_counts(&mut report, line);
+        } else if let Some(name) = erroring_test(line) {
+            if !report.erroring.iter().any(|known| known == name) {
+                report.erroring.push(name.to_owned());
+            }
         } else if is_error(line) {
             let location = lines[i + 1..]
                 .iter()
@@ -182,6 +200,7 @@ pub(super) fn parse(output: &str) -> Report {
         }
     }
     report.failed = report.failed.max(report.failing.len() as u64);
+    report.errored = report.errored.max(report.erroring.len() as u64);
     report
 }
 
@@ -217,7 +236,9 @@ fn failure_reason(output: &str, test: &str) -> Option<(String, Option<String>)> 
                 (None, None) => None,
             };
         }
-        if let Some(rest) = line.strip_prefix("FAILED ")
+        if let Some(rest) = line
+            .strip_prefix("FAILED ")
+            .or_else(|| line.strip_prefix("ERROR "))
             && let Some((name, reason)) = rest.split_once(" - ")
             && (name == test || name.ends_with(&format!("::{test}")))
         {
@@ -249,8 +270,15 @@ pub(in crate::ui) fn verdict(t: &Tool) -> Option<Verdict> {
     let kind = kind(&command)?;
     let report = parse(&t.output);
     let failed = t.state == ToolState::Failed;
-    let summary = if report.failed > 0 {
-        format!("{} failed", report.failed)
+    let mut tests = Vec::new();
+    if report.failed > 0 {
+        tests.push(format!("{} failed", report.failed));
+    }
+    if report.errored > 0 {
+        tests.push(text::counted(report.errored, "error"));
+    }
+    let summary = if !tests.is_empty() {
+        tests.join(", ")
     } else if !report.errors.is_empty() {
         text::counted(report.errors.len(), "error")
     } else if failed {
@@ -264,7 +292,7 @@ pub(in crate::ui) fn verdict(t: &Tool) -> Option<Verdict> {
     };
     Some(Verdict {
         command,
-        ok: !failed && report.failed == 0 && report.errors.is_empty(),
+        ok: !failed && report.failed == 0 && report.errored == 0 && report.errors.is_empty(),
         what: match kind {
             Kind::Test => "tests",
             Kind::Build => "build",
@@ -290,9 +318,12 @@ pub(super) fn check_card(t: &Tool, w: usize, ctx: &TranscriptCtx) -> Option<Rows
     let recognized = report.summarized
         || !report.errors.is_empty()
         || !report.failing.is_empty()
+        || !report.erroring.is_empty()
         || (kind == Kind::Build && report.finished && !failed);
     // A failure we cannot attribute must keep its log visible.
-    if !recognized || (failed && report.failing.is_empty() && report.errors.is_empty()) {
+    let attributed =
+        !report.failing.is_empty() || !report.erroring.is_empty() || !report.errors.is_empty();
+    if !recognized || (failed && !attributed) {
         return None;
     }
 
@@ -311,8 +342,10 @@ pub(super) fn check_card(t: &Tool, w: usize, ctx: &TranscriptCtx) -> Option<Rows
             drop: 1,
         });
     }
-    if !report.errors.is_empty() {
-        facts.push(keep(text::counted(report.errors.len(), "error")));
+    // Erroring tests and compiler errors share one count; failures keep their own.
+    let errors = report.errored + report.errors.len() as u64;
+    if errors > 0 {
+        facts.push(keep(text::counted(errors, "error")));
     }
     if report.warnings > 0 {
         facts.push(keep(text::counted(report.warnings, "warning")));
@@ -344,13 +377,25 @@ pub(super) fn check_card(t: &Tool, w: usize, ctx: &TranscriptCtx) -> Option<Rows
     let facts_style = theme.fg(if failed { Tok::Error } else { Tok::Dim });
     let sep = theme.dot_sep();
 
-    // Only what needs attention: failing tests, else the first errors with their locations.
+    // Only what needs attention: failing tests, then erroring tests marked as errors, else the
+    // first errors with their locations.
     let cross = theme.sym(Sym::Cross2);
     let mut attention: Vec<(String, Tok)> = Vec::new();
     let mut count = 0;
-    if !report.failing.is_empty() {
-        for (i, name) in report.failing.iter().take(LISTED).enumerate() {
-            attention.push((format!("{cross} {name}"), Tok::Error));
+    let tests: Vec<(&String, bool)> = report
+        .failing
+        .iter()
+        .map(|name| (name, false))
+        .chain(report.erroring.iter().map(|name| (name, true)))
+        .collect();
+    if !tests.is_empty() {
+        for (i, (name, errored)) in tests.iter().take(LISTED).enumerate() {
+            let label = if *errored {
+                format!("{cross} {name}{sep}error")
+            } else {
+                format!("{cross} {name}")
+            };
+            attention.push((label, Tok::Error));
             // Why it failed and where, for the first few: what you need before the full log.
             if i < REASONS
                 && let Some((reason, location)) = failure_reason(&t.output, name)
@@ -362,7 +407,7 @@ pub(super) fn check_card(t: &Tool, w: usize, ctx: &TranscriptCtx) -> Option<Rows
                 attention.push((format!("  {reason}"), Tok::Muted));
             }
         }
-        count = report.failing.len();
+        count = tests.len();
     } else {
         for (error, location) in report.errors.iter().take(LISTED) {
             attention.push((text::one_line(error), Tok::Error));
@@ -486,11 +531,16 @@ fn verify_reason(output: &str, name: &str) -> Option<String> {
         .map_or(lines.len(), |i| start + 1 + i);
     let block = lines[start + 1..end].join("\n");
     let report = parse(&block);
-    if let Some(test) = report.failing.first() {
+    let first = report
+        .failing
+        .first()
+        .map(|test| (test, ""))
+        .or_else(|| report.erroring.first().map(|test| (test, " (error)")));
+    if let Some((test, word)) = first {
         return Some(match failure_reason(&block, test) {
-            Some((reason, Some(location))) => format!("{test}: {reason} · {location}"),
-            Some((reason, None)) => format!("{test}: {reason}"),
-            None => test.clone(),
+            Some((reason, Some(location))) => format!("{test}{word}: {reason} · {location}"),
+            Some((reason, None)) => format!("{test}{word}: {reason}"),
+            None => format!("{test}{word}"),
         });
     }
     let (error, location) = report.errors.first()?;

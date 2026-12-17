@@ -166,6 +166,13 @@ pub struct IdentityContext {
     pub docs: Vec<IdentityDocRef>,
 }
 
+/// Instructions scoped to this screen frame, not part of the composer's draft.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LivePrompt {
+    pub guide: bool,
+    pub instruction: String,
+}
+
 /// Something the user asked the engine to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -173,6 +180,7 @@ pub enum Command {
     Send {
         text: String,
         images: Vec<String>,
+        live: Option<LivePrompt>,
         inline_images: Vec<String>,
         /// Project-relative audio/video the model takes natively (`media`); empty sends no field.
         media: Vec<String>,
@@ -194,6 +202,8 @@ pub enum Command {
     Abort,
     /// Refresh the sidebar's session list.
     ListSessions,
+    /// Same wire request, but the named session may be the only row that moved.
+    ListSessionsAfterTurn(String),
     /// Refresh after these local workers have released their journals (same wire request).
     ListSessionsAfterRetirement(Vec<(String, u64)>),
     ListSessionsPage {
@@ -329,6 +339,8 @@ pub struct WakeChat {
 pub struct LiveImage {
     pub id: String,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<u64>,
 }
 
 /// Identity of one open question; the engine rejects answers for any other.
@@ -397,6 +409,7 @@ pub enum Purpose {
     Listen,
     LiveImages,
     LiveMute,
+    LiveMicClose,
     LiveStop,
     Speak,
 }
@@ -431,6 +444,7 @@ impl Command {
             Self::Send {
                 text,
                 images,
+                live,
                 inline_images,
                 media,
                 type_context,
@@ -448,6 +462,11 @@ impl Command {
                 } else {
                     text.as_str()
                 };
+                let instructed = live
+                    .as_ref()
+                    .filter(|live| !live.instruction.is_empty())
+                    .map(|live| format!("{text}\n\n{}", live.instruction));
+                let text = instructed.as_deref().unwrap_or(text);
                 let framed = match type_context {
                     Some(TypeScope::Framed(context)) => {
                         Some(crate::types::legacy_prompt(context, text))
@@ -456,6 +475,11 @@ impl Command {
                 };
                 let text = framed.as_deref().unwrap_or(text);
                 let mut params = json!({ "text": text });
+                if live.as_ref().is_some_and(|live| live.guide) {
+                    params["no_tools"] = json!(true);
+                    // Guide text must not expand into a frontend slash command.
+                    params["literal"] = json!(true);
+                }
                 // A plain prompt stays a plain `send`; attachments are only named when present.
                 if !images.is_empty() {
                     params["images"] = json!(images);
@@ -497,7 +521,9 @@ impl Command {
                 json!({ "approval_id": approval_id, "decision": decision_str(*decision) }),
             ),
             Self::Abort => (Purpose::Abort, "abort", json!({})),
-            Self::ListSessions | Self::ListSessionsAfterRetirement(_) => (
+            Self::ListSessions
+            | Self::ListSessionsAfterTurn(_)
+            | Self::ListSessionsAfterRetirement(_) => (
                 Purpose::Sessions,
                 "list_sessions",
                 json!({ "limit": SESSION_PAGE, "include_empty": true }),
@@ -689,7 +715,11 @@ impl Command {
             }
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
             Self::LiveMicrophone(open) => (
-                Purpose::LiveMute,
+                if *open {
+                    Purpose::LiveMute
+                } else {
+                    Purpose::LiveMicClose
+                },
                 "live_mute",
                 json!({ "microphone": open }),
             ),

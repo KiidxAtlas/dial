@@ -5,9 +5,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { browserApi, openExternal, showToast } from "../../bridge";
 import { appearance } from "../../appearance";
-import { openMenu, ui, type MenuItem } from "../../ui";
+import { openMenu, type MenuItem } from "../../ui";
 import { addToPrompt, workspace } from "../../workspace";
-import { viewedImage } from "../../imageViewer";
+import { browserCovered as covered } from "../../browserCoverage";
 import { paneErrorText } from "../../paneErrors";
 import type { Bounds, BrowserState, PageInfo } from "../../types";
 import {
@@ -53,10 +53,6 @@ const viewStyle = computed(() =>
 );
 
 const blank = computed(() => !state.value.url || state.value.url === "about:blank");
-/** Overlays that would be hidden under the native view. */
-const covered = computed(
-  () => ui.settingsOpen || ui.paletteOpen || ui.shortcutsOpen || ui.modelPickerOpen || !!ui.menu || !!viewedImage.value,
-);
 const visible = computed(() => props.active && !covered.value && !blank.value);
 
 function bounds(): Bounds | null {
@@ -70,6 +66,11 @@ function bounds(): Bounds | null {
 }
 
 async function open(url: string) {
+  // A file picker or recent-page menu can finish while a dialog covers the stage.
+  if (covered.value) {
+    workspace.pendingUrl = url;
+    return;
+  }
   const box = bounds();
   if (!box) return;
   busy.value = true;
@@ -306,7 +307,7 @@ watch(() => appearance.zoom, placeSoon);
 watch(
   () => props.active,
   async (active) => {
-    if (!active || !blank.value || workspace.pendingUrl) return;
+    if (!active || covered.value || !blank.value || workspace.pendingUrl) return;
     await nextTick();
     input.value?.focus();
   },
@@ -315,7 +316,7 @@ watch(
 
 /** ⌘L (Ctrl+L) edits the address while the panel shows. */
 function onKey(event: KeyboardEvent) {
-  if (!props.active || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+  if (!props.active || covered.value || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
   if (event.key.toLowerCase() !== "l") return;
   event.preventDefault();
   input.value?.focus();

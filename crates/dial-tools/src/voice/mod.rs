@@ -27,6 +27,7 @@ pub mod stt;
 pub use tts::tool;
 pub mod tts;
 pub mod tui;
+mod turn;
 pub mod wav;
 
 use std::path::PathBuf;

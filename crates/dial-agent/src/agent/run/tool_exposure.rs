@@ -24,6 +24,8 @@ pub(in crate::agent) fn controller_name(name: &str) -> &str {
 impl<'a> Agent<'a> {
     /// Initial built-in schemas stay below this bound on lean and local model routes.
     const CORE_SCHEMA_BYTES: usize = 12 * 1024;
+    /// Unattended/headless runs use a tighter core schema budget so every hop stays lean.
+    const UNATTENDED_CORE_SCHEMA_BYTES: usize = 11 * 1024;
     /// Hosted routes ([`Self::hosted_route`]) have room for delegation, job control and repository
     /// `git` up front. Raised from 27 KiB to 30 KiB so auto-offered repository `git` fits alongside
     /// `task`+`message` without crowding them out, then to 31 KiB for the `acceptance` check on
@@ -62,7 +64,9 @@ impl<'a> Agent<'a> {
 
     /// Byte budget of the stable core offer on this route.
     pub(in crate::agent) fn core_schema_budget(&self) -> usize {
-        if self.hosted_route() {
+        if self.modes.launch.unattended && !self.config.task.prefer_subagents {
+            Self::UNATTENDED_CORE_SCHEMA_BYTES
+        } else if self.hosted_route() {
             Self::HOSTED_CORE_SCHEMA_BYTES
         } else {
             Self::CORE_SCHEMA_BYTES
@@ -154,15 +158,16 @@ impl<'a> Agent<'a> {
     /// Initial tool budget under the lean local profile. A configured 0 (unlimited) becomes this bound.
     const LEAN_INITIAL_TOOL_LIMIT: usize = 8;
 
-    /// Helpers for a long, steerable session or alternate search that an unattended run
-    /// (`Launch::unattended`) keeps loadable: delegation (`message` follows `task`), progress
+    /// Helpers for a long, steerable session or alternate search/runtime tools that an unattended
+    /// run (`Launch::unattended`) keeps loadable: delegation (`message` follows `task`), progress
     /// bookkeeping, cross-session `memory`, background job control (`bash` names `bg` as loadable),
     /// the optional structured `finish` (a plain answer ends the turn), on-demand `verify` (the
-    /// completion gate still runs its checks), `git` (`bash` covers it) and `find` (`grep`+`glob`
-    /// cover search). In native Harbor print runs none of these was called; a run that needs one
-    /// pays a single `tool_search` load round. Runnable `eval` stays up front for code-heavy work.
+    /// completion gate still runs its checks), `git` (`bash` covers it), `find`/`glob` (`grep`+`bash`
+    /// cover search) and `eval` (loadable or directly callable when needed). This keeps unattended
+    /// first-request offers to 6 core tools (`tool_search`, `read`, `edit`, `write`, `bash`, `grep`)
+    /// under [`Self::UNATTENDED_CORE_SCHEMA_BYTES`].
     const UNATTENDED_DEFERRED: &[&str] = &[
-        "task", "todo", "memory", "bg", "finish", "verify", "git", "find",
+        "task", "todo", "memory", "bg", "finish", "verify", "git", "find", "glob", "eval",
     ];
     /// Lean local profile (`assistance.lean_local`): compact tool interface, a bounded initial tool
     /// budget, omitted optional prompt sections and, on a single-request server, no up-front delegation.
@@ -235,6 +240,9 @@ impl<'a> Agent<'a> {
 
     /// Capability eligibility is independent of whether a tool's schema is loaded yet.
     pub(in crate::agent) fn tool_eligible(&self, name: &str) -> bool {
+        if self.turn_no_tools {
+            return false;
+        }
         if crate::voice::tool::is_speech_tool(name) && !self.spoken_replies_enabled() {
             return false;
         }
@@ -440,6 +448,24 @@ impl<'a> Agent<'a> {
         names.dedup();
         names.retain(|owner| self.tool_eligible(owner));
         names
+    }
+
+    /// Whether an eligible tool outside the offer runs on its first call, with no `tools` load
+    /// (see `admit_tool_round`). Per-reply limits (single-call requests, repair rounds, calls
+    /// lifted from text) still apply there.
+    pub(in crate::agent) fn direct_deferred_calls(&self) -> bool {
+        !self.hermetic
+            && !self.plan_mode
+            && !self.minimal_tools()
+            && self.config.harness.tools == crate::config::tools::default_tools()
+            && !crate::agent::safety::hooks::wanted(self.tool_hooks(), "before_provider_request")
+    }
+
+    /// Whether guidance and discovery tell the model to call unloaded tools directly. Local
+    /// profiles keep the load-first wording: their calls may be lifted from text, which the
+    /// direct route refuses.
+    pub(in crate::agent) fn advertise_direct_calls(&self) -> bool {
+        self.direct_deferred_calls() && !self.local_profile_active()
     }
 
     /// Remember that the result of `call_id` made `names` callable, so a route that defers
@@ -1728,12 +1754,19 @@ impl<'a> Agent<'a> {
     }
 
     /// Whether a read result is still shown in full: it exists in the session and was not superseded or pruned.
+    #[cfg(test)]
     pub(in crate::agent) fn holds_full_result(&self, call_id: &str) -> bool {
-        self.superseded.holds_full(call_id)
-            && self.session.messages().iter().any(|message| {
-                message["tool_call_id"].as_str() == Some(call_id)
-                    && message["dial_execution"]["output"]["presentation"] != "partial"
-            })
+        self.superseded.holds_full(call_id) && self.session.has_full_tool_result(call_id)
+    }
+
+    /// Tool call IDs whose read results are still shown in full: present in the session,
+    /// non-partial, and not superseded. Built in a single zero-clone pass over active messages.
+    pub(in crate::agent) fn full_result_ids(&self) -> std::collections::HashSet<&str> {
+        self.session
+            .full_tool_result_ids()
+            .into_iter()
+            .filter(|id| self.superseded.holds_full(id))
+            .collect()
     }
 
     /// Append to the durable session; training capture happens at the inference boundary.

@@ -10,7 +10,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Instant};
 
 #[derive(Clone)]
@@ -148,26 +147,23 @@ pub(crate) fn binding(config: &AppConfig) -> String {
         )
         .ok()
     });
-    format!(
-        "{:x}",
-        Sha256::digest(
-            json!([
-                1,
-                config.selection(),
-                config.providers.get(&config.selection().provider),
-                config.model,
-                endpoint,
-                config.python,
-                metadata,
-                revision,
-                config.edit,
-                crate::llm::server::SERVER_SOURCES,
-                config.active_model_profile(),
-                config.context_window,
-                config.assistance.local.sampling
-            ])
-            .to_string()
-        )
+    dial_core::sha256_hex(
+        json!([
+            1,
+            config.selection(),
+            config.providers.get(&config.selection().provider),
+            config.model,
+            endpoint,
+            config.python,
+            metadata,
+            revision,
+            config.edit,
+            crate::llm::server::SERVER_SOURCES,
+            config.active_model_profile(),
+            config.context_window,
+            config.assistance.local.sampling
+        ])
+        .to_string(),
     )
 }
 pub fn measured(config: &AppConfig) -> Option<Value> {

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { shallowRef } from 'vue';
-import { createServer } from 'vite';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 
 test('startup input stays with its launch; only a ready destination can receive it', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const { draftFor, beginSend } = await vite.ssrLoadModule('/src/drafts.ts');
   const { startupDestination } = await vite.ssrLoadModule('/src/startupPrompt.ts');
   const start = { workspace: { root: 'fixture' }, startupDraftKey: 'startup:1', sessionId: null, connection: { state: 'starting' }, canSend: false, approvals: [] };

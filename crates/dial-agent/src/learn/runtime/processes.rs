@@ -1,7 +1,6 @@
 //! Live Dial process inventory. Commands stay private; controls use a refreshed PID identity.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
@@ -34,10 +33,7 @@ struct Process {
 }
 impl Process {
     fn identity(&self) -> String {
-        format!(
-            "{:x}",
-            Sha256::digest(format!("{}\n{}\n{}", self.pid, self.started, self.command))
-        )
+        dial_core::sha256_hex(format!("{}\n{}\n{}", self.pid, self.started, self.command))
     }
 
     fn program(&self) -> &str {

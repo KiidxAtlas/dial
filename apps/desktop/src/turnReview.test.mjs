@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checksLabel, turnSummary } from "./toolFolds.ts";
-import { keepReviews, turnFilesLabel, turnReviews } from "./turnReview.ts";
+import { keepReviews, turnFilesLabel, turnReviews, verificationSummary } from "./turnReview.ts";
 
 const tool = (key, extra = {}) =>
   ({ kind: "tool", key, label: "Edit", target: key, state: "succeeded", check: false, changedPaths: [], images: [], output: null, ...extra });
@@ -9,6 +9,25 @@ const user = { kind: "user", text: "go", images: 0 };
 const answer = { kind: "assistant", text: "done", reasoning: "", streaming: false, abandoned: false };
 const edit = (key, path, text) => tool(key, { changedPaths: [path], output: { caption: "result", text } });
 const check = (key, state) => tool(key, { label: "Run", check: true, state });
+
+test('turn-end proof takes priority over a successful tool receipt', () => {
+  const entries = [user, check('test', 'succeeded'), answer];
+  for (const [summary, outcome, incomplete, tone, label] of [
+    [{}, 'completed', null, 'plain', 'No checks recorded'],
+    [{ checks_passed: 1 }, 'completed', null, 'passed', '1 passed'],
+    [{ checks_passed: 1 }, 'incomplete', null, 'partial', 'Turn incomplete · 1 passed'],
+    [{ checks_passed: 1 }, 'completed', 'snapshot unavailable', 'partial', '1 passed'],
+    [{ checks_passed: 1, checks_stale: 2, checks_not_run: 1 }, 'completed', null, 'partial', '2 stale · 1 not run · 1 passed'],
+    [{ checks_passed: 1, checks_failed: 1, pre_existing_failures: 1 }, 'completed', null, 'partial', '1 pre-existing failure · 1 passed'],
+    [{ checks_failed: 3, regressions: 1, pre_existing_failures: 1 }, 'completed', null, 'failed', '1 regression · 1 failed · 1 pre-existing failure'],
+  ]) {
+    const changeset = { outcome, summary: { checks_failed: 0, regressions: 0, pre_existing_failures: 0, ...summary } };
+    const [review] = turnReviews(entries, false, { 0: { paths: [], incomplete, changeset } }).get(2);
+    assert.deepEqual(verificationSummary(review, turnSummary(review)), { tone, label });
+  }
+  const [legacy] = turnReviews(entries, false).get(2);
+  assert.deepEqual(verificationSummary(legacy, turnSummary(legacy)), { tone: 'plain', label: 'Receipts only · 1 check: 1 passed' });
+});
 
 test("a finished turn is reviewed at its last entry; a running one and a plain answer are not", () => {
   const entries = [user, answer, user, edit("a", "/p/a.rs", "a.rs (+3)"), answer, user, check("c", "running")];

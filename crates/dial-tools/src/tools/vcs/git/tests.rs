@@ -51,6 +51,27 @@ fn call(ws: &Workspace, args: Value) -> ToolOutput {
 }
 
 #[test]
+fn reviewed_index_contention_preserves_foreign_lock_and_honors_cancel() {
+    let (_dir, ws) = repo();
+    let root = ws.root();
+    let version = reviewed::IndexVersion::capture(root, &NEVER_CANCELLED).unwrap();
+    let path = root.join(".git/index.lock");
+    std::fs::write(&path, b"other writer").unwrap();
+    let Err(error) = version.lock(&NEVER_CANCELLED) else {
+        panic!("foreign lock was acquired")
+    };
+    assert!(error.contains("do not delete"), "{error}");
+    let Err(error) = version.lock(&AtomicBool::new(true)) else {
+        panic!("cancel ignored")
+    };
+    assert!(error.contains("cancel"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"other writer");
+    std::fs::remove_file(&path).unwrap();
+    drop(version.lock(&NEVER_CANCELLED).unwrap());
+    assert!(!path.exists());
+}
+
+#[test]
 fn status_paths_never_widens_the_requested_scope() {
     let (dir, ws) = repo();
     for name in ["a.txt", "file[1].txt", "file1.txt"] {

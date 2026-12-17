@@ -24,9 +24,12 @@ fn decode_rejects_truncated_escapes() {
 
 #[test]
 fn pkce_challenge_matches_rfc7636_example() {
-    // S256 of the RFC 7636 Appendix B verifier. The challenge printed in the RFC does not match
-    // SHA-256 of that verifier (confirmed independently with openssl and Python hashlib); this
-    // value is the real digest.
+    // RFC 7636 Appendix B uses an underscore after `1r`, not the digit seven.
+    assert_eq!(
+        pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+    // A one-character change must produce a different challenge.
     assert_eq!(
         pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r7wW1gFWFOEjXk"),
         "bwWFMyPfdG9qreDhH2lmftFx_dFeLDalzcT1gb_j68g"
@@ -92,6 +95,23 @@ fn device_poll_returns_after_pending() {
     })
     .unwrap();
     assert_eq!(value, 2);
+}
+
+#[test]
+fn callback_head_detects_split_terminators_and_retains_body_bytes() {
+    let request = b"GET / HTTP/1.1\r\n\r\nbody";
+    let end = request.len() - 4;
+    for split in end - 3..end {
+        let mut chunks = [&request[..split], &request[split..]].into_iter();
+        let (bytes, boundary) = read_callback_head::<32>(request.len(), "too large", |buf, _| {
+            Ok(chunks.next().unwrap().read(buf)?)
+        })
+        .unwrap();
+        assert_eq!(boundary, Some(end), "split at {split}");
+        assert_eq!(bytes, request);
+    }
+    let mut input = &request[..end];
+    assert!(read_callback_head::<4>(end - 1, "too large", |buf, _| Ok(input.read(buf)?)).is_err());
 }
 
 #[test]

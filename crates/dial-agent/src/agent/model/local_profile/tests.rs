@@ -109,14 +109,14 @@ fn local_thinking_defaults_leave_model_settings_unchanged_across_rounds() {
             for failed in [false, true, false] {
                 agent.observe_local_round(failed, &mut crate::agent::NullUi);
                 let controls = agent
-                    .prepare_local_request(&mut backend, &mut profile)
+                    .prepare_local_request(&mut backend, &mut profile, false)
                     .unwrap();
                 assert!(controls["thinking"].is_null(), "{controls}");
             }
             agent.observe_local_plan_change();
             agent.observe_local_round(false, &mut crate::agent::NullUi);
             let controls = agent
-                .prepare_local_request(&mut backend, &mut profile)
+                .prepare_local_request(&mut backend, &mut profile, false)
                 .unwrap();
             assert!(controls["thinking"].is_null(), "{controls}");
         });
@@ -133,10 +133,46 @@ fn explicit_phase_thinking_still_sets_per_request_controls() {
         for failed in [false, true, false] {
             agent.observe_local_round(failed, &mut crate::agent::NullUi);
             let controls = agent
-                .prepare_local_request(&mut backend, &mut profile)
+                .prepare_local_request(&mut backend, &mut profile, false)
                 .unwrap();
             assert_eq!(controls["thinking"], json!(failed));
         }
+    });
+}
+
+#[test]
+fn phase_switch_recovery_does_not_repeat_planning_or_leak_into_next_round() {
+    with_agent("[assistance.local]\nthinking='phase'", |agent| {
+        agent.local_session.probed = true;
+        agent.local_session.facts.thinking_switch = Some(true);
+        let mut backend = agent.backend.take().unwrap();
+        agent.observe_local_plan_change();
+        agent.observe_local_round(true, &mut crate::agent::NullUi);
+        for (review, expected) in [(false, true), (true, false), (false, true)] {
+            let controls = agent
+                .prepare_local_request(&mut backend, &mut None, review)
+                .unwrap();
+            assert_eq!(controls["thinking"], expected, "review={review}");
+        }
+        let mut pinned = Some(ModelProfile {
+            reasoning_effort: Some(crate::llm::profiles::ReasoningEffort::High),
+            ..Default::default()
+        });
+        let controls = agent
+            .prepare_local_request(&mut backend, &mut pinned, true)
+            .unwrap();
+        assert!(controls["thinking"].is_null());
+    });
+}
+
+#[test]
+fn failed_round_consumes_its_plan_change_once() {
+    with_agent("[assistance.local]\nthinking='phase'", |agent| {
+        agent.observe_local_plan_change();
+        agent.observe_local_round(true, &mut crate::agent::NullUi);
+        assert!(agent.local_session.think_next);
+        agent.observe_local_round(false, &mut crate::agent::NullUi);
+        assert!(!agent.local_session.think_next);
     });
 }
 
@@ -318,7 +354,7 @@ fn external_residency_probe_only_marks_known_cold_models_loading() {
                     2,
                 );
                 let mut profile = Some(ModelProfile::minimal("lm-studio", "test"));
-                agent.prepare_local_request(&mut backend, &mut profile);
+                agent.prepare_local_request(&mut backend, &mut profile, false);
                 backend.next_request_profile(profile);
                 let mut phases = Vec::new();
                 backend
@@ -951,7 +987,7 @@ fn default_local_host_request_adds_no_hints_or_context_to_the_profile() {
         let mut backend = agent.backend.take().unwrap();
         let mut profile = None;
         let record = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(record["loop_penalty"], json!(false));
         assert_eq!(record["suggested_context"], json!(8192));
@@ -967,7 +1003,7 @@ fn default_local_host_request_adds_no_hints_or_context_to_the_profile() {
         let mut backend = agent.backend.take().unwrap();
         let mut profile = None;
         let record = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(record["loop_penalty"], json!(true));
     });
@@ -1083,23 +1119,29 @@ fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
         // Turn start (planning) -> medium effort (not model default 0.9 high).
         agent.begin_local_turn(&mut crate::agent::NullUi);
         let r1 = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(r1["reasoning_effort"], json!("medium"));
 
         // After successful tool round (routine) -> low effort.
         agent.observe_local_round(false, &mut crate::agent::NullUi);
         let r2 = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(r2["reasoning_effort"], json!("low"));
 
         // After failed tool round -> medium effort again.
         agent.observe_local_round(true, &mut crate::agent::NullUi);
         let r3 = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(r3["reasoning_effort"], json!("medium"));
+        for (review, expected) in [(true, "minimal"), (false, "medium")] {
+            let request = agent
+                .prepare_local_request(&mut backend, &mut profile, review)
+                .unwrap();
+            assert_eq!(request["reasoning_effort"], expected);
+        }
 
         // Explicit profile pin disables automatic phase effort hints.
         let mut pinned = Some(crate::llm::profiles::ModelProfile {
@@ -1107,9 +1149,13 @@ fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
             ..Default::default()
         });
         let r5 = agent
-            .prepare_local_request(&mut backend, &mut pinned)
+            .prepare_local_request(&mut backend, &mut pinned, false)
             .unwrap();
         assert!(r5["reasoning_effort"].is_null());
+        let retry = agent
+            .prepare_local_request(&mut backend, &mut pinned, true)
+            .unwrap();
+        assert!(retry["reasoning_effort"].is_null());
     });
 }
 
@@ -1208,7 +1254,7 @@ fn shipped_repetition_penalty_shares_the_host_sampling_opt_outs() {
         );
         assert_eq!(request.as_ref().unwrap().temperature, Some(0.7));
         let record = agent
-            .prepare_local_request(&mut backend, &mut request)
+            .prepare_local_request(&mut backend, &mut request, false)
             .unwrap();
         assert_eq!(record["repetition_penalty"].as_f64(), Some(1.25));
         assert_eq!(record["repetition_penalty_source"], "model");
@@ -1251,7 +1297,7 @@ fn penalties_are_reported_only_where_the_wire_carries_them() {
         agent.local_session.penalty_next = true;
         let mut backend = agent.backend.take().unwrap();
         let record = agent
-            .prepare_local_request(&mut backend, &mut None)
+            .prepare_local_request(&mut backend, &mut None, false)
             .unwrap();
         assert_eq!(record["loop_penalty"], json!(false), "{record}");
         assert!(record["repetition_penalty"].is_null(), "{record}");
@@ -1322,14 +1368,14 @@ fn request_record_names_the_repetition_penalty_it_sends() {
         let mut backend = agent.backend.take().unwrap();
         let mut profile = None;
         let record = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(record["repetition_penalty"].as_f64(), Some(1.25));
         assert_eq!(record["repetition_penalty_source"], "model");
 
         agent.local_session.penalty_next = true;
         let record = agent
-            .prepare_local_request(&mut backend, &mut profile)
+            .prepare_local_request(&mut backend, &mut profile, false)
             .unwrap();
         assert_eq!(record["repetition_penalty"].as_f64(), Some(1.25));
         assert_eq!(record["repetition_penalty_source"], "loop recovery");
@@ -1342,7 +1388,7 @@ fn request_record_names_the_repetition_penalty_it_sends() {
             .get_or_insert_with(Default::default)
             .repetition_penalty = Some(1.4);
         let record = agent
-            .prepare_local_request(&mut backend, &mut pinned)
+            .prepare_local_request(&mut backend, &mut pinned, false)
             .unwrap();
         assert!(record["repetition_penalty"].is_null(), "{record}");
         assert!(record["repetition_penalty_source"].is_null(), "{record}");

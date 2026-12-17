@@ -1,12 +1,8 @@
 //! Native OpenRouter browser sign-in using its PKCE authorization flow.
 
 use anyhow::{Result, bail};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::Rng;
-use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{
     Arc,
@@ -74,9 +70,9 @@ fn openrouter_login_with(
     let listener = super::oauth::util::bind_callback("localhost", CALLBACK_PORT)
         .map_err(|_| anyhow::anyhow!("could not start the OpenRouter sign-in callback listener"))?;
 
-    let verifier = SecretToken::new(random_verifier());
-    let challenge = pkce_challenge(verifier.as_str());
-    let url = authorization_url(&challenge);
+    let pkce = super::oauth::util::pkce();
+    let verifier = SecretToken::new(pkce.verifier);
+    let url = authorization_url(&pkce.challenge);
     let opened = open(url.as_str());
     progress(&sign_in_notice(opened, &url));
 
@@ -96,16 +92,6 @@ fn sign_in_notice(opened: bool, url: &str) -> String {
             "Could not open a browser. Visit this URL to sign in to OpenRouter (waiting up to 3 minutes): {url}"
         )
     }
-}
-
-fn random_verifier() -> String {
-    let mut bytes = [0_u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn pkce_challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 fn authorization_url(challenge: &str) -> String {
@@ -140,18 +126,12 @@ fn receive_callback(
             {
                 return result.map(Some);
             }
-            let (status, message) = match &result {
-                Ok(_) => (
-                    "200 OK",
-                    "OpenRouter sign-in complete. You may close this page.",
-                ),
-                Err(_) => ("400 Bad Request", "Invalid OpenRouter sign-in callback."),
+            let message = if result.is_ok() {
+                "OpenRouter sign-in complete. You may close this page."
+            } else {
+                "Invalid OpenRouter sign-in callback."
             };
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
-                message.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
+            super::oauth::util::respond(stream, result.is_ok(), message);
             result.map(Some)
         },
     )
@@ -186,22 +166,18 @@ fn read_chunk(
 }
 
 fn read_callback(stream: &mut TcpStream, deadline: Instant, cancel: &AtomicBool) -> Result<String> {
-    let mut request = Vec::with_capacity(1024);
-    let mut chunk = [0_u8; 1024];
-    let header_end = loop {
-        if request.len() >= MAX_CALLBACK_REQUEST {
-            bail!("OpenRouter callback request exceeds the size limit");
-        }
-        let remaining = (MAX_CALLBACK_REQUEST - request.len()).min(chunk.len());
-        let count = read_chunk(stream, &mut chunk[..remaining], deadline, cancel)?;
-        if count == 0 {
-            bail!("incomplete OpenRouter callback request");
-        }
-        request.extend_from_slice(&chunk[..count]);
-        if let Some(position) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-            break position + 4;
-        }
-    };
+    const TOO_LARGE: &str = "OpenRouter callback request exceeds the size limit";
+    let (request, header_end) = super::oauth::util::read_callback_head::<1024>(
+        MAX_CALLBACK_REQUEST,
+        TOO_LARGE,
+        |chunk, remaining| {
+            anyhow::ensure!(remaining > 0, "{TOO_LARGE}");
+            let len = remaining.min(chunk.len());
+            read_chunk(stream, &mut chunk[..len], deadline, cancel)
+        },
+    )?;
+    let header_end =
+        header_end.ok_or_else(|| anyhow::anyhow!("incomplete OpenRouter callback request"))?;
     if request.len() > header_end {
         bail!("OpenRouter callback must not include a request body");
     }

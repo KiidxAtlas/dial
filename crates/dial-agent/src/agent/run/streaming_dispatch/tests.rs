@@ -126,7 +126,7 @@ fn duplicate_inspections_leave_room_for_distinct_reads_and_settle_by_call() {
                 workspace: &runner.workspace,
                 config: &runner.config,
                 ext: &runner.ext,
-                interrupt: &runner.interrupt,
+                interrupt: &runner.parent.flag(),
                 ui: &mut NullUi,
                 pending_steering: &mut Vec::new(),
                 deadline: None,
@@ -340,7 +340,7 @@ fn explicit_completion_never_bypasses_hooks_denials_or_interrupts() {
     stream.completed(0, "c0", "read", r#"{"path":"a.txt"}"#);
     assert_eq!(stream.started(), 0);
     let mut stream = dispatch(dir.path());
-    stream.runner.interrupt.store(true, Ordering::SeqCst);
+    stream.runner.parent.cancel();
     stream.completed(0, "c0", "read", r#"{"path":"a.txt"}"#);
     let (output, _) = stream.take(&read("c0", "a.txt"), &mut NullUi).unwrap();
     assert!(output.is_error);

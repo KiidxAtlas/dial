@@ -24,6 +24,7 @@ fn template_data_exposes_every_omp_system_prompt_variable() {
         concise_guidance: false,
         one_call: false,
         worked_example: false,
+        direct_calls: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
         unattended: false,
@@ -125,6 +126,7 @@ fn computer_use_block_follows_computer_tool() {
             concise_guidance: false,
             one_call: false,
             worked_example: false,
+            direct_calls: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
             unattended: false,
@@ -206,6 +208,21 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
         assert!(policy.contains("preserve exit status"));
         assert_eq!(policy.contains("Batch independent probes"), !one_call);
         assert_eq!(policy.contains("Wait for results that decide"), !one_call);
+    }
+}
+
+#[test]
+fn attached_test_guidance_requires_mutation_and_verification() {
+    for (lean, one_call) in [(false, false), (true, false), (true, true)] {
+        for (tools, expected) in [
+            (names(&["edit", "verify"]), true),
+            (names(&["write", "verify"]), true),
+            (names(&["edit", "write"]), false),
+            (names(&["read", "verify"]), false),
+        ] {
+            let policy = guidance_for(&tools, lean, one_call);
+            assert_eq!(policy.contains(ATTACHED_TEST_RULE), expected, "{tools:?}");
+        }
     }
 }
 
@@ -720,6 +737,7 @@ fn compact_policy_stays_within_its_byte_budget() {
             concise_guidance: concise,
             one_call,
             worked_example: false,
+            direct_calls: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
             unattended: false,
@@ -868,6 +886,7 @@ fn worked_example_is_appended_to_built_in_guidance_only() {
             concise_guidance: false,
             one_call: true,
             worked_example,
+            direct_calls: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
             unattended: false,
@@ -908,6 +927,7 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
             concise_guidance,
             one_call: false,
             worked_example: false,
+            direct_calls: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
             unattended: false,
@@ -984,6 +1004,7 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                                 concise_guidance: concise,
                                 one_call,
                                 worked_example: false,
+                                direct_calls: false,
                                 prefer_subagents,
                                 reasoning_strategy: Default::default(),
                                 unattended: false,
@@ -1075,6 +1096,7 @@ fn context_files_cannot_break_out_of_their_data_wrapper() {
         concise_guidance: false,
         one_call: false,
         worked_example: false,
+        direct_calls: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
         unattended: false,
@@ -1147,6 +1169,7 @@ fn lean_mcp_discovery_has_bounded_untrusted_capability_hints() {
             unattended: false,
             one_call,
             worked_example: false,
+            direct_calls: false,
         };
         environment_prompt(&inputs, None, TurnNotes::Inline)
     };
@@ -1204,6 +1227,7 @@ fn key_loadable_signatures_render_with_the_loadable_inventory_but_not_on_overflo
         unattended: false,
         one_call: false,
         worked_example: false,
+        direct_calls: false,
     };
     let prompt = environment_prompt(&inputs, None, TurnNotes::Inline);
     let expected = format!(
@@ -1216,6 +1240,20 @@ fn key_loadable_signatures_render_with_the_loadable_inventory_but_not_on_overflo
     inputs.context_overflow = true;
     let overflow = environment_prompt(&inputs, None, TurnNotes::Inline);
     assert!(!overflow.contains("Key loadable tools"), "{overflow}");
+
+    // When unloaded tools run on their first call, the same inventory says to call them, with
+    // no load step and no longer than the load-first text.
+    inputs.context_overflow = false;
+    inputs.direct_calls = true;
+    let direct = environment_prompt(&inputs, None, TurnNotes::Inline);
+    assert!(
+        direct.contains("  Key loadable tools (call directly):\n")
+            && direct.contains(DIRECT_LOADABLE)
+            && !direct.contains(LOAD_FIRST_LOADABLE),
+        "{direct}"
+    );
+    assert!(DIRECT_LOADABLE.len() <= LOAD_FIRST_LOADABLE.len());
+    assert!(direct.len() <= prompt.len(), "{direct}");
 }
 
 #[test]
@@ -1257,6 +1295,7 @@ fn lean_native_inventory_has_bounded_one_line_descriptions_and_lists_every_name(
         unattended: false,
         one_call: false,
         worked_example: false,
+        direct_calls: false,
     };
     let prompt = environment_prompt(&inputs, None, TurnNotes::Inline);
     assert!(
@@ -1344,6 +1383,7 @@ fn concise_mcp_inventory_is_bounded_without_hiding_native_tools_or_operator_cata
                 unattended: false,
                 one_call: false,
                 worked_example: false,
+                direct_calls: false,
             },
             None,
             TurnNotes::Inline,
@@ -1418,6 +1458,7 @@ fn template_inputs<'a>(
         concise_guidance: false,
         one_call: false,
         worked_example: false,
+        direct_calls: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
         unattended: false,
@@ -1938,6 +1979,7 @@ fn template_inputs_without_template<'a>(
         concise_guidance: false,
         one_call: false,
         worked_example: false,
+        direct_calls: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
         unattended: false,
@@ -1979,6 +2021,7 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
                 unattended: false,
                 one_call: false,
                 worked_example: false,
+                direct_calls: false,
             },
             None,
             TurnNotes::Inline,

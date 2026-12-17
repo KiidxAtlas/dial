@@ -303,7 +303,7 @@ impl Tool for EvalTool {
                 "Prefer Python 3.8+ (language=py) when available. Use JavaScript (language=js) for JS semantics or if Python is unavailable. Separate persistent sessions retain bindings (use var in JS). Embedded JS can only require fs/path; no subprocesses or native addons. Helpers on dial.* (await in JS, plain calls in Python): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (to overwrite, pass expectedSha256, Python expected_sha256=, from a whole-file read; never read implicitly); writeBytes (new files only); run; batch (raises on failure unless collect:true); check(name, bool, optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Max 1 MiB per whole-file call; paths are relative to the project. Call tools with tool.<name>({...}) or tool.batch([{name,args},...]); a denial raises ToolError. To generate a file, read inputs, compute, write and re-check the saved bytes in one cell; test tricky logic on a tiny known answer; never print a result and retype it. For big scans, check sizes first and read each file once. Print short summaries; printed output is not check evidence. A failed cell may still have made changes.",
             ),
             json!({
-                "language":{"type":"string","enum":["js","py"],"description":"Set py explicitly; omission runs js. Windows Python needs explicit unsandboxed opt-in."},
+                "language":{"type":"string","enum":["js","py"],"description":"Required for code. Windows Python needs explicit unsandboxed opt-in."},
                 "action":{"type":"string","enum":["eval","reset","cancel","status"],"description":"Default eval; reset/status/cancel need no code. Cancel without language: both."},
                 "code":{"type":"string","description":"Nonblank source for eval, max 64 KiB."},
                 "timeout":{"type":"integer","minimum":0,"maximum":3600,"description":"Seconds; timeout/cancel discards the namespace; callback time excluded."},
@@ -442,23 +442,7 @@ impl Tool for EvalTool {
             Err(EvalError::Invalid(error)) => ToolOutput::err(error)
                 .with_effects(crate::runtime::execution::Effects::None),
             Err(EvalError::Runtime(error)) => {
-                let mut output = code_output(Err(error));
-                let is_default_js = args
-                    .get("language")
-                    .and_then(Value::as_str)
-                    .unwrap_or("js")
-                    == "js";
-                if is_default_js
-                    && output.text.contains("SyntaxError")
-                    && args
-                        .get("code")
-                        .and_then(Value::as_str)
-                        .is_some_and(looks_like_python_code)
-                {
-                    output.text.push_str(
-                        "\nHint: this eval cell ran as JavaScript (default); pass `language: \"py\"` to run Python.",
-                    );
-                }
+                let output = code_output(Err(error));
                 if uncertain {
                     output.with_effects(crate::tools::surface::outcome::Effects::Unknown)
                 } else {
@@ -670,7 +654,6 @@ impl EvalTool {
                 json!({"cancelled":cancelled,"namespace_discarded":cancelled}),
             ));
         }
-        let language = language.unwrap_or("js");
         let action = match action {
             "status" => CellAction::Status,
             "reset" => CellAction::Reset,
@@ -682,8 +665,9 @@ impl EvalTool {
                     )));
                 }
                 let code = code.filter(|s| !s.trim().is_empty()).ok_or_else(|| EvalError::Invalid(format!(
-                    r#"No cell ran. Send a nonblank string in the top-level code field, e.g. {{"language":"{language}","code":"1 + 1"}}. Only status, reset and cancel omit code."#
+                    r#"No cell ran. Send a nonblank string in the top-level code field, e.g. {{"language":"{}","code":"1 + 1"}}. Only status, reset and cancel omit code."#, language.unwrap_or("py")
                 )))?;
+                validate_cell_language(language, code).map_err(invalid)?;
                 CellAction::Eval(code)
             }
             other => {
@@ -692,7 +676,7 @@ impl EvalTool {
                 )));
             }
         };
-        if language == "py" {
+        if language == Some("py") {
             self.python
                 .run(ctx, action, args, cancel, adopt, dispatch, effect_started)
                 .map_err(|error| python_unavailable_hint(error, ctx))
@@ -717,19 +701,35 @@ fn python_unavailable_hint(error: String, ctx: &ToolContext) -> String {
     }
 }
 
-/// Heuristic: true when `code` has unmistakable Python-only top-level syntax so a JavaScript
-/// `SyntaxError` under the default `language: "js"` can suggest `language: "py"`.
-fn looks_like_python_code(code: &str) -> bool {
-    code.lines().any(|line| {
-        let trimmed = line.trim_start();
-        (trimmed.starts_with("def ") && trimmed.contains(':'))
-            || trimmed.starts_with("import ")
-            || (trimmed.starts_with("from ") && trimmed.contains(" import "))
-            || trimmed.starts_with("elif ")
-            || (trimmed.starts_with("class ") && trimmed.ends_with(':'))
-            || (trimmed.starts_with("for ") && trimmed.contains(" in ") && trimmed.ends_with(':'))
-            || trimmed.starts_with("print(")
-    })
+// Only inspect the opening statement. Later lines may be inside a string or template.
+fn validate_cell_language(language: Option<&str>, code: &str) -> Result<(), &'static str> {
+    use std::sync::LazyLock;
+    static PYTHON: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:import\s+\w[\w.]*(?:\s*,\s*\w|\s+as\s+|\s*[#;]|$)|from\s+[\w.]+\s+import\s+|(?:async\s+)?def\s+\w+\s*\(|class\s+\w+\s*:|(?:async\s+)?for\s+\w+(?:\s*,\s*\w+)*\s+in\s+.+:)"
+        ).expect("valid Python opening statement pattern")
+    });
+    static JAVASCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:(?:const|let|var)\s+[\w$]+\s*=|(?:async\s+)?function\s+[\w$]+\s*\()",
+        )
+        .expect("valid JavaScript opening statement pattern")
+    });
+    let first = code
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
+        .unwrap_or_default();
+    if language != Some("py") && PYTHON.is_match(first) {
+        return Err("No cell ran. Python syntax detected; retry with language=py.");
+    }
+    if language != Some("js") && JAVASCRIPT.is_match(first) {
+        return Err("No cell ran. JavaScript syntax detected; retry with language=js.");
+    }
+    if language.is_none() {
+        return Err("No cell ran. Specify language=py for Python or language=js for JavaScript.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

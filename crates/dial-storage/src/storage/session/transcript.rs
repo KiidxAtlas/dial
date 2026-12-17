@@ -473,6 +473,42 @@ impl Session {
         out
     }
 
+    /// Borrow every stored message currently visible on the active branch (compaction prefix, if any,
+    /// followed by active journal messages), without cloning. Synthetic summary-only compaction frames
+    /// are omitted.
+    pub fn active_stored_messages(&self) -> impl Iterator<Item = &Value> {
+        let prefix = self.compaction_prefix().unwrap_or(&[]).iter();
+        let kept = self
+            .active
+            .messages
+            .iter()
+            .filter_map(|&i| match &self.entries[i].kind {
+                Kind::Message(m) => Some(m),
+                _ => None,
+            });
+        prefix.chain(kept)
+    }
+
+    /// Tool call IDs whose full (non-partial) tool results are currently visible on the active
+    /// branch, computed in a single zero-clone pass.
+    pub fn full_tool_result_ids(&self) -> std::collections::HashSet<&str> {
+        self.active_stored_messages()
+            .filter_map(|message| {
+                let id = message["tool_call_id"].as_str()?;
+                (message["dial_execution"]["output"]["presentation"] != "partial").then_some(id)
+            })
+            .collect()
+    }
+
+    /// Whether `call_id` has a visible full (non-partial) tool result on the active branch,
+    /// without cloning session messages.
+    pub fn has_full_tool_result(&self, call_id: &str) -> bool {
+        self.active_stored_messages().any(|message| {
+            message["tool_call_id"].as_str() == Some(call_id)
+                && message["dial_execution"]["output"]["presentation"] != "partial"
+        })
+    }
+
     /// Original messages on the active branch, with journal timestamps for display on resume.
     pub fn timestamped_messages(&self) -> Vec<Value> {
         let mut messages = self.archived_messages();

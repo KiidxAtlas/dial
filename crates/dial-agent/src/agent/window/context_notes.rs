@@ -1,7 +1,6 @@
 //! Experimental branch-local notebook tools and owner-committed, notes-backed context windows.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
@@ -137,7 +136,7 @@ fn execute_notes_inner(
     let source_leaf = session.branch_leaf().map(str::to_owned);
     check_owner(session, enabled, owner_id, cancel)?;
     let commit = session.replace_context_notes(owner_id, source_leaf.as_deref(), text)?;
-    let revision = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let revision = dial_core::sha256_hex(text.as_bytes());
     let error = commit.durability_error;
     Ok(result(
         error.as_deref().unwrap_or("Context notes saved."),
@@ -340,7 +339,7 @@ fn plan_digest(
         ),
         (budget.identity, budget.prompt_tokens, budget.prompt_budget),
     ))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(dial_core::sha256_hex(bytes))
 }
 
 /// Pure planning: nothing is journaled until the actual complete next request fits its budget.

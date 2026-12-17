@@ -107,16 +107,11 @@ impl LiveSession {
         self.standby_backend = Some(backend);
         Ok(())
     }
-    /// The user's text with the session instructions in front, when any are set.
-    pub fn prompt_for(&self, text: &str) -> String {
-        let mut prompt = String::new();
-        if !self.instructions.is_empty() {
-            prompt.push_str(&self.instructions);
-            prompt.push_str("\n\n");
-        }
-        prompt.push_str(text);
-        prompt
+    /// Reply guidance belongs in transient context, never in the user's message.
+    pub fn instructions(&self) -> &str {
+        &self.instructions
     }
+
     pub fn mute(&self, muted: bool) {
         self.muted.store(muted, Ordering::SeqCst);
     }
@@ -171,10 +166,22 @@ impl LiveSession {
         }
     }
 
-    /// Records one utterance until trailing silence and returns its transcript, reporting the
-    /// microphone level while it records. Protocol abort (`abort`) cancels capture and
-    /// transcription in flight and yields no transcript; a live utterance is never finished
-    /// early because only silence ends it.
+    /// Listen with local drafts for display only when available.
+    /// Standby retains its own wake-word admission rules.
+    pub fn listen_with_previews(
+        &self,
+        playback: Arc<Playback>,
+        events: super::listener::EventSink,
+    ) -> Result<Listener> {
+        if self.standby_backend.is_some() {
+            self.listen(playback, events)
+        } else {
+            Listener::start_preview(&self.env, playback, events)
+        }
+    }
+
+    /// Record through local turn completion and transcription, reporting microphone
+    /// level while recording. Protocol abort cancels both and yields no transcript.
     pub fn transcribe(
         &self,
         abort: &Arc<AtomicBool>,

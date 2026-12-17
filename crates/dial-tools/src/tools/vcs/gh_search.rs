@@ -6,7 +6,6 @@
 //! resolved against the clock passed into `run_at`, so tests pin `now`.
 
 use std::collections::HashMap;
-use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
@@ -20,7 +19,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::gh_common::{
-    GH_TIMEOUT, clip, default_gh_host, gh, gh_json, split_repo_ref, strings, valid_repo,
+    GH_TIMEOUT, clip, default_gh_host, gh, gh_json, normalize_text, push_line, split_repo_ref,
+    strings, valid_repo,
 };
 use crate::tools::{ToolOutput, Workspace, opt_str};
 
@@ -713,16 +713,6 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|text| !text.is_empty())
 }
 
-/// Normalizes text: unify line endings, expand tabs, trim.
-fn normalize_text(value: &str) -> String {
-    value
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\t', "    ")
-        .trim()
-        .to_owned()
-}
-
 /// First line of the normalized text; `None` only when the input is absent.
 fn first_line(value: Option<&str>) -> Option<String> {
     value.map(|text| {
@@ -755,16 +745,6 @@ fn format_labels(labels: &[ApiLabel]) -> Option<String> {
 /// First 12 characters of a SHA.
 fn format_short_sha(value: Option<&str>) -> Option<String> {
     non_empty(value).map(|sha| sha.chars().take(12).collect())
-}
-
-/// A `Label: value` line; absent and empty values are skipped.
-fn push_line<T: Display>(lines: &mut Vec<String>, label: &str, value: Option<T>) {
-    if let Some(value) = value {
-        let text = value.to_string();
-        if !text.is_empty() {
-            lines.push(format!("{label}: {text}"));
-        }
-    }
 }
 
 fn finish(lines: Vec<String>) -> String {

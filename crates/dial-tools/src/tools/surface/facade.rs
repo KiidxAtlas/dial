@@ -1205,11 +1205,22 @@ pub fn member_call(name: &str, args: &Value) -> Option<(&'static str, Value)> {
         object.remove("ast");
         return Some(("ast_search", own));
     }
-    if name == "read" && args.get("fetch").and_then(Value::as_bool) == Some(true) {
+    let read_is_fetch = name == "read"
+        && (args.get("fetch").and_then(Value::as_bool) == Some(true)
+            || (args
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(crate::tools::net::web::is_url)
+                && args.get("fetch").and_then(Value::as_bool) != Some(false)));
+    if read_is_fetch {
         let mut own = args.clone();
         let object = own.as_object_mut()?;
         if object.iter().any(|(key, value)| {
-            !value.is_null() && !matches!(key.as_str(), "path" | "fetch" | "raw" | "max_chars")
+            !value.is_null()
+                && !matches!(
+                    key.as_str(),
+                    "path" | "fetch" | "raw" | "max_chars" | "budget"
+                )
         }) {
             return None;
         }
@@ -1219,6 +1230,11 @@ pub fn member_call(name: &str, args: &Value) -> Option<(&'static str, Value)> {
             return None;
         }
         object.remove("fetch");
+        if let Some(budget) = object.remove("budget")
+            && !object.contains_key("max_chars")
+        {
+            object.insert("max_chars".into(), budget);
+        }
         object.insert("url".into(), path);
         return Some(("web_fetch", own));
     }

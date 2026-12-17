@@ -34,6 +34,27 @@ pub struct Assignment {
 /// Executes one assignment to completion.
 pub trait Worker {
     fn repair(&mut self, assignment: &Assignment) -> Result<Dispatch>;
+
+    /// Executes a wave of disjoint assignments (up to `max_agents`). Defaults to sequential
+    /// dispatch through `repair` so simple workers and fakes only need to implement `repair`.
+    /// Returns `(dispatched_count, dispatch_status)`.
+    fn repair_batch(
+        &mut self,
+        assignments: &[Assignment],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(usize, Dispatch)> {
+        let mut dispatched = 0;
+        for assignment in assignments {
+            if cancelled() {
+                return Ok((dispatched, Dispatch::Cancelled));
+            }
+            dispatched += 1;
+            if matches!(self.repair(assignment)?, Dispatch::Cancelled) {
+                return Ok((dispatched, Dispatch::Cancelled));
+            }
+        }
+        Ok((dispatched, Dispatch::Done))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +76,7 @@ pub struct LoopOutcome {
     pub unresolved: Vec<Diagnostic>,
 }
 
-/// Runs the repair loop. `cancelled` is polled between workers.
+/// Runs the repair loop. `cancelled` is polled between waves and workers.
 pub fn run(
     checker: &impl Checker,
     worker: &mut impl Worker,
@@ -74,24 +95,28 @@ pub fn run(
         });
     }
 
+    let max_agents = max_agents.max(1);
     let mut seen: HashSet<String> = report.diagnostics.iter().map(Diagnostic::key).collect();
     let mut workers = 0;
     loop {
         let total: u64 = report.diagnostics.iter().map(Diagnostic::weight).sum();
-        let budget = total.div_ceil(max_agents.max(1) as u64).max(1);
+        let budget = total.div_ceil(max_agents as u64).max(1);
         let mut groups = group_by_file(&report.diagnostics);
         while !groups.is_empty() {
             if cancelled() {
                 return Ok(outcome(LoopStatus::Cancelled, workers, &report));
             }
-            let batch = take_batch(&mut groups, budget);
-            workers += 1;
-            let assignment = assignment(workers, &batch);
-            match worker.repair(&assignment)? {
-                Dispatch::Done => {}
-                Dispatch::Cancelled => {
-                    return Ok(outcome(LoopStatus::Cancelled, workers, &report));
-                }
+            let mut wave = Vec::with_capacity(max_agents);
+            while !groups.is_empty() && wave.len() < max_agents {
+                let batch = take_batch(&mut groups, budget);
+                let index = workers + wave.len() + 1;
+                wave.push(assignment(index, &batch));
+            }
+            populate_peers(&mut wave);
+            let (dispatched, status) = worker.repair_batch(&wave, cancelled)?;
+            workers += dispatched;
+            if matches!(status, Dispatch::Cancelled) {
+                return Ok(outcome(LoopStatus::Cancelled, workers, &report));
             }
         }
 
@@ -112,6 +137,31 @@ pub fn run(
         if cancelled() {
             return Ok(outcome(LoopStatus::Cancelled, workers, &report));
         }
+    }
+}
+
+fn populate_peers(wave: &mut [Assignment]) {
+    if wave.len() <= 1 {
+        return;
+    }
+    let summaries: Vec<String> = wave
+        .iter()
+        .map(|entry| {
+            let scope = if entry.write_scope.is_empty() {
+                "(project-level)".to_owned()
+            } else {
+                entry.write_scope.join(", ")
+            };
+            format!("Worker {}: {scope}", entry.index)
+        })
+        .collect();
+    for (idx, entry) in wave.iter_mut().enumerate() {
+        entry.peers = summaries
+            .iter()
+            .enumerate()
+            .filter(|&(peer_idx, _)| peer_idx != idx)
+            .map(|(_, summary)| summary.clone())
+            .collect();
     }
 }
 
@@ -140,3 +190,6 @@ fn assignment(index: usize, batch: &[FileGroup]) -> Assignment {
         diagnostics: format_diagnostics(&diagnostics),
     }
 }
+
+#[cfg(test)]
+mod tests;

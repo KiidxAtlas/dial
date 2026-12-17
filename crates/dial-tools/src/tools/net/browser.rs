@@ -78,7 +78,7 @@ const PREFLIGHT: &str = r#"const readline=require('node:readline');readline.crea
 pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
     vec![Arc::new(BrowserTool {
         config: config.browser.clone(),
-        session: Mutex::new(None),
+        session: Arc::default(),
         external: Mutex::new(None),
         pid: Arc::new(AtomicI32::new(0)),
         interrupt: Arc::new(AtomicBool::new(false)),
@@ -202,11 +202,51 @@ fn provision_bun(
 }
 struct BrowserTool {
     config: BrowserConfig,
-    session: Mutex<Option<BrowserSession>>,
+    session: Arc<SessionSlot>,
     pid: Arc<AtomicI32>,
     interrupt: Arc<AtomicBool>,
     external: Mutex<Option<external::Session>>,
 }
+#[derive(Default)]
+struct SessionSlot {
+    current: Mutex<Option<BrowserSession>>,
+    idle_error: Mutex<Option<String>>,
+}
+
+impl SessionSlot {
+    fn watch(self: &Arc<Self>, session: &mut BrowserSession, idle: Duration) -> Result<(), String> {
+        // Dropping the session disconnects the timer immediately. Never hold a
+        // strong reference to the tool or its process while asleep.
+        let (cancel, timer) = std::sync::mpsc::channel::<()>();
+        session.idle_cancel = Some(cancel);
+        let owner = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("browser-idle".into())
+            .spawn(move || {
+                let mut delay = idle;
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    timer.recv_timeout(delay)
+                {
+                    let Some(owner) = owner.upgrade() else { break };
+                    // Requests hold this lock through the exchange. Check again
+                    // after acquiring it: shutdown or replacement may have won.
+                    let mut slot = owner.current.lock();
+                    if timer.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty) {
+                        break;
+                    }
+                    let Some(current) = slot.as_ref() else { break };
+                    delay = idle.saturating_sub(current.last_used.elapsed());
+                    if delay.is_zero() {
+                        *owner.idle_error.lock() = retire(&mut slot).err();
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| format!("cannot start browser idle timer: {error}"))?;
+        Ok(())
+    }
+}
+
 struct BrowserSession {
     process: JsonProcess,
     _state: tempfile::TempDir,
@@ -214,6 +254,7 @@ struct BrowserSession {
     _node_dir: Option<tempfile::TempDir>,
     allowed_hosts: Vec<String>,
     last_used: Instant,
+    idle_cancel: Option<std::sync::mpsc::Sender<()>>,
     /// Storage-state profile file saved on shutdown and idle reap.
     profile: Option<PathBuf>,
     /// Orphan record directory; this session's record is removed when the session drops.
@@ -274,6 +315,7 @@ impl Tool for BrowserTool {
                     "request_id":{"type":"integer","minimum":1,"description":"request: id from requests."},
                     "filter":{"type":"string","maxLength":2048,"description":"requests: keep records whose URL contains this text."},
                     "resource_type":{"type":"string","maxLength":32,"description":"requests/route: resource type such as document, xhr, fetch, image or script."},
+                    "method":{"type":"string","maxLength":16,"description":"requests: filter by HTTP method (e.g. GET, POST)."},
                     "limit":{"type":"integer","minimum":1,"maximum":200,"description":"requests: most recent records returned, default 50."},
                     "content":{"type":"string","enum":["text","all","none"],"description":"har_start: response bodies embedded in the HAR; text (default) embeds textual bodies only."},
                     "pattern":{"type":"string","maxLength":512,"description":"route/unroute: glob over the full URL; * stays within one path segment, ** crosses segments. Routes apply only to URLs the allowed-host guard permits."},
@@ -297,6 +339,7 @@ impl Tool for BrowserTool {
                     "timezone":{"type":"string","maxLength":64,"description":"emulate: IANA timezone id; empty string resets."},
                     "locale":{"type":"string","maxLength":35,"description":"emulate: BCP 47 locale; empty string resets."},
                     "color_scheme":{"type":"string","enum":["light","dark","no-preference"],"description":"emulate: prefers-color-scheme for the current tab."},
+                    "reduced_motion":{"type":"string","enum":["reduce","no-preference"],"description":"emulate: prefers-reduced-motion for the current tab."},
                     "offline":{"type":"boolean","description":"emulate: take the whole browser context offline."},
                     "urls":{"type":"array","maxItems":8,"items":{"type":"string"},"description":"cookies: only cookies that would be sent to these HTTP(S) URLs."},
                     "domain":{"type":"string","maxLength":253,"description":"cookies: only cookies whose domain covers this hostname."},
@@ -334,7 +377,7 @@ impl Tool for BrowserTool {
     fn fork_session(&self) -> Option<Arc<dyn Tool>> {
         Some(Arc::new(Self {
             config: self.config.clone(),
-            session: Mutex::new(None),
+            session: Arc::default(),
             external: Mutex::new(None),
             pid: Arc::new(AtomicI32::new(0)),
             interrupt: Arc::new(AtomicBool::new(false)),
@@ -584,19 +627,23 @@ impl BrowserTool {
                 return Err("browser operation cancelled while waiting for its session".into());
             }
             remaining_timeout(end)?;
-            if let Some(slot) = self.session.try_lock() {
+            if let Some(slot) = self.session.current.try_lock() {
                 break slot;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        let idle_error = self.session.idle_error.lock().take();
         if action == "shutdown" {
             retire(&mut slot)?;
             *self.external.lock() = None;
+            if let Some(error) = idle_error {
+                return Err(format!(
+                    "browser profile was not saved on idle close: {error}"
+                ));
+            }
             return Ok(json!({"closed":true}));
         }
-        if slot.as_ref().is_some_and(|s| s.last_used.elapsed() > IDLE)
-            && let Err(error) = retire(&mut slot)
-        {
+        if let Some(error) = idle_error {
             notes.push(format!(
                 "browser profile was not saved on idle close: {error}"
             ));
@@ -795,7 +842,7 @@ impl BrowserTool {
             slot.take();
         }
         if slot.is_none() {
-            *slot = Some(start(
+            let mut session = start(
                 ctx,
                 &self.config,
                 remaining_timeout(end)?,
@@ -803,7 +850,9 @@ impl BrowserTool {
                 &self.interrupt,
                 requested_tls.unwrap_or(false),
                 progress,
-            )?);
+            )?;
+            self.session.watch(&mut session, IDLE)?;
+            *slot = Some(session);
         }
         let remaining = remaining_timeout(end)?;
         if !timeout.is_zero() && remaining.is_zero() {
@@ -836,7 +885,6 @@ impl BrowserTool {
         // Tool::needs_approval gates this top-level request. Page callbacks/redirects cannot
         // authorize themselves: they only use the session's already-approved exact hosts.
         permit_requested_localhost(&mut session.allowed_hosts, &self.config, args)?;
-        session.last_used = Instant::now();
         request["websocket_endpoints"] = json!(ws::websocket_endpoints(&session.allowed_hosts));
         let result = network::exchange(
             &mut session.process,
@@ -845,6 +893,7 @@ impl BrowserTool {
             &session.allowed_hosts,
             &self.interrupt,
         );
+        session.last_used = Instant::now();
         let mut result = match result {
             Ok(result) => result,
             Err(error) => {
@@ -1309,6 +1358,7 @@ fn start(
         _node_dir: node_dir,
         allowed_hosts: config.allowed_hosts.clone(),
         last_used: Instant::now(),
+        idle_cancel: None,
         profile: profile_file,
         orphan_dir,
         driver_pid,

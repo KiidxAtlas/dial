@@ -44,7 +44,6 @@ impl<'a> Agent<'a> {
     }
 
     pub(in crate::agent) fn compaction_configuration_signature(&self) -> Result<String> {
-        use sha2::{Digest, Sha256};
         let config = self.effective_config();
         let bytes = serde_json::to_vec(&json!([
             config.selection(),
@@ -60,7 +59,7 @@ impl<'a> Agent<'a> {
             self.session.control_state()["provider_identity"]["history_generation"],
             self.auth_config.provider_cache_namespace
         ]))?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        Ok(dial_core::sha256_hex(bytes))
     }
 
     /// Immutable preparation data for foreground, idle and speculative compaction workers.
@@ -105,11 +104,10 @@ impl<'a> Agent<'a> {
                 .cloned(),
         );
         let mut policy = self.config.compaction.clone();
-        // On local routes, try zero-inference deterministic fast-compaction (`Shake`) first when
-        // the operator has not customized `method_order`, avoiding a multi-minute local summary
-        // stall whenever older archived tool outputs or reasoning can be shed cleanly.
-        if self.local_profile_active()
-            && !self.hermetic
+        // Try zero-inference deterministic fast-compaction (`Shake`) first when the operator has
+        // not customized `method_order`, shedding aged archived tool outputs and reasoning before
+        // spending an LLM summarization call on `Remote`/`Soft`.
+        if !self.hermetic
             && policy.method_order
                 == crate::config::compaction::CompactionConfig::default().method_order
         {
@@ -118,6 +116,7 @@ impl<'a> Agent<'a> {
                 crate::config::compaction::CompactionMethod::Remote,
                 crate::config::compaction::CompactionMethod::Soft,
                 crate::config::compaction::CompactionMethod::Snapcompact,
+                crate::config::compaction::CompactionMethod::Handoff,
             ];
         }
         if let Some((authority, advice)) = &self.memory_controller.compaction_advice
@@ -187,13 +186,36 @@ impl<'a> Agent<'a> {
             )
             .map_or(0, |files| crate::llm::wire::estimate(&files))
         };
-        let retained_overhead_tokens = notes_tokens
-            .saturating_add(crate::llm::wire::estimate(&critical))
-            .saturating_add(files_tokens)
-            .saturating_add(
+        // Provider calibration that the commit-time projection will apply to what survives:
+        // the immutable request plus at most the configured recent tail. The share of the gap that
+        // belongs to history compaction can remove is not immutable and must not be reserved, or
+        // an overflow measured on a large history makes the fixed context look as if it cannot fit.
+        let identity = crate::config::compaction::CompactionIdentity {
+            provider: &selection.provider,
+            model: &selection.model,
+            agent: None,
+        };
+        let fixed_raw = crate::agent::compact::compaction::request_tokens_with_policy(
+            &crate::agent::compact::compaction::replacement_request(&native_request, &[]),
+            &policy,
+            identity,
+        );
+        let survivor_raw = fixed_raw
+            .saturating_add(policy.keep_recent_budget(identity, self.budget_window(), fixed_raw)?)
+            .min(raw_tokens);
+        let calibration_tokens = self
+            .context_meter
+            .predict(survivor_raw)
+            .max(survivor_raw)
+            .saturating_sub(survivor_raw)
+            .min(
                 self.projected_tokens(&native_request)
                     .saturating_sub(raw_tokens),
             );
+        let retained_overhead_tokens = notes_tokens
+            .saturating_add(crate::llm::wire::estimate(&critical))
+            .saturating_add(files_tokens)
+            .saturating_add(calibration_tokens);
         Ok(crate::agent::compact::compaction::CompactionSnapshot {
             evidence_notes,
             retained_overhead_tokens,
@@ -224,6 +246,27 @@ impl<'a> Agent<'a> {
     }
 
     pub(in crate::agent) fn compact_using(
+        &mut self,
+        backend: &mut Backend,
+        ui: &mut dyn Ui,
+        template: Option<&Chat>,
+        options: &crate::config::compaction::CompactionOptions,
+    ) -> Result<crate::agent::compact::compaction::CompactionOutcome> {
+        ui.compacting(true);
+        let started = Instant::now();
+        let result = self.compact_foreground(backend, ui, template, options);
+        ui.compacting(false);
+        if result
+            .as_ref()
+            .is_ok_and(|outcome| outcome.summarized_messages > 0)
+        {
+            self.compaction_runtime
+                .record_summary_time(started.elapsed());
+        }
+        result
+    }
+
+    fn compact_foreground(
         &mut self,
         backend: &mut Backend,
         ui: &mut dyn Ui,

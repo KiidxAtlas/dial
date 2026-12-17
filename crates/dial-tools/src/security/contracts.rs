@@ -1,18 +1,13 @@
 //! Security contracts: canonical JSON, deterministic fingerprints and
 //! IDs, and the persisted document types. Field names are camelCase on disk.
 
+pub use dial_core::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 pub const SCHEMA_VERSION: &str = "1.0";
 pub const PLAN_DOCUMENT_TYPE: &str = "dial-security.scan-plan";
 pub const SCAN_DOCUMENT_TYPE: &str = "dial-security.scan";
-
-/// Lower-case hex SHA-256 of `input`.
-pub fn sha256_hex(input: &[u8]) -> String {
-    crate::hex(&Sha256::digest(input))
-}
 
 /// JSON with object keys sorted recursively and no insignificant whitespace. Absent optional fields must be omitted by the caller, as JS
 /// `undefined` is dropped.

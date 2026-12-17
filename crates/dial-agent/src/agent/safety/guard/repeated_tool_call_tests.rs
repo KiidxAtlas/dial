@@ -573,3 +573,20 @@ fn recurrence_compares_full_results_and_counts_a_batch_once() {
     batch[0]["tool_calls"] = json!(vec![call; 6]);
     assert!(RecurringCall::detect(&batch, &["wait"]).is_none());
 }
+
+#[test]
+fn call_cycle_detects_period_four_loops() {
+    let mut history = Vec::new();
+    for cycle in 0..3 {
+        for step in ["a", "b", "c", "d"] {
+            history.extend(turn(
+                &format!("c{cycle}_{step}"),
+                "read",
+                &format!("{{\"path\":\"{step}\"}}"),
+            ));
+        }
+    }
+    let detected = CallCycle::detect(&history, &["wait"]).expect("period-4 cycle");
+    assert_eq!(detected.period, 4);
+    assert_eq!(detected.turns, 12);
+}

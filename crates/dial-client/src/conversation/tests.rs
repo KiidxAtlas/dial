@@ -24,6 +24,29 @@ fn feed(view: &mut Conversation, frames: Vec<Value>) {
 }
 
 #[test]
+fn replay_uses_original_prompt_provider_thoughts_and_worker_result() {
+    let mut view = Conversation::new();
+    view.load_history(None, &[
+        json!({"role":"user","content":"draft","dial_turn_draft":{"original":"typed"}}),
+        json!({"role":"assistant","dial_provider_content":[{"type":"thinking","thinking":"plan"}]}),
+        json!({"role":"tool","tool_call_id":"a","content":"summary","dial_child_tool_result":{"text":"detail","is_error":true}}),
+    ]);
+    let [
+        Entry::User(user),
+        Entry::Assistant(answer),
+        Entry::Tool(tool),
+    ] = view.entries()
+    else {
+        panic!("unexpected history: {:?}", view.entries());
+    };
+    assert_eq!(user.text, "typed");
+    assert_eq!(answer.reasoning, "plan");
+    let result = tool.result.as_ref().unwrap();
+    assert_eq!(result.text, "detail");
+    assert_eq!(result.succeeded(), Some(false));
+}
+
+#[test]
 fn omni_notice_matches_live_and_reopened_turns() {
     let mut view = Conversation::default();
     view.load_history(None, &[json!({"role":"user","content":"Fix parser"})]);

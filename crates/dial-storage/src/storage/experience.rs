@@ -4,10 +4,9 @@ use crate::config::paths::Layout;
 use crate::storage::memory::screen;
 use anyhow::{Result, ensure};
 use parking_lot::Mutex;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -40,7 +39,7 @@ pub struct Experience {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    dial_core::sha256_hex(bytes)
 }
 pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
@@ -202,13 +201,15 @@ impl Experience {
         ensure!(raw.len() <= 64 * 1024, "experience record exceeds budget");
         screen_record(&payload)?;
         let id = digest(format!("{kind}:{raw}").as_bytes());
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
         let at = i64::try_from(crate::runtime::clock::unix_secs()).unwrap_or(i64::MAX);
-        conn.execute(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO experience(id,kind,payload,model,at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET at=excluded.at",
             params![id, kind, raw, model, at],
         )?;
-        conn.execute("DELETE FROM experience WHERE id IN (SELECT id FROM experience ORDER BY at DESC LIMIT -1 OFFSET 256)",[])?;
+        tx.execute("DELETE FROM experience WHERE id IN (SELECT id FROM experience ORDER BY at DESC LIMIT -1 OFFSET 256)",[])?;
+        tx.commit()?;
         Ok(id)
     }
     pub fn recipe(&self, recipe: &Recipe) -> Result<String> {
@@ -383,12 +384,16 @@ impl Experience {
             text.push('\n');
             ids.push(id);
         }
-        let conn = self.conn.lock();
-        for id in &ids {
-            conn.execute(
-                "UPDATE experience SET impressions=impressions+1 WHERE id=?1",
-                [id],
-            )?;
+        if !ids.is_empty() {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut stmt =
+                tx.prepare("UPDATE experience SET impressions=impressions+1 WHERE id=?1")?;
+            for id in &ids {
+                stmt.execute([id])?;
+            }
+            drop(stmt);
+            tx.commit()?;
         }
         Ok((text, ids))
     }

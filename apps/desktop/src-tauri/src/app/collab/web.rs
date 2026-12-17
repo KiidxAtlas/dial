@@ -7,12 +7,15 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Url, Webview, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent, ipc::Channel, webview::NewWindowResponse,
 };
+use tauri_plugin_global_shortcut::{GlobalShortcut, ShortcutState};
 
 #[cfg(target_os = "macos")]
 pub(super) mod macos;
+mod ptt;
 
 pub(in crate::app) const LABEL: &str = "companion-widget";
 const PAGE: &str = "companion.html";
+const LIVE_KEY: &str = "CommandOrControl+Alt+Shift+L";
 const WIDTH: f64 = 396.0;
 const PILL_HEIGHT: f64 = 122.0;
 const REPLY_HEIGHT: f64 = 448.0;
@@ -37,6 +40,12 @@ pub(in crate::app) struct View {
     chats: Option<super::chats::Catalog>,
     /// Whether this platform supports one-click region screenshot attachment.
     can_capture: bool,
+    capture_paused: bool,
+    global_live_key: bool,
+    ptt_armed: bool,
+    ptt_held: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    toggle_live: bool,
     /// Companion's own agenda and leads.
     mind: Option<session::MindView>,
 }
@@ -48,8 +57,13 @@ struct Companion {
     updates: Option<Channel<View>>,
     /// The user folded the widget: new replies leave it folded.
     folded: bool,
+    ptt_since: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
     capture: Option<dial_desktop_companion::CaptureRequest>,
+    #[cfg(target_os = "macos")]
+    screen_pixels: Option<(u32, u32)>,
+    #[cfg(target_os = "macos")]
+    marker_until: Option<std::time::Instant>,
 }
 
 impl Companion {
@@ -63,12 +77,17 @@ impl Companion {
         if let Some(capture) = self.capture.take() {
             capture.cancel();
         }
+        #[cfg(target_os = "macos")]
+        self.clear_point();
         let revision = self.bump();
+        self.ptt_since = None;
         self.root = root.map(str::to_owned);
         self.view = View {
             revision,
             generation: root.map(|_| revision),
             project: root.map(project_name),
+            capture_paused: self.view.capture_paused,
+            global_live_key: root.is_some() && self.view.global_live_key,
             can_capture: cfg!(target_os = "macos"),
             ..View::default()
         };
@@ -89,6 +108,29 @@ impl Companion {
             .ok_or_else(|| "This Companion widget is no longer active".into())
     }
 
+    fn screen_change_owner(&self, generation: u32) -> Result<&str, String> {
+        let root = self.owner(generation)?;
+        if !self.view.expanded || self.view.capture_paused {
+            return Err("Screen comparison is not active".into());
+        }
+        Ok(root)
+    }
+
+    fn set_capture_paused(&mut self, paused: bool) {
+        if self.view.capture_paused != paused {
+            self.view.capture_paused = paused;
+            #[cfg(target_os = "macos")]
+            if paused {
+                if let Some(capture) = &self.capture {
+                    capture.cancel();
+                }
+                self.screen_pixels = None;
+            }
+            self.bump();
+            self.publish();
+        }
+    }
+
     fn speech_allowed(&self, generation: u32, revision: u32) -> bool {
         self.owner(generation).is_ok()
             && self.view.speak_replies
@@ -100,15 +142,25 @@ impl Companion {
     }
 
     #[cfg(target_os = "macos")]
+    fn clear_point(&mut self) {
+        self.screen_pixels = None;
+        self.marker_until = None;
+    }
+
+    #[cfg(target_os = "macos")]
     fn begin_capture(
         &mut self,
         generation: u32,
         mode: dial_desktop_companion::CaptureMode,
     ) -> Result<dial_desktop_companion::CaptureRequest, String> {
         self.owner(generation)?;
+        if self.view.capture_paused {
+            return Err("Resume capture in the privacy menu first".into());
+        }
         if self.capture.is_some() {
             return Err("Finish or cancel the screenshot first".into());
         }
+        self.clear_point();
         let request = dial_desktop_companion::CaptureRequest::with_mode(mode);
         self.capture = Some(request.clone());
         Ok(request)
@@ -130,6 +182,18 @@ impl Companion {
         }
         self.capture = None;
         Ok(!request.cancelled())
+    }
+
+    // Send a one-shot edge, never a persisted command that could replay on subscribe.
+    fn live_key_event(&mut self) -> Option<View> {
+        if !self.view.global_live_key || self.view.generation.is_none() {
+            return None;
+        }
+        self.bump();
+        Some(View {
+            toggle_live: true,
+            ..self.view.clone()
+        })
     }
 
     fn publish(&self) {
@@ -171,6 +235,15 @@ fn page_allowed(url: &Url, dev_url: Option<&Url>, page: &str) -> bool {
 
 pub(in crate::app) fn install(app: &tauri::App) -> tauri::Result<()> {
     app.manage(Widget::default());
+    // A missing hotkey backend must not prevent Desktop from starting. The plugin
+    // uses X11 on Linux; don't advertise an XWayland grab as system-wide.
+    if !cfg!(target_os = "linux")
+        || (std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none())
+    {
+        let _ = app
+            .handle()
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    }
     build_panel(app, LABEL, PAGE, "Dial Companion", WIDTH, PILL_HEIGHT)
 }
 
@@ -315,6 +388,38 @@ fn speak(app: &AppHandle, root: &str, generation: u32, revision: u32, text: Stri
     }
 }
 
+fn register_live_key(app: &AppHandle) -> bool {
+    let Some(keys) = app.try_state::<GlobalShortcut<tauri::Wry>>() else {
+        return false;
+    };
+    if keys.is_registered(LIVE_KEY) {
+        return true;
+    }
+    let held = std::sync::atomic::AtomicBool::new(false);
+    keys.on_shortcut(LIVE_KEY, move |app, _, event| {
+        let pressed = event.state == ShortcutState::Pressed;
+        if held.swap(pressed, std::sync::atomic::Ordering::Relaxed) || !pressed {
+            return;
+        }
+        let state = app.state::<Widget>();
+        let mut widget = state.lock();
+        if let Some(edge) = widget.live_key_event()
+            && let Some(channel) = &widget.updates
+        {
+            let _ = channel.send(edge);
+        }
+    })
+    .is_ok()
+}
+
+fn release_live_key(app: &AppHandle) {
+    if let Some(keys) = app.try_state::<GlobalShortcut<tauri::Wry>>()
+        && keys.is_registered(LIVE_KEY)
+    {
+        let _ = keys.unregister(LIVE_KEY);
+    }
+}
+
 pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, String> {
     if !enabled {
         super::stop(app);
@@ -327,13 +432,15 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     let prefs = super::load_prefs(home_of(&shared));
     let speak_replies = prefs.speak_replies;
     let (greeting, voice_active) = super::opening_greeting(&shared, root);
-    let catalog = shared
-        .lock()
+    let inner = shared.lock();
+    let paused = inner.capture_paused;
+    let catalog = inner
         .collab_chats
         .get(root)
         .map(|chats| chats.catalog().clone());
+    drop(inner);
     let state = app.state::<Widget>();
-    let mut widget = state.lock();
+    let widget = state.lock();
     if widget.root.as_deref() == Some(root) {
         return Ok(true);
     }
@@ -345,11 +452,19 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     macos::show(app, LABEL).map_err(|err| err.to_string())?;
     #[cfg(not(target_os = "macos"))]
     window.show().map_err(|err| err.to_string())?;
+    drop(widget);
+    ptt::disarm(app, None)?;
+    let registered = register_live_key(app);
+    let mut widget = state.lock();
     widget.open(root, &greeting, prefs);
+    widget.view.global_live_key = registered;
+    widget.view.capture_paused = paused;
     widget.view.chats = catalog;
     let revision = widget.view.revision;
     widget.publish();
     drop(widget);
+    #[cfg(target_os = "macos")]
+    macos::hide_unused(app);
     super::companion_opened(app, root, speak_replies);
     if speak_replies && !voice_active {
         speak(app, root, revision, revision, greeting);
@@ -368,6 +483,11 @@ pub(super) fn stop(app: &AppHandle) -> Option<String> {
     let root = widget.root.clone()?;
     widget.reset(None);
     widget.publish();
+    drop(widget);
+    ptt::unregister(app);
+    release_live_key(app);
+    #[cfg(target_os = "macos")]
+    macos::hide_unused(app);
     let _ = window.hide();
     Some(root)
 }
@@ -389,6 +509,10 @@ fn closed(app: &AppHandle) {
 }
 
 pub(in crate::app) fn destroy(app: &AppHandle) {
+    let _ = ptt::disarm(app, None);
+    release_live_key(app);
+    #[cfg(target_os = "macos")]
+    macos::hide_point();
     for label in [LABEL, super::island::LABEL] {
         #[cfg(target_os = "macos")]
         macos::restore_window(app, label);
@@ -464,6 +588,9 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
     }
     widget.publish();
     drop(widget);
+    if update.clear {
+        let _ = ptt::disarm(app, generation);
+    }
     if let (Some(text), Some(generation)) = (speech, generation) {
         speak(app, root, generation, revision, text);
     }
@@ -499,12 +626,15 @@ pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
                 | "collab_widget_open"
                 | "collab_widget_close"
                 | "collab_widget_voice"
+                | "collab_widget_ptt"
                 | "voice_setup"
                 | "collab_widget_models"
                 | "collab_widget_choose_model"
                 | "collab_widget_prefs"
                 | "collab_widget_open_url"
                 | "collab_widget_capture"
+                | "collab_widget_screen_change"
+                | "collab_widget_point"
                 | "collab_widget_cancel_capture"
         )
 }
@@ -533,6 +663,7 @@ pub(in crate::app) fn collab_widget_subscribe(
     updates: Channel<View>,
 ) -> Result<(), String> {
     check_label(&webview)?;
+    ptt::disarm(&app, None)?;
     let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
     let mut widget = state.lock();
     updates
@@ -566,6 +697,16 @@ pub(super) fn chat_catalog(
     }
     widget.view.chats = Some(chats.clone());
     widget.publish();
+    drop(widget);
+    if switched {
+        // The switch already stopped the previous chat under the window lock.
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || ptt::unregister(&handle));
+    }
+    #[cfg(target_os = "macos")]
+    if switched {
+        macos::hide_unused(app);
+    }
 }
 
 #[tauri::command]
@@ -653,8 +794,25 @@ pub(in crate::app) async fn collab_widget_send(
     generation: u32,
     text: String,
     images: Option<Vec<String>>,
+    guide: Option<bool>,
+    instruction: Option<String>,
 ) -> Result<(), String> {
-    let root = owner(&webview, &app, generation)?;
+    let guide = guide.unwrap_or_default();
+    let instruction = instruction.unwrap_or_default();
+    let live = (guide || !instruction.is_empty())
+        .then_some(crate::engine::LivePrompt { guide, instruction });
+    let screen = live.is_some() && images.as_ref().is_some_and(|files| !files.is_empty());
+    let current = || {
+        let root = owner(&webview, &app, generation)?;
+        if screen {
+            super::super::privacy::allow_capture(&app.state::<Shared>())?;
+            app.state::<Widget>()
+                .lock()
+                .screen_change_owner(generation)?;
+        }
+        Ok::<_, String>(root)
+    };
+    let root = current()?;
     let images = images.unwrap_or_default();
     if images.len() > 4 {
         return Err("Attach at most 4 images".into());
@@ -663,9 +821,7 @@ pub(in crate::app) async fn collab_widget_send(
         tauri::async_runtime::spawn_blocking(move || super::super::save_pasted_images(&images))
             .await
             .map_err(|err| format!("Could not stage Companion attachments: {err}"))??;
-    super::send_prompt(&app, &root, text, images, || {
-        owner(&webview, &app, generation).map(|_| ())
-    })
+    super::send_prompt(&app, &root, text, images, live, || current().map(|_| ()))
 }
 
 #[tauri::command]
@@ -769,6 +925,58 @@ pub(in crate::app) fn collab_widget_close(
     Ok(())
 }
 
+#[cfg(test)]
+mod image_tests;
+
+fn image_utterance(
+    images: &[super::super::VoiceImageInput],
+    update_only: bool,
+) -> Result<Option<u64>, String> {
+    let id = images.iter().find_map(|image| image.utterance_id);
+    if id.is_some() && (!update_only || images.len() != 1) {
+        return Err("Send one live frame at a time while voice is active".into());
+    }
+    Ok(id)
+}
+
+fn utterance_tab<'a>(
+    shared: &Shared,
+    inner: &'a mut super::Inner,
+    root: &str,
+    id: u64,
+) -> Result<Option<&'a crate::tabs::Tab>, String> {
+    super::super::privacy::allow_capture(shared)?;
+    let (chat, tabs) = super::active_chat(inner, root)?;
+    let tab = tabs.iter().find(|tab| {
+        tab.id == chat.tab
+            && chat
+                .session
+                .as_deref()
+                .is_some_and(|session| tab.session() == Some(session))
+            && !tab.transitioning()
+            && chat.voice.accepts_image(&tab.model, id)
+    });
+    if tab.is_some_and(|tab| !tab.model.live_utterance_images_supported) {
+        return Err("Update the Dial engine to send images with individual utterances".into());
+    }
+    Ok(tab)
+}
+
+#[tauri::command]
+pub(in crate::app) fn collab_widget_ptt(
+    webview: Webview,
+    app: AppHandle,
+    generation: u32,
+    enabled: bool,
+) -> Result<(), String> {
+    check_label(&webview)?;
+    if enabled {
+        ptt::arm(&app, generation)
+    } else {
+        ptt::disarm(&app, Some(generation))
+    }
+}
+
 #[tauri::command]
 pub(in crate::app) async fn collab_widget_voice(
     webview: Webview,
@@ -784,6 +992,39 @@ pub(in crate::app) async fn collab_widget_voice(
             owner(&webview, &app, generation).map(drop)
         });
     };
+    if let Some(id) = image_utterance(&images, update_only == Some(true))? {
+        // Do not queue a frame with startup attachments. Pin the exact capture across
+        // image preparation; even the same utterance number can recur in another chat.
+        let scope = |tab: &crate::tabs::Tab| {
+            (
+                tab.id,
+                tab.session().map(str::to_owned),
+                tab.model.voice.capture_generation(),
+            )
+        };
+        let Some(expected) = utterance_tab(&shared, &mut shared.lock(), &root, id)?.map(scope)
+        else {
+            return Ok(());
+        };
+        let images = super::super::prepare_voice_images(images, 1).await?;
+        let path = images[0].path.clone();
+        let stage = || {
+            let mut inner = shared.lock();
+            owner(&webview, &app, generation)?;
+            let Some(tab) =
+                utterance_tab(&shared, &mut inner, &root, id)?.filter(|tab| scope(tab) == expected)
+            else {
+                return Ok(false);
+            };
+            super::super::stage_voice_images(tab, images)?;
+            Ok(true)
+        };
+        let staged = stage();
+        if !matches!(staged, Ok(true)) {
+            let _ = std::fs::remove_file(path);
+        }
+        return staged.map(drop);
+    }
     let images = super::super::prepare_voice_images(images, 4).await?;
     let mut inner = shared.lock();
     owner(&webview, &app, generation)?;
@@ -903,6 +1144,9 @@ pub(in crate::app) fn collab_widget_expand(
     remember: Option<bool>,
 ) -> Result<(), String> {
     check_label(&webview)?;
+    if !expanded {
+        ptt::disarm(&app, Some(generation))?;
+    }
     let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
     let mut widget = state.lock();
     widget.owner(generation)?;
@@ -959,6 +1203,71 @@ pub(in crate::app) fn collab_widget_open_url(
         .map_err(|err| format!("Could not open link: {err}"))
 }
 
+pub(in crate::app) fn check_screen_frame(frame: &str) -> Result<(), String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if frame.len() > 480 * 1024
+        || !STANDARD
+            .decode(frame)
+            .is_ok_and(|bytes| bytes.starts_with(&[0xff, 0xd8, 0xff]))
+    {
+        return Err("Expected a small base64 JPEG frame".into());
+    }
+    Ok(())
+}
+
+// Check both owners under the same locks used for enqueue, shared before widget.
+fn screen_change_engine<'a>(
+    shared: &Shared,
+    inner: &'a super::Inner,
+    widget: &Companion,
+    generation: u32,
+) -> Result<(u64, &'a crate::engine::Engine), String> {
+    inner.sessions.allow_work()?;
+    if inner.sessions.root() != Some(widget.screen_change_owner(generation)?) {
+        return Err(crate::tabs::SCOPE_CHANGED.into());
+    }
+    crate::app::privacy::allow_capture(shared)?;
+    let tab = inner.sessions.tabs().active();
+    Ok((tab.id, tab.engine.as_ref().ok_or("Dial is not connected")?))
+}
+
+/// Compare transient browser frames without staging attachments or starting a chat.
+#[tauri::command]
+pub(in crate::app) async fn collab_widget_screen_change(
+    webview: Webview,
+    app: AppHandle,
+    generation: u32,
+    before: String,
+    after: String,
+) -> Result<String, String> {
+    check_label(&webview)?;
+    check_screen_frame(&before)?;
+    check_screen_frame(&after)?;
+    let shared = app.state::<Shared>();
+    let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
+    let params = serde_json::json!({"before": before, "after": after});
+    let (expected, reply) = {
+        let inner = shared.lock();
+        let widget = state.lock();
+        let (id, engine) = screen_change_engine(&shared, &inner, &widget, generation)?;
+        (id, engine.rpc("live_screen_change", params)?)
+    };
+    let result = crate::app::rpc_reply(reply, Some(std::time::Duration::from_secs(8)))
+        .await
+        .map_err(|_| "Local screen comparison unavailable")?;
+    {
+        let inner = shared.lock();
+        let widget = state.lock();
+        if screen_change_engine(&shared, &inner, &widget, generation)?.0 != expected {
+            return Err(crate::tabs::SCOPE_CHANGED.into());
+        }
+    }
+    match result["label"].as_str() {
+        Some(label @ ("error" | "success" | "navigation" | "other")) => Ok(label.to_owned()),
+        _ => Err("Invalid screen comparison response".into()),
+    }
+}
+
 #[tauri::command]
 pub(in crate::app) async fn collab_widget_capture(
     webview: Webview,
@@ -978,13 +1287,27 @@ pub(in crate::app) async fn collab_widget_capture(
             _ => return Err("Unknown screenshot mode".into()),
         };
         let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
+        let shared = app.state::<Shared>();
+        crate::app::privacy::allow_capture(&shared)?;
         let request = state.lock().begin_capture(generation, mode)?;
+        macos::hide_unused(&app);
         let picker = request.clone();
         let result = tauri::async_runtime::spawn_blocking(move || picker.run()).await;
-        if !state.lock().finish_capture(generation, &request)? {
+        let mut widget = state.lock();
+        if !widget.finish_capture(generation, &request)? {
             return Ok(None);
         }
         let image = result.map_err(|err| format!("Screenshot capture failed: {err}"))??;
+        crate::app::privacy::allow_capture(&shared)?;
+        if mode == CaptureMode::Screen
+            && let Some(bytes) = &image
+        {
+            widget.screen_pixels = png::Decoder::new(std::io::Cursor::new(bytes))
+                .read_header_info()
+                .ok()
+                .map(|info| (info.width, info.height));
+        }
+        drop(widget);
         Ok(image.map(|png| STANDARD.encode(png)))
     }
     #[cfg(not(target_os = "macos"))]
@@ -992,6 +1315,63 @@ pub(in crate::app) async fn collab_widget_capture(
         let _ = mode;
         owner(&webview, &app, generation)?;
         Err("Screen capture is only supported on macOS".into())
+    }
+}
+
+/// Reconcile local and sibling-window privacy changes on the Desktop privacy tick.
+pub(in crate::app) fn sync_capture(app: &AppHandle) {
+    let Some(state) = app.try_state::<Widget>() else {
+        return;
+    };
+    let paused = app.state::<Shared>().lock().capture_paused;
+    ptt::check_deadline(app, &state, paused);
+    let mut widget = state.lock();
+    widget.set_capture_paused(paused);
+    #[cfg(target_os = "macos")]
+    if widget
+        .marker_until
+        .is_some_and(|until| paused || std::time::Instant::now() >= until)
+    {
+        widget.marker_until = None;
+        drop(widget);
+        macos::hide_unused(app);
+    }
+}
+
+#[tauri::command]
+pub(in crate::app) fn collab_widget_point(
+    webview: Webview,
+    app: AppHandle,
+    generation: u32,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<(), String> {
+    check_label(&webview)?;
+    let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
+    let widget = state.lock();
+    widget.owner(generation)?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut widget = widget;
+        if (x, y) == (None, None) {
+            widget.clear_point();
+            macos::hide_point();
+            return Ok(());
+        }
+        crate::app::privacy::allow_capture(&app.state::<Shared>())?;
+        let pixels = widget
+            .screen_pixels
+            .ok_or("Capture the main display before pointing")?;
+        macos::point(pixels, x, y)?;
+        widget.marker_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if (x, y) == (None, None) {
+            return Ok(());
+        }
+        Err("Screen annotations are only supported on macOS".into())
     }
 }
 
@@ -1006,8 +1386,14 @@ pub(in crate::app) fn collab_widget_cancel_capture(
     let widget = state.lock();
     widget.owner(generation)?;
     #[cfg(target_os = "macos")]
-    if let Some(capture) = &widget.capture {
-        capture.cancel();
+    {
+        let mut widget = widget;
+        if let Some(capture) = &widget.capture {
+            capture.cancel();
+        }
+        widget.clear_point();
+        drop(widget);
+        macos::hide_unused(&app);
     }
     Ok(())
 }
@@ -1074,6 +1460,34 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn privacy_pause_revokes_screen_points_and_pending_capture_across_chats() {
+        use dial_desktop_companion::CaptureMode;
+        let mut widget = Companion::default();
+        widget.open("project", "Hello", prefs(false));
+        let generation = widget.view.generation.unwrap();
+        widget.screen_pixels = Some((1600, 1200));
+        widget.set_capture_paused(true);
+        assert!(widget.screen_pixels.is_none());
+        assert_eq!(
+            serde_json::to_value(&widget.view).unwrap()["capturePaused"],
+            true
+        );
+        widget.reset(Some("project"));
+        let next = widget.view.generation.unwrap();
+        assert!(widget.begin_capture(next, CaptureMode::Screen).is_err());
+        widget.set_capture_paused(false);
+        assert!(
+            widget
+                .begin_capture(generation, CaptureMode::Screen)
+                .is_err()
+        );
+        let capture = widget.begin_capture(next, CaptureMode::Screen).unwrap();
+        widget.set_capture_paused(true);
+        assert!(!widget.finish_capture(next, &capture).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn closing_cancels_capture_and_a_late_result_cannot_clear_a_new_picker() {
         use dial_desktop_companion::CaptureMode;
         let mut widget = Companion::default();
@@ -1120,6 +1534,8 @@ mod tests {
         assert!(permits(LABEL, "collab_widget_research"));
         assert!(permits(LABEL, "collab_widget_open_url"));
         assert!(permits(LABEL, "collab_widget_capture"));
+        assert!(permits(LABEL, "collab_widget_screen_change"));
+        assert!(permits(LABEL, "collab_widget_point"));
         assert!(permits(LABEL, "collab_widget_cancel_capture"));
         assert!(!permits(LABEL, "send_prompt"));
         assert!(!permits(LABEL, "approve"));

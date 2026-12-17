@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use brush_core::builtins::{ContentOptions, ContentType, Registration};
 use brush_core::extensions::DefaultShellExtensions;
 use brush_core::{CommandArg, Error, ErrorKind, ExecutionContext, ExecutionResult};
-use futures::future::BoxFuture;
+use futures_util::future::BoxFuture;
 
 /// Standard streams and environment for one command invocation.
 pub(crate) struct Io<'a> {

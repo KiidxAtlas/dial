@@ -164,6 +164,62 @@ fn build_errors_show_their_location_and_warnings_are_counted() {
     });
 }
 
+const PYTEST_MIXED: &str = "============================= test session starts ==============================\ncollected 3 items\n\ntest_x.py .FE                                                            [100%]\n\n==================================== ERRORS ====================================\n_________________________ ERROR at setup of test_b _____________________________\nE       fixture 'db' not found\n------------------------------ Captured log setup ------------------------------\nERROR    root:conftest.py:5 connection refused\n=================================== FAILURES ===================================\n=========================== short test summary info ============================\nFAILED test_x.py::test_a - assert 1 == 2\nERROR test_x.py::test_b - fixture 'db' not found\n================ 1 failed, 1 passed, 1 error in 0.03s =================\n[exit code: 1]";
+
+#[test]
+fn pytest_errors_are_counted_and_listed_apart_from_failures() {
+    let report = parse(PYTEST_MIXED);
+    assert_eq!(
+        (report.passed, report.failed, report.errored),
+        (1, 1, 1),
+        "{report:?}"
+    );
+    assert_eq!(report.failing, vec!["test_x.py::test_a".to_owned()]);
+    // Captured log lines (`ERROR    root:…`) are not erroring tests.
+    assert_eq!(report.erroring, vec!["test_x.py::test_b".to_owned()]);
+
+    let t = run("python -m pytest", PYTEST_MIXED, true);
+    ctx_with(false, |ctx| {
+        let rows = rendered(&check_card(&t, 90, ctx).unwrap());
+        let foot = rows.last().unwrap();
+        assert!(
+            foot.contains("1 passed") && foot.contains("1 failed") && foot.contains("1 error"),
+            "{rows:?}"
+        );
+        let a = rows.iter().position(|r| r.contains("test_x.py::test_a"));
+        let b = rows.iter().position(|r| r.contains("test_x.py::test_b"));
+        let (Some(a), Some(b)) = (a, b) else {
+            panic!("both tests listed: {rows:?}");
+        };
+        assert!(!rows[a].contains("error"), "{rows:?}");
+        assert!(rows[b].contains("error"), "{rows:?}");
+        assert!(
+            rows.iter().any(|r| r.contains("fixture 'db' not found")),
+            "{rows:?}"
+        );
+    });
+    assert_eq!(
+        verdict(&t).map(|v| (v.ok, v.summary)),
+        Some((false, "1 failed, 1 error".to_owned()))
+    );
+
+    // Only errors (a collection error): still a recognized red card, not a raw log.
+    let only = "ERROR tests/test_y.py - ImportError: No module named 'y'\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.05s ===============================\n[exit code: 2]";
+    let t = run("pytest", only, true);
+    ctx_with(false, |ctx| {
+        let rows = rendered(&check_card(&t, 90, ctx).unwrap());
+        assert!(
+            rows.iter().any(|r| r.contains("tests/test_y.py")),
+            "{rows:?}"
+        );
+        assert!(!rows.last().unwrap().contains("failed"), "{rows:?}");
+    });
+    assert_eq!(
+        verdict(&t).map(|v| (v.ok, v.summary)),
+        Some((false, "1 error".to_owned()))
+    );
+}
+
 #[test]
 fn a_verdict_sums_up_settled_checks_only() {
     let failing = "test result: FAILED. 1 passed; 2 failed; 0 ignored\n[exit code: 101]";

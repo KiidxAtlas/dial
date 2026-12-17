@@ -3,6 +3,7 @@
 //! finding into a flat Dial [`Scan`]. Fields Dial's flat finding model does not carry (evidence,
 //! remediation, coverage, upstream provenance) are validated but not persisted.
 
+use dial_core::runtime::clock::unix_secs as now_secs;
 use std::fs;
 use std::path::Path;
 
@@ -364,13 +365,6 @@ pub fn import_bundle(
         cloud: None,
         findings,
     })
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 #[cfg(test)]

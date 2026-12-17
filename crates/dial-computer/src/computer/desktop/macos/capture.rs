@@ -195,6 +195,7 @@ impl MacCapture {
             .map_err(|_| DesktopError::invalid_target(format!("invalid macOS window id '{id}'")))?;
         let capture = screen_capture_kit::capture(vec![CaptureRequest {
             target: CaptureTarget::Window(window_id),
+            max_edge: None,
             bounds: capture_bounds(window.x, window.y, window.width, window.height),
         }])?
         .pop()
@@ -215,6 +216,10 @@ impl MacCapture {
             None
         };
         let displays = selector.select(self.displays()?, focused.as_ref())?;
+        // A single replay display needs no native-resolution compositing. Cap it
+        // before it crosses the helper pipe; leave interactive captures untouched.
+        let max_edge = (REPLAY.get() && displays.len() == 1)
+            .then_some(crate::tools::fs::system::screen::MAX_EDGE);
         let requests = displays
             .iter()
             .map(|display| {
@@ -224,6 +229,7 @@ impl MacCapture {
                     .map_err(|_| DesktopError::invalid_target("invalid macOS display id"))?;
                 Ok(CaptureRequest {
                     target: CaptureTarget::Display(id),
+                    max_edge,
                     bounds: capture_bounds(display.x, display.y, display.width, display.height),
                 })
             })
@@ -231,15 +237,10 @@ impl MacCapture {
         let captures = screen_capture_kit::capture(requests)?;
         let mut regions = Vec::with_capacity(displays.len());
         let mut render_scale = 1.0f64;
-        for (mut display, capture) in displays.into_iter().zip(captures) {
-            (display.x, display.y, display.width, display.height) = logical_bounds(capture.bounds)?;
-            let image = capture.image;
-            display.pixel_width = image.width();
-            display.pixel_height = image.height();
-            display.scale = (f64::from(image.width()) / f64::from(display.width))
-                .max(f64::from(image.height()) / f64::from(display.height));
+        for (display, capture) in displays.into_iter().zip(captures) {
+            let display = captured_display(display, &capture)?;
             render_scale = render_scale.max(display.scale);
-            regions.push((display, image));
+            regions.push((display, capture.image));
         }
         if regions.len() == 1 {
             let (display, image) = regions.pop().ok_or_else(|| {
@@ -313,6 +314,18 @@ impl MacCapture {
         let geometry = FrameGeometry::for_displays(&metadata);
         Ok((composite, geometry))
     }
+}
+
+fn captured_display(
+    mut display: DesktopDisplay,
+    capture: &screen_capture_kit::Captured,
+) -> CoreResult<DesktopDisplay> {
+    (display.x, display.y, display.width, display.height) = logical_bounds(capture.bounds)?;
+    (display.pixel_width, display.pixel_height) = capture.image.dimensions();
+    // Layout validation uses the physical display scale, not the replay raster.
+    display.scale = (f64::from(capture.native_size.0) / f64::from(display.width))
+        .max(f64::from(capture.native_size.1) / f64::from(display.height));
+    Ok(display)
 }
 
 type WindowDictionary = CFDictionary<CFString, CFType>;

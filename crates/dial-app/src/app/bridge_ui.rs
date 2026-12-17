@@ -574,6 +574,11 @@ impl Ui for Bridge<'_> {
         self.repaint(true);
     }
 
+    fn background_compacting(&mut self, active: bool) {
+        self.shell.status.background_compacting = active;
+        self.repaint(false);
+    }
+
     fn model_progress(&mut self, progress: &crate::llm::ModelProgress) {
         if self.shell.request_phase == agent::RequestPhase::Cancelling {
             return; // Ignore stale worker telemetry while cancellation settles.

@@ -3,7 +3,7 @@
 // with the dialog that adds, edits, schedules and removes one.
 import { computed, ref, watch } from "vue";
 import { identityActionTarget, runIdentityAction } from "../../identityActions";
-import { identityApi, loadIdentity, type IdentityAction, type IdentityActionDraft } from "../../identities";
+import { confirmResourceRemoval, identityApi, loadIdentity, type IdentityAction, type IdentityActionDraft } from "../../identities";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{
@@ -128,6 +128,8 @@ async function removeAction(actionId: string) {
   actionBusy.value = true;
   actionError.value = "";
   try {
+    const action = props.actions?.find(item => item.id === actionId);
+    if (!action || !await confirmResourceRemoval("action", action.name) || props.id !== id) return;
     await identityApi.removeAction(id, actionId);
     await loadIdentity(id);
     if (actionDraft.value?.id === actionId) actionDraft.value = null;

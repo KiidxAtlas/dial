@@ -144,7 +144,7 @@ fn serve(
     // Keep the listener on its creating thread (Windows has a pending overlapped
     // accept). Only the producer and connected writers need to run concurrently.
     let local = AtomicBool::new(false);
-    let peers = parking_lot::Mutex::new(Vec::<flume::Sender<Arc<Vec<u8>>>>::new());
+    let peers = parking_lot::Mutex::new(Vec::<crossbeam_channel::Sender<Arc<Vec<u8>>>>::new());
     let error = parking_lot::Mutex::new(None::<Arc<Vec<u8>>>);
     thread::scope(|scope| {
         let producer = scope.spawn(|| {
@@ -168,7 +168,7 @@ fn serve(
         });
         while !stop.load(Ordering::Acquire) && !producer.is_finished() && !capture_paused() {
             if let Ok(mut stream) = transport::accept(&mut listener) {
-                let (out, input) = flume::bounded::<Arc<Vec<u8>>>(8);
+                let (out, input) = crossbeam_channel::bounded::<Arc<Vec<u8>>>(8);
                 let last = error.lock();
                 if let Some(message) = &*last {
                     let _ = out.try_send(Arc::clone(message));

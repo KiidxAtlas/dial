@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The files and PDFs attached to an Identity: their card on the editor's overview and the
 // full-size pane behind it. Both take dropped files.
-import { ref, watch } from "vue";
+import { ref } from "vue";
 import { showToast } from "../../bridge";
-import { formatBytes, identityApi, loadIdentity, refreshIdentities, type IdentityFile } from "../../identities";
+import { formatBytes, confirmResourceRemoval, useResourceDrafts, importIdentityResources, identityApi, loadIdentity, refreshIdentities, type IdentityFile } from "../../identities";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{
@@ -16,78 +16,36 @@ const emit = defineEmits<{ open: [] }>();
 
 const dropping = ref(false);
 const addingFiles = ref(false);
-const fileNotes = ref<Record<string, string>>({});
+const { drafts: fileDrafts, save: saveDraft } = useResourceDrafts(() => props.id, () => props.files, ["note"]);
 
-watch(
-  () => props.files,
-  (files) => {
-    const next: Record<string, string> = {};
-    for (const f of files) next[f.id] = f.note;
-    fileNotes.value = next;
-  },
-  { immediate: true },
-);
-
-async function pickAndAddFiles() {
-  try {
-    const picked = await identityApi.pickFiles();
-    if (!picked.length) return;
-    addingFiles.value = true;
-    let added = 0;
-    for (const path of picked) {
-      await identityApi.addFile(props.id, path);
-      added++;
-    }
-    await loadIdentity(props.id);
-    await refreshIdentities();
-    showToast(`Attached ${added} ${added === 1 ? "file" : "files"}`);
-  } catch (error) {
-    showToast(String(error));
-  } finally {
-    addingFiles.value = false;
-  }
-}
-
-function readAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const str = String(reader.result ?? "");
-      const idx = str.indexOf(",");
-      resolve(idx >= 0 ? str.slice(idx + 1) : str);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function onDropFiles(event: DragEvent) {
-  dropping.value = false;
-  const list = Array.from(event.dataTransfer?.files ?? []);
-  if (!list.length) return;
+async function attachFiles(files?: File[]) {
+  if (addingFiles.value) return;
+  const id = props.id;
   addingFiles.value = true;
   try {
-    let added = 0;
-    for (const file of list) {
-      const b64 = await readAsBase64(file);
-      await identityApi.addFileData(props.id, file.name, b64);
-      added++;
-    }
-    await loadIdentity(props.id);
-    await refreshIdentities();
-    showToast(`Attached ${added} ${added === 1 ? "file" : "files"}`);
+    const message = await importIdentityResources(id, files ?? await identityApi.pickFiles(), "file");
+    if (message) showToast(message);
   } catch (error) {
     showToast(String(error));
   } finally {
     addingFiles.value = false;
   }
+}
+
+function onDropFiles(event: DragEvent) {
+  dropping.value = false;
+  void attachFiles(Array.from(event.dataTransfer?.files ?? []));
 }
 
 async function commitFileNote(file: IdentityFile) {
-  const note = (fileNotes.value[file.id] ?? "").trim();
-  if (note === file.note) return;
+  const draft = fileDrafts[file.id];
+  if (!draft) return;
+  if (draft.note.trim() === file.note) {
+    draft.note = file.note;
+    return;
+  }
   try {
-    await identityApi.updateFile(props.id, file.id, note);
+    await saveDraft(file.id, values => identityApi.updateFile(props.id, file.id, values.note.trim()));
     await loadIdentity(props.id);
   } catch (error) {
     showToast(String(error));
@@ -95,9 +53,11 @@ async function commitFileNote(file: IdentityFile) {
 }
 
 async function removeFile(file: IdentityFile) {
+  const id = props.id;
+  if (!await confirmResourceRemoval("file", file.name) || id !== props.id) return;
   try {
-    await identityApi.removeFile(props.id, file.id);
-    await loadIdentity(props.id);
+    await identityApi.removeFile(id, file.id);
+    await loadIdentity(id);
     await refreshIdentities();
   } catch (error) {
     showToast(String(error));
@@ -123,7 +83,7 @@ async function removeFile(file: IdentityFile) {
         <Icon name="expand" :size="12" />
       </button>
     </header>
-    <button v-if="!files.length" type="button" class="card-drop" @click="pickAndAddFiles">
+    <button v-if="!files.length" type="button" class="card-drop" @click="attachFiles()">
       {{ addingFiles ? "Attaching…" : dropping ? "Drop to attach" : "Drop PDFs, specs, guides" }}
     </button>
     <div v-else class="card-items">
@@ -141,7 +101,7 @@ async function removeFile(file: IdentityFile) {
     </div>
     <footer class="card-foot">
       <span>{{ files.length ? `${files.length} ${files.length === 1 ? "file" : "files"} · read-only` : "none yet" }}</span>
-      <button type="button" class="card-add" :disabled="addingFiles" @click="pickAndAddFiles">
+      <button type="button" class="card-add" :disabled="addingFiles" @click="attachFiles()">
         <Icon name="plus" :size="11" /> Attach files
       </button>
     </footer>
@@ -161,7 +121,7 @@ async function removeFile(file: IdentityFile) {
         <span>Copied into this Identity and mounted read-only for the agent across every session and project.</span>
       </div>
       <div class="pane-actions">
-        <button type="button" class="btn btn-primary" :disabled="addingFiles" @click="pickAndAddFiles">
+        <button type="button" class="btn btn-primary" :disabled="addingFiles" @click="attachFiles()">
           <Icon name="plus" :size="13" /> {{ addingFiles ? "Attaching…" : "Attach files / PDFs…" }}
         </button>
       </div>
@@ -172,9 +132,9 @@ async function removeFile(file: IdentityFile) {
       class="empty-box"
       role="button"
       tabindex="0"
-      @click="pickAndAddFiles"
-      @keydown.enter.prevent="pickAndAddFiles"
-      @keydown.space.prevent="pickAndAddFiles"
+      @click="attachFiles()"
+      @keydown.enter.prevent="attachFiles()"
+      @keydown.space.prevent="attachFiles()"
     >
       <Icon name="file" :size="24" />
       <strong>Drop PDFs, specs, guides, or files here</strong>
@@ -195,7 +155,7 @@ async function removeFile(file: IdentityFile) {
           </button>
         </div>
         <input
-          v-model="fileNotes[file.id]"
+          v-model="fileDrafts[file.id].note"
           class="note-input"
           placeholder="Optional note: how should the agent use this file? (e.g. API spec, brand guidelines, contract terms…)"
           maxlength="400"

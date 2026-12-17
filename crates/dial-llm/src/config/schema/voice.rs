@@ -38,7 +38,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         VO,
         "Dictation",
         "Dictation",
-        "Enable the speech key. Press once, speak, then pause to send a normal turn. See /hotkeys for the binding. Needs whisper.cpp, MLX Whisper, or OpenAI with an API key. Choose Never under Send speech to review transcripts first.",
+        "Enable the speech key. See /hotkeys for the binding. Needs whisper.cpp, MLX Whisper, or OpenAI with an API key. Automatic completion also needs the local turn models. Choose Never under Send speech to review transcripts first.",
         Kind::Bool,
     ),
     field!(
@@ -56,7 +56,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         VO,
         "Dictation",
         "Speech key behavior",
-        "Press to talk records until a pause or another press. Hold to talk records until release, if the terminal reports key releases; otherwise it uses press to talk.",
+        "Press to talk records until local turn detection confirms completion or you press again. Hold to talk records until release, if the terminal reports key releases; otherwise it uses press to talk.",
         Kind::Enum(&[("toggle", "Press to talk"), ("hold", "Hold to talk")]),
     ),
     field!(

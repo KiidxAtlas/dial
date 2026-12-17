@@ -50,6 +50,44 @@ impl Session {
         origin: &ImportOrigin,
         sync_dir: impl Fn(&Path) -> io::Result<()>,
     ) -> Result<Session> {
+        Self::initialize(layout, model, forked_from, origin, sync_dir, None)
+    }
+
+    /// Reserve a stable identity without leaving a journal when a resume replaces it.
+    pub fn deferred(model: String) -> Self {
+        Self {
+            model,
+            deferred: true,
+            ..Self::ephemeral()
+        }
+    }
+
+    /// Admit work on a fallback chat only after its startup state is durable.
+    pub fn persist_deferred(&mut self, layout: &Layout) -> Result<()> {
+        if self.deferred {
+            let mut durable = Self::initialize(
+                layout,
+                &self.model,
+                None,
+                &ImportOrigin::default(),
+                relocate::sync_dir,
+                Some(self),
+            )?;
+            self.path = durable.path.take();
+            self.file = durable.file.take();
+            self.deferred = false;
+        }
+        Ok(())
+    }
+
+    fn initialize(
+        layout: &Layout,
+        model: &str,
+        forked_from: Option<&str>,
+        origin: &ImportOrigin,
+        sync_dir: impl Fn(&Path) -> io::Result<()>,
+        pending: Option<&Session>,
+    ) -> Result<Session> {
         let dir = layout.sessions_dir();
         // A previously created project/home may not yet have been flushed. Include the
         // parent that links DIAL_HOME, and walk through any additional missing ancestors.
@@ -59,8 +97,11 @@ impl Session {
             .and_then(|dir| dir.ancestors().find(|ancestor| ancestor.is_dir()));
         crate::platform::atomic::private_dir(&dir)?;
         let ms = now_ms();
-        let started = origin.started.clone().unwrap_or_else(|| iso(ms));
-        let id = random_hex(8);
+        let started = pending
+            .map(|s| s.started.clone())
+            .or_else(|| origin.started.clone())
+            .unwrap_or_else(|| iso(ms));
+        let id = pending.map_or_else(|| random_hex(8), |s| s.id.clone());
         let stamp = iso(ms).replace(['-', ':', '.'], "");
         let path = dir.join(format!("{stamp}_{id}.jsonl"));
         let mut header = json!({
@@ -83,6 +124,11 @@ impl Session {
             platform_fs::try_lock_journal(&file, true).context("claiming new session writer")?;
             file.write_all(format!("{header}\n").as_bytes())
                 .context("writing session header")?;
+            if let Some(session) = pending {
+                for entry in &session.entries {
+                    writeln!(file, "{}", entry_json(entry, false))?;
+                }
+            }
             platform_fs::sync_file_data(&file).context("syncing session header")?;
             let journal = crate::runtime::stream_journal::Journal::create_new(&path)?;
             let sync_directories = (|| -> io::Result<()> {
@@ -110,7 +156,7 @@ impl Session {
                 return Err(error);
             }
         };
-        let runtime = crate::runtime::Tree::default();
+        let runtime = pending.map(|s| s.runtime.clone()).unwrap_or_default();
         runtime.journal(journal);
         Ok(Session {
             runtime,
@@ -129,6 +175,7 @@ impl Session {
             additional_dirs: Vec::new(),
             recovery: Vec::new(),
             live_run: None,
+            deferred: false,
             uncertain_run_sync: false,
             run_history_untrusted: false,
             io: SessionIoMetrics::default(),
@@ -154,6 +201,7 @@ impl Session {
             additional_dirs: Vec::new(),
             recovery: Vec::new(),
             live_run: None,
+            deferred: false,
             uncertain_run_sync: false,
             run_history_untrusted: false,
             io: SessionIoMetrics::default(),

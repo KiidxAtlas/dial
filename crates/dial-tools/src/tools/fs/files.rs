@@ -608,6 +608,12 @@ fn read_target(
             }
             ArtifactView::Info => serde_json::json!({"uri":uri, "info":true}),
             ArtifactView::Annotations => serde_json::json!({"uri":uri, "annotations":true}),
+            ArtifactView::Image => {
+                return Err(
+                    "artifact `:img` rendering requires a single `path` argument, not `paths`"
+                        .into(),
+                );
+            }
             ArtifactView::Bytes { offset, count } => {
                 // Base64 is 4 bytes per 3; leave room for the JSON envelope so a page is never
                 // cut mid-encoding. Larger artifacts continue from the reported `next_offset`.
@@ -662,7 +668,21 @@ fn read_target(
         return super::conflicts::read(ws, input, args, cancel, budget);
     }
     if scheme == crate::tools::integrations::resources::Scheme::System {
-        return super::system::read(input, cancel);
+        let text = super::system::read(input, cancel)?;
+        let offset = opt_u64(args, "offset")?;
+        let limit = opt_u64(args, "limit")?;
+        if offset.is_some() || limit.is_some() {
+            let lines: Vec<&str> = text.lines().collect();
+            let start = offset.unwrap_or(1).saturating_sub(1) as usize;
+            let count = limit.map(|l| l as usize).unwrap_or(lines.len());
+            return Ok(lines
+                .into_iter()
+                .skip(start)
+                .take(count)
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        return Ok(text);
     }
     if let Some(request) = super::outline::target(ws, input) {
         if present(args, "offset") || present(args, "limit") {

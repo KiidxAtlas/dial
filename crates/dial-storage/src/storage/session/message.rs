@@ -35,15 +35,7 @@ pub(super) fn content_text(message: &Value) -> String {
     if let Some(typed) = typed_text(message) {
         return typed.to_owned();
     }
-    match message.get("content") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
+    dial_core::text::message_text(message)
 }
 
 /// Fold one `dial_state` entry into the merged control state: `state` replaces it wholesale,
@@ -104,10 +96,7 @@ pub(super) fn is_original_record(message: &Value) -> bool {
 }
 
 pub(super) fn truncate_chars(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
-    }
+    dial_core::text::truncate_chars(s, max)
 }
 
 // ---------------------------------------------------------------- entry (de)serialisation

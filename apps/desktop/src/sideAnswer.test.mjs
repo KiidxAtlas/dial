@@ -5,6 +5,10 @@ import { createServer } from 'vite';
 // `/btw` follows its own exchange in the engine. Thread ids restart at "1" in every session, so a
 // reply is only applied to the session that asked, and never to an older answer in the thread.
 
+function sideSession() {
+  return { workspace: { root: '/project' }, sessionId: 'S', turnRunning: false, connection: { state: 'live', model: 'test', engineVersion: null }, sessions: [] };
+}
+
 const OLD = { question: 'old question', answer: 'OLD ANSWER', outcome: 'answered' };
 const thread = (exchanges, anchor = 'A1') => ({ id: 'T1', title: 'first', anchor, exchanges });
 const streaming = (answer) => ({ thread_id: 'T1', question: 'new question', answer });
@@ -63,6 +67,28 @@ const cases = [
     listError: 'failed: engine stopped',
     lists: [],
     shown: [{ busy: false, error: 'engine stopped' }],
+    listCalls: 1,
+  },
+  {
+    name: 'a successful poll arriving after a session switch cannot reveal the saved answer',
+    switchOnList: true,
+    lists: [{ threads: [saved('answered', 'NEW ANSWER')], streaming: null }],
+    forbidden: ['NEW ANSWER'],
+    shown: [{ busy: false, text: LEAVE }],
+    listCalls: 1,
+  },
+  {
+    name: 'the same session id in a different workspace cannot continue polling',
+    onAsk: (setSession) => setSession('S', '/other'),
+    lists: [{ threads: [saved('answered', 'NEW ANSWER')], streaming: null }],
+    shown: [{ busy: false, text: LEAVE }],
+    listCalls: 0,
+  },
+  {
+    name: 'the right exchange slot with the wrong question cannot supply the answer',
+    lists: [{ threads: [thread([OLD, { question: 'different', answer: 'WRONG ANSWER', outcome: 'answered' }])], streaming: null }],
+    forbidden: ['WRONG ANSWER'],
+    shown: [{ busy: false, error: 'The saved side answer does not match this question.' }],
     listCalls: 1,
   },
   {
@@ -126,8 +152,8 @@ test('/btw follows the answer of its own exchange in the session that asked, and
 
   const panel = (value) => (value ? { busy: !!value.busy, text: value.text, error: value.error } : null);
   const plain = (value) => JSON.parse(JSON.stringify(value));
-  const snap = { workspace: { root: '/project' }, sessionId: 'S', turnRunning: false };
-  const setSession = (sessionId) => { snapshot.value = { ...snap, sessionId }; };
+  const snap = sideSession();
+  const setSession = (sessionId, root = snap.workspace.root) => { snapshot.value = { ...snap, sessionId, workspace: { root } }; };
   let current = null;
   let lists = [];
   let shown = [];
@@ -199,7 +225,7 @@ test('/btw with no question lists side questions only for the session on screen'
     seen.push({ cmd, args });
     return { threads: [], streaming: null };
   } } };
-  const snap = { workspace: { root: '/project' }, sessionId: 'S', turnRunning: false };
+  const snap = sideSession();
   snapshot.value = snap;
   runTyped(snap, 'btw', '', [{ name: 'btw', kind: 'builtin', rpc: { surface: 'method', method: 'side_thread' } }]);
   for (let i = 0; i < 200 && (!commandResult.value || commandResult.value.busy); i++) await new Promise((r) => setTimeout(r, 0));

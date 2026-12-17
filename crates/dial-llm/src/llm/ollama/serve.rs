@@ -242,11 +242,7 @@ pub fn shutdown() {
 
 fn open_lock(dir: &Path) -> Result<File> {
     fs::create_dir_all(dir.join(LEASES)).with_context(|| format!("creating {}", dir.display()))?;
-    platform_fs::open_owner_only(
-        OpenOptions::new().create(true).write(true),
-        &dir.join(LOCK_FILE),
-    )
-    .context("opening the Ollama server lock")
+    crate::platform::lock::open_lock(&dir.join(LOCK_FILE)).context("opening the Ollama server lock")
 }
 
 /// Takes the state lock, waiting unboundedly. Used only where no caller deadline applies.

@@ -22,6 +22,10 @@ review convention backed by owning deserialization/validation tests, not a unive
 - Unit tests never live inline in `src/`: prefer `#[cfg(test)] mod tests;` with the body in
   the sibling `tests.rs` (`foo.rs` → `foo/tests.rs`). Named out-of-line test modules are also
   supported; the guard follows their declared paths rather than requiring the name `tests`.
+- Prefer labeled cases with shared setup for one behavior. For stateful flows, assert each
+  transition; for bounded inputs, exercise the full domain when cheap. Keep distinct risks
+  independently runnable and preserve any names selected by `tests/contracts/`. See
+  `docs/rust-focused-tests.md` for migration and verification tiers.
 - A module uses either `name.rs` + `name/` or `name/mod.rs`, never both.
 - Default-backed configuration structs use `#[serde(default, deny_unknown_fields)]` with a
   `Default` impl. Required records and tagged representations retain their appropriate contracts.
@@ -41,7 +45,9 @@ cargo build --locked --workspace --all-targets
 make lint                      # clippy with the CI gate
 make test-module MOD=llm::retry  # fast loop for one module (searches every crate; CRATE=dial-llm builds only that crate)
 make test-integration          # integration test binary
-make test-rust                 # whole workspace
+make test                      # Rust workspace
+make test-logic                # contracts, Rust, web and Python
+make test-behavior             # platform behavior contracts
 make test-nextest              # same suite under cargo-nextest, if installed (.config/nextest.toml)
 make preflight-quick           # fmt + clippy (host and Linux) + musl/Windows/slim compile checks
 make preflight                 # every CI check on a clean snapshot of HEAD; run before pushing
@@ -78,3 +84,15 @@ optional tiers (`make test-mlx`, `make test-smoke`); never present a skipped tie
   remove existing ones instead. Do not raise the hosted core schema budget to fit new text.
 - Secrets and per-project private state live outside the workspace (`crates/dial-llm/src/config/paths.rs`);
   never commit them or print them in logs or test output.
+
+## Desktop interaction rules
+
+- Start with the user's task. Count steps from the visible starting point; don't require a menu to repeat a button or a selector to confirm the only valid preview.
+- Put the common action on the object, in place. Make hover actions keyboard reachable, and keep advanced alternatives discoverable without duplicating permanent controls.
+- Give information one primary home. Summarize progress elsewhere only when useful; preserve accessible status, errors, evidence and cancellation.
+- Keep the conversation primary. Secondary controls should yield space before the prompt, answer, Stop or active privacy indicators do. Expose capabilities when relevant, including on keyboard focus.
+- Translate internal events into useful actions or outcomes. Preserve raw details on demand, distinguish receipts from current verification, and retire progress when work ends.
+- Design for the thousandth conversation: bound initial rendering, keep older work searchable, and use the same ordering for visible rows and shortcuts. Never infer emptiness from a title.
+- Preserve selection and position within the same context. Check the project, session, turn, path and comparison source before reusing state. Never silently substitute Git for a checkpoint.
+- Prefer undo for low-risk reversible actions. Never infer permission, auto-submit a write, or skip confirmation for destructive or sensitive operations. If a choice is ambiguous, ask.
+- Cover the shorter path and its ambiguous or unavailable counterpart; inspect narrow layouts and keyboard focus.

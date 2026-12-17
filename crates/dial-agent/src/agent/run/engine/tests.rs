@@ -6,6 +6,31 @@ impl Terminal for u32 {
     fn prevent_completion(&mut self, _: &str) {}
 }
 
+#[test]
+fn compaction_retry_requires_changed_history_then_growth_or_overflow() {
+    let mut retry = CompactionRetry::default();
+    assert!(retry.ready(100, 100));
+    let floor = retry.failed_at(100);
+    assert_eq!(
+        floor,
+        100 + crate::config::compaction::SPECULATION_LEAD_MIN_TOKENS
+    );
+    assert!(!retry.ready(floor, 100));
+    retry.history_changed();
+    for gate in [&retry, &CompactionRetry::with_floor(Some(floor))] {
+        assert!(!gate.ready(floor - 1, floor - 1));
+        assert!(gate.ready(floor, floor));
+        assert!(gate.ready(101, 100));
+    }
+    retry.after_rollover();
+    assert!(!retry.ready(101, 100));
+    retry.history_changed();
+    assert!(retry.ready(100, 100));
+    assert_eq!(retry.failed_at(u64::MAX), u64::MAX);
+    retry.reset();
+    assert!(retry.ready(100, 100));
+}
+
 fn failing(name: &str) -> ToolCall {
     ToolCall {
         id: "first".into(),

@@ -1,0 +1,18 @@
+[package]
+name = "dial-hashline"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Line-anchored reads and patch-style edits for LLM coding tools: content-tagged snapshots, a PUT/CUT patch grammar, block anchors and stale-snapshot rebasing"
+repository = "https://github.com/KiidxAtlas/dial"
+readme = "README.md"
+keywords = ["llm", "patch", "edit", "agent", "diff"]
+categories = ["text-processing", "development-tools"]
+
+# Standalone and published: depends on no Dial crate.
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

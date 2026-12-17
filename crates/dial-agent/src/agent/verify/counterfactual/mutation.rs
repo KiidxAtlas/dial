@@ -288,11 +288,7 @@ impl Agent<'_> {
 }
 
 fn clip(text: &str) -> String {
-    if text.chars().count() > 100 {
-        format!("{}…", text.chars().take(100).collect::<String>())
-    } else {
-        text.to_owned()
-    }
+    dial_core::text::truncate_chars(text, 100)
 }
 
 #[cfg(test)]

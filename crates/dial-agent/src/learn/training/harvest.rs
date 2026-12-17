@@ -14,7 +14,6 @@ use crate::{config::types::Config, storage::store::Store};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, OpenOptions},
@@ -498,7 +497,7 @@ impl<'a> Screen<'a> {
 }
 
 fn digest(messages: &Value) -> String {
-    format!("{:x}", Sha256::digest(messages.to_string().as_bytes()))
+    dial_core::sha256_hex(messages.to_string().as_bytes())
 }
 
 fn prompt_group(messages: &Value) -> Option<String> {

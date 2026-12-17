@@ -160,9 +160,8 @@ pub struct NativeCapture {
 
 impl NativeCapture {
     pub fn new(bytes: &[u8], media_type: &str, target: Option<String>) -> Self {
-        use sha2::{Digest, Sha256};
         Self {
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: crate::sha256_hex(bytes),
             media_type: media_type.to_owned(),
             target,
         }

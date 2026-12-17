@@ -9,7 +9,7 @@ import CompanionChatControls from './CompanionChatControls.vue';
 import ModelPicker from "../../components/ModelPicker.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
 import VoiceSetupPrompt from '../../components/VoiceSetupPrompt.vue';
-import { useVoiceSetup, type VoiceTarget } from '../../voiceSetup';
+import { createVoiceReadiness, useVoiceSetup, type VoiceTarget } from '../../voiceSetup';
 import { MAX_FILE_BYTES } from "../../attachmentFormats";
 import { createMarkdownStream } from "../../markdown";
 import {
@@ -29,6 +29,11 @@ import {
 
 import type { AppearancePrefs } from '../../appearancePrefs';
 import CafeArtwork from './CafeArtwork.vue';
+import LivePreview from './LivePreview.vue';
+import { useLiveSession, useLiveProgress } from './liveSession';
+import { liveModes, progressCheck, restrictTools, type LiveMode } from './liveInstructions';
+import LiveProgressOptions from './LiveProgressOptions.vue';
+import { withoutLivePoint } from './livePoint';
 
 const { transport, prefs } = defineProps<{ transport: Transport; prefs: AppearancePrefs }>();
 const view = ref<View>({ revision: -1, generation: null, reply: null, expanded: false });
@@ -36,13 +41,18 @@ const draft = ref('');
 const images = ref<{ id: string; url: string; data: string; source: string }[]>([]);
 const startingVoice = ref(false);
 const setup = useVoiceSetup();
+const voiceReadiness = createVoiceReadiness();
 function checkVoice(kind: VoiceTarget, resume: () => unknown) {
   const generation = view.value.generation;
   if (generation === null || setup.busy.value) return;
   if (!view.value.expanded) void act(g => transport.expand(g, true));
-  void setup.check(kind, (target, choice) => transport.voiceSetup(generation, target, choice), resume);
+  void setup.check(kind, (target, choice, progress) => voiceReadiness.request(generation, target, choice,
+    () => transport.voiceSetup(generation, target, choice, progress)), resume);
 }
 const status = ref('');
+const session = useLiveSession(view, transport, newImageId, status, 'Companion');
+const { remote } = session;
+const { active: sharing, consent, changeHints, opening, frame, annotation, provisional, source } = session;
 const sending = ref(false);
 const stopping = ref(false);
 const capturing = ref(false);
@@ -67,7 +77,11 @@ const composer = ref<HTMLTextAreaElement>();
 const renderMarkdown = createMarkdownStream();
 
 const live = computed(() => view.value.live ?? idle);
-const text = computed(() => shownText(view.value));
+const text = computed(() => {
+  const reply = shownText(view.value);
+  // The preview owns this hint, including when the target is no longer current.
+  return reply === annotation.value || provisional.value ? withoutLivePoint(reply) : reply;
+});
 const htmlParts = computed(() => (text.value ? renderMarkdown(text.value, live.value.working) : []));
 const links = computed(() => extractLinks(text.value));
 const notice = ref<number | null>(null);
@@ -101,7 +115,57 @@ const busy = computed(() => live.value.working && !asking.value);
 const voiceBlocksDraft = computed(() => !!view.value.voice && !live.value.wakeWord);
 const canStop = computed(() => !asking.value && (busy.value || voiceBlocksDraft.value || !!live.value.reading));
 const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (voiceBlocksDraft.value ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
-const canSend = computed(() => !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !voiceBlocksDraft.value && !!(draft.value.trim() || images.value.length)));
+const liveMode = ref<LiveMode>('Collaborate');
+watch(consent, open => { if (open) liveMode.value = 'Collaborate'; }, { flush: 'sync' });
+async function submitLive(text: string, mode: LiveMode, data: string, hint: string, current: () => boolean) {
+  const generation = view.value.generation;
+  if (generation === null || !current()) return false;
+  await transport.send(generation, text, [data], { guide: restrictTools(mode), instruction: `${liveModes[mode]} ${hint}` });
+  return true;
+}
+const { automatic, follow, stream, streaming, canPause, label: progressLabel, checking, canCheck, arm, pause, checkProgress, autoCheck } = useLiveProgress(
+  session, view, liveMode, () => !draft.value.trim() && !images.value.length && !sending.value && !stopping.value
+    && !startingVoice.value && !live.value.approval && !live.value.question,
+  (data, hint, current) => submitLive(progressCheck, 'Guide', data, hint, current), status,
+);
+const canSend = computed(() => !opening.value && !checking.value && !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !voiceBlocksDraft.value && !!(draft.value.trim() || images.value.length)));
+const canShare = computed(() => !view.value.capturePaused && !view.value.voice && !startingVoice.value && !live.value.working && !sending.value && !stopping.value && !capturing.value && !images.value.length && !setup.busy.value);
+
+const pttAvailable = computed(() => sharing.value && !opening.value && liveMode.value === 'Collaborate' && view.value.expanded && !view.value.capturePaused);
+let pttRevision = 0;
+let pttOwner: number | undefined;
+function disarm() {
+  ++pttRevision;
+  const generation = pttOwner ?? (view.value.pttArmed ? view.value.generation : null);
+  pttOwner = undefined;
+  if (generation !== null) void transport.ptt?.(generation, false).catch(error => {
+    status.value = `Could not disable hold to talk: ${error}`;
+  });
+}
+watch(pttAvailable, available => { if (!available) disarm(); }, { flush: 'sync' });
+onScopeDispose(disarm);
+function togglePtt() {
+  if (view.value.pttArmed) return disarm();
+  const token = ++pttRevision;
+  checkVoice('microphone', async () => {
+    const { generation, voice } = view.value;
+    if (token !== pttRevision || !pttAvailable.value || generation === null || voice || !transport.ptt) return;
+    pause();
+    pttOwner = generation;
+    try { await transport.ptt(generation, true); }
+    catch (error) {
+      voiceReadiness.invalidate();
+      if (token === pttRevision) { disarm(); status.value = String(error); }
+    }
+  });
+}
+function toggleLive() {
+  if (remote.value) return session.stopRemote();
+  if (sharing.value) { session.end(); return; }
+  if (!canShare.value) return;
+  consent.value = !consent.value;
+  if (consent.value && !view.value.expanded) void act(g => transport.expand(g, true));
+}
 
 const canAddFinding = computed(() => !sending.value && !live.value.question && !live.value.approval);
 function addFindingToDraft(finding: CollabFinding) {
@@ -191,7 +255,9 @@ void transport.subscribe((next) => {
   if (accepted?.length && images.value.some(image => accepted.includes(image.id))) {
     images.value = images.value.filter(image => !accepted.includes(image.id));
   }
+  const liveKey = next.toggleLive && next.globalLiveKey && next.generation !== null && next.generation === view.value.generation;
   view.value = next;
+  if (liveKey) toggleLive();
 }).then((unsubscribe) => {
   if (disposed) unsubscribe();
   else stop = unsubscribe;
@@ -199,6 +265,8 @@ void transport.subscribe((next) => {
 
 onScopeDispose(() => {
   disposed = true;
+  setup.clear();
+  voiceReadiness.close();
   stop?.();
 });
 
@@ -274,12 +342,19 @@ async function send(choice?: string) {
   status.value = '';
   try {
     if (question) await transport.answer(generation, question.id, choice ?? null, choice === undefined ? original.trim() : null);
-    else await transport.send(generation, original.trim(), attached.map((image) => image.data));
+    else if (sharing.value) {
+      pause();
+      if (!await session.send(original.trim(), generation, (data, hint, current) => {
+        arm();
+        return submitLive(original.trim(), liveMode.value, data, hint, current);
+      })) return pause();
+    } else await transport.send(generation, original.trim(), attached.map((image) => image.data));
     if (disposed || view.value.generation !== generation || (question && live.value.question && live.value.question.id !== question.id)) return;
     if (choice === undefined && draft.value === original) draft.value = '';
     if (!question && images.value === attached) images.value = [];
     status.value = live.value.activity ? '' : question ? 'Answered.' : 'Sent…';
   } catch (error) {
+    pause();
     if (!disposed && view.value.generation === generation && (!question || live.value.question?.id === question.id)) status.value = String(error);
   } finally {
     if (view.value.generation === generation) sending.value = false;
@@ -298,17 +373,37 @@ function syncVoiceImages() {
 }
 
 function toggleVoice() {
+  if (sharing.value && !view.value.voice) {
+    if (liveMode.value !== 'Collaborate' || checking.value) return;
+    checkVoice('microphone', startLiveVoice);
+    return;
+  }
   if (view.value.voice) void switchMicrophone();
   else checkVoice('microphone', switchMicrophone);
+}
+
+async function startLiveVoice() {
+  const { generation } = view.value;
+  if (!sharing.value || liveMode.value !== 'Collaborate' || checking.value || generation === null || startingVoice.value || view.value.voice) return;
+  startingVoice.value = true;
+  try {
+    await session.startVoice(generation);
+  } catch (error) {
+    voiceReadiness.invalidate();
+    if (view.value.generation === generation) status.value = String(error);
+  } finally {
+    if (view.value.generation === generation) startingVoice.value = false;
+  }
 }
 
 async function switchMicrophone() {
   const { generation, voice } = view.value;
   if (generation === null || startingVoice.value) return;
+  if (voice && sharing.value) session.stopVoiceCapture();
   startingVoice.value = !voice;
   const pending = voice ? undefined : images.value.map(({ id, data }) => ({ id, data }));
   voiceImageUpdate = voiceImageUpdate.then(() => {
-    if (view.value.generation === generation) return act(g => transport.voice(g, pending));
+    if (view.value.generation === generation) return voiceAction(g => transport.voice(g, pending));
   });
   await voiceImageUpdate;
   if (view.value.generation === generation) startingVoice.value = false;
@@ -317,6 +412,7 @@ async function switchMicrophone() {
 async function stopTurn() {
   const { generation } = view.value;
   if (generation === null || stopping.value) return;
+  session.clear();
   stopping.value = true;
   status.value = '';
   try {
@@ -357,7 +453,13 @@ function onKey(event: KeyboardEvent) {
 }
 
 function onWindowKey(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.code === 'KeyL' && !event.repeat) {
+    event.preventDefault();
+    toggleLive();
+    return;
+  }
   if (event.key !== 'Escape') return;
+  if (sharing.value || consent.value) { session.end(); return; }
   if (captureMenu.value) {
     captureMenu.value = false;
     captureButton.value?.focus();
@@ -376,6 +478,7 @@ function onPaste(event: ClipboardEvent) {
   const { generation } = view.value;
   if (generation === null || !files.length) return;
   event.preventDefault();
+  if (sharing.value) { status.value = 'Stop Live to attach other images.'; return; }
   status.value = '';
   if (!view.value.expanded) void act((generation) => transport.expand(generation, true));
   for (const file of files) {
@@ -383,7 +486,7 @@ function onPaste(event: ClipboardEvent) {
     if (file.size > MAX_FILE_BYTES) { status.value = 'Image is too large (64 MiB max)'; continue; }
     const reader = new FileReader();
     reader.onload = () => {
-      if (disposed || generation !== view.value.generation) return;
+      if (disposed || generation !== view.value.generation || sharing.value) return;
       const url = String(reader.result);
       if (images.value.length < MAX_IMAGES) {
         images.value = [
@@ -452,9 +555,14 @@ async function toggleReply() {
   await act((generation) => transport.expand(generation, !view.value.expanded, true));
 }
 
+async function voiceAction(run: (generation: number) => Promise<unknown>) {
+  const ok = await act(g => run(g).then(() => true));
+  if (!ok) voiceReadiness.invalidate();
+}
+
 function toggleSpeech() {
   const next = !view.value.speakReplies;
-  if (next) checkVoice('speaker', () => act(generation => transport.prefs(generation, true)));
+  if (next) checkVoice('speaker', () => voiceAction(generation => transport.prefs(generation, true)));
   else void act(generation => transport.prefs(generation, false));
 }
 
@@ -521,6 +629,9 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       </div>
       <div class="grip" title="Drag to move" @mousedown.left.prevent="drag"><span /></div>
       <div class="top-actions">
+        <button v-if="remote" type="button" class="live-toggle sharing" :title="`Sharing in ${remote.surface} · Stop Live`" @click="session.stopRemote()">Stop Live · {{ remote.surface }}</button>
+        <button v-else type="button" class="live-toggle" :class="{ sharing }" :disabled="!sharing && !canShare"
+          :title="`${sharing ? 'Stop Dial Live' : 'Dial Live'} · Ctrl/⌘ Shift L${view.globalLiveKey ? ' · Global: Ctrl/⌘ Alt Shift L' : ' (widget only)'}`" :aria-pressed="sharing" @click="toggleLive">{{ sharing ? 'Stop Live' : 'Live' }}</button>
         <CompanionChatControls v-if="view.chats" :chats="view.chats" :change="changeChat" :prepare-menu="prepareChatMenu" compact />
         <button v-if="text && !live.working" type="button" class="icon-btn" title="Copy reply" aria-label="Copy reply" @click="copyReply">
           <Icon name="copy" :size="13" />
@@ -535,7 +646,41 @@ function focusEditor(event: FocusEvent | PointerEvent) {
     </header>
 
     <section v-if="view.expanded" class="card">
-        <div v-if="live.transcript" class="voice-transcript">
+        <div v-if="consent && !remote" class="live-consent" role="group" aria-label="Dial Live">
+          <strong>Share with {{ view.model || 'your Companion model' }}</strong>
+          <div class="live-modes"><button v-for="(_, name) in liveModes" :key="name" type="button" class="btn btn-secondary" :aria-pressed="liveMode === name" @click="liveMode = name">{{ name }}</button></div>
+          <p>{{ liveModes[liveMode] }} {{ liveMode === 'Collaborate' ? 'Mic: ordinary permissions, snapshots on speech where supported.' : 'Mic off.' }}</p>
+          <p>Sent screenshots are saved and may go to a remote model. Stop Live or Esc ends sharing.</p>
+          <LiveProgressOptions v-model:automatic="automatic" v-model:follow="follow" v-model:stream="stream" :mode="liveMode" :picker="session.available" />
+          <label v-if="session.available && transport.screenChange" class="change-hints">
+            <input v-model="changeHints" type="checkbox" />
+            <span>Use local Omni for this share. Compare before/after previews locally when a picker target changes.</span>
+          </label>
+          <div class="live-sources">
+            <button v-if="session.available" class="btn btn-secondary" :disabled="!canShare" @click="session.start('picker')">Choose source</button>
+            <button v-if="canCapture" class="btn btn-secondary" :disabled="!canShare" @click="session.start('display')">Share main display</button>
+            <span v-if="!session.available && !canCapture">Screen sharing unavailable in this webview.</span>
+            <button class="btn btn-secondary" @click="consent = false">Cancel</button>
+          </div>
+        </div>
+        <div v-if="sharing" class="live-strip">
+          <span role="status">{{ liveMode }} · {{ opening ? 'Connecting…' : source === 'display' ? 'Main display' : 'Selected source' }} · {{ progressLabel || (!view.voice ? 'Snapshot on send' : live.utteranceImages ? 'Snapshot on speech' : 'Voice without screen') }}</span>
+          <div v-if="pttAvailable && transport.ptt">
+            <button class="btn btn-secondary" type="button" :aria-pressed="!!view.pttArmed"
+              :disabled="!view.pttArmed && (!!view.voice || startingVoice || setup.busy.value || checking)" @click="togglePtt">
+              {{ view.pttArmed ? 'Disable' : 'Enable' }} global hold to talk · Ctrl/⌘ Alt Shift V
+            </button>
+            <span v-if="view.pttHeld" role="status">Release to finish speaking</span>
+          </div>
+          <LivePreview :frame="frame" :reply="annotation" :provisional="provisional" :preview="session.preview.value" :observe-changes="streaming"
+            :classify="changeHints ? session.classifyChange : undefined" @changed="autoCheck" />
+          <button v-if="canPause" type="button" class="btn btn-secondary" @click="pause">Pause checks</button>
+          <button v-if="canCheck" type="button" class="btn btn-secondary" title="Send a fresh screenshot for guidance without tools" @click="checkProgress()">Check progress</button>
+        </div>
+        <div v-if="live.speechPreview && live.hearingId && !live.wakeWord" class="voice-transcript">
+          <div class="voice-phrase" role="status"><strong>Hearing…</strong> {{ live.speechPreview }}</div>
+        </div>
+        <div v-else-if="live.transcript" class="voice-transcript">
           <div class="voice-phrase" role="log" aria-label="Voice transcript">
             <strong>You said:</strong> {{ live.transcript }}
           </div>
@@ -704,7 +849,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         type="button"
         class="tool-btn mic"
         :aria-pressed="!!view.voice"
-        :disabled="stopping || startingVoice || (!view.voice && setup.busy.value)"
+        :disabled="view.pttArmed || opening || checking || stopping || startingVoice || (!view.voice && (setup.busy.value || (sharing && liveMode !== 'Collaborate')))"
         :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on'"
         aria-label="Microphone"
         @click="toggleVoice"
@@ -722,7 +867,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       >
         <Icon :name="speaking ? 'volume' : 'volumeOff'" :size="14" />
       </button>
-      <div v-if="canCapture" class="capture-control">
+      <div v-if="canCapture && !sharing" class="capture-control">
         <button
           ref="captureButton"
           type="button"
@@ -803,6 +948,20 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 </template>
 
 <style scoped>
+.live-toggle { padding: 3px 7px; border-radius: 12px; background: var(--hover); color: var(--text); font-size: 11px; white-space: nowrap; }
+.live-toggle.sharing { background: #932e39; color: white; }
+.live-strip, .live-consent { max-height: 42vh; overflow: auto; flex: none; background: var(--surface); border-radius: var(--radius-md); padding: 8px; font-size: var(--text-sm); }
+.live-strip { max-height: 50vh; text-align: center; color: var(--text-muted); }
+.live-consent { max-height: 65vh; padding-bottom: 0; }
+.live-sources { position: sticky; bottom: 0; padding: 4px 0; background: var(--surface); }
+.live-sources button.btn { padding: 4px 6px; font-size: var(--text-xs); }
+.live-consent .live-modes button { padding: 4px 7px; font-size: var(--text-xs); }
+.live-consent p { margin: 6px 0; line-height: 1.4; }
+.live-consent button { margin: 2px; }
+.live-modes { display: flex; flex-wrap: wrap; margin-top: 4px; }
+.live-modes button[aria-pressed='true'] { background: var(--text); color: var(--surface); }
+.live-strip .btn { margin: 2px; }
+.change-hints { display: flex; align-items: start; gap: 6px; margin-bottom: 6px; line-height: 1.4; }
 .widget {
   position: relative;
   isolation: isolate;

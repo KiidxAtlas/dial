@@ -22,9 +22,13 @@ function back() {
   void place();
 }
 function cancel() {
-  const anchor = ui.menu?.anchor;
+  const trigger = ui.menu?.anchor ?? ui.menu?.trigger;
   close();
-  anchor?.focus({ preventScroll: true });
+  // A right click may come from a row wrapper rather than its interactive child.
+  if (!(trigger instanceof HTMLElement) || !trigger.isConnected) return;
+  const focusable = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex]';
+  const target = trigger.matches(focusable) ? trigger : trigger.querySelector<HTMLElement>(focusable);
+  target?.focus({ preventScroll: true });
 }
 
 function submit() {
@@ -53,8 +57,8 @@ function choose(item: Action) {
     void place();
     return;
   }
-  if (item.checked !== undefined) cancel();
-  else close();
+  // Restore first so the action can move focus to its own editor or dialog.
+  cancel();
   item.run();
 }
 
@@ -83,7 +87,7 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     if (!event.isComposing) submenu.value && !prompt.value ? back() : cancel();
-  } else if (!prompt.value && hasRadioItems.value && event.key === 'Tab') {
+  } else if (!prompt.value && event.key === 'Tab') {
     // Let the browser tab on from the trigger, not through the popup at the end of the document.
     cancel();
   } else if (!prompt.value && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -132,7 +136,10 @@ watch(
     value.value = '';
     if (menu && !before) listen(true);
     if (!menu && before) listen(false);
-    if (menu) place();
+    if (!menu) return;
+    const only = menu.items.length === 1 && menu.items[0];
+    if (only && isAction(only) && only.prompt && !only.disabled) choose(only);
+    else void place();
   },
 );
 onBeforeUnmount(() => listen(false));
@@ -145,7 +152,7 @@ onBeforeUnmount(() => listen(false));
       ref="root"
       class="context-menu"
       :role="prompt ? 'dialog' : 'menu'"
-      :aria-label="ui.menu.title"
+      :aria-label="ui.menu.title ?? prompt?.label"
       :style="{ left: `${position.left}px`, top: `${position.top}px` }"
       @contextmenu.prevent
     >
@@ -163,7 +170,7 @@ onBeforeUnmount(() => listen(false));
           v-else
           :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'"
           :aria-checked="item.checked"
-          :tabindex="hasRadioItems ? -1 : undefined"
+          tabindex="-1"
           :class="{ danger: item.danger }"
           :aria-haspopup="item.submenu ? 'menu' : undefined"
           :disabled="item.disabled"

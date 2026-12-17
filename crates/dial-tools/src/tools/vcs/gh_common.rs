@@ -1,7 +1,6 @@
 //! Shared `gh` CLI runner for the GitHub tool: non-interactive environment, bounded capture,
 //! deadline and cancellation, plus gh-compatible failure messages.
 
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -12,6 +11,30 @@ use crate::tools::Workspace;
 pub(super) const GH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Model-facing cut for command output; the complete text goes to an artifact.
 pub(super) const MAX_OUTPUT: usize = 20 * 1024;
+
+/// A `Label: value` line; skip missing and empty values, but retain zero and false.
+pub(super) fn push_line(
+    lines: &mut Vec<String>,
+    label: &str,
+    value: Option<impl std::fmt::Display>,
+) {
+    if let Some(value) = value {
+        let text = value.to_string();
+        if !text.is_empty() {
+            lines.push(format!("{label}: {text}"));
+        }
+    }
+}
+
+/// Normalize GitHub body text before rendering it in tool output.
+pub(super) fn normalize_text(value: &str) -> String {
+    value
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ")
+        .trim()
+        .to_owned()
+}
 
 /// Captured result of one `gh` invocation (stdout and stderr are untrimmed).
 struct GhRun {
@@ -234,32 +257,20 @@ fn run_gh(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<GhRun, String> {
-    let label = args.join(" ");
-    let mut command = Command::new(gh_program());
-    command
-        .args(args)
-        .current_dir(root)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "true")
-        .env("GIT_EDITOR", "true")
-        .env("NO_COLOR", "1")
-        .env("LC_MESSAGES", "C");
-    let output = crate::runtime::process::run(
-        command,
-        None,
+    let run = super::forge_policy::run_cli(
+        gh_program().as_os_str(),
+        "gh",
+        root,
+        args,
+        &[("GH_PROMPT_DISABLED", "1")],
         timeout,
         64 * 1024 * 1024,
         cancel,
-        &mut |_, _| {},
     )?;
-    if output.cancelled || output.timed_out || output.io_error.is_some() {
-        return Err(output.failure(&format!("gh {label}"), timeout));
-    }
     Ok(GhRun {
-        success: output.success(),
-        stdout: output.stdout_text(),
-        stderr: output.text(crate::runtime::process::Stream::Stderr),
+        success: run.success,
+        stdout: run.stdout,
+        stderr: run.stderr,
     })
 }
 

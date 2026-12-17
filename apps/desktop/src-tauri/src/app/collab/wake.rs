@@ -3,7 +3,6 @@
 use super::{Inner, Request, Shared, home_of, load_prefs, route_locked, save_prefs, web};
 use crate::engine::{Command, WakeChat};
 use crate::identities::Store;
-use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State, Webview};
 
 #[cfg(test)]
@@ -11,7 +10,7 @@ mod tests;
 
 // Keep the wire ID within 64 bytes without tying a pending request to list order.
 fn identity_route(id: &str) -> String {
-    let digest = format!("{:x}", Sha256::digest(id));
+    let digest = dial_core::sha256_hex(id);
     format!("identity:{digest:.32}")
 }
 

@@ -16,7 +16,7 @@ impl Fixture {
         encoder.write_all(raw).unwrap();
         Self {
             gz: encoder.finish().unwrap(),
-            sha256: format!("{:x}", Sha256::digest(raw)),
+            sha256: dial_core::sha256_hex(raw),
             size: raw.len() as u64,
         }
     }
@@ -90,7 +90,7 @@ fn tampered_truncated_or_extended_runtime_fails_closed_without_rewrite() {
 fn payload_that_does_not_match_its_recorded_digest_publishes_nothing() {
     let user_dir = tempfile::tempdir().unwrap();
     let mut fixture = Fixture::new(PROGRAM);
-    fixture.sha256 = format!("{:x}", Sha256::digest(b"other program"));
+    fixture.sha256 = dial_core::sha256_hex(b"other program");
     assert!(provision(user_dir.path(), &fixture).is_err());
     let root = user_dir.path().join("cache").join("runtimes").join("node");
     let leftovers: Vec<_> = fs::read_dir(&root)

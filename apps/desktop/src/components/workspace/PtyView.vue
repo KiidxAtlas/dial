@@ -13,20 +13,23 @@ import { addToPrompt, showFile } from "../../workspace";
 import { paneErrorText } from "../../paneErrors";
 import { relativeTo } from "../../paths";
 import { findPathLinks } from "../../terminalLinks";
+import { terminalExcerpt, terminalInput } from "../../terminalSession";
 import type { TerminalEvent } from "../../types";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{ active: boolean; root: string; task?: TerminalTask }>();
 const emit = defineEmits<{ ended: []; restart: [] }>();
 const host = ref<HTMLElement | null>(null);
+// The PTY exit event has no exit code. Finished does not imply success.
+const phase = ref<"Starting" | "Running" | "Finished" | "Failed to start">("Starting");
 let term: Terminal | null = null;
 let fit: FitAddon;
 let search: SearchAddon;
-let id: number | null = null;
 let disposed = false;
-let ended = false;
-/** Text pasted before the PTY opened, sent once it has. */
-let pending = "";
+const input = terminalInput(
+  (id, data) => void terminalApi.write(id, data).catch(e => showToast(paneErrorText(e))),
+  () => showToast("Too much input while starting the terminal. Startup input discarded; retry when ready."),
+);
 let observer: ResizeObserver | undefined;
 const isMac = navigator.platform.includes("Mac");
 /** The find bar (⌘F on a Mac, Ctrl+Shift+F elsewhere, so Ctrl+F still reaches the shell). */
@@ -50,7 +53,7 @@ function theme() {
 function resize() {
   if (!term || !props.active) return;
   fit.fit();
-  if (id !== null) void terminalApi.resize(id, term.cols, term.rows).catch(() => {});
+  if (input.id !== null) void terminalApi.resize(input.id, term.cols, term.rows).catch(() => {});
 }
 
 onMounted(async () => {
@@ -86,19 +89,19 @@ onMounted(async () => {
   });
   term.open(host.value!);
   resize();
-  term.focus();
   term.onData(data => {
-    if (id !== null) void terminalApi.write(id, data).catch(e => showToast(paneErrorText(e)));
-    else if (!props.task && ended && data === "\r") emit("restart");
+    if (!props.task && input.ended && data === "\r") emit("restart");
+    else input.data(data);
   });
+  term.focus();
   observer = new ResizeObserver(resize);
   observer.observe(host.value!);
   const receive = (event: TerminalEvent) => {
     if (disposed) return;
     if (event.kind === "data") term?.write(event.data);
     else {
-      ended = true;
-      id = null;
+      input.end();
+      phase.value = "Finished";
       term?.writeln(props.task ? "\r\n[Process ended]" : "\r\n[Shell ended. Press Enter for a new one.]");
       emit("ended");
     }
@@ -106,14 +109,13 @@ onMounted(async () => {
   try {
     const opened = await terminalApi.open(props.root, term.cols, term.rows, props.task, receive);
     if (disposed) return void terminalApi.close(opened).catch(() => {});
-    // A fast child may have already sent its exit on this PTY's private channel.
-    if (!ended) id = opened;
-    if (id !== null && pending) term?.paste(pending);
-    pending = "";
+    input.open(opened);
+    if (!input.ended) phase.value = "Running";
     resize();
   } catch (error) {
     if (!disposed) {
-      ended = true;
+      input.end();
+      phase.value = "Failed to start";
       term?.writeln(`Could not start: ${paneErrorText(error)}`);
       emit("ended");
     }
@@ -145,23 +147,15 @@ watch(() => terminalPrefs.scrollback, (lines) => { if (term) term.options.scroll
 onBeforeUnmount(() => {
   disposed = true;
   observer?.disconnect();
-  if (id !== null) void terminalApi.close(id).catch(() => {});
+  if (input.id !== null) void terminalApi.close(input.id).catch(() => {});
+  input.end();
   term?.dispose();
   term = null;
 });
 /** Put the terminal's selection (or its visible screen) into the prompt. */
 function shareShell() {
   if (!term) return;
-  let text = term.getSelection();
-  if (!text.trim()) {
-    const buffer = term.buffer.active;
-    const lines: string[] = [];
-    for (let i = Math.max(0, buffer.length - term.rows); i < buffer.length; i++) {
-      lines.push(buffer.getLine(i)?.translateToString(true) ?? "");
-    }
-    text = lines.join("\n");
-  }
-  text = text.replace(/\s+$/, "");
+  const text = terminalExcerpt(term);
   if (!text) return;
   addToPrompt(`From my terminal:\n\n\`\`\`\n${text}\n\`\`\``);
 }
@@ -169,13 +163,10 @@ function shareShell() {
 /** Type `text` at the prompt without running it (no Enter). `false` when the shell has ended, or
  *  when multi-line text would run line by line because the shell does not take bracketed pastes. */
 function paste(text: string): boolean {
-  if (!term || ended) return false;
-  const clean = text.replace(/\s+$/, "");
-  if (clean.includes("\n") && (id === null || !term.modes.bracketedPasteMode)) return false;
-  if (id === null) {
-    pending += clean;
-    return true;
-  }
+  if (!term || input.ended) return false;
+  const clean = text.trimEnd();
+  if (/[\r\n]/.test(clean) && (input.id === null || !term.modes.bracketedPasteMode)) return false;
+  // xterm sends paste through onData too, keeping it ordered with typed input.
   term.paste(clean);
   term.focus();
   return true;
@@ -186,6 +177,10 @@ defineExpose({ shareShell, openFind, paste });
 <template>
   <div class="pty">
     <div ref="host" class="xterm-host" />
+    <div class="process-status" role="status" :data-phase="phase">
+      {{ task ? 'Process' : 'Shell' }}: {{ phase }}
+      <span v-if="!task && input.ended"> · Press Enter to restart</span>
+    </div>
     <div v-if="finding" class="find" role="search">
       <input
         ref="findInput"
@@ -215,6 +210,14 @@ defineExpose({ shareShell, openFind, paste });
   display: flex;
   flex-direction: column;
 }
+.process-status {
+  padding: var(--space-xs) var(--space-sm) 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.process-status[data-phase="Running"] { color: var(--accent); }
+.process-status[data-phase="Failed to start"] { color: var(--danger); }
+.process-status span { color: var(--text-muted); }
 .find {
   position: absolute;
   top: 6px;

@@ -10,6 +10,7 @@
 use crate::agent::run::dependency_dispatch::{Footprint, bookkeeping, footprint_for};
 use crate::agent::run::dispatch::image_question;
 use crate::agent::*;
+use dial_core::runtime::cancellation::Scope;
 use std::collections::BTreeSet;
 
 /// Streaming tool-argument observer driven by the chat loop.
@@ -28,10 +29,11 @@ struct Runner {
     workspace: Workspace,
     config: Config,
     ext: Registry,
-    interrupt: Arc<AtomicBool>,
-    /// This stream's own cancellation: set when the stream is discarded or dropped, and mirrored
-    /// from `interrupt` by a watcher while reads are in flight. Native reads observe only this.
-    cancel: Arc<AtomicBool>,
+    /// Parent turn/interrupt cancellation scope.
+    parent: Scope,
+    /// This stream's own child cancellation scope: cancelled when the stream is discarded,
+    /// retried, or dropped, and inherits cancellation from `parent` via [`Scope::child`].
+    cancel: Scope,
     /// Coverage of earlier visible reads, frozen when the stream started (`ReadReuse`).
     reuse: crate::agent::workflow::investigation::ReadReuse,
 }
@@ -39,7 +41,7 @@ struct Runner {
 impl Runner {
     /// Whether a delivered outcome was cut short by this stream rather than by the user.
     fn discarded(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst) && !self.interrupt.load(Ordering::SeqCst)
+        self.cancel.is_locally_cancelled() && !self.parent.is_cancelled()
     }
 }
 
@@ -84,8 +86,6 @@ pub(in crate::agent) struct StreamingDispatch {
     overlap_us: Arc<std::sync::atomic::AtomicU64>,
     invalidated_count: u64,
     retried_count: u64,
-    /// Ends the interrupt watcher when the stream is dropped.
-    watching: Option<Arc<AtomicBool>>,
 }
 
 type ReadKey = (String, String, String);
@@ -128,17 +128,19 @@ impl StreamingDispatch {
         workspace: Workspace,
         config: Config,
         ext: Registry,
-        interrupt: Arc<AtomicBool>,
+        interrupt: impl Into<Scope>,
         admission: Admission,
     ) -> Self {
         let limit = config.task.parallel_read_limit();
+        let parent = interrupt.into();
+        let cancel = parent.child();
         Self {
             runner: Arc::new(Runner {
                 workspace,
                 config,
                 ext,
-                interrupt,
-                cancel: Arc::new(AtomicBool::new(false)),
+                parent,
+                cancel,
                 reuse: Default::default(),
             }),
             admission,
@@ -155,7 +157,6 @@ impl StreamingDispatch {
             overlap_us: Default::default(),
             invalidated_count: 0,
             retried_count: 0,
-            watching: None,
         }
     }
 
@@ -174,30 +175,6 @@ impl StreamingDispatch {
     pub(in crate::agent) fn with_wire_tools(mut self, tools: Vec<Value>) -> Self {
         self.wire_tools = Some(tools);
         self
-    }
-
-    /// Mirror the global interrupt into this stream's cancel flag while it lives.
-    fn watch(&mut self) {
-        if self.watching.is_some() {
-            return;
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let runner = self.runner.clone();
-        let done = stop.clone();
-        let spawned = thread::Builder::new()
-            .name("dial-streamed-watch".into())
-            .spawn(move || {
-                while !done.load(Ordering::SeqCst) && !runner.cancel.load(Ordering::SeqCst) {
-                    if runner.interrupt.load(Ordering::SeqCst) {
-                        runner.cancel.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-            });
-        if spawned.is_ok() {
-            self.watching = Some(stop);
-        }
     }
 
     /// The same admission the parallel-read group applies, minus checks that need the live
@@ -309,7 +286,6 @@ impl StreamingDispatch {
     /// Start one admitted read on its own thread; its result waits in the stream until the
     /// controller's parallel-read group extracts it.
     fn spawn(&mut self, key: ReadKey, call: ToolCall, footprint: Option<Footprint>) -> bool {
-        self.watch();
         let (tx, rx) = mpsc::sync_channel(1);
         let runner = self.runner.clone();
         let spawned = thread::Builder::new()
@@ -317,11 +293,11 @@ impl StreamingDispatch {
             .spawn(move || {
                 let started = Instant::now();
                 let signals = crate::tools::exec::signals::CallSignals::new();
-                let cancel = &*runner.cancel;
+                let cancel_flag = runner.cancel.flag();
+                let cancel = &*cancel_flag;
                 let output = crate::tools::exec::execution::run(cancel, || {
                     crate::tools::exec::signals::scope(&signals, || {
-                        if cancel.load(Ordering::SeqCst) || runner.interrupt.load(Ordering::SeqCst)
-                        {
+                        if runner.cancel.is_cancelled() {
                             return interrupted_tool();
                         }
                         let read = |args: &Value| {
@@ -497,7 +473,7 @@ impl StreamingDispatch {
         self.invalidated_count += self.started.len() as u64;
         self.started.clear();
         self.partial.clear();
-        self.runner.cancel.store(true, Ordering::SeqCst);
+        self.runner.cancel.cancel();
     }
 
     /// `call` ran outside the parallel-read path with `hooked` lifecycle hooks: keep only the
@@ -549,7 +525,7 @@ impl StreamingDispatch {
 
     #[cfg(test)]
     pub(in crate::agent) fn cancelled(&self) -> bool {
-        self.runner.cancel.load(Ordering::SeqCst)
+        self.runner.cancel.is_cancelled()
     }
 }
 
@@ -557,10 +533,7 @@ impl Drop for StreamingDispatch {
     /// Unconsumed early reads are unwanted once the round ends; extracted reads already settled.
     fn drop(&mut self) {
         if !self.started.is_empty() {
-            self.runner.cancel.store(true, Ordering::SeqCst);
-        }
-        if let Some(stop) = &self.watching {
-            stop.store(true, Ordering::SeqCst);
+            self.runner.cancel.cancel();
         }
     }
 }
@@ -633,11 +606,9 @@ impl StreamingDispatch {
         // A discarded provider attempt cannot donate results to the next reply.
         self.retried_count += self.started.len() as u64;
         if !self.started.is_empty() {
-            self.runner.cancel.store(true, Ordering::SeqCst);
-            if let Some(stop) = self.watching.take() {
-                stop.store(true, Ordering::SeqCst);
-            }
-            Arc::make_mut(&mut self.runner).cancel = Arc::new(AtomicBool::new(false));
+            self.runner.cancel.cancel();
+            let next = self.runner.parent.child();
+            Arc::make_mut(&mut self.runner).cancel = next;
         }
         self.started.clear();
         self.partial.clear();

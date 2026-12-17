@@ -1,8 +1,8 @@
 use super::*;
 
-fn idle_core(capacity: usize) -> (Arc<SessionCore>, flume::Receiver<QueuedRequest>) {
+fn idle_core(capacity: usize) -> (Arc<SessionCore>, crossbeam_channel::Receiver<QueuedRequest>) {
     let core = SessionCore::new(DisplaySelector::Active);
-    let (tx, rx) = flume::bounded(capacity);
+    let (tx, rx) = crossbeam_channel::bounded(capacity);
     core.lifecycle.lock().tx = Some(tx);
     (core, rx)
 }
@@ -10,7 +10,7 @@ fn idle_core(capacity: usize) -> (Arc<SessionCore>, flume::Receiver<QueuedReques
 #[test]
 fn saturated_admission_refuses_immediately_and_drop_never_waits_for_capacity() {
     let (core, rx) = idle_core(1);
-    let (reply, _) = flume::bounded(1);
+    let (reply, _) = crossbeam_channel::bounded(1);
     core.lifecycle
         .lock()
         .tx
@@ -43,7 +43,7 @@ fn saturated_admission_refuses_immediately_and_drop_never_waits_for_capacity() {
 #[test]
 fn uncooperative_full_queue_reports_a_bounded_close_timeout() {
     let (core, rx) = idle_core(1);
-    let (reply, _) = flume::bounded(1);
+    let (reply, _) = crossbeam_channel::bounded(1);
     core.lifecycle
         .lock()
         .tx

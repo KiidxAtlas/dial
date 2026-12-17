@@ -5,7 +5,6 @@ use crate::llm::steering::{check, local_unsupported_reason, read, strength, vect
 use crate::platform::atomic::write_private;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -219,15 +218,12 @@ fn automatic_with(
         publish(&state)?;
         return Ok(state);
     }
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&json!([
-            pairs,
-            config.model,
-            adapter,
-            config.steering.strength
-        ]))?)
-    );
+    let fingerprint = dial_core::sha256_hex(serde_json::to_vec(&json!([
+        pairs,
+        config.model,
+        adapter,
+        config.steering.strength
+    ]))?);
     let _lock = lock_vector(&path)?;
     if path.exists() {
         let bundle =

@@ -17,7 +17,6 @@ use crate::tools::{ToolOutput, Workspace};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -284,7 +283,7 @@ fn validate_csv(ws: &Workspace, args: ValidateArgs, cancel: &AtomicBool) -> Resu
     let table = table::parse(&bytes, "csv", None, cancel)?;
     let columns_match = table.columns == args.expect.columns;
     let rows_match = table.rows.len() == args.expect.rows;
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = dial_core::sha256_hex(&bytes);
     check_cancel(cancel)?;
     Ok(ToolOutput::structured(json!({
         "action":"validate",

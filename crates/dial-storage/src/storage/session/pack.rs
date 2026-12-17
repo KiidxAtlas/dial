@@ -1040,7 +1040,7 @@ fn copy_hashed(input: &mut impl Read, out: &mut impl Write, limit: u64) -> Resul
         hash.update(&buffer[..n]);
         out.write_all(&buffer[..n])?;
     }
-    Ok((format!("{:x}", hash.finalize()), total))
+    Ok((dial_core::hex(&hash.finalize()), total))
 }
 
 /// Copies a staged file into `dst` without ever replacing an existing file, then records it so a

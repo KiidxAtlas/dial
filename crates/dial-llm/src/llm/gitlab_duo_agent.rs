@@ -353,13 +353,10 @@ fn drive(
 /// whole text so far, so a replay of streamed text yields nothing. On divergence
 /// only the text after the shared prefix is new.
 fn unseen<'a>(shown: &str, checkpoint: &'a str) -> &'a str {
-    let mut cut = shown
+    let cut = shown
         .bytes()
         .zip(checkpoint.bytes())
         .take_while(|(a, b)| a == b)
         .count();
-    while !checkpoint.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    &checkpoint[cut..]
+    &checkpoint[checkpoint.floor_char_boundary(cut)..]
 }

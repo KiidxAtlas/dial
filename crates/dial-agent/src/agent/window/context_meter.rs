@@ -104,15 +104,23 @@ impl ContextMeter {
         self.breakdown.as_ref()
     }
 
+    /// Projects a provider count for a request whose local estimate is `estimate`, calibrated on the
+    /// last request the provider measured. Growth adds the estimated difference to that count. When
+    /// the provider counted more than estimated and the request has shrunk (compaction, a lean tool
+    /// offer), the gap scales with the request: a tokenizer gap measured on a large history must not
+    /// be charged in full to the much smaller request that replaces it.
     pub fn predict(&self, estimate: u64) -> u64 {
-        if self.reported && self.request_estimate > 0 {
-            if estimate >= self.request_estimate {
-                self.prompt.saturating_add(estimate - self.request_estimate)
-            } else {
-                self.prompt.saturating_sub(self.request_estimate - estimate)
-            }
+        if !self.reported || self.request_estimate == 0 {
+            return estimate;
+        }
+        if estimate >= self.request_estimate {
+            self.prompt.saturating_add(estimate - self.request_estimate)
+        } else if self.prompt > self.request_estimate {
+            let scaled =
+                u128::from(estimate) * u128::from(self.prompt) / u128::from(self.request_estimate);
+            u64::try_from(scaled).unwrap_or(u64::MAX).max(estimate)
         } else {
-            estimate
+            self.prompt.saturating_sub(self.request_estimate - estimate)
         }
     }
 

@@ -8,6 +8,7 @@ import PtyView from "./PtyView.vue";
 import { addToPrompt } from "../../workspace";
 import { terminalRequest } from "../../commandRunner";
 import type { OpenSnapshot, ToolEntry } from "../../types";
+import { rowOutcome } from "../../toolFolds";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; active: boolean; /** Shown below the other panels rather than as its own. */ docked: boolean }>();
@@ -85,6 +86,12 @@ const commands = computed(() =>
   props.snap.entries.filter((e): e is ToolEntry => e.kind === "tool" && e.tone === "shell").slice(-60),
 );
 
+function commandStatus(tool: ToolEntry) {
+  return rowOutcome(tool, false)?.label ?? {
+    running: "Running", succeeded: "Finished", failed: "Failed", unknown: "Outcome unknown",
+  }[tool.state];
+}
+
 function shareCommand(tool: ToolEntry) {
   const output = tool.output?.text?.trim().slice(-6000) ?? "";
   addToPrompt(`About the command \`${tool.target}\`${output ? `:\n\n\`\`\`\n${output}\n\`\`\`` : ""}`);
@@ -101,7 +108,7 @@ async function runInShell(tool: ToolEntry) {
   const view = shellViews.get(currentShell.value);
   if (!view) return showToast("The shell is still starting; try again in a moment");
   if (!view.paste(tool.target)) {
-    showToast(tool.target.includes("\n")
+    showToast(/[\r\n]/.test(tool.target)
       ? "This shell would run a multi-line command line by line; copy it instead"
       : "The shell has ended. Press Enter in it for a new one, then try again");
   }
@@ -169,7 +176,7 @@ watch(
         <button class="icon-btn" :title="`Find in terminal (${isMac ? '⌘F' : 'Ctrl+Shift+F'})`" aria-label="Find in terminal" @click="shellViews.get(currentShell)?.openFind()">
           <Icon name="search" :size="14" />
         </button>
-        <button class="icon-btn" title="Give the selection (or the screen) to Dial" aria-label="Give the selection or the screen to Dial" @click="shellViews.get(currentShell)?.shareShell()">
+        <button class="icon-btn" title="Give the selection (or visible terminal lines) to Dial" aria-label="Give the selection or visible terminal lines to Dial" @click="shellViews.get(currentShell)?.shareShell()">
           <Icon name="send" :size="14" />
         </button>
       </template>
@@ -213,10 +220,7 @@ watch(
       </div>
       <div v-for="tool in commands" :key="tool.key" class="cmd">
         <div class="cmd-head">
-          <span
-            class="dot"
-            :class="{ running: tool.state === 'running', ok: tool.state === 'succeeded', bad: tool.state === 'failed' }"
-          />
+          <span class="command-status" role="status" :data-state="tool.state">{{ commandStatus(tool) }}</span>
           <span class="mono truncate prompt" :title="tool.target">$ {{ tool.target }}</span>
           <button class="icon-btn" title="Type it at your shell's prompt (doesn't press Enter)" aria-label="Run in my shell" @click="runInShell(tool)">
             <Icon name="terminal" :size="13" />
@@ -330,6 +334,7 @@ watch(
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg);
+  container-type: inline-size;
 }
 .cmd-head {
   display: flex;
@@ -362,22 +367,18 @@ watch(
   font-size: var(--text-xs);
   color: var(--warning);
 }
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-faint);
+.command-status {
   flex: none;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
 }
-.dot.running {
-  background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-.dot.ok {
-  background: var(--success);
-}
-.dot.bad {
-  background: var(--danger);
+.command-status[data-state="running"] { color: var(--accent); }
+.command-status[data-state="succeeded"] { color: var(--success); }
+.command-status[data-state="failed"] { color: var(--danger); }
+@container (max-width: 360px) {
+  .cmd-head { flex-wrap: wrap; row-gap: 0; }
+  .command-status { flex-basis: 100%; }
 }
 .empty {
   display: flex;

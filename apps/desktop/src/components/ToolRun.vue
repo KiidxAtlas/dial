@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { phaseOf, progressCounts, progressCountsLabel, progressFraction, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, type RunItem, type ToolRun } from "../toolFolds";
+import { liveActivity, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
-import { runItemKey } from "../ui";
+import { runItemKey, ui } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
 import FindText from "./FindText.vue";
 import Icon from "./Icon.vue";
@@ -32,11 +32,15 @@ const files = computed(() =>
 );
 /** While calls run, the line names the phase ("Reading…", "Editing…"); once done, what was done, weightiest
  *  first and short enough for one line (the full list is in the tooltip and the open run). */
-const headline = computed(() => (interrupted.value ? `Interrupted · ${runHeadline(props.run)}` : activity.value.running ? `${phaseOf(activity.value.current)}…` : runHeadline(props.run)));
+const headline = computed(() => (interrupted.value ? `Interrupted · ${runHeadline(props.run)}` : activity.value.running ? liveActivity(activity.value.current) : runHeadline(props.run)));
+const progress = computed(() => {
+  const line = activity.value.running && activity.value.current.progress;
+  return line && !structuredSummary(line) ? line : null;
+});
 /** "8 of 12 tests passed" in the running call's progress line, as a fraction for a bar. */
-const fraction = computed(() => (activity.value.running ? progressFraction(activity.value.current.progress) : null));
+const fraction = computed(() => progressFraction(progress.value));
 /** Test results in that line, so the bar shows passed and failed apart from what is still to run. */
-const counts = computed(() => (activity.value.running && activity.value.current.check ? progressCounts(activity.value.current.progress) : null));
+const counts = computed(() => (activity.value.running && activity.value.current.check ? progressCounts(progress.value) : null));
 const pct = (n: number, total: number) => `${(n / total) * 100}%`;
 const tone = computed(() => (interrupted.value ? "unknown" : activity.value.running ? "running" : outcomes.value.some(o => o.tone === "failed") ? "mixed" : activity.value.unknown || outcomes.value.some(o => o.tone === "neutral") ? "unknown" : "succeeded"));
 const only = computed(() => (props.run.items.length === 1 ? props.run.items[0] : null));
@@ -47,6 +51,24 @@ const contents = computed(() =>
   [props.run.tools.length && count(props.run.tools.length, "tool call"), reasoning.value && "reasoning", messages.value && count(messages.value, "message")].filter(Boolean).join(", "),
 );
 const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.occurrence : undefined);
+// Activity is the full log. In chat, reveal a tucked-away call automatically
+// when find or the turn's evidence link targets it.
+const sections = computed(() => props.keyPrefix
+  ? [{ start: 0, items: props.run.items, label: undefined }]
+  : routineGroups(props.run));
+const groups = computed(() => sections.value.map(({ start, items, label }) => {
+  const key = `${props.run.key}:section:${items[0].index}`;
+  const matched = !!label && items.some(item => item.index === props.match);
+  const open = !label || matched || ui.expanded.has(key) || items.some(item => ui.expanded.has(rowKey(item)));
+  return { start, key, label, matched, open, items: open ? items : [] };
+}));
+function toggleGroup(group: typeof groups.value[number]) {
+  if (!group.open) ui.expanded.add(group.key);
+  else {
+    ui.expanded.delete(group.key);
+    for (const item of group.items) ui.expanded.delete(rowKey(item));
+  }
+}
 /** Calls Dial requested together in one model response: each member but the last draws the
  *  line down to the next one's dot. Membership is independent of outcome. */
 const batched = computed(() => {
@@ -103,7 +125,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         </span>
         <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
         <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
-        <span v-else-if="activity.running" class="current truncate">{{ activity.current.progress || activity.current.target }}</span>
+        <span v-else-if="progress" class="current truncate">{{ progress }}</span>
         <span v-if="reasoning || activity.unknown || outcomes.length" class="outcomes">
           <span v-if="reasoning" class="badge">Reasoning</span>
           <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
@@ -114,7 +136,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
     </button>
 
     <div v-if="!open && (files.length || images.length)" class="previews">
-      <FileChips v-if="files.length" :files="files" />
+      <details v-if="files.length > 3 && tone === 'succeeded'" class="file-list">
+        <summary>{{ files.length }} changed files</summary>
+        <FileChips :files="files" />
+      </details>
+      <FileChips v-else-if="files.length" :files="files" />
       <div v-if="images.length" class="thumbs">
         <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
       </div>
@@ -123,28 +149,33 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
     <Transition name="expand">
       <div v-if="open" class="body">
         <div class="calls">
-          <div
-            v-for="(item, i) in run.items"
-            :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
-            class="call"
-            :class="{ 'current-match': match === item.index, batched: inBatch(i), 'batch-link': batched.has(i) }"
-            :data-entry="item.index"
-          >
-            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
-            <ReceivedRow
-              v-else-if="item.entry.kind === 'received'"
-              :entry="item.entry"
-              :open-key="rowKey(item)"
-              :highlighted="match === item.index"
-              :occurrence="hit(item)"
-            />
-            <div v-else-if="item.entry.kind === 'assistant'" class="work-note" :class="{ abandoned: item.entry.abandoned }">
-              <ReasoningDisclosure v-if="item.entry.reasoning" :text="item.entry.reasoning"
-                :open="reasoningOpen(item.index)" :preview="previewReasoning"
-                :match="hit(item)?.field === 'reasoning' ? hit(item) : undefined" @toggle="emit('toggleThought', item.index)" />
+          <template v-for="group in groups" :key="group.key">
+            <button v-if="group.label" class="routine" :aria-expanded="group.open" :disabled="group.matched" @click="toggleGroup(group)">
+              <Icon name="chevronRight" :size="12" />{{ group.label }}
+            </button>
+            <div
+              v-for="(item, i) in group.items"
+              :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
+              class="call"
+              :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
+              :data-entry="item.index"
+            >
+              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+              <ReceivedRow
+                v-else-if="item.entry.kind === 'received'"
+                :entry="item.entry"
+                :open-key="rowKey(item)"
+                :highlighted="match === item.index"
+                :occurrence="hit(item)"
+              />
+              <div v-else-if="item.entry.kind === 'assistant'" class="work-note" :class="{ abandoned: item.entry.abandoned }">
+                <ReasoningDisclosure v-if="item.entry.reasoning" :text="item.entry.reasoning"
+                  :open="reasoningOpen(item.index)" :preview="previewReasoning"
+                  :match="hit(item)?.field === 'reasoning' ? hit(item) : undefined" @toggle="emit('toggleThought', item.index)" />
+              </div>
+              <p v-else class="note"><FindText v-if="hit(item)" :text="item.entry.message" :match="hit(item)!" /><template v-else>{{ item.entry.message }}</template></p>
             </div>
-            <p v-else class="note"><FindText v-if="hit(item)" :text="item.entry.message" :match="hit(item)!" /><template v-else>{{ item.entry.message }}</template></p>
-          </div>
+          </template>
         </div>
       </div>
     </Transition>
@@ -274,6 +305,19 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   animation: rise var(--dur-slow) var(--ease) both;
 }
 .thumbs { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.file-list, .routine { color: var(--text-muted); font-size: var(--text-sm); }
+.file-list summary { cursor: pointer; width: fit-content; }
+.file-list[open] summary { margin-bottom: var(--space-sm); }
+.routine {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+}
+.file-list summary:hover, .routine:hover { background: var(--hover); color: var(--text); }
+.routine[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
 
 .body {
   display: grid;

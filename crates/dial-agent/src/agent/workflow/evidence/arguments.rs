@@ -1,7 +1,6 @@
 //! Opt-in, batched projection of settled plain-history arguments. Durable history is untouched.
 use super::*;
 use crate::storage::artifact::ArtifactStore;
-use sha2::{Digest, Sha256};
 
 pub(in crate::agent) fn project_arguments(
     messages: &mut [Value],
@@ -63,7 +62,7 @@ pub(in crate::agent) fn project_arguments(
             let Some(body) = args[field].as_str().filter(|body| body.len() >= 8192) else {
                 continue;
             };
-            let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+            let digest = dial_core::sha256_hex(body.as_bytes());
             let bytes = body.len();
             let Ok(reference) = artifacts.retain(&args.to_string()) else {
                 continue;

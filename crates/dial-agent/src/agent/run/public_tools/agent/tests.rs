@@ -95,6 +95,29 @@ fn single_start_agrees_on_discovered_offered_and_owner_contracts() {
 }
 
 #[test]
+fn run_refusal_explains_assignment_fields_without_offering_withheld_start() {
+    use super::super::project_with;
+
+    for offer_start in [true, false] {
+        let mut tools = vec![subagents::schema(&Config::default())];
+        project_with(
+            &mut tools,
+            |route| route.action != "start" || offer_start,
+            None,
+        );
+        for field in ["deliverable", "scope"] {
+            let mut args = json!({"action":"run","task":"Inspect parser"});
+            args[field] = json!("Parser evidence");
+            let mut request = call(args.clone());
+            let error = decode(&mut request, &tools).unwrap_err();
+            assert!(error.contains("solution_space"), "{error}");
+            assert_eq!(error.contains("agent.start"), offer_start, "{error}");
+            assert_eq!(request.arguments, args);
+        }
+    }
+}
+
+#[test]
 fn projected_worker_offer_cannot_reach_parent_controls() {
     let config = Config::default();
     let mut tools = vec![

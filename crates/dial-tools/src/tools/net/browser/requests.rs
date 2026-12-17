@@ -75,6 +75,7 @@ pub fn parse(action: &str, args: &Value) -> Result<Value, String> {
                 "limit": limit,
                 "filter": optional_text(args, "filter", URL_SHOWN_MAX_BYTES)?,
                 "resource_type": optional_text(args, "resource_type", 32)?,
+                "method": optional_text(args, "method", 16)?,
             }))
         }
         "request" => {

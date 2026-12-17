@@ -10,7 +10,7 @@ publish = false
 # descriptors). Zero engine internals so every client and codegen tool can link it cleanly.
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 
 [dev-dependencies]
 

@@ -6,7 +6,6 @@ use crate::tools::{
     Workspace,
     edit::edit_transaction::{Change, read},
 };
-use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -73,10 +72,10 @@ impl DocumentLease {
         // Key the shared lock directory by the owner this process gives new objects: an elevated
         // Windows token creates Administrators-owned directories that a normal token rejects.
         let owner = crate::platform::fs::default_owner_key().map_err(|e| e.to_string())?;
-        let owner = format!("{:x}", Sha256::digest(owner.as_bytes()));
+        let owner = dial_core::sha256_hex(owner.as_bytes());
         let directory = std::env::temp_dir().join(format!("dial-document-locks-{owner}"));
         crate::platform::atomic::private_dir(&directory).map_err(|e| e.to_string())?;
-        let key = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+        let key = dial_core::sha256_hex(root.as_os_str().as_encoded_bytes());
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]

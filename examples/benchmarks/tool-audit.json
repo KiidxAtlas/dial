@@ -1398,12 +1398,12 @@
         "--test",
         "crates/dial-tools/src/tools/net/browser/driver.test.cjs",
         "crates/dial-tools/src/tools/exec/eval/driver.test.cjs",
-        "assets/collab-web/viewer.test.cjs"
+        "packages/viewers/src/collab-web/viewer.test.cjs"
       ],
       "sources": [
         "crates/dial-tools/src/tools/net/browser/driver.test.cjs",
         "crates/dial-tools/src/tools/exec/eval/driver.test.cjs",
-        "assets/collab-web/viewer.test.cjs"
+        "packages/viewers/src/collab-web/viewer.test.cjs"
       ],
       "inputs": [
         "crates/dial-tools/src/tools/net/browser/driver.cjs",

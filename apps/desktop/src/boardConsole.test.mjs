@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boardDetails, boardKey, boardName, cleanLog, findBoard, hexRows, parseHex, serialSettings } from './boardConsole.ts';
+import { boardDetails, boardKey, boardName, cleanLog, findBoard, firmwareLog, hexRows, parseHex, serialSettings } from './boardConsole.ts';
 
 const board = (over) => ({ path: '/dev/cu.x', transport: 'usb', product: null, manufacturer: null, serial_number: null, usb_id: null, kind: null, hint: null, ...over });
 
@@ -62,4 +62,24 @@ test('hex rows show sixteen bytes with their printable text', () => {
 
 test('log text drops colour codes and control characters but keeps lines and tabs', () => {
   assert.equal(cleanLog('\x1b[0;32mI (31) boot: ok\x1b[0m\r\n>>> \x07a\tb\rc\x1b]0;title\x07'), 'I (31) boot: ok\n>>> a\tb\nc');
+});
+
+test('firmware output batches bursts, flushes the final partial batch and discards reset jobs', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stream = firmwareLog(), job = { log: 'start ' };
+  for (const chunk of ['\x1b[', '32m🚀', '\r', '\n']) stream.append(job, chunk);
+  t.mock.timers.tick(99);
+  assert.equal(job.log, 'start ');
+  t.mock.timers.tick(1);
+  assert.equal(cleanLog(job.log), 'start 🚀\n');
+  stream.append(job, '終');
+  stream.flush();
+  assert.equal(job.log, 'start \x1b[32m🚀\r\n終');
+  stream.append(job, 'discard');
+  stream.reset();
+  t.mock.timers.tick(100);
+  assert.ok(job.log.endsWith('終'));
+  stream.append(job, '🚀' + 'a'.repeat(199_999));
+  stream.flush();
+  assert.ok(job.log === 'a'.repeat(199_999));
 });

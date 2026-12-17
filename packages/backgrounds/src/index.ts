@@ -4,6 +4,7 @@ import { crabBeach } from "./crabBeach";
 import { DIAL_STATIONS, demoSignal, dialSignal, type DialStationId } from "./dialSignal";
 import { flowlineLibrary } from "./flowlineLibrary";
 import { koiPond } from "./koiPond";
+import { moonlitBamboo } from "./moonlitBamboo";
 import { nightExpress, prepareNightExpress } from "./nightExpress";
 import { orbitalEarth } from "./orbitalEarth";
 import { dune, fireflies, warp } from "./primitives";
@@ -19,6 +20,7 @@ export {
   flowlineLibrary,
   koiPond,
   lighthouse,
+  moonlitBamboo,
   nightExpress,
   orbitalEarth,
   prepareNightExpress,
@@ -34,6 +36,7 @@ export const PRESETS: Preset[] = [
   { id: "trace-route", name: "Trace Route", paint: traceRoute, moving: true },
   { id: "lighthouse", name: "Lighthouse", paint: lighthouse, moving: true },
   { id: "koi-pond", name: "Koi Pond", paint: koiPond, moving: true },
+  { id: "moonlit-bamboo", name: "Moonlit Bamboo", paint: moonlitBamboo, moving: true, highDpi: true },
   { id: "crab-beach", name: "Crab Beach", paint: crabBeach, moving: true },
   { id: "cloudprint", name: "Cloudprint", paint: cloudprint, moving: true },
   { id: "orbital-earth", name: "Orbital Earth", paint: orbitalEarth, moving: true },

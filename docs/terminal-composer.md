@@ -15,7 +15,12 @@ Write, paste and edit drafts without losing your place; understand the launch sc
 - Finished-turn footers show measured output speed as `tok/s` when available, alongside elapsed
   time and token counts. Unknown or invalid rates are omitted; `ui.show_turn_stats = false` hides
   the timing (the outcome stays). Historical rates are not reconstructed from message timestamps.
-- A turn that called tools closes with a **recap card** in the same rounded frame as the tool
+- Six or more consecutive successful reads, searches or finds of the same kind show the first
+  target and the three most recent, with a count in between. Expand tools (`Ctrl+O` by default)
+  to see every call. Disabling that shortcut leaves the full list visible.
+- Routine lookup-only answers with no failures, checks, handoff or follow-up actions close with
+  a single line showing the outcome and lookup count when space permits. Expanding tools restores
+  the full recap. Other turns with tools close with a **recap card** in the same rounded frame as the tool
   cards. The top edge shows how the turn ended, how many files changed and any open tasks. The body
   holds chips for the verdict of the turn's last test or build (`✓ tests 18 passed`,
   `✗ build 2 errors`) and what the turn did (calls, lookups, edits, commands, web and service
@@ -28,8 +33,9 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   steps (drafts a request to turn them into a plan; nothing runs until Enter).
   With an empty, idle composer, use `Shift+F1`…`Shift+F9` on macOS or `Alt+1`…`Alt+9` on Linux and Windows. Both sets work wherever the terminal forwards them. On a Mac keyboard you may need `Fn` for the function keys. A plain digit always types into the composer.
   Time and tokens sit on the bottom edge. The outline follows the outcome: accent for done or
-  answered, amber for blocked or incomplete, red for failed. Plain answers and terminals narrower
-  than 40 columns keep the one-line footer.
+  answered, amber for blocked or incomplete, red for failed. Each shortcut stays beside its action
+  as the list wraps. Below 40 columns the frame gives way to plain rows with the same shortcuts
+  wherever a complete key and label fit. Plain answers keep their one-line footer.
 - Other blocks that need attention are cards in the same frame, each falling back to plain rows on
   narrow terminals:
   - A failing test or build run is a red card (amber when it only warns) with the command on the
@@ -148,6 +154,10 @@ Write, paste and edit drafts without losing your place; understand the launch sc
 - Durations read `45s`, `12m34s` or `1h15m`, and large counts are shortened (`1.5k`).
 - Unicode-aware multiline editing, bracketed paste, persistent per-project prompt history and history
   search. `Up`/`Down` (or `Ctrl+P`/`Ctrl+N`) first step through queued messages, then prompt history.
+  `Ctrl+R` searches prompts. Long results show the match in context and the query scrolls with
+  the cursor. Press `Ctrl+R` again for the next match, `Enter` to edit it or `Esc` to cancel.
+  Queue shortcuts appear only when the input is ready for them. While Dial works, a narrow
+  steering strip keeps the stage and a preview of your instruction ahead of the explanation.
   Secret provider inputs are masked and never enter prompt history.
 - The newline hint shows `Shift+Enter` only when the terminal speaks the kitty keyboard protocol;
   otherwise Shift+Enter arrives as plain Enter, so the hint shows `Ctrl+J`.

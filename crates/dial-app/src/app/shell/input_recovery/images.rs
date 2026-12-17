@@ -6,7 +6,6 @@ use crate::platform::atomic;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -50,7 +49,7 @@ fn valid_digest(digest: &str) -> bool {
 }
 
 fn digest_of(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    dial_core::sha256_hex(bytes)
 }
 
 fn snapshots(record: &mut Record) -> impl Iterator<Item = &mut RecoverySnapshot> {

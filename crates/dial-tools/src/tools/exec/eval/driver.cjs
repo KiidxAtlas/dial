@@ -135,7 +135,10 @@ function callback(kind, fields = {}) {
   if (Object.hasOwn(reply, 'error')) throw new ToolError(String(reply.error));
   const result = reply.result;
   if (!result || typeof result !== 'object' || typeof result.is_error !== 'boolean') throw new ToolError('malformed controller tool result');
-  if (result.is_error) throw new ToolError(result.text || 'tool call denied or failed', result);
+  if (result.is_error) {
+    result.callback = fields.name ?? kind;
+    throw new ToolError(result.text || 'tool call denied or failed', result);
+  }
   return result;
 }
 
@@ -307,16 +310,18 @@ const WITHHELD_GLOBALS = {
 
 // Short guidance for common cell failures.
 // Cell errors come from the vm context's realm, so match by name rather than `instanceof`.
-function evaluationHint(error) {
+function evaluationHint(error, result) {
   const message = String(error?.message ?? '');
+  const name = error?.name;
+  if (typeof name === 'string') result.diagnostic = `${name}: ${message}`.slice(0, 240).split(/\r?\n/, 1)[0];
   if (error?.code === 'ERR_MODULE_NOT_FOUND' && message.startsWith('Cannot find package ')) {
     return '\n[dial] Check the package name and importing directory. Cell imports start at the workspace root. For nested CommonJS dependencies use (await import("node:module")).createRequire(path.resolve("subdir/package.json"))("pkg").';
   }
-  const missing = error?.name === 'ReferenceError' && /^(\w+) is not defined$/.exec(message);
+  const missing = name === 'ReferenceError' && /^(\w+) is not defined$/.exec(message);
   if (missing && Object.hasOwn(WITHHELD_GLOBALS, missing[1])) {
     return `\n[dial] \`${missing[1]}\` is not a global in eval cells; use ${WITHHELD_GLOBALS[missing[1]]} instead.`;
   }
-  if (error?.name === 'SyntaxError' && /^Identifier '[^']+' has already been declared$/.test(message)) {
+  if (name === 'SyntaxError' && /^Identifier '[^']+' has already been declared$/.test(message)) {
     return '\n[dial] Top-level declarations persist across cells in this namespace: `const`/`let` cannot be redeclared. Use `var` or a new name, or assign to the existing binding.';
   }
   return '';
@@ -347,7 +352,8 @@ function evaluationHint(error) {
         }
       });
     } catch (error) {
-      result.error = (String(error?.stack || error) + evaluationHint(error)).slice(-LIMIT);
+      result.node_version = process.versions.node;
+      result.error = (String(error?.stack || error) + evaluationHint(error, result)).slice(-LIMIT);
       if (error?.result !== undefined) result.tool_error = error.result;
     } finally {
       // Timers/promises from a previous cell retain this owner, never the next cell's permission.

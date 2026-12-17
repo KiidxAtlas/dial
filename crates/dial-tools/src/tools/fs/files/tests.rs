@@ -1209,6 +1209,16 @@ fn directory_reads_support_offset_and_limit_pagination() {
         "{}",
         page2.text
     );
+
+    let past = run(&ws, "read", json!({"path":"many","offset":99,"limit":10}));
+    assert!(!past.is_error, "{}", past.text);
+    assert!(past.text.contains("of 65"), "{}", past.text);
+    assert!(!past.text.contains("item_"), "{}", past.text);
+    assert!(
+        !past.text.contains("continue with offset="),
+        "{}",
+        past.text
+    );
 }
 
 #[test]

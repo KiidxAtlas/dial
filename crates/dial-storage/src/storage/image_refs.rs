@@ -10,8 +10,8 @@ use crate::llm::images::{SNIFFED_MIMES, sniff_mime};
 use crate::platform::fs as platform_fs;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use dial_core::sha256_hex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{self, DirBuilder, OpenOptions},
@@ -401,10 +401,6 @@ pub fn verify(user_dir: &Path) -> Result<VerifyReport> {
     }
     report.orphans.sort();
     Ok(report)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Content type from magic bytes (authoritative), else the declared type if it is an image type.

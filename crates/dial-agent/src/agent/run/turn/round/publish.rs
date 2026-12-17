@@ -146,6 +146,9 @@ impl Agent<'_> {
         crate::tools::surface::outcome::annotate(&mut message, &output);
         crate::agent::compact::snapcompact::views::mark(&mut message, call, &output);
         message["dial_evidence"] = json!({"artifact":artifact,"is_error":output.is_error});
+        if let Some(class) = crate::telemetry::error_class(&call.name, status, &output) {
+            message["dial_evidence"]["error_class"] = json!(class);
+        }
         message["is_error"] = json!(output.is_error);
         // Carry compact, typed receipts, never the file contents or arbitrary tool text.
         if call.name == "write"
@@ -374,7 +377,7 @@ impl Agent<'_> {
             self.session.sync_tool_boundary()?;
         }
         // A changed history snapshot may make a previously dead-ended compaction fit.
-        turn.compaction_failed = false;
+        turn.compaction_retry.history_changed();
         let (tokens, estimated) = self.context_usage();
         ui.context_usage(tokens, estimated);
         Ok(())

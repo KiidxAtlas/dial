@@ -78,14 +78,11 @@ impl Sender {
         for (index, value) in values.into_iter().enumerate() {
             let mut rest = value.as_str();
             while !rest.is_empty() {
-                let mut end = rest.len().min(FRAGMENT_BYTES);
-                while !rest.is_char_boundary(end) {
-                    end -= 1;
-                }
+                let fragment = dial_core::text::truncate_bytes(rest, FRAGMENT_BYTES);
                 self.payload
-                    .send(Frame::Field(index, rest[..end].to_owned()))
+                    .send(Frame::Field(index, fragment.to_owned()))
                     .map_err(|_| ())?;
-                rest = &rest[end..];
+                rest = &rest[fragment.len()..];
             }
         }
         self.payload.send(Frame::End).map_err(|_| ())

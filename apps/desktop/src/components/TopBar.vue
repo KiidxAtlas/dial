@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import type { OpenSnapshot } from '../types';
 import { openMenu, ui } from "../ui";
-import { finishRename, openSession, sessionItems } from "../sessionActions";
+import { useSessionRename, openSession, sessionItems } from "../sessionActions";
 import { changeMainCompanionChat, conversationFindOpen } from "../commands";
 import { closeType, types } from "../savedTypes";
 import { activeIdentitySummary, openIdentityEditor } from "../identities";
@@ -12,7 +12,7 @@ import GoalPill from "./GoalPill.vue";
 import { CompanionSwitch } from "../features/companion";
 import CompanionChatControls from '../features/companion/CompanionChatControls.vue';
 
-const props = defineProps<{ snap: OpenSnapshot }>();
+const props = defineProps<{ snap: OpenSnapshot; reading?: boolean }>();
 
 /** The session on screen, once it has a row in the list (a fresh one gets it with its first prompt). */
 const session = computed(() => openSession(props.snap));
@@ -28,6 +28,7 @@ const identity = computed(() => activeIdentitySummary(props.snap.workspace.root,
 const companion = computed(() => props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId
   ? props.snap.collabChats : null);
 
+const { renameDraft, finishRename } = useSessionRename('title', () => session.value);
 const input = ref<HTMLInputElement | null>(null);
 watch(editing, async (now) => {
   if (!now) return;
@@ -41,7 +42,7 @@ function onKey(event: KeyboardEvent) {
   if (!s) return;
   if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();
-    finishRename(s.id, s.title, input.value?.value ?? "");
+    finishRename(s.id);
   } else if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
@@ -77,11 +78,11 @@ function more(event: MouseEvent) {
       v-else-if="editing && session"
       ref="input"
       class="rename"
-      :value="session.title"
+      v-model="renameDraft"
       spellcheck="false"
       aria-label="Session name"
       @keydown="onKey"
-      @blur="finishRename(session.id, session.title, ($event.target as HTMLInputElement).value)"
+      @blur="finishRename(session.id)"
     />
     <button v-else-if="session" class="title" title="Rename, pin, export and more" @click="more">
       <Icon class="title-icon" name="chat" :size="15" />
@@ -91,7 +92,7 @@ function more(event: MouseEvent) {
     <h1 v-else class="truncate" data-tauri-drag-region :title="snap.title">{{ snap.title }}</h1>
     <span v-if="snap.connection.state === 'preview'" class="pill preview" data-tauri-drag-region>Preview</span>
     <span
-      v-if="snap.turnRunning"
+      v-if="snap.turnRunning && (needsYou || reading || (type && ui.typeMode !== 'chat'))"
       class="pill working"
       :class="{ waiting: needsYou }"
       role="status"
@@ -100,7 +101,7 @@ function more(event: MouseEvent) {
     ><span class="live-dot" /><span class="pill-label">{{ needsYou ? "Needs you" : "Working" }}</span></span>
     <!-- Plan progress stays in sight with the side panel closed; a click opens the plan. -->
     <button
-      v-if="snap.plan.length && !(ui.inspectorOpen && ui.inspectorTab === 'plan')"
+      v-if="snap.turnRunning && snap.plan.some(t => !['completed', 'cancelled', 'abandoned'].includes(t.status)) && !(ui.inspectorOpen && ui.inspectorTab === 'plan')"
       class="plan-chip"
       :title="`Plan: ${planDone} of ${snap.plan.length} done. Show the plan`"
       @click="showPanel('plan')"
@@ -133,7 +134,7 @@ function more(event: MouseEvent) {
     <button
       v-if="snap.entries.length && (!type || ui.typeMode === 'chat')"
       class="icon-btn"
-      title="Find in conversation (⌘F)"
+      title="Find in conversation or jump to a request (⌘F)"
       aria-label="Find in conversation"
       :aria-expanded="conversationFindOpen"
       :class="{ on: conversationFindOpen }"

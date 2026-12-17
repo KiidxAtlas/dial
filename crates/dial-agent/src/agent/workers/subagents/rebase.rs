@@ -236,6 +236,17 @@ impl Approver for Rebase<'_> {
     fn peer_message(&mut self, args: &Value) -> Result<Value, String> {
         self.inner.peer_message(args)
     }
+    fn check_before(
+        &mut self,
+        command: &str,
+        fingerprint: &str,
+        cancel: &AtomicBool,
+    ) -> Option<crate::runtime::tool_output::ToolOutput> {
+        self.inner.check_before(command, fingerprint, cancel)
+    }
+    fn check_after(&mut self, command: &str, fingerprint: &str, exit: Option<i32>, text: &str) {
+        self.inner.check_after(command, fingerprint, exit, text)
+    }
     fn tool_started(&mut self, call_id: &str, name: &str, registry: &Registry) {
         self.inner.tool_started(call_id, name, registry)
     }

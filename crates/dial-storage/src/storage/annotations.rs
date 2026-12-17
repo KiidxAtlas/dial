@@ -1,7 +1,6 @@
 //! Human feedback records bound to immutable artifact identities. Reading cannot create feedback.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +65,7 @@ pub fn read(root: &Path, id: &str, start: usize, count: usize) -> Result<Page> {
             bytes_seen += bytes.len();
             ensure!(
                 path.file_stem().and_then(|stem| stem.to_str())
-                    == Some(format!("{:x}", Sha256::digest(&bytes)).as_str()),
+                    == Some(dial_core::sha256_hex(&bytes).as_str()),
                 "annotation record no longer matches its immutable identity"
             );
             let note: Annotation = serde_json::from_slice(&bytes)?;

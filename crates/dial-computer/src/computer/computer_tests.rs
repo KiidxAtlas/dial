@@ -413,7 +413,7 @@ mod worker {
             .expect("node is required for computer worker tests");
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
-        let (lines, received) = flume::unbounded();
+        let (lines, received) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let _ = lines.send(line);
@@ -495,7 +495,7 @@ mod worker {
                             assert!(
                                 matches!(
                                     received.recv_timeout(Duration::from_millis(30)),
-                                    Err(flume::RecvTimeoutError::Timeout)
+                                    Err(crossbeam_channel::RecvTimeoutError::Timeout)
                                 ),
                                 "worker advanced before cleanup completed"
                             );
@@ -588,11 +588,15 @@ mod worker {
             json!({"name": "ToolAbortError", "isAbort": true, "isToolError": false,
                 "message": "desktop operation cancelled: run aborted; native mutation not started for this operation"})
         };
+        // Catching the cancellation cannot keep the run going: the whole run
+        // reports the abort, still without claiming partial input.
         let result = run_worker(
             "try { await desktop.windows(); } catch (e) { return e.message; }",
             cancelled,
         );
-        let message = result["payload"]["returnValue"].as_str().unwrap();
+        assert_ne!(result["ok"], true, "{result}");
+        assert_eq!(result["error"]["isAbort"], true, "{result}");
+        let message = result["error"]["message"].as_str().unwrap();
         assert!(message.contains("cancelled"), "{message}");
         assert!(!message.contains("partial"), "{message}");
     }

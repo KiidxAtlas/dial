@@ -157,7 +157,7 @@ fn mime(bytes: &[u8]) -> Result<&'static str> {
 pub fn attachment(root: &Path, path: &Path) -> Result<Value> {
     let root = root.canonicalize()?;
     let (bytes, _) = bytes(&root, path)?;
-    Ok(json!({"root":root,"path":path,"sha256":format!("{:x}", Sha256::digest(&bytes))}))
+    Ok(json!({"root":root,"path":path,"sha256":dial_core::sha256_hex(&bytes)}))
 }
 
 /// Reference for image bytes supplied directly (stdin `--image -`). The format is detected from
@@ -170,7 +170,7 @@ pub fn inline_attachment(bytes: &[u8]) -> Result<Value> {
     mime(bytes)?;
     Ok(json!({
         "inline": STANDARD.encode(bytes),
-        "sha256": format!("{:x}", Sha256::digest(bytes)),
+        "sha256": dial_core::sha256_hex(bytes),
     }))
 }
 
@@ -275,7 +275,7 @@ pub fn verified_bytes(reference: &Value) -> Result<(Vec<u8>, &'static str)> {
         bytes(Path::new(root), Path::new(path))?
     };
     ensure!(
-        reference["sha256"].as_str() == Some(format!("{:x}", Sha256::digest(&bytes)).as_str()),
+        reference["sha256"].as_str() == Some(dial_core::sha256_hex(&bytes).as_str()),
         "image changed since attachment; attach it again"
     );
     Ok((bytes, mime))
@@ -447,7 +447,7 @@ pub fn describe(bytes: &[u8], mime: &str) -> String {
         |_| "unknown dimensions".to_owned(),
         |(width, height)| format!("{width}x{height}"),
     );
-    let digest = format!("{:x}", Sha256::digest(bytes));
+    let digest = dial_core::sha256_hex(bytes);
     format!(
         "{mime}, {dimensions}, {} bytes, sha256 {}",
         bytes.len(),
@@ -646,6 +646,36 @@ fn failure_key(reference: &Value, reason: &str) -> [u8; 32] {
     hash.finalize().into()
 }
 
+/// Gemini and Ollama accept the same image formats and encoded size limit.
+pub(super) fn inline_image<'a>(
+    block: &'a Value,
+    vision: bool,
+    provider: &str,
+) -> Result<(&'a str, &'a str)> {
+    ensure!(
+        vision,
+        "this {provider} model profile declares image input unsupported"
+    );
+    let url = block["image_url"]["url"]
+        .as_str()
+        .with_context(|| format!("{provider} image has no URL"))?;
+    let (mime, data) = super::media::base64_data_url(url).with_context(|| {
+        format!("{provider} supports inline base64 image data only; attach an image file")
+    })?;
+    ensure!(
+        matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ),
+        "unsupported {provider} inline image media type"
+    );
+    ensure!(
+        !data.is_empty() && data.len() <= (MAX_IMAGE_BYTES as usize).div_ceil(3) * 4,
+        "{provider} inline image is empty or exceeds 5 MiB"
+    );
+    Ok((mime, data))
+}
+
 pub fn anthropic_content(content: &Value) -> Value {
     let Some(parts) = content.as_array() else {
         return content.clone();
@@ -660,8 +690,7 @@ pub fn anthropic_content(content: &Value) -> Value {
                 let Some((mime, data)) = part
                     .pointer("/image_url/url")
                     .and_then(Value::as_str)
-                    .and_then(|url| url.strip_prefix("data:"))
-                    .and_then(|url| url.split_once(";base64,"))
+                    .and_then(super::media::base64_data_url)
                 else {
                     return part.clone();
                 };

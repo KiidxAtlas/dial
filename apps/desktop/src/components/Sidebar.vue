@@ -6,6 +6,7 @@ import { changeMainCompanionChat, openCollabChat, startFreshCollab } from "../co
 import { commandKey, shortcutLabel } from "../keysGuard";
 import { useTranscriptSearch } from "../transcriptSearch";
 import { hasQueuedFollowUp } from "../queue";
+import { hasDraft } from '../drafts';
 import RecentlyDeleted from "./RecentlyDeleted.vue";
 import { engineUpdateAvailable, installEngine, needsEngineInstall, updateEngine, updates } from "../updates";
 import { focusComposer, openMenu, ui } from "../ui";
@@ -13,14 +14,14 @@ import { SIDEBAR_MIN } from "../layoutRoom";
 import { sidebarWidth, sidebarWidthLimit, setSidebarWidth } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
-import { changeChatFolders, copyText, fileChatsItem, finishRename, goToSession, nameChatFolderItem, newChatInFolder, sessionGroups, sessionItems, sessionStatus, startRename } from "../sessionActions";
+import { changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, visibleHistory, sessionItems, sessionStatus, startRename } from "../sessionActions";
 import { isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
-import type { SidebarView } from "../sidebarView";
+import { sidebarTitle, type SidebarView } from '../sidebarView';
 import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
 import { identities } from "../identities";
 
@@ -46,24 +47,16 @@ const collabActivity = computed(() => {
   return { counts, label: counts.join(' · '), waiting: waiting > 0 };
 });
 const collabLabel = computed(() => [collabTitle.value, collabActivity.value.label].filter(Boolean).join(', '));
-const searchMessages = ref(false);
-const { results, searching, searchError, canExpand, loadMore, searchTranscripts } = useTranscriptSearch(
-  () => props.snap.workspace.root, () => ui.sessionFilter, computed(() => searchMessages.value && live.value), engine.searchTranscripts,
+const query = computed(() => ui.sessionFilter.trim());
+const { results, searching, searchError, canExpand, loadMore, searchTranscripts, automatic } = useTranscriptSearch(
+  () => props.snap.workspace.root, () => query.value, live, engine.searchTranscripts,
 );
 const visibleHits = computed(() => results.value?.hits.filter(hit => !isTypeSession(hit.session_id) && !hiddenSessions.has(hit.session_id)
   && (hit.session_id === props.snap.collabSessionId || !props.snap.collabSessions?.includes(hit.session_id))) ?? []);
-/** The title filter's last row: search every message for the same words. */
-async function searchAllMessages() {
-  if (!live.value || !ui.sessionFilter.trim()) return;
-  searchMessages.value = true;
-  await nextTick();
-  searchTranscripts();
-}
-/** A settings page from the project menu. */
-function openSettings(page: "updates" | "health" | "usage") {
+function toggleSettings(page?: "updates") {
   menuOpen.value = false;
-  ui.settingsTab = page;
-  ui.settingsOpen = true;
+  if (page) ui.settingsTab = page;
+  ui.settingsOpen = !!page || !ui.settingsOpen;
 }
 
 async function openHit(hit: TranscriptHit) {
@@ -78,28 +71,37 @@ async function openHit(hit: TranscriptHit) {
 /** Each session belongs to one group (Shift-click ranges follow the displayed order). */
 // Streaming replaces the snapshot, but unchanged rows and workspace keep their identity.
 const rows = computed(() => props.snap.sessions);
+const companion = computed(() => props.snap.collabSessionId);
+const companionSessions = computed(() => props.snap.collabSessions);
 const project = computed(() => props.snap.workspace);
-const groups = computed(() => sessionGroups({ sessions: rows.value, workspace: project.value, collabSessionId: props.snap.collabSessionId, collabSessions: props.snap.collabSessions }, ui.sessionFilter));
+useEmptyChatCleanup(() => props.snap);
+watch(() => project.value.root, () => { historyFilter.value = ''; }, { immediate: true });
+watch([query, historyFilter, () => project.value.root], () => { historyLimit.value = historySize; }, { immediate: true });
+const draft = (s: Session) => hasDraft(project.value.root, s.id);
+const page = computed(() => visibleHistory({ sessions: rows.value, workspace: project.value,
+  collabSessionId: companion.value, collabSessions: companionSessions.value }));
+const groups = computed(() => page.value.visible);
 const sessions = computed(() => groups.value.flatMap((g) => g.sessions));
 /** ⌘1–9 numbers for the first nine rows, shown while ⌘ is held. */
 const jumpNumber = computed(() => new Map(sessions.value.slice(0, 9).map((s, i) => [s.id, i + 1])));
 const mac = navigator.platform.toLowerCase().includes("mac");
 const mod = mac ? "⌘" : "Ctrl+";
 
-// ⇧⌘F focuses search. Esc clears the query, returns from messages to sessions, then leaves.
+// ⇧⌘F focuses search. Esc clears the query, then leaves.
 const searchInput = ref<HTMLInputElement | null>(null);
 // The search field folds into the Chats heading until it is wanted, or still holds a query.
 const searchOpen = ref(false);
-const showSearch = computed(() => searchOpen.value || !!ui.sessionFilter || searchMessages.value);
+const showSearch = computed(() => searchOpen.value || !!ui.sessionFilter || !!historyFilter.value);
 function toggleSearch() {
-  if (showSearch.value && !ui.sessionFilter && !searchMessages.value) searchOpen.value = false;
+  if (showSearch.value && !ui.sessionFilter) { searchOpen.value = false; historyFilter.value = ''; }
   else { searchOpen.value = true; void nextTick(() => searchInput.value?.focus()); }
 }
-function closeIdleSearch() {
-  if (!ui.sessionFilter && !searchMessages.value) searchOpen.value = false;
+function closeIdleSearch(event: FocusEvent) {
+  if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.history-tools, .item.search')) return;
+  if (!ui.sessionFilter) searchOpen.value = false;
 }
-/** Recency groups render without headings; the list order already says how old a chat is. */
-const quietGroups = new Set(["Today", "Yesterday", "This week", "Older", "Recents", "New chat"]);
+// sessionGroups emits age headings only when the history spans multiple buckets.
+const quietGroups = new Set(["Recents", "New chat"]);
 watch(
   () => ui.focusSearch,
   async (request) => {
@@ -117,8 +119,8 @@ function onSearchKey(event: KeyboardEvent) {
   if (event.key !== "Escape" || event.isComposing) return;
   event.preventDefault();
   event.stopPropagation();
-  if (ui.sessionFilter) ui.sessionFilter = "";
-  else if (searchMessages.value) searchMessages.value = false;
+  if (ui.sessionFilter) ui.sessionFilter = '';
+  else if (historyFilter.value) historyFilter.value = '';
   else (event.target as HTMLInputElement).blur();
 }
 
@@ -197,7 +199,6 @@ function createFolderItem(root: string) {
     if (project.value.root !== root) return;
     // A search hides empty folders; reveal the new one after it is saved.
     ui.sessionFilter = '';
-    searchMessages.value = false;
   });
 }
 
@@ -416,6 +417,7 @@ function menuFor(event: MouseEvent, s: Session, anchor?: HTMLElement | null) {
 }
 
 // Editing a session's name in its row.
+const { renameDraft, finishRename } = useSessionRename('sidebar', id => rows.value.find(s => s.id === id));
 const renameInput = ref<HTMLInputElement[]>([]);
 watch(
   () => ui.renaming,
@@ -430,7 +432,7 @@ watch(
 function onRenameKey(event: KeyboardEvent, s: Session) {
   if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();
-    finishRename(s.id, s.title, (event.target as HTMLInputElement).value);
+    finishRename(s.id);
   } else if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
@@ -438,11 +440,12 @@ function onRenameKey(event: KeyboardEvent, s: Session) {
   }
 }
 const renamingHere = (id: string) => ui.renaming?.id === id && ui.renaming.place === "sidebar";
+const queuedFollowUp = (s: Session) => s.activity !== 'queued' && hasQueuedFollowUp(props.snap.workspace.root, s.id);
 
 // Bulk actions apply only to rows still visible in the current list, never hidden matches.
-watch([rowKeys, searchMessages], ([keys, messages]) => {
+watch(rowKeys, keys => {
   if (!ui.picked.size && !anchor.value) return;
-  const visible = new Set(messages ? [] : keys);
+  const visible = new Set(keys);
   for (const id of ui.picked) if (!visible.has(id)) ui.picked.delete(id);
   if (anchor.value && !visible.has(anchor.value)) anchor.value = null;
 }, { immediate: true });
@@ -519,7 +522,7 @@ function resizeByKey(event: KeyboardEvent) {
           @click="openCollabRow" @contextmenu.prevent.stop="manage($event)">
           <Icon name="chat" :size="17" class="chat-ico" />
           <span class="name">
-            <span class="truncate">{{ title }}</span>
+            <span class="chat-title">{{ title }}</span>
             <span v-if="collabActivity.label" class="doing" aria-hidden="true">
               <span v-for="count in collabActivity.counts" :key="count">{{ count }}</span>
             </span>
@@ -537,7 +540,7 @@ function resizeByKey(event: KeyboardEvent) {
 
     <!-- Chats heads its list like Identities and Types: its actions sit on the heading. -->
     <div class="chats-head" data-unfile-drop>
-      <span class="rail-head">{{ searchMessages ? "Messages" : "Chats" }}</span>
+      <span class="rail-head">Chats</span>
       <div class="chats-head-actions">
         <button class="head-act" :class="{ on: showSearch }" :title="`Search chats (⇧${mod}F)`" aria-label="Search chats" :aria-expanded="showSearch"
           @mousedown.prevent @click="toggleSearch">
@@ -553,36 +556,22 @@ function resizeByKey(event: KeyboardEvent) {
       <span v-if="dragGhost?.item.kind === 'chat' && dragGhost.item.canUnfile" class="unfile-drop"
         :class="{ 'over': dropTarget?.side === 'unfile' }">Drop to remove from folder</span>
     </div>
-    <form v-if="showSearch" class="item search" @submit.prevent="searchAllMessages">
-        <Icon name="search" :size="16" />
-        <input ref="searchInput" v-model="ui.sessionFilter" :placeholder="searchMessages ? 'Search messages' : 'Search'" :aria-label="searchMessages ? 'Search messages' : 'Search sessions'" spellcheck="false" @keydown="onSearchKey" @blur="closeIdleSearch" />
-        <!-- Typing filters titles; the list's last row offers every message. In message mode this
-             chip says so and takes you back. -->
-        <button
-          v-if="searchMessages"
-          type="button" class="scope" aria-pressed="true"
-          title="Searching every message in this project; click to search titles"
-          @click="searchMessages = false"
-        >Messages <Icon name="cross" :size="10" /></button>
+    <form v-if="showSearch" class="item search" @submit.prevent="searchTranscripts">
+      <Icon name="search" :size="16" />
+      <input ref="searchInput" v-model="ui.sessionFilter" placeholder="Search chats and messages" aria-label="Search sessions" spellcheck="false" @keydown="onSearchKey" @blur="closeIdleSearch" />
+      <button v-if="ui.sessionFilter" type="button" class="icon-btn" aria-label="Clear search"
+        @click="ui.sessionFilter = ''; searchInput?.focus()"><Icon name="cross" :size="12" /></button>
     </form>
-    <nav v-if="searchMessages" class="list" aria-label="Transcript search results">
-      <p v-if="!live" class="empty">Message search needs the Dial engine running.</p>
-      <p v-else-if="!ui.sessionFilter.trim()" class="empty">Type to search every message in this project.</p>
-      <p v-else-if="!results && !searchError" class="empty" role="status">Searching messages…</p>
-      <p v-if="searchError" class="empty" role="alert">{{ searchError }}</p>
-      <template v-if="results">
-        <p v-if="!visibleHits.length" class="empty" role="status">{{ results.has_more ? 'No visible messages in these results.' : `No messages match “${ui.sessionFilter.trim()}”.` }}</p>
-        <button v-for="(hit, index) in visibleHits" :key="`${hit.session_id}:${hit.entry_id}:${index}`" class="hit" @click="openHit(hit)">
-          <strong class="truncate">{{ hit.title || 'Untitled session' }}</strong>
-          <span>{{ hit.snippet }}</span>
-        </button>
-        <button v-if="canExpand" class="btn btn-secondary" :disabled="searching" @click="loadMore">{{ searching ? 'Loading more…' : 'Show more matches' }}</button>
-        <p v-else-if="results.has_more" class="empty">Search is limited to the first 1,000 matches. Refine your search for more specific results.</p>
-      </template>
-    </nav>
-    <nav v-else class="list" aria-label="Sessions" data-unfile-drop @keydown="onKey">
+    <div v-if="showSearch" class="history-tools" @focusout="closeIdleSearch">
+      <select v-model="historyFilter" aria-label="Filter chat titles">
+        <option value="">All chats</option>
+        <option v-for="name in ['Pinned', 'Active', 'Today', 'Yesterday', 'This week', 'Older']" :key="name">{{ name }}</option>
+      </select>
+      <button v-if="query" class="btn btn-secondary" @click="ui.filePaletteQuery = query; ui.filePalette = true; ui.paletteOpen = true">Find files</button>
+    </div>
+    <nav class="list" aria-label="Sessions" data-unfile-drop @keydown="onKey">
       <p v-if="!groups.length" class="empty">
-        {{ snap.sessions.length ? "No sessions match." : "Your sessions appear here." }}
+        {{ query && live ? 'No matching titles.' : snap.sessions.length ? 'No sessions match.' : 'Your sessions appear here.' }}
       </p>
       <div v-for="group in groups" :key="group.folder ? `folder:${group.folder.id}` : group.name"
         class="session-group" :data-chat-folder="group.folder?.id" :data-quiet="quietGroups.has(group.name) && !group.folder || undefined"
@@ -631,10 +620,11 @@ function resizeByKey(event: KeyboardEvent) {
           :aria-pressed="ui.picked.has(s.id)"
           :aria-current="s.selected && !ui.settingsOpen && !ui.typeOpen ? 'true' : undefined"
           :aria-busy="openingId === s.id || undefined"
+          :aria-label="renamingHere(s.id) ? undefined : [s.title || 'Untitled session', sessionStatus(s, snap), draft(s) && 'Draft', queuedFollowUp(s) && 'Queued'].filter(Boolean).join(', ')"
           :title="`${s.title}\n${sessionStatus(s, snap) || s.meta}`"
           @pointerdown="startChatDrag($event, s)"
           @click="renamingHere(s.id) || pickOnClick($event, kind => pick(s, kind))"
-          @dblclick="startRename(s.id, 'sidebar')"
+          @dblclick="!renamingHere(s.id) && startRename(s.id, 'sidebar')"
           @contextmenu="rowContextMenu($event, () => !renamingHere(s.id) && pick(s, 'toggle'), () => menuFor($event, s))"
           @keydown.self.enter.prevent="pick(s, 'open')"
           @keydown.self.f2.prevent="startRename(s.id, 'sidebar')"
@@ -644,26 +634,39 @@ function resizeByKey(event: KeyboardEvent) {
             v-if="renamingHere(s.id)"
             ref="renameInput"
             class="rename"
-            :value="s.title"
+            v-model="renameDraft"
             spellcheck="false"
             aria-label="Session name"
             @keydown="onRenameKey($event, s)"
-            @blur="finishRename(s.id, s.title, ($event.target as HTMLInputElement).value)"
+            @blur="finishRename(s.id)"
           />
           <template v-else>
-            <Icon name="chat" :size="17" class="chat-ico" />
             <span class="name">
-              <span class="truncate">{{ s.title }}</span>
-              <span v-if="sessionStatus(s, snap)" class="doing truncate">{{ sessionStatus(s, snap) }}</span>
+              <span class="chat-title">{{ !query && s.empty && (!s.title || s.title === 'Untitled session') ? (draft(s) ? 'Unsent draft' : 'Empty chat') : (query ? s.title : sidebarTitle(s.title)) || 'Untitled session' }}</span>
+              <span class="doing">
+                <i v-if="s.waiting || s.running" class="activity" :class="s.waiting ? 'waiting' : 'running'" aria-hidden="true" />
+                <span v-if="sessionStatus(s, snap)" class="truncate">{{ sessionStatus(s, snap) }}</span>
+                <span v-if="draft(s)">Draft</span>
+                <span v-if="queuedFollowUp(s)" title="Follow-up queued for this session">Queued</span>
+              </span>
             </span>
-            <small v-if="hasQueuedFollowUp(snap.workspace.root, s.id)" title="Follow-up queued for this session">Queued</small>
             <kbd v-if="ui.jumpHints && jumpNumber.has(s.id)" class="jump-hint">{{ mod }}{{ jumpNumber.get(s.id) }}</kbd>
-            <i v-if="s.waiting" class="activity waiting" />
-            <i v-else-if="s.running" class="activity running" />
+            <button
+              type="button"
+              class="row-btn pin-btn"
+              :title="s.pinned ? 'Unpin' : 'Pin to top'"
+              :aria-label="s.pinned ? 'Unpin chat' : 'Pin chat'"
+              :aria-description="s.title || 'Untitled session'"
+              @click.stop="engine.pinSession(s.id, !s.pinned)"
+              @dblclick.stop
+            >
+              <Icon :name="s.pinned ? 'unpin' : 'pin'" :size="14" />
+            </button>
             <button
               class="row-btn"
               title="More"
               aria-label="More actions"
+              aria-haspopup="menu"
               @click.stop="menuFor($event, s, $event.currentTarget as HTMLElement)"
             >
               <Icon name="more" :size="14" />
@@ -671,10 +674,25 @@ function resizeByKey(event: KeyboardEvent) {
           </template>
         </div>
       </div>
-      <button v-if="ui.sessionFilter.trim() && live" class="search-all" @click="searchAllMessages">
-        <Icon name="search" :size="13" />
-        <span class="truncate">Search all messages for “{{ ui.sessionFilter.trim() }}”</span>
+      <button v-if="page.remaining" class="search-all" @click="historyLimit += historySize">
+        Show older chats ({{ page.remaining }} more)
       </button>
+      <section v-if="query && live" class="session-group" aria-label="Transcript search results">
+        <div class="label">Messages</div>
+        <p v-if="searchError" class="empty" role="alert">{{ searchError }}</p>
+        <template v-if="results">
+          <p v-if="!visibleHits.length" class="empty" role="status">{{ results.has_more ? 'No visible messages in these results.' : 'No matching messages.' }}</p>
+          <button v-for="(hit, index) in visibleHits" :key="`${hit.session_id}:${hit.entry_id}:${index}`" class="hit" @click="openHit(hit)">
+            <strong class="truncate" :title="hit.title">{{ sidebarTitle(hit.title || 'Untitled session') }}</strong>
+            <span>{{ hit.snippet }}</span>
+          </button>
+          <button v-if="canExpand" class="btn btn-secondary" :disabled="searching" @click="loadMore">{{ searching ? 'Loading more…' : 'Show more matches' }}</button>
+          <p v-else-if="results.has_more" class="empty">Search is limited to the first 1,000 matches. Refine your search for more specific results.</p>
+        </template>
+        <p v-else-if="searching || (automatic && !searchError)" class="empty" role="status">Searching messages…</p>
+        <button v-else class="search-all" @click="searchTranscripts">{{ searchError ? 'Retry message search' : 'Search all messages' }}</button>
+      </section>
+      <p v-else-if="query" class="empty">Message search needs the Dial engine running.</p>
     </nav>
     <div class="rail-spacer" data-unfile-drop />
     <div v-if="sidebarSections.types || sidebarSections.identities" class="rail-tray">
@@ -727,16 +745,6 @@ function resizeByKey(event: KeyboardEvent) {
           <button class="menu-row" @click="menuOpen = false; folders.choose(true)">
             <Icon name="external" :size="14" /> <span>Open folder in new window…</span>
           </button>
-          <div class="menu-divider" />
-          <button v-if="updates.app || engineUpdateAvailable()" class="menu-row" @click="openSettings('updates')">
-            <Icon name="download" :size="14" /> <span>Update available</span>
-          </button>
-          <button v-if="snap.workspace" class="menu-row" @click="openSettings('usage')">
-            <Icon name="activity" :size="14" /> <span>Usage & stats</span>
-          </button>
-          <button class="menu-row" @click="openSettings('health')">
-            <Icon name="shield" :size="14" /> <span>Health & setup</span>
-          </button>
         </div>
       </Transition>
       <!-- One line: the project and its engine state as a dot; the state's words show
@@ -748,10 +756,12 @@ function resizeByKey(event: KeyboardEvent) {
             <span class="truncate name">{{ snap.workspace.name }}</span>
             <span v-if="status.tone !== 'success' && status.tone !== 'violet'" class="truncate state" :class="status.tone">{{ status.text }}</span>
           </span>
-          <span v-if="updates.appVersion" class="project-version">{{ updates.appVersion }}</span>
           <Icon class="project-chevron" name="chevronDown" :size="13" />
         </button>
-        <button class="settings-btn" :class="{ on: ui.settingsOpen }" :title="`Settings (${mod},)`" aria-label="Settings" :aria-pressed="ui.settingsOpen" @click="ui.settingsOpen = !ui.settingsOpen">
+        <button v-if="updates.app || engineUpdateAvailable()" class="update-btn" title="Update available" aria-label="Update available" @click="toggleSettings('updates')">
+          <Icon name="download" :size="16" />
+        </button>
+        <button class="settings-btn" :class="{ on: ui.settingsOpen }" :title="`Settings (${mod},)`" aria-label="Settings" :aria-pressed="ui.settingsOpen" @click="toggleSettings()">
           <Icon name="gear" :size="16" />
         </button>
       </div>
@@ -876,22 +886,21 @@ function resizeByKey(event: KeyboardEvent) {
 /* Settings, square beside the project line, same height and outline weight. */
 .project-row { display: flex; align-items: stretch; gap: var(--space-xs-sm); container-type: inline-size; }
 .project-row .project-btn { flex: 1; min-width: 0; }
-/* A narrow sidebar gives the project name the room; the version stays in the tooltip and Settings. */
 @container (max-width: 210px) {
-  .project-version { display: none; }
   .project-btn { gap: 7px; padding-inline: var(--space-sm-md); }
 }
-.settings-btn {
+.settings-btn, .update-btn {
   flex: none;
   display: grid;
   place-items: center;
   width: 40px;
-  border: 1.5px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.settings-btn:hover { background: var(--hover); color: var(--text); }
+.update-btn { width: 30px; color: var(--accent); }
+.settings-btn:hover, .update-btn:hover { background: var(--hover); color: var(--text); }
 .settings-btn.on {
   background: var(--active);
   color: var(--text);
@@ -947,26 +956,8 @@ function resizeByKey(event: KeyboardEvent) {
 .search:focus-within input::placeholder {
   color: var(--text-faint);
 }
-.scope {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
-  box-shadow: inset 0 0 0 1px var(--border);
-  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
-}
-.scope:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-.scope[aria-pressed="true"] {
-  color: var(--accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
-}
+.history-tools { display: flex; gap: 6px; margin-bottom: var(--space-sm); }
+.history-tools select { flex: 1; min-width: 0; color: var(--text); background: var(--hover); border: none; border-radius: var(--radius-sm); font: inherit; padding: 4px; }
 /* Date groups and folders inside Chats: quieter than the section names. */
 .label {
   padding: 0 var(--space-sm-md) var(--space-xs-sm);
@@ -1011,7 +1002,7 @@ function resizeByKey(event: KeyboardEvent) {
   display: grid;
   place-items: center;
   width: 24px;
-  height: 24px;
+  height: 28px;
   border-radius: 6px;
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -1024,16 +1015,14 @@ function resizeByKey(event: KeyboardEvent) {
   flex: none;
   gap: var(--space-xs);
   width: auto;
-  padding: 0 7px;
-  border: 1px solid var(--border);
-  background: var(--hover);
-  color: var(--text);
-  font: 500 var(--text-xs) / 1 var(--font-label);
+  padding: 0 var(--space-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 var(--text-xs) / 1 var(--font-label);
   white-space: nowrap;
 }
 .head-act.new-chat:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--active);
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
 }
 .list .label {
   padding-top: var(--space-xs);
@@ -1043,10 +1032,10 @@ function resizeByKey(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   flex: none;
-  gap: 1px;
+  gap: 3px;
   padding-top: var(--group-gap, 0px);
 }
-.session-group + .session-group { --group-gap: 12px; }
+.session-group + .session-group { --group-gap: var(--space-sm); }
 .session-group[data-quiet] + .session-group[data-quiet] { --group-gap: 0px; }
 .folder-header { display: flex; align-items: center; gap: var(--space-xs); padding: 0 var(--space-xs); user-select: none; }
 .drop-folder::after,
@@ -1107,7 +1096,7 @@ function resizeByKey(event: KeyboardEvent) {
 .folder-activity > span { display: inline-flex; align-items: center; gap: var(--space-xs); }
 .folder-toggle:not(:disabled):hover, .folder-toggle:focus-visible { background: var(--hover); color: var(--text); }
 .folder-toggle svg { flex: none; }
-.folder-header .row-btn { opacity: 1; position: static; pointer-events: auto; transform: none; flex: none; }
+.folder-header .row-btn { opacity: 1; pointer-events: auto; }
 .session.filed { margin-left: var(--space-md); }
 .rename {
   flex: 1;
@@ -1141,7 +1130,7 @@ function resizeByKey(event: KeyboardEvent) {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 3px;
 }
 /* More sessions below fade out instead of being cut mid-row. The strip is also the list's end
    space, so at the end of the list it covers nothing. */
@@ -1165,8 +1154,8 @@ function resizeByKey(event: KeyboardEvent) {
   align-items: center;
   gap: var(--space-sm-md);
   flex: none;
-  height: 40px;
-  padding: 0 var(--space-sm-md);
+  min-height: 38px;
+  padding: 7px var(--space-sm-md);
   border-radius: var(--radius-md);
   font-size: var(--text-ui);
   color: var(--text-muted);
@@ -1176,13 +1165,14 @@ function resizeByKey(event: KeyboardEvent) {
     color var(--dur-fast) var(--ease);
 }
 .session:not(.editing) { user-select: none; }
+.list .session:not(.editing) { gap: var(--space-xs-sm); padding-right: var(--space-xs); }
 .collab-session:disabled { opacity: .5; }
 /* A session at work or waiting gets a second line saying which, so the list reads as a board. */
 .session.busy {
-  height: 50px;
+  min-height: 50px;
 }
 .chat-ico { flex: none; color: var(--text-faint); }
-.session .name { font-size: inherit; }
+.session .name { font-size: inherit; gap: 3px; color: inherit; }
 .session:hover .chat-ico { color: var(--text-muted); }
 .session.selected .chat-ico { color: var(--accent); }
 .session .name {
@@ -1191,26 +1181,30 @@ function resizeByKey(event: KeyboardEvent) {
   flex-direction: column;
   min-width: 0;
 }
-/* A long title takes a second line inside the same row height. A row at work keeps its title
-   to one line: its second line says what the chat is doing. */
-.session:not(.busy) .name > .truncate {
+/* Let long names wrap even when activity adds a separate status line. */
+.chat-title {
+  overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
   white-space: normal;
   overflow-wrap: anywhere;
-  line-height: 1.25;
+  line-height: 1.35;
 }
 .session .doing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs-sm);
   font-size: var(--text-xs);
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
+.session .doing:empty { display: none; }
 .session.waiting .doing {
   color: var(--warning);
 }
-.session:hover,
-.session:focus-visible {
+.session:where(:not(:disabled)):hover,
+.session:focus-within {
   background: var(--hover);
   color: var(--text);
 }
@@ -1218,15 +1212,19 @@ function resizeByKey(event: KeyboardEvent) {
   outline-offset: -2px;
 }
 .session.selected {
-  background: var(--active);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
 }
+.session.selected:not(.picked, :disabled):is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--accent) 19%, transparent);
+}
+.session.selected .chat-title { font-weight: 600; }
 .session.selected:not(.picked, .opening)::before {
   content: "";
   position: absolute;
   left: 0;
-  width: 2px;
-  height: 50%;
+  width: 3px;
+  height: 62%;
   border-radius: 2px;
   background: var(--accent);
   animation: select-row var(--dur-base) var(--ease);
@@ -1285,21 +1283,18 @@ function resizeByKey(event: KeyboardEvent) {
 }
 /* Push the bottom sections to the foot when the chat list leaves room. */
 .rail-spacer { flex: 1 1 0; min-height: 8px; }
-/* Companion, Chats and the Identities/Types tray read as three separate blocks: Companion and
-   the tray sit on raised panels, and Chats owns the open space between them. */
-.collab-row { margin-bottom: var(--space-md-lg); }
+.collab-row { margin-bottom: var(--space-sm); }
 .collab-switch { flex: none; }
 .collab-switch[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .collab-session {
   flex: 1;
   min-width: 0;
   text-align: left;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  background: color-mix(in srgb, var(--surface) 35%, transparent);
   color: var(--text);
 }
 .collab-session.busy { height: auto; min-height: 50px; padding-block: 7px; }
-.collab-session.busy .doing { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--accent); font-weight: 500; }
+.collab-session.busy .doing { flex-wrap: wrap; gap: 2px 8px; color: var(--accent); font-weight: 500; }
 .collab-session.busy .doing > span { white-space: nowrap; }
 .rail-tray {
   flex: none;
@@ -1308,9 +1303,7 @@ function resizeByKey(event: KeyboardEvent) {
   gap: var(--space-xs);
   min-height: 0;
   padding: var(--space-sm) 0 var(--space-xs-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  border-top: 1px solid var(--border);
 }
 .tray-rule {
   flex: none;
@@ -1346,36 +1339,25 @@ function resizeByKey(event: KeyboardEvent) {
 .activity.waiting {
   background: var(--warning);
 }
-/* The "…" button floats over the end of the row instead of taking room from it, so hovering a
-   row never re-truncates its title; the title fades out under the button instead. */
+/* Keep an action gutter instead of masking titles and status when the menu appears. */
 .row-btn {
-  position: absolute;
-  top: 50%;
-  right: 5px;
+  flex: none;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-sm);
-  color: var(--text-faint);
+  color: var(--text-muted);
   opacity: 0;
   pointer-events: none;
-  transform: translateY(-50%);
   transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.session:hover .row-btn,
-.session:focus-within .row-btn {
+.session:is(:hover, :focus-within) .row-btn {
   opacity: 1;
   pointer-events: auto;
 }
-.session:hover .truncate,
-.session:focus-within .truncate {
-  -webkit-mask-image: linear-gradient(to left, transparent 0, transparent 22px, #000 40px);
-  mask-image: linear-gradient(to left, transparent 0, transparent 22px, #000 40px);
-}
-/* Status marks sit where the button appears; the button replaces them while it shows. */
-.session:is(:hover, :focus-within) :is(small, .activity, .jump-hint) {
-  visibility: hidden;
+@media (hover: none) {
+  .session .row-btn { opacity: 1; pointer-events: auto; }
 }
 .row-btn:hover {
   background: var(--hover);
@@ -1394,7 +1376,7 @@ function resizeByKey(event: KeyboardEvent) {
   gap: 9px;
   width: 100%;
   padding: 9px 12px;
-  border: 1.5px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
   text-align: left;
   color: var(--text-muted);
@@ -1402,11 +1384,6 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .project-btn:hover {
   background: var(--hover);
-}
-.project-version {
-  flex: none;
-  font-size: var(--text-xs);
-  white-space: nowrap;
 }
 /* The menu opens above the button: point there, and back down while it is open. */
 .project-chevron {

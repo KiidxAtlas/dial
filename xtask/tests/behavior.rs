@@ -1,6 +1,19 @@
 use std::{fs, process::Command};
 
 #[test]
+fn logic_requires_a_known_section_instead_of_passing_without_tests() {
+    for args in [vec!["--only"], vec!["--only", "rs"]] {
+        let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg("test-logic")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--only"));
+    }
+}
+
+#[test]
 fn cargo_runner_keeps_library_filters_and_environment_separate() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -34,9 +47,10 @@ fn cargo_runner_keeps_library_filters_and_environment_separate() {
         .unwrap();
     }
     let path = root.join("fixture contract.txt");
+    fs::write(root.join("shared-cli.txt"), "test-lib first first\n").unwrap();
     fs::write(
         &path,
-        "test-lib first first\ntest-lib second second\nskip _excluded\n",
+        "shared cli\ntest-lib second second\nskip _excluded\n",
     )
     .unwrap();
     let results = root.join("results");

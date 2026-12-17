@@ -239,10 +239,7 @@ impl Pool {
                         {
                             return None;
                         }
-                        (
-                            format!("{:x}", Sha256::digest(witness.0.as_bytes())),
-                            Some(witness),
-                        )
+                        (dial_core::sha256_hex(witness.0.as_bytes()), Some(witness))
                     };
                     (fingerprint(&worker_source, &worker_scope).as_deref()
                         == Some(captured.as_str()))
@@ -334,7 +331,7 @@ impl Drop for Pool {
 fn key(owner: &str, args: &Value) -> Option<String> {
     // Arguments that cannot serialize have no exact identity, so they are never prepared or reused.
     let bytes = serde_json::to_vec(&(owner, args)).ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
+    Some(dial_core::sha256_hex(bytes))
 }
 fn single_source(workspace: &Workspace, args: &Value) -> Option<PathBuf> {
     let input = args.get("path")?.as_str()?;
@@ -431,7 +428,7 @@ fn fingerprint(path: &Path, scope: &Scope) -> Option<String> {
         }
         digest.update(&buffer[..count]);
     }
-    Some(format!("{:x}", digest.finalize()))
+    Some(dial_core::hex(&digest.finalize()))
 }
 
 #[cfg(test)]

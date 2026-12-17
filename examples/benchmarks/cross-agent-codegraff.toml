@@ -1,0 +1,10 @@
+# Opt-in installed comparison with CodeGraff (graff). No isolation is implied.
+# Source contract: justrach/codegraff @ 409da3fda76e512ac99a5c79724f23680478fcda.
+# Use a pinned binary and a trusted disposable fixture. Thinking is installed/default.
+[[agents]]
+name = "codegraff"
+version = ["graff", "--version"]
+output = "codegraff-json"
+first = ["graff", "--model", "anthropic/{model}", "--json", "--no-resume", "--print", "{prompt}"]
+follow_up = ["graff", "--model", "anthropic/{model}", "--json", "--continue", "--print", "{prompt}"]
+delegated_usage = "included"

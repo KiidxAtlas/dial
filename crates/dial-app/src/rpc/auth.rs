@@ -12,9 +12,8 @@ use super::{Sender, coded};
 use crate::config::types::Config;
 use crate::llm::oauth::{self, Interaction};
 use crate::llm::{
-    anthropic_oauth,
+    auth_service::{self, Logout, Target},
     catalog::{self, KeyEndpoint, configured_key_endpoints},
-    chatgpt,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use dial_protocol::ErrorCode;
@@ -268,8 +267,8 @@ pub(super) fn start_login(
     params: &Value,
 ) -> Result<()> {
     let provider = params["provider"].as_str().context("provider required")?;
-    let user_dir = user_dir.to_owned();
     if provider.starts_with("api-key:") {
+        let user_dir = user_dir.to_owned();
         let p = key_endpoint(provider, configured)?;
         let provider = provider.to_owned();
         return spawn_flow(state, out, id, provider.clone(), move |ui, cancel| {
@@ -279,24 +278,11 @@ pub(super) fn start_login(
             Ok(json!({"provider":provider,"message":"API key saved"}))
         });
     }
-    if matches!(provider, "anthropic" | "openai") {
-        let dir = crate::config::paths::subscription_auth_dir(&user_dir)?;
-        let provider = provider.to_owned();
-        return spawn_flow(state, out, id, provider.clone(), move |ui, cancel| {
-            let login = oauth::Login { ui, cancel };
-            let message = if provider == "anthropic" {
-                anthropic_oauth::login(&dir, &login)?
-            } else {
-                chatgpt::login(&dir, None, &login)?
-            };
-            Ok(json!({"provider":provider,"message":message}))
-        });
-    }
-    let flow = oauth::flow(provider)
-        .with_context(|| format!("unknown provider {provider:?}; call auth_providers"))?;
-    spawn_flow(state, out, id, flow.id.to_owned(), move |ui, cancel| {
-        oauth::login(&user_dir, flow.id, ui, cancel)
-            .map(|message| json!({"provider": flow.id, "message": message}))
+    let target = rpc_target(provider)?;
+    let store = target.bind(user_dir)?;
+    spawn_flow(state, out, id, target.id().to_owned(), move |ui, cancel| {
+        let message = store.login(None, oauth::Login { ui, cancel })?;
+        Ok(json!({"provider":target.id(),"message":message}))
     })
 }
 
@@ -446,51 +432,41 @@ pub(super) fn remove_api_key(
     Ok(json!({"provider": provider}))
 }
 
-/// `logout`: removes the stored grant. A sign-in running for the same provider is cancelled.
+fn rpc_target(provider: &str) -> Result<Target> {
+    Target::canonical(provider)
+        .with_context(|| format!("unknown provider {provider:?}; call auth_providers"))
+}
+
+/// Cancel matching OAuth jobs; subscription logout requires an idle sign-in worker.
 pub(super) fn logout(state: &AuthState, user_dir: &Path, params: &Value) -> Result<Value> {
     let provider = params["provider"].as_str().context("provider required")?;
-    if matches!(provider, "anthropic" | "openai") {
+    let target = rpc_target(provider)?;
+    if let Target::OAuth(id) = target {
+        if let Some(job) = locked(&state.job).as_ref().filter(|job| job.provider == id) {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
+    } else {
         ensure!(
             locked(&state.job).is_none(),
             "finish or cancel sign-in before signing out"
         );
-        let dir = crate::config::paths::subscription_auth_dir(user_dir)?;
-        let message = if provider == "anthropic" {
-            anthropic_oauth::sign_out(&dir)?
-        } else {
-            let account = chatgpt::resolve_account(&dir, None)?;
-            chatgpt::sign_out(&dir, &account, Arc::new(AtomicBool::new(false)))?
-        };
-        return Ok(json!({"provider":provider,"message":message}));
     }
-    let flow = oauth::flow(provider)
-        .with_context(|| format!("unknown provider {provider:?}; call auth_providers"))?;
-    if let Some(job) = locked(&state.job)
-        .as_ref()
-        .filter(|job| job.provider == flow.id)
-    {
-        job.cancel.store(true, Ordering::SeqCst);
-    }
-    let message = oauth::sign_out(user_dir, flow.id)?;
-    Ok(json!({"provider": flow.id, "message": message}))
+    let scope = if target == Target::OpenAi {
+        Logout::ActiveChatGpt
+    } else {
+        Logout::AllLocal
+    };
+    let message = target.bind(user_dir)?.logout(scope)?;
+    Ok(json!({"provider":provider,"message":message}))
 }
 
 /// `auth_providers`: sign-in providers with their signed-in state, catalog key providers, and
 /// (given the saved configuration) the custom endpoints that take a key.
 pub(super) fn providers(user_dir: &Path, config: Option<&Config>) -> Value {
-    let dir = crate::config::paths::subscription_auth_dir(user_dir).ok();
-    let mut providers = vec![
-        json!({"provider":"anthropic","name":"Claude subscription","signed_in":dir.as_ref().is_some_and(|d| anthropic_oauth::signed_in(d)),"needs_terminal":false}),
-        json!({"provider":"openai","name":"ChatGPT subscription","signed_in":dir.as_ref().is_some_and(|d| chatgpt::resolve_account(d, None).is_ok()),"needs_terminal":false}),
-    ];
-    providers.extend(oauth::flows().map(|flow| {
-        json!({
-            "provider": flow.id,
-            "name": flow.name,
-            "signed_in": oauth::signed_in(user_dir, flow.id),
-            "needs_terminal": flow.needs_terminal,
-        })
-    }));
+    // Unlike the interactive listing, this response does not include account identities.
+    let providers: Vec<_> = auth_service::list_providers(user_dir).into_iter().map(|row| {
+        json!({"provider":row.provider,"name":row.name,"signed_in":row.signed_in,"needs_terminal":row.needs_terminal})
+    }).collect();
     let saved = catalog::stored_credential_urls(user_dir);
     let key_providers: Vec<_> = catalog::key_providers()
         .map(|p| {
@@ -513,8 +489,8 @@ pub(super) fn providers(user_dir: &Path, config: Option<&Config>) -> Value {
     json!({ "providers": providers, "key_providers": key_providers, "endpoint_keys": endpoint_keys })
 }
 
-/// `auth_accounts`: list, select, or remove stored OAuth accounts for a provider.
-pub(super) fn accounts(user_dir: &Path, params: &Value) -> Result<Value> {
+/// `auth_accounts`: list, select, or remove stored OAuth and ChatGPT accounts.
+pub(super) fn accounts(state: &AuthState, user_dir: &Path, params: &Value) -> Result<Value> {
     let provider = params["provider"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -525,23 +501,32 @@ pub(super) fn accounts(user_dir: &Path, params: &Value) -> Result<Value> {
             )
         })?;
     let action = params["action"].as_str().unwrap_or("list");
+    let failed = |error: anyhow::Error| coded(ErrorCode::Failed, format!("{error:#}"));
+    let target = rpc_target(provider).map_err(failed)?;
+    let store = target.bind(user_dir).map_err(failed)?;
     match action {
         "list" => {}
-        "select" => {
+        "select" | "remove" => {
             let key = params["key"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| coded(ErrorCode::InvalidParams, "select requires params.key"))?;
-            oauth::select_account(user_dir, provider, key)
-                .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
-        }
-        "remove" => {
-            let key = params["key"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| coded(ErrorCode::InvalidParams, "remove requires params.key"))?;
-            oauth::sign_out_account(user_dir, provider, key)
-                .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+                .ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        format!("{action} requires params.key"),
+                    )
+                })?;
+            if target == Target::OpenAi && locked(&state.job).is_some() {
+                return Err(coded(
+                    ErrorCode::Failed,
+                    "finish or cancel sign-in before changing ChatGPT accounts",
+                ));
+            }
+            if action == "select" {
+                store.select(key).map_err(failed)?;
+            } else {
+                store.logout(Logout::Account(key)).map_err(failed)?;
+            }
         }
         other => {
             return Err(coded(
@@ -550,18 +535,7 @@ pub(super) fn accounts(user_dir: &Path, params: &Value) -> Result<Value> {
             ));
         }
     }
-    let accounts: Vec<Value> = oauth::list_accounts(user_dir, provider)
-        .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?
-        .into_iter()
-        .map(|account| {
-            json!({
-                "key": account.key,
-                "label": account.label,
-                "active": account.active,
-                "cooling": account.cooling,
-            })
-        })
-        .collect();
+    let accounts = store.accounts().map_err(failed)?;
     Ok(json!({ "provider": provider, "accounts": accounts }))
 }
 

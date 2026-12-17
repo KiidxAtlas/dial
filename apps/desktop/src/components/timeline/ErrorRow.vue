@@ -12,7 +12,7 @@ import FindText from "../FindText.vue";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{
-  snap: OpenSnapshot;
+  snapshot: () => OpenSnapshot;
   entry: Extract<Entry, { kind: "error" }>;
   /** The find occurrence in this row, if the current one is here. */
   match?: TextMatch;
@@ -22,7 +22,7 @@ const props = defineProps<{
 
 /** Classify local-model error text so error cards offer concrete next steps. */
 function localErrorKind(message: string): "context" | "server" | null {
-  if (!props.snap.model?.local) return null;
+  if (!props.snapshot().model?.local) return null;
   const lower = message.toLowerCase();
   if (/context|too large|token limit|n_ctx|exceed/.test(lower)) return "context";
   if (/out of memory|oom|exited|refused|could not start|not running|broken pipe|connection reset|model server/.test(lower)) return "server";
@@ -30,10 +30,10 @@ function localErrorKind(message: string): "context" | "server" | null {
 }
 const restartingModel = ref(false);
 async function restartLocalModel() {
-  if (restartingModel.value || props.snap.turnRunning) return;
+  if (restartingModel.value || props.snapshot().turnRunning) return;
   restartingModel.value = true;
   try {
-    await engineCall("restart_model", {}, props.snap.workspace.root);
+    await engineCall("restart_model", {}, props.snapshot().workspace.root);
     showToast("Local model unloaded. It will reload cleanly on the next turn.");
   } catch (error) {
     showToast(String(error));
@@ -52,16 +52,16 @@ function openLocalContextSettings() {
     <div class="error-body">
       <span><strong>Error:</strong> <FindText v-if="match" :text="entry.message" :match="match" /><template v-else>{{ entry.message }}</template></span>
       <div v-if="last && localErrorKind(entry.message)" class="error-actions">
-        <button v-if="localErrorKind(entry.message) === 'context' && canCompact(snap)" class="btn btn-secondary" @click="engine.compact(snap)">Compact</button>
+        <button v-if="localErrorKind(entry.message) === 'context' && canCompact(snapshot())" class="btn btn-secondary" @click="engine.compact(snapshot())">Compact</button>
         <button v-if="localErrorKind(entry.message) === 'context'" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
-        <button v-if="localErrorKind(entry.message) === 'server' && snap.model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snap.turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
+        <button v-if="localErrorKind(entry.message) === 'server' && snapshot().model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snapshot().turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
         <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Switch model</button>
       </div>
     </div>
     <button class="act copy-error" title="Copy error" aria-label="Copy error" @click="copyText(entry.message, 'Error copied')">
       <Icon name="copy" :size="14" />
     </button>
-    <button v-if="last" class="btn btn-secondary retry" @click="engine.retryTurn(snap)">
+    <button v-if="last" class="btn btn-secondary retry" @click="engine.retryTurn(snapshot())">
       <Icon name="refresh" :size="13" /> Retry
     </button>
   </div>

@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use dial::benchmark::{
     AgentFailure, BenchmarkCase, ChildEvent, InflightProgress, PostCheckEnd, PostCheckTiming,
-    RunMetrics, ToolTrace, WorkerExecution, failure_detail, response_sha256,
+    RunMetrics, ToolTrace, WorkerCollaboration, WorkerExecution, failure_detail, response_sha256,
 };
 use dial_client::{Client, Message, RequestId};
 use serde_json::{Value, json};
@@ -482,6 +482,7 @@ fn read_worker_execution(state: &Value) -> Option<WorkerExecution> {
         tool_starts: Some(0),
         model_steps: Some(0),
         elapsed_ms: Some(0),
+        collaboration: None,
     };
     for node in nodes.iter().filter(|node| node["kind"] == "worker") {
         execution.workers += 1;
@@ -496,6 +497,21 @@ fn read_worker_execution(state: &Value) -> Option<WorkerExecution> {
             &mut execution.elapsed_ms,
             terminal.then(|| data["elapsed_ms"].as_u64()).flatten(),
         );
+        let counters = &data["collaboration"];
+        if terminal && counters.is_object() {
+            let total = execution
+                .collaboration
+                .get_or_insert_with(WorkerCollaboration::default);
+            let field = |name: &str| counters[name].as_u64().unwrap_or(0);
+            total.workers += 1;
+            total.checks_run += field("checks_run");
+            total.checks_reused += field("checks_reused");
+            total.duplicate_checks += field("duplicate_checks");
+            total.claim_overlaps += field("claim_overlaps");
+            total.posts += field("posts");
+            total.relayed += field("relayed");
+            total.input_wait_ms += data["input_wait_ms"].as_u64().unwrap_or(0);
+        }
     }
     Some(execution)
 }

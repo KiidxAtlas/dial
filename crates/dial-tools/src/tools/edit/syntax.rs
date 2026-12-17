@@ -430,7 +430,7 @@ fn is_container_kind(kind: &str) -> bool {
 }
 
 /// One enclosing construct: its grammar node kind and the trimmed text of the row it opens on.
-pub(crate) type Enclosing = (String, String);
+pub(crate) use dial_hashline::recovery::Enclosing;
 
 /// For each requested 1-based line, the constructs enclosing it, innermost first. Identity is the
 /// node kind plus its opening row's text rather than any position, so an identical block elsewhere

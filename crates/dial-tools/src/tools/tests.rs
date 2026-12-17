@@ -38,6 +38,7 @@ fn paths_cannot_escape_workspace() {
     symlink(outside.path().join("canary"), dir.path().join("file_link")).unwrap();
     symlink(outside.path(), dir.path().join("dir_link")).unwrap();
     symlink(dir.path().join("nowhere"), dir.path().join("dangling")).unwrap();
+    symlink(outside.path().join("missing"), dir.path().join("escape")).unwrap();
     fs::create_dir(dir.path().join("sub")).unwrap();
     symlink(
         dir.path().join("inside.txt"),
@@ -54,8 +55,11 @@ fn paths_cannot_escape_workspace() {
         "dir_link/canary".to_string(),
         "dir_link/new.txt".to_string(),
         "dangling".to_string(),
+        "escape".to_string(),
+        "escape/child".to_string(),
     ];
     for path in &escapes {
+        assert!(ws.resolve(path).is_err(), "resolved {path}");
         let read = run(&ws, "read", json!({"path": path}));
         assert!(
             read.is_error && !read.text.contains("secret"),
@@ -73,6 +77,7 @@ fn paths_cannot_escape_workspace() {
     }
     assert_eq!(fs::read_to_string(&canary).unwrap(), "secret");
     assert!(!outside.path().join("new.txt").exists());
+    assert!(!outside.path().join("missing").exists());
     assert!(!dir.path().join("nowhere").exists());
 
     // Symlinks that stay inside the workspace are fine.

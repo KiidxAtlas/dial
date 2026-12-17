@@ -1,0 +1,18 @@
+[package]
+name = "dial-redact"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Find and redact credentials (vendor API tokens, PEM keys, bearer tokens, URL passwords, secret environment values) in text and JSON without false positives on ordinary identifiers"
+repository = "https://github.com/KiidxAtlas/dial"
+readme = "README.md"
+keywords = ["redact", "secrets", "credentials", "security", "logging"]
+categories = ["text-processing", "development-tools"]
+
+# Standalone and published: depends on no other Dial crate.
+[dependencies]
+regex.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

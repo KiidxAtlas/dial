@@ -195,11 +195,11 @@ pub(super) fn recorded_match(route: &Route, arguments: &Value) -> bool {
 pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.owner, route.action) {
         ("plan", "todo", "create") => Some(
-            r#"Plan long work once ({"action":"create","tasks":[{"content":"..."}]}). Replanning keeps completed and linked steps. Empty tasks resets; only if requested."#,
+            r#"Plan long work once ({"action":"create","tasks":[{"content":"..."}]}). depends_on: 1-based prerequisites within tasks; [] independent, omit for sequential. Keeps completed and linked steps. Empty resets only if requested."#,
         ),
         ("plan", "todo", "view") => Some("Inspect the current plan. Do not pass op."),
         ("plan", "todo", "update") => Some(
-            "Pass op. done closes the active step and starts the next. To record a late dependency before acting, use record_finding with the completed step's 1-based index, finding, evidence, and tasks:[{content: next action}]. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
+            "Pass op. done closes active and starts next ready. Append uses global depends_on numbers. Before acting on late dependencies: record_finding with completed index (1-based), finding, evidence, tasks:[{content: next action}]. Pair updates with work. Final replies never close steps. state_* retains deliverables.",
         ),
         ("plan", "context_notes", "notes_read") => Some("Read the persistent context notebook."),
         ("plan", "context_notes", "notes_write") => {
@@ -232,7 +232,10 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
         }
         "create" => {
             if let Some(props) = parameters["properties"].as_object_mut() {
-                props.retain(|key, _| matches!(key.as_str(), "tasks" | "expected_revision"));
+                props.retain(|key, _| matches!(key.as_str(), "tasks" | "expected_revision" | "op"));
+                if let Some(op) = props.get_mut("op") {
+                    *op = json!({"type": "string", "enum": ["set"], "description": "Optional redundant op selector (always 'set' for plan.create)."});
+                }
             }
             parameters["required"] = json!(["tasks"]);
         }

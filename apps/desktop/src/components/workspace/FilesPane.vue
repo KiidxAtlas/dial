@@ -7,6 +7,7 @@ import { ask } from "../../confirmation";
 import { files as fileActions, showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { useFileTreeSearch } from "../../fileTreeSearch";
 import { openMenu, ui, type MenuItem } from "../../ui";
+import { copyText } from "../../sessionActions";
 import { addToPrompt, canGoBackFromFile, goBackFromFile, mention, projectPref, setProjectPref, showDiff, showFile, showPanel, workspaceDrafts } from "../../workspace";
 import { paneError, paneErrorText, type PaneError } from "../../paneErrors";
 import { joinPath } from "../../paths";
@@ -23,17 +24,23 @@ const children = reactive(new Map<string, GitDirEntry[]>());
 const expanded = reactive(new Set<string>());
 const loading = reactive(new Map<string, number>());
 let request = 0, fileRequest = 0, statusRequest = 0;
-const { filter, query, paths, status, refreshSearch } = useFileTreeSearch(workspaceFiles.search);
+const contentMode = ref(false);
+const { filter, query, paths, status, refreshSearch } = useFileTreeSearch(workspaceFiles.search, () => !contentMode.value);
 const file = ref<FileView | null>(null);
 const fileError = ref<PaneError | null>(null);
 const editing = ref(false);
-const draft = ref("");
-const saving = ref(false);
-const dirty = computed(() => {
-  if (!editing.value || !file.value) return false;
-  const saved = workspaceDrafts.get(props.snap.workspace.root, file.value.path);
-  const baseline = saved ? saved.baseText : file.value.text;
-  return baseline !== null && draft.value !== baseline;
+const saving = computed(() => !!file.value && workspaceDrafts.isSaving(props.snap.workspace.root, file.value.path));
+const dirty = computed(() => editing.value && !!file.value && workspaceDrafts.isDirty(props.snap.workspace.root, file.value.path));
+const draft = computed({
+  get() {
+    const view = file.value;
+    return view ? workspaceDrafts.get(props.snap.workspace.root, view.path)?.text ?? view.text ?? "" : "";
+  },
+  set(text: string) {
+    const view = file.value;
+    if (!editing.value || !view || view.text === null) return;
+    workspaceDrafts.update(props.snap.workspace.root, view.path, text, view.text, view.sha256);
+  },
 });
 const canEdit = computed(() => !!file.value && file.value.text !== null && !file.value.truncated);
 const reader = computed(() => !!ui.fileLines || canGoBackFromFile());
@@ -54,7 +61,6 @@ const marker = computed(() => gitMarkers(gitFiles.value));
 const treeWidth = ref(Number(stored(WIDTH_KEY)) || 220);
 
 /** Search file contents instead of paths. */
-const contentMode = ref(false);
 const GREP_LIMIT = 200;
 const hits = ref<GrepMatch[]>([]);
 const hitStatus = ref("");
@@ -70,8 +76,12 @@ watch([query, contentMode, grepRevision, () => props.snap.workspace.root], ([q, 
     try {
       const found = await workspaceGitApi.grep(q, root, GREP_LIMIT);
       if (!current) return;
-      hits.value = found;
-      hitStatus.value = found.length ? "" : "No file contains that text";
+      hits.value = found.matches;
+      hitStatus.value = [
+        found.partial && "Only part of the project could be searched.",
+        found.truncated && "Some matches were omitted. Type more to narrow the search.",
+        !found.matches.length && (found.partial ? "No matches in the files searched." : "No file contains that text"),
+      ].filter(Boolean).join(" ");
     } catch (error) {
       if (current) hitStatus.value = `Search failed: ${paneErrorText(error)}`;
     }
@@ -172,17 +182,14 @@ async function openFile(path: string) {
   }
   fileError.value = null;
   try {
+    if (workspaceDrafts.isSaving(root, path)) {
+      await workspaceDrafts.pendingSave(root, path);
+      if (!current()) return;
+    }
     const result = await workspaceFiles.read(path, root);
     if (current() && !(editing.value && file.value?.path === path)) {
       file.value = result;
-      const saved = workspaceDrafts.get(root, path);
-      if (saved && result.text !== null) {
-        draft.value = saved.text;
-        editing.value = true;
-      } else if (result.text !== null) {
-        draft.value = result.text;
-        editing.value = false;
-      }
+      editing.value = result.text !== null && workspaceDrafts.has(root, path);
     }
   } catch (error) {
     if (!current()) return;
@@ -194,16 +201,15 @@ async function openFile(path: string) {
 
 function startEdit() {
   if (!file.value || file.value.text === null || file.value.truncated) return;
-  const saved = workspaceDrafts.get(props.snap.workspace.root, file.value.path);
-  draft.value = saved ? saved.text : file.value.text;
   editing.value = true;
 }
 
 async function cancelEdit() {
-  if (!(await confirmDiscardChanges())) return;
-  if (file.value) workspaceDrafts.clear(props.snap.workspace.root, file.value.path);
+  const view = file.value, root = props.snap.workspace.root;
+  if (!view || saving.value || !(await confirmDiscardChanges())) return;
+  if (file.value !== view || props.snap.workspace.root !== root || saving.value) return;
+  workspaceDrafts.clear(root, view.path);
   editing.value = false;
-  if (file.value?.text !== null && file.value?.text !== undefined) draft.value = file.value.text;
 }
 
 function closeFile() {
@@ -214,36 +220,20 @@ function closeFile() {
 async function saveEdit() {
   if (!file.value || !editing.value || saving.value) return;
   const path = file.value.path, root = props.snap.workspace.root;
-  const saved = workspaceDrafts.get(root, path);
-  const expectedSha = saved?.baseSha256 ?? file.value.sha256;
-  saving.value = true;
   try {
-    const updated = await workspaceGitApi.write(path, draft.value, root, expectedSha);
-    workspaceDrafts.clear(root, path);
-    if (props.snap.workspace.root === root && ui.filePath === path) {
+    const updated = await workspaceDrafts.save(root, path, snapshot =>
+      workspaceGitApi.write(path, snapshot.text, root, snapshot.baseSha256));
+    if (props.snap.workspace.root === root && ui.filePath === path && file.value?.path === path) {
       file.value = updated;
-      draft.value = updated.text ?? draft.value;
-      editing.value = false;
+      editing.value = workspaceDrafts.has(root, path);
     }
     showToast(`Saved ${path}`);
     void loadStatus();
   } catch (error) {
     showToast(paneErrorText(error));
-  } finally {
-    saving.value = false;
   }
 }
 
-watch(draft, (text) => {
-  if (!editing.value || !file.value || file.value.text === null) return;
-  workspaceDrafts.update(
-    props.snap.workspace.root,
-    file.value.path,
-    text,
-    file.value.text,
-    file.value.sha256,
-  );
-});
 function onEditorKeydown(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
@@ -269,11 +259,12 @@ async function refresh() {
 }
 /** Search rows show ranked project-relative paths; browsing keeps the expanded tree intact. */
 const rows = computed(() => {
-  const out: { entry: GitDirEntry; depth: number }[] = [];
-  if (query.value) return contentMode.value ? [] : paths.value.map(path => ({ entry: { path, name: path, dir: false } as GitDirEntry, depth: 0 }));
+  const row = (entry: GitDirEntry, depth: number) => ({ entry, depth, change: marker.value(entry.path, entry.dir) });
+  const out: ReturnType<typeof row>[] = [];
+  if (query.value) return contentMode.value ? [] : paths.value.map(path => row({ path, name: path, dir: false } as GitDirEntry, 0));
   const walk = (path: string, depth: number) => {
     for (const entry of children.get(path) ?? []) {
-      out.push({ entry, depth });
+      out.push(row(entry, depth));
       // A folder may have become a link since its children were loaded. Never walk back up.
       if (entry.dir && expanded.has(entry.path) && entry.path && (!path || entry.path.startsWith(`${path}/`))) walk(entry.path, depth + 1);
     }
@@ -301,7 +292,6 @@ async function createWorkspaceFile(rawPath: string) {
     await refresh();
     ui.filePath = created.path;
     file.value = created;
-    draft.value = created.text ?? "";
     editing.value = true;
     showToast(`Created ${created.path}`);
   } catch (error) {
@@ -350,25 +340,17 @@ async function deleteEntry(entryPath: string, isDir: boolean) {
   }
 }
 
-function newFileMenu(event: MouseEvent, dir = "") {
-  const prefix = dir ? `${dir}/` : "";
-  openMenu(
-    event,
-    [
-      {
-        label: dir ? `New file in ${dir}` : "New file",
-        icon: "plus",
-        prompt: {
-          label: "File path",
-          placeholder: `${prefix}example.ts`,
-          maxLength: 240,
-          confirm: "Create",
-          submit: (value) => void createWorkspaceFile(value),
-        },
-      },
-    ],
-    event.currentTarget as HTMLElement,
-  );
+function newFileMenu(event: MouseEvent) {
+  openMenu(event, [{
+    label: "New file",
+    prompt: {
+      label: "File path",
+      placeholder: "example.ts",
+      maxLength: 240,
+      confirm: "Create",
+      submit: createWorkspaceFile,
+    },
+  }], event.currentTarget as HTMLElement, "New file");
 }
 
 function menu(event: MouseEvent, entry: GitDirEntry) {
@@ -403,7 +385,7 @@ function menu(event: MouseEvent, entry: GitDirEntry) {
     {
       label: "Copy path",
       icon: "copy",
-      run: () => navigator.clipboard.writeText(entry.path).catch(() => showToast("Could not copy to the clipboard")),
+      run: () => copyText(entry.path, "Path copied"),
     },
     { label: "Show in file manager", icon: "folder", run: () => fileActions.reveal(absolute(entry.path)) },
     { divider: true },
@@ -455,8 +437,12 @@ watch(
 // Each settled tool result advances its paths' revisions, including repeat edits.
 watch(() => props.snap.changes, (changes, previous) => {
   const old = new Map(previous.map(c => [c.path, c]));
-  const affected = [...changes.filter(c => old.get(c.path)?.revision !== c.revision),
-    ...previous.filter(c => !changes.some(next => next.path === c.path))];
+  const affected = changes.filter(change => {
+    const prior = old.get(change.path);
+    old.delete(change.path);
+    return !prior || prior.revision !== change.revision;
+  });
+  for (const removed of old.values()) affected.push(removed);
   const folders = new Set<string>();
   for (const c of affected) {
     const path = (c.dir + c.name).replaceAll('\\', '/');
@@ -522,32 +508,43 @@ onMounted(() => {
             <span class="mono truncate hit-where">{{ hit.path }}:{{ hit.line }}</span>
             <span class="mono truncate hit-text">{{ hit.text }}</span>
           </button>
-          <div v-if="hits.length >= GREP_LIMIT" class="faint pad">Showing the first {{ GREP_LIMIT }} matches; type more to narrow them.</div>
         </template>
         <div v-else-if="query && status" class="faint pad" role="status">{{ status }}</div>
         <div v-else-if="!query && loading.has('') && !rows.length" class="faint pad">Loading…</div>
-        <button
-          v-for="{ entry, depth } in rows"
+        <div
+          v-for="{ entry, depth, change } in rows"
           :key="entry.path"
-          class="row"
+          class="entry"
           :class="{ on: !entry.dir && entry.path === ui.filePath, ignored: entry.ignored }"
-          :style="{ paddingLeft: `${6 + depth * 12}px` }"
-          :title="entry.path"
-          @click="entry.dir ? toggle(entry) : showFile(entry.path)"
           @contextmenu="menu($event, entry)"
         >
-          <Icon
-            v-if="entry.dir"
-            :name="expanded.has(entry.path) ? 'chevronDown' : 'chevronRight'"
-            :size="12"
-            class="chev"
-          />
-          <span v-else class="chev" />
-          <Icon :name="entry.dir ? 'folder' : 'file'" :size="13" class="kind" />
-          <span class="truncate">{{ entry.name }}</span>
-          <span v-if="!entry.dir && workspaceDrafts.isDirty(snap.workspace.root, entry.path)" class="draft-dot" title="Unsaved draft">●</span>
-          <span v-if="marker(entry.path, entry.dir)" class="git" :class="'git-' + marker(entry.path, entry.dir)!.code" :title="marker(entry.path, entry.dir)!.title">{{ marker(entry.path, entry.dir)!.text }}</span>
-        </button>
+          <button
+            class="row"
+            :style="{ '--depth': depth }"
+            :aria-expanded="entry.dir ? expanded.has(entry.path) : undefined"
+            :aria-current="!entry.dir && entry.path === ui.filePath ? 'true' : undefined"
+            :title="entry.path"
+            @click="entry.dir ? toggle(entry) : showFile(entry.path)"
+          >
+            <Icon v-if="entry.dir" :name="expanded.has(entry.path) ? 'chevronDown' : 'chevronRight'" :size="12" class="chev" />
+            <span v-else class="chev" />
+            <Icon :name="entry.dir ? 'folder' : 'file'" :size="13" class="kind" />
+            <span class="truncate">{{ entry.name }}</span>
+            <span v-if="!entry.dir && workspaceDrafts.isDirty(snap.workspace.root, entry.path)" class="draft-dot" title="Unsaved draft">●</span>
+            <span v-if="entry.dir && change" class="git" :class="'git-' + change.code" :title="change.title">{{ change.text }}</span>
+          </button>
+          <div class="quick-actions">
+            <button class="icon-btn" title="Mention in prompt" :aria-label="`Mention ${entry.path} in prompt`" @click="addToPrompt(mention(entry.path))">
+              <Icon name="chat" :size="14" />
+            </button>
+            <button class="icon-btn" title="Copy path" :aria-label="`Copy path: ${entry.path}`" @click="copyText(entry.path, 'Path copied')">
+              <Icon name="copy" :size="14" />
+            </button>
+          </div>
+          <button v-if="!entry.dir && change" class="icon-btn git" :class="'git-' + change.code" :title="`${change.title} — Show changes`" :aria-label="`Show changes for ${entry.path}: ${change.title}`" @click="showChanges(entry.path)">
+            {{ change.text }}
+          </button>
+        </div>
       </div>
     </div>
     <div v-if="!reader && ui.filePath" class="splitter" title="Drag to resize" @pointerdown="startResize" />
@@ -637,13 +634,30 @@ onMounted(() => {
 .splitter:hover {
   border-right-color: var(--border-strong);
 }
-.row.ignored {
-  opacity: 0.55;
+.entry {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+  color: var(--text-muted);
+}
+.entry .row { flex: 1; min-width: 0; color: inherit; font-weight: inherit; }
+.quick-actions { display: flex; flex: none; }
+@media (hover: hover) {
+  .entry:not(:hover):not(:focus-within) .quick-actions { display: none; }
+}
+.entry .icon-btn { width: 24px; height: 24px; }
+.rows { container-type: inline-size; }
+@container (max-width: 190px) {
+  .entry .row:not(.hit) { --indent: min(calc(var(--depth) * 8px), 12%); }
+  .entry .row:not(.hit)::before { background-size: 8px 100%; }
+  .entry .row .kind { display: none; }
+}
+.entry.ignored:not(.on):not(:hover):not(:focus-within) {
+  color: var(--text-faint);
 }
 .git {
   flex: none;
   margin-left: auto;
-  padding-left: var(--space-xs);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--warning);
@@ -705,12 +719,13 @@ onMounted(() => {
 }
 .tree-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xs);
   padding-bottom: var(--space-xs-sm);
 }
 .filter {
-  flex: 1;
+  flex: 1 1 110px;
   min-width: 0;
   height: 26px;
   padding: 0 var(--space-sm);
@@ -734,19 +749,38 @@ onMounted(() => {
   align-items: center;
   gap: 5px;
   width: 100%;
-  height: 24px;
+  height: 28px;
   padding-right: var(--space-xs-sm);
   border-radius: 5px;
   font-size: var(--text-sm);
   color: var(--text-muted);
   text-align: left;
 }
-.row:hover {
+/* Each guide continues the disclosure chevron above. Leave room for names in narrow trees. */
+.row:not(.hit) {
+  --indent: min(calc(var(--depth) * 16px), 35%);
+  position: relative;
+  padding-left: calc(6px + var(--indent));
+}
+.row:not(.hit)::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 12px;
+  width: var(--indent);
+  background: repeating-linear-gradient(to right, var(--border-strong) 0 1px, transparent 1px 16px);
+}
+.row:focus-visible { outline-offset: -2px; }
+.row[aria-expanded="true"] .chev,
+.row[aria-expanded="true"] .kind,
+.entry.on .kind { color: var(--accent); }
+.entry:hover, .row.hit:hover {
   background: var(--hover);
   color: var(--text);
 }
-.row.on {
-  background: var(--active);
+.entry.on, .row.hit.on {
+  background: color-mix(in srgb, var(--accent) 10%, var(--active));
+  box-shadow: inset 3px 0 var(--accent);
+  font-weight: 600;
   color: var(--text);
 }
 .chev {

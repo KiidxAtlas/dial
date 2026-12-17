@@ -96,7 +96,7 @@ fn history_search_ignores_incompatible_journals_even_if_previously_indexed() {
         let conn = Connection::open(e.layout.state_dir.join("sessions.sqlite3")).unwrap();
         conn.execute(
             "UPDATE indexed SET bytes = ?1, prefix_digest = ?2 WHERE session_id = 'abc124'",
-            params![bytes.len() as i64, format!("{:x}", Sha256::digest(&bytes))],
+            params![bytes.len() as i64, dial_core::sha256_hex(&bytes)],
         )
         .unwrap();
         drop(conn);

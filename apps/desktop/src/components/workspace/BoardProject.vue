@@ -5,7 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { workspaceChange, workspaceFiles } from '../../bridge';
-import { cleanLog } from '../../boardConsole';
+import { cleanLog, firmwareLog } from '../../boardConsole';
 import { starters, firstDiagnostic } from '../../boardFirmware';
 import { addToPrompt, mention, showFile } from '../../workspace';
 import { workspaceGitApi } from '../../workspaceGitApi';
@@ -32,8 +32,13 @@ const busy = computed(() => !!job.value?.running || !!running.value || pending.v
 const starter = ref<typeof starters[number] | null>(null);
 const review = ref<'upload' | 'put' | null>(null);
 const usesPort = computed(() => project.value?.commands.upload.includes('{port}'));
+const log = firmwareLog();
+const displayLog = computed(() => cleanLog(job.value?.log ?? ''));
+watch(displayLog, () => {
+  if (output.value) output.value.scrollTop = output.value.scrollHeight;
+}, { flush: 'post' });
 const diagnostic = computed(() => job.value && !job.value.running && job.value.code !== 0
-  ? firstDiagnostic(cleanLog(job.value.log), project.value?.sources ?? []) : undefined);
+  ? firstDiagnostic(displayLog.value, project.value?.sources ?? []) : undefined);
 watch([() => props.active, () => props.device, () => props.port, () => props.live?.id,
   () => project.value?.commands.upload, path, draft, busy], () => { review.value = null; });
 const changed = computed(() => !!project.value && (commands.value.build !== project.value.commands.build || commands.value.upload !== project.value.commands.upload));
@@ -122,11 +127,10 @@ async function start(upload: boolean) {
   finally { pending.value = false; }
 }
 function onJob(event: JobEvent) {
-  if (event.kind === 'started') { job.value = event.job; run.value = null; }
-  else if (event.id !== job.value?.id) return;
-  else if (event.kind === 'data') job.value.log = (job.value.log + event.text).slice(-200_000);
-  else { job.value.running = false; job.value.code = event.code; }
-  void nextTick(() => { if (output.value) output.value.scrollTop = output.value.scrollHeight; });
+  if (event.kind === 'started') { log.reset(); job.value = event.job; run.value = null; }
+  else if (event.id !== job.value?.id || !job.value.running) return;
+  else if (event.kind === 'data') log.append(job.value, event.text);
+  else { log.flush(); job.value.running = false; job.value.code = event.code; }
 }
 watch(busy, on => emit('running', on));
 const jobState = computed(() => {
@@ -136,12 +140,13 @@ const jobState = computed(() => {
   return j.running ? `${what} running…` : j.code === 0 ? `${what} succeeded` : j.code === null ? `${what} stopped` : `${what} failed (exit status ${j.code})`;
 });
 /** The shell could not find the toolchain's program. */
-const missing = computed(() => job.value?.code === 127 || /command not found|not recognized as an internal/.test(job.value?.log ?? ''));
+const missing = computed(() => job.value && !job.value.running &&
+  (job.value.code === 127 || /command not found|not recognized as an internal/.test(displayLog.value)));
 const quote = (text: string) => text.replace(/\s+$/, '').split('\n').map(l => '> ' + l).join('\n');
 function askAboutJob() {
   const j = job.value;
   if (!j) return;
-  addToPrompt(`The firmware ${j.action} failed. Find the cause and fix it. ${UNTRUSTED}\n\n${quote(j.command + '\n' + cleanLog(j.log).slice(-6000))}`);
+  addToPrompt(`The firmware ${j.action} failed. Find the cause and fix it. ${UNTRUSTED}\n\n${quote(j.command + '\n' + displayLog.value.slice(-6000))}`);
 }
 
 /** Run the editor's text on the board, or save it there as a file. */
@@ -179,7 +184,8 @@ onMounted(async () => {
     const stop = await listen<JobEvent>('board-job', e => onJob(e.payload));
     if (disposed) return stop();
     unlisten = stop;
-    job.value ??= await invoke<Job | null>('board_job');
+    const current = await invoke<Job | null>('board_job');
+    job.value ??= current;
   } catch (e) { error.value = String(e); }
 });
 // Files Dial or another editor changed show up without a refresh.
@@ -191,7 +197,7 @@ watch(() => workspaceChange.value.rev, () => {
   reload = window.setTimeout(() => void load(), 400);
 });
 watch(() => props.active, on => { if (on) void load(); });
-onBeforeUnmount(() => { disposed = true; clearTimeout(reload); unlisten(); });
+onBeforeUnmount(() => { disposed = true; clearTimeout(reload); log.reset(); unlisten(); });
 </script>
 
 <template>
@@ -249,7 +255,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(reload); unlisten(); });
     <small v-if="(python || project.python) && !live">Connect to the board to run code on it.</small>
     <template v-if="job">
       <small role="status" :class="{ error: !job.running && job.code !== 0 }">{{ jobState }} · <code>{{ job.command }}</code></small>
-      <pre ref="output" v-if="job.log">{{ cleanLog(job.log) }}</pre>
+      <pre ref="output" v-if="job.log">{{ displayLog }}</pre>
       <small v-if="missing && project.needs">{{ project.needs }}</small>
       <button v-if="diagnostic" :disabled="dirty && diagnostic.path !== path" @click="jump">Go to {{ diagnostic.path }}:{{ diagnostic.line }}</button>
       <button v-if="job.action === 'upload' && job.code === 0" @click="emit('console')">Open console</button>

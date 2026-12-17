@@ -298,6 +298,24 @@ workflow, tag and digest; do not accept an arbitrary GitHub-issued certificate i
 
 For local use of the source-tree installers, provide the trusted public PEM before invoking them: `install.sh` reads `DIAL_RELEASE_PUBLIC_KEY`, and `scripts/install.ps1` reads `DIAL_RELEASE_PUBLIC_KEY_PEM`. Each refuses to proceed without it.
 
+## Library crates on crates.io
+
+Four standalone libraries live under `crates/` and are versioned separately from Dial (each starts at `0.1.0`): `dial-json-repair`, `dial-redact`, `dial-tool-calls` and `dial-hashline`. They depend on no engine crate; Dial consumes them through `path` workspace dependencies that also carry a `version`, so the published and in-tree code are the same files.
+
+Before publishing, commit the tree (do not use `--allow-dirty` for a real upload) and check every package together, which resolves `dial-tool-calls` against the local `dial-json-repair`:
+
+```sh
+cargo publish --dry-run -p dial-json-repair -p dial-redact -p dial-tool-calls -p dial-hashline
+```
+
+Then publish with a crates.io token (`cargo login`). `dial-json-repair` must go before `dial-tool-calls`; the other two have no order:
+
+```sh
+cargo publish -p dial-json-repair -p dial-redact -p dial-tool-calls -p dial-hashline
+```
+
+A published version cannot be replaced, only yanked. For a later release, bump the crate's `version` and the matching `version` in the root `[workspace.dependencies]` entry in the same change.
+
 ## Other distribution channels
 
 The Homebrew formula is in `Formula/dial.rb`. Install it from this repository's tap:
@@ -413,6 +431,8 @@ the exact-commit hosted main-CI publication gate.
 ## Build from source
 
 Install the pinned Rust toolchain from `rust-toolchain.toml` and run `cargo build --release --locked -p dial` for shipping optimization. `make build` and `make update` default to the optimized `local` profile (incremental compilation, no LTO); pass `PROFILE=release` for shipping-equivalent builds (opt-level 3, no cross-crate LTO). `make update` rebuilds from the checkout, backs up existing binaries, and retains only the three newest backups at each managed location. `make check`, `make test-lib`, and `make test-module MOD=module::path` provide narrower development checks; `make test` retains the full Rust suite. CI builds and tests with the `ci` profile (unoptimized, no debug info) and caches Rust dependencies separately for test, lint, and release jobs. Main CI builds unsigned candidates alongside tests; the tag workflow requires a completed successful push-to-main CI run for the exact tagged commit before fallback builds, signing or publication. Python tests run under pytest in CI; optional model/runtime dependencies are separate from the Rust executable.
+
+For a focused check, use `make test-module CRATE=dial-llm MOD=llm::provider`. Crates below the embedded shell skip building the CLI host. For one-off checks in a fresh target directory, add `TEST_PROFILE=ci` to avoid incremental caches and debug symbols. Stick with the default profile for repeated edits: switching profiles in an existing cache builds a second set of artifacts.
 
 `make test-python` and `make test-release-policy` check the selected `PYTHON` interpreter before
 starting their suites. Missing or broken `pytest`/`cryptography` imports fail with the interpreter
@@ -575,7 +595,9 @@ usual dev profile, so these commands share its build cache. `make build` uses th
 optimized `local` profile; its first build creates a separate cache in
 `target/local`, with subsequent edits benefiting from incremental compilation.
 
-The Rust test targets build a matching `dial` executable and set `DIAL_EMBEDDED_SHELL_HOST`
+`make test-module CRATE=…` skips the CLI host build for libraries outside the
+`dial-tools` dependency chain, such as `dial-hashline`. Workspace and shell-capable
+test targets build a matching `dial` executable and set `DIAL_EMBEDDED_SHELL_HOST`
 for the test process, because the default embedded shell re-executes Dial, not the Rust test
 harness. Keep that override when invoking Cargo tests directly; use a freshly built host with
 the same features. CI workspace nextest shards use the executable Cargo builds for CLI
@@ -666,6 +688,13 @@ desktop operations require `FEATURES=desktop`; the `voice`, `embedded-shell`, `e
 `data-formats` features can also be restored individually. Use a quoted, comma-separated list for several,
 for example `FEATURES='aws,desktop'`. Missing optional capabilities report an explicit
 error rather than silently succeeding. Select the same flags on subsequent updates.
+The slim CLI does not require Tokio. Cargo adds it for `aws`, `embedded-shell` or the Linux
+`desktop` backend. To inspect the slim dependency graph independently of workspace tests, run
+`cargo tree --locked -p dial --no-default-features -e normal,build`.
+On macOS the slim CLI selects only the AppKit and Foundation features needed for
+clipboard images and file URLs. Enabling desktop capture brings in broader bindings via `xcap`.
+The embedded shell uses the local Brush patches described in `vendor/brush-core/DIAL.md`
+and `vendor/brush-parser/DIAL.md`; snapshot tests are not production dependencies.
 Native-only desktop helpers are compiled only with a supported desktop backend (or
 their unit tests), so slim builds do not produce unused-native-code warnings.
 

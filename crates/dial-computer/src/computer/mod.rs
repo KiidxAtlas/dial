@@ -206,14 +206,14 @@ struct RunSettings<'a> {
 /// Confirmation request forwarded from a worker control thread to the tool thread.
 struct ConfirmRequest {
     summary: String,
-    reply: flume::Sender<bool>,
+    reply: crossbeam_channel::Sender<bool>,
 }
 
 /// Host for worker callbacks. Control grants are forwarded to the tool thread, which asks the
 /// tool context's confirm callback; with no callback, grants are denied. `grounding.locate`
 /// asks the configured grounding model about a screenshot the worker just saved.
 struct ToolHost {
-    requests: flume::Sender<ConfirmRequest>,
+    requests: crossbeam_channel::Sender<ConfirmRequest>,
     grounding: Option<Arc<Config>>,
 }
 
@@ -224,7 +224,7 @@ impl ComputerHost for ToolHost {
         body: &str,
         _signal: &AbortSignal,
     ) -> ComputerResult<bool> {
-        let (reply, answer) = flume::bounded(1);
+        let (reply, answer) = crossbeam_channel::bounded(1);
         let request = ConfirmRequest {
             summary: format!("{title}\n{body}"),
             reply,
@@ -418,7 +418,7 @@ impl ComputerSession {
             session: snapshot_value(&self.snapshot(read_only, coordinate_safe))?,
             cwd: std::path::PathBuf::from(cwd),
         };
-        let (requests, confirm_requests) = flume::unbounded::<ConfirmRequest>();
+        let (requests, confirm_requests) = crossbeam_channel::unbounded::<ConfirmRequest>();
         let host: Arc<dyn ComputerHost> = Arc::new(ToolHost {
             requests,
             grounding: grounding.map(|config| Arc::new(config.clone())),
@@ -431,12 +431,12 @@ impl ComputerSession {
                         let approved = confirm.is_some_and(|confirm| confirm(&summary));
                         let _ = reply.send(approved);
                     }
-                    Err(flume::RecvTimeoutError::Timeout) => {
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         if run.is_finished() {
                             break;
                         }
                     }
-                    Err(flume::RecvTimeoutError::Disconnected) => break,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                 }
             }
             run.join()

@@ -764,6 +764,41 @@ fn printed_retry_barriers_cannot_relax_a_typed_permission_boundary() {
 }
 
 #[test]
+fn command_recovery_requires_a_matching_failed_operation() {
+    for (command, text, kind) in [
+        (
+            "cargo test one two",
+            "error: unexpected argument 'two' found\nUsage: cargo test [OPTIONS] [TESTNAME]",
+            "cargo_test_filters",
+        ),
+        (
+            "git add a",
+            "fatal: Unable to create '/repo/.git/index.lock': File exists.",
+            "index_contention",
+        ),
+        (
+            "cargo build",
+            "error: No space left on device (os error 28)",
+            "storage_pressure",
+        ),
+    ] {
+        let output = ToolOutput::err(text).with_process(process(1));
+        let hint = command_shape_hint(&shell(command), &output).unwrap();
+        assert!(hint.contains(kind), "{hint}");
+        assert!(
+            command_shape_hint(
+                &shell(command),
+                &ToolOutput::ok(text.into()).with_process(process(0))
+            )
+            .is_none()
+        );
+        assert!(
+            command_shape_hint(&shell(command), &output.with_effects(Effects::Unknown)).is_none()
+        );
+    }
+}
+
+#[test]
 fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
     let exit = |code| ToolOutput::err("").with_process(process(code));
     let hint = |command: &str, output: &ToolOutput| command_shape_hint(&shell(command), output);

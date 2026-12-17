@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The plan, checked off as Dial works through it, under the live step of a running turn.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { Task } from "../types";
 import { codeParts } from "../codeParts";
 import Icon from "./Icon.vue";
@@ -9,15 +9,19 @@ const props = defineProps<{ plan: Task[] }>();
 const done = computed(() => props.plan.filter((t) => t.status === "completed").length);
 const state = (status: string) =>
   ["abandoned", "cancelled", "blocked"].includes(status) ? "dropped" : status === "completed" || status === "in_progress" ? status : "pending";
+const expanded = ref(false);
+const current = computed(() => props.plan.find(t => t.status === 'in_progress') ?? props.plan.find(t => state(t.status) === 'pending'));
 </script>
 
 <template>
-  <section class="plan-card" aria-label="Plan">
-    <header>
-      <span class="title">Working through the plan</span>
+  <details class="plan-card" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
+    <summary>
+      <Icon name="chevronDown" :size="12" />
+      <span class="title">{{ done === plan.length ? 'Plan complete' : 'Plan' }}</span>
       <span class="count">{{ done }} of {{ plan.length }}</span>
-    </header>
-    <ol>
+      <span v-if="current && !expanded" class="truncate" :title="current.text"><template v-for="(part, i) in codeParts(current.text)" :key="i"><code v-if="part.code">{{ part.text }}</code><template v-else>{{ part.text }}</template></template></span>
+    </summary>
+    <ol v-if="expanded">
       <li v-for="(task, i) in plan" :key="i" :class="state(task.status)" :aria-current="task.status === 'in_progress' ? 'step' : undefined">
         <span class="mark" aria-hidden="true">
           <span v-if="task.status === 'in_progress'" class="spinner" />
@@ -26,20 +30,21 @@ const state = (status: string) =>
         <span class="text"><template v-for="(part, j) in codeParts(task.text)" :key="j"><code v-if="part.code">{{ part.text }}</code><template v-else>{{ part.text }}</template></template></span>
       </li>
     </ol>
-  </section>
+  </details>
 </template>
 
 <style scoped>
 .plan-card {
   margin-top: var(--space-md-lg);
-  padding: var(--space-sm-md) var(--space-md-lg) var(--space-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  padding: 0 var(--space-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   animation: card-in 320ms var(--ease) both;
 }
-header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-xs-sm); }
+summary { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs-sm) 0; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary :deep(svg), .title, .count { flex: none; }
+details:not([open]) summary :deep(svg) { transform: rotate(-90deg); }
 .title { color: var(--text); font-weight: 560; }
 .count { color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }

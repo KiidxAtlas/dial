@@ -8,9 +8,8 @@
 use super::{
     DrawCtx, OverlayEvent,
     widgets::{
-        ALREADY_DEFAULT, FormKey, SettingColumns, editor_spans, field_detail, fit, form_footer,
-        form_key, form_paste, form_status, is_reset_key, is_scope_key, panel, scope_name,
-        scope_switched, section_rows, section_rule, setting_value,
+        ALREADY_DEFAULT, FormAction, FormInput, SettingColumns, editor_spans, field_detail, fit,
+        form_footer, form_status, panel, scope_name, section_rows, section_rule, setting_value,
     },
 };
 use crate::{
@@ -987,31 +986,19 @@ impl ModelSettingsOverlay {
     }
 
     pub fn event(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if let Event::Paste(pasted) = event {
-            form_paste(&mut self.editor, pasted);
-            return OverlayEvent::None;
-        }
-        let Event::Key(key) = event else {
-            return OverlayEvent::None;
+        let input = FormInput {
+            len: self.len(),
+            page: self.page,
+            editor: &mut self.editor,
+            cursor: &mut self.cursor,
+            message: &mut self.message,
+            scope: &mut self.scope,
         };
-        let len = self.len();
-        match form_key(
-            &mut self.editor,
-            key,
-            keys,
-            &mut self.cursor,
-            len,
-            self.page,
-        ) {
-            FormKey::Ignored => {}
-            FormKey::Released => return OverlayEvent::None,
-            FormKey::Typed(changed) => {
-                if changed {
-                    self.message = None;
-                }
-                return OverlayEvent::None;
-            }
-            FormKey::Commit(text) => {
+        let code = match input.route(event, keys) {
+            FormAction::None => return OverlayEvent::None,
+            FormAction::Close => return OverlayEvent::Close,
+            FormAction::Step(direction) => return self.step(direction),
+            FormAction::Commit(text) => {
                 // Text rows take what was typed; save it as a TOML string unless it is blank (reset).
                 let plain = matches!(self.fields[self.cursor].kind, Kind::Text | Kind::Found(_));
                 if plain && !text.trim().is_empty() {
@@ -1019,23 +1006,23 @@ impl ModelSettingsOverlay {
                 }
                 return self.apply(&text);
             }
-            FormKey::Discarded | FormKey::Moved => {
-                self.message = None;
-                return OverlayEvent::None;
-            }
-            FormKey::Close => {
-                self.message = None;
-                return OverlayEvent::Close;
-            }
-            FormKey::Confirm => {
+            FormAction::Confirm => {
                 if self.cursor >= self.fields.len() {
                     return self.apply_suggestion(self.cursor - self.fields.len());
                 }
                 return self.begin_edit();
             }
-        }
+            FormAction::Reset => {
+                if self.cursor < self.fields.len() && self.is_override(&self.fields[self.cursor]) {
+                    return self.apply("");
+                }
+                self.message = Some((ALREADY_DEFAULT.into(), false));
+                return OverlayEvent::None;
+            }
+            FormAction::Other(code) => code,
+        };
         let section = self.section_at(self.cursor);
-        if key.code == KeyCode::Tab {
+        if code == KeyCode::Tab {
             // Jump to the first row of the next section.
             if let Some(next) = self.fields.iter().position(|f| {
                 f.section != section && {
@@ -1048,7 +1035,7 @@ impl ModelSettingsOverlay {
             } else {
                 self.cursor = 0;
             }
-        } else if key.code == KeyCode::BackTab {
+        } else if code == KeyCode::BackTab {
             // Jump to the start of this section, or of the previous one when already there.
             let first = self
                 .fields
@@ -1069,22 +1056,7 @@ impl ModelSettingsOverlay {
                 .position(|f| f.section == name)
                 .unwrap_or(0);
         } else {
-            match key.code {
-                KeyCode::Left => return self.step(-1),
-                KeyCode::Right => return self.step(1),
-                _ if is_reset_key(key) => {
-                    if self.cursor < self.fields.len()
-                        && self.is_override(&self.fields[self.cursor])
-                    {
-                        return self.apply("");
-                    }
-                    self.message = Some((ALREADY_DEFAULT.into(), false));
-                    return OverlayEvent::None;
-                }
-                _ if is_scope_key(key) => {
-                    self.message = Some((scope_switched(&mut self.scope), false));
-                    return OverlayEvent::None;
-                }
+            match code {
                 KeyCode::Char('c') => return OverlayEvent::Action("open:providers".into()),
                 KeyCode::Char('d') => return OverlayEvent::Action("open:context-defaults".into()),
                 KeyCode::Char('g') => return OverlayEvent::Action("open:settings".into()),

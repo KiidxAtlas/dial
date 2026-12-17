@@ -128,7 +128,7 @@ pub enum CaptureChoice {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum InputMode {
-    /// Press once, speak, then pause or press again to finish.
+    /// Press once, then finish manually or let local turn detection finish.
     #[default]
     Toggle,
     /// Hold to record and release to finish; falls back to toggle without key releases.
@@ -175,7 +175,7 @@ pub struct SttConfig {
     pub capture_command: Vec<String>,
     /// Hard stop for one push-to-talk recording.
     pub max_recording_secs: u64,
-    /// Trailing silence that ends one utterance.
+    /// Trailing silence before checking whether the speaker has finished.
     pub end_silence_ms: u32,
     /// Shortest speech kept; shorter sounds are treated as noise.
     pub min_speech_ms: u32,
@@ -200,7 +200,7 @@ impl Default for SttConfig {
             input_device: String::new(),
             capture_command: Vec::new(),
             max_recording_secs: 120,
-            end_silence_ms: 1200,
+            end_silence_ms: 540,
             min_speech_ms: 200,
             timeout_secs: 120,
         }

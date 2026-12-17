@@ -5,7 +5,6 @@ use crate::config::types::Config as AppConfig;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -157,7 +156,7 @@ pub fn specification(config: &AppConfig, model: &str) -> Result<Option<Specifica
     // before installing hooks. Keep that single identity owner rather than comparing labels here.
     let strength = strength(config, &bundle);
     check(&bundle, strength)?;
-    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&bundle)?));
+    let fingerprint = dial_core::sha256_hex(serde_json::to_vec(&bundle)?);
     Ok(Some(Specification {
         path,
         id: bundle["id"].as_str().context("missing steering id")?.into(),

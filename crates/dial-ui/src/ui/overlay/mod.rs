@@ -109,34 +109,9 @@ pub enum OverlayEvent {
         base_url: String,
         token: String,
     },
-    OpenRouterLogin,
-    AnthropicLogin,
-    AnthropicSignOut,
-    ChatGptLogin {
-        client_id: Option<String>,
-    },
-    ChatGptCancel,
-    ChatGptSelect {
-        client_id: String,
-    },
-    ChatGptSignOut {
-        client_id: String,
-    },
-    OAuthLogin {
+    Auth {
         id: String,
-    },
-    OAuthSignOut {
-        id: String,
-    },
-    /// Make a stored account of an OAuth provider the active one.
-    OAuthSelectAccount {
-        id: String,
-        key: String,
-    },
-    /// Remove one stored account of an OAuth provider (the grant file goes with the last one).
-    OAuthRemoveAccount {
-        id: String,
-        key: String,
+        action: AuthAction,
     },
     RemoveCredential {
         base_url: String,
@@ -166,6 +141,19 @@ pub enum OverlayEvent {
     JobDismiss {
         name: String,
     },
+}
+
+/// Account keys are opaque provider-local identifiers, never display labels.
+#[derive(Clone)]
+pub enum AuthAction {
+    /// A client id targets an existing ChatGPT account for reauthentication.
+    Login {
+        client_id: Option<String>,
+    },
+    Cancel,
+    SignOut,
+    SelectAccount(String),
+    RemoveAccount(String),
 }
 
 impl fmt::Debug for OverlayEvent {
@@ -236,17 +224,13 @@ impl fmt::Debug for OverlayEvent {
                 .field("base_url", base_url)
                 .field("token", &"<redacted>")
                 .finish(),
-            Self::OpenRouterLogin => f.write_str("OpenRouterLogin"),
-            Self::AnthropicLogin => f.write_str("AnthropicLogin"),
-            Self::AnthropicSignOut => f.write_str("AnthropicSignOut"),
-            Self::ChatGptLogin { .. } => f.write_str("ChatGptLogin"),
-            Self::ChatGptCancel => f.write_str("ChatGptCancel"),
-            Self::ChatGptSelect { .. } => f.write_str("ChatGptSelect"),
-            Self::ChatGptSignOut { .. } => f.write_str("ChatGptSignOut"),
-            Self::OAuthLogin { .. } => f.write_str("OAuthLogin"),
-            Self::OAuthSignOut { .. } => f.write_str("OAuthSignOut"),
-            Self::OAuthSelectAccount { .. } => f.write_str("OAuthSelectAccount"),
-            Self::OAuthRemoveAccount { .. } => f.write_str("OAuthRemoveAccount"),
+            Self::Auth { action, .. } => f.write_str(match action {
+                AuthAction::Login { .. } => "AuthLogin",
+                AuthAction::Cancel => "AuthCancel",
+                AuthAction::SignOut => "AuthSignOut",
+                AuthAction::SelectAccount(_) => "AuthSelectAccount",
+                AuthAction::RemoveAccount(_) => "AuthRemoveAccount",
+            }),
             Self::RemoveCredential { base_url } => f
                 .debug_struct("RemoveCredential")
                 .field("base_url", base_url)

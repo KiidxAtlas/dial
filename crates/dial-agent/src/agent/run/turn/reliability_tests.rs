@@ -170,6 +170,40 @@ fn an_overflow_that_compaction_cannot_fix_stops_the_turn_instead_of_failing_it()
     );
 }
 
+/// A provider overflow that compaction cannot fix retries once with lean instructions and tools,
+/// releasing discovery-loaded tools, before it stops the turn.
+#[test]
+fn an_unfixable_overflow_retries_once_with_lean_instructions_and_tools() {
+    let server = llm::fake::serve(vec![overflow(), response("Done.", None), slots()]);
+    with_agent("[retry]\nmax_attempts=1\n", |agent| {
+        connect(agent, &server.url);
+        let mut state = agent.session.control_state();
+        state["discovered_tools"] = json!(["git"]);
+        agent.session.set_control_state(state).unwrap();
+        assert!(!agent.lean_tools);
+        let report = agent.turn("Say done", &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert!(agent.lean_tools, "the retry enters the lean tier");
+        assert!(
+            agent.discovered_tools().is_empty(),
+            "session-loaded discovery tools are released"
+        );
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), 2, "one overflow, one lean retry");
+        let tools = |request: &Value| request["tools"].as_array().map_or(0, Vec::len);
+        let system = |request: &Value| request["messages"][0]["content"].to_string().len();
+        assert!(
+            tools(&requests[1]) <= tools(&requests[0])
+                && system(&requests[1]) < system(&requests[0]),
+            "the retry carries the lean instructions and offer"
+        );
+        assert!(
+            offers_action(&requests[1], "tools", "discover"),
+            "tool discovery stays available in the lean tier"
+        );
+    });
+}
+
 #[test]
 fn session_review_counts_reasoning_before_the_answer_arrives() {
     #[derive(Default)]
@@ -668,8 +702,6 @@ fn native_tool_guidance_and_result_work_without_reasoning_output() {
 
 #[test]
 fn compaction_preserves_published_read_and_check_evidence() {
-    use sha2::{Digest, Sha256};
-
     const SOURCE: &str = "fn value() -> u32 { 42 }\n";
     const COMMAND: &str = "printf 'sample check passed\\n'";
     let server = llm::fake::serve(vec![
@@ -697,7 +729,7 @@ fn compaction_preserves_published_read_and_check_evidence() {
                     .then_some(&m["dial_evidence"])
             })
             .unwrap();
-        let sha = format!("{:x}", Sha256::digest(SOURCE));
+        let sha = dial_core::sha256_hex(SOURCE);
         assert_eq!(read["source"], json!({"path":"sample.rs", "sha":sha}));
         let store = agent.workspace.artifacts().unwrap();
         let read_ref = read["artifact"].as_str().unwrap();
@@ -1503,6 +1535,30 @@ fn a_legacy_deferred_tool_runs_on_the_first_call_without_loading() {
     assert!(!results[3].contains("Fixture status read."), "{results:?}");
     assert!(results[3].to_lowercase().contains("denied"), "{results:?}");
 
+    // No load step: an unloaded tool also runs beside a sibling that loads it, and under
+    // another spelling of its name. The offer is unchanged by the calls themselves.
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        calls(&[
+            ("tools", json!({"action":"load","names":["deferred_probe"]})),
+            ("deferred_probe", json!({"action":"status"})),
+            ("DeferredProbe", json!({"action":"status"})),
+        ]),
+        response("Done.", None),
+    ]);
+    with_agent("[compaction]\nenabled=false\n", |agent| {
+        agent.ext.register(Arc::new(DeferredProbe));
+        connect(agent, &server.url);
+        let report = agent.turn("Show the fixture status", &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+    });
+    let requests = completion_requests(&server);
+    let results = tool_results(&requests[1]);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(
+        results[1].contains("Fixture status read.") && results[2].contains("Fixture status read."),
+        "{results:?}"
+    );
+
     for (selection, unload) in [("[harness]\ntools=['read']\n", false), ("", true)] {
         let mut script = Vec::new();
         if unload {
@@ -1544,17 +1600,25 @@ fn a_legacy_deferred_tool_runs_on_the_first_call_without_loading() {
 
 const FAILING_NOTE_CHECK: &str = "approval=\"auto\"\n[compaction]\nenabled=false\n[[verification.commands]]\nname=\"notes\"\ncommand=\"echo note check failed; exit 1\"\nfile_extensions=[\"txt\"]\ntimeout_secs=5\n";
 
-#[test]
-fn an_edit_whose_gate_check_fails_is_reminded_once_then_disclosed() {
-    let server = llm::fake::serve(vec![
+fn note_script(follow_up: impl IntoIterator<Item = llm::fake::Script>) -> Vec<llm::fake::Script> {
+    let mut scripts = vec![
         response(
             "",
             Some(("write", json!({"path":"note.txt","content":"x\n"}))),
         ),
         slots(),
         response("The note is written.", None),
-        response("The note is written; the check still fails.", None),
-    ]);
+    ];
+    scripts.extend(follow_up);
+    scripts
+}
+
+#[test]
+fn an_edit_whose_gate_check_fails_is_reminded_once_then_disclosed() {
+    let server = llm::fake::serve(note_script([response(
+        "The note is written; the check still fails.",
+        None,
+    )]));
     let report = with_agent(FAILING_NOTE_CHECK, |agent| {
         connect(agent, &server.url);
         agent.turn("Write the note", &mut NullUi).unwrap()
@@ -1650,21 +1714,9 @@ impl Ui for ConcurrentEditUi {
 }
 
 fn gate_diagnostics(diagnostics: &str, foreign_changes: bool, expected: TurnOutcome) {
-    let mut scripts = vec![
-        response(
-            "",
-            Some(("write", json!({"path":"note.txt","content":"x\n"}))),
-        ),
-        slots(),
-        response("The note is written.", None),
-    ];
-    if expected != TurnOutcome::Completed {
-        scripts.push(response(
-            "The note is written; the check still fails.",
-            None,
-        ));
-    }
-    let server = llm::fake::serve(scripts);
+    let reminder = (expected != TurnOutcome::Completed)
+        .then(|| response("The note is written; the check still fails.", None));
+    let server = llm::fake::serve(note_script(reminder));
     let config = FAILING_NOTE_CHECK.replace("echo note check failed; exit 1", "sh check.sh");
     let (report, notices, gaps) = with_agent(&config, |agent| {
         connect(agent, &server.url);
@@ -1693,7 +1745,11 @@ fn gate_diagnostics(diagnostics: &str, foreign_changes: bool, expected: TurnOutc
         );
         (report, ui.notices, agent.disclosed_gaps())
     });
-    assert_eq!(report.outcome, expected, "{}", report.text);
+    assert_eq!(
+        report.outcome, expected,
+        "concurrent={foreign_changes}, {diagnostics}: {}",
+        report.text
+    );
     let unrelated = "Unrelated: notes fails in foreign.rs, which this turn didn't change.";
     if expected == TurnOutcome::Completed {
         assert!(gaps.iter().any(|line| line == unrelated), "{gaps:?}");
@@ -1724,35 +1780,17 @@ fn the_completion_gate_discloses_foreign_only_breakage() {
 }
 
 #[test]
-fn the_completion_gate_keeps_failures_in_turn_edits_blocking() {
-    gate_diagnostics(
-        "error[E0308]: mismatched types\n --> note.txt:1:1",
-        true,
-        TurnOutcome::Incomplete,
-    );
-}
-
-#[test]
-fn the_completion_gate_keeps_unlocated_errors_blocking() {
-    gate_diagnostics(
-        &format!("{FOREIGN_RUST_ERROR}\nerror: linking failed"),
-        true,
-        TurnOutcome::Incomplete,
-    );
-}
-
-#[test]
-fn the_completion_gate_keeps_mixed_foreign_and_own_errors_blocking() {
-    gate_diagnostics(
-        &format!("{FOREIGN_RUST_ERROR}\nnote.txt(1,1): error TS2322: incompatible type"),
-        true,
-        TurnOutcome::Incomplete,
-    );
-}
-
-#[test]
-fn the_completion_gate_needs_concurrent_evidence_for_an_untouched_path() {
-    gate_diagnostics(FOREIGN_RUST_ERROR, false, TurnOutcome::Incomplete);
+fn the_completion_gate_blocks_errors_not_proven_exclusively_foreign() {
+    let unlocated = format!("{FOREIGN_RUST_ERROR}\nerror: linking failed");
+    let mixed = format!("{FOREIGN_RUST_ERROR}\nnote.txt(1,1): error TS2322: incompatible type");
+    for (diagnostics, concurrent_edit) in [
+        ("error[E0308]: mismatched types\n --> note.txt:1:1", true),
+        (unlocated.as_str(), true),
+        (mixed.as_str(), true),
+        (FOREIGN_RUST_ERROR, false),
+    ] {
+        gate_diagnostics(diagnostics, concurrent_edit, TurnOutcome::Incomplete);
+    }
 }
 
 #[test]
@@ -1892,14 +1930,7 @@ fn an_unattended_request_for_speed_is_told_up_front_and_asked_once_to_time_it() 
 fn a_gate_check_whose_approval_is_denied_is_disclosed_with_the_accepted_answer() {
     // Without approval the check never ran: that says nothing about the edit, so the answer is
     // accepted with the gap disclosed instead of ending Incomplete.
-    let server = llm::fake::serve(vec![
-        response(
-            "",
-            Some(("write", json!({"path":"note.txt","content":"x\n"}))),
-        ),
-        slots(),
-        response("The note is written.", None),
-    ]);
+    let server = llm::fake::serve(note_script([]));
     let config = FAILING_NOTE_CHECK.replacen("approval=\"auto\"\n", "approval=\"write\"\n", 1);
     let (report, gaps) = with_agent(&config, |agent| {
         connect(agent, &server.url);
@@ -1919,14 +1950,7 @@ fn a_gate_check_whose_approval_is_denied_is_disclosed_with_the_accepted_answer()
 
 #[test]
 fn the_completion_gate_runs_a_passing_check_instead_of_spending_a_reminder_round() {
-    let server = llm::fake::serve(vec![
-        response(
-            "",
-            Some(("write", json!({"path":"note.txt","content":"x\n"}))),
-        ),
-        slots(),
-        response("The note is written.", None),
-    ]);
+    let server = llm::fake::serve(note_script([]));
     let report = with_agent(NOTE_CHECK, |agent| {
         connect(agent, &server.url);
         let report = agent.turn("Write the note", &mut NullUi).unwrap();
@@ -1950,20 +1974,14 @@ const PARTIAL_NOTE_CHECKS: &str = "approval=\"auto\"\n[compaction]\nenabled=fals
 
 #[test]
 fn a_partial_pass_stays_a_blocker_and_repair_clears_it() {
-    let server = llm::fake::serve(vec![
-        response(
-            "",
-            Some(("write", json!({"path":"note.txt","content":"x\n"}))),
-        ),
-        slots(),
-        response("The note is written.", None),
+    let server = llm::fake::serve(note_script([
         response(
             "",
             Some(("write", json!({"path":"note.txt","content":"fixed\n"}))),
         ),
         response("", Some(("verify", json!({"targets":["notes","exact"]})))),
         response("The note is fixed and both checks pass.", None),
-    ]);
+    ]));
     let report = with_agent(PARTIAL_NOTE_CHECKS, |agent| {
         connect(agent, &server.url);
         agent.turn("Write the note", &mut NullUi).unwrap()
@@ -2005,15 +2023,7 @@ fn a_partial_pass_stays_a_blocker_and_repair_clears_it() {
 
 #[test]
 fn a_partial_pass_still_blocks_the_answer_after_the_reminder_without_repair() {
-    let server = llm::fake::serve(vec![
-        response(
-            "",
-            Some(("write", json!({"path":"note.txt","content":"x\n"}))),
-        ),
-        slots(),
-        response("The note is written.", None),
-        response("The note is written.", None),
-    ]);
+    let server = llm::fake::serve(note_script([response("The note is written.", None)]));
     let report = with_agent(PARTIAL_NOTE_CHECKS, |agent| {
         connect(agent, &server.url);
         agent.turn("Write the note", &mut NullUi).unwrap()
@@ -2025,6 +2035,7 @@ fn a_partial_pass_still_blocks_the_answer_after_the_reminder_without_repair() {
         report.text
     );
 }
+
 #[test]
 fn a_passing_check_after_the_edit_satisfies_the_evidence_gate() {
     let server = llm::fake::serve(vec![
@@ -2199,6 +2210,38 @@ fn companion_turn_offers_project_remember_and_persists_a_confirmed_preference() 
             },
         );
     }
+}
+
+#[test]
+fn no_tools_turn_rejects_unsolicited_calls_and_restores_the_previous_offer() {
+    let server = llm::fake::serve(vec![response(
+        "",
+        Some(("write", json!({"path":"unexpected","content":"x"}))),
+    )]);
+    with_agent("[compaction]\nenabled=false\n", |agent| {
+        connect(agent, &server.url);
+        let before = agent.offered();
+        assert!(before.iter().any(|name| name == "write"));
+        let report = agent
+            .turn_without_tools_preserving_interrupt("Explain the screen", None, &mut NullUi)
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Incomplete);
+        assert!(!agent.workspace.root().join("unexpected").exists());
+        assert_eq!(agent.offered(), before);
+        assert!(
+            agent
+                .turn_without_tools_preserving_interrupt(
+                    "bad input",
+                    Some(Value::Null),
+                    &mut NullUi
+                )
+                .is_err()
+        );
+        assert_eq!(agent.offered(), before);
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["tools"].as_array().is_none_or(Vec::is_empty));
 }
 
 #[test]
@@ -2671,9 +2714,12 @@ fn one_response_runs_two_foreground_eval_cells_in_order() {
         calls(&[
             (
                 "eval",
-                json!({"code":"var base = 17; base * 3", "background":false}),
+                json!({"language":"js","code":"var base = 17; base * 3", "background":false}),
             ),
-            ("eval", json!({"code":"base + 25", "background":false})),
+            (
+                "eval",
+                json!({"language":"js","code":"base + 25", "background":false}),
+            ),
         ]),
         slots(),
         response("Done.", None),
@@ -3318,6 +3364,19 @@ fn presentation_reduced_source_results_cannot_authorize_read_reuse() {
         message["dial_execution"]["output"] = json!({"presentation":"partial"});
         agent.push(message).unwrap();
         assert!(!agent.holds_full_result(&call.id));
+        assert!(!agent.full_result_ids().contains(call.id.as_str()));
+
+        // A full result is visible in both `holds_full_result` and `full_result_ids` until superseded.
+        let full_call_id = "full-result";
+        let full_msg = crate::tools::surface::outcome::message(full_call_id, &output);
+        agent.push(full_msg).unwrap();
+        assert!(agent.holds_full_result(full_call_id));
+        assert!(agent.full_result_ids().contains(full_call_id));
+
+        agent.superseded.mark_replaced(full_call_id);
+        assert!(!agent.holds_full_result(full_call_id));
+        assert!(!agent.full_result_ids().contains(full_call_id));
+
         let mut invoked = 0;
         returned.reusable(|id| agent.holds_full_result(id)).execute(
             &agent.workspace,

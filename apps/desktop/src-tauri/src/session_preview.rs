@@ -413,13 +413,7 @@ fn persist(file: &Path, bytes: &[u8]) {
     if create_private_dir(dir).is_err() {
         return;
     }
-    let tmp = file.with_extension("tmp");
-    if write_private(&tmp, bytes)
-        .and_then(|()| fs::rename(&tmp, file))
-        .is_err()
-    {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = dial_core::platform::atomic::write_durable_owner_only(file, bytes);
     prune(dir);
 }
 
@@ -500,17 +494,6 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(bytes)
 }
 
 #[cfg(test)]

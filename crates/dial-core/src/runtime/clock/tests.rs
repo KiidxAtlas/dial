@@ -2,6 +2,17 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
+fn milliseconds_clamp_before_epoch_and_drop_submillis() {
+    use std::time::UNIX_EPOCH;
+    assert_eq!(epoch_millis(UNIX_EPOCH - Duration::from_secs(1)), 0);
+    assert_eq!(epoch_millis(UNIX_EPOCH), 0);
+    assert_eq!(
+        epoch_millis(UNIX_EPOCH + Duration::from_micros(1_234_999)),
+        1234
+    );
+}
+
+#[test]
 fn instant_ago_is_in_the_past_and_never_panics() {
     let before = Instant::now();
     let ago = instant_ago(Duration::from_millis(5));

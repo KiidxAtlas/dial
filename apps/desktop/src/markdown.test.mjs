@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'vite';
-import { watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 // Load the same TypeScript module and dependencies the desktop webview uses.
 async function withMarkdown(run) {
@@ -144,6 +144,36 @@ test('known aliases upgrade plain code only when their grammar is loaded', () =>
     assert.match(codeSurface(code, 'py'), /class="plain"/);
     await waitForGrammars(highlighterVersion, 2);
     assert.match(codeSurface(code, 'python'), /class="shiki /);
+  }));
+
+test('only consumers waiting on a loaded grammar rerender, including a cached stream prefix', () =>
+  withMarkdown(async ({ createMarkdownStream, codeSurface, highlighterVersion, renderMarkdownParts }) => {
+    const prose = createMarkdownStream();
+    const plain = computed(() => prose('Just text.'));
+    const original = plain.value;
+    const render = createMarkdownStream();
+    const source = ref('```ts\nconst answer = 42;\n```\n\nDone.\n\n');
+    const parts = computed(() => render(source.value, true));
+    assert.match(parts.value[0], /class="plain"/);
+    source.value += 'More.\n\n'; // Reuse and extend the prefix before the grammar resolves.
+    assert.match(parts.value[0], /class="plain"/);
+    await waitForGrammars(highlighterVersion);
+    assert.match(parts.value[0], /class="shiki /);
+    assert.deepEqual(parts.value, renderMarkdownParts(source.value, true));
+    const upgraded = parts.value;
+    assert.strictEqual(plain.value, original);
+    const code = computed(() => codeSurface('print(42)', 'py'));
+    assert.match(code.value, /class="plain"/);
+    await waitForGrammars(highlighterVersion, 2);
+    assert.match(code.value, /class="shiki /);
+    assert.strictEqual(parts.value, upgraded);
+  }));
+
+test('image paths inside formatted links stay in the original link, with neighbors still clickable', () =>
+  withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('before.png [**in.png** and `also.png`](https://example.org) `after.png`');
+    assert.match(html, /<a href="https:\/\/example.org"><strong>in.png<\/strong> and <code>also.png<\/code><\/a>/);
+    assert.deepEqual([...html.matchAll(/data-image-path="([^"]+)"/g)].map(m => m[1]), ['before.png', 'after.png']);
   }));
 
 

@@ -1,7 +1,6 @@
 //! Where dial keeps things. Private state is normally outside the project. A containing workspace
 //! (such as HOME) is allowed, with the state tree excluded from agent tools and sandboxed commands.
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -276,10 +275,7 @@ impl Layout {
             })
             .take(40)
             .collect();
-        let hash = format!(
-            "{:x}",
-            Sha256::digest(project_root.as_os_str().as_encoded_bytes())
-        );
+        let hash = dial_core::sha256_hex(project_root.as_os_str().as_encoded_bytes());
         let state_dir = user_dir
             .join("projects")
             .join(format!("{name}-{}", &hash[..8]));

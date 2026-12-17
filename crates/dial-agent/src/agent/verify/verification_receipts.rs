@@ -51,7 +51,7 @@ pub(in crate::agent) fn source_identity(root: &Path, paths: &[String]) -> Source
     }
     digest.update(format!("files:{}\n", sorted.len()).as_bytes());
     SourceIdentity {
-        digest: format!("{:x}", digest.finalize()),
+        digest: dial_core::hex(&digest.finalize()),
         files: sorted.len(),
         complete,
     }
@@ -116,7 +116,10 @@ fn file_state(root: &Path, relative: &str) -> (String, bool) {
     if total > MAX_HASHED_BYTES {
         return (format!("oversized:{total}"), false);
     }
-    (format!("sha256:{:x}", hasher.finalize()), true)
+    (
+        format!("sha256:{}", dial_core::hex(&hasher.finalize())),
+        true,
+    )
 }
 
 fn overall(outcomes: &[Outcome], stable: bool) -> &'static str {

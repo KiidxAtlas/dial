@@ -10,7 +10,8 @@ pub fn schema() -> Value {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Words to look for; all words must match, falling back to any word."},
-                "limit": {"type": "integer", "description": "Maximum results (default 8, max 25)."}
+                "limit": {"type": "integer", "description": "Maximum results (default 8, max 25)."},
+                "max_bytes": {"type": "integer", "minimum": 1, "description": "Optional byte cap for returned results."}
             },
             "required": ["query"],
             "additionalProperties": false
@@ -37,7 +38,14 @@ pub fn call_owned(layout: Option<&Layout>, session: &Session, args: &Value) -> T
         let object = args
             .as_object()
             .context("session_search arguments must be an object")?;
-        const ACCEPTED: [&str; 5] = ["query", "limit", "history", "entry_id", "all_branches"];
+        const ACCEPTED: [&str; 6] = [
+            "query",
+            "limit",
+            "history",
+            "entry_id",
+            "all_branches",
+            "max_bytes",
+        ];
         if let Some(unknown) = object.keys().find(|key| !ACCEPTED.contains(&key.as_str())) {
             bail!(
                 "session_search received an unknown argument `{unknown}`; accepted: {}",
@@ -192,6 +200,15 @@ fn call_query(layout: &Layout, args: &Value) -> ToolOutput {
                     "- [{}] session {} ({}): {}\n",
                     h.when, h.session_id, h.role, snippet
                 ));
+            }
+            if let Some(max_bytes) = args
+                .get("max_bytes")
+                .and_then(Value::as_u64)
+                .map(|n| n.max(1) as usize)
+                && text.len() > max_bytes
+            {
+                text.truncate(text.floor_char_boundary(max_bytes));
+                text.push_str("\n[truncated to max_bytes]");
             }
             ToolOutput {
                 execution: Default::default(),

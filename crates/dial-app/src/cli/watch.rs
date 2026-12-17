@@ -273,9 +273,8 @@ pub(crate) fn image(layout: &Layout, session: &str, reference: &serde_json::Valu
 fn load_image(dir: &Path, file: &str, label: &str, native: bool) -> Result<Thumbnail> {
     ensure!(image_name(file), "invalid live image path");
     let bytes = atomic::read_private(&dir.join(file))?.context("live image is missing")?;
-    use sha2::{Digest, Sha256};
     ensure!(
-        file == format!("{:x}.image", Sha256::digest(&bytes)),
+        file == format!("{}.image", dial_core::sha256_hex(&bytes)),
         "live image identity mismatch"
     );
     Thumbnail::from_bytes(label, &bytes, native)

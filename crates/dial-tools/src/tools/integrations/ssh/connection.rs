@@ -216,7 +216,7 @@ pub fn fallback_control_dir(canonical: &Path, uid: u32) -> PathBuf {
     hash.update(uid.to_string());
     hash.update([0]);
     hash.update(canonical.as_os_str().as_encoded_bytes());
-    let digest = format!("{:x}", hash.finalize());
+    let digest = dial_core::hex(&hash.finalize());
     PathBuf::from("/tmp").join(format!("dial-ssh-{}", &digest[..20]))
 }
 

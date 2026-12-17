@@ -65,11 +65,7 @@ fn now() -> u64 {
 
 /// Keep at most `max` bytes from the end of `text`, on a character boundary.
 pub fn tail(text: &str, max: usize) -> String {
-    let mut start = text.len().saturating_sub(max);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..]
+    dial_core::text::tail_bytes(text, max)
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect()

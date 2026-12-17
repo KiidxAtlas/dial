@@ -47,6 +47,7 @@ fn saturation_refuses_past_the_bound_and_frees_a_slot_when_a_read_finishes() {
         (ReadLane::General, MAX_CONCURRENT_READS),
         (ReadLane::Sessions, MAX_CONCURRENT_SESSION_READS),
         (ReadLane::Settings, MAX_CONCURRENT_SETTINGS_READS),
+        (ReadLane::ScreenChange, 1),
     ] {
         let jobs = ReadJobs::new();
         let gate = Arc::new(AtomicBool::new(false));

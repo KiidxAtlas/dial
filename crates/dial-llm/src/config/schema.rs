@@ -57,6 +57,69 @@ pub enum Kind {
     Theme,
 }
 
+/// Machine-readable discriminant of [`Kind`], serialized cleanly without `Debug` parsing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KindName {
+    Bool,
+    AutoBool,
+    Enum,
+    Choice,
+    Int,
+    AutoInt,
+    Float,
+    AutoFloat,
+    Text,
+    StringList,
+    Table,
+    Toml,
+    Theme,
+}
+
+impl Kind {
+    /// Machine-readable variant name for RPC/Desktop consumers.
+    pub const fn name(self) -> KindName {
+        match self {
+            Self::Bool => KindName::Bool,
+            Self::AutoBool => KindName::AutoBool,
+            Self::Enum(_) => KindName::Enum,
+            Self::Choice(_) => KindName::Choice,
+            Self::Int { .. } => KindName::Int,
+            Self::AutoInt { .. } => KindName::AutoInt,
+            Self::Float { .. } => KindName::Float,
+            Self::AutoFloat { .. } => KindName::AutoFloat,
+            Self::Text => KindName::Text,
+            Self::StringList => KindName::StringList,
+            Self::Table => KindName::Table,
+            Self::Toml => KindName::Toml,
+            Self::Theme => KindName::Theme,
+        }
+    }
+
+    /// Canonical UI widget category for this setting kind.
+    pub const fn widget(self) -> &'static str {
+        match self {
+            Self::Bool => "toggle",
+            Self::AutoBool | Self::Enum(_) | Self::Theme => "select",
+            Self::Int { .. }
+            | Self::AutoInt { .. }
+            | Self::Float { .. }
+            | Self::AutoFloat { .. } => "number",
+            Self::StringList => "list",
+            Self::Table | Self::Toml => "table",
+            Self::Choice(_) | Self::Text => "text",
+        }
+    }
+
+    /// Static `(value, label)` choices for `Enum` and `Choice` kinds.
+    pub const fn choices(self) -> Option<EnumValues> {
+        match self {
+            Self::Enum(values) | Self::Choice(values) => Some(values),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SettingDef {
     /// Dotted config key, e.g. `ui.status_separator`.

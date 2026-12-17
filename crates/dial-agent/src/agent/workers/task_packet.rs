@@ -5,7 +5,6 @@
 //! A task transition freezes both the packet and its projection, avoiding prefix churn each step.
 use crate::agent::workflow::todo::{Status, TodoList};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const RECENT_MESSAGES: usize = 12;
@@ -32,13 +31,7 @@ pub struct PacketCache {
 }
 
 fn clipped(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    format!(
-        "{}...",
-        crate::agent::base::helpers::byte_prefix(text, max_bytes.saturating_sub(3))
-    )
+    dial_core::text::clip_bytes_to(text, max_bytes, "...")
 }
 
 fn add_bounded(packet: &mut Value, field: &str, value: Value, max_bytes: usize) -> bool {
@@ -82,10 +75,10 @@ impl PacketCache {
             self.clear();
             return None;
         }
-        let key = format!("{:x}", Sha256::digest(json!({
+        let key = dial_core::sha256_hex(json!({
             "tasks":todo.tasks(), "working":control["working_state"], "goal":control["original_goal"], "instruction":control["current_instruction"],
             "session":session_id, "history":history_ref, "objective":verification_objective, "budget":max_bytes
-        }).to_string().as_bytes()));
+        }).to_string().as_bytes());
         if self.key != key {
             self.key = key;
             self.packet = None;

@@ -8,7 +8,7 @@
 //! controller reply, a configuration change or a rescan), so drawing never reads the store per row
 //! and per frame.
 use super::{
-    DrawCtx, OverlayEvent, panel_keys,
+    AuthAction, DrawCtx, OverlayEvent, panel_keys,
     widgets::{
         editor_spans, filled, fit, is_ctrl, other_scope, pair_label, pressed, scope_name,
         scroll_cell, selection_marker, typed_char,
@@ -144,21 +144,11 @@ enum ProviderAction {
     EditConfiguration,
     Headers,
     SetKey,
-    OpenRouterLogin,
-    AnthropicLogin,
-    AnthropicSignOut,
+    Auth(AuthAction),
     RemoveKey,
     Toggle,
     Remove,
-    ChatGptLogin(Option<String>),
-    ChatGptSelect(String),
-    ChatGptSignOut(String),
-    ChatGptCancel,
-    OAuthLogin(String),
-    OAuthSignOut(String),
-    OAuthAccounts(String),
-    OAuthSelectAccount(String, String),
-    OAuthRemoveAccount(String, String),
+    OAuthAccounts,
     UseAuth(AuthMethod),
 }
 
@@ -334,6 +324,20 @@ impl ProviderOverlay {
     pub fn with_project_name(mut self, name: &str) -> Self {
         self.project_name = text::one_line(name);
         self
+    }
+
+    pub fn refresh_accounts(&mut self, user_dir: &std::path::Path) {
+        let dir = crate::config::paths::subscription_auth_dir(user_dir).ok();
+        self.set_chatgpt_accounts(
+            dir.as_deref()
+                .and_then(|dir| crate::llm::chatgpt::accounts(dir).ok())
+                .unwrap_or_default(),
+        );
+        self.set_anthropic_signed_in(
+            dir.as_deref()
+                .is_some_and(crate::llm::anthropic_oauth::signed_in),
+        );
+        self.set_oauth_accounts(crate::llm::oauth::accounts_by_provider(user_dir));
     }
 
     pub fn set_chatgpt_accounts(&mut self, accounts: Vec<crate::llm::chatgpt::AccountInfo>) {
@@ -636,23 +640,25 @@ impl ProviderOverlay {
         if entry.id == crate::llm::chatgpt::PROVIDER {
             if self.chatgpt_pending {
                 items.push((
-                    ProviderAction::ChatGptCancel,
+                    ProviderAction::Auth(AuthAction::Cancel),
                     "Cancel pending sign-in".into(),
                 ));
             }
             items.push((
-                ProviderAction::ChatGptLogin(None),
+                ProviderAction::Auth(AuthAction::Login { client_id: None }),
                 "Continue with ChatGPT (add account)".into(),
             ));
             for account in &self.chatgpt_accounts {
                 let label = text::one_line(&account.label);
                 items.push((
-                    ProviderAction::ChatGptLogin(Some(account.client_id.clone())),
+                    ProviderAction::Auth(AuthAction::Login {
+                        client_id: Some(account.client_id.clone()),
+                    }),
                     format!("Sign in again: {label}"),
                 ));
                 if account.signed_in {
                     items.push((
-                        ProviderAction::ChatGptSelect(account.client_id.clone()),
+                        ProviderAction::Auth(AuthAction::SelectAccount(account.client_id.clone())),
                         format!(
                             "{} {label}",
                             if account.active {
@@ -663,7 +669,7 @@ impl ProviderOverlay {
                         ),
                     ));
                     items.push((
-                        ProviderAction::ChatGptSignOut(account.client_id.clone()),
+                        ProviderAction::Auth(AuthAction::RemoveAccount(account.client_id.clone())),
                         format!("Sign out: {label}"),
                     ));
                 }
@@ -701,7 +707,7 @@ impl ProviderOverlay {
                 && entry.base_url.as_deref() == Some(crate::llm::anthropic::BASE_URL)
             {
                 items.push((
-                    ProviderAction::AnthropicLogin,
+                    ProviderAction::Auth(AuthAction::Login { client_id: None }),
                     if self.anthropic_signed_in {
                         "Sign in again with Claude subscription"
                     } else {
@@ -711,7 +717,7 @@ impl ProviderOverlay {
                 ));
                 if self.anthropic_signed_in {
                     items.push((
-                        ProviderAction::AnthropicSignOut,
+                        ProviderAction::Auth(AuthAction::SignOut),
                         "Sign out of Claude subscription".into(),
                     ));
                 }
@@ -720,7 +726,7 @@ impl ProviderOverlay {
                 && entry.base_url.as_deref() == Some("https://openrouter.ai/api/v1")
             {
                 items.push((
-                    ProviderAction::OpenRouterLogin,
+                    ProviderAction::Auth(AuthAction::Login { client_id: None }),
                     "Sign in with OpenRouter".to_owned(),
                 ));
             }
@@ -728,7 +734,7 @@ impl ProviderOverlay {
                 let signed_in = self.oauth_accounts.contains_key(flow.id);
                 if !flow.needs_terminal {
                     items.push((
-                        ProviderAction::OAuthLogin(flow.id.to_owned()),
+                        ProviderAction::Auth(AuthAction::Login { client_id: None }),
                         if signed_in {
                             format!("Sign in again with {}", flow.name)
                         } else {
@@ -739,11 +745,11 @@ impl ProviderOverlay {
                 if signed_in {
                     let count = self.oauth_accounts.get(flow.id).map_or(0, Vec::len);
                     items.push((
-                        ProviderAction::OAuthAccounts(flow.id.to_owned()),
+                        ProviderAction::OAuthAccounts,
                         format!("Manage {} accounts ({count})", flow.name),
                     ));
                     items.push((
-                        ProviderAction::OAuthSignOut(flow.id.to_owned()),
+                        ProviderAction::Auth(AuthAction::SignOut),
                         format!("Sign out of {}", flow.name),
                     ));
                 }
@@ -891,56 +897,36 @@ impl ProviderOverlay {
                 };
                 return OverlayEvent::None;
             }
-            ProviderAction::ChatGptLogin(id) => {
-                let client_id = id.clone();
-                self.mode = Mode::List;
-                self.message = Some((
-                    "Waiting for ChatGPT sign-in in your browser; you can close this panel".into(),
-                    true,
-                ));
-                return OverlayEvent::ChatGptLogin { client_id };
-            }
-            ProviderAction::ChatGptCancel => {
-                self.mode = Mode::List;
-                return OverlayEvent::ChatGptCancel;
-            }
-            ProviderAction::ChatGptSelect(id) => {
-                let client_id = id.clone();
-                self.mode = Mode::List;
-                return OverlayEvent::ChatGptSelect { client_id };
-            }
-            ProviderAction::ChatGptSignOut(id) => {
-                let client_id = id.clone();
-                self.mode = Mode::List;
-                return OverlayEvent::ChatGptSignOut { client_id };
-            }
-            ProviderAction::AnthropicLogin => {
-                self.mode = Mode::List;
-                self.message = Some((
-                    "Waiting for Claude subscription sign-in in your browser".into(),
-                    true,
-                ));
-                return OverlayEvent::AnthropicLogin;
-            }
-            ProviderAction::AnthropicSignOut => {
+            ProviderAction::Auth(AuthAction::SignOut) if entry.id == "anthropic" => {
                 self.mode = Mode::Confirm(entry, Removal::AnthropicSignOut);
                 return OverlayEvent::None;
             }
-            ProviderAction::OAuthLogin(id) => {
-                let id = id.clone();
+            ProviderAction::Auth(action) => {
+                let action = action.clone();
+                let id = entry.id;
                 self.mode = Mode::List;
-                let name = crate::llm::oauth::flow(&id).map_or(id.as_str(), |flow| flow.name);
-                self.message = Some((format!("Waiting for {name} sign-in in your browser"), true));
-                return OverlayEvent::OAuthLogin { id };
+                if matches!(action, AuthAction::Login { .. }) {
+                    let message = match id.as_str() {
+                        crate::llm::chatgpt::PROVIDER => {
+                            "Waiting for ChatGPT sign-in in your browser; you can close this panel"
+                                .into()
+                        }
+                        "anthropic" => {
+                            "Waiting for Claude subscription sign-in in your browser".into()
+                        }
+                        "openrouter" => "Starting OpenRouter browser sign-in".into(),
+                        _ => {
+                            let name =
+                                crate::llm::oauth::flow(&id).map_or(id.as_str(), |flow| flow.name);
+                            format!("Waiting for {name} sign-in in your browser")
+                        }
+                    };
+                    self.message = Some((message, true));
+                }
+                return OverlayEvent::Auth { id, action };
             }
-            ProviderAction::OAuthSignOut(id) => {
-                let id = id.clone();
-                self.mode = Mode::List;
-                return OverlayEvent::OAuthSignOut { id };
-            }
-            ProviderAction::OAuthAccounts(id) => {
-                let id = id.clone();
-                let items = self.oauth_account_items(&id);
+            ProviderAction::OAuthAccounts => {
+                let items = self.oauth_account_items(&entry.id);
                 if items.is_empty() {
                     self.mode = Mode::List;
                     return OverlayEvent::None;
@@ -951,16 +937,6 @@ impl ProviderOverlay {
                     cursor: 0,
                 });
                 return OverlayEvent::None;
-            }
-            ProviderAction::OAuthSelectAccount(id, key) => {
-                let (id, key) = (id.clone(), key.clone());
-                self.mode = Mode::List;
-                return OverlayEvent::OAuthSelectAccount { id, key };
-            }
-            ProviderAction::OAuthRemoveAccount(id, key) => {
-                let (id, key) = (id.clone(), key.clone());
-                self.mode = Mode::List;
-                return OverlayEvent::OAuthRemoveAccount { id, key };
             }
             ProviderAction::ChooseModel => {
                 self.mode = Mode::List;
@@ -992,11 +968,6 @@ impl ProviderOverlay {
                     error: None,
                 };
                 return OverlayEvent::None;
-            }
-            ProviderAction::OpenRouterLogin => {
-                self.mode = Mode::List;
-                self.message = Some(("Starting OpenRouter browser sign-in".to_owned(), true));
-                return OverlayEvent::OpenRouterLogin;
             }
             ProviderAction::RemoveKey => {
                 if entry.base_url.is_none() {
@@ -1042,17 +1013,17 @@ impl ProviderOverlay {
                 note.push_str("  (cooling down)");
             }
             items.push((
-                ProviderAction::OAuthSelectAccount(id.to_owned(), account.key.clone()),
+                ProviderAction::Auth(AuthAction::SelectAccount(account.key.clone())),
                 format!("Use {label}{note}"),
             ));
             items.push((
-                ProviderAction::OAuthRemoveAccount(id.to_owned(), account.key.clone()),
+                ProviderAction::Auth(AuthAction::RemoveAccount(account.key.clone())),
                 format!("Remove {label}"),
             ));
         }
         if !flow.needs_terminal {
             items.push((
-                ProviderAction::OAuthLogin(id.to_owned()),
+                ProviderAction::Auth(AuthAction::Login { client_id: None }),
                 format!("Add another {} account", flow.name),
             ));
         }
@@ -1172,7 +1143,10 @@ impl ProviderOverlay {
                     }
                     None => OverlayEvent::None,
                 },
-                Removal::AnthropicSignOut => OverlayEvent::AnthropicSignOut,
+                Removal::AnthropicSignOut => OverlayEvent::Auth {
+                    id,
+                    action: AuthAction::SignOut,
+                },
             };
         }
         if keys.matches(Action::SelectCancel, key) {

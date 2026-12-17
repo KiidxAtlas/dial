@@ -44,15 +44,18 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     }
 }
 
-#[cached::proc_macro::cached(size = 64, result = true)]
 fn parse_string_impl(
     s: String,
     parser_options: brush_parser::ParserOptions,
 ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
-    let mut parser = create_parser(s.as_bytes(), &parser_options);
-
-    tracing::debug!(target: trace_categories::PARSE, "Parsing string as program...");
-    parser.parse_program()
+    use brush_parser::parse_cache::{ParseCache, get_or_parse};
+    static CACHE: ParseCache<(String, brush_parser::ParserOptions), brush_parser::ast::Program> =
+        ParseCache::new();
+    get_or_parse(&CACHE, (s, parser_options), |(s, options)| {
+        let mut parser = create_parser(s.as_bytes(), options);
+        tracing::debug!(target: trace_categories::PARSE, "Parsing string as program...");
+        parser.parse_program()
+    })
 }
 
 pub(super) fn create_parser<R: Read>(

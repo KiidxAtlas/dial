@@ -4,6 +4,7 @@
 use crate::agent::{repair_terms, truncate};
 use crate::storage::store::Store;
 use anyhow::Result;
+use dial_core::text::content_text as text;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -151,18 +152,6 @@ fn argument_keys(arguments: &Value) -> Vec<String> {
     keys.sort();
     keys.truncate(5);
     keys
-}
-
-fn text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 #[cfg(test)]

@@ -87,6 +87,13 @@ fn processes_are_classed_by_how_they_ended() {
         Some("not_executable")
     );
     assert_eq!(class(&process(true, Some(0), None)), Some("tool_error"));
+    let mut partial = process(true, Some(1), None);
+    partial.execution.process.as_mut().unwrap().output_complete = false;
+    assert_eq!(class(&partial), Some("capture_incomplete"));
+    assert_eq!(
+        class(&failed(Some(json!({"resource_exhausted":true})))),
+        Some("resource_exhausted")
+    );
 }
 
 #[test]

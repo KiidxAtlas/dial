@@ -1078,6 +1078,45 @@ fn mutating_reproduction_stales_required_checks_and_delivered_visual_evidence() 
 }
 
 #[test]
+fn acceptance_labels_round_trip_and_opaque_helpers_precede_ordinary_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config();
+    let mut agent = hermetic_agent(&config, root.path());
+    let command = "printf changed > source.rs";
+    let out = agent.verify_tool(
+        &json!({"acceptance":{"name":"acceptance: source ready","command":command}}),
+        &mut NullUi,
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(
+        out.data.unwrap()["results"][0]["name"],
+        "acceptance: source ready"
+    );
+    let revision = agent.step_checks.revision();
+    let duplicate = agent.verify_tool(
+        &json!({"acceptance":{"name":"duplicate","command":command}}),
+        &mut NullUi,
+    );
+    assert!(duplicate.is_error);
+    assert_eq!(agent.step_checks.revision(), revision);
+    for label in [
+        "source ready",
+        "acceptance: source ready",
+        "acceptance:source ready",
+    ] {
+        let out = agent.verify_tool(&json!({"targets":["unit", label]}), &mut NullUi);
+        assert!(!out.is_error, "{label}: {}", out.text);
+        let data = out.data.unwrap();
+        assert_eq!(data["results"][0]["command"], command);
+        assert_eq!(data["results"][1]["command"], UNIT);
+        assert_eq!(data["results"][1]["current_status"], "passed");
+    }
+    let refused = agent.verify_tool(&json!({"targets":["repro: source ready"]}), &mut NullUi);
+    assert!(refused.is_error);
+    assert_eq!(refused.data.unwrap()["results"], json!([]));
+}
+
+#[test]
 fn registering_a_reproduction_after_a_change_runs_the_remaining_checks_in_the_same_call() {
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();

@@ -1581,17 +1581,7 @@ pub(super) fn compact(
             Some(interrupt.clone()),
             &headers,
         )?;
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let bytes =
-                super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)?;
-            return Err(super::http_error(
-                status,
-                &bytes,
-                Some(endpoint.token),
-                super::retry::server_delay(response.headers()),
-            ));
-        }
+        super::check_http_status(&mut response, Some(endpoint.token), None)?;
         let mut completed = None;
         let mut done = Vec::new();
         super::stream::read_named_events_with_progress(

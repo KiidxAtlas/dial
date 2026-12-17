@@ -1,8 +1,7 @@
 use super::*;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE_HEADER: &str =
     "diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n";
@@ -21,30 +20,6 @@ fn change_indices(file_patch: &str) -> Vec<usize> {
         .filter(|(_, line)| line.kind != Kind::Context)
         .map(|(index, _)| index)
         .collect()
-}
-
-/// Scratch directory removed on drop, so a failing test still cleans up.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock after epoch")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "dial-git-patch-{name}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).expect("create scratch dir");
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -86,30 +61,27 @@ fn assert_applies(repo: &Path, scratch: &Path, patch_text: &str) {
 }
 
 #[test]
-fn single_added_line_selected() {
-    let file = patch("@@ -1,2 +1,4 @@\n a\n+b\n+c\n d\n");
-    assert_eq!(
-        line_patch(&file, 0, &[1], false).unwrap(),
-        patch("@@ -1,2 +1,3 @@\n a\n+b\n d\n")
-    );
-}
-
-#[test]
-fn single_removed_line_selected() {
-    let file = patch("@@ -1,3 +1,2 @@\n a\n-b\n c\n");
-    assert_eq!(
-        line_patch(&file, 0, &[1], false).unwrap(),
-        patch("@@ -1,3 +1,2 @@\n a\n-b\n c\n")
-    );
-}
-
-#[test]
-fn unselected_removal_becomes_context() {
-    let file = patch("@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n");
-    assert_eq!(
-        line_patch(&file, 0, &[2], false).unwrap(),
-        patch("@@ -1,4 +1,3 @@\n a\n b\n-c\n d\n")
-    );
+fn forward_selection_recounts_only_selected_changes() {
+    let removed = "@@ -1,3 +1,2 @@\n a\n-b\n c\n";
+    for (input, line, expected) in [
+        (
+            "@@ -1,2 +1,4 @@\n a\n+b\n+c\n d\n",
+            1,
+            "@@ -1,2 +1,3 @@\n a\n+b\n d\n",
+        ),
+        (removed, 1, removed),
+        (
+            "@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n",
+            2,
+            "@@ -1,4 +1,3 @@\n a\n b\n-c\n d\n",
+        ),
+    ] {
+        assert_eq!(
+            line_patch(&patch(input), 0, &[line], false),
+            Some(patch(expected)),
+            "select line {line} in {input:?}"
+        );
+    }
 }
 
 #[test]
@@ -175,8 +147,8 @@ fn header_and_hunks_split_verbatim() {
 
 #[test]
 fn selected_lines_pass_git_apply_check() {
-    let scratch = Scratch::new("apply-check");
-    let repo = scratch.0.join("repo");
+    let scratch = tempfile::tempdir().expect("scratch for git apply");
+    let repo = scratch.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo dir");
     git(&repo, &["init", "-q"]);
     fs::write(repo.join("f.txt"), "1\n2\n3\n4\n5\n").expect("write base");
@@ -186,24 +158,23 @@ fn selected_lines_pass_git_apply_check() {
 
     // Stage: the diff is against the index, which still equals HEAD.
     let unstaged = git(&repo, &["diff", "--no-color", "--", "f.txt"]);
-    let changes = change_indices(&unstaged);
-    assert_eq!(changes.len(), 4);
-    let mut selections = vec![changes.clone()];
-    selections.extend(changes.iter().map(|&index| vec![index]));
-    for selected in &selections {
-        let patch_text = line_patch(&unstaged, 0, selected, false).expect("selection has changes");
-        assert_applies(&repo, &scratch.0, &patch_text);
-    }
-
-    // Unstage: stage everything, then revert selected lines against the index.
+    let check_subsets = |diff: &str, reverse| {
+        let changes = change_indices(diff);
+        assert_eq!(changes.len(), 4);
+        // git apply --check leaves the index intact for the next subset.
+        for mask in 1..(1 << changes.len()) {
+            let selected: Vec<_> = changes
+                .iter()
+                .enumerate()
+                .filter_map(|(bit, &line)| (mask & (1 << bit) != 0).then_some(line))
+                .collect();
+            let text = line_patch(diff, 0, &selected, reverse)
+                .unwrap_or_else(|| panic!("missing selection {selected:?}, reverse={reverse}"));
+            assert_applies(&repo, scratch.path(), &text);
+        }
+    };
+    check_subsets(&unstaged, false);
     git(&repo, &["add", "f.txt"]);
     let staged = git(&repo, &["diff", "--cached", "--no-color", "--", "f.txt"]);
-    let staged_changes = change_indices(&staged);
-    assert_eq!(staged_changes.len(), 4);
-    let mut reverse_selections = vec![staged_changes.clone()];
-    reverse_selections.extend(staged_changes.iter().map(|&index| vec![index]));
-    for selected in &reverse_selections {
-        let patch_text = line_patch(&staged, 0, selected, true).expect("selection has changes");
-        assert_applies(&repo, &scratch.0, &patch_text);
-    }
+    check_subsets(&staged, true);
 }

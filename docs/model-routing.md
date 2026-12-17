@@ -163,6 +163,8 @@ model = "d1-omni-2b"
 
 Only use a local service you trust. Dial sends decision inputs to /v1/systemone without chat credentials. It can advise on initial repository scope or, for confirmed Companion turns, which evidence to check using text/transcript and up to one attached image and one WAV. The floating voice widget sends a transcript, not microphone audio. These fixed hints do not capture media, grant permission, launch workers or suppress checks. Busy routing requires at least 0.90 confidence to split. If the service is unavailable, advice is omitted and busy messages steer; explicit Omni judgments do not fall back to chat. Cache identity includes the configured endpoint and model.
 
+Separately, [Companion Live](voice.md#dial-live-in-companion) can send a pair of before/after JPEGs to an already-running Omni service when a picker target becomes stale. This requires opt-in for each share. The comparison does not start a service or fall back to chat. Only recognized hints with confidence of at least 0.80 are shown.
+
 The old Python service is retired. Legacy [laya] settings do not launch a service; select Decision explicitly if you previously enabled only retrieval advice. Clear Decision to return to the unassigned policy.
 
 `thinking = "auto"` (`--thinking auto` or terminal `/effort auto`) looks for a fresh cached reasoning judgment matching the prompt and decision model. Dial clamps the choice to supported efforts. On a miss, Dial keeps the model default unless an assigned decision model can provide live advice.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sidebarView } from "./sidebarView.ts";
+import { historyPage, sidebarTitle, sidebarView } from "./sidebarView.ts";
+import { displayChatTitle, liveModes, pointHint, streamingHint } from "./features/companion/liveInstructions.ts";
 
 const snap = () => ({
   sessions: [{ id: "a" }], workspace: { root: "/p" }, connection: { state: "live" }, model: null,
@@ -26,5 +27,46 @@ test("a change to any part the sidebar draws makes a new view", () => {
     assert.notEqual(next, view);
     const [key] = Object.keys(change);
     assert.equal(next[key], change[key]);
+  }
+});
+
+test('paging history keeps folders, work and the current chat in order', () => {
+  const id = (id, extra = {}) => ({ id, ...extra });
+  const rows = [id('recent'), id('older'), id('active', { selected: true }), id('work', { running: true }),
+    id('draft'), id('pinned', { pinned: true }), id('queued', { activity: 'queued' })];
+  const groups = [{ folder: {}, sessions: [] }, { folder: {}, sessions: [id('filed')] }, { sessions: rows }, { sessions: [id('last')] }];
+  const page = historyPage(groups, 1, s => s.id === 'draft');
+  assert.equal(page.remaining, 2);
+  assert.deepEqual(page.visible.map(g => g.sessions.map(s => s.id)), [[], ['filed'], ['recent', 'active', 'work', 'draft', 'pinned', 'queued']]);
+  assert.deepEqual(historyPage(groups, 10, () => false), { visible: groups, remaining: 0 });
+});
+
+test("long links and clipped prompts get readable labels without rewriting ordinary names", () => {
+  const name = "Quarterly project review — notes and decisions from the planning meeting";
+  for (const [title, label] of [
+    [name, name],
+    ["https://example.com/docs", "https://example.com/docs"],
+    ["https://www.example.com/articles/getting-started?ref=abc#top", "example.com · getting started"],
+    ["https://www.example.com/articles/Getting%20Started?ref=abc#top", "example.com · Getting Started"],
+    ["Please review the latest proposed changes to the sidebar and explain what needs …", "review the latest proposed changes to the sidebar…"],
+    ["https://example.com/posts/123?tracking=abc Summarize this", "Summarize this · example.com"],
+    ["https://:invalid/a-long-but-not-valid-url", "https://:invalid/a-long-but-not-valid-url"],
+    [`${name}…`, `${name}…`],
+    ["Review the latest proposed changes to the sidebar and explain what needs improv…", "Review the latest proposed changes to the sidebar…"],
+  ]) assert.equal(sidebarTitle(title), label);
+});
+
+test("Live titles show the authored prompt before and after storage and Desktop clipping", () => {
+  const instructions = [pointHint, streamingHint].flatMap(hint => [hint, ...Object.values(liveModes).map(mode => `${mode} ${hint}`)]);
+  for (const instruction of instructions) {
+    for (const prompt of ["hello", "🔎 What should I change about the UI?"]) {
+      const title = `${prompt} ${instruction}`;
+      for (const raw of [`${prompt}\n\n${instruction}`, ...[79, 80].map(n => Array.from(title).slice(0, n).join("") + "…")]) {
+        assert.equal(displayChatTitle(raw), prompt);
+      }
+    }
+  }
+  for (const name of ["Explain the next step…", "Work step by step with me. Ask before changing direction.", "For visual guidance, end with a diagram", "Project notes…"]) {
+    assert.equal(displayChatTitle(name), name);
   }
 });

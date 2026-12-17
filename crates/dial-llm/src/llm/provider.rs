@@ -321,7 +321,6 @@ impl Backend {
         namespace: &str,
         config: &crate::config::types::Config,
     ) -> Result<String> {
-        use sha2::{Digest, Sha256};
         let selection = config.selection();
         let scope = serde_json::json!([
             "dial-cache-v1",
@@ -334,7 +333,7 @@ impl Backend {
             self.account_id,
             config.request_headers()
         ]);
-        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&scope)?)))
+        Ok(dial_core::sha256_hex(serde_json::to_vec(&scope)?))
     }
 
     pub fn with_cache_namespace(
@@ -384,7 +383,6 @@ impl Backend {
         }
         self.session_id = Some(session.id().to_owned());
         self.session_bound = true;
-        use sha2::{Digest, Sha256};
         if !state.is_object() {
             *state = serde_json::json!({});
         }
@@ -443,7 +441,7 @@ impl Backend {
             config.request_headers(),
             history_generation
         ]);
-        let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&scope)?));
+        let key = dial_core::sha256_hex(serde_json::to_vec(&scope)?);
         self.prompt_cache_key = Some(key.clone());
         let role_accounts = state["provider_identity"]["role_accounts"].clone();
         state["provider_identity"] = serde_json::json!({"selection":selection,"cache_key":key,
@@ -3248,10 +3246,7 @@ static FAST_MODE_REJECTED: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashSet::new()));
 
 fn anthropic_key_scope(key: &str) -> String {
-    format!(
-        "{:x}",
-        <sha2::Sha256 as sha2::Digest>::digest(key.as_bytes())
-    )
+    dial_core::sha256_hex(key.as_bytes())
 }
 
 /// Fast-mode rejection: a 400 `invalid_request_error` that names the `speed`
@@ -3471,7 +3466,6 @@ use super::anthropic::{
 };
 
 fn claude_billing_header(first_user_message: &str) -> String {
-    use sha2::Digest;
     let chars: Vec<u16> = first_user_message.encode_utf16().collect();
     let key: String = [4, 7, 20]
         .into_iter()
@@ -3482,10 +3476,8 @@ fn claude_billing_header(first_user_message: &str) -> String {
                 .unwrap_or('\u{fffd}')
         })
         .collect();
-    let suffix = format!(
-        "{:x}",
-        sha2::Sha256::digest(format!("{BILLING_SALT}{key}{CLAUDE_CODE_VERSION}").as_bytes())
-    );
+    let suffix =
+        dial_core::sha256_hex(format!("{BILLING_SALT}{key}{CLAUDE_CODE_VERSION}").as_bytes());
     format!(
         "{CLAUDE_BILLING_PREFIX} cc_version={CLAUDE_CODE_VERSION}.{}; cc_entrypoint=cli; {CCH_PLACEHOLDER};",
         &suffix[..3]

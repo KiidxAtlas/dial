@@ -402,20 +402,9 @@ pub fn clip_middle(text: &str, limit: usize) -> String {
         return text.to_owned();
     }
     let half = limit / 2;
-    let mut head = half.min(text.len());
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = text.len().saturating_sub(half);
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
-    format!(
-        "{}\n…[{} bytes clipped for collab]…\n{}",
-        &text[..head],
-        tail - head,
-        &text[tail..]
-    )
+    dial_core::text::clip_middle_bytes(text, half * 2, half, |omitted| {
+        format!("\n…[{omitted} bytes clipped for collab]…\n")
+    })
 }
 
 #[cfg(test)]

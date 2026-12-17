@@ -2,7 +2,7 @@
 
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
-import { ref } from "vue";
+import { ref, shallowReactive } from "vue";
 import type { DynamicImportLanguageRegistration, HighlighterCore } from "shiki/core";
 import { diagramName } from "./diagram";
 import { appearance } from "./appearance";
@@ -10,8 +10,9 @@ import { appearance } from "./appearance";
 /** Code colours for each theme; the page picks one through the `--shiki-light`/`--shiki-dark` variables. */
 export const THEMES = { dark: "vesper", light: "github-light" } as const;
 
-/** Bumped when a grammar becomes available, so rendered Markdown and code views refresh. */
+/** Load counter for tests and benchmarks. Renderers subscribe to individual language keys. */
 export const highlighterVersion = ref(0);
+const loadedLanguages = shallowReactive(new Set<string>());
 let highlighter: HighlighterCore | null = null;
 let core: Promise<HighlighterCore | null> | undefined;
 
@@ -67,6 +68,8 @@ function requestGrammar(name: string) {
   void core.then(async ready => {
     if (!ready || ready.getLoadedLanguages().includes(name)) return;
     await ready.loadLanguage(load());
+    // Include aliases and any embedded grammars made available by this bundle.
+    for (const language of ready.getLoadedLanguages()) loadedLanguages.add(language);
     highlighterVersion.value++;
   }).catch(error => console.warn(`syntax highlighting unavailable for ${name}`, error));
 }
@@ -88,7 +91,7 @@ let highlightedBytes = 0;
 export function highlight(code: string, lang: string): string | null {
   const name = lang.trim().toLowerCase();
   if (!name || code.length > MAX_HIGHLIGHT_BYTES) return null;
-  if (!highlighter?.getLoadedLanguages().includes(name)) {
+  if (!loadedLanguages.has(name) || !highlighter) {
     requestGrammar(name);
     return null; // Do not cache plain code while its grammar loads.
   }
@@ -169,14 +172,21 @@ md.renderer.rules.fence = (tokens, idx, _options, env: RenderEnv | undefined) =>
   const token = tokens[idx];
   const lang = token.info.trim().split(/\s+/)[0] ?? "";
   const growing = !!env?.streaming && !closedFence(token);
+  const source = (code: string, language: string) => {
+    const name = language.toLowerCase();
+    if (!growing && name && code.length <= MAX_HIGHLIGHT_BYTES && env?.pending && !loadedLanguages.has(name)) {
+      env.pending.push(name);
+    }
+    return codeBlock(code, language, undefined, growing);
+  };
   if (lang.toLowerCase() === 'dial-app' && env?.cards && !growing && token.content.length <= 24000) {
-    return `<div class="reply-app"><details open><summary>Interactive example source</summary>${codeBlock(token.content.trimEnd(), 'json')}</details></div>`;
+    return `<div class="reply-app"><details open><summary>Interactive example source</summary>${source(token.content.trimEnd(), 'json')}</details></div>`;
   }
   if (lang.toLowerCase() === 'mermaid' && env?.diagrams && !growing && token.content.length <= 12000) {
     const name = diagramName(token.content);
-    return `<figure class="reply-diagram"><figcaption>${name}</figcaption><details open><summary>${name} source</summary>${codeBlock(token.content.trimEnd(), 'mermaid')}</details></figure>`;
+    return `<figure class="reply-diagram"><figcaption>${name}</figcaption><details open><summary>${name} source</summary>${source(token.content.trimEnd(), 'mermaid')}</details></figure>`;
   }
-  return codeBlock(token.content.replace(/\n$/, ""), lang, undefined, growing);
+  return source(token.content.replace(/\n$/, ""), lang);
 };
 
 // Image files the answer names (`out.png`, `images/a sunset.png` in code, `./b.jpg` in prose)
@@ -193,24 +203,25 @@ function imageLink(path: string, inner: string) {
   return `<a href="${escape(encodeURI(path))}" class="image-path" data-image-path="${escape(path)}">${inner}</a>`;
 }
 
-function insideLink(tokens: { type: string }[], idx: number) {
-  for (let i = idx - 1; i >= 0; i--) {
-    if (tokens[i].type === "link_close") return false;
-    if (tokens[i].type === "link_open") return true;
-  }
-  return false;
+// markdown-it emits balanced link tokens. Carry their state forward rather than
+// rescanning the preceding siblings for every text and inline code token.
+for (const type of ['link_open', 'link_close']) {
+  md.renderer.rules[type] = (tokens, idx, options, env: RenderEnv, renderer) => {
+    env.inLink = type === 'link_open';
+    return renderer.renderToken(tokens, idx, options);
+  };
 }
 
-md.renderer.rules.code_inline = (tokens, idx) => {
+md.renderer.rules.code_inline = (tokens, idx, _options, env: RenderEnv) => {
   const code = tokens[idx].content;
   const html = `<code>${escape(code)}</code>`;
-  return isImageCode(code.trim()) && !/^[a-z][a-z\d+.-]*:/i.test(code.trim()) && !insideLink(tokens, idx)
+  return !env.inLink && isImageCode(code.trim()) && !/^[a-z][a-z\d+.-]*:/i.test(code.trim())
     ? imageLink(code.trim(), html)
     : html;
 };
-md.renderer.rules.text = (tokens, idx) => {
+md.renderer.rules.text = (tokens, idx, _options, env: RenderEnv) => {
   const text = tokens[idx].content;
-  if (insideLink(tokens, idx)) return escape(text);
+  if (env.inLink) return escape(text);
   let out = "";
   let last = 0;
   for (const m of text.matchAll(IMAGE_TEXT)) {
@@ -221,7 +232,14 @@ md.renderer.rules.text = (tokens, idx) => {
   return out + escape(text.slice(last));
 };
 
-interface RenderEnv { streaming: boolean; cards: boolean; diagrams: boolean; references?: unknown }
+interface RenderEnv {
+  streaming: boolean;
+  cards: boolean;
+  diagrams: boolean;
+  references?: unknown;
+  inLink?: boolean;
+  pending?: string[];
+}
 
 function renderEnv(streaming: boolean): RenderEnv {
   return { streaming, cards: appearance.cards, diagrams: appearance.diagrams };
@@ -260,20 +278,23 @@ const MAX_STREAM_HTML = 512 * 1024;
  * as barriers. A paragraph before a whole blank line cannot become a table or setext heading,
  * and earlier containers and fences have already ended. Everything past the barrier is reparsed. */
 export function createMarkdownStream() {
-  let cache: { text: string; offset: number; parts: string[]; size: number; env: RenderEnv; version: number } | undefined;
+  let cache: { text: string; offset: number; parts: string[]; size: number; env: RenderEnv } | undefined;
   return (text: string, streaming = false): string[] => {
-    const version = highlighterVersion.value;
     const env = renderEnv(streaming);
     if (!streaming || text.length > MAX_STREAM_TEXT) {
       cache = undefined;
       return renderParts(text, env);
     }
-    if (cache && (cache.version !== version || cache.env.cards !== env.cards || cache.env.diagrams !== env.diagrams ||
-        !text.startsWith(cache.text))) cache = undefined;
+    // Reading the cached prefix's missing language keys on each append keeps Vue
+    // subscribed even when the tail no longer contains a fence.
+    if (cache && (cache.env.cards !== env.cards || cache.env.diagrams !== env.diagrams ||
+        !text.startsWith(cache.text) || cache.env.pending?.some(name => loadedLanguages.has(name)))) cache = undefined;
 
     const offset = cache?.offset ?? 0;
     const tail = text.slice(offset);
-    let cut = 0, count = 0, line = 0, lineStart = 0;
+    const pending: string[] = [];
+    env.pending = pending;
+    let cut = 0, count = 0, pendingCount = 0, line = 0, lineStart = 0;
     const newline = /\r\n?|\n/g;
     const blankLine = /[ \t]*(?:\r\n?|\n)/y;
     const parts = renderParts(tail, env, (endLine, partCount) => {
@@ -290,6 +311,7 @@ export function createMarkdownStream() {
         // Keep the blank line in the tail, so a chunk ending in CR can still form CRLF.
         cut = lineStart;
         count = partCount;
+        pendingCount = pending.length;
       }
     });
     // References are document-wide, including ones newly completed in the tail.
@@ -303,7 +325,10 @@ export function createMarkdownStream() {
     const committed = parts.slice(0, count);
     const nextSize = committed.reduce((sum, html) => sum + html.length, size);
     if (cut && nextSize <= MAX_STREAM_HTML) {
-      cache = { text, offset: offset + cut, parts: prefix.concat(committed), size: nextSize, env, version };
+      const missing = new Set(cache?.env.pending);
+      for (let i = 0; i < pendingCount; i++) missing.add(pending[i]);
+      env.pending = [...missing];
+      cache = { text, offset: offset + cut, parts: prefix.concat(committed), size: nextSize, env };
     } else if (cache) {
       cache.text = text;
     }

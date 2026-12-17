@@ -2,19 +2,17 @@
 //! model history, or API-key storage. Protected atomic records and a process lock serialize refresh.
 use super::auth::SecretToken;
 use super::oauth::accounts::Store;
-use super::oauth::util::decode;
+use super::oauth::util::{decode, form, pkce_challenge, random_urlsafe, with_query};
 #[cfg(any(test, feature = "test-support"))]
 use crate::config::settings_store::locked;
 use crate::config::settings_store::{locked_cancellable, write_private};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::Read,
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{
@@ -255,29 +253,6 @@ fn ascii_token(token: &str) -> Result<()> {
     );
     Ok(())
 }
-fn random() -> String {
-    let mut b = [0u8; 32];
-    rand::rng().fill_bytes(&mut b);
-    URL_SAFE_NO_PAD.encode(b)
-}
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
-fn form(fields: &[(&str, &str)]) -> String {
-    fields
-        .iter()
-        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
 struct Attempt {
     state: String,
     verifier: SecretToken,
@@ -285,8 +260,8 @@ struct Attempt {
 }
 impl Attempt {
     fn url(&self, hints: Option<&Account>) -> String {
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_str().as_bytes()));
-        let fields = [
+        let challenge = pkce_challenge(self.verifier.as_str());
+        let mut fields: Vec<(&str, &str)> = vec![
             ("client_id", CLIENT_ID),
             ("response_type", "code"),
             ("redirect_uri", &self.redirect),
@@ -298,16 +273,12 @@ impl Attempt {
             ("codex_cli_simplified_flow", "true"),
             ("originator", ORIGINATOR),
         ];
-        let mut values = fields
-            .iter()
-            .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
-            .collect::<Vec<_>>();
         // This URL is also shown for manual sign-in. Never put a saved ID token in it;
         // the selected workspace is checked against the exchanged credentials below.
         if let Some(account) = hints.filter(|account| !account.email.is_empty()) {
-            values.push(format!("login_hint={}", encode(&account.email)));
+            fields.push(("login_hint", &account.email));
         }
-        format!("{AUTHORIZE_URL}?{}", values.join("&"))
+        with_query(AUTHORIZE_URL, &fields)
     }
     fn callback(&self, target: &str) -> Result<(SecretToken, String)> {
         let fields = callback_fields(target)?;
@@ -355,30 +326,22 @@ fn cancelled(cancel: &AtomicBool) -> Result<()> {
 fn read_target(stream: &mut TcpStream, cancel: &AtomicBool) -> Result<String> {
     stream.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(1);
-    let mut headers = Vec::new();
-    let mut chunk = [0u8; 2048];
-    loop {
-        cancelled(cancel)?;
-        ensure!(Instant::now() < deadline, "incomplete OAuth callback");
-        match stream.read(&mut chunk) {
-            Ok(0) => bail!("incomplete OAuth callback"),
-            Ok(n) => {
-                headers.extend_from_slice(&chunk[..n]);
-                ensure!(
-                    headers.len() <= 64 * 1024,
-                    "OAuth callback headers exceed limits"
-                );
+    let (headers, _) = super::oauth::util::read_callback_head::<2048>(
+        64 * 1024,
+        "OAuth callback headers exceed limits",
+        |chunk, _| loop {
+            cancelled(cancel)?;
+            ensure!(Instant::now() < deadline, "incomplete OAuth callback");
+            match stream.read(chunk) {
+                Ok(0) => bail!("incomplete OAuth callback"),
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => bail!("could not read OAuth callback"),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-            Err(_) => bail!("could not read OAuth callback"),
-        }
-        if headers.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
+        },
+    )?;
     let line = headers.split(|b| *b == b'\n').next().unwrap_or_default();
     ensure!(line.len() <= 16 * 1024, "OAuth callback exceeds limits");
     let text = std::str::from_utf8(line).map_err(|_| anyhow::anyhow!("invalid OAuth callback"))?;
@@ -415,18 +378,9 @@ fn receive(
             } else {
                 "Invalid or declined ChatGPT authorization. Return to Dial."
             };
-            let status = if result.is_ok() {
-                "200 OK"
-            } else {
-                "400 Bad Request"
-            };
             let _ = stream.set_nonblocking(false);
             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
-                message.len()
-            );
+            super::oauth::util::respond(stream, result.is_ok(), message);
             if result.is_ok() || declined {
                 return result.map(Some);
             }
@@ -750,8 +704,8 @@ fn login_at(
         )
     };
     let attempt = Attempt {
-        state: random(),
-        verifier: SecretToken::new(random()),
+        state: random_urlsafe(32),
+        verifier: SecretToken::new(random_urlsafe(32)),
         redirect,
     };
     cancelled(&cancel)?;

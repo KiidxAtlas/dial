@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::Value;
 
 fn fixture() -> (tempfile::TempDir, tempfile::TempDir, App) {
     let (home, project, layout, mut config) = crate::app::tests::config();

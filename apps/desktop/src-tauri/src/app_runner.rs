@@ -190,6 +190,7 @@ pub struct AgentShot {
 /// The QMP connection of one run. Held for every operation that talks to the guest.
 #[derive(Default)]
 struct Channel {
+    live: Option<LiveApproval>,
     qmp: Option<LiveQmp>,
     installed: Option<installed::Console>,
     pump: Option<thread::Thread>,
@@ -734,6 +735,15 @@ impl AppRunner {
         workspace: &str,
         run_id: &str,
     ) -> Result<AgentShot, AppRunError> {
+        self.screenshot(workspace, run_id, None)
+    }
+
+    fn screenshot(
+        &self,
+        workspace: &str,
+        run_id: &str,
+        live: Option<(u64, String)>,
+    ) -> Result<AgentShot, AppRunError> {
         let channel = self.channel_of(workspace, run_id)?;
         let mut channel = lock(&channel);
         let dir = {
@@ -742,13 +752,26 @@ impl AppRunner {
             installed::check_view(run.guest_target, run.ledger.controller())?;
             run.dir.clone()
         };
-        let frame =
-            capture(&mut channel, &dir).map_err(|e| AppRunError::new("capture_failed", e))?;
+        let frame = if live.is_some() {
+            fresh_capture(&mut channel, &dir)
+        } else {
+            capture(&mut channel, &dir)
+        }
+        .map_err(|e| AppRunError::new("capture_failed", e))?;
         let (observed, token, controller) = {
             let mut table = self.table();
             let run = table.exact(workspace, run_id)?;
             let observed = record(run, &frame);
-            let token = run.ledger.issue_token(new_token());
+            let token = run.ledger.issue_token(new_token()).map(|token| {
+                if let Some(scope) = live {
+                    let wire = new_token();
+                    channel.live = Some(LiveApproval { scope, wire, token });
+                    wire
+                } else {
+                    channel.live = None;
+                    token
+                }
+            });
             (observed, token, run.ledger.controller())
         };
         drop(channel);
@@ -1238,17 +1261,32 @@ fn record(run: &mut Run, frame: &Frame) -> Observed {
 /// rectangles arrive; nothing touches the disk), else one QMP screendump read with the size cap.
 /// A VNC display that fails is dropped for the rest of the run, and that capture falls back.
 fn capture(channel: &mut Channel, dir: &Path) -> Result<Frame, String> {
+    if channel.installed.is_none()
+        && let Some(frame) = vnc_frame(channel)
+    {
+        channel.screen_size = Some((frame.width, frame.height));
+        return Ok(frame);
+    }
+    console_capture(channel, dir)
+}
+
+/// Live approval cannot rely on a cached framebuffer with a pending incremental update.
+fn fresh_capture(channel: &mut Channel, dir: &Path) -> Result<Frame, String> {
+    if matches!(channel.installed, Some(installed::Console::Vmware(_))) {
+        return Err("VMware cannot verify a fresh screen for Live clicks.".into());
+    }
+    console_capture(channel, dir)
+}
+
+fn console_capture(channel: &mut Channel, dir: &Path) -> Result<Frame, String> {
     let frame = match &mut channel.installed {
         Some(vm) => vm.frame()?,
-        None => match vnc_frame(channel) {
-            Some(frame) => frame,
-            None => {
-                let path = dir.join("screen.ppm");
-                let qmp = channel.qmp.as_mut().ok_or("the guest is not connected")?;
-                qmp.execute("screendump", json!({ "filename": path.to_string_lossy() }))?;
-                input::frame_from_ppm(&read_capped(&path, MAX_CAPTURE_BYTES)?)?
-            }
-        },
+        None => {
+            let path = dir.join("screen.ppm");
+            let qmp = channel.qmp.as_mut().ok_or("the guest is not connected")?;
+            qmp.execute("screendump", json!({ "filename": path.to_string_lossy() }))?;
+            input::frame_from_ppm(&read_capped(&path, MAX_CAPTURE_BYTES)?)?
+        }
     };
     channel.screen_size = Some((frame.width, frame.height));
     Ok(frame)
@@ -1552,6 +1590,145 @@ pub async fn app_runner_frame(
     .await
 }
 
+/// The Live wire token is intentionally not an agent batch credential.
+struct LiveApproval {
+    scope: (u64, String),
+    wire: u128,
+    token: u128,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFrame {
+    image: String,
+    frame_seq: u64,
+    token: String,
+    width: u32,
+    height: u32,
+}
+
+fn live_scope(app: &AppHandle, root: &str) -> Result<(u64, String), AppRunError> {
+    crate::app::live_guest_scope(app, root).map_err(|e| AppRunError::new("live_unavailable", e))
+}
+
+fn stale_live() -> AppRunError {
+    AppRunError::new(
+        "stale_frame",
+        "The guest screen or chat changed, or approval expired. Take a new Live frame.",
+    )
+}
+
+#[tauri::command]
+pub async fn app_runner_live_frame(
+    webview: tauri::Webview,
+    workspace_root: String,
+    run_id: String,
+) -> Result<LiveFrame, AppRunError> {
+    installed::main_view(&webview)?;
+    let app = webview.app_handle().clone();
+    blocking(move || {
+        let scope = live_scope(&app, &workspace_root)?;
+        let runner = app.state::<AppRunner>();
+        let shot = runner.screenshot(&workspace_root, &run_id, Some(scope.clone()))?;
+        let token = shot.token.ok_or_else(stale_live)?;
+        let png = shot
+            .frame
+            .png()
+            .map_err(|e| AppRunError::new("capture_failed", e))?;
+        let image = base64::engine::general_purpose::STANDARD.encode(png);
+        if live_scope(&app, &workspace_root)? != scope {
+            return Err(stale_live());
+        }
+        let mut table = runner.table();
+        let run = table.exact(&workspace_root, &run_id)?;
+        installed::check_view(run.guest_target, run.ledger.controller())?;
+        Ok(LiveFrame {
+            image,
+            frame_seq: shot.seq,
+            token: agent::format_token(token),
+            width: shot.frame.width,
+            height: shot.frame.height,
+        })
+    })
+    .await
+}
+
+/// Unlike a normal agent batch, the user confirmed a click on these exact pixels.
+fn approve_live_click(
+    ledger: &mut Ledger,
+    screen: &Screen,
+    fresh: &Frame,
+    seq: u64,
+    token: u128,
+) -> Result<(), AppRunError> {
+    ledger.spend_agent_token(seq, token)?;
+    if ledger.seq() != seq || screen.frame.as_ref() != Some(fresh) {
+        return Err(stale_live());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn app_runner_live_click(
+    webview: tauri::Webview,
+    workspace_root: String,
+    run_id: String,
+    frame_seq: u64,
+    token: String,
+    x: u32,
+    y: u32,
+) -> Result<(), AppRunError> {
+    installed::main_view(&webview)?;
+    let app = webview.app_handle().clone();
+    blocking(move || {
+        let wire = agent::parse_token(&token).ok_or_else(stale_live)?;
+        let runner = app.state::<AppRunner>();
+        let channel = runner.channel_of(&workspace_root, &run_id)?;
+        let mut channel = lock(&channel);
+        let scope = live_scope(&app, &workspace_root)?;
+        if !channel
+            .live
+            .as_ref()
+            .is_some_and(|a| a.wire == wire && a.scope == scope)
+        {
+            return Err(stale_live());
+        }
+        let approval = channel.live.take().ok_or_else(stale_live)?;
+        let dir = {
+            let mut table = runner.table();
+            let run = table.exact(&workspace_root, &run_id)?;
+            installed::check_view(run.guest_target, run.ledger.controller())?;
+            run.dir.clone()
+        };
+        let frame =
+            fresh_capture(&mut channel, &dir).map_err(|e| AppRunError::new("capture_failed", e))?;
+        let gesture = Gesture::Click {
+            x,
+            y,
+            button: "left".into(),
+        };
+        let command = gesture
+            .command(frame.width, frame.height)
+            .map_err(unsupported)?;
+        if live_scope(&app, &workspace_root)? != scope {
+            return Err(stale_live());
+        }
+        {
+            let mut table = runner.table();
+            let run = table.exact(&workspace_root, &run_id)?;
+            approve_live_click(
+                &mut run.ledger,
+                &run.screen,
+                &frame,
+                frame_seq,
+                approval.token,
+            )?;
+        }
+        send_gesture(&mut channel, &gesture, &command)
+    })
+    .await
+}
+
 /// What changed on the live screen since frame `since` (see [`AppRunner::frame_bytes`]); arrives
 /// in JavaScript as an `ArrayBuffer`.
 #[tauri::command]
@@ -1665,7 +1842,24 @@ pub fn agent_call(app: &AppHandle, workspace: &str, args: &Value) -> Result<Repl
         }
         Some("frame") => {
             let run_id = agent::run_id_of(args)?;
-            frame_reply(&runner, workspace, &run_id, None)
+            let wait_ready = args
+                .get("wait_ready")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                match frame_reply(&runner, workspace, &run_id, None) {
+                    Ok(reply) => return Ok(reply),
+                    Err(err)
+                        if wait_ready
+                            && err.contains("The virtual Mac is starting")
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
         }
         Some("input") => {
             let request = agent::parse_input(args)?;

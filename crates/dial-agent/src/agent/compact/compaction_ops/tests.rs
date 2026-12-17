@@ -223,7 +223,7 @@ fn compaction_refuses_to_commit_inside_an_open_tool_call_group() {
         agent.push(json!({"role":"assistant","content":"","tool_calls":[{"id":"r1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}],
             "dial_provider_content":[{"type":"thinking","thinking":"","signature":"sig-r1"},{"type":"tool_use","id":"r1","name":"read","input":{"path":"a.rs"}}]})).unwrap();
         let before = agent.session.messages();
-        let prepared = PreparedCompaction {
+        let prepared = || PreparedCompaction {
             summary: "surveyed".into(),
             prefix: vec![Session::compaction_message("surveyed")],
             first_kept,
@@ -249,7 +249,7 @@ fn compaction_refuses_to_commit_inside_an_open_tool_call_group() {
             .commit_compaction(
                 &mut crate::agent::NullUi,
                 &snapshot,
-                prepared,
+                prepared(),
                 &CompactionOptions::default(),
                 None,
                 Some(&mut backend),
@@ -264,6 +264,35 @@ fn compaction_refuses_to_commit_inside_an_open_tool_call_group() {
             agent.session.messages(),
             before,
             "history must be unchanged"
+        );
+        // Once the call settles, the same snapshot must carry both its result and new input.
+        agent
+            .push(json!({"role":"tool","tool_call_id":"r1","content":"read result"}))
+            .unwrap();
+        agent
+            .push(json!({"role":"user","content":"also check b.rs"}))
+            .unwrap();
+        let mut backend = agent.backend.take().unwrap();
+        agent
+            .commit_compaction(
+                &mut crate::agent::NullUi,
+                &snapshot,
+                prepared(),
+                &CompactionOptions::default(),
+                None,
+                Some(&mut backend),
+            )
+            .unwrap();
+        agent.backend = Some(backend);
+        let history = agent.session.model_history();
+        let tail = &history[history.len() - 3..];
+        assert_eq!(tail[0]["tool_calls"][0]["id"], "r1");
+        assert_eq!(tail[1]["tool_call_id"], "r1");
+        assert_eq!(tail[1]["content"], "read result");
+        assert_eq!(tail[2]["content"], "also check b.rs");
+        assert_eq!(
+            history.iter().filter(|m| m["tool_call_id"] == "r1").count(),
+            1
         );
     });
 }
@@ -419,5 +448,71 @@ fn rejected_opaque_responses_compaction_recovers_after_reopen() {
                 .count(),
             1
         );
+    });
+}
+
+/// An overflow calibrates the meter ~1.3x on a large history. Only the share of that gap on what
+/// survives compaction is reserved, so the fixed-context check and the commit both pass.
+#[test]
+fn a_large_calibration_gap_on_history_does_not_block_compaction() {
+    with_agent("", |agent| {
+        let window = 65_536_u32;
+        agent.context_cap = Some(window);
+        agent
+            .push(json!({"role":"user","content":"inspect every module"}))
+            .unwrap();
+        for i in 0..60 {
+            agent.push(json!({"role":"assistant","content":"","tool_calls":[{"id":format!("c{i}"),"type":"function","function":{"name":"read","arguments":"{}"}}]})).unwrap();
+            agent
+                .push(json!({"role":"tool","tool_call_id":format!("c{i}"),"content":format!("{i} {}", "x".repeat(16_000))}))
+                .unwrap();
+        }
+        let raw = agent.projected_tokens(&agent.compaction_snapshot(None).unwrap().native_request);
+        assert!(
+            raw * 3 / 10 > u64::from(window),
+            "fixture: charging the whole gap as immutable would exceed the window"
+        );
+        let anchor = agent.session.message_count();
+        agent
+            .context_meter
+            .complete(raw, raw, Some(raw * 13 / 10), anchor);
+        let snapshot = agent.compaction_snapshot(None).unwrap();
+        assert!(
+            snapshot.retained_overhead_tokens < u64::from(window) / 4,
+            "only the surviving share of the gap is reserved: {}",
+            snapshot.retained_overhead_tokens
+        );
+        let options = CompactionOptions {
+            method: Some(CompactionMethod::Soft),
+            require_method: true,
+            reason: crate::config::compaction::CompactionReason::Overflow,
+            ..Default::default()
+        };
+        let mut backend = agent.backend.take().unwrap();
+        let prepared = crate::agent::compact::compaction::compact_history(
+            &mut backend,
+            crate::agent::compact::compaction::HistoryCompaction {
+                request: &snapshot.source,
+                policy: &snapshot.policy,
+                context: snapshot.context(),
+                options: &options,
+            },
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &mut crate::agent::NullUi,
+            &mut |_, _, _| Ok("Summary: inspected the older modules; continue.".into()),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("compaction must make room: {error:#}"));
+        let outcome = agent.commit_compaction(
+            &mut crate::agent::NullUi,
+            &snapshot,
+            prepared,
+            &options,
+            None,
+            Some(&mut backend),
+        );
+        agent.backend = Some(backend);
+        outcome.unwrap_or_else(|error| panic!("the commit check must pass: {error:#}"));
+        assert!(agent.session.model_history().len() < 121);
     });
 }

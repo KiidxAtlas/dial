@@ -149,11 +149,7 @@ pub fn is_diagnostic(line: &str) -> bool {
 
 /// A kept diagnostic line, shortened to `MAX_LINE_CHARS`.
 pub fn shorten(line: &str) -> String {
-    let line = line.trim_end_matches('\r');
-    match line.char_indices().nth(MAX_LINE_CHARS) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line.to_owned(),
-    }
+    dial_core::text::truncate_chars(line.trim_end_matches('\r'), MAX_LINE_CHARS)
 }
 
 /// Collects diagnostic lines from a byte stream that is otherwise being discarded, within `budget`

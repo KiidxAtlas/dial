@@ -7,7 +7,6 @@ use crate::{config::paths::Layout, config::types::Config};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -726,7 +725,7 @@ impl Adapter {
             requested_mime.is_none_or(|requested| requested == mime),
             "image bytes do not match mimeType"
         );
-        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let hash = dial_core::sha256_hex(&bytes);
         let dir = self.layout.state_dir.join("acp-images");
         platform::fs::create_dir_owner_only(fs::DirBuilder::new().recursive(true), &dir)?;
         ensure!(
@@ -764,17 +763,24 @@ impl Adapter {
         self.active.as_ref().map(|session|json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}))
     }
     fn replay(&self, message: &Value) -> Vec<Value> {
-        let role = message["role"].as_str().unwrap_or("");
+        use dial_protocol::transcript::{ReplayItem, classify_session_message};
+        let item = classify_session_message(message);
         let mut updates = Vec::new();
-        if matches!(role, "user" | "assistant") {
-            let kind = if role == "user" {
-                "user_message_chunk"
-            } else {
-                "agent_message_chunk"
-            };
-            // A drafted user message replays as typed; `content` is the prompt the model saw.
-            if let Some(text) =
-                crate::storage::session::typed_text(message).or_else(|| message["content"].as_str())
+        let chunk = match &item {
+            ReplayItem::Harness { .. } => return updates,
+            ReplayItem::User { text, .. } => Some(("user_message_chunk", text)),
+            ReplayItem::Assistant { text, reasoning } => {
+                if !reasoning.is_empty()
+                    && let Some(update) = self.update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":reasoning}}))
+                {
+                    updates.push(update);
+                }
+                Some(("agent_message_chunk", text))
+            }
+            _ => None,
+        };
+        if let Some((kind, text)) = chunk {
+            if !text.is_empty()
                 && let Some(update) =
                     self.update(json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}))
             {
@@ -802,9 +808,8 @@ impl Adapter {
                 .unwrap_or_else(|| call["function"]["arguments"].clone());
             if let Some(update)=self.update(json!({"sessionUpdate":"tool_call","toolCallId":call["id"],"title":name,"kind":tool_kind(name),"status":"in_progress","rawInput":args})){updates.push(update);}
         }
-        if role == "tool" {
-            let mut content =
-                vec![json!({"type":"content","content":text_content(&message["content"])})];
+        if let ReplayItem::Tool { text, outcome } = item {
+            let mut content = vec![json!({"type":"content","content":{"type":"text","text":text}})];
             for reference in message["dial_images"].as_array().into_iter().flatten() {
                 let image = match crate::llm::images::verified_bytes(reference) {
                     Ok((bytes, mime)) => {
@@ -816,9 +821,13 @@ impl Adapter {
                 };
                 content.push(json!({"type":"content","content":image}));
             }
-            if let Some(update)=self.update(json!({"sessionUpdate":"tool_call_update","toolCallId":message["tool_call_id"],
-                "status":if message["dial_evidence"]["is_error"]==true {"failed"} else {"completed"},
-                "content":content})){updates.push(update);}
+            if let Some(update) = self.update(
+                json!({"sessionUpdate":"tool_call_update","toolCallId":message["tool_call_id"],
+                "status":if outcome.is_error == Some(true) {"failed"} else {"completed"},
+                "content":content}),
+            ) {
+                updates.push(update);
+            }
         }
         updates
     }

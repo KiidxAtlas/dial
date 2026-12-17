@@ -586,22 +586,18 @@ fn child_history(mut messages: Vec<Value>) -> Vec<Value> {
 }
 
 fn child_policy(env: Env, job: &Job, schemas: &[Value], rules: &Value) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&json!([
-            env.config.selection(),
-            env.config.compaction,
-            env.config.checkpoint.enabled,
-            env.workspace.edit_settings(),
-            env.workspace.edit_mode(),
-            job.prompt,
-            job.schema,
-            schemas,
-            rules,
-            job.spec.mutates
-        ]))?)
-    ))
+    Ok(dial_core::sha256_hex(serde_json::to_vec(&json!([
+        env.config.selection(),
+        env.config.compaction,
+        env.config.checkpoint.enabled,
+        env.workspace.edit_settings(),
+        env.workspace.edit_mode(),
+        job.prompt,
+        job.schema,
+        schemas,
+        rules,
+        job.spec.mutates
+    ]))?))
 }
 
 /// Run one child inference with its provider usage tagged by `purpose`. The previous scope is
@@ -1451,7 +1447,6 @@ fn settle_child_exploration(
     approver: &mut dyn Approver,
 ) -> Result<bool> {
     use crate::agent::workflow::exploration::{Checkpoint, Request};
-    use sha2::{Digest, Sha256};
     let mut journal = children.journal.borrow_mut();
     let Some(request) = journal.exploration.pending.take() else {
         return Ok(false);
@@ -1552,17 +1547,14 @@ fn settle_child_exploration(
                 &journal.session.messages(),
                 &call_id,
             )?;
-            let digest = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&json!([
-                    owner,
-                    checkpoint.entry_id,
-                    leaf,
-                    report,
-                    siblings,
-                    policy
-                ]))?)
-            );
+            let digest = dial_core::sha256_hex(serde_json::to_vec(&json!([
+                owner,
+                checkpoint.entry_id,
+                leaf,
+                report,
+                siblings,
+                policy
+            ]))?);
             let message = crate::agent::workflow::exploration::report_message(
                 &report,
                 &checkpoint,
@@ -2370,13 +2362,9 @@ fn child_speculation_key(
     }) {
         return None;
     }
-    use sha2::Digest as _;
     let authority = json!({"child":namespace,"job":job.index,"name":call.name,"root":env.workspace.root(),
         "config":env.config,"schema":tool.map(|tool| tool.schema()),"revision":tool.map(|tool| tool.contract_revision()),"builtin_schema":tools::schemas(&[&call.name], env.workspace.edit_mode()).ok()});
-    Some(format!(
-        "{:x}",
-        sha2::Sha256::digest(serde_json::to_vec(&authority).ok()?)
-    ))
+    Some(dial_core::sha256_hex(serde_json::to_vec(&authority).ok()?))
 }
 
 fn call_tool(

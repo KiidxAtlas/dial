@@ -156,12 +156,28 @@ impl Settings {
 /// Generated UI/CLI/documentation view of the settings registry; defaults always come from the
 /// real Config authority. Callers add the tool and resource sections they own.
 pub fn reference() -> serde_json::Value {
-    serde_json::json!({"schema_version": 1, "settings": schema::registry().iter().map(|definition| {
-        serde_json::json!({"path": definition.path, "domain": definition.path.split('.').next(),
-            "label": definition.label, "description": definition.description,
-            "tab": definition.tab, "section": definition.section,
-            "kind": format!("{:?}", definition.kind), "constraints":definition.constraints(), "default": definition.default_value(),
-            "restart": definition.restart})
+    serde_json::json!({"schema_version": 2, "settings": schema::registry().iter().map(|definition| {
+        let mut entry = serde_json::json!({
+            "path": definition.path,
+            "domain": definition.path.split('.').next(),
+            "label": definition.label,
+            "description": definition.description,
+            "tab": definition.tab,
+            "section": definition.section,
+            "kind": format!("{:?}", definition.kind),
+            "kind_name": definition.kind.name(),
+            "widget": definition.kind.widget(),
+            "search_terms": definition.search_terms(),
+            "constraints": definition.constraints(),
+            "default": definition.default_value(),
+            "restart": definition.restart
+        });
+        if let Some(choices) = definition.kind.choices() {
+            entry["choices"] = serde_json::json!(choices.iter().map(|(value, label)| {
+                serde_json::json!({"value": value, "label": label})
+            }).collect::<Vec<_>>());
+        }
+        entry
     }).collect::<Vec<_>>()})
 }
 pub fn reference_markdown() -> String {

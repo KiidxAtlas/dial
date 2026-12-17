@@ -11,7 +11,7 @@ publish = false
 anyhow.workspace = true
 dial-config.workspace = true
 dial-protocol.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 
 [dev-dependencies]
 tempfile.workspace = true

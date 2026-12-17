@@ -1,5 +1,7 @@
 use super::*;
 
+mod replay;
+
 /// A voiced 150 Hz source with two harmonics and a syllable-rate level contour.
 fn voiced(len: usize, amplitude: f32) -> Vec<f32> {
     use std::f32::consts::TAU;
@@ -77,6 +79,20 @@ fn standby_snapshots_only_active_speech_without_consuming_the_final_audio() {
 }
 
 #[test]
+fn ordinary_preview_is_bounded_and_preserves_final_audio() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    assert!(pipeline.preview_audio(0).is_none());
+    run(&mut pipeline, &voiced(16 * 700, 0.06), Gate::Open);
+    let draft = pipeline.preview_audio(0).unwrap();
+    assert!(pipeline.preview_audio(pipeline.samples).is_none());
+    run(&mut pipeline, &voiced(16 * 12000, 0.06), Gate::Open);
+    assert!(pipeline.preview_audio(0).is_none());
+    let steps = run(&mut pipeline, &silence(2100), Gate::Open);
+    assert!(matches!(steps.as_slice(), [Step::Utterance(pieces)] if pieces[0].starts_with(&draft)));
+}
+
+#[test]
 fn standby_follow_up_keeps_a_pause_after_the_first_words() {
     let mut pipeline = pipeline();
     pipeline.enable_standby();
@@ -146,6 +162,129 @@ fn quiet_first_words_clear_the_absolute_floor_after_room_calibration() {
         panic!("quiet speech was discarded")
     };
     assert!(pieces[0].windows(quiet.len()).any(|w| w == quiet));
+}
+
+#[test]
+fn loops_preserve_normal_speech() {
+    assert!(looping(&format!(
+        "Some words. {}",
+        "I'm going to get you on. ".repeat(10)
+    )));
+    assert!(!looping("No, no, no, stop."));
+    assert!(!looping(&"try again ".repeat(5)));
+}
+
+#[cfg(feature = "voice")]
+#[test]
+fn neural_gate_rejects_silence_and_a_steady_tone() {
+    assert!(!contains_voice(&silence(900)));
+    let tone: Vec<_> = (0..16000).map(|i| 0.1 * (i as f32 * 0.25).sin()).collect();
+    assert!(!contains_voice(&tone));
+}
+
+#[cfg(feature = "voice")]
+#[test]
+#[ignore = "requires a mono 16 kHz signed little-endian speech fixture"]
+fn neural_gate_accepts_speech() {
+    let pcm = std::fs::read(std::env::var_os("DIAL_SPEECH_PCM").unwrap()).unwrap();
+    let audio: Vec<_> = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&bytes| f32::from(i16::from_le_bytes(bytes)) / 32768.0)
+        .collect();
+    assert!(contains_voice(&audio));
+}
+
+#[test]
+fn semantic_check_starts_promptly_but_respects_configured_patience() {
+    for (cfg, pause) in [
+        (SttConfig::default(), 540),
+        (
+            SttConfig {
+                end_silence_ms: 1500,
+                ..Default::default()
+            },
+            1500,
+        ),
+    ] {
+        let mut p = Pipeline::new(&cfg);
+        p.defer_endpoint();
+        run(&mut p, &silence(600), Gate::Open);
+        run(&mut p, &voiced(9600, 0.1), Gate::Open);
+        assert!(run(&mut p, &silence(pause - 30), Gate::Open).is_empty());
+        assert!(!p.ready());
+        assert!(run(&mut p, &silence(30), Gate::Open).is_empty());
+        assert!(p.ready());
+        let revision = p.endpointer.revision();
+        run(&mut p, &voiced(FRAME, 0.02), Gate::Open);
+        assert!(!p.ready());
+        assert_ne!(revision, p.endpointer.revision());
+    }
+}
+
+#[test]
+fn long_speech_allows_a_sentence_break_before_checking() {
+    let mut p = pipeline();
+    p.defer_endpoint();
+    run(&mut p, &silence(600), Gate::Open);
+    run(&mut p, &voiced(16 * 4200, 0.1), Gate::Open);
+    run(&mut p, &silence(870), Gate::Open);
+    assert!(!p.ready());
+    run(&mut p, &silence(30), Gate::Open);
+    assert!(p.ready());
+}
+
+#[cfg(feature = "voice")]
+#[test]
+fn native_onset_rejects_a_tone_even_after_talk_over() {
+    let mut p = pipeline();
+    p.endpointer.enable_speech_gate();
+    p.defer_endpoint();
+    let tone: Vec<_> = (0..16000).map(|i| 0.1 * (i as f32 * 0.25).sin()).collect();
+    run(&mut p, &silence(600), Gate::Open);
+    assert!(run(&mut p, &tone, Gate::Open).is_empty());
+    let steps = run(&mut p, &voiced(16 * 600, 0.5), PLAYING);
+    assert!(matches!(steps.first(), Some(Step::Hearing(Some(_)))));
+    p.settle();
+    run(&mut p, &silence(600), Gate::Open);
+    assert!(run(&mut p, &tone, Gate::Open).is_empty());
+}
+
+#[test]
+fn deferred_pause_never_commits_and_quiet_continuation_changes_revision() {
+    let mut p = pipeline();
+    p.defer_endpoint();
+    run(&mut p, &silence(600), Gate::Open);
+    run(&mut p, &voiced(9_600, 0.1), Gate::Open);
+    assert!(run(&mut p, &silence(6000), Gate::Open).is_empty());
+    assert!(p.ready());
+    let first = p.snapshot();
+    let revision = p.endpointer.revision();
+    assert!(run(&mut p, &voiced(9_600, 0.011), Gate::Open).is_empty());
+    assert_ne!(revision, p.endpointer.revision());
+    assert!(!p.ready());
+    assert!(run(&mut p, &silence(2000), Gate::Open).is_empty());
+    assert!(p.snapshot().concat().starts_with(&first.concat()));
+    assert!(p.ready());
+}
+
+#[test]
+fn quiet_continuation_keeps_the_turn_open_without_lowering_the_start_threshold() {
+    let mut mic = pipeline();
+    run(&mut mic, &silence(600), Gate::Open);
+    let quiet = voiced(9_600, 0.009);
+    assert!(run(&mut mic, &quiet, Gate::Open).is_empty());
+    let mut mic = pipeline();
+    run(&mut mic, &silence(600), Gate::Open);
+    assert!(matches!(
+        run(&mut mic, &voiced(9_600, 0.1), Gate::Open).as_slice(),
+        [Step::Hearing(None)]
+    ));
+    assert!(run(&mut mic, &silence(1_500), Gate::Open).is_empty());
+    assert!(run(&mut mic, &quiet, Gate::Open).is_empty());
+    assert!(mic.speaking());
+    assert_eq!(utterances(&run(&mut mic, &silence(2_000), Gate::Open)), 1);
 }
 
 #[test]
@@ -552,11 +691,32 @@ fn one_capture_hears_consecutive_utterances_and_closes_on_stop() {
     env.voice.stt.capture_command = vec![
         "/bin/sh".into(),
         "-c".into(),
-        "echo x >> \"$1\"; cat \"$2\"; exec sleep 30".into(),
+        "echo x >> \"$1\"; dd if=\"$2\" bs=99200 count=1 2>/dev/null; while [ ! -s \"$3\" ]; do sleep .02; done; sleep .2; dd if=\"$2\" bs=99200 skip=1 2>/dev/null; exec sleep 30".into(),
         "mic".into(),
         opened.display().to_string(),
         speech.display().to_string(),
+        count.display().to_string(),
     ];
+    env.user_dir = dir.path().to_owned();
+    let root = env.user_dir.join("voice/turn-v3.2");
+    let python = root.join("runtime/bin/python");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    for name in ["vad.onnx", "turn.onnx", "text.onnx", "tokenizer.json"] {
+        std::fs::write(root.join(name), []).unwrap();
+    }
+    std::fs::write(
+        &python,
+        r#"#!/bin/sh
+echo started >> "$4/starts"
+id=0
+while IFS= read -r request; do
+    id=$((id+1))
+    printf '{"id":%s,"result":0.99}\n' "$id"
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (send, events) = mpsc::channel();
     let send = Mutex::new(send);
     let listener = Listener::start(
@@ -587,6 +747,10 @@ fn one_capture_hears_consecutive_utterances_and_closes_on_stop() {
         .any(|event| event == ListenEvent::Closed { error: None });
     assert!(closed, "stop reports the microphone closed");
     assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("starts")).unwrap(),
+        "started\n"
+    );
 }
 
 /// DIAL_KWS_FIXTURE contains the pinned lib/ and model/ plus mono 16 kHz

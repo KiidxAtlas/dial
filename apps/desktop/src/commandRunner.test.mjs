@@ -1,10 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'vite';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
+
+async function commandFixture(t) {
+  const vite = await bridgeServer(t);
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window; else globalThis.window = previous;
+  });
+  return vite;
+}
+
+function liveProject() {
+  return { workspace: { root: '/project' }, connection: { state: 'live', model: 'test', engineVersion: null }, sessions: [] };
+}
 
 test('quoted arguments preserve drive and UNC paths and still support escaped quotes', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { words } = await vite.ssrLoadModule('/src/commandRunner.ts');
   for (const [text, expected] of [
     [String.raw`move "C:\My Projects\dial" --flag`, ['move', String.raw`C:\My Projects\dial`, '--flag']],
@@ -16,17 +28,12 @@ test('quoted arguments preserve drive and UNC paths and still support escaped qu
 });
 
 test('file and goal hub commands use only their explicit Desktop routes', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped, typedCommand, commandResult, terminalRequest } = await vite.ssrLoadModule('/src/commandRunner.ts');
-  const { dismissToast, snapshot, toasts } = await vite.ssrLoadModule('/src/bridge.ts');
+  const { snapshot, toasts } = await vite.ssrLoadModule('/src/bridge.ts');
   const { ui } = await vite.ssrLoadModule('/src/ui.ts');
-  const previous = globalThis.window, calls = [];
-  t.after(() => {
-    for (const toast of toasts.value) dismissToast(toast.id);
-    if (previous === undefined) delete globalThis.window; else globalThis.window = previous;
-  });
-  const selected = { workspace: { root: '/project' }, sessionId: 'A', engineId: 42 };
+  const calls = [];
+  const selected = { ...liveProject(), sessionId: 'A', engineId: 42 };
   snapshot.value = { ...selected, sessionId: 'B' };
   let refusal;
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
@@ -79,18 +86,13 @@ test('file and goal hub commands use only their explicit Desktop routes', async 
 });
 
 test('retired Engine builtins cannot be dispatched, but same-named custom commands remain', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped, typedCommand, commandResult, terminalRequest } = await vite.ssrLoadModule('/src/commandRunner.ts');
   const { isManualSlash, slashCommands } = await vite.ssrLoadModule('/src/slashCommands.ts');
-  const { dismissToast, snapshot, toasts } = await vite.ssrLoadModule('/src/bridge.ts');
-  const snap = { workspace: { root: '/project' }, connection: { state: 'live' }, sessions: [], entries: [], voice: { phase: 'off' } };
+  const { snapshot, toasts } = await vite.ssrLoadModule('/src/bridge.ts');
+  const snap = { ...liveProject(), entries: [], voice: { phase: 'off' } };
   snapshot.value = snap;
-  const previous = globalThis.window, calls = [];
-  t.after(() => {
-    for (const toast of toasts.value) dismissToast(toast.id);
-    if (previous === undefined) delete globalThis.window; else globalThis.window = previous;
-  });
+  const calls = [];
   let advertised;
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
     calls.push([cmd, args]);
@@ -142,17 +144,14 @@ test('retired Engine builtins cannot be dispatched, but same-named custom comman
 });
 
 test('dump and trace target the selected session; old engines never launch an unrelated terminal', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped, terminalRequest } = await vite.ssrLoadModule('/src/commandRunner.ts');
   const { snapshot } = await vite.ssrLoadModule('/src/bridge.ts');
   const calls = [];
-  const previous = globalThis.window;
-  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
     calls.push([cmd, args]); return { message: 'saved', url: 'http://127.0.0.1/' };
   } } };
-  const selected = { workspace: { root: '/project' }, sessionId: 'A' };
+  const selected = { ...liveProject(), sessionId: 'A' };
   snapshot.value = { ...selected, sessionId: 'B' };
   for (const [name, rest, action] of [['dump', '', 'dump'], ['dump', 'anon', 'dump_anon'], ['anonymize', '', 'anonymize'], ['trace', '', 'trace']]) {
     runTyped(selected, name, rest, [{ name, kind: 'builtin', rpc: { surface: 'method', method: 'session_diagnostic' } }]);
@@ -164,20 +163,18 @@ test('dump and trace target the selected session; old engines never launch an un
 });
 
 test('session prefixes resolve across the whole project before choosing a tab', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped } = await vite.ssrLoadModule('/src/commandRunner.ts');
   const { snapshot } = await vite.ssrLoadModule('/src/bridge.ts');
-  const previous = globalThis.window;
-  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   const selected = { workspace: { root: '/project' } };
   snapshot.value = selected;
   const opened = [];
   let legacy = '';
   const catalogue = [{ session_id: 'abc1' }, ...Array.from({ length: 499 }, (_, n) => ({ session_id: `other${n}` })), { session_id: 'abc2' }];
+  let pagination = { total: catalogue.length, next_offset: 500 };
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
     if (cmd === 'resume') { opened.push(args.sessionId); return; }
-    if (args.method === 'list_sessions') return { sessions: catalogue.slice(0, 500), total: catalogue.length, next_offset: catalogue.length > 500 ? 500 : null };
+    if (args.method === 'list_sessions') return { sessions: catalogue.slice(0, 500), ...pagination };
     assert.equal(args.method, 'resolve_session');
     if (legacy) throw new Error(legacy);
     const matches = catalogue.filter(row => row.session_id.startsWith(args.params.prefix));
@@ -191,10 +188,18 @@ test('session prefixes resolve across the whole project before choosing a tab', 
   await new Promise(setImmediate);
   assert.deepEqual(opened, ['abc2']);
   legacy = 'unknown_method: unknown RPC method';
-  runTyped(selected, 'sessions', 'abc', []);
-  await new Promise(setImmediate);
-  assert.deepEqual(opened, ['abc2'], 'a truncated legacy page is not proof of uniqueness');
+  for (const [reason, metadata] of [
+    ['truncated page', pagination],
+    ['missing cursor but incomplete count', { total: 501, next_offset: null }],
+    ['matching count but more pages', { total: 500, next_offset: 500 }],
+  ]) {
+    pagination = metadata;
+    runTyped(selected, 'sessions', 'abc', []);
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, ['abc2'], `${reason} is not proof of uniqueness`);
+  }
   catalogue.splice(1);
+  pagination = { total: 1, next_offset: null };
   // Every text an engine without the method can produce reaches the fallback.
   for (legacy of ['unknown_method: unknown RPC method', 'unknown RPC method', 'unknown RPC method: the engine does not serve `resolve_session` on this connection', 'the engine does not serve `resolve_session` on this connection']) {
     opened.length = 0;
@@ -205,8 +210,7 @@ test('session prefixes resolve across the whole project before choosing a tab', 
 });
 
 test('engine errors read as one sentence without RPC wording', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { readable } = await vite.ssrLoadModule('/src/engineTools.ts');
   for (const [error, expected] of [
     [new Error('agent busy; use steer, abort or approve'), 'Dial is busy; try again when the turn ends.'],
@@ -218,12 +222,9 @@ test('engine errors read as one sentence without RPC wording', async t => {
 });
 
 test('changelog uses the Engine RPC and displays the returned sections', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped, commandResult } = await vite.ssrLoadModule('/src/commandRunner.ts');
   const calls = [];
-  const previous = globalThis.window;
-  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
     calls.push([cmd, args]);
     return { entries: [{ markdown: '## Unreleased' }, { markdown: '## 0.4.2' }] };
@@ -237,12 +238,9 @@ test('changelog uses the Engine RPC and displays the returned sections', async t
 });
 
 test('project reports use advertised RPC methods and keep the CLI fallback for older engines', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped, commandResult } = await vite.ssrLoadModule('/src/commandRunner.ts');
   const calls = [];
-  const previous = globalThis.window;
-  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
     calls.push([cmd, args]);
     if (args.method === 'project_understanding' || args.kind === 'understanding') return {
@@ -282,15 +280,12 @@ test('project reports use advertised RPC methods and keep the CLI fallback for o
 });
 
 test('schedule and Activity logs stay in their originating project and never fall back to a terminal', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { runTyped, commandResult, terminalRequest } = await vite.ssrLoadModule('/src/commandRunner.ts');
   const { snapshot } = await vite.ssrLoadModule('/src/bridge.ts');
   const selected = { workspace: { root: '/selected' } };
   snapshot.value = { workspace: { root: '/now-open' } };
   const calls = [];
-  const previous = globalThis.window;
-  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
     if (cmd !== 'engine_call') return;
     calls.push(args);
@@ -312,11 +307,8 @@ test('schedule and Activity logs stay in their originating project and never fal
 });
 
 test('Activity preserves the exact session job list when a shared authority refuses persistent discovery', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await commandFixture(t);
   const { listJobs } = await vite.ssrLoadModule('/src/engineTools.ts');
-  const previous = globalThis.window;
-  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
   const jobs = [{ name: 'build', running: true }];
   const calls = [];
   globalThis.window = { __TAURI_INTERNALS__: { invoke: async (_cmd, args) => {

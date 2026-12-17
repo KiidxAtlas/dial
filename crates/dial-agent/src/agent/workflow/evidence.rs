@@ -32,6 +32,11 @@ impl Supersession {
             && !self.resolved.contains_key(id)
             && !self.duplicates.contains_key(id)
     }
+
+    #[cfg(test)]
+    pub(in crate::agent) fn mark_replaced(&mut self, id: impl Into<String>) {
+        self.replaced.insert(id.into());
+    }
 }
 
 /// How aggressively `project` may rewrite older messages.

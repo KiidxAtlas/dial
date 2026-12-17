@@ -4,7 +4,6 @@ use crate::storage::skills::{self, Scope, Skill};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -13,9 +12,8 @@ use std::{
 pub fn directory_path(layout: &Layout) -> PathBuf {
     crate::config::paths::memory_backends_dir(&layout.user_dir)
         .join("managed-skills")
-        .join(format!(
-            "{:x}",
-            Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
+        .join(dial_core::sha256_hex(
+            layout.project_root.as_os_str().as_encoded_bytes(),
         ))
 }
 fn root(layout: &Layout) -> Result<PrivateDirectory> {

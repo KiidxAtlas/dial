@@ -1,6 +1,5 @@
 use super::*;
 use crate::ui::composer::{Composer, ComposerEvent};
-use sha2::Digest;
 
 fn draft(text: &str) -> RecoverySnapshot {
     let mut composer = Composer::new(Vec::new(), 10);
@@ -447,7 +446,7 @@ fn sidecar_dir(app: &App, session: &str) -> std::path::PathBuf {
 }
 
 fn sidecar(app: &App, session: &str, bytes: &[u8]) -> std::path::PathBuf {
-    sidecar_dir(app, session).join(format!("{:x}", sha2::Sha256::digest(bytes)))
+    sidecar_dir(app, session).join(dial_core::sha256_hex(bytes))
 }
 
 #[test]

@@ -96,7 +96,7 @@ pub(super) struct Ring {
     pub(super) cursor: u64,
     /// Last request-boundary preview. Previews must not consume explicit output or UI events.
     preview_cursor: u64,
-    /// First actionable line from an automatically backgrounded shell, captured before eviction.
+    /// First actionable line from a pipe shell, captured before eviction.
     live_failure: Option<LiveFailure>,
     /// The output reader has finished, including artifact finalization.
     pub(super) closed: bool,
@@ -419,7 +419,7 @@ fn spawn_reader<R: Read + Send + 'static>(
         .name("dial-bg-reader".into())
         .spawn(move || {
             let mut buffer = [0u8; 16 * 1024];
-            let mut error = None;
+            let mut error = lock(&ring).error.clone();
             let mut read_failed = false;
             let mut reached_eof = false;
             let mut stopped_at: Option<Instant> = None;
@@ -733,11 +733,10 @@ impl Proc {
         if terminal {
             validate_terminal_size(rows, cols)?;
         }
-        let spool = ws
-            .artifacts()
-            .map(|store| store.spool())
-            .transpose()
-            .map_err(|e| format!("creating background output artifact: {e}"))?;
+        let (spool, artifact_error) = crate::tools::exec::shell::command_spool(
+            ws.artifacts().map(|store| store.spool()).transpose(),
+            "creating background output artifact",
+        )?;
         #[cfg(not(windows))]
         let terminal_pair = if terminal {
             Some(input::terminal(rows, cols)?)
@@ -757,8 +756,11 @@ impl Proc {
         let ring = Arc::new(Mutex::new(if terminal {
             Ring::terminal(MAX_BUFFER, rows, cols)
         } else {
-            Ring::new(MAX_BUFFER)
+            let mut ring = Ring::new(MAX_BUFFER);
+            ring.track_live_failures(true);
+            ring
         }));
+        lock(&ring).error = artifact_error;
         #[cfg(not(windows))]
         let (group, reader, input) = if let Some((master, slave)) = terminal_pair {
             let input = Input::new(
@@ -1222,6 +1224,23 @@ impl Table {
         }
     }
 
+    pub(super) fn has_job_event(&mut self) -> bool {
+        self.refresh();
+        !lock(&self.tool_failures).is_empty()
+            || self.notices.iter().any(|event| event.kind == "complete")
+            || self.procs.iter().any(|proc| {
+                let ring = lock(&proc.ring);
+                if proc.is_running() {
+                    ring.live_failure
+                        .as_ref()
+                        .and_then(|scan| scan.first.as_ref())
+                        .is_some_and(|(end, _)| *end > ring.cursor)
+                } else {
+                    ring.closed && !proc.completion_notified
+                }
+            })
+    }
+
     fn notice(&mut self, event: ToolEvent) {
         // Bounded metadata queue; output is generated only when the heartbeat drains.
         if self.notices.len() >= 64 {
@@ -1338,7 +1357,7 @@ impl Table {
         command: &str,
         cwd: &Path,
         attachment: Attachment,
-    ) -> Result<(String, u32), String> {
+    ) -> Result<(String, u32, Option<String>), String> {
         self.refresh();
         let name = match name {
             Some(name) => {
@@ -1367,6 +1386,7 @@ impl Table {
         }
         self.prune_finished();
         let pid = proc.pid;
+        let capture_error = lock(&proc.ring).error.clone();
         self.procs.push(proc);
         self.notice(ToolEvent {
             kind: "start".into(),
@@ -1374,7 +1394,7 @@ impl Table {
             text: format!("started (pid {pid})"),
             artifact: None,
         });
-        Ok((name, pid))
+        Ok((name, pid, capture_error))
     }
     /// Take ownership of a foreground process and its already-open output reader.
     pub(super) fn adopt(
@@ -1389,6 +1409,7 @@ impl Table {
             captured,
             captured_total,
             spool,
+            artifact_error,
             mut session,
             requested,
             ..
@@ -1405,11 +1426,10 @@ impl Table {
         // Output read before adoption is part of this process's output and artifact.
         ring.push(&captured);
         ring.total = captured_total;
+        ring.error = artifact_error;
         // The foreground handoff already reported the captured prefix to the model.
         ring.preview_cursor = captured_total;
-        if !requested {
-            ring.track_live_failures(captured_total == 0 || captured.ends_with(b"\n"));
-        }
+        ring.track_live_failures(captured_total == 0 || captured.ends_with(b"\n"));
         let ring = Arc::new(Mutex::new(ring));
         let stop = Arc::new(AtomicBool::new(false));
         let reader = spawn_pipe_reader(reader, false, ring.clone(), spool, stop.clone())

@@ -213,6 +213,9 @@ fn run_desktop_web_build(desktop: &Path) -> Result<()> {
 /// Pillar 1: Unified OS-agnostic logic, contracts, frontend, SDK, and Python test suite.
 pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
     let only = flag_value(args, "--only");
+    if has_flag(args, "--only") && !matches!(only, Some("contracts" | "rust" | "web" | "python")) {
+        bail!("--only requires contracts, rust, web or python");
+    }
     let profile = flag_value(args, "--profile").unwrap_or("dev");
     let no_clippy = has_flag(args, "--no-clippy");
     let no_fmt = has_flag(args, "--no-fmt");
@@ -353,38 +356,36 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
         let desktop = root.join("apps/desktop");
         run_desktop_web_build(&desktop)?;
 
-        let mut desktop_tests = collect_files_with_suffix(&desktop.join("src"), ".test.mjs")?;
-        let stage_test = desktop.join("packaging/runtime/stage-runtime.test.mjs");
-        if stage_test.is_file() {
-            desktop_tests.push(stage_test);
-        }
         let mut node_desktop = Command::new(node_bin());
-        node_desktop.current_dir(&desktop).arg("--test");
-        for file in &desktop_tests {
-            node_desktop.arg(file);
-        }
+        node_desktop
+            .current_dir(&desktop)
+            .args(["scripts/run-tests.mjs", "logic"]);
         run_cmd(&mut node_desktop, "desktop frontend & runtime tests")?;
 
         let mut viewers = Command::new(node_bin());
         viewers.current_dir(root).args([
             "--test",
-            "packages/viewers/src/collab-web/viewer.test.cjs",
-            "crates/dial-tools/src/tools/net/browser/driver.test.cjs",
-            "crates/dial-tools/src/tools/exec/eval/driver.test.cjs",
+            "packages/viewers/src/**/*.test.cjs",
+            "crates/dial-computer/src/**/*.test.mjs",
+            "crates/dial-tools/src/**/*.test.cjs",
         ]);
         run_cmd(&mut viewers, "viewers & embedded driver contracts")?;
 
         let mut npm_wrapper = Command::new(node_bin());
         npm_wrapper
             .current_dir(root.join("infra/packaging/npm"))
-            .args(["--test", "test/wrapper.test.mjs"]);
+            .args(["--test", "test/**/*.test.mjs"]);
         run_cmd(&mut npm_wrapper, "npm wrapper contract tests")?;
     }
 
     if run_section("python") {
         let python = detect_python();
         let py_dir = Path::new(&python).parent().map(Path::to_path_buf);
-        let with_py_path = |cmd: &mut Command| {
+        let python_cmd = || {
+            let mut cmd = Command::new(&python);
+            cmd.current_dir(root)
+                .env("HF_HUB_OFFLINE", "1")
+                .env("TRANSFORMERS_OFFLINE", "1");
             if let Some(dir) = &py_dir {
                 let current = env::var_os("PATH").unwrap_or_default();
                 let mut paths = vec![dir.clone()];
@@ -393,87 +394,58 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
                     cmd.env("PATH", joined);
                 }
             }
+            cmd
         };
 
-        let mut sdk = Command::new(&python);
-        sdk.current_dir(root).args([
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
+        // Keep discovery scoped: the GGUF conversion suite needs a separate ML environment.
+        for suite in [
             "packages/sdk-python/tests",
-        ]);
-        with_py_path(&mut sdk);
-        run_cmd(&mut sdk, "python SDK unit tests")?;
-
-        let mut guest = Command::new(&python);
-        guest.current_dir(root).args([
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
             "apps/desktop/packaging/guest",
-            "-p",
-            "test_*.py",
-        ]);
-        with_py_path(&mut guest);
-        run_cmd(&mut guest, "desktop guest launcher tests")?;
+            "examples/benchmarks",
+        ] {
+            run_cmd(
+                python_cmd().args(["-m", "unittest", "discover", "-s", suite]),
+                suite,
+            )?;
+        }
 
-        let mut engine_fetch = Command::new(&python);
-        engine_fetch
-            .current_dir(root.join("apps/desktop"))
-            .arg("packaging/engine/fetch.test.py");
-        with_py_path(&mut engine_fetch);
-        run_cmd(&mut engine_fetch, "desktop engine fetch tests")?;
+        // Dotted and hyphenated filenames aren't importable by unittest discovery.
+        run_cmd(
+            python_cmd()
+                .current_dir(root.join("apps/desktop"))
+                .arg("packaging/engine/fetch.test.py"),
+            "desktop engine fetch tests",
+        )?;
+        run_cmd(
+            python_cmd().arg("scripts/check-packaging.py"),
+            "scripts/check-packaging.py",
+        )?;
+        for dir in ["scripts", "apps/desktop/scripts"] {
+            for path in collect_files_with_suffix(&root.join(dir), ".py")? {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                // The docs CI job provides Pillow and markdown-it-py for README checks.
+                if name.starts_with("test-") && name != "test-check-readme.py" {
+                    run_cmd(python_cmd().arg(&path), &format!("{dir}/{name}"))?;
+                }
+            }
+        }
 
         let has_pytest = has_command(&python, &["-m", "pytest", "--version"]);
         if has_pytest {
-            let py_tests = collect_files_with_suffix(&root.join("runtimes/python"), ".py")?
-                .into_iter()
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("test_"))
-                })
-                .collect::<Vec<_>>();
-            let mut pytest = Command::new(&python);
-            pytest
-                .current_dir(root)
-                .env("HF_HUB_OFFLINE", "1")
-                .env("TRANSFORMERS_OFFLINE", "1")
-                .args(["-m", "pytest", "-rs"]);
-            for file in &py_tests {
-                pytest.arg(file);
-            }
-            with_py_path(&mut pytest);
-            run_cmd(&mut pytest, "runtimes/python offline pytest suite")?;
+            run_cmd(
+                python_cmd().args(["-m", "pytest", "-rs", "runtimes/python"]),
+                "runtimes/python offline pytest suite",
+            )?;
         } else if ci_mode {
             bail!("pytest is required in --ci mode for runtimes/python/test_*.py");
         } else {
-            eprintln!(
-                "note: pytest not found for `{python}`; running core unittest fallback (test_worker.py)"
-            );
-            let mut worker = Command::new(&python);
-            worker
-                .current_dir(root)
-                .env("PYTHONPATH", root.join("runtimes/python"))
-                .args(["-m", "unittest", "runtimes/python/test_worker.py"]);
-            with_py_path(&mut worker);
-            run_cmd(&mut worker, "runtimes/python/test_worker.py")?;
-        }
-
-        for script in [
-            "scripts/check-packaging.py",
-            "scripts/test-packaging.py",
-            "scripts/test-ci-route.py",
-            "scripts/test-prepare-node.py",
-            "scripts/test-prepare-python.py",
-            "scripts/test-release-policy.py",
-        ] {
-            let mut cmd = Command::new(&python);
-            cmd.current_dir(root).arg(script);
-            with_py_path(&mut cmd);
-            run_cmd(&mut cmd, script)?;
+            eprintln!("note: pytest not found for `{python}`; using unittest discovery");
+            run_cmd(
+                python_cmd().args(["-m", "unittest", "discover", "-s", "runtimes/python"]),
+                "runtimes/python offline unittest suite",
+            )?;
         }
     }
 
@@ -481,10 +453,29 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
 }
 
 fn parse_contract(path: &Path) -> Result<ContractManifest> {
+    let mut manifest = ContractManifest {
+        entries: Vec::new(),
+        skips: Vec::new(),
+    };
+    append_contract(path, &mut manifest, true)?;
+    let mut seen = BTreeSet::new();
+    for entry in &manifest.entries {
+        if !seen.insert((&entry.target, &entry.filter)) {
+            bail!(
+                "{}: repeated filter {:?} {}",
+                path.display(),
+                entry.target,
+                entry.filter
+            );
+        }
+    }
+    Ok(manifest)
+}
+
+fn append_contract(path: &Path, manifest: &mut ContractManifest, allow_shared: bool) -> Result<()> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("failed to read behavior contract {}", path.display()))?;
-    let mut entries = Vec::new();
-    let mut skips = Vec::new();
+    let start = manifest.entries.len();
     for (idx, raw) in text.lines().enumerate() {
         let line_no = idx + 1;
         let line = raw.trim();
@@ -498,62 +489,47 @@ fn parse_contract(path: &Path) -> Result<ContractManifest> {
             Some((b, r)) => (b.trim(), r.trim()),
             None => (rest.trim(), ""),
         };
-        match kind {
-            "test-lib" => {
-                let parts: Vec<&str> = body.split_whitespace().collect();
-                if parts.len() != 2 {
-                    bail!(
-                        "{}:{line_no}: test-lib expects `<package> <filter>`",
-                        path.display()
-                    );
-                }
-                entries.push(ContractEntry {
-                    target: TargetKind::Lib(parts[0].to_owned()),
-                    filter: parts[1].to_owned(),
-                });
+        let words: Vec<_> = body.split_whitespace().collect();
+        let (target, filter) = match (kind, words.as_slice()) {
+            ("shared", [name])
+                if allow_shared && matches!(*name, "cli" | "desktop" | "unix" | "mcp") =>
+            {
+                append_contract(
+                    &path.with_file_name(format!("shared-{name}.txt")),
+                    manifest,
+                    false,
+                )?;
+                continue;
             }
-            "test-bin" => {
-                let parts: Vec<&str> = body.split_whitespace().collect();
-                if parts.len() != 3 {
-                    bail!(
-                        "{}:{line_no}: test-bin expects `<package> <bin> <filter>`",
-                        path.display()
-                    );
-                }
-                entries.push(ContractEntry {
-                    target: TargetKind::Bin(parts[0].to_owned(), parts[1].to_owned()),
-                    filter: parts[2].to_owned(),
-                });
+            ("test-lib", [pkg, filter]) => (TargetKind::Lib((*pkg).into()), *filter),
+            ("test-bin", [pkg, bin, filter]) => {
+                (TargetKind::Bin((*pkg).into(), (*bin).into()), *filter)
             }
-            "test-integration" => {
-                let parts: Vec<&str> = body.split_whitespace().collect();
-                if parts.len() != 3 {
-                    bail!(
-                        "{}:{line_no}: test-integration expects `<package> <target> <filter>`",
-                        path.display()
-                    );
-                }
-                entries.push(ContractEntry {
-                    target: TargetKind::Integration(parts[0].to_owned(), parts[1].to_owned()),
-                    filter: parts[2].to_owned(),
+            ("test-integration", [pkg, target, filter]) => (
+                TargetKind::Integration((*pkg).into(), (*target).into()),
+                *filter,
+            ),
+            ("skip", [test]) => {
+                manifest.skips.push(ContractSkip {
+                    test_path: (*test).into(),
+                    reason: reason.into(),
                 });
+                continue;
             }
-            "skip" => {
-                if body.is_empty() {
-                    bail!("{}:{line_no}: skip expects a test path", path.display());
-                }
-                skips.push(ContractSkip {
-                    test_path: body.to_owned(),
-                    reason: reason.to_owned(),
-                });
-            }
-            other => bail!("{}:{line_no}: unknown directive `{other}`", path.display()),
-        }
+            _ => bail!(
+                "{}:{line_no}: invalid contract directive `{line}`",
+                path.display()
+            ),
+        };
+        manifest.entries.push(ContractEntry {
+            target,
+            filter: filter.into(),
+        });
     }
-    if entries.is_empty() {
+    if manifest.entries.len() == start {
         bail!("{} contains no test entries", path.display());
     }
-    Ok(ContractManifest { entries, skips })
+    Ok(())
 }
 
 fn target_args(target: &TargetKind) -> Vec<String> {

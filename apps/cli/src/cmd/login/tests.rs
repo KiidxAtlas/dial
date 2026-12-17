@@ -1,6 +1,7 @@
 use super::*;
 use crate::args::{Cli, Command};
 use clap::Parser;
+use dial::llm::auth_service::Target;
 use std::io::Cursor;
 
 #[test]

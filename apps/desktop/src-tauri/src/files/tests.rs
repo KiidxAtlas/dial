@@ -688,6 +688,63 @@ fn only_plain_files_open_in_the_default_app() {
 }
 
 #[test]
+fn checkpoint_limits_preserve_restore_metadata_and_complete_lines() {
+    let lines = "+a\n".repeat(2000);
+    let mut reply = serde_json::json!({"diff": lines, "token": "t", "safe_restore": true});
+    limit_checkpoint_diff(&mut reply);
+    assert_eq!(reply["truncated"], false);
+    reply["diff"] = format!("{lines}+more").into();
+    limit_checkpoint_diff(&mut reply);
+    assert_eq!(reply["diff"], lines);
+    assert_eq!(reply["truncated"], true);
+    assert_eq!(reply["token"], "t");
+    assert_eq!(reply["safe_restore"], true);
+    limit_checkpoint_diff(&mut reply);
+    assert_eq!(reply["truncated"], true);
+    let mut huge = serde_json::json!({"diff": format!("+{}", "🌱".repeat(131072))});
+    limit_checkpoint_diff(&mut huge);
+    assert_eq!(huge, serde_json::json!({"diff": "", "truncated": true}));
+}
+
+#[test]
+fn diff_limits_complete_lines_and_refuses_partial_hunks() {
+    let root = Scratch::new("limited-diff");
+    git_ok(&root.0, &["init", "-q"]);
+    let path = root.0.join("a.txt");
+    fs::write(&path, "original\n").unwrap();
+    git_ok(&root.0, &["add", "."]);
+    git_ok(&root.0, &["commit", "-qm", "init"]);
+    for body in ["é".repeat(300_000), "x\n".repeat(3000)] {
+        fs::write(&path, format!("start\n{body}\nend\n")).unwrap();
+        let shown = diff(&root.0, "a.txt").unwrap();
+        assert!(shown.truncated);
+        assert!(shown.diff.contains("+start\n"));
+        assert!(!shown.diff.contains("+end"));
+        assert!(!shown.diff.contains('�'));
+        assert!(shown.diff.ends_with('\n'));
+        let hunk = split_hunks(&shown.diff).1[0];
+        assert!(
+            revert_hunk(&root.0, "a.txt", hunk)
+                .unwrap_err()
+                .contains("too large")
+        );
+        assert!(
+            stage_hunk(&root.0, "a.txt", hunk)
+                .unwrap_err()
+                .contains("too large")
+        );
+        git_ok(&root.0, &["add", "."]);
+        let staged = diff_scoped(&root.0, "a.txt", DiffScope::Staged).unwrap();
+        assert!(staged.truncated);
+        assert!(
+            unstage_hunk(&root.0, "a.txt", hunk)
+                .unwrap_err()
+                .contains("too large")
+        );
+    }
+}
+
+#[test]
 fn revert_hunk_undoes_only_that_hunk() {
     let root = Scratch::new("revert-hunk");
     git_ok(&root.0, &["init", "-q"]);
@@ -912,14 +969,22 @@ fn content_search_finds_lines_with_and_without_git() {
     fs::write(plain.0.join("blob.bin"), b"needle\0\0").unwrap();
     let found = grep(&plain.0, "needle", 10).unwrap();
     assert_eq!(
-        found,
+        found.matches,
         [GrepMatch {
             path: "src/a.rs".into(),
             line: 2,
             text: "let Needle = 1;".into()
         }]
     );
-    assert!(grep(&plain.0, "  ", 10).unwrap().is_empty());
+    assert!(!found.partial && !found.truncated);
+    assert!(grep(&plain.0, "  ", 10).unwrap().matches.is_empty());
+    fs::write(
+        plain.0.join("large"),
+        "x".repeat(MAX_READ as usize) + "tail",
+    )
+    .unwrap();
+    let partial = grep(&plain.0, "tail", 10).unwrap();
+    assert!(partial.matches.is_empty() && partial.partial);
 
     let repo = Scratch::new("grep-git");
     git_ok(&repo.0, &["init", "-q"]);
@@ -930,6 +995,7 @@ fn content_search_finds_lines_with_and_without_git() {
     fs::write(repo.0.join("loose.txt"), "-needle\n").unwrap();
     let mut found: Vec<_> = grep(&repo.0, "-NEEDLE", 10)
         .unwrap()
+        .matches
         .into_iter()
         .map(|m| (m.path, m.line))
         .collect();
@@ -937,6 +1003,7 @@ fn content_search_finds_lines_with_and_without_git() {
     assert_eq!(found, [("loose.txt".to_owned(), 1)]);
     let mut found: Vec<_> = grep(&repo.0, "needle", 10)
         .unwrap()
+        .matches
         .into_iter()
         .map(|m| (m.path, m.line))
         .collect();
@@ -949,7 +1016,17 @@ fn content_search_finds_lines_with_and_without_git() {
             ("tracked.txt".to_owned(), 3)
         ]
     );
-    assert_eq!(grep(&repo.0, "needle", 1).unwrap().len(), 1);
+    let limited = grep(&repo.0, "needle", 1).unwrap();
+    assert_eq!(limited.matches.len(), 1);
+    assert!(limited.truncated);
+    assert!(!grep(&repo.0, "needle", 3).unwrap().truncated);
+
+    for folder in [&repo.0, &plain.0] {
+        fs::write(folder.join("many.txt"), "repeat\n".repeat(21)).unwrap();
+        let result = grep(folder, "repeat", 200).unwrap();
+        assert_eq!(result.matches.len(), 20);
+        assert!(result.truncated);
+    }
 }
 
 #[test]

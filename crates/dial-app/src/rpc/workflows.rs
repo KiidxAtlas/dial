@@ -1,5 +1,5 @@
 //! Working modes and side conversations through the same owners as the terminal.
-use super::coded;
+use super::{coded, decode_params as parse};
 use crate::agent::Agent;
 use crate::agent::modes::btw::SideSnapshot;
 use crate::agent::modes::goal::{Edit, PreparedEdit};
@@ -10,10 +10,6 @@ use dial_protocol::ErrorCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
-
-fn parse<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T> {
-    serde_json::from_value(params.clone()).map_err(|error| coded(ErrorCode::InvalidParams, error))
-}
 
 fn nonempty<'a>(text: &'a str, field: &str) -> Result<&'a str> {
     let text = text.trim();
@@ -97,17 +93,22 @@ enum FastState {
     Toggle,
 }
 
+/// Decode once; persistent settings are planned against both effective and saved config.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(super) struct ModeChange(ModeRequest);
+
+pub(super) type ModeSettings = (
+    crate::config::settings_store::Scope,
+    Vec<crate::config::settings_store::Change>,
+);
+
 /// Plan persistent preferences without publishing them. The actor must refuse active workers,
 /// save through settings_store and adopt through its normal settings rebuild boundary.
 pub(super) fn mode_settings(
     config: &crate::config::Config,
-    params: &Value,
-) -> Result<
-    Option<(
-        crate::config::settings_store::Scope,
-        Vec<crate::config::settings_store::Change>,
-    )>,
-> {
+    request: &ModeChange,
+) -> Result<Option<ModeSettings>> {
     use crate::config::settings_store::{Change, Scope};
     use crate::config::working_modes::{fast_plan, slow_plan};
     let boolean = |path: &str, enabled| {
@@ -116,7 +117,7 @@ pub(super) fn mode_settings(
             value: toml::Value::Boolean(enabled),
         }]
     };
-    Ok(match parse::<ModeRequest>(params)? {
+    Ok(match &request.0 {
         ModeRequest::Drafter { enabled } => Some((
             Scope::Project,
             boolean(
@@ -131,7 +132,7 @@ pub(super) fn mode_settings(
         ModeRequest::Profile { name } => Some((
             Scope::Project,
             vec![
-                crate::config::working_modes::profile_change(config, &name)
+                crate::config::working_modes::profile_change(config, name)
                     .map_err(|error| coded(ErrorCode::InvalidParams, error))?,
             ],
         )),
@@ -175,8 +176,8 @@ pub(super) fn mode_settings(
 }
 
 /// Idle-only mode transition; no persistent settings or approval policy are changed.
-pub(super) fn set_mode(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
-    match parse::<ModeRequest>(params)? {
+pub(super) fn set_mode(agent: &mut Agent<'_>, request: ModeChange) -> Result<Value> {
+    match request.0 {
         ModeRequest::Advisor { state } => match state {
             AdvisorState::On => agent.set_advisor(true),
             AdvisorState::Off => agent.set_advisor(false),
@@ -232,10 +233,7 @@ enum GoalRequest {
 
 /// Whether `params` is a valid read-only `goal { action: "get" }` query.
 pub(super) fn is_goal_get(params: &Value) -> bool {
-    matches!(
-        serde_json::from_value::<GoalRequest>(params.clone()),
-        Ok(GoalRequest::Get {})
-    )
+    matches!(parse::<GoalRequest>(params), Ok(GoalRequest::Get {}))
 }
 
 /// Prepare the transition once. The actor uses the result for admission, then commits it.

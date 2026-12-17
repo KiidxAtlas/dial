@@ -565,6 +565,23 @@ pub(in crate::agent) fn command_shape_hint(call: &ToolCall, output: &ToolOutput)
         return Some(notice("async_job", policy::ASYNC_JOB.to_owned()));
     }
     let process = output.execution.process.as_ref()?;
+    if ToolStatus::from_output(output) == ToolStatus::Error && process.completed_failure() {
+        let text = &output.text;
+        if text.contains("No space left on device")
+            || text.contains("There is not enough space on the disk")
+        {
+            return Some(notice("storage_pressure", "Check free space on the output volume and inspect partial work before another build. Do not delete active caches.".into()));
+        }
+        if text.contains("index.lock")
+            && text.contains("File exists")
+            && text.contains("Unable to create")
+        {
+            return Some(notice("index_contention", "Check for other Git writers, then refresh status and the staged diff. Do not delete the lock or replay a mutation blindly.".into()));
+        }
+        if text.contains("error: unexpected argument") && text.contains("Usage: cargo test ") {
+            return Some(notice("cargo_test_filters", "Cargo accepts one positional test filter. For libtest, put multiple filters after `--` and confirm the intended tests ran.".into()));
+        }
+    }
     let filtered = ToolStatus::from_output(output) == ToolStatus::Error
         && process.started
         && process.exit_code == Some(1)

@@ -1,6 +1,7 @@
 use super::*;
+use framing::{LSP_MAX_HEADER_LINE as MAX_HEADER_LINE, LSP_MAX_HEADERS as MAX_HEADERS};
 use serde_json::json;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read};
 
 /// Hands out at most `chunk` bytes per read, like a slow pipe.
 struct Trickle<'a> {
@@ -123,5 +124,13 @@ fn truncation_is_unexpected_eof_and_garbage_body_is_invalid() {
     assert_eq!(
         parse(&frame("not json")).unwrap_err().kind(),
         io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn lsp_accepts_lf_and_uses_last_length() {
+    assert_eq!(
+        parse(b"Content-Length: 1\nContent-Length : 2\n\n{}").unwrap(),
+        Some(json!({}))
     );
 }

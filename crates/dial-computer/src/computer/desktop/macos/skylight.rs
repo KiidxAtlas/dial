@@ -9,9 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use core_graphics::{event::CGEvent, geometry::CGPoint};
-use foreign_types::ForeignType;
 use libc::pid_t;
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventType,
+};
 
 use super::ax;
 use crate::computer::desktop::{
@@ -41,11 +43,6 @@ const ACTIVATION_TIMEOUT: Duration = Duration::from_millis(400);
 const ACTIVATION_POLL: Duration = Duration::from_millis(10);
 /// Keeps the target frontmost until it has consumed foreground input.
 const FOREGROUND_SETTLE: Duration = Duration::from_millis(40);
-
-unsafe extern "C" {
-    fn CGEventSourceCounterForEventType(state: i32, event_type: u32) -> u32;
-    fn CGEventPostToPid(pid: pid_t, event: *mut c_void);
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -235,7 +232,7 @@ pub(super) unsafe fn symbol<T: Copy>(name: &CStr) -> Option<T> {
 }
 
 fn event_ptr(event: &CGEvent) -> *mut c_void {
-    event.as_ptr().cast()
+    std::ptr::from_ref(event).cast_mut().cast()
 }
 
 /// Stamps raw `SkyLight` integer event fields onto `event`.
@@ -265,8 +262,9 @@ pub(super) fn set_window_location(event: &CGEvent, location: CGPoint) -> CoreRes
 /// Chromium's window handler listens on.
 pub(super) fn post_routed(pid: pid_t, event: &CGEvent) -> CoreResult<()> {
     control::check()?;
-    event.set_integer_value_field(
-        core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+    CGEvent::set_integer_value_field(
+        Some(event),
+        CGEventField::EventSourceUserData,
         control::SYNTHETIC_EVENT_TAG,
     );
     let spi = required()?;
@@ -294,8 +292,9 @@ pub(super) fn post_dual(pid: pid_t, event: &CGEvent) -> CoreResult<()> {
 
 pub(super) fn post_keyboard(pid: pid_t, event: &CGEvent) -> CoreResult<()> {
     control::check()?;
-    event.set_integer_value_field(
-        core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+    CGEvent::set_integer_value_field(
+        Some(event),
+        CGEventField::EventSourceUserData,
         control::SYNTHETIC_EVENT_TAG,
     );
     let foreground = FOREGROUND.as_ref().is_some_and(|spi| {
@@ -308,9 +307,7 @@ pub(super) fn post_keyboard(pid: pid_t, event: &CGEvent) -> CoreResult<()> {
     }
     // Use the public API only for the foreground target. Never read CGEvent's private layout
     // or report unsupported background authentication as a successful key delivery.
-    // SAFETY: this is the public CoreGraphics ABI (available since macOS 10.11); `event`
-    // retains a live CGEventRef through this synchronous call, and pid is a scalar target id.
-    unsafe { CGEventPostToPid(pid, event_ptr(event)) };
+    CGEvent::post_to_pid(pid, Some(event));
     Ok(())
 }
 
@@ -383,10 +380,15 @@ pub(super) fn after_cleanup<T>(result: CoreResult<T>, cleanup: CoreResult<()>) -
 /// restoration; yielding control is safer than fighting a deliberate switch.
 fn activation_activity() -> [u32; 5] {
     // Left/right/other press, key press, and modifiers can change activation.
-    [1, 3, 25, 10, 12].map(|event_type| {
-        // SAFETY: HIDSystemState (1) and these public CGEventType values are
-        // defined by CGEventSource.h / CGEventTypes.h; this is a read-only query.
-        unsafe { CGEventSourceCounterForEventType(1, event_type) }
+    [
+        CGEventType::LeftMouseDown,
+        CGEventType::RightMouseDown,
+        CGEventType::OtherMouseDown,
+        CGEventType::KeyDown,
+        CGEventType::FlagsChanged,
+    ]
+    .map(|event_type| {
+        CGEventSource::counter_for_event_type(CGEventSourceStateID::HIDSystemState, event_type)
     })
 }
 
@@ -865,7 +867,7 @@ fn await_window_focused(
         }
         if Instant::now() >= deadline {
             return Err(DesktopError::input_failed(format!(
-                "window {wid} could not be confirmed as the exact frontmost key window",
+                "window {wid} could not be confirmed as the exact frontmost key window; check focusedWindow() and refresh windows() for dialogs or a changed target. Do not send input to another window",
             )));
         }
         control::wait(ACTIVATION_POLL)?;

@@ -118,7 +118,7 @@ impl Tracker {
             transport,
             chained,
             payload_bytes: bytes.len(),
-            payload_sha256: format!("{:x}", Sha256::digest(bytes)),
+            payload_sha256: dial_core::sha256_hex(bytes),
             common_prompt_bytes: parts[..common].iter().map(|p| p.2).sum(),
             prompt_bytes: parts.iter().map(|p| p.2).sum(),
             invalidation,

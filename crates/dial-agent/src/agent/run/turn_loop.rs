@@ -57,6 +57,23 @@ impl<'a> Agent<'a> {
         self.turn_with_state(user_text, ui, false, None, TurnOrigin::User)
     }
 
+    /// Run an interactive prompt without any model tools, including speech and mode controls.
+    /// Like other RPC entry points, retain an interrupt received after enqueueing.
+    pub fn turn_without_tools_preserving_interrupt(
+        &mut self,
+        text: &str,
+        prepared: Option<Value>,
+        ui: &mut dyn Ui,
+    ) -> Result<TurnReport> {
+        let previous = std::mem::replace(&mut self.turn_no_tools, true);
+        let result = match prepared {
+            Some(message) => self.turn_prepared_preserving_interrupt(text, message, ui),
+            None => self.turn_preserving_interrupt(text, ui),
+        };
+        self.turn_no_tools = previous;
+        result
+    }
+
     /// A status reply to an app-side delegation notice, with the session's normal tools so it
     /// can check real state. Keep its data literal and never let it replace the user's intent.
     /// Store the prompt for the model but keep it out of the user-facing transcript.
@@ -77,6 +94,14 @@ impl<'a> Agent<'a> {
     /// Set transient client UI context (e.g. from Dial Desktop) for the active turn only.
     pub fn set_client_context(&mut self, context: Option<ClientContext>) {
         self.active_client_context = context.filter(|ctx| !ctx.is_empty());
+    }
+    /// Preserve any UI focus supplied with the turn while adding live reply guidance.
+    pub fn set_voice_instructions(&mut self, style: &str) {
+        if !style.is_empty() {
+            self.active_client_context
+                .get_or_insert_with(ClientContext::default)
+                .voice_instructions = Some(style.to_owned());
+        }
     }
     /// Attach the user-facing session's speaker switch for this turn. No switch means no speech.
     pub fn set_spoken_replies(&mut self, flag: Option<Arc<AtomicBool>>) {

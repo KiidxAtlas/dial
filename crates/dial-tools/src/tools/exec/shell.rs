@@ -436,6 +436,7 @@ pub struct ForegroundJob {
     pub(crate) captured_total: u64,
     /// Complete-output artifact already being written before adoption.
     pub(crate) spool: Option<crate::storage::artifact::ArtifactSpool>,
+    pub(crate) artifact_error: Option<String>,
     /// Named session this command runs in; the claim keeps it busy until an adopted job settles.
     pub(crate) session: Option<SessionClaim>,
     /// The caller asked for the background (`background: true`), rather than a threshold or
@@ -611,6 +612,7 @@ pub(crate) struct ForegroundParts {
     pub(crate) captured: Vec<u8>,
     pub(crate) captured_total: u64,
     pub(crate) spool: Option<crate::storage::artifact::ArtifactSpool>,
+    pub(crate) artifact_error: Option<String>,
     pub(crate) session: Option<SessionClaim>,
     pub(crate) requested: bool,
 }
@@ -633,6 +635,7 @@ impl ForegroundJob {
                 captured: std::ptr::read(&job.captured),
                 captured_total: job.captured_total,
                 spool: std::ptr::read(&job.spool),
+                artifact_error: std::ptr::read(&job.artifact_error),
                 session: std::ptr::read(&job.session),
                 requested: job.requested,
             }
@@ -974,6 +977,36 @@ fn output_integrity(
         omitted_bytes: Some(original.saturating_sub(retained)),
         presented_bytes: (!minimized).then_some(inline),
         artifact,
+    }
+}
+
+// Only a full volume allows running without the requested spool. Reuse the bounded
+// inline capture and normal delivery-error path; never redirect private output elsewhere.
+pub(super) fn command_spool(
+    opened: Result<Option<crate::storage::artifact::ArtifactSpool>>,
+    context: &str,
+) -> Result<
+    (
+        Option<crate::storage::artifact::ArtifactSpool>,
+        Option<String>,
+    ),
+    String,
+> {
+    match opened {
+        Ok(spool) => Ok((spool, None)),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull) =>
+        {
+            Ok((
+                None,
+                Some(format!(
+                    "{context}: {error}; only bounded in-memory output available, no artifact"
+                )),
+            ))
+        }
+        Err(error) => Err(format!("{context}: {error}")),
     }
 }
 
@@ -1396,6 +1429,13 @@ fn with_bash_interceptor(
         None => None,
     };
     let mut output = run(command, &expected_codes, focus.as_ref())?;
+    if opt_bool(args, "background").unwrap_or(false)
+        && args.get("output").is_some_and(|v| !v.is_null())
+    {
+        output.text.push_str(
+            "\n[note] `output` filter was ignored because `background=true`; use `jobs.output` with `tail` to inspect logs.",
+        );
+    }
     if let Some(codes) = args.get("expected_exit_codes").filter(|v| !v.is_null()) {
         let data = output.data.get_or_insert_with(|| serde_json::json!({}));
         if let Some(data) = data.as_object_mut() {
@@ -1616,6 +1656,11 @@ fn run_bash(
         effective["cwd"] = serde_json::json!(seed.cwd);
     }
     let (cwd, command) = working_directory(ws, &effective, command)?;
+    if session.is_none()
+        && let Some(refusal) = super::cargo_target::preflight(ws, &command)
+    {
+        return Ok(refusal);
+    }
     let exchange = if session.is_some() {
         let mut seed = seed.unwrap_or_else(|| crate::embedded_shell::state::State::new(&cwd));
         seed.cwd = cwd.clone();
@@ -1689,11 +1734,10 @@ fn run_bash(
     } else {
         directory_entries(&cwd)
     };
-    let mut spool = ws
-        .artifacts()
-        .map(|store| store.spool())
-        .transpose()
-        .map_err(|e| format!("creating command output artifact: {e}"))?;
+    let (mut spool, mut artifact_error) = command_spool(
+        ws.artifacts().map(|store| store.spool()).transpose(),
+        "creating command output artifact",
+    )?;
     let mut spawn = shell_command_with_state(
         ws,
         &command,
@@ -1731,7 +1775,6 @@ fn run_bash(
     let started = Instant::now();
     let mut last_output = started;
     let mut capture = Capture::new();
-    let mut artifact_error = None;
     let mut capture_error = None;
     let mut eof = false;
     let mut timed_out = false;
@@ -1789,6 +1832,7 @@ fn run_bash(
                 captured,
                 captured_total: capture.total as u64,
                 spool: spool.take(),
+                artifact_error: artifact_error.clone(),
                 session: session
                     .zip(exchange)
                     .map(|(name, exchange)| SessionClaim::new(ws, name, exchange)),
@@ -1820,6 +1864,9 @@ fn run_bash(
                     "command is running as background job {id} (after {}s): {command}\n{so_far}You are notified when it finishes.{manage}{advice}",
                     started.elapsed().as_secs()
                 ));
+                if let Some(error) = artifact_error {
+                    output.text.push_str(&format!("\n[output artifact error: {error}]"));
+                }
                 // Structured so the controller can follow the job without parsing this prose.
                 output.data = Some(serde_json::json!({"background_job": id}));
                 output.with_shell_launch(crate::runtime::execution::ShellLaunch {
@@ -2411,6 +2458,9 @@ pub(in crate::tools) fn shell_command_mode(
 /// verifiers and autoresearch benchmarks. The caller owns stdio, capture and the exit-status verdict;
 /// an `Err` means the command could not be built, not that the script failed.
 pub fn verifier_command(ws: &Workspace, script: &str) -> Result<std::process::Command, String> {
+    if let Some(refusal) = super::cargo_target::preflight(ws, script) {
+        return Err(refusal.text);
+    }
     shell_command_mode(ws, script, ws.root(), None)
 }
 fn shell_command_with_state(

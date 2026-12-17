@@ -6,6 +6,7 @@
 //! never written into cache keys.
 
 use super::bundled;
+use super::cache::{CatalogStamp, catalog_stamp as file_stamp};
 use super::metadata::{ModelEntry, ModelKind, documented_image_generation};
 use crate::config::paths::{image_capabilities_file, subscription_auth_dir};
 use crate::config::settings_store::{locked, write_private};
@@ -13,12 +14,11 @@ use crate::llm::chatgpt;
 use crate::llm::model_config::{ApiProtocol, ModelSelection};
 use crate::llm::profiles::ImageGenerationApi;
 use anyhow::Result;
+use dial_core::runtime::clock::unix_secs as now_secs;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const CACHE_VERSION: u32 = 1;
 const MAX_ENTRIES: usize = 2048;
@@ -106,24 +106,8 @@ struct CacheFile {
     refused_accounts: BTreeMap<String, AccountRefusal>,
 }
 
-type CacheStamp = (PathBuf, (u64, SystemTime, u64));
-type ParsedCache = (CacheStamp, Arc<CacheFile>);
+type ParsedCache = (CatalogStamp, Arc<CacheFile>);
 static PARSED: Mutex<Option<ParsedCache>> = Mutex::new(None);
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-fn file_stamp(path: &Path) -> Option<(u64, SystemTime, u64)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
-    #[cfg(not(unix))]
-    let inode = 0;
-    Some((metadata.len(), metadata.modified().ok()?, inode))
-}
 
 fn load_cached(user_dir: &Path) -> Arc<CacheFile> {
     let path = image_capabilities_file(user_dir);
@@ -226,12 +210,12 @@ fn model_key(user_dir: &Path, selection: &ModelSelection) -> String {
         account,
         selection.model
     ]);
-    format!("{:x}", Sha256::digest(scope.to_string().as_bytes()))
+    dial_core::sha256_hex(scope.to_string().as_bytes())
 }
 
 fn account_key(provider: &str, account_id: &str) -> String {
     let scope = serde_json::json!(["dial-image-account-v1", provider, account_id]);
-    format!("{:x}", Sha256::digest(scope.to_string().as_bytes()))
+    dial_core::sha256_hex(scope.to_string().as_bytes())
 }
 
 /// Look up the cached image-generation capability of `selection` (offline, stamp-cached).

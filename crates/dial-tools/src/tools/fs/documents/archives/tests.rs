@@ -119,6 +119,29 @@ fn single_stream_xz_bz2_zst_decode_to_text() {
 }
 
 #[test]
+fn xz_enforces_content_limit_across_concatenated_streams() {
+    let mut writer =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    io::copy(&mut io::repeat(0).take(MAX_CONTENT), &mut writer).unwrap();
+    let mut bytes = writer.finish().unwrap();
+    assert_eq!(decompressed(&bytes).unwrap().len() as u64, MAX_CONTENT);
+    bytes.extend_from_slice(include_bytes!("tests/fixtures/hello.txt.xz"));
+    assert!(decompressed(&bytes).unwrap_err().contains("exceeds 8 MiB"));
+}
+
+#[test]
+fn tar_xz_validates_the_trailer_even_after_selecting_a_member() {
+    let mut writer =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    writer.write_all(&tar_with(&[("a", b"ok")])).unwrap();
+    let mut bytes = writer.finish().unwrap();
+    let read = |bytes: &[u8]| read_bytes("tar", "a.tar.xz", bytes, Some("a"));
+    assert_eq!(read(&bytes).unwrap(), "ok");
+    bytes.pop();
+    assert!(read(&bytes).is_err());
+}
+
+#[test]
 fn compressed_stream_rejects_member_selector() {
     let xz = include_bytes!("tests/fixtures/hello.txt.xz");
     assert!(read_bytes("xz", "hello.txt.xz", xz, Some("x")).is_err());

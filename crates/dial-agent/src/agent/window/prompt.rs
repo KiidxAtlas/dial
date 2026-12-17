@@ -21,8 +21,9 @@ pub struct Inputs<'a> {
     pub skills: String,
     pub memory: String,
     pub tools: &'a [String],
-    /// Catalog tools not offered in the schema, with a one-line description each. Load through
-    /// `tools` action=load, then call on the next request. Stable for the session, so cacheable.
+    /// Catalog tools not offered in the schema, with a one-line description each. Called directly
+    /// when `direct_calls`, else loaded through `tools` action=load first. Stable for the
+    /// session, so cacheable.
     pub discoverable: &'a [(String, String)],
     /// Lean routes: compact signatures and purposes of a few key loadable tools
     /// (`Agent::loadable_signatures`), so a small model knows they exist and what they take.
@@ -46,6 +47,9 @@ pub struct Inputs<'a> {
     pub one_call: bool,
     /// Append a compact worked loop in `edit_mode` (selected by local one-call mode).
     pub worked_example: bool,
+    /// Unloaded eligible tools run on their first call (`Agent::advertise_direct_calls`), so
+    /// loadable-tool guidance says to call them rather than load them first.
+    pub direct_calls: bool,
     /// Optional guidance for built-in prompts; replacements and custom templates opt out.
     pub reasoning_strategy: crate::config::types::ReasoningStrategy,
     /// Unattended (`-p`) run: omits interactive-only sections (asking the user, live progress
@@ -161,6 +165,9 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     .collect();
     if EVIDENCE_DATA_TOOLS.iter().any(|tool| has(tool)) {
         optional.push(EVIDENCE_DATA_RULE);
+    }
+    if has("verify") && (has("edit") || has("write")) {
+        optional.push(ATTACHED_TEST_RULE);
     }
     for rule in optional {
         policy.push_str("\n- ");
@@ -399,6 +406,12 @@ enum TurnNotes {
     Separate,
 }
 
+/// Loadable-tool guidance when unloaded tools must be loaded before a call.
+const LOAD_FIRST_LOADABLE: &str = "- Loadable tools and operations, not in the schema yet: use `tools` action=load with names:[exact name] (including dotted labels; loading a grouped operation loads its shared tool) for the next request. To remove a pin use action=unload with the tool owner name. Loading grants no permission.\n";
+/// Loadable-tool guidance when unloaded tools run on their first call. Never longer than
+/// [`LOAD_FIRST_LOADABLE`], so the prompt budget holds.
+const DIRECT_LOADABLE: &str = "- Loadable tools and operations, not in the schema yet: call them by exact name now; no load step (grouped: group name with `action`). Arguments must match the schema `tools` action=discover shows. `tools` action=load pins a schema; action=unload removes a pin. Loading grants no permission.\n";
+
 /// The environment section. `rendered` is the custom template's output: harness blocks it already
 /// contains (operator guidance, notes, memory, skills, context files) are not repeated.
 fn environment_prompt(
@@ -429,9 +442,11 @@ fn environment_prompt(
     } else if (offered("tool_search") || offered("tool_load"))
         && i.discoverable.iter().any(|(name, _)| name == PANEL_OPEN)
     {
-        Some(format!(
-            "load it with `tools` action=load and names:[\"{PANEL_OPEN}\"], then call it"
-        ))
+        Some(if i.direct_calls {
+            format!("call `{PANEL_OPEN}` directly")
+        } else {
+            format!("load it with `tools` action=load and names:[\"{PANEL_OPEN}\"], then call it")
+        })
     } else {
         None
     };
@@ -445,7 +460,11 @@ fn environment_prompt(
     let computer_route = if offered("computer") {
         Some("use `computer`")
     } else if offered("tool_search") && i.discoverable.iter().any(|(name, _)| name == "computer") {
-        Some("load `computer` with `tools` action=load and names:[\"computer\"], then use it")
+        Some(if i.direct_calls {
+            "call `computer` directly"
+        } else {
+            "load `computer` with `tools` action=load and names:[\"computer\"], then use it"
+        })
     } else {
         None
     };
@@ -454,9 +473,17 @@ fn environment_prompt(
     }
     if !i.discoverable.is_empty() {
         if offered("tool_search") {
-            out.push_str("- Loadable tools and operations, not in the schema yet: use `tools` action=load with names:[exact name] (including dotted labels; loading a grouped operation loads its shared tool) for the next request. To remove a pin use action=unload with the tool owner name. Loading grants no permission.\n");
+            out.push_str(if i.direct_calls {
+                DIRECT_LOADABLE
+            } else {
+                LOAD_FIRST_LOADABLE
+            });
             if !i.loadable_signatures.is_empty() && !i.context_overflow {
-                out.push_str("  Key loadable tools (load first, then call):\n");
+                out.push_str(if i.direct_calls {
+                    "  Key loadable tools (call directly):\n"
+                } else {
+                    "  Key loadable tools (load first, then call):\n"
+                });
                 for line in i.loadable_signatures {
                     out.push_str(&format!("  - {line}\n"));
                 }
@@ -1022,12 +1049,7 @@ pub fn worker_instruction_messages(context: &[ContextFile]) -> Vec<serde_json::V
 /// Single-line preview of `text`: trimmed, line breaks (`\n`, `\r\n`, `\r`) folded to spaces, and at
 /// most `max` characters plus an ellipsis.
 pub fn truncate_chars(text: &str, max: usize) -> String {
-    let text = text.trim().replace("\r\n", " ").replace(['\r', '\n'], " ");
-    if text.chars().count() <= max {
-        return text;
-    }
-    let cut: String = text.chars().take(max).collect();
-    format!("{cut}…")
+    dial_core::text::clip_single_line(text, max)
 }
 
 /// Offered MCP server `instructions`, each at most 2,000 characters and wrapped as untrusted data,

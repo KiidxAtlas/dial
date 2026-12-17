@@ -41,9 +41,5 @@ pub struct Presentation {
 
 /// Bound a display fragment by UTF-8 bytes without changing its semantic payload.
 pub fn truncate(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let end = text.floor_char_boundary(max);
-    format!("{} [truncated]", &text[..end])
+    crate::text::truncate_bytes_with(text, max, " [truncated]")
 }

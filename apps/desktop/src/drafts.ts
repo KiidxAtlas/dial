@@ -1,23 +1,38 @@
 // Drafts are stored locally, keyed by project and session. Never sync them to the engine.
-import { reactive, watch } from "vue";
-import type { Attachment, OpenSnapshot } from "./types";
+import { computed, effectScope, reactive, ref, watch } from 'vue';
+import type { OpenSnapshot } from './types';
 import { showToast } from "./bridge";
-import { DRAFTS, localKeys, readLocal, writeLocal } from "./localPrompts";
-import { combinedInput, restoreInput, type Draft } from './draftInput';
+import { DRAFTS, DRAFT_ATTACHMENTS, localKeys, readStores, writeLocal } from './localPrompts';
+import { combinedAttachments, restoreInput, type Draft, type DraftContent } from './draftInput';
 export { beginSend } from './draftInput';
 
-const drafts = new Map<string, Draft>();
+// Keep a small hot set. An older composer, paste, send or save may still own its
+// draft: weak lookup preserves identity without rooting every watcher and image.
+const recent = new Set<Draft>();
+const drafts = new Map<string, WeakRef<Draft>>();
+const forgotten = new FinalizationRegistry<string>(key => {
+  if (!drafts.get(key)?.deref()) drafts.delete(key);
+});
+const unsavedDrafts = new Set<Draft>();
+
+function remember(key: string, draft: Draft) {
+  drafts.set(key, new WeakRef(draft));
+  forgotten.register(draft, key);
+}
 let warned = false;
 const storedKeys = reactive(new Set<string>());
 let indexLoaded: Promise<void> | undefined;
+export const draftIndexReady = ref(false);
 
 export function hasDraft(root: string, id: string): boolean {
   const key = JSON.stringify([root, id]);
   indexLoaded ??= localKeys(DRAFTS).then(keys => {
-    for (const k of keys) if (typeof k === "string") storedKeys.add(k);
+    for (const k of keys) if (typeof k === 'string' && !drafts.get(k)?.deref()) storedKeys.add(k);
+    draftIndexReady.value = true;
   }).catch(storageError);
-  const draft = drafts.get(key);
-  return draft && !draft.loading ? !!(draft.text || draft.attachments.length || draft.pending) : storedKeys.has(key);
+  // Reading reactive draft fields here would let sidebar subscriptions pin
+  // every visited session's watcher and its attachment bytes.
+  return storedKeys.has(key);
 }
 
 function storageError() {
@@ -38,59 +53,125 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveAll(); });
 }
 
-function sameAttachments(a: readonly Attachment[], b: readonly Attachment[]) {
-  return a.length === b.length && a.every((one, i) => {
-    const x = one as unknown as Record<string, unknown>, y = b[i] as unknown as Record<string, unknown>;
-    const keys = Object.keys(x);
-    return keys.length === Object.keys(y).length && keys.every((key) => x[key] === y[key]);
-  });
+function records({ text, attachments }: DraftContent, writeFiles: boolean) {
+  const result: Record<string, unknown> = {
+    [DRAFTS]: text || attachments.length ? { text, count: attachments.length } : undefined,
+  };
+  if (writeFiles) result[DRAFT_ATTACHMENTS] = attachments.length ? attachments.map(file => ({ ...file })) : undefined;
+  return result;
 }
 
-export function draftRecord(text: string, attachments: readonly Attachment[]) {
-  return text || attachments.length ? { text, attachments: attachments.map((a) => ({ ...a })) } : undefined;
-}
+type Commit = (extra: Record<string, unknown>) => Promise<boolean>;
+const transfers = new WeakMap<Draft, (next: DraftContent, commit: Commit) => Promise<boolean>>();
 
-function recoverable(draft: Draft) {
-  const p = draft.pending;
-  if (!p) return draftRecord(draft.text, draft.attachments);
-  const combined = combinedInput(p, draft);
-  return draftRecord(combined.text, combined.attachments);
+/** Move a prompt in either direction in the queue's transaction. Never replace
+ * an unread draft, or let a delayed autosave race the transfer. */
+export function transferDraft(key: string, draft: Draft, next: DraftContent, commit: Commit) {
+  if (drafts.get(key)?.deref() !== draft || !draft.sending) return false;
+  return transfers.get(draft)?.(next, commit) ?? false;
 }
 
 async function attachPersistence(key: string, draft: Draft) {
-  // Read before the first write. Text typed or files prepared during startup belong
-  // beside the restored draft, and must not replace it on disk before it has loaded.
-  let stored: { text?: unknown; attachments?: Attachment[] } | undefined;
-  try {
-    stored = await readLocal(DRAFTS, key) as typeof stored;
-  } catch { storageError(); }
+  const [raw, files] = await readStores([DRAFTS, DRAFT_ATTACHMENTS], key);
+  const stored = raw as { text: string; count?: number; attachments?: DraftContent['attachments'] } | undefined;
   const edited = !!(draft.text || draft.attachments.length || draft.pending);
-  if (typeof stored?.text === 'string' && Array.isArray(stored.attachments)) {
-    restoreInput(draft, { text: stored.text, attachments: stored.attachments });
+  const legacy = Array.isArray(stored?.attachments);
+  if (stored) {
+    const attachments = stored.attachments ?? files ?? [];
+    if (typeof stored.text !== 'string' || !Array.isArray(attachments) || (!legacy && attachments.length !== stored.count)) {
+      throw new Error('Incomplete saved draft');
+    }
+    restoreInput(draft, { text: stored.text, attachments });
+    storedKeys.add(key);
   }
-  // Created after the async read: this watcher belongs to the cached draft, not
-  // the component that first opened it. Batch changes to a pending send into one write.
-  let latest: ReturnType<typeof draftRecord>;
+
+  // File keys identify immutable attachments. Track array changes separately so
+  // text edits never traverse the image payloads. Compare with committed state,
+  // not the previous watcher tick: an earlier transaction may have failed.
+  const attachments = computed(() => draft.pending ? combinedAttachments(draft.pending, draft) : [...draft.attachments]);
+  const text = () => [draft.pending?.text, draft.text].filter(Boolean).join('\n\n');
+  let committed: DraftContent | undefined = legacy || edited ? undefined : { text: stored?.text ?? '', attachments: attachments.value };
+  let writing = 0;
+  let fileWrites = 0;
+  let transferring = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const save = () => {
+  function cancel() {
     clearTimeout(timer);
     timer = undefined;
     unsaved.delete(save);
-    void writeLocal(key, { [DRAFTS]: latest }).catch(storageError);
-  };
-  watch(() => recoverable(draft), (record, previous) => {
-    if (record) storedKeys.add(key); else storedKeys.delete(key);
-    latest = record;
-    // A write stores the attachments too, images included. While only the text changes, save
-    // the latest once per pause instead of once per keystroke; anything else is saved at once.
-    if (!record || !previous || draft.pending || !sameAttachments(record.attachments, previous.attachments)) return save();
+  }
+  function save() {
+    cancel();
+    const next = { text: text(), attachments: attachments.value };
+    const writeFiles = fileWrites > 0 || !committed || committed.attachments !== next.attachments;
+    if (writeFiles) fileWrites++;
+    writing++;
+    unsavedDrafts.add(draft);
+    void writeLocal(key, records(next, writeFiles)).then(() => {
+      committed = next;
+      unsavedDrafts.delete(draft);
+    }, () => {
+      committed = undefined;
+      unsavedDrafts.add(draft);
+      storageError();
+    }).finally(() => {
+      writing--;
+      if (writeFiles) fileWrites--;
+    });
+  }
+  transfers.set(draft, async (next, commit) => {
+    transferring = true;
+    cancel();
+    const content = { text: next.text, attachments: [...next.attachments] };
+    const saved = await commit(records(content, true));
+    if (saved) committed = content;
+    // The caller restores/clears pending input before releasing draft.sending.
+    return saved;
+  });
+  watch([text, attachments, () => draft.sending], ([value, files, sending], previous) => {
+    if (value || files.length) storedKeys.add(key); else storedKeys.delete(key);
+    if (transferring && sending) return;
+    const transferred = transferring;
+    transferring = false;
+    const sameFiles = committed && (committed.attachments === files || (committed.attachments.length === files.length &&
+      committed.attachments.every((file, i) => file.key === files[i].key)));
+    if (!writing && sameFiles && committed) {
+      committed.attachments = files;
+      if (committed.text === value) {
+        unsavedDrafts.delete(draft);
+        return cancel();
+      }
+    }
+    if (!value || !previous[0] || !sameFiles || sending || previous[2] || transferred) return save();
     unsaved.add(save);
     timer ??= setTimeout(save, SAVE_PAUSE_MS);
-  }, { immediate: edited });
+  }, { immediate: edited || legacy });
+}
+
+// A launch has no durable key yet. Keep only launches with actual input pinned
+// until they can be bound; abandoned empty launch objects are weakly held.
+const starting = new Map<string, WeakRef<Draft>>();
+const abandoned = new FinalizationRegistry<string>(key => {
+  if (!starting.get(key)?.deref()) starting.delete(key);
+});
+const launchWatchers = new WeakMap<Draft, () => void>();
+
+function pinInput(draft: Draft, key?: string) {
+  // May be called during a component render. The draft must outlive that view.
+  const scope = effectScope(true);
+  scope.run(() => watch(() => !!(draft.text || draft.attachments.length || draft.pending), hasInput => {
+    if (hasInput) unsavedDrafts.add(draft); else unsavedDrafts.delete(draft);
+    if (key) {
+      if (hasInput) storedKeys.add(key); else storedKeys.delete(key);
+    }
+  }, { immediate: true }));
+  return () => {
+    scope.stop();
+    unsavedDrafts.delete(draft);
+  };
 }
 
 type DraftScope = Pick<OpenSnapshot, 'workspace' | 'sessionId' | 'startupDraftKey'>;
-const starting = new Map<string, Draft>();
 
 export function draftFor(snap: DraftScope): Draft {
   const startup = snap.startupDraftKey;
@@ -99,35 +180,47 @@ export function draftFor(snap: DraftScope): Draft {
   // A resume already knows its journal id, even while the worker is briefly in its initial session.
   const id = startup && !unbound ? startup : snap.sessionId;
   if (unbound && !id) {
-    let draft = starting.get(launch);
+    let draft = starting.get(launch)?.deref();
     if (!draft) {
       draft = reactive<Draft>({ text: '', attachments: [], sending: false, loading: false, reading: 0 });
-      starting.set(launch, draft);
+      starting.set(launch, new WeakRef(draft));
+      abandoned.register(draft, launch);
+      launchWatchers.set(draft, pinInput(draft));
     }
     return draft;
   }
   const key = JSON.stringify([snap.workspace.root, id]);
-  let draft = drafts.get(key);
+  const earlier = unbound ? starting.get(launch)?.deref() : undefined;
+  if (earlier) {
+    starting.delete(launch);
+    launchWatchers.get(earlier)?.();
+    launchWatchers.delete(earlier);
+  }
+  let draft = drafts.get(key)?.deref();
   if (!draft) {
     // Keep the object itself: a picker, paste or unacknowledged send may still own it.
-    const created = (unbound && starting.get(launch)) || reactive<Draft>({ text: '', attachments: [], sending: false, loading: false, reading: 0 });
+    const created = earlier ?? reactive<Draft>({ text: '', attachments: [], sending: false, loading: false, reading: 0 });
     created.loading = true;
-    starting.delete(launch);
-    drafts.set(key, created);
-    void attachPersistence(key, created).catch(storageError).finally(() => { created.loading = false; });
+    remember(key, created);
+    void attachPersistence(key, created).catch(() => {
+      // Keep edits in memory without overwriting unknown disk state.
+      pinInput(created, key);
+      storageError();
+    }).finally(() => { created.loading = false; });
     draft = created;
-  } else if (unbound) {
+  } else if (earlier) {
     // A launch can reconnect to a journal whose draft is already cached.
-    const earlier = starting.get(launch);
-    if (earlier) {
-      starting.delete(launch);
-      const destination = draft;
-      const move = () => restoreInput(destination, earlier);
-      if (earlier.sending || earlier.reading) {
+    const destination = draft;
+    const move = () => restoreInput(destination, earlier);
+    if (earlier.sending || earlier.reading) {
+      effectScope(true).run(() => {
         const stop = watch(() => !earlier.sending && !earlier.reading, ready => { if (ready) { stop(); move(); } });
-      } else move();
-    }
+      });
+    } else move();
   }
+  recent.delete(draft);
+  recent.add(draft);
+  if (recent.size > 12) recent.delete(recent.values().next().value!);
   return draft;
 }
 

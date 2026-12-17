@@ -468,27 +468,24 @@ class ArtifactFormatTests(unittest.TestCase):
             executable.write_bytes(data)
             artifact.check_target_format(executable, target)
 
-    def test_64_bit_little_endian_glibc_elf_is_accepted(self):
-        self.check(self.elf(), "x86_64-unknown-linux-gnu")
-        self.check(self.elf(machine=0xB7), "aarch64-unknown-linux-gnu")
+    def test_elf_target_acceptance(self):
+        for target, fields in (
+            ("x86_64-unknown-linux-gnu", {}),
+            ("aarch64-unknown-linux-gnu", {"machine": 0xB7}),
+            ("x86_64-unknown-linux-musl", {"interpreter": b"/lib/ld-musl-x86_64.so.1\0"}),
+        ):
+            with self.subTest(target=target):
+                self.check(self.elf(**fields), target)
 
-    def test_musl_elf_with_musl_loader_is_accepted(self):
-        self.check(self.elf(interpreter=b"/lib/ld-musl-x86_64.so.1\0"), "x86_64-unknown-linux-musl")
-
-    def test_big_endian_or_32_bit_elf_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "64-bit little-endian ELF"):
-            self.check(self.elf(endian=2), "x86_64-unknown-linux-gnu")
-        with self.assertRaisesRegex(RuntimeError, "64-bit little-endian ELF"):
-            self.check(self.elf(elf_class=1), "x86_64-unknown-linux-gnu")
-
-    def test_wrong_machine_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "64-bit little-endian ELF"):
-            self.check(self.elf(machine=0xB7), "x86_64-unknown-linux-gnu")
-
-    def test_glibc_target_must_link_ld_linux(self):
-        with self.assertRaisesRegex(RuntimeError, "does not link ld-linux"):
-            self.check(self.elf(interpreter=b"/lib/ld-musl-x86_64.so.1\0"), "x86_64-unknown-linux-gnu")
-
+    def test_elf_target_mismatches(self):
+        for fields, error in (
+            ({"endian": 2}, "64-bit little-endian ELF"),
+            ({"elf_class": 1}, "64-bit little-endian ELF"),
+            ({"machine": 0xB7}, "64-bit little-endian ELF"),
+            ({"interpreter": b"/lib/ld-musl-x86_64.so.1\0"}, "does not link ld-linux"),
+        ):
+            with self.subTest(**fields), self.assertRaisesRegex(RuntimeError, error):
+                self.check(self.elf(**fields), "x86_64-unknown-linux-gnu")
 
 
 class WindowsPortableRuntimeTests(unittest.TestCase):
@@ -572,36 +569,14 @@ class WindowsPortableRuntimeTests(unittest.TestCase):
                             self.check_pe(self.pe(machine, **imports), target)
 
     def test_architecture_and_pe_flavour_are_retained(self):
-        with self.assertRaisesRegex(RuntimeError, "is not a PE32\\+ aarch64 binary"):
-            self.check_pe(self.pe(0x8664), self.ARM64)
-        with self.assertRaisesRegex(RuntimeError, "is not a PE32\\+ x86_64 binary"):
-            self.check_pe(self.pe(0xAA64), self.X64)
-        with self.assertRaisesRegex(RuntimeError, "is not a PE32\\+ x86_64 binary"):
-            self.check_pe(self.pe(magic=0x10B), self.X64)
-
-    def test_malformed_pe_import_tables_fail_closed(self):
-        def patched(data, offset, value):
-            mutated = bytearray(data)
-            mutated[offset:offset + 4] = value.to_bytes(4, "little")
-            return bytes(mutated)
-
-        base = self.pe(regular=("KERNEL32.dll",), delayed=("ws2_32.dll",))
-        cases = {
-            "absolute delay-load descriptor": (self.pe(delayed=("ws2_32.dll",), delay_attributes=0),
-                                               "delay-load"),
-            "normal import table outside sections": (patched(base, self.OPTIONAL + 112 + 8, 0x9000),
-                                                     "outside"),
-            "dll name outside sections": (patched(base, self.REGULAR_TABLE + 12, 0x9000 + 0), "outside"),
-            "section table missing": (base[:self.SECTION_TABLE], "outside"),
-            "truncated file": (base[:0x100], "outside"),
-            "zero sections": (base[:self.PE_OFFSET + 6] + (0).to_bytes(2, "little") + base[self.PE_OFFSET + 8:],
-                              "outside"),
-            "unterminated dll name": (base[:self.NAMES] + b"A" * (len(base) - self.NAMES), "terminated|unterminated"),
-        }
-        for label, (data, pattern) in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(RuntimeError, pattern):
-                    self.check_pe(data, self.X64)
+        for target, fields, architecture in (
+            (self.ARM64, {"machine": 0x8664}, "aarch64"),
+            (self.X64, {"machine": 0xAA64}, "x86_64"),
+            (self.X64, {"magic": 0x10B}, "x86_64"),
+        ):
+            with self.subTest(target=target, **fields):
+                with self.assertRaisesRegex(RuntimeError, rf"is not a PE32\+ {architecture} binary"):
+                    self.check_pe(self.pe(**fields), target)
 
     def test_unterminated_import_descriptor_table_is_bounded(self):
         from unittest import mock
@@ -610,61 +585,40 @@ class WindowsPortableRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "terminated|bounded|entries"):
                 self.check_pe(data, self.X64)
 
-
     @staticmethod
     def patch(data, offset, value, size=4):
         mutated = bytearray(data)
         mutated[offset:offset + size] = value.to_bytes(size, "little")
         return bytes(mutated)
 
-    def test_directory_rva_and_size_must_agree(self):
-        base = self.pe(regular=("KERNEL32.dll",))
-        directory = self.OPTIONAL + 112 + 8 * 1
-        cases = {
-            "rva without size": self.patch(base, directory + 4, 0),
-            "size without rva": self.patch(base, directory, 0),
-        }
-        for label, data in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(RuntimeError, "inconsistent"):
-                    self.check_pe(data, self.X64)
-
-    def test_optional_header_must_hold_the_declared_data_directories(self):
-        base = self.pe(regular=("KERNEL32.dll",))
-        cases = {
-            "optional header smaller than its directories": (self.patch(base, self.PE_OFFSET + 20, 112, 2),
-                                                             "optional header"),
-            "more directories than the PE format allows": (self.patch(base, self.OPTIONAL + 108, 17),
-                                                           "data directories"),
-        }
-        for label, (data, pattern) in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(RuntimeError, pattern):
-                    self.check_pe(data, self.X64)
-
-    def test_import_terminator_must_fit_inside_the_declared_directory_size(self):
+    def test_malformed_pe_import_tables_fail_closed(self):
+        base = self.pe(regular=("KERNEL32.dll",), delayed=("ws2_32.dll",))
+        single = self.pe(regular=("KERNEL32.dll",))
         regular = self.pe(regular=("KERNEL32.dll", "bcrypt.dll"))
         delayed = self.pe(delayed=("ws2_32.dll",))
+        directory = self.OPTIONAL + 112 + 8
+        delay_directory = self.OPTIONAL + 112 + 8 * 13
+        raw_size = self.SECTION_TABLE + 16
         cases = {
-            "normal table without room for its terminator": self.patch(regular, self.OPTIONAL + 112 + 8 + 4, 40),
-            "delay table without room for its terminator": self.patch(delayed, self.OPTIONAL + 112 + 8 * 13 + 4, 32),
-        }
-        for label, data in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(RuntimeError, "declared size"):
-                    self.check_pe(data, self.X64)
-
-    def test_descriptors_and_names_stay_inside_their_raw_section(self):
-        cases = {
-            "descriptor straddles the raw section end": (self.patch(
-                self.pe(regular=("KERNEL32.dll",)), self.SECTION_TABLE + 16, 0x10), "crosses"),
-            "dll name lies beyond the raw section": (self.patch(
-                self.pe(regular=("KERNEL32.dll",)), self.SECTION_TABLE + 16, 0x210), "raw data"),
+            "absolute delay-load descriptor": (self.pe(delayed=("ws2_32.dll",), delay_attributes=0), "delay-load"),
+            "normal import table outside sections": (self.patch(base, directory, 0x9000), "outside"),
+            "dll name outside sections": (self.patch(base, self.REGULAR_TABLE + 12, 0x9000), "outside"),
+            "section table missing": (base[:self.SECTION_TABLE], "outside"),
+            "truncated file": (base[:0x100], "outside"),
+            "zero sections": (self.patch(base, self.PE_OFFSET + 6, 0, 2), "outside"),
+            "unterminated dll name": (base[:self.NAMES] + b"A" * (len(base) - self.NAMES), "terminated|unterminated"),
+            "rva without size": (self.patch(single, directory + 4, 0), "inconsistent"),
+            "size without rva": (self.patch(single, directory, 0), "inconsistent"),
+            "short optional header": (self.patch(single, self.PE_OFFSET + 20, 112, 2), "optional header"),
+            "too many directories": (self.patch(single, self.OPTIONAL + 108, 17), "data directories"),
+            "normal terminator excluded": (self.patch(regular, directory + 4, 40), "declared size"),
+            "delay terminator excluded": (self.patch(delayed, delay_directory + 4, 32), "declared size"),
+            "descriptor straddles section end": (self.patch(single, raw_size, 0x10), "crosses"),
+            "dll name beyond raw section": (self.patch(single, raw_size, 0x210), "raw data"),
         }
         for label, (data, pattern) in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(RuntimeError, pattern):
-                    self.check_pe(data, self.X64)
+            with self.subTest(case=label), self.assertRaisesRegex(RuntimeError, pattern):
+                self.check_pe(data, self.X64)
 
 
 if __name__ == "__main__":

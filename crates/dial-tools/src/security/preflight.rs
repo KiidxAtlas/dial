@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -49,11 +48,9 @@ pub struct PlanRequest<'a> {
     pub workflow_fingerprint: String,
 }
 
-/// Runs `git -C <cwd> <args>` and returns trimmed stdout; `None` on a non-zero exit.
+/// Runs `git` in `cwd` with `args` and returns stdout; `None` on a non-zero exit.
 fn git(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let output = dial_core::platform::git::GitCommand::read_only(cwd)
         .args(args)
         .output()
         .context("running git")?;
@@ -239,7 +236,7 @@ pub(super) fn digest_working_tree(
     hasher.update(head.as_bytes());
     Ok(format!(
         "dial-security-tree/v1:sha256:{}",
-        contracts::sha256_hex(&hasher.finalize())
+        contracts::sha256_hex(hasher.finalize())
     ))
 }
 

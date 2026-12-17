@@ -144,10 +144,10 @@ const MAX_MATCH_LINE: usize = 300;
 const MAX_LISTED_COMMAND: usize = 80;
 const DEFAULT_WAIT_SECS: u64 = 5;
 const MAX_WAIT_SECS: u64 = 300;
-/// Allow short builds to finish, but surface progress or silence on longer ones.
+/// Direct calls and piped stdin need a short window to inspect possible prompts.
 const PLAIN_WAIT_SECS: u64 = 3;
-/// Even exit-only waits need a bound when nobody can steer the run.
-const UNATTENDED_WAIT_SECS: u64 = 60;
+/// Bound event-driven waits and unattended exit-only waits even for silent jobs.
+const BOUNDED_WAIT_SECS: u64 = 60;
 /// Lines of new output a timed-out wait shows; `output` still returns all of it.
 const TIMEOUT_TAIL_LINES: usize = 5;
 
@@ -176,7 +176,7 @@ enum WaitFor {
     PtyStartup,
 }
 
-const DESCRIPTION: &str = "bg: run and monitor jobs. Do independent work first. Plain wait returns on exit, failure output or a 3s progress check. Use output for new logs or kill to stop a job.";
+const DESCRIPTION: &str = "bg: run and monitor jobs. Exits arrive automatically. Work first; wait when blocked (yields on job or worker events). Use output for logs, kill to stop.";
 
 /// Owns every background process; dropping it kills them all (each entry kills its process
 /// group when dropped).
@@ -409,11 +409,14 @@ impl Background {
         if !cwd.is_dir() {
             return Err(format!("cwd {} is not a directory", ws.rel(&cwd)));
         }
+        if let Some(refusal) = crate::tools::exec::cargo_target::preflight(ws, command) {
+            return Ok(refusal);
+        }
         if let Some(refusal) = crate::tools::exec::git_guard::guard(ws, command, &cwd) {
             return Ok(refusal);
         }
         let duplicates = self.table().running_same_work(command);
-        let (name, pid) = self.table().start(
+        let (name, pid, capture_error) = self.table().start(
             ws,
             opt_str(args, "name")?,
             command,
@@ -460,7 +463,13 @@ impl Background {
                 }
             }
         } else {
-            ToolOutput::ok(started)
+            // Unlike a readiness or PTY snapshot, this receipt doesn't render the ring.
+            match capture_error {
+                Some(error) => {
+                    ToolOutput::ok(format!("{started}\n[output capture error: {error}]"))
+                }
+                None => ToolOutput::ok(started),
+            }
         };
         if let Some(note) = duplicate_note(&duplicates) {
             output.text.push_str(&note);
@@ -594,6 +603,11 @@ impl Background {
     ) -> Result<ToolOutput, String> {
         let name = self.target_name(args)?;
         let name = name.as_str();
+        let tail = match opt_u64(args, "tail")? {
+            Some(0) => return Err("tail must be at least 1 line".to_string()),
+            Some(lines) => Some(lines as usize),
+            None => None,
+        };
         let (ready, startup) = match wait_for {
             WaitFor::Requested(ready) => (ready, false),
             WaitFor::PtyStartup => (None, true),
@@ -633,13 +647,21 @@ impl Background {
                 "tool jobs support completion waits, not shell readiness conditions".into(),
             );
         }
-        // Only explicit exit-only waits on steerable non-PTY jobs park by default.
+        // Direct callers lack a controller to wake them when other work becomes actionable.
         let plain = !startup && !service && until.is_none();
         let secs = match requested_timeout {
             Some(secs) => secs.min(MAX_WAIT_SECS),
             None if !plain || initial.terminal => DEFAULT_WAIT_SECS,
-            None if !until_exit => PLAIN_WAIT_SECS,
-            None if self.unattended.load(Ordering::Acquire) => UNATTENDED_WAIT_SECS,
+            None if !until_exit
+                && (!super::signals::cooperative_wait()
+                    || initial
+                        .shell_launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.stdin == ShellStdin::Pipe)) =>
+            {
+                PLAIN_WAIT_SECS
+            }
+            None if !until_exit || self.unattended.load(Ordering::Acquire) => BOUNDED_WAIT_SECS,
             None => 0,
         };
         let secs = ready_timeout.unwrap_or(secs);
@@ -797,14 +819,14 @@ impl Background {
             }
             if exited {
                 if lock(&snap.ring).tool_job {
-                    return Ok(snapshot_output(ws, &snap, None));
+                    return Ok(snapshot_output(ws, &snap, tail));
                 }
                 let state = snap.state.label();
-                let (output, integrity) = if plain && !snap.terminal {
+                let (output, integrity) = if plain && !snap.terminal && tail.is_none() {
                     completion_body(ws, &snap)
                 } else {
-                    let (body, lost, integrity) = take_presented(ws, &snap, None);
-                    (render_body(&snap, body, lost, None), integrity)
+                    let (body, lost, integrity) = take_presented(ws, &snap, tail);
+                    (render_body(&snap, body, lost, tail), integrity)
                 };
                 let observation_satisfied = !conditions && lock(&snap.ring).error.is_none();
                 // A plain `wait` ends when its pattern matches or the job exits, so a clean exit
@@ -855,6 +877,14 @@ impl Background {
                     .with_output_integrity(integrity),
                 ));
             }
+            if plain
+                && !until_exit
+                && let Some(reason) = super::signals::wait_yield_reason()
+            {
+                return Ok(snap.with_launch(ToolOutput::ok(format!(
+                    "wait yielded: {reason}; {name} is still running. This is not an exit receipt."
+                )).with_observation(ObservationKind::Wait, false).with_process(process_outcome(&snap))));
+            }
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 let mut text =
                     format!("not ready: timed out after {secs}s; {name} is still running");
@@ -890,9 +920,27 @@ impl Background {
                     return Ok(ToolOutput::ok(text).with_observation(ObservationKind::Wait, false));
                 }
                 if snap.terminal {
-                    let (body, lost, integrity) = take_presented(ws, &snap, None);
+                    let (body, lost, integrity) = take_presented(ws, &snap, tail);
                     text.push('\n');
-                    text.push_str(&render_body(&snap, body, lost, None));
+                    text.push_str(&render_body(&snap, body, lost, tail));
+                    return Ok(snap.with_launch(
+                        ToolOutput::ok(text)
+                            .with_observation(
+                                if conditions {
+                                    ObservationKind::Readiness
+                                } else {
+                                    ObservationKind::Wait
+                                },
+                                false,
+                            )
+                            .with_process(process_outcome(&snap))
+                            .with_output_integrity(integrity),
+                    ));
+                }
+                if let Some(lines) = tail {
+                    let (body, lost, integrity) = take_presented(ws, &snap, Some(lines));
+                    text.push('\n');
+                    text.push_str(&render_body(&snap, body, lost, Some(lines)));
                     return Ok(snap.with_launch(
                         ToolOutput::ok(text)
                             .with_observation(
@@ -946,11 +994,14 @@ impl Background {
 
     fn kill(&self, args: &Value) -> Result<ToolOutput, String> {
         let all = opt_bool(args, "all")?;
-        match (opt_str(args, "name")?, all) {
-            (Some(name), false) => {
-                let state = kill_entry(&self.table, name)?;
-                Ok(ToolOutput::ok(self.kill_message(name, &state)))
-            }
+        let target = opt_str(args, "name")?.or(opt_str(args, "job")?);
+        match (target, all) {
+            (Some(name), false) => match kill_entry(&self.table, name) {
+                Ok(state) => Ok(ToolOutput::ok(self.kill_message(name, &state))),
+                Err(_) => Ok(ToolOutput::ok(format!(
+                    "{name}: already stopped or not present"
+                ))),
+            },
             (None, true) => {
                 let running = kill_all_entries(&self.table);
                 let cancelling = self
@@ -1782,6 +1833,7 @@ impl Tool for Background {
                     "name": {"type": "string"}, "arguments": {"type": "object"}
                 }, "description": "start: authorized tool call instead of command; only name may accompany it"},
                 "name": {"type": "string", "description": "start: optional unique name (required for persist=true; letters, digits, - _ .); other actions: which job (omitted uses sole running job); watch: optional (1..=32 chars); unwatch/restore/forget: which watch"},
+                "job": {"type": "string", "description": "kill: alias for name"},
                 "cwd": {"type": "string", "description": "start: working directory (default workspace root)"},
                 "persist": {"type": "boolean", "description": "Durable pipe job until `lifetime`; pass true on every call; no pty/stdin/ready. Unix and Windows; it survives Dial restarts."},
                 "lifetime": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "persist start: seconds until stopped (default 3600)"},
@@ -1796,9 +1848,9 @@ impl Tool for Background {
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "TCP listener owned by the job; needs network approval (not for an unsandboxed job on loopback)"},
                     "timeout": {"type": "integer", "minimum": 0, "maximum": 300, "description": "seconds, 0 unlimited (default the outer timeout or 5)"}
                 }},
-                "tail": {"type": "integer", "minimum": 1, "description": "output: only the last N lines"},
+                "tail": {"type": "integer", "minimum": 1, "description": "output/wait: only the last N lines"},
                 "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
-                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited for session or 300s durable). Default 3s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
+                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited or 300s durable). Default 60s; stdin 3s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
                 "until_exit": {"type": "boolean", "description": "session wait only: skip early failure-line returns and wait for the exit receipt (still subject to timeout and interruption). Cannot combine with until or ready."},
                 "all": {"type": "boolean", "description": "kill: every job"},
@@ -1924,6 +1976,9 @@ impl Tool for Background {
 
     fn drain_notifications(&self) -> Vec<ToolEvent> {
         self.table().drain_notifications()
+    }
+    fn has_job_event(&self) -> bool {
+        self.table().has_job_event()
     }
 
     fn has_live_work(&self) -> bool {

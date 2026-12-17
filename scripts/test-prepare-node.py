@@ -150,30 +150,25 @@ class PrepareNodeTest(unittest.TestCase):
 
     # Digest acceptance -----------------------------------------------------
 
-    def test_digest_mismatch_with_local_archive_refuses_without_output(self):
-        self.write_manifest(archive=self.tar, sha="0" * 64)
-        with unittest.mock.patch.object(prepare_node, "extract_members") as extract:
-            self.assert_refused("SHA-256 mismatch", archive=self.tar)
-        extract.assert_not_called()
+    def fake_download(self, url, destination):
+        Path(destination).write_bytes(self.tar.read_bytes())
+        return destination.stat().st_size
 
-    def test_digest_mismatch_on_download_never_extracts(self):
-        self.write_manifest(archive=self.tar, sha="f" * 64)
-
-        def fake_download(url, destination):
-            Path(destination).write_bytes(self.tar.read_bytes())
-            return destination.stat().st_size
-
-        with unittest.mock.patch.object(runtime_payload, "download", side_effect=fake_download), \
-                unittest.mock.patch.object(prepare_node, "extract_members") as extract:
-            self.assert_refused("download SHA-256 mismatch")
-        extract.assert_not_called()
+    def test_digest_mismatch_never_extracts_or_creates_output(self):
+        for source, archive, sha, error in (
+            ("local", self.tar, "0" * 64, "SHA-256 mismatch"),
+            ("download", None, "f" * 64, "download SHA-256 mismatch"),
+        ):
+            with self.subTest(source=source), \
+                    unittest.mock.patch.object(runtime_payload, "download", side_effect=self.fake_download) as download, \
+                    unittest.mock.patch.object(prepare_node, "extract_members") as extract:
+                self.write_manifest(archive=self.tar, sha=sha)
+                self.assert_refused(error, archive=archive)
+                self.assertEqual(download.call_count, int(archive is None))
+                extract.assert_not_called()
 
     def test_download_path_extracts_only_after_digest_matches(self):
-        def fake_download(url, destination):
-            Path(destination).write_bytes(self.tar.read_bytes())
-            return destination.stat().st_size
-
-        with unittest.mock.patch.object(runtime_payload, "download", side_effect=fake_download):
+        with unittest.mock.patch.object(runtime_payload, "download", side_effect=self.fake_download):
             out = self.run_prepare()
         self.assertEqual(gzip.decompress((out / "node.gz").read_bytes()), ELF_BODY)
 
@@ -239,64 +234,35 @@ class PrepareNodeTest(unittest.TestCase):
     def test_member_bound_refuses_oversize_output(self):
         small_limit = 1024
         big = b"\x7fELF" + b"A" * small_limit
-        archive = write_tar(self.root / "big.tar.gz", archive_entries(binary=big))
-        self.write_manifest(archive=archive)
-        for limit_name in ("OUTPUT_LIMIT",):
-            with self.subTest(limit=limit_name), \
-                    unittest.mock.patch.object(prepare_node, limit_name, small_limit):
-                self.assert_refused("over the", archive=archive)
-        zip_archive = write_zip(self.root / "big.zip", archive_entries(binary=big))
-        self.write_manifest(url_name="node.zip", archive=zip_archive)
-        with unittest.mock.patch.object(prepare_node, "OUTPUT_LIMIT", small_limit):
-            self.assert_refused("over the limit", archive=zip_archive)
+        for name, writer, error in (
+            ("node.tar.gz", write_tar, "over the"),
+            ("node.zip", write_zip, "over the limit"),
+        ):
+            with self.subTest(name=name), unittest.mock.patch.object(prepare_node, "OUTPUT_LIMIT", small_limit):
+                archive = writer(self.root / name, archive_entries(binary=big))
+                self.write_manifest(url_name=name, archive=archive)
+                self.assert_refused(error, archive=archive)
 
-    def test_download_bound_refuses_stream_over_limit(self):
-        class FakeResponse(io.BytesIO):
-            headers = {}
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        def fake_urlopen(url, timeout):
-            return FakeResponse(b"x" * 4096)
-
-        destination = self.root / "dl.bin"
-        with unittest.mock.patch.object(runtime_payload.urllib.request, "urlopen", side_effect=fake_urlopen):
-            with self.assertRaisesRegex(prepare_node.PrepareError, "download limit"):
-                runtime_payload.download("https://nodejs.org/dist/x.tar.gz", destination, limit=1000)
-
-    def test_download_uses_timeout(self):
-        seen = {}
-
-        class Empty(io.BytesIO):
-            headers = {}
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        def fake_urlopen(url, timeout):
-            seen["timeout"] = timeout
-            return Empty(b"")
-
-        with unittest.mock.patch.object(runtime_payload.urllib.request, "urlopen", side_effect=fake_urlopen):
-            runtime_payload.download("https://nodejs.org/dist/x.tar.gz", self.root / "e.bin")
-        self.assertGreater(seen["timeout"], 0)
+    def test_download_is_bounded_and_uses_timeout(self):
+        url = "https://nodejs.org/dist/x.tar.gz"
+        for size in (0, 4096):
+            with self.subTest(size=size), unittest.mock.patch.object(runtime_payload.urllib.request, "urlopen") as open_url:
+                response = io.BytesIO(b"x" * size)
+                response.headers = {}
+                open_url.return_value = response
+                destination = self.root / f"download-{size}.bin"
+                if size == 0:
+                    runtime_payload.download(url, destination)
+                else:
+                    with self.assertRaisesRegex(prepare_node.PrepareError, "download limit"):
+                        runtime_payload.download(url, destination, limit=1000)
+                self.assertGreater(open_url.call_args.kwargs["timeout"], 0)
 
     # Payload validation ----------------------------------------------------
 
-    def test_wrong_platform_magic_is_refused(self):
-        archive = write_tar(self.root / "pe.tar.gz", archive_entries(binary=b"MZ" + b"x" * 32))
-        self.write_manifest(archive=archive)
-        self.assert_refused("not a linux binary", archive=archive)
-
-    def test_empty_executable_and_license_are_refused(self):
+    def test_invalid_payload_members_are_refused(self):
         for label, entries, message in (
+            ("wrong platform", archive_entries(binary=b"MZ" + b"x" * 32), "not a linux binary"),
             ("empty binary", archive_entries(binary=b""), "executable member .* is empty"),
             ("empty license", archive_entries(license_body=b"  \n"), "license member .* is empty"),
         ):

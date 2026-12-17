@@ -35,12 +35,7 @@ struct Request {
 }
 
 pub fn lock_file(path: &Path) -> Result<File> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    Ok(crate::platform::fs::open_owner_only(&options, path)?)
+    crate::platform::lock::open_lock(path)
 }
 
 /// Foreground sessions hold `compute.lock` shared, so any number of local-model and Laya sessions

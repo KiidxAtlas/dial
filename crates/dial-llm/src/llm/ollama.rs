@@ -69,31 +69,7 @@ fn content(value: &Value, vision: bool) -> Result<(String, Vec<String>)> {
                 text.push_str(piece);
             }
             Some("image_url") => {
-                ensure!(
-                    vision,
-                    "this Ollama model profile declares image input unsupported"
-                );
-                let url = block["image_url"]["url"]
-                    .as_str()
-                    .context("Ollama image has no URL")?;
-                let (mime, data) = url
-                    .strip_prefix("data:")
-                    .and_then(|url| url.split_once(";base64,"))
-                    .context(
-                        "Ollama supports inline base64 image data only; attach an image file",
-                    )?;
-                ensure!(
-                    matches!(
-                        mime,
-                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                    ),
-                    "unsupported Ollama inline image media type"
-                );
-                ensure!(
-                    !data.is_empty()
-                        && data.len() <= (super::images::MAX_IMAGE_BYTES as usize).div_ceil(3) * 4,
-                    "Ollama inline image is empty or exceeds 5 MiB"
-                );
+                let (_, data) = super::images::inline_image(block, vision, "Ollama")?;
                 images.push(data.to_owned());
             }
             _ => bail!("unsupported Ollama message content block"),
@@ -818,16 +794,7 @@ pub(super) fn exchange(
     })?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        let delay = super::retry::server_delay(response.headers());
-        let bytes =
-            super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)
-                .map_err(|error| {
-                    if interrupt.load(Ordering::SeqCst) {
-                        Interrupted.into()
-                    } else {
-                        super::response_error(error, endpoint.auth)
-                    }
-                })?;
+        let (bytes, delay) = super::stream_error_excerpt(&mut response, endpoint.auth, &interrupt)?;
         return Err(super::http_error(status, &bytes, endpoint.auth, delay));
     }
     ensure!(

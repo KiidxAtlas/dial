@@ -1,6 +1,6 @@
 // Backend calls for Git-aware file panels (`files.rs`), beside the shared bridge.
 import { invoke } from "@tauri-apps/api/core";
-import type { GitStatusView, GrepMatch } from "./workspaceGit";
+import type { GitStatusView, GrepResult } from "./workspaceGit";
 import type { DirEntry, FileView } from "./types";
 /** A listed entry; `ignored` is set only when ignored entries were asked for. */
 export interface GitDirEntry extends DirEntry {
@@ -94,7 +94,7 @@ export const workspaceGitApi = {
     invoke<GitIdentity>("file_git_identity_set", { name, email, everywhere, workspaceRoot }),
   /** Lines containing `query` (case-insensitive, literal) in the project's files. */
   grep: (query: string, workspaceRoot: string, limit = 200) =>
-    invoke<GrepMatch[]>("file_grep", { query, workspaceRoot, limit }),
+    invoke<GrepResult>("file_grep", { query, workspaceRoot, limit }),
   /** Open in the system's default app, or via VS Code's line-aware handler if requested. */
   open: (path: string, workspaceRoot: string, line?: number) => invoke<void>("file_open", { path, workspaceRoot, line }),
 };

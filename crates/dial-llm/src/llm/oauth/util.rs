@@ -84,18 +84,7 @@ pub fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// Percent-encode everything outside RFC 3986's unreserved set.
-pub fn encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+pub use crate::url::percent_encode as encode;
 
 /// Decode `application/x-www-form-urlencoded` text (`+` is a space).
 pub fn decode(value: &str) -> Result<String> {
@@ -530,46 +519,65 @@ fn read_redirect_within(
     budget: Duration,
 ) -> Result<HashMap<String, String>> {
     let deadline = Instant::now() + budget;
-    let mut bytes = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        ensure!(!remaining.is_zero(), "OAuth callback request timed out");
-        stream.set_read_timeout(Some(remaining))?;
-        let n = stream.read(&mut chunk).map_err(|e| {
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ) {
-                anyhow::anyhow!("OAuth callback request timed out")
-            } else {
-                e.into()
-            }
+    let (bytes, _) =
+        read_callback_head::<1024>(16 * 1024, "OAuth callback request too large", |chunk, _| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "OAuth callback request timed out");
+            stream.set_read_timeout(Some(remaining))?;
+            stream.read(chunk).map_err(|e| {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    anyhow::anyhow!("OAuth callback request timed out")
+                } else {
+                    e.into()
+                }
+            })
         })?;
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..n]);
-        ensure!(bytes.len() <= 16 * 1024, "OAuth callback request too large");
-        if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let request = std::str::from_utf8(&bytes)?;
-    let target = request
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .context("invalid OAuth callback request")?;
+    let target = callback_target(&bytes)?;
     let (target_path, query) = target.split_once('?').unwrap_or((target, ""));
     ensure!(target_path == path, "unexpected OAuth callback path");
     parse_query(query)
 }
 
-fn respond(stream: &mut TcpStream, ok: bool, body: &str) {
+/// Collect up to the first header terminator, retaining trailing bytes so strict
+/// callbacks can reject bodies. EOF without a terminator returns `None` for the end.
+/// The caller controls socket polling and can cap each read at the remaining budget.
+pub(crate) fn read_callback_head<const N: usize>(
+    limit: usize,
+    too_large: &str,
+    mut read: impl FnMut(&mut [u8], usize) -> Result<usize>,
+) -> Result<(Vec<u8>, Option<usize>)> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; N];
+    loop {
+        let n = read(&mut chunk, limit - bytes.len())?;
+        if n == 0 {
+            return Ok((bytes, None));
+        }
+        ensure!(n <= limit - bytes.len(), "{too_large}");
+        // Only the last three old bytes can overlap a new terminator.
+        let start = bytes.len().saturating_sub(3);
+        bytes.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = bytes[start..].windows(4).position(|w| w == b"\r\n\r\n") {
+            return Ok((bytes, Some(start + pos + 4)));
+        }
+    }
+}
+
+pub(crate) fn callback_target(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes)?
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .context("invalid OAuth callback request")
+}
+
+pub(crate) fn respond(stream: &mut TcpStream, ok: bool, body: &str) {
     let _ = write!(
         stream,
-        "HTTP/1.1 {}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         if ok { "200 OK" } else { "400 Bad Request" },
         body.len(),
         body

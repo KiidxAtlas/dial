@@ -1,6 +1,7 @@
 //! Lossless, bounded carry alongside (never inferred from) lossy compaction prose.
 //! This is a projection of session control, not another memory authority.
 use anyhow::{Result, ensure};
+use dial_core::sha256_hex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -133,11 +134,6 @@ pub(super) fn files_message(
         json!({"role":"user","dial_compaction_files":true,
         "content":format!("Current content of files edited this turn, re-read from the workspace after compaction (not summary-derived). Use it instead of re-reading them; re-read only a truncated or omitted file or one changed since.{body}")})
     })
-}
-
-fn sha256_hex(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 /// A located edit: `first..=last` including context lines, with `core` the edit's own lines.

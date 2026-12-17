@@ -52,7 +52,7 @@ fn bound_checks_use_a_fresh_admitted_read_and_the_controller_backend() {
     let path = "example.bin";
     let bytes = [0xff, 0, 1];
     std::fs::write(dir.path().join(path), bytes).unwrap();
-    let source = json!({"path": path, "sha256": crate::security::contracts::sha256_hex(&bytes)});
+    let source = json!({"path": path, "sha256": crate::security::contracts::sha256_hex(bytes)});
     let request = json!({"callback":"check","runtime":"spoofed","name":"bytes","passed":true,"source":source});
     let display = DisplayBuffer::default();
     let mut read = |callback| {

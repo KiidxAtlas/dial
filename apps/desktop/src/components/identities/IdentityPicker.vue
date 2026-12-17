@@ -106,7 +106,7 @@ watch(open, (isOpen, _, cleanup) => {
 </script>
 
 <template>
-  <div ref="root" class="id-picker">
+  <div v-if="active || listed.length || switchedByAgent || open" ref="root" class="id-picker">
     <button
       type="button"
       class="pill-btn"
@@ -120,9 +120,9 @@ watch(open, (isOpen, _, cleanup) => {
     >
       <span v-if="active" class="glyph">{{ active.icon || "✦" }}</span>
       <Icon v-else name="identity" :size="13" />
-      <span class="truncate label">{{ active ? active.name : "Identity" }}</span>
+      <span v-if="active" class="truncate label">{{ active.name }}</span>
       <span v-if="switchedByAgent" class="agent-mark" title="Changed by agent" aria-label="Changed by agent">Agent</span>
-      <Icon name="chevronDown" :size="11" class="chev" />
+      <Icon v-if="active" name="chevronDown" :size="11" class="chev" />
     </button>
 
     <Transition name="pop">

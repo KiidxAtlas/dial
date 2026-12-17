@@ -61,7 +61,6 @@ pub(super) fn qualify_candidate() -> Result<()> {
 }
 
 fn identify(path: &Path) -> Result<(u16, String)> {
-    use sha2::{Digest, Sha256};
     ensure!(
         path.is_file(),
         "candidate must be an executable file, not a directory"
@@ -85,11 +84,9 @@ fn identify(path: &Path) -> Result<(u16, String)> {
         "candidate must be a Windows PE executable"
     );
     file.rewind()?;
-    let mut digest = Sha256::new();
-    io::copy(&mut file, &mut digest)?;
     Ok((
         u16::from_le_bytes(pe[4..6].try_into()?),
-        format!("{:x}", digest.finalize()),
+        dial_core::runtime::fingerprint::sha256_reader(&mut file)?,
     ))
 }
 

@@ -1797,12 +1797,8 @@ fn output_focus_rejects_invalid_or_incompatible_requests_before_launch() {
     let cases = [
         json!({"output": {"head": 1, "tail": 2}}),
         json!({"output": {"tail": 0}}),
-        json!({"output": {"tail": 201}}),
         json!({"output": {"head": 1, "context": 1}}),
         json!({"output": {"pattern": "["}}),
-        json!({"output": {"pattern": ".", "limit": 101}}),
-        json!({"output": {"head": 1}, "check": true}),
-        json!({"output": {"head": 1}, "background": true}),
         json!({"output": {"head": 1}, "trace": true}),
     ];
     for mut args in cases {
@@ -1818,6 +1814,18 @@ fn output_focus_rejects_invalid_or_incompatible_requests_before_launch() {
         );
         assert!(out.is_err(), "{args}");
         assert!(!dir.path().join("unexpected").exists(), "{args}");
+    }
+    // Over-cap numeric limits are clamped, check=true is permitted, and background=true ignores output.
+    for tolerated in [
+        json!({"output": {"tail": 201}}),
+        json!({"output": {"pattern": ".", "limit": 101}}),
+        json!({"output": {"head": 1}, "check": true}),
+        json!({"output": {"head": 1}, "background": true}),
+    ] {
+        assert!(
+            output_focus::Focus::parse(&tolerated).is_ok(),
+            "{tolerated}"
+        );
     }
     let args = json!({"command":"printf marker > unexpected", "output":{"head":1}, "pty":true});
     assert!(bash_tool_pty(&ws, &args, |_| panic!("must not start a terminal")).is_err());

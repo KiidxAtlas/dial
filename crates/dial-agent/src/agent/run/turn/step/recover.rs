@@ -11,13 +11,14 @@ impl Agent<'_> {
             turn,
             engine,
             backend,
-            schemas: _,
+            schemas,
             ui,
         } = context;
         let turn = &mut **turn;
         let engine = &mut **engine;
         let backend = &mut **backend;
         let ui = &mut **ui;
+        let schemas = &mut **schemas;
         let Generation {
             result,
             rule_deferred,
@@ -181,7 +182,8 @@ impl Agent<'_> {
                 ));
                 turn.compaction_succeeded();
                 self.reset_ephemeral_orientation();
-                turn.context_compacted(engine, |id| self.holds_full_result(id));
+                let full_ids = self.full_result_ids();
+                turn.context_compacted(engine, |id| full_ids.contains(id));
                 turn.budget.give_back();
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
@@ -228,8 +230,7 @@ impl Agent<'_> {
                 if self.try_promote_context(backend, sent.request_context, promote_output, true, ui)
                 {
                     turn.max_tokens = backend.output_budget(turn.harness.max_tokens);
-                    turn.compaction_failed = false;
-                    turn.compaction_retry_floor = None;
+                    turn.compaction_retry.reset();
                     turn.budget.give_back();
                     return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
                 }
@@ -289,7 +290,7 @@ impl Agent<'_> {
                 let outcome = match claimed {
                     Ok(outcome) => outcome,
                     Err(compaction_error) => {
-                        turn.compaction_failed_at(sent.request_context);
+                        turn.compaction_retry.failed_at(sent.request_context);
                         self.record(sent.step, "generation_error", json!({"error":format!("{error:#}"),"compaction_error":format!("{compaction_error:#}"),"elapsed_ms":sent.started.elapsed().as_millis()}))?;
                         if self.interrupt.load(Ordering::SeqCst) {
                             return Ok(ControlFlow::Break(
@@ -297,6 +298,65 @@ impl Agent<'_> {
                                     sent.step + 1,
                                 )),
                             ));
+                        }
+                        // The fixed request (instructions, tool definitions) may be what does not
+                        // fit. Try the lean tier once before stopping: `lean_tools` stays set, so a
+                        // further overflow in this chain stops below instead of looping.
+                        if !self.lean_tools {
+                            let fixed_overflow = compaction_error
+                                .is::<crate::agent::compact::compaction::FixedContextOverflow>();
+                            self.enter_lean_context(turn, schemas)?;
+                            if fixed_overflow {
+                                // Plan the retry against the policy's response reserve rather
+                                // than the model's full output ceiling; truncation recovery can
+                                // still raise it if the answer needs more room.
+                                let floor = self.config.compaction.reserve(self.budget_window());
+                                if floor > 0 && backend.output_budget(turn.max_tokens) > floor {
+                                    turn.max_tokens = floor;
+                                }
+                            }
+                            // Retry only when the lean instructions and tools leave room for a
+                            // response; otherwise stop with the explanation below.
+                            let mut lean_fixed = self.system_messages();
+                            lean_fixed.extend(
+                                sent.context_before
+                                    .iter()
+                                    .filter(|m| {
+                                        m["dial_transient"] == true
+                                            && !matches!(
+                                                m["role"].as_str(),
+                                                Some("system" | "developer")
+                                            )
+                                    })
+                                    .cloned(),
+                            );
+                            let lean_tokens = self.projected_tokens(&Chat {
+                                messages: lean_fixed,
+                                tools: schemas.clone(),
+                                temperature: turn.harness.temperature,
+                                max_tokens: turn.max_tokens,
+                                seed: None,
+                            });
+                            let lean_budget = crate::agent::compact::compaction::prompt_budget(
+                                &self.config.compaction,
+                                self.context_window(),
+                                backend.output_budget(turn.max_tokens),
+                            );
+                            if lean_tokens < lean_budget {
+                                // The smaller fixed context gives history compaction room again.
+                                turn.compaction_retry.reset();
+                                self.request_phase.recover(
+                                    "context overflow; retrying with lean instructions and tools",
+                                );
+                                ui.event(&crate::agent::ui::ui_event::UiEvent::new(
+                                    crate::agent::ui::ui_event::EventKind::Recovery,
+                                    format!("context window exceeded and compaction could not make room ({compaction_error:#}); retrying with lean instructions and tools (others load on demand)"),
+                                ));
+                                turn.budget.give_back();
+                                return Ok(ControlFlow::Break(
+                                    crate::agent::run::engine::Tick::Again,
+                                ));
+                            }
                         }
                         let message = if compaction_error
                             .is::<crate::agent::compact::compaction::NothingToCompact>(
@@ -307,9 +367,15 @@ impl Agent<'_> {
                             format!(
                                 "Stopped: the model rejected the request as too large for its context ({detail}). There is no earlier conversation to compact: the request is only the latest message plus Dial's system prompt and tool definitions, so compacting or saying \"continue\" will not help. Select a model with a larger context window (for a local model, load it with a larger context or more memory), or send a shorter message."
                             )
+                        } else if compaction_error
+                            .is::<crate::agent::compact::compaction::FixedContextOverflow>()
+                        {
+                            format!(
+                                "Stopped: the request exceeded the model's context window and compaction could not make room ({compaction_error:#}). Dial's system prompt, tool definitions and retained state alone exceed the window even with lean instructions and tools, so compacting or saying \"continue\" will not help. The session and completed work are kept; select a larger-window model or start a new session."
+                            )
                         } else {
                             format!(
-                                "Stopped: the request exceeded the model's context window and compaction could not make room ({compaction_error:#}). The session and completed work are kept; select a larger-window model, compact manually, or say \"continue\" to retry."
+                                "Stopped: the request exceeded the model's context window and compaction could not make room ({compaction_error:#}), even with lean instructions and tools. The session and completed work are kept; select a larger-window model or start a new session."
                             )
                         };
                         return self
@@ -329,7 +395,8 @@ impl Agent<'_> {
                 }
                 turn.compaction_succeeded();
                 self.reset_ephemeral_orientation();
-                turn.context_compacted(engine, |id| self.holds_full_result(id));
+                let full_ids = self.full_result_ids();
+                turn.context_compacted(engine, |id| full_ids.contains(id));
                 turn.budget.give_back();
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }

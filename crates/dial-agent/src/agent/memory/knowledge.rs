@@ -1,7 +1,6 @@
 //! Retrieval advice, codebase context recall and architecture synthesis.
 
 use crate::agent::*;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -669,7 +668,7 @@ impl<'a> Agent<'a> {
                         {
                             baselines
                                 .entry(version.path)
-                                .or_insert_with(|| format!("{:x}", Sha256::digest(before)));
+                                .or_insert_with(|| dial_core::sha256_hex(before));
                         }
                     }
                 }

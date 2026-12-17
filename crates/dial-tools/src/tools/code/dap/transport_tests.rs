@@ -75,3 +75,29 @@ fn tcp_adapter_fixture_exchanges_dap_frames() {
         .unwrap();
     assert_eq!(response["connected"], true);
 }
+
+#[test]
+fn dap_framing_enforces_aggregate_limit_and_strict_separator() {
+    let prefix = "Content-Length: 2\r\nX: ";
+    let suffix = "\r\n\r\n";
+    let padding = 8192 - prefix.len() - suffix.len();
+    let frame = |n| format!("{prefix}{}{suffix}{{}}", "a".repeat(n));
+    assert_eq!(
+        read_frame(&mut frame(padding).as_bytes()).unwrap(),
+        Some(json!({}))
+    );
+    for (wire, expected) in [
+        (frame(padding + 1), "DAP header exceeds limit"),
+        ("Content-Length: 2\n\n{}".into(), "truncated DAP header"),
+        (
+            "Content-Length: 2\r\ncontent-length: 2\r\n\r\n{}".into(),
+            "duplicate DAP Content-Length",
+        ),
+        (
+            "Content-Length: 8388609\r\n\r\n".into(),
+            "DAP frame exceeds limit",
+        ),
+    ] {
+        assert_eq!(read_frame(&mut wire.as_bytes()).unwrap_err(), expected);
+    }
+}

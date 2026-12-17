@@ -92,12 +92,16 @@ impl Agent<'_> {
             report.outcome = hard_stop.outcome;
             return Ok(crate::agent::run::engine::Tick::Finished(report));
         }
+        let mut registered_check_failed = false;
         if let Some(check) = self.auto_registered_checks(ui) {
             let results = check
                 .data
                 .as_ref()
                 .and_then(|data| data["results"].as_array());
             if let Some(results) = results {
+                registered_check_failed = results
+                    .iter()
+                    .any(|result| result["reused"] != true && result["status"] != "passed");
                 let verdict = results
                     .iter()
                     .map(|result| result["status"].as_str().unwrap_or("unverified"))
@@ -157,8 +161,7 @@ impl Agent<'_> {
                 Ok(true) => {
                     turn.names = self.offered();
                     *schemas = self.schemas(&turn.names)?;
-                    turn.compaction_failed = true;
-                    turn.compaction_retry_floor = None;
+                    turn.compaction_retry.after_rollover();
                     self.reset_ephemeral_orientation();
                     turn.context_rewritten(engine);
                     return Ok(crate::agent::run::engine::Tick::Again);
@@ -180,8 +183,7 @@ impl Agent<'_> {
             };
             match self.rollover_context_using(backend, ui, requested, Some(&request)) {
                 Ok(_) => {
-                    turn.compaction_failed = true;
-                    turn.compaction_retry_floor = None;
+                    turn.compaction_retry.after_rollover();
                     self.reset_ephemeral_orientation();
                     turn.context_rewritten(engine);
                     turn.names = self.offered();
@@ -239,6 +241,11 @@ impl Agent<'_> {
         let schema_contract_failed = eval.schema_contract_failed;
         self.observe_local_round(schema_contract_failed || edit_failed, ui);
         let tool_round_failed = eval.tool_round_failed;
+        self.request_phase.finish_round(
+            eval.effective_progress == crate::agent::run::engine::RoundProgress::Productive
+                && !self.step_checks.failed,
+            tool_round_failed || edit_failed || registered_check_failed,
+        );
         if !self.hermetic {
             let mut control = self.session.control_state();
             settle_reliability(
@@ -276,9 +283,13 @@ impl Agent<'_> {
             turn.automatic_coach_pending = false;
         }
         let role_configured = self.config.model_roles.contains_key("coach");
-        // An accepted finish ends the round. A turn already ending is not charged for a
-        // coach-model call; completion review below still applies to completed outcomes.
-        let continuing = stop.is_none() && boundary.is_none() && finished.is_none();
+        // Round advice needs another request to consume it. Check the remaining budget
+        // after refunds, including one-step and hermetic turns without a wrap-up step.
+        // Completion review still applies to completed outcomes.
+        let continuing = stop.is_none()
+            && boundary.is_none()
+            && finished.is_none()
+            && turn.budget.has_remaining();
         if continuing
             && tool_round_failed
             && !turn.final_step

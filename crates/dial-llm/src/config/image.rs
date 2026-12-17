@@ -84,7 +84,6 @@ impl ImageConfig {
     /// The `image.models` key and settings `/image settings` edits for `model`: the existing
     /// entry, else an empty one under a key derived from the model (`image_<16 hex>`).
     pub fn entry_for(&self, model: &str) -> (String, ImageModelSettings) {
-        use sha2::{Digest, Sha256};
         if let Some((key, settings)) = self.models.iter().find(|(_, s)| s.model == model) {
             return (key.clone(), settings.clone());
         }
@@ -92,7 +91,10 @@ impl ImageConfig {
             model: model.to_owned(),
             ..ImageModelSettings::default()
         };
-        (format!("image_{:.16x}", Sha256::digest(model)), settings)
+        (
+            format!("image_{:.16}", dial_core::sha256_hex(model)),
+            settings,
+        )
     }
 
     /// # Errors

@@ -354,7 +354,6 @@ fn eval_reply(checks: Value) -> ToolOutput {
 
 #[test]
 fn artifact_local_checks_track_bytes_not_turn_revision_and_never_credit_requirements() {
-    use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("artifact.txt");
     let mut config = config();
@@ -367,7 +366,7 @@ fn artifact_local_checks_track_bytes_not_turn_revision_and_never_credit_requirem
     );
     let mut agent = hermetic_agent(&config, root.path());
     let args = json!({"action":"eval","code":"..."});
-    let sha = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+    let sha = |s: &str| dial_core::sha256_hex(s.as_bytes());
     std::fs::write(&path, "one").unwrap();
     let mut out = eval_reply(json!([
         eval_check("node", false, &sha("one")),

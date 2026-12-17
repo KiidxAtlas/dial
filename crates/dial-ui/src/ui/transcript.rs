@@ -654,25 +654,54 @@ impl StreamingRows {
                 .trim_start_matches(['\n', '\r'])
                 .chars()
                 .next()
-                .is_some_and(char::is_alphanumeric)
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '#' | '`' | '~' | '>'))
         };
-        let cut = if tail.contains(['[', '<']) {
+        if tail.contains(['[', '<']) {
             // Links, generics, comparisons and inline HTML are in nearly every coding reply. The
             // line heuristic cannot see HTML blocks that span blank lines, so it used to give up and
             // re-render the whole remaining reply on every frame. The parser's own top-level block
-            // boundaries are safe for them; block structure does not depend on the width. The parser
-            // reads sanitized text (tabs expanded), so its cut is mapped back to the raw source.
+            // boundaries are safe for them. Render once at the answer markdown width and reuse the
+            // rendered rows directly instead of re-sanitizing and re-parsing.
             let clean = text::sanitize(tail);
-            markdown::render_split(&clean, width, theme)
-                .1
-                .and_then(|(cut, _)| raw_offset(tail, &clean, cut))
-                .filter(|&cut| cut > 0 && starts_paragraph(cut))
-        } else {
-            stable_cuts(tail, 0)
-                .into_iter()
-                .rev()
-                .find(|&cut| starts_paragraph(cut))
-        };
+            let (md_width, _) = answer_markdown_width(width);
+            let (raw_rows, split) = markdown::render_split(&clean, md_width, theme);
+            let rows = apply_answer_gutter(raw_rows, width, theme, self.prefix.is_empty());
+            let split = split.and_then(|(clean_cut, split_row)| {
+                let raw_cut = raw_offset(tail, &clean, clean_cut)?;
+                (raw_cut > 0 && starts_paragraph(raw_cut) && split_row <= rows.len())
+                    .then_some((raw_cut, split_row))
+            });
+            if let Some((raw_cut, split_row)) = split {
+                self.head.push_str(&tail[..raw_cut]);
+                self.cut += raw_cut;
+                if split_row == 0 {
+                    return join_rows(&self.prefix, rows);
+                }
+                if self.prefix.is_empty() {
+                    if split_row == rows.len() {
+                        self.prefix = std::sync::Arc::new(rows);
+                        return std::sync::Arc::clone(&self.prefix);
+                    }
+                    self.prefix = std::sync::Arc::new(rows[..split_row].to_vec());
+                    return std::sync::Arc::new(rows);
+                }
+                let prefix = std::sync::Arc::make_mut(&mut self.prefix);
+                prefix.push(blank_row());
+                prefix.extend_from_slice(&rows[..split_row]);
+                if split_row == rows.len() {
+                    return std::sync::Arc::clone(&self.prefix);
+                }
+                let mut combined = Vec::with_capacity(self.prefix.len() + rows.len() - split_row);
+                combined.extend(self.prefix.iter().cloned());
+                combined.extend(rows.into_iter().skip(split_row));
+                return std::sync::Arc::new(combined);
+            }
+            return join_rows(&self.prefix, rows);
+        }
+        let cut = stable_cuts(tail, 0)
+            .into_iter()
+            .rev()
+            .find(|&cut| starts_paragraph(cut));
         if let Some(cut) = cut {
             let first = self.prefix.is_empty();
             let rows = answer_rows(&tail[..cut], width, theme, first);
@@ -800,16 +829,22 @@ pub(super) fn fitted(spans: Vec<Span<'static>>, w: usize, theme: &Theme) -> Line
     Line::from(truncate_spans(spans, w, theme.sym(Sym::Ellipsis)))
 }
 
-/// The assistant's answer: markdown laid out past the icon gutter, its first row marked with `●`.
-/// `lead` is false for a continuation of an answer whose first row is already marked. Too narrow
-/// for a gutter, the markdown fills the width as is.
-fn answer_rows(source: &str, width: u16, theme: &Theme, lead: bool) -> Rows {
+fn answer_markdown_width(width: u16) -> (u16, bool) {
     let gutter = super::tool_cards::GUTTER;
     let w = usize::from(width);
     if w < gutter + 12 {
-        return markdown::render(source, width, theme, false);
+        (width, false)
+    } else {
+        ((w - gutter) as u16, true)
     }
-    let rows = markdown::render(source, (w - gutter) as u16, theme, false);
+}
+
+fn apply_answer_gutter(rows: Rows, width: u16, theme: &Theme, lead: bool) -> Rows {
+    let (_, with_gutter) = answer_markdown_width(width);
+    if !with_gutter {
+        return rows;
+    }
+    let gutter = super::tool_cards::GUTTER;
     let mut marked = !lead;
     rows.into_iter()
         .map(|mut row| {
@@ -826,6 +861,15 @@ fn answer_rows(source: &str, width: u16, theme: &Theme, lead: bool) -> Rows {
             row
         })
         .collect()
+}
+
+/// The assistant's answer: markdown laid out past the icon gutter, its first row marked with `●`.
+/// `lead` is false for a continuation of an answer whose first row is already marked. Too narrow
+/// for a gutter, the markdown fills the width as is.
+fn answer_rows(source: &str, width: u16, theme: &Theme, lead: bool) -> Rows {
+    let (md_width, _) = answer_markdown_width(width);
+    let rows = markdown::render(source, md_width, theme, false);
+    apply_answer_gutter(rows, width, theme, lead)
 }
 
 /// A user message is easy to find when scrolling back. On a theme that tints `userBg` it is a
@@ -1047,6 +1091,33 @@ fn outcome_mark(status: &str, theme: &Theme) -> (Tok, String, &'static str) {
     (tok, glyph.to_owned(), word)
 }
 
+/// Keep the same priority in framed and plain recaps, dropping trailing
+/// metrics rather than cutting a number or unit in half.
+fn timing_labels(stats: &TurnStats, mut room: usize, dot: &str) -> Vec<String> {
+    let mut labels = Vec::new();
+    for label in [
+        Some(text::duration_label_precise(stats.elapsed_secs)),
+        stats
+            .prompt_tokens
+            .map(|n| format!("{} in", text::compact_count(n))),
+        stats
+            .output_tokens
+            .map(|n| format!("{} out", text::compact_count(n))),
+        shown_rate(stats.tokens_per_second).map(|rate| rate_label(rate, "")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let width = text::width(&label);
+        if width > room {
+            break;
+        }
+        room = room.saturating_sub(width + text::width(dot));
+        labels.push(label);
+    }
+    labels
+}
+
 /// The turn's closing line: how it ended (its mark in the icon gutter), what it changed, how long
 /// it took and what it cost, with the follow-up commands at the right edge when files changed.
 fn stats_rows(s: &TurnStats, recap: &recap::Recap, w: u16, ctx: &TranscriptCtx) -> Rows {
@@ -1091,31 +1162,21 @@ fn stats_rows(s: &TurnStats, recap: &recap::Recap, w: u16, ctx: &TranscriptCtx) 
             );
         }
     }
-    if timing {
-        push(
-            &mut left,
-            text::duration_label_precise(s.elapsed_secs),
-            theme.fg(Tok::Muted),
-        );
-        if let Some(n) = s.prompt_tokens {
-            push(
-                &mut left,
-                format!("{} in", text::compact_count(n)),
-                theme.fg(Tok::Muted),
-            );
-        }
-        if let Some(n) = s.output_tokens {
-            push(
-                &mut left,
-                format!("{} out", text::compact_count(n)),
-                theme.fg(Tok::Muted),
-            );
-        }
-        if let Some(rate) = shown_rate(s.tokens_per_second) {
-            push(&mut left, rate_label(rate, ""), theme.fg(Tok::Muted));
+    if recap::compact_lookups(s, recap, ctx) {
+        let count = text::count_with(recap.lookups, "lookup", "lookups");
+        if text::spans_width(&left) + text::width(&dot) + text::width(&count) <= w {
+            push(&mut left, count, theme.fg(Tok::Muted));
         }
     }
-    let right: Vec<Span<'static>> = if changed > 0 {
+    if timing {
+        let gap = if left.len() > 1 { text::width(&dot) } else { 0 };
+        let room = w.saturating_sub(text::spans_width(&left) + gap);
+        for label in timing_labels(s, room, &dot) {
+            push(&mut left, label, theme.fg(Tok::Muted));
+        }
+    }
+    let follow_ups = recap::action_rows(s, recap, w, ctx);
+    let right: Vec<Span<'static>> = if changed > 0 && follow_ups.is_empty() {
         vec![
             Span::styled("/review files", theme.fg(Tok::Accent)),
             Span::styled(dot.clone(), theme.fg(Tok::Dim)),
@@ -1143,6 +1204,7 @@ fn stats_rows(s: &TurnStats, recap: &recap::Recap, w: u16, ctx: &TranscriptCtx) 
             }
         }
     }
+    rows.extend(follow_ups);
     rows
 }
 
@@ -1196,6 +1258,10 @@ fn gap_between(prev: Group, next: Group) -> bool {
 }
 
 impl Block {
+    fn bump_revision(&self) {
+        self.revision.set(self.revision.get().saturating_add(1));
+    }
+
     /// Whether this block belongs to the work group: a tool call, or a context/alert line.
     /// Dividers stand apart.
     fn is_tool(&self) -> bool {
@@ -1382,7 +1448,6 @@ impl Transcript {
     /// A new model request begins: whatever prose streamed so far is a finished message, so the next
     /// reply starts its own block instead of continuing the previous sentence.
     pub fn end_text(&mut self) {
-        self.invalidate_tail();
         self.close_streaming_text();
     }
 
@@ -1394,6 +1459,7 @@ impl Transcript {
                 && matches!(&block.kind, Kind::Assistant(_) | Kind::Thinking(_))
             {
                 block.active = false;
+                block.bump_revision();
             }
         }
     }
@@ -1490,18 +1556,16 @@ impl Transcript {
     }
 
     pub fn assistant_delta(&mut self, text: &str) {
-        self.invalidate_tail();
         if text.is_empty() {
             return;
         }
-        if let Some(Block {
-            kind: Kind::Assistant(buf),
-            active: true,
-            shared: None,
-            ..
-        }) = self.blocks.last_mut()
+        if let Some(block) = self.blocks.last_mut()
+            && block.active
+            && block.shared.is_none()
+            && let Kind::Assistant(buf) = &mut block.kind
         {
             buf.push_str(text);
+            block.bump_revision();
             return;
         }
         self.close_streaming_text();
@@ -1587,18 +1651,16 @@ impl Transcript {
     }
 
     pub fn thinking_delta(&mut self, text: &str) {
-        self.invalidate_tail();
         if text.is_empty() {
             return;
         }
-        if let Some(Block {
-            kind: Kind::Thinking(buf),
-            active: true,
-            shared: None,
-            ..
-        }) = self.blocks.last_mut()
+        if let Some(block) = self.blocks.last_mut()
+            && block.active
+            && block.shared.is_none()
+            && let Kind::Thinking(buf) = &mut block.kind
         {
             buf.push_str(text);
+            block.bump_revision();
             return;
         }
         self.close_streaming_text();
@@ -1620,7 +1682,7 @@ impl Transcript {
                 tool.input = input.to_owned();
                 tool.progress = None;
             }
-            self.invalidate_tail();
+            block.bump_revision();
             return;
         }
         self.push(
@@ -1649,12 +1711,13 @@ impl Transcript {
         if id.is_empty() {
             return;
         }
-        self.invalidate_tail();
         if let Some(index) = self.live_running_index(id) {
-            if let Kind::Tool(tool) = &mut self.blocks[index].kind {
+            let block = &mut self.blocks[index];
+            if let Kind::Tool(tool) = &mut block.kind {
                 Self::append_partial(&mut tool.input, delta);
                 Self::show_partial(tool);
             }
+            block.bump_revision();
             return;
         }
         self.close_streaming_text();
@@ -1696,15 +1759,6 @@ impl Transcript {
         }
     }
 
-    /// The running card for call `id` in the live tail, if one exists.
-    fn live_running_tool(&mut self, id: &str) -> Option<&mut Tool> {
-        let index = self.live_running_index(id)?;
-        match &mut self.blocks[index].kind {
-            Kind::Tool(t) => Some(t),
-            _ => None,
-        }
-    }
-
     /// Index of the running card for call `id` in the live tail.
     fn live_running_index(&self, id: &str) -> Option<usize> {
         (self.cursor..self.blocks.len()).rev().find(|&i| {
@@ -1726,7 +1780,7 @@ impl Transcript {
         }
         block.awaiting_approval = waiting;
         block.started = (!waiting).then(Instant::now);
-        self.invalidate_tail();
+        block.bump_revision();
     }
 
     /// Retain the newest partial argument text, so a long streamed write stays bounded.
@@ -1758,27 +1812,23 @@ impl Transcript {
         {
             return;
         }
-        self.invalidate_tail();
-        let Some(tool) =
-            self.blocks[self.cursor..]
-                .iter_mut()
-                .rev()
-                .find_map(|b| match &mut b.kind {
-                    Kind::Tool(t) if t.id == id && t.state == ToolState::Running => Some(t),
-                    _ => None,
-                })
-        else {
+        let Some(block) = self.blocks[self.cursor..].iter_mut().rev().find(
+            |b| matches!(&b.kind, Kind::Tool(t) if t.id == id && t.state == ToolState::Running),
+        ) else {
             return;
         };
-        tool.output.push_str(text);
-        const LIMIT: usize = 16 * 1024;
-        if tool.output.len() > LIMIT {
-            let mut cut = tool.output.len() - LIMIT;
-            while !tool.output.is_char_boundary(cut) {
-                cut += 1;
+        if let Kind::Tool(tool) = &mut block.kind {
+            tool.output.push_str(text);
+            const LIMIT: usize = 16 * 1024;
+            if tool.output.len() > LIMIT {
+                let mut cut = tool.output.len() - LIMIT;
+                while !tool.output.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                tool.output.drain(..cut);
             }
-            tool.output.drain(..cut);
         }
+        block.bump_revision();
     }
 
     /// Replace the in-place status of the pending card for call `id` with its latest `progress`
@@ -1786,32 +1836,32 @@ impl Transcript {
     /// block however long the tool runs. Keyed by call, so two running calls of one tool never
     /// overwrite each other's status.
     pub fn tool_progress(&mut self, id: &str, text: &str) {
-        self.invalidate_tail();
-        let Some(tool) = self.live_running_tool(id) else {
+        let Some(index) = self.live_running_index(id) else {
             return;
         };
-        const LIMIT: usize = 16 * 1024;
-        let mut cut = text.len().saturating_sub(LIMIT);
-        while !text.is_char_boundary(cut) {
-            cut += 1;
+        let block = &mut self.blocks[index];
+        if let Kind::Tool(tool) = &mut block.kind {
+            const LIMIT: usize = 16 * 1024;
+            let mut cut = text.len().saturating_sub(LIMIT);
+            while !text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            tool.progress = Some(text[cut..].to_owned());
         }
-        tool.progress = Some(text[cut..].to_owned());
+        block.bump_revision();
     }
 
     /// Attach the task list a pending `todo` call produced, so its card shows what changed.
     pub fn tool_todo(&mut self, id: &str, tasks: Vec<(crate::agent::workflow::todo::Task, bool)>) {
-        self.invalidate_tail();
-        if let Some(tool) =
-            self.blocks[self.cursor..]
-                .iter_mut()
-                .rev()
-                .find_map(|b| match &mut b.kind {
-                    Kind::Tool(t) if t.id == id && t.state == ToolState::Running => Some(t),
-                    _ => None,
-                })
-        {
+        let Some(block) = self.blocks[self.cursor..].iter_mut().rev().find(
+            |b| matches!(&b.kind, Kind::Tool(t) if t.id == id && t.state == ToolState::Running),
+        ) else {
+            return;
+        };
+        if let Kind::Tool(tool) = &mut block.kind {
             tool.todo = Some(tasks);
         }
+        block.bump_revision();
     }
 
     pub fn tool_presentation(
@@ -1819,17 +1869,16 @@ impl Transcript {
         id: &str,
         view: &crate::runtime::presentation::Presentation,
     ) {
-        self.invalidate_tail();
-        if let Some(tool) = self
+        if let Some(block) = self
             .blocks
             .iter_mut()
             .rev()
-            .find_map(|b| match &mut b.kind {
-                Kind::Tool(t) if t.id == id => Some(t),
-                _ => None,
-            })
+            .find(|b| matches!(&b.kind, Kind::Tool(t) if t.id == id))
         {
-            tool.presentation = view.clone();
+            if let Kind::Tool(tool) = &mut block.kind {
+                tool.presentation = view.clone();
+            }
+            block.bump_revision();
         }
     }
 
@@ -2765,145 +2814,33 @@ pub struct Replay {
     open: std::collections::HashMap<String, String>,
 }
 
-/// Message keys that mark a user-role message the harness wrote (reminders, summaries, carried
-/// context, worker results), with the lane it replays in; `None` keeps plumbing out of view.
-const HARNESS_MARKERS: &[(&str, Option<crate::agent::ui::ui_event::EventKind>)] = {
-    use crate::agent::ui::ui_event::EventKind::*;
-    &[
-        ("dial_compaction_summary", Some(Compaction)),
-        ("dial_compaction_notes", Some(Compaction)),
-        ("dial_compaction_files", Some(Compaction)),
-        ("dial_compaction_critical", Some(Compaction)),
-        ("dial_snapcompact", Some(Compaction)),
-        ("dial_branch_summary", Some(Compaction)),
-        ("dial_context_rollover", Some(ContextReset)),
-        ("dial_continuation", Some(Continue)),
-        ("dial_generated_user", Some(Continue)),
-        ("dial_exploration_reminder", Some(Investigation)),
-        ("dial_worker_result", Some(Subagent)),
-        ("dial_side_result", Some(Subagent)),
-        ("dial_reminder", Some(Recovery)),
-        (crate::storage::session::COMPANION_NOTICE_KEY, None),
-        ("dial_transient", None),
-        ("dial_portable_rules", None),
-        ("dial_context_notes", None),
-    ]
-};
-
-/// Harness corrections sent as unmarked user messages; their opening words are controller-owned.
-const HARNESS_PREFIXES: &[&str] = &[
-    "<dial-notice",
-    "Your tool call was unreadable:",
-    "That looked like a tool call written as plain text",
-];
-
-/// What a user's answer to a recovery question was sent as; only the answer is theirs.
-const RECOVERY_DIRECTION: &str = "Recovery direction from the user: ";
-
-/// `text` without the `<dial-notice …>` envelope tags.
-fn strip_notice_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let next_tag = |s: &str| {
-        [s.find("<dial-notice"), s.find("</dial-notice")]
-            .into_iter()
-            .flatten()
-            .min()
-    };
-    while let Some(at) = next_tag(rest) {
-        out.push_str(&rest[..at]);
-        rest = rest[at..].split_once('>').map_or("", |(_, after)| after);
-    }
-    out.push_str(rest);
-    out.trim().to_owned()
-}
-
 impl Replay {
-    /// Classifies a user-role record: `Ok(Some(event))` for harness text shown in its lane,
-    /// `Ok(None)` for harness plumbing that stays hidden, `Err(text)` for what the user typed.
-    fn harness(
-        message: &Value,
-        text: &str,
-    ) -> Result<Option<crate::agent::ui::ui_event::UiEvent>, ()> {
-        use crate::agent::ui::ui_event::{EventKind, UiEvent};
-        let marked = HARNESS_MARKERS.iter().find(|(key, _)| {
-            message
-                .get(*key)
-                .is_some_and(|value| !value.is_null() && *value != false)
-        });
-        if let Some((_, kind)) = marked {
-            return Ok(kind.map(|kind| UiEvent::new(kind, strip_notice_tags(text))));
-        }
-        if message[crate::storage::session::STRUCTURED_TEXT_KEY] == true {
-            return Err(());
-        }
-        let trimmed = text.trim_start();
-        if HARNESS_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
-            return Ok(Some(UiEvent::new(
-                EventKind::Recovery,
-                strip_notice_tags(text),
-            )));
-        }
-        Err(())
-    }
-
     /// Apply one message record. Returns the block index the record's first block was created at,
     /// so callers can map a record to a row.
     pub fn push(&mut self, transcript: &mut Transcript, message: &Value) -> usize {
         let first = transcript.blocks.len();
-        match message["role"].as_str() {
-            Some("user") => {
-                // A drafted message shows what the user typed, not the prompt sent in its place.
-                let typed = crate::storage::session::typed_text(message);
-                let content = message["content"].as_str().map(str::to_owned).or_else(|| {
-                    message["content"].as_array().map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(|p| p["text"].as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                });
-                let text = typed.map(str::to_owned).or(content);
-                if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
-                    // Harness-written user-role messages are never shown as the user's words.
-                    match Self::harness(message, &text) {
-                        Ok(Some(event)) => transcript.event(&event),
-                        Ok(None) => {}
-                        Err(())
-                            if message[crate::storage::session::STRUCTURED_TEXT_KEY] == true =>
-                        {
-                            transcript.push_user(&text)
-                        }
-                        Err(()) => match text.strip_prefix(RECOVERY_DIRECTION) {
-                            Some(rest) => transcript.push_user(rest.lines().next().unwrap_or("")),
-                            None => transcript.push_user(&text),
-                        },
-                    }
-                }
+        use dial_protocol::transcript::{HarnessLane, ReplayItem, classify_session_message};
+        match classify_session_message(message) {
+            ReplayItem::User { text, .. } if !text.trim().is_empty() => transcript.push_user(&text),
+            ReplayItem::Harness { lane, text } if !text.is_empty() => {
+                use crate::agent::ui::ui_event::{EventKind, UiEvent};
+                let kind = match lane {
+                    HarnessLane::Hidden => return first,
+                    HarnessLane::Compaction => EventKind::Compaction,
+                    HarnessLane::ContextReset => EventKind::ContextReset,
+                    HarnessLane::Continue => EventKind::Continue,
+                    HarnessLane::Investigation => EventKind::Investigation,
+                    HarnessLane::Subagent => EventKind::Subagent,
+                    HarnessLane::Recovery => EventKind::Recovery,
+                };
+                transcript.event(&UiEvent::new(kind, text));
             }
-            Some("assistant") => {
-                // Reasoning is stored either as `reasoning_content` or, for providers that return
-                // typed blocks, as `thinking` blocks inside `dial_provider_content`.
-                let provider_thinking: String = message["dial_provider_content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|block| block["type"] == "thinking")
-                    .filter_map(|block| block["thinking"].as_str())
-                    .collect();
-                let reasoning = message["reasoning_content"]
-                    .as_str()
-                    .filter(|t| !t.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        (!provider_thinking.trim().is_empty()).then_some(provider_thinking)
-                    });
-                if let Some(text) = reasoning {
-                    transcript.thinking_delta(&text);
+            ReplayItem::Assistant { text, reasoning } => {
+                if !reasoning.is_empty() {
+                    transcript.thinking_delta(&reasoning);
                 }
-                if let Some(text) = message["content"].as_str().filter(|t| !t.trim().is_empty()) {
-                    transcript.assistant_delta(text);
+                if !text.trim().is_empty() {
+                    transcript.assistant_delta(&text);
                     transcript.finish_turn();
                 }
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
@@ -2920,15 +2857,19 @@ impl Replay {
                     self.open.insert(id.to_owned(), name.to_owned());
                 }
             }
-            Some("tool") => {
+            ReplayItem::Tool {
+                text,
+                outcome: facts,
+            } => {
                 let id = message["tool_call_id"].as_str().unwrap_or("");
                 if self.open.remove(id).is_some() {
-                    let child = &message["dial_child_tool_result"];
-                    let output = child["text"]
-                        .as_str()
-                        .or_else(|| message["content"].as_str())
-                        .unwrap_or("");
-                    let outcome = match child["is_error"].as_bool() {
+                    let output = text.as_str();
+                    let outcome = match facts.is_error {
+                        _ if facts.status == Some("aborted") => ToolOutcome::Cancelled,
+                        _ if facts.status == Some("blocked") && output.starts_with("denied") => {
+                            ToolOutcome::Denied
+                        }
+                        _ if facts.status == Some("blocked") => ToolOutcome::Blocked,
                         Some(is_error) => ToolOutcome::from_error(is_error),
                         None if output.starts_with("denied") => ToolOutcome::Denied,
                         None => ToolOutcome::from_error(

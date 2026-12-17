@@ -5,7 +5,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -14,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::forge_policy::{OpPolicy, op_of};
 use crate::config::types::Config;
-use crate::runtime::process::Stream;
 use crate::tools::integrations::ext::{Concurrency, Tool, ToolContext, ToolEvent};
 use crate::tools::vcs::gh_common::clip;
 use crate::tools::{ToolOutput, Workspace, opt_str, opt_u64, req_str, tool_schema};
@@ -331,32 +329,27 @@ fn pr_merge(ws: &Workspace, args: &Value, cancel: &AtomicBool) -> Result<String,
 
 /// Collapse all whitespace so untrusted text stays on one line.
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    dial_core::text::collapse_whitespace(text)
 }
 
 /// Run `tea` with `args` in `root`; stdout on exit 0, otherwise actionable failure text.
 fn tea_in(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<String, String> {
-    let mut command = Command::new(program()?);
-    command
-        .args(args)
-        .current_dir(root)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "true")
-        .env("GIT_EDITOR", "true")
-        .env("NO_COLOR", "1")
-        .env("LC_MESSAGES", "C");
-    let output =
-        crate::runtime::process::run(command, None, TIMEOUT, MAX_CAPTURE, cancel, &mut |_, _| {})?;
+    let program = program()?;
+    let run = super::forge_policy::run_cli(
+        program.as_os_str(),
+        "tea",
+        root,
+        args,
+        &[],
+        TIMEOUT,
+        MAX_CAPTURE,
+        cancel,
+    )?;
+    if run.success {
+        return Ok(run.stdout);
+    }
     let label = format!("tea {}", args.join(" "));
-    if output.cancelled || output.timed_out || output.io_error.is_some() {
-        return Err(output.failure(&label, TIMEOUT));
-    }
-    let stdout = output.stdout_text();
-    if output.success() {
-        return Ok(stdout);
-    }
-    let stderr = output.text(Stream::Stderr);
-    Err(format_failure(&label, &stdout, &stderr))
+    Err(format_failure(&label, &run.stdout, &run.stderr))
 }
 
 /// Well-known tea failures as next steps, else tea's own message.

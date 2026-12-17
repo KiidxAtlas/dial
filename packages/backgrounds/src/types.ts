@@ -36,6 +36,8 @@ export interface Preset {
   prepare?: () => Promise<void>;
   /** Animated; still ones ignore the time. */
   moving?: boolean;
+  /** Preserve fine glyphs at display density even during animation. */
+  highDpi?: boolean;
   /** Reacts to what the app is doing: the painter reads a `Signal`. */
   reactive?: boolean;
 }

@@ -122,7 +122,18 @@ fn prediction(enabled: bool, args: &Value, all_passed: bool, inconclusive: bool)
 /// The reproduction `args` asks to register, if any. Command text is untrusted model input; it
 /// is only validated for shape here and authorized like a shell call when it runs.
 pub(super) fn requested_repro(args: &Value) -> Option<Result<FocusedCheck, String>> {
-    let repro = args.get("repro").filter(|value| !value.is_null())?;
+    requested_helper(args.get("repro")?, REPRO_PREFIX)
+}
+
+pub(super) fn requested_acceptance(value: &Value) -> Option<Result<FocusedCheck, String>> {
+    requested_helper(value, ACCEPTANCE_PREFIX)
+        .map(|result| result.map_err(|error| error.replace("repro", "acceptance")))
+}
+
+fn requested_helper(repro: &Value, prefix: &str) -> Option<Result<FocusedCheck, String>> {
+    if repro.is_null() {
+        return None;
+    }
     if !repro.is_object() {
         // Schema-directed normalization already decodes a JSON-encoded object; what remains is a
         // string that is not valid JSON or another type. Name that instead of a misleading
@@ -137,9 +148,7 @@ pub(super) fn requested_repro(args: &Value) -> Option<Result<FocusedCheck, Strin
         )));
     }
     let name = repro["name"].as_str().unwrap_or_default().trim();
-    let name = name
-        .strip_prefix(REPRO_PREFIX.trim_end())
-        .map_or(name, str::trim);
+    let name = name.strip_prefix(prefix.trim_end()).map_or(name, str::trim);
     let command = repro["command"].as_str().unwrap_or_default().trim();
     Some(
         if name.is_empty()
@@ -155,7 +164,7 @@ pub(super) fn requested_repro(args: &Value) -> Option<Result<FocusedCheck, Strin
             ))
         } else {
             Ok(FocusedCheck {
-                name: format!("{REPRO_PREFIX}{name}"),
+                name: format!("{prefix}{name}"),
                 command: command.to_owned(),
                 timeout_secs: REPRO_TIMEOUT_SECS,
             })
@@ -191,18 +200,16 @@ pub(in crate::agent) fn acceptance_error(args: &Value) -> Option<String> {
         Ok(check) => check?,
         Err(error) => return Some(error),
     };
-    requested_repro(&json!({ "repro": check }))?
-        .err()
-        .map(|error| error.replace("repro", "acceptance"))
+    requested_acceptance(check)?.err()
 }
 
 /// Checks the `edit`/`write` calls of one assistant batch asked for.
 #[derive(Default)]
 pub(in crate::agent) struct Requested {
     /// `verify` entries: test targets and check names.
-    pub(in crate::agent) targets: Vec<String>,
+    targets: Vec<String>,
     /// `acceptance` checks: model-authored `{name, command}` shell text, still unauthorized.
-    pub(in crate::agent) acceptance: Vec<Value>,
+    acceptance: Vec<Value>,
 }
 
 impl Requested {
@@ -296,7 +303,13 @@ impl VerifyBatch {
             if let Some(check) = acceptance
                 && !pending.acceptance.contains(check)
             {
-                pending.acceptance.push(check.clone());
+                // Compare adjacent requests as registration sees them. Never fold shell syntax
+                // or suppress an invalid request, or reuse across a different shell helper.
+                let parsed = |value: &Value| requested_acceptance(value)?.ok();
+                let previous = pending.acceptance.last().and_then(parsed);
+                if previous.is_none() || previous != parsed(check) {
+                    pending.acceptance.push(check.clone());
+                }
             }
         }
         if in_batch && self.mutations.last() != Some(&call.id) {
@@ -455,7 +468,9 @@ impl Agent<'_> {
             .map(|check| self.verify_tool(&json!({ "acceptance": check }), ui))
             .collect();
         if !requested.targets.is_empty() {
-            outputs.push(self.verify_tool(&json!({ "targets": requested.targets }), ui));
+            // Each edit already passed verify_targets' per-call limit. Resolve their union
+            // atomically, without serializing it as one (possibly oversized) public call.
+            outputs.push(self.run_verify_selection(&json!({}), Some(&requested.targets), ui));
         }
         if outputs.len() == 1 {
             return outputs.remove(0);
@@ -482,10 +497,11 @@ impl Agent<'_> {
         if let Some(plan) = args.get("plan") {
             match plan.as_bool() {
                 Some(true) => {
-                    if args.as_object().is_some_and(|args| args.len() != 1) {
-                        return ToolOutput::err(
-                            "plan: true cannot be combined with other verify arguments",
-                        );
+                    let has_other_args = args
+                        .as_object()
+                        .is_some_and(|map| map.iter().any(|(k, v)| k != "plan" && !v.is_null()));
+                    if has_other_args {
+                        return ToolOutput::err("plan cannot be combined with other arguments");
                     }
                     return self.verification_plan();
                 }
@@ -512,8 +528,18 @@ impl Agent<'_> {
             Ok(targets) => targets,
             Err(error) => return ToolOutput::err(error),
         };
+        self.run_verify_selection(args, targets.as_deref(), ui)
+    }
+
+    fn run_verify_selection(
+        &mut self,
+        args: &Value,
+        targets: Option<&[String]>,
+        ui: &mut dyn Ui,
+    ) -> ToolOutput {
+        let predictions = self.config.experimental.check_predictions;
         self.refresh_check_inputs();
-        let failed_only = targets.iter().flatten().any(|target| target == FAILED);
+        let failed_only = targets.into_iter().flatten().any(|target| target == FAILED);
         let repro = match requested_repro(args) {
             Some(Err(error)) => return ToolOutput::err(error),
             Some(Ok(check)) => Some(check),
@@ -528,7 +554,7 @@ impl Agent<'_> {
         self.step_checks
             .include_failed_checks(self.workspace.root(), &mut candidates);
         // Resolve the entire selection before running checks or registering a reproduction.
-        let mut names = match targets.as_deref() {
+        let mut names = match targets {
             None => None,
             Some([]) if repro.is_none() => None,
             Some(targets) if failed_only && targets.iter().all(|target| target == FAILED) => None,
@@ -581,9 +607,8 @@ impl Agent<'_> {
         if let Some(names) = &names {
             selected.retain(|check| names.contains(&check.name));
         }
-        // A reproduction is opaque shell work that advances the effect revision. Running it
-        // first keeps the other checks' passes current at the revision this receipt reports.
-        selected.sort_by_key(|check| !self.step_checks.evidence.is_repro(&check.command));
+        // Opaque helpers can advance the effect revision. Keep ordinary passes current.
+        selected.sort_by_key(|check| !self.model_check(&check.command));
         if failed_only {
             selected.retain(|check| {
                 self.step_checks.evidence.latest_status(&check.command)
@@ -612,6 +637,7 @@ impl Agent<'_> {
         let mut cancelled = false;
         let mut refused = None;
         let mut unexpected_failure = false;
+        let mut code_failed = false;
         let mut grouped = std::collections::VecDeque::new();
         let mut showed_failure_source = false;
         for (index, check) in selected.iter().enumerate() {
@@ -675,6 +701,7 @@ impl Agent<'_> {
             }
             if status != CheckStatus::Passed {
                 self.step_checks.reproduced |= status == CheckStatus::CodeFailed;
+                code_failed |= status == CheckStatus::CodeFailed;
                 all_passed = false;
                 // The newly registered reproduction's first code failure is its expected outcome.
                 if expected_failure.as_ref() != Some(&check.name)
@@ -684,6 +711,9 @@ impl Agent<'_> {
                 }
                 self.step_checks.failed_checks.push(check.clone());
                 if let Some(output) = &output {
+                    if let Some(hint) = super::checks::check_recovery(status, check, output) {
+                        text.push(format!("  {hint}"));
+                    }
                     if let Some(problem) =
                         crate::agent::verify::verification::environment_problem(check, &output.text)
                     {
@@ -786,6 +816,8 @@ impl Agent<'_> {
                 format!("Reproduction {name} failed as expected before any change: it reproduces the bug and is now registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.")
             } else if unverified == selected.len() {
                 "No check failure was established; address the verification gaps above before rerunning.".into()
+            } else if !code_failed {
+                "No code failure was established. Inspect the reported cause and any partial effects; if a retry is appropriate and authorized, select the check by name, not `failed`.".into()
             } else if registered.is_some() && selected.len() == 1 {
                 "Reproduction registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.".into()
             } else {
@@ -857,7 +889,11 @@ impl Agent<'_> {
                 json!(targets)
             ));
             if !registering_repro {
-                if refusal.recognized.iter().any(|(_, check)| check.is_some()) {
+                if targets.len() > MAX_VERIFY_TARGETS {
+                    text.push_str(&format!(
+                        "\nThe recognized selection exceeds verify's {MAX_VERIFY_TARGETS}-target limit per call."
+                    ));
+                } else if refusal.recognized.iter().any(|(_, check)| check.is_some()) {
                     let mut retry = json!({"targets":targets});
                     if let Some(expect) = expect {
                         retry["expect"] = json!(expect);
@@ -937,21 +973,23 @@ impl Agent<'_> {
         if known(name) {
             return Ok(name.to_owned());
         }
-        let stripped = name
-            .strip_prefix(REPRO_PREFIX)
-            .or_else(|| name.strip_prefix(ACCEPTANCE_PREFIX))
-            .map(str::trim);
-        if let Some(bare) = stripped
-            && known(bare)
-        {
-            return Ok(bare.to_owned());
-        }
-        let bare = stripped.unwrap_or(name);
         for prefix in [REPRO_PREFIX, ACCEPTANCE_PREFIX] {
-            let prefixed = format!("{prefix}{bare}");
-            if known(&prefixed) {
-                return Ok(prefixed);
+            if let Some(bare) = name.strip_prefix(prefix.trim_end()) {
+                let label = format!("{prefix}{}", bare.trim());
+                return known(&label).then_some(label).ok_or_else(|| format!("no current check named `{name}`; helpers are turn-scoped. Inspect verify with plan: true or register the intended helper with name and command"));
             }
+        }
+        let repro_name = format!("{REPRO_PREFIX}{name}");
+        let acceptance = format!("{ACCEPTANCE_PREFIX}{name}");
+        match (known(&repro_name), known(&acceptance)) {
+            (true, true) => {
+                return Err(format!(
+                    "ambiguous helper: specify `{repro_name}` or `{acceptance}`"
+                ));
+            }
+            (true, false) => return Ok(repro_name),
+            (false, true) => return Ok(acceptance),
+            (false, false) => {}
         }
         match test_targets::target_check(
             self.workspace.root(),
@@ -981,7 +1019,9 @@ impl Agent<'_> {
                         "{reason} (looks like a shell command; pass a test file/filter like `path/to/test` or `file::test` in `targets`, or use `repro` / `acceptance` with {{name, command}})"
                     ))
                 } else {
-                    Err(reason)
+                    Err(format!(
+                        "not a current check name (helpers are turn-scoped; inspect verify with plan: true). As a file or project target: {reason}"
+                    ))
                 }
             }
         }

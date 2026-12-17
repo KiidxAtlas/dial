@@ -1,17 +1,13 @@
 //! Anthropic subscription OAuth for the official Messages API.
-use super::{
-    auth::SecretToken,
-    oauth::{Login, util::decode},
-};
+use super::auth::SecretToken;
+use super::oauth::Login;
+use super::oauth::util::{parse_query, pkce_challenge, random_urlsafe, with_query};
 use crate::config::settings_store::{locked_cancellable, locked_for, write_private};
 use anyhow::{Context, Result, ensure};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
-    io::{Read, Write},
+    io::Read,
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{
@@ -52,26 +48,6 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn random() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-fn challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
-}
-fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
 fn cancelled(cancel: &AtomicBool) -> Result<()> {
     ensure!(
         !cancel.load(Ordering::SeqCst),
@@ -97,22 +73,18 @@ pub fn signed_in_checked(dir: &Path) -> Result<bool> {
     Ok(load(dir)?.tokens.is_some())
 }
 fn authorization_url(redirect: &str, state: &str, verifier: &str) -> String {
-    format!(
-        "{AUTHORIZE_URL}?{}",
-        [
+    with_query(
+        AUTHORIZE_URL,
+        &[
             ("code", "true"),
             ("client_id", CLIENT_ID),
             ("response_type", "code"),
             ("redirect_uri", redirect),
             ("scope", SCOPES),
             ("state", state),
-            ("code_challenge", &challenge(verifier)),
-            ("code_challenge_method", "S256")
-        ]
-        .iter()
-        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
-        .collect::<Vec<_>>()
-        .join("&")
+            ("code_challenge", &pkce_challenge(verifier)),
+            ("code_challenge_method", "S256"),
+        ],
     )
 }
 fn callback_code(
@@ -121,58 +93,37 @@ fn callback_code(
     cancel: &AtomicBool,
 ) -> Result<String> {
     let started = std::time::Instant::now();
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 1024];
-    loop {
-        let n = match stream.read(&mut chunk) {
-            Ok(n) => n,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                cancelled(cancel)?;
-                ensure!(
-                    started.elapsed() < Duration::from_secs(2),
-                    "Anthropic OAuth callback timed out"
-                );
-                continue;
+    let (bytes, _) = super::oauth::util::read_callback_head::<1024>(
+        16 * 1024,
+        "Anthropic OAuth callback too large",
+        |chunk, _| loop {
+            match stream.read(chunk) {
+                Ok(n) => return Ok(n),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    cancelled(cancel)?;
+                    ensure!(
+                        started.elapsed() < Duration::from_secs(2),
+                        "Anthropic OAuth callback timed out"
+                    );
+                }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
-        };
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..n]);
-        ensure!(
-            bytes.len() <= 16 * 1024,
-            "Anthropic OAuth callback too large"
-        );
-        if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let request = std::str::from_utf8(&bytes)?;
-    let target = request
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .context("invalid OAuth callback request")?;
+        },
+    )?;
+    let target = super::oauth::util::callback_target(&bytes)?;
     let uri: ureq::http::Uri = target.parse().context("invalid OAuth callback URL")?;
     ensure!(
         uri.path() == CALLBACK_PATH,
         "unexpected OAuth callback path"
     );
-    let mut fields = std::collections::HashMap::new();
-    for pair in uri.query().unwrap_or_default().split('&') {
-        let mut parts = pair.splitn(2, '=');
-        let key = decode(parts.next().unwrap_or_default())?;
-        let value = decode(parts.next().unwrap_or_default())?;
-        fields.insert(key, value);
-    }
+    let mut fields = parse_query(uri.query().unwrap_or_default())?;
     ensure!(
         fields.get("state").is_some_and(|s| s == expected_state),
         "Anthropic OAuth state did not match"
@@ -208,17 +159,7 @@ fn read_callback(listener: &TcpListener, state: &str, cancel: &AtomicBool) -> Re
             } else {
                 "This is not the active Anthropic authorization callback."
             };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                if accepted {
-                    "200 OK"
-                } else {
-                    "400 Bad Request"
-                },
-                body.len(),
-                body
-            );
+            super::oauth::util::respond(stream, accepted, body);
             if accepted || declined {
                 return result.map(Some);
             }
@@ -286,8 +227,8 @@ pub fn login(dir: &Path, login: &Login<'_>) -> Result<String> {
     let listener = super::oauth::util::bind_callback("localhost", CALLBACK_PORT)
         .context("Anthropic sign-in callback port 54545 is unavailable")?;
     let redirect = format!("http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}");
-    let state = random();
-    let verifier = random();
+    let state = random_urlsafe(32);
+    let verifier = random_urlsafe(32);
     cancelled(cancel)?;
     login.open(&authorization_url(&redirect, &state, &verifier), None);
     let code = read_callback(&listener, &state, cancel)?;

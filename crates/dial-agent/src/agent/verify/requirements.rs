@@ -111,5 +111,142 @@ pub(in crate::agent) fn deliverable_blocker(coverage: &Value, working: &Value) -
     ))
 }
 
+#[derive(Default)]
+struct Criteria<'a> {
+    rules: Vec<(usize, Position, Vec<&'a str>)>,
+    checklist: bool,
+    output: Option<usize>,
+    constraints: Vec<usize>,
+}
+
+fn criteria(request: &str) -> Criteria<'_> {
+    let mut result = Criteria::default();
+    let mut fenced = false;
+    for (index, raw) in request.lines().enumerate() {
+        let line = raw.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let line = line.trim_start_matches(['-', '+', '*', '#', ' ']);
+        if result.output.is_none() && super::targets::names_data_output(line) {
+            result.output = Some(index + 1);
+        }
+        if result.constraints.len() < 8
+            && line.split_whitespace().any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "must" | "only" | "without" | "never" | "ensure" | "exactly" | "required"
+                )
+            })
+        {
+            result.constraints.push(index + 1);
+        }
+        let Some((label, value)) = line.split_once(':') else {
+            continue;
+        };
+        let position = match label.trim().to_ascii_lowercase().as_str() {
+            "requirements" | "success criteria" | "acceptance criteria" | "constraints" => {
+                result.checklist = true;
+                continue;
+            }
+            "first line" | "header" => Position::First,
+            "last line" | "footer" => Position::Last,
+            "required line" | "exit" => Position::Any,
+            _ => continue,
+        };
+        if value.len() <= 256
+            && let Some(options) = literal_options(value.trim())
+        {
+            result.rules.push((index + 1, position, options));
+            if result.rules.len() == 16 {
+                break;
+            }
+        }
+    }
+    result
+}
+
+/// Reference the admitted request by line, not by replaying its contents as guidance.
+pub(in crate::agent) fn artifact_plan(request: &str) -> Option<String> {
+    let criteria = criteria(request);
+    let output = criteria.output?;
+    let constraints = criteria.constraints;
+    let literals: Vec<_> = criteria.rules.iter().map(|rule| rule.0).collect();
+    Some(format!(
+        "Artifact check plan: output candidate at request line {output}; constraint hints {constraints:?}, literal rules {literals:?}. Before writing, derive expected results independently from the full request. Build one small executable check: run the intended consumer on the saved file with a valid case and a one-condition near miss together where applicable. Assert exact type, order and values; fail nonzero with AssertionError: input, expected, actual. Correct the first mismatch and rerun unchanged. Once required checks pass on current inputs, finish without redundant probes."
+    ))
+}
+
+/// Advisory only: the request may name inputs as well as outputs. Never expose file
+/// contents or repeat potentially sensitive instructions in completion notices.
+pub(in crate::agent) fn request_review(
+    workspace: &crate::tools::Workspace,
+    request: &str,
+    unattended: bool,
+) -> Option<String> {
+    let Criteria {
+        rules, checklist, ..
+    } = criteria(request);
+    let review = "Compare the saved result with each requirement in the original request, not your paraphrase. Check exact alternatives and punctuation separately from runtime behavior. Fix mismatches and rerun checks, or disclose what remains unverified.";
+    let fallback = || (unattended && checklist).then(|| review.to_owned());
+    if rules.is_empty() {
+        return fallback();
+    }
+    let texts: Vec<_> = super::targets::requested_paths(workspace, request)
+        .into_iter()
+        .filter_map(|target| workspace.verification_text(std::path::Path::new(&target.path)))
+        .collect();
+    if texts.is_empty() {
+        return fallback();
+    }
+    let mut gaps = Vec::new();
+    for (number, position, options) in rules {
+        let found = texts.iter().any(|text| {
+            let mut lines = text.lines();
+            match position {
+                Position::First => lines.next().is_some_and(|s| options.contains(&s)),
+                Position::Last => lines.next_back().is_some_and(|s| options.contains(&s)),
+                Position::Any => lines.any(|s| options.contains(&s)),
+            }
+        });
+        if !found {
+            gaps.push(number.to_string());
+        }
+    }
+    if gaps.is_empty() {
+        return fallback();
+    }
+    Some(format!(
+        "No inspected file matched the literal line constraint(s) at request line(s) {}. {review}",
+        gaps.join(", ")
+    ))
+}
+
+enum Position {
+    First,
+    Last,
+    Any,
+}
+
+/// Only quoted literals or compact tokens, not descriptions or example sentences.
+fn literal_options(value: &str) -> Option<Vec<&str>> {
+    value
+        .split(" or ")
+        .map(|part| {
+            let part = part.trim();
+            if let Some(quote @ ('`' | '\'' | '"')) = part.chars().next() {
+                let literal = part.strip_prefix(quote)?.strip_suffix(quote)?;
+                return (!literal.contains(quote) && !literal.is_empty()).then_some(literal);
+            }
+            (!part.is_empty() && !part.contains(char::is_whitespace) && !part.ends_with('.'))
+                .then_some(part)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

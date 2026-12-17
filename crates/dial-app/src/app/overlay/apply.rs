@@ -13,7 +13,7 @@ use crate::config::selection::changes as selection_changes;
 use crate::config::settings_store::{self, Change};
 use crate::config::types::{Approval, Config};
 use crate::llm::catalog;
-use crate::ui::overlay::{OverlayEvent, PresetAction};
+use crate::ui::overlay::{AuthAction, OverlayEvent, PresetAction};
 use anyhow::{Result, ensure};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
@@ -22,6 +22,162 @@ const WAITING_FOR_LOGIN: &str =
     "No browser? Close this panel for the sign-in URL. Sign-in stays active.";
 
 impl OverlayEnv<'_> {
+    fn start_model_download(
+        &mut self,
+        config: &Config,
+        model: &str,
+        message: String,
+        prepared: PreparedModel,
+    ) -> Result<()> {
+        use crate::llm::download;
+
+        let layout = self.app.layout.clone();
+        let config_python = config.python.clone();
+        let model = model.to_owned();
+        let cancelled = if prepared.role.is_some() {
+            "model selection cancelled"
+        } else {
+            "download cancelled"
+        };
+        let started = start_streaming_job(self.auth_job, "Model", move |cancel, progress| {
+            let mut python = download::hub_python(&layout.user_dir, &config_python);
+            if !python.is_file() {
+                progress("Installing Hugging Face download helper…");
+                crate::setup::deps::run::install_and_save(
+                    &layout,
+                    download::HUB_HELPER,
+                    &cancel,
+                    progress,
+                )?;
+                python = download::hub_python(&layout.user_dir, &config_python);
+            }
+            let progress = RefCell::new(progress);
+            download::ensure_local_model_with(
+                &python,
+                &model,
+                &download::Choice::Auto,
+                &cancel,
+                &|line| progress.borrow_mut()(line),
+            )?;
+            ensure!(!cancel.load(Ordering::SeqCst), "{cancelled}");
+            Ok(message)
+        });
+        ensure!(
+            started,
+            "Another background operation is still running; try again when it finishes."
+        );
+        self.auth_job.as_mut().unwrap().model = Some(prepared);
+        Ok(())
+    }
+
+    fn apply_auth(&mut self, overlay: &mut ActiveOverlay, id: &str, action: AuthAction) -> bool {
+        use crate::llm::{
+            auth_service::{Logout, Target},
+            chatgpt, oauth,
+        };
+        if id == "openrouter" && matches!(action, AuthAction::Login { client_id: None }) {
+            let dir = self.app.layout.user_dir.clone();
+            // A streaming job: the sign-in URL is progress, so it reaches the transcript even
+            // when no browser opens and the user completes the callback by hand.
+            let started =
+                start_streaming_job(self.auth_job, "OpenRouter", move |cancel, progress| {
+                    let mut key = crate::llm::auth::openrouter_login(cancel, progress)?;
+                    catalog::verify_and_save_credential(
+                        &dir,
+                        "openrouter",
+                        catalog::OPENROUTER_BASE_URL,
+                        key.as_mut_string(),
+                    )?;
+                    Ok("OpenRouter sign-in verified; key saved locally".into())
+                });
+            if started {
+                self.report(
+                        overlay,
+                        Ok("Waiting for OpenRouter sign-in in your browser; sign-in continues if you close this panel".into()),
+                    );
+            } else {
+                self.report(
+                    overlay,
+                    Err(anyhow::anyhow!(
+                        "An authentication action is already running"
+                    )),
+                );
+            }
+            return false;
+        }
+        let (target, label, terminal) = match id {
+            chatgpt::PROVIDER => (Target::OpenAi, "ChatGPT", false),
+            "anthropic" => (Target::Anthropic, "Claude", false),
+            _ => {
+                let Some(flow) = oauth::flow(id) else {
+                    self.report(
+                        overlay,
+                        Err(anyhow::anyhow!("Unknown sign-in provider '{id}'")),
+                    );
+                    return false;
+                };
+                (Target::OAuth(flow.id), flow.name, flow.needs_terminal)
+            }
+        };
+        let store = match target.bind(&self.app.layout.user_dir) {
+            Ok(store) => store,
+            Err(error) => {
+                self.report(overlay, Err(error));
+                return false;
+            }
+        };
+        match (id, action) {
+            (_, AuthAction::Login { client_id }) => {
+                if terminal {
+                    self.next = Some(format!("oauth_terminal:{id}"));
+                    return true;
+                }
+                self.start_auth(overlay, label, WAITING_FOR_LOGIN, move |cancel| {
+                    let ui = oauth::BannerInteraction { id: target.id() };
+                    store.login(client_id.as_deref(), oauth::Login { ui: &ui, cancel })
+                });
+            }
+            (chatgpt::PROVIDER, AuthAction::Cancel) => {
+                self.auth_job.take_if(|job| job.label == "ChatGPT");
+                if let ActiveOverlay::Providers(providers) = overlay {
+                    providers.set_chatgpt_pending(false);
+                }
+                self.report(overlay, Ok("Cancelled pending ChatGPT sign-in".into()));
+            }
+            (chatgpt::PROVIDER, AuthAction::SelectAccount(client_id)) => {
+                self.start_auth(overlay, "ChatGPT", "Selecting account…", move |_| {
+                    store.select(&client_id).map(|_| {
+                        "ChatGPT account selected; choose an available model in /models".into()
+                    })
+                });
+            }
+            (chatgpt::PROVIDER, AuthAction::RemoveAccount(client_id)) => {
+                self.start_auth(overlay, "ChatGPT", "Signing out…", move |cancel| {
+                    store.logout_cancellable(Logout::Account(&client_id), cancel)
+                });
+            }
+            (_, action) => {
+                let outcome = match action {
+                    AuthAction::SignOut if target != Target::OpenAi => {
+                        self.auth_job.take_if(|job| job.label == label);
+                        store.logout(Logout::AllLocal)
+                    }
+                    AuthAction::SelectAccount(key) => store.select(&key),
+                    AuthAction::RemoveAccount(key) => store.logout(Logout::Account(&key)),
+                    _ => Err(anyhow::anyhow!("Unsupported sign-in action for '{id}'")),
+                };
+                if outcome.is_ok()
+                    && let ActiveOverlay::Providers(providers) = &mut *overlay
+                {
+                    providers.refresh_accounts(&self.app.layout.user_dir);
+                }
+                self.report(overlay, outcome);
+                self.catalog.refresh(self.app);
+            }
+        }
+        false
+    }
+
     /// Returns true when the overlay should close.
     pub(super) fn apply(&mut self, event: OverlayEvent, overlay: &mut ActiveOverlay) -> bool {
         let overlay = overlay.content_mut();
@@ -158,53 +314,18 @@ impl OverlayEnv<'_> {
                     };
                     // OS models and Laya's typed service do not use chat-weight acquisition.
                     if crate::config::selection::requires_local_preparation(&config, &selection) {
-                        let model = selection.model.clone();
-                        let layout = self.app.layout.clone();
-                        let config_python = config.python.clone();
-                        let started =
-                            start_streaming_job(self.auth_job, "Model", move |cancel, progress| {
-                                let mut python = crate::llm::download::hub_python(
-                                    &layout.user_dir,
-                                    &config_python,
-                                );
-                                if !python.is_file() {
-                                    progress("Installing Hugging Face download helper…");
-                                    crate::setup::deps::run::install_and_save(
-                                        &layout,
-                                        crate::llm::download::HUB_HELPER,
-                                        &cancel,
-                                        progress,
-                                    )?;
-                                    python = crate::llm::download::hub_python(
-                                        &layout.user_dir,
-                                        &config_python,
-                                    );
-                                }
-                                let progress = RefCell::new(progress);
-                                crate::llm::download::ensure_local_model_with(
-                                    &python,
-                                    &model,
-                                    &crate::llm::download::Choice::Auto,
-                                    &cancel,
-                                    &|line| progress.borrow_mut()(line),
-                                )?;
-                                ensure!(
-                                    !cancel.load(Ordering::SeqCst),
-                                    "model selection cancelled"
-                                );
-                                Ok(message)
-                            });
-                        ensure!(
-                            started,
-                            "Another background operation is still running; try again when it finishes."
-                        );
-                        self.auth_job.as_mut().unwrap().model = Some(PreparedModel {
-                            changes,
-                            role: Some(role),
-                            scope,
-                            voice: None,
-                            review: Some(review),
-                        });
+                        self.start_model_download(
+                            &config,
+                            &selection.model,
+                            message,
+                            PreparedModel {
+                                changes,
+                                role: Some(role),
+                                scope,
+                                voice: None,
+                                review: Some(review),
+                            },
+                        )?;
                         Ok("Preparing model in the background; settings save only on success. Esc closes this panel and cancels preparation.".into())
                     } else {
                         ensure!(
@@ -272,48 +393,18 @@ impl OverlayEnv<'_> {
                         &self.app.overlay,
                     )?;
                     let message = format!("{path} set to {value}");
-                    let model = value.clone();
-                    let layout = self.app.layout.clone();
-                    let config_python = config.python.clone();
-                    let started =
-                        start_streaming_job(self.auth_job, "Model", move |cancel, progress| {
-                            let mut python =
-                                crate::llm::download::hub_python(&layout.user_dir, &config_python);
-                            if !python.is_file() {
-                                progress("Installing Hugging Face download helper…");
-                                crate::setup::deps::run::install_and_save(
-                                    &layout,
-                                    crate::llm::download::HUB_HELPER,
-                                    &cancel,
-                                    progress,
-                                )?;
-                                python = crate::llm::download::hub_python(
-                                    &layout.user_dir,
-                                    &config_python,
-                                );
-                            }
-                            let progress = RefCell::new(progress);
-                            crate::llm::download::ensure_local_model_with(
-                                &python,
-                                &model,
-                                &crate::llm::download::Choice::Auto,
-                                &cancel,
-                                &|line| progress.borrow_mut()(line),
-                            )?;
-                            ensure!(!cancel.load(Ordering::SeqCst), "download cancelled");
-                            Ok(message)
-                        });
-                    ensure!(
-                        started,
-                        "Another background operation is still running; try again when it finishes."
-                    );
-                    self.auth_job.as_mut().unwrap().model = Some(PreparedModel {
-                        changes,
-                        role: None,
-                        scope,
-                        voice: None,
-                        review: None,
-                    });
+                    self.start_model_download(
+                        &config,
+                        &value,
+                        message,
+                        PreparedModel {
+                            changes,
+                            role: None,
+                            scope,
+                            voice: None,
+                            review: None,
+                        },
+                    )?;
                     Ok(format!(
                         "Downloading {value} in the background; {path} saves only on success. Esc closes this panel and cancels the download."
                     ))
@@ -558,173 +649,7 @@ impl OverlayEnv<'_> {
                 self.report(overlay, outcome.map(|_| success));
                 self.catalog.refresh(self.app);
             }
-            OverlayEvent::OpenRouterLogin => {
-                let dir = self.app.layout.user_dir.clone();
-                // A streaming job: the sign-in URL is progress, so it reaches the transcript even
-                // when no browser opens and the user completes the callback by hand.
-                let started =
-                    start_streaming_job(self.auth_job, "OpenRouter", move |cancel, progress| {
-                        let mut key = crate::llm::auth::openrouter_login(cancel, progress)?;
-                        catalog::verify_and_save_credential(
-                            &dir,
-                            "openrouter",
-                            catalog::OPENROUTER_BASE_URL,
-                            key.as_mut_string(),
-                        )?;
-                        Ok("OpenRouter sign-in verified; key saved locally".into())
-                    });
-                if started {
-                    self.report(
-                        overlay,
-                        Ok("Waiting for OpenRouter sign-in in your browser; sign-in continues if you close this panel".into()),
-                    );
-                } else {
-                    self.report(
-                        overlay,
-                        Err(anyhow::anyhow!(
-                            "An authentication action is already running"
-                        )),
-                    );
-                }
-            }
-            OverlayEvent::ChatGptLogin { client_id } => {
-                let dir = self.app.layout.user_dir.clone();
-                self.start_auth(overlay, "ChatGPT", WAITING_FOR_LOGIN, move |cancel| {
-                    let ui = crate::llm::oauth::BannerInteraction { id: "openai" };
-                    let login = crate::llm::oauth::Login { ui: &ui, cancel };
-                    crate::llm::chatgpt::login(&dir, client_id.as_deref(), &login)
-                });
-            }
-            OverlayEvent::ChatGptCancel => {
-                self.auth_job.take();
-                if let ActiveOverlay::Providers(providers) = overlay {
-                    providers.set_chatgpt_pending(false);
-                }
-                self.report(overlay, Ok("Cancelled pending ChatGPT sign-in".into()));
-            }
-            OverlayEvent::ChatGptSelect { client_id } => {
-                let dir = self.app.layout.user_dir.clone();
-                self.start_auth(overlay, "ChatGPT", "Selecting account…", move |_| {
-                    crate::llm::chatgpt::select_account(&dir, &client_id).map(|_| {
-                        "ChatGPT account selected; choose an available model in /models".into()
-                    })
-                });
-            }
-            OverlayEvent::ChatGptSignOut { client_id } => {
-                let dir = self.app.layout.user_dir.clone();
-                self.start_auth(overlay, "ChatGPT", "Signing out…", move |cancel| {
-                    crate::llm::chatgpt::sign_out(&dir, &client_id, cancel)
-                });
-            }
-            OverlayEvent::AnthropicLogin => {
-                let dir = self.app.layout.user_dir.clone();
-                self.start_auth(overlay, "Claude", WAITING_FOR_LOGIN, move |cancel| {
-                    let ui = crate::llm::oauth::BannerInteraction { id: "anthropic" };
-                    let login = crate::llm::oauth::Login { ui: &ui, cancel };
-                    crate::llm::anthropic_oauth::login(&dir, &login)
-                });
-            }
-            OverlayEvent::AnthropicSignOut => {
-                // A login still waiting for its callback would re-save tokens after sign-out.
-                if self
-                    .auth_job
-                    .as_ref()
-                    .is_some_and(|job| job.label == "Claude")
-                {
-                    self.auth_job.take();
-                }
-                let outcome = crate::llm::anthropic_oauth::sign_out(&self.app.layout.user_dir);
-                if outcome.is_ok()
-                    && let ActiveOverlay::Providers(providers) = &mut *overlay
-                {
-                    providers.set_anthropic_signed_in(false);
-                }
-                self.report(overlay, outcome);
-                self.catalog.refresh(self.app);
-            }
-            OverlayEvent::OAuthLogin { id } => match crate::llm::oauth::flow(&id) {
-                Some(flow) if flow.needs_terminal => {
-                    self.next = Some(format!("oauth_terminal:{}", flow.id));
-                    return true;
-                }
-                Some(flow) => {
-                    let dir = self.app.layout.user_dir.clone();
-                    self.start_auth(overlay, flow.name, WAITING_FOR_LOGIN, move |cancel| {
-                        let ui = crate::llm::oauth::BannerInteraction { id: flow.id };
-                        crate::llm::oauth::login(&dir, flow.id, &ui, cancel)
-                    });
-                }
-                None => self.report(
-                    overlay,
-                    Err(anyhow::anyhow!("Unknown sign-in provider '{id}'")),
-                ),
-            },
-            OverlayEvent::OAuthSignOut { id } => match crate::llm::oauth::flow(&id) {
-                Some(flow) => {
-                    if self
-                        .auth_job
-                        .as_ref()
-                        .is_some_and(|job| job.label == flow.name)
-                    {
-                        self.auth_job.take();
-                    }
-                    let outcome = crate::llm::oauth::sign_out(&self.app.layout.user_dir, flow.id);
-                    if outcome.is_ok()
-                        && let ActiveOverlay::Providers(providers) = &mut *overlay
-                    {
-                        providers.set_oauth_accounts(crate::llm::oauth::accounts_by_provider(
-                            &self.app.layout.user_dir,
-                        ));
-                    }
-                    self.report(overlay, outcome);
-                    self.catalog.refresh(self.app);
-                }
-                None => self.report(
-                    overlay,
-                    Err(anyhow::anyhow!("Unknown sign-in provider '{id}'")),
-                ),
-            },
-            OverlayEvent::OAuthSelectAccount { id, key } => match crate::llm::oauth::flow(&id) {
-                Some(flow) => {
-                    let outcome =
-                        crate::llm::oauth::select_account(&self.app.layout.user_dir, flow.id, &key);
-                    if outcome.is_ok()
-                        && let ActiveOverlay::Providers(providers) = &mut *overlay
-                    {
-                        providers.set_oauth_accounts(crate::llm::oauth::accounts_by_provider(
-                            &self.app.layout.user_dir,
-                        ));
-                    }
-                    self.report(overlay, outcome);
-                    self.catalog.refresh(self.app);
-                }
-                None => self.report(
-                    overlay,
-                    Err(anyhow::anyhow!("Unknown sign-in provider '{id}'")),
-                ),
-            },
-            OverlayEvent::OAuthRemoveAccount { id, key } => match crate::llm::oauth::flow(&id) {
-                Some(flow) => {
-                    let outcome = crate::llm::oauth::sign_out_account(
-                        &self.app.layout.user_dir,
-                        flow.id,
-                        &key,
-                    );
-                    if outcome.is_ok()
-                        && let ActiveOverlay::Providers(providers) = &mut *overlay
-                    {
-                        providers.set_oauth_accounts(crate::llm::oauth::accounts_by_provider(
-                            &self.app.layout.user_dir,
-                        ));
-                    }
-                    self.report(overlay, outcome);
-                    self.catalog.refresh(self.app);
-                }
-                None => self.report(
-                    overlay,
-                    Err(anyhow::anyhow!("Unknown sign-in provider '{id}'")),
-                ),
-            },
+            OverlayEvent::Auth { id, action } => return self.apply_auth(overlay, &id, action),
             OverlayEvent::RemoveCredential { base_url } => {
                 let dir = self.app.layout.user_dir.clone();
                 let outcome = catalog::remove_credential(&dir, &base_url)

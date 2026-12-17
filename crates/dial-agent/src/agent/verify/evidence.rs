@@ -334,10 +334,9 @@ impl Ledger {
     /// Keep a bounded, exact diagnostic identity rather than comparing exit status alone.
     /// Oversized/empty output is not enough evidence to suppress a potentially new failure.
     pub fn diagnose(&mut self, command: &str, output: &str) {
-        use sha2::{Digest, Sha256};
         if let Some(observation) = self.latest.get_mut(command) {
             observation.diagnostic = (!output.trim().is_empty() && output.len() <= 65_536)
-                .then(|| format!("{:x}", Sha256::digest(output.as_bytes())));
+                .then(|| dial_core::sha256_hex(output.as_bytes()));
         }
     }
 

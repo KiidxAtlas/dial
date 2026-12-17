@@ -76,7 +76,7 @@ pub fn schema(config: &Config) -> Value {
         }));
     }
     let entry = json!({"type":"object","properties":entry_properties,
-        "required":["task","solution_space"],"additionalProperties":false});
+        "required":["task"],"additionalProperties":false});
     let mut properties = serde_json::Map::from_iter([
         (
             "question".into(),
@@ -166,6 +166,7 @@ pub fn schema(config: &Config) -> Value {
     properties.insert("scope".into(), json!({"type":"string","pattern":"\\S","description":"Single start: fixed scope and constraints; not a permission grant."}));
     properties.insert("deliverable".into(), json!({"type":"string","pattern":"\\S","description":"Single start: concrete output or evidence the worker should return."}));
     properties.insert("inputs".into(), json!({"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"string","maxLength":90},"description":"Single start: wait for task-N/name drafts; [] opts in to publishing with message.output."}));
+    properties.insert("after".into(), json!({"type":"object","additionalProperties":{"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"integer","minimum":0}},"description":"tasks[] start: {\"2\":[0,1]} runs entry 2 after entries 0 and 1 finish, with their results as inputs."}));
     properties.insert(
         "model".into(),
         json!({"type":"string","description":"seance only: answering model."}),
@@ -207,6 +208,7 @@ pub(in crate::agent) fn nested_schema(config: &Config) -> Value {
         "timeout",
         "contract",
         "inputs",
+        "after",
         "scope",
         "deliverable",
         "question",

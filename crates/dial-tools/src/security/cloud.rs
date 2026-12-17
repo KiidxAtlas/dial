@@ -4,7 +4,6 @@
 //! account id. A 401 re-acquires the access once; a second 401 is an authentication failure.
 
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -638,9 +637,8 @@ pub fn repository_identity(value: &str) -> String {
 
 /// The `origin` remote URL of the repository, read-only (`git remote get-url origin`).
 pub fn origin_remote(repository_root: &str) -> Option<String> {
-    let output = Command::new("git")
+    let output = dial_core::platform::git::GitCommand::read_only(repository_root)
         .args(["remote", "get-url", "origin"])
-        .current_dir(repository_root)
         .output()
         .ok()?;
     if !output.status.success() {

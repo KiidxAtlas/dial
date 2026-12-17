@@ -3,18 +3,25 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
+/// Stream an `io::copy` source or serializer directly into a running digest.
+pub struct Sha256Writer<'a>(pub &'a mut Sha256);
+
+impl std::io::Write for Sha256Writer<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Streams `reader` through SHA-256 and returns the lowercase hex digest.
 pub fn sha256_reader(reader: &mut impl Read) -> std::io::Result<String> {
     let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
+    std::io::copy(reader, &mut Sha256Writer(&mut digest))?;
+    Ok(crate::hex(&digest.finalize()))
 }
 
 /// Streams a file through SHA-256 and returns the lowercase hex digest. An open failure names the path.
@@ -35,7 +42,7 @@ impl Observation {
     pub fn text(path: &Path, text: &str) -> Self {
         Self {
             path: path.to_owned(),
-            sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+            sha256: crate::sha256_hex(text.as_bytes()),
             bytes: text.len(),
         }
     }

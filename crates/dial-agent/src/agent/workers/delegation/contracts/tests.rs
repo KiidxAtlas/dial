@@ -297,16 +297,15 @@ timeout_secs = 5
         assert_eq!(retried["workflow"]["attempts"], 2);
         assert_eq!(retried["workflow"]["state"], "running");
 
+        // One wait for every worker: a targeted wait yields early when another worker's result
+        // is ready, so waiting by id in turn would race whichever worker finishes first.
         let mut backend = agent.backend.take().unwrap();
-        for worker in [&unrelated, &retried] {
-            let id = worker["workers"][0]["id"].as_str().unwrap();
-            let waited = agent.run_task(
-                &mut backend,
-                &json!({"action":"wait","id":id,"timeout":30}),
-                &mut NullUi,
-            );
-            assert!(!waited.is_error, "{}", waited.text);
-        }
+        let waited = agent.run_task(
+            &mut backend,
+            &json!({"action":"wait","timeout":30}),
+            &mut NullUi,
+        );
+        assert!(!waited.is_error, "{}", waited.text);
         agent.backend = Some(backend);
         agent.sync_contracts().unwrap();
         let unrelated_node = agent.workflow_contracts.node("unrelated").unwrap();

@@ -90,6 +90,12 @@ pub(crate) fn read(
     if super::system::screen::is_target(path_text) {
         return Some(super::system::screen::read(path_text, cancel, context));
     }
+    if path_text.starts_with("artifact://")
+        && let Ok((uri, crate::tools::integrations::resources::ArtifactView::Image)) =
+            crate::tools::integrations::resources::artifact_target(path_text)
+    {
+        return Some(artifact_image(ws, &uri));
+    }
     if crate::tools::net::web::read::is_url(path_text) {
         return None;
     }
@@ -319,6 +325,74 @@ fn derived(mut text: String, png: &[u8], origin: Origin<'_>) -> Result<ToolOutpu
         }
     }));
     output.with_evidence(evidence)
+}
+
+fn artifact_image(ws: &Workspace, uri: &str) -> Result<ToolOutput, String> {
+    let store = ws
+        .artifacts()
+        .ok_or_else(|| "artifact resources are unavailable in this workspace".to_string())?;
+    let bytes = store
+        .exact_bytes(uri, 16 * 1024 * 1024)
+        .map_err(|error| format!("{error:#}"))?;
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return derived(
+            format!(
+                "Image: {uri} ({} bytes; attached to the next model request when vision is available)",
+                bytes.len()
+            ),
+            &bytes,
+            Origin {
+                source: uri,
+                location: Location::Whole,
+                method: Method::Read,
+                producer: "artifact",
+                limitations: &[],
+            },
+        )
+        .map_err(|error| format!("{error:#}"));
+    }
+    let media_type = if bytes.starts_with(b"\xFF\xD8\xFF") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    };
+    if let Some(media_type) = media_type {
+        let mut output = ToolOutput::ok(format!(
+            "Image: {uri} ({} bytes, {media_type}; attached to the next model request when vision is available)",
+            bytes.len()
+        ));
+        output.data = Some(json!({
+            "artifact": {
+                "encoding": "base64",
+                "media_type": media_type,
+                "data": STANDARD.encode(&bytes),
+            }
+        }));
+        return Ok(output);
+    }
+    if let Ok(png) = rasterize_svg(&bytes) {
+        return derived(
+            format!(
+                "Image: {uri} rasterized from SVG; attached to the next model request when vision is available"
+            ),
+            &png,
+            Origin {
+                source: uri,
+                location: Location::Whole,
+                method: Method::Render,
+                producer: "resvg",
+                limitations: &[],
+            },
+        )
+        .map_err(|error| format!("{error:#}"));
+    }
+    Err(format!(
+        "artifact {uri} is not a supported image (PNG, JPEG, GIF, WebP, or SVG)"
+    ))
 }
 
 fn svg(ws: &Workspace, file: &str) -> Result<ToolOutput> {

@@ -358,6 +358,29 @@ fn failed_turns_take_the_error_outline_and_plain_answers_keep_one_line() {
 }
 
 #[test]
+fn routine_lookup_answers_keep_one_line_but_review_and_failure_keep_the_card() {
+    let theme = Theme::dark();
+    let ui = UiConfig::default();
+    let mut context = ctx(&theme, &ui);
+    let mut recap = Recap {
+        lookups: 2,
+        ..did_work()
+    };
+    let answer = stats(outcome("answered", 0, 0));
+    assert!(card(&answer, &recap, 80, &context).is_none());
+    let lines = plain(&super::super::stats_rows(&answer, &recap, 80, &context));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("answered · 2 lookups"), "{lines:?}");
+    context.tools_expanded = true;
+    assert!(card(&answer, &recap, 80, &context).is_some());
+    context.tools_expanded = false;
+    let review = stats(outcome("completed", 1, 0));
+    assert!(card(&review, &recap, 80, &context).is_some());
+    recap.failed = 1;
+    assert!(card(&answer, &recap, 80, &context).is_some());
+}
+
+#[test]
 fn the_transcript_gathers_the_turns_calls_into_its_closing_card() {
     let theme = Theme::dark();
     let ui = UiConfig::default();
@@ -467,6 +490,37 @@ fn the_card_numbers_its_follow_ups_with_the_platform_shortcuts() {
     assert!(next.contains(&format!("{first} retry")), "{rows:#?}");
     assert!(next.contains(&format!("{second} review")), "{rows:#?}");
     assert!(action_chord(8).is_some() && action_chord(9).is_none());
+}
+
+#[test]
+fn recap_keeps_each_shortcut_with_its_action_in_split_terminals() {
+    let theme = Theme::dark();
+    let ui = UiConfig::default();
+    let context = ctx(&theme, &ui);
+    let stats = stats(outcome("failed", 1, 0));
+    let recap = Recap {
+        answer_steps: 3,
+        ..did_work()
+    };
+    for width in 24..=120 {
+        let rows = card(&stats, &recap, width, &context)
+            .unwrap_or_else(|| super::super::stats_rows(&stats, &recap, width, &context));
+        let rendered = plain(&rows).join("\n");
+        if width >= 32 {
+            assert!(
+                !rendered.contains(theme.sym(Sym::Ellipsis)),
+                "{width}: {rendered}"
+            );
+        }
+        assert!(
+            rows.iter()
+                .all(|row| text::line_width(row) <= usize::from(width))
+        );
+        for (i, label) in ["retry", "review", "undo", "plan steps"].iter().enumerate() {
+            let pair = format!("{} {label}", action_chord(i).unwrap().display());
+            assert_eq!(rendered.matches(&pair).count(), 1, "{pair}: {rendered}");
+        }
+    }
 }
 
 #[test]

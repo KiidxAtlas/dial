@@ -4,7 +4,7 @@
 import { ref, watch } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { showToast } from "../../bridge";
-import { formatBytes, identityApi, loadIdentity, refreshIdentities, type IdentityLinkFull } from "../../identities";
+import { formatBytes, confirmResourceRemoval, useResourceDrafts, identityApi, loadIdentity, refreshIdentities, type IdentityLinkFull } from "../../identities";
 import { leftGroup } from "./leftGroup";
 import Icon from "../Icon.vue";
 
@@ -23,15 +23,13 @@ const newLinkUsage = ref("");
 const addingLink = ref(false);
 const fetchingLinkId = ref<string | null>(null);
 const expandedLinkId = ref<string | null>(null);
-const linkDrafts = ref<Record<string, { title: string; usage: string; content: string }>>({});
+const { drafts: linkDrafts, save: saveDraft } = useResourceDrafts(() => props.id, () => props.links, ["title", "usage", "content"]);
+
 const linkSent = ref<Record<string, { text: string; bytes: number }>>({});
 
 watch(
   () => props.links,
-  (links) => {
-    const next: Record<string, { title: string; usage: string; content: string }> = {};
-    for (const l of links) next[l.id] = { title: l.title, usage: l.usage, content: l.content };
-    linkDrafts.value = next;
+  () => {
     // What the model receives can differ from the saved snapshot: page chrome and repeats are
     // removed and long links share the excerpt budget. Show the exact sent text.
     const id = props.id;
@@ -93,20 +91,16 @@ async function refetchLink(link: IdentityLinkFull) {
 const savingLinkId = ref<string | null>(null);
 
 function linkChanged(link: IdentityLinkFull): boolean {
-  const draft = linkDrafts.value[link.id];
+  const draft = linkDrafts[link.id];
   return !!draft && (draft.title !== link.title || draft.usage !== link.usage || draft.content !== link.content);
 }
 
 async function saveLink(link: IdentityLinkFull) {
-  const draft = linkDrafts.value[link.id];
+  const draft = linkDrafts[link.id];
   if (!draft || savingLinkId.value === link.id) return;
   savingLinkId.value = link.id;
   try {
-    await identityApi.updateLink(props.id, link.id, {
-      title: draft.title,
-      usage: draft.usage,
-      content: draft.content,
-    });
+    await saveDraft(link.id, values => identityApi.updateLink(props.id, link.id, values));
     await loadIdentity(props.id);
     showToast("Link saved");
   } catch (error) {
@@ -121,10 +115,12 @@ function saveLinkOnLeave(event: FocusEvent, link: IdentityLinkFull) {
 }
 
 async function removeLink(link: IdentityLinkFull) {
+  const id = props.id;
+  if (!await confirmResourceRemoval("link", link.title || link.url) || id !== props.id) return;
   try {
-    await identityApi.removeLink(props.id, link.id);
+    await identityApi.removeLink(id, link.id);
     if (expandedLinkId.value === link.id) expandedLinkId.value = null;
-    await loadIdentity(props.id);
+    await loadIdentity(id);
     await refreshIdentities();
   } catch (error) {
     showToast(String(error));

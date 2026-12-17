@@ -141,6 +141,32 @@ pub fn validate_private_path(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Atomically replace a directory entry after flushing the file, without flushing its directory.
+/// The caller prepares and validates the parent. The new file uses tempfile permissions (0600
+/// on Unix, inherited ACL on Windows), not the destination's mode or a private-state policy.
+pub fn write_synced_entry(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_entry_with(path, bytes, true)
+}
+
+/// Like [`write_synced_entry`], but for disposable records that need no crash durability.
+pub fn write_volatile_entry(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_entry_with(path, bytes, false)
+}
+
+fn write_entry_with(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "entry requires a parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    if sync {
+        platform_fs::sync_file(temp.as_file())?;
+    }
+    // These callers use ordinary path replacement, not a no-follow parent handle on Windows.
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 /// Replace an entry in a caller-managed store using a synced, owner-only temporary file.
 /// Unlike [`write_private`], the caller owns path validation and size limits. The directory
 /// must exist; publication replaces the directory entry and does not request a directory flush.
@@ -153,6 +179,46 @@ pub fn write_owner_only_entry(path: &Path, bytes: &[u8]) -> Result<()> {
     platform_fs::sync_file(staged.as_file())?;
     publish(staged.as_file(), staged.path(), path, DirectorySync::Skip)
         .with_context(|| format!("publishing {}", path.display()))
+}
+
+/// Durably replace `path` using a unique sibling temp file, file `sync_all`, atomic rename,
+/// and best-effort parent directory sync. Creates missing parent directories. Safe under
+/// concurrent writers (each writer gets its own unique temporary file).
+pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().context("path has no parent directory")?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)
+        .with_context(|| format!("creating temporary file in {}", dir.display()))?;
+    temp.write_all(bytes)
+        .with_context(|| format!("writing {}", path.display()))?;
+    platform_fs::sync_file(temp.as_file())
+        .with_context(|| format!("syncing {}", path.display()))?;
+    publish(temp.as_file(), temp.path(), path, DirectorySync::BestEffort)
+        .with_context(|| format!("publishing {}", path.display()))
+}
+
+/// Like [`write_durable`], but stages the temporary file with owner-only permissions
+/// (`0o600` on Unix, owner DACL on Windows).
+pub fn write_durable_owner_only(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().context("path has no parent directory")?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut staged = tempfile::Builder::new()
+        .make_in(dir, |temp| {
+            platform_fs::open_owner_only(OpenOptions::new().write(true).create_new(true), temp)
+        })
+        .with_context(|| format!("creating temporary file in {}", dir.display()))?;
+    staged
+        .write_all(bytes)
+        .with_context(|| format!("writing {}", path.display()))?;
+    platform_fs::sync_file(staged.as_file())
+        .with_context(|| format!("syncing {}", path.display()))?;
+    publish(
+        staged.as_file(),
+        staged.path(),
+        path,
+        DirectorySync::BestEffort,
+    )
+    .with_context(|| format!("publishing {}", path.display()))
 }
 
 /// Owner-private state larger than this is refused. Callers that can defer work (such as stream

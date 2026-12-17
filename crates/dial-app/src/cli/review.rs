@@ -105,9 +105,7 @@ impl Args {
 
 /// `git rev-parse --verify` of `name` as a commit (argument vector, no shell; reads refs only).
 fn ensure_commit(root: &std::path::Path, flag: &str, name: &str) -> Result<()> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = dial_core::platform::git::GitCommand::read_only(root)
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{name}^{{commit}}"))
         .stdin(std::process::Stdio::null())

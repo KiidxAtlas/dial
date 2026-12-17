@@ -10,8 +10,8 @@ use crate::agent::compact::compaction::{
     with_ui,
 };
 use crate::agent::prompts::compaction::{
-    BRANCH_PREAMBLE, BRANCH_PROMPT, FILE_TARGETS_NOTE, HANDOFF_UPDATE, SYSTEM_PROMPT,
-    TURN_PREFIX_PROMPT, UPDATE_PROMPT,
+    BRANCH_PREAMBLE, BRANCH_PROMPT, FILE_TARGETS_NOTE, HANDOFF_UPDATE, SUMMARY_LENGTH,
+    SYSTEM_PROMPT, TURN_PREFIX_PROMPT, UPDATE_PROMPT,
 };
 use crate::config::compaction::{CompactionConfig, CompactionMethod};
 use crate::storage::transcript::is_history;
@@ -435,7 +435,7 @@ fn escape_boundaries(text: &str) -> Cow<'_, str> {
 
 fn prompt_text(prompt: Prompt, method: CompactionMethod, focus: &str, updating: bool) -> String {
     let instructions = match prompt {
-        Prompt::TurnPrefix => TURN_PREFIX_PROMPT.to_owned(),
+        Prompt::TurnPrefix => format!("{SUMMARY_LENGTH}\n\n{TURN_PREFIX_PROMPT}"),
         Prompt::Branch if focus.is_empty() => BRANCH_PROMPT.to_owned(),
         Prompt::Branch => {
             format!("{BRANCH_PROMPT}\n\nAdditional summary focus from the operator:\n{focus}")
@@ -445,9 +445,11 @@ fn prompt_text(prompt: Prompt, method: CompactionMethod, focus: &str, updating: 
             "{}\n\n{HANDOFF_UPDATE}",
             summary_instructions(method, focus)
         ),
-        Prompt::Main if focus.is_empty() => UPDATE_PROMPT.to_owned(),
+        Prompt::Main if focus.is_empty() => format!("{SUMMARY_LENGTH}\n\n{UPDATE_PROMPT}"),
         Prompt::Main => {
-            format!("{UPDATE_PROMPT}\n\nAdditional summary focus from the operator:\n{focus}")
+            format!(
+                "{SUMMARY_LENGTH}\n\n{UPDATE_PROMPT}\n\nAdditional summary focus from the operator:\n{focus}"
+            )
         }
     };
     if updating && prompt != Prompt::Main {

@@ -4,16 +4,12 @@
 //! resuming sessions remain actor work (`resume`, `new_session`, `fork_session`).
 pub(super) mod transcript_export;
 
-use super::coded;
+use super::{coded, decode_params, invalid};
 use crate::config::paths::Layout;
 use crate::storage::{session::Session, session_pins};
 use anyhow::Result;
 use dial_protocol::ErrorCode;
 use serde_json::{Value, json};
-
-fn invalid(message: impl std::fmt::Display) -> anyhow::Error {
-    coded(ErrorCode::InvalidParams, message)
-}
 
 /// One page of this project's sessions in picker order (pinned first, then latest activity).
 /// Empty sessions (no user request) are omitted unless `include_empty` is true.
@@ -134,7 +130,7 @@ pub(super) fn search(layout: &Layout, params: &Value) -> Result<Value> {
     if params.get("limit").is_some_and(Value::is_null) {
         return Err(invalid("limit must be an integer in 1..=1000"));
     }
-    let params: Params = serde_json::from_value(params.clone()).map_err(invalid)?;
+    let params: Params = decode_params(params)?;
     let query = params.query.trim();
     if query.is_empty() || query.len() > 4096 {
         return Err(invalid(
@@ -189,7 +185,7 @@ pub(super) fn resolve(layout: &Layout, params: &Value) -> Result<Value> {
     struct Params {
         prefix: String,
     }
-    let Params { prefix } = serde_json::from_value(params.clone()).map_err(invalid)?;
+    let Params { prefix } = decode_params(params)?;
     Ok(json!({"session_id": unique_prefix(layout, &prefix)?.id}))
 }
 
@@ -221,7 +217,7 @@ pub(super) fn diagnostic(layout: &Layout, params: &Value) -> Result<Value> {
         session_id: String,
         action: String,
     }
-    let Params { session_id, action } = serde_json::from_value(params.clone()).map_err(invalid)?;
+    let Params { session_id, action } = decode_params(params)?;
     let info = find(layout, &session_id)?;
     let kind = match action.as_str() {
         "trace" => {
@@ -392,7 +388,7 @@ pub(super) struct RenameParams {
 
 impl RenameParams {
     pub(super) fn parse(params: &Value) -> Result<Self> {
-        let mut request: Self = serde_json::from_value(params.clone()).map_err(invalid)?;
+        let mut request: Self = decode_params(params)?;
         request.title = request
             .title
             .split_whitespace()

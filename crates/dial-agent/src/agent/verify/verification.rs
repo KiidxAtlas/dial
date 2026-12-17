@@ -681,6 +681,18 @@ pub fn plan(root: &Path, python: &Path, changed_paths: &[PathBuf]) -> Vec<Focuse
     plan_with_runner(root, python, changed_paths, &[])
 }
 
+fn cargo_manifest_check(manifest: &Path) -> FocusedCheck {
+    let crate_dir = manifest.parent().unwrap_or(Path::new(""));
+    FocusedCheck {
+        name: format!("cargo check: {}", crate_dir.display()),
+        command: format!(
+            "cargo check --offline --all-targets --quiet --manifest-path {}",
+            shell_quote(&manifest.to_string_lossy())
+        ),
+        timeout_secs: 0,
+    }
+}
+
 pub fn plan_with_runner(
     root: &Path,
     python: &Path,
@@ -727,19 +739,11 @@ pub fn plan_with_runner(
                 owners.push(manifest);
             }
         }
-        for manifest in owners {
-            let crate_dir = manifest.parent().unwrap_or(Path::new(""));
-            checks.push(FocusedCheck {
-                name: format!("cargo check: {}", crate_dir.display()),
-                command: format!(
-                    "cargo check --offline --all-targets --quiet --manifest-path {}",
-                    shell_quote(&manifest.to_string_lossy())
-                ),
-                timeout_secs: 0,
-            });
-        }
+        checks.extend(owners.iter().map(|manifest| cargo_manifest_check(manifest)));
     }
 
+    // Parse changed scripts before compiling crates, without reordering configured checks.
+    let cargo_count = checks.len();
     let mut seen_python_paths = HashSet::new();
     for path in changed_paths {
         if path.extension().and_then(|extension| extension.to_str()) != Some("py")
@@ -778,6 +782,7 @@ pub fn plan_with_runner(
         });
     }
 
+    checks.rotate_left(cargo_count);
     checks
 }
 
@@ -957,7 +962,11 @@ fn pytest_configured(root: &Path) -> bool {
 
 /// Outcome of mapping one changed Rust path to Cargo tests.
 enum RustSelection {
-    Check(FocusedCheck),
+    Check {
+        check: FocusedCheck,
+        target: PathBuf,
+        filter: String,
+    },
     /// A gap the caller reports; the path gets compile coverage only.
     Gap(String),
     /// Already reported by `coverage_limits` from the path alone.
@@ -1281,15 +1290,20 @@ fn rust_selection(
         return RustSelection::Gap("source is unreadable".into());
     };
 
+    let select = |target: &RustTarget, filter: Option<String>| RustSelection::Check {
+        check: cargo_check(package, target, filter.clone()),
+        target: target.root.clone(),
+        filter: filter.unwrap_or_default(),
+    };
     if let Some(target) = package.targets.iter().find(|target| target.root == file) {
         if target.kind == RustKind::Test {
-            return RustSelection::Check(cargo_check(package, target, None));
+            return select(target, None);
         }
         if declares_tests_module(&source) {
-            return RustSelection::Check(cargo_check(package, target, Some("tests::".into())));
+            return select(target, Some("tests::".into()));
         }
         if has_test_attribute(&source) {
-            return RustSelection::Check(cargo_check(package, target, None));
+            return select(target, None);
         }
         return RustSelection::Gap("crate root declares no tests of its own".into());
     }
@@ -1320,9 +1334,26 @@ fn rust_selection(
         return RustSelection::Gap("module path is not a plain Rust identifier path".into());
     }
     let module_path = module.join("::");
+    // Boundary changes can affect callers outside the edited module.
+    let shared_directory = relative
+        .parent()
+        .is_some_and(|dir| dir.iter().any(|part| part == "shared"));
+    if shared_directory
+        || module.iter().any(|part| {
+            matches!(
+                part.as_str(),
+                "security" | "permissions" | "sandbox" | "schema" | "schemas"
+            )
+        })
+    {
+        return select(target, None);
+    }
     let filter = match target.kind {
         RustKind::Test => has_test_attribute(&source).then(|| format!("{module_path}::")),
         _ => match module.iter().position(|part| part.as_str() == "tests") {
+            Some(index) if index + 1 < module.len() && has_test_attribute(&source) => {
+                Some(format!("{module_path}::"))
+            }
             Some(index) => Some(format!("{}::", module[..=index].join("::"))),
             None if declares_tests_module(&source) => Some(format!("{module_path}::tests::")),
             None if has_test_attribute(&source) => Some(format!("{module_path}::")),
@@ -1333,7 +1364,7 @@ fn rust_selection(
             }
         },
     };
-    RustSelection::Check(cargo_check(package, target, filter))
+    select(target, filter)
 }
 
 fn cargo_check(package: &RustPackage, target: &RustTarget, filter: Option<String>) -> FocusedCheck {
@@ -1624,10 +1655,18 @@ fn related_test_plan_with_metadata(
     let mut javascript_runner = None;
     let mut go_packages = HashMap::new();
     let mut rust_packages = HashMap::new();
+    let mut rust_scopes = Vec::new();
     for path in changed.iter().take(RELATED_TEST_PATH_LIMIT) {
         if path.extension().and_then(|s| s.to_str()) == Some("rs") {
             match rust_selection(root, path, &mut rust_packages) {
-                RustSelection::Check(check) => selected.push(check),
+                RustSelection::Check {
+                    check,
+                    target,
+                    filter,
+                } => {
+                    rust_scopes.push((selected.len(), target, filter));
+                    selected.push(check);
+                }
                 RustSelection::Gap(reason) => gaps.push(rust_gap(path, &reason)),
                 RustSelection::Static => {}
             }
@@ -1709,6 +1748,15 @@ fn related_test_plan_with_metadata(
                 }
             }
             _ => {}
+        }
+    }
+    // A whole-target or enclosing module run already covers narrower filters. Compare
+    // structured scopes, not shell strings; path selection is bounded to 32 entries.
+    for (index, target, filter) in rust_scopes.iter().rev() {
+        if rust_scopes.iter().any(|(_, other, parent)| {
+            target == other && filter != parent && filter.starts_with(parent)
+        }) {
+            selected.remove(*index);
         }
     }
     let mut seen = HashSet::new();

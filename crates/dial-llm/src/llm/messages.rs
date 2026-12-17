@@ -228,7 +228,7 @@ fn dialect_body(
         }
     }
     let mut body = json!({"messages": messages, "tools": tools});
-    dialect.project(&mut body)?;
+    super::tool_dialect::project(dialect, &mut body)?;
     Ok(body)
 }
 
@@ -251,34 +251,13 @@ fn already_local(messages: &[Value]) -> bool {
 /// This is a wire projection only: the canonical conversation is never rewritten. Use it through
 /// [`WireForm::SingleSystemPrefix`] so dispatch and training capture share one decision.
 pub fn local(messages: &[Value]) -> anyhow::Result<Vec<Value>> {
-    use anyhow::Context;
+    dial_tool_calls::single_system_prefix(messages, is_transient)
+}
 
-    let mut projected: Vec<Value> = Vec::with_capacity(messages.len());
-    let mut prefix = true;
-    for message in messages {
-        let instruction = matches!(message["role"].as_str(), Some("system" | "developer"));
-        if prefix && instruction && message["dial_transient"] != true {
-            let text = message["content"]
-                .as_str()
-                .context("local system instructions must have text content")?;
-            if let Some(first) = projected.first_mut() {
-                let content = first["content"].as_str().expect("validated system text");
-                first["content"] = Value::String(format!("{content}\n\n{text}"));
-            } else {
-                let mut first = message.clone();
-                first["role"] = Value::String("system".into());
-                projected.push(first);
-            }
-        } else {
-            prefix = false;
-            let mut message = message.clone();
-            if instruction {
-                message["role"] = Value::String("user".into());
-            }
-            projected.push(message);
-        }
-    }
-    Ok(projected)
+/// A request-local instruction (`dial_transient`), which stays at its boundary instead of joining
+/// the stable system prefix.
+pub(crate) fn is_transient(message: &Value) -> bool {
+    message["dial_transient"] == true
 }
 
 #[cfg(test)]

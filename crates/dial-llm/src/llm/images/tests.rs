@@ -1,4 +1,28 @@
 use super::*;
+
+#[test]
+fn inline_images_require_vision_and_bounded_supported_data() {
+    let image = |url: &str| json!({"image_url":{"url":url}});
+    let png = image("data:image/png;base64,AA==");
+    assert_eq!(
+        inline_image(&png, true, "Gemini").unwrap(),
+        ("image/png", "AA==")
+    );
+    assert!(inline_image(&png, false, "Gemini").is_err());
+    for url in [
+        "https://example.org/image.png",
+        "data:image/png,raw",
+        "data:image/svg+xml;base64,AA==",
+        "data:image/jpeg;base64,",
+    ] {
+        assert!(inline_image(&image(url), true, "Ollama").is_err(), "{url}");
+    }
+    let mut url = format!("data:image/webp;base64,{}", "A".repeat(6_990_508));
+    assert!(inline_image(&image(&url), true, "Ollama").is_ok());
+    url.push_str("AAAA");
+    assert!(inline_image(&image(&url), true, "Ollama").is_err());
+}
+
 #[test]
 fn stale_image_notices_do_not_repeat_or_mutate_request_history() {
     let root = tempfile::tempdir().unwrap();

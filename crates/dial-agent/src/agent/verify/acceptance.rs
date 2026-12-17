@@ -15,13 +15,11 @@ impl Agent<'_> {
         {
             return ToolOutput::err("acceptance cannot be combined with targets, repro or expect");
         }
-        let parsed = super::verify_tool::requested_repro(&json!({"repro":args["acceptance"]}));
-        let mut check = match parsed {
+        let check = match super::verify_tool::requested_acceptance(&args["acceptance"]) {
             Some(Ok(check)) => check,
-            Some(Err(error)) => return ToolOutput::err(error.replace("repro", "acceptance")),
+            Some(Err(error)) => return ToolOutput::err(error),
             None => return ToolOutput::err("acceptance requires name and command"),
         };
-        check.name = check.name.replacen("repro: ", "acceptance: ", 1);
         if self
             .config
             .verification
@@ -39,6 +37,17 @@ impl Agent<'_> {
                 "command already belongs to a configured check or reproduction; run it with targets",
             );
         }
+        if let Some(prior) = self
+            .step_checks
+            .registered_acceptance
+            .iter()
+            .find(|prior| prior.command == check.command && prior.name != check.name)
+        {
+            return ToolOutput::err(format!(
+                "command already registered; rerun it with verify {}",
+                json!({"targets":[prior.name]})
+            ));
+        }
         if let Some(index) = self
             .step_checks
             .registered_acceptance
@@ -54,10 +63,8 @@ impl Agent<'_> {
             }
             self.step_checks.registered_acceptance[index] = check.clone();
         } else {
-            if self.step_checks.registered_acceptance.len() >= 4 {
-                return ToolOutput::err(
-                    "at most four acceptance helpers can be registered per turn",
-                );
+            if self.step_checks.registered_acceptance.len() >= 12 {
+                return ToolOutput::err("at most 12 acceptance helpers can be registered per turn");
             }
             self.step_checks.registered_acceptance.push(check.clone());
         }
@@ -86,6 +93,11 @@ impl Agent<'_> {
                 .retain(|prior| prior.command != check.command);
             let reason = self.step_checks.evidence.unverified_reason(&check.command);
             if status != Some(CheckStatus::Passed) {
+                if let Some(hint) =
+                    status.and_then(|status| super::checks::check_recovery(status, check, &output))
+                {
+                    failures.push(hint);
+                }
                 let diagnostic = crate::agent::safety::guard::clip_evidence(&output.text, 2048);
                 let failure = if let Some(reason) = reason {
                     let note = format!("{}: {}", check.name, unverified_note(&output, reason));

@@ -177,16 +177,47 @@ fn status_paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<String>
     optional_paths(ws, root, args)
 }
 
-/// Workspace-confined repository directory (`cwd`, or workspace root when omitted).
+/// Workspace-confined repository directory (`cwd`/`repo`, nested repo from `paths[0]`/`path`
+/// when workspace root is not a git repo, or workspace root when omitted).
 fn repo_root(ws: &Workspace, args: &Value) -> Result<PathBuf, String> {
-    let Some(cwd) = opt_str(args, "cwd")? else {
-        return Ok(ws.root().to_path_buf());
-    };
-    let abs = ws.resolve(cwd)?;
-    if !abs.is_dir() {
-        return Err(format!("cwd {cwd:?} is not an existing directory"));
+    if let Some(cwd) = opt_str(args, "cwd")?.or(opt_str(args, "repo")?) {
+        let abs = ws.resolve(cwd)?;
+        if !abs.is_dir() {
+            return Err(format!("cwd {cwd:?} is not an existing directory"));
+        }
+        return Ok(abs);
     }
-    Ok(abs)
+    let root = ws.root().to_path_buf();
+    let has_git = |dir: &Path| dir.join(".git").exists();
+    // If the workspace root (or an ancestor) is already a git repo, use it directly.
+    if root.ancestors().any(has_git) {
+        return Ok(root);
+    }
+    // Otherwise, if paths[0] or path points inside a nested git repo under the workspace, use that repo root.
+    let first_path = args
+        .get("paths")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str)
+        .or_else(|| args.get("path").and_then(Value::as_str));
+    if let Some(candidate) = first_path
+        && let Ok(abs) = ws.resolve(candidate)
+    {
+        let start = if abs.is_dir() {
+            abs.as_path()
+        } else {
+            abs.parent().unwrap_or(abs.as_path())
+        };
+        for ancestor in start.ancestors() {
+            if !ancestor.starts_with(&root) {
+                break;
+            }
+            if has_git(ancestor) {
+                return Ok(ancestor.to_path_buf());
+            }
+        }
+    }
+    Ok(root)
 }
 
 /// A workspace-confined path as a `root`-relative string, never an option.
@@ -1725,6 +1756,7 @@ impl Tool for Git {
             json!({
                 "action": {"type": "string", "enum": ["status", "diff", "log", "reflog", "show", "blame", "branches", "stash_list", "stash_show", "tags", "remotes", "rev_parse", "add", "unstage", "commit", "branch_create", "switch", "push", "pr_create", "pr_view", "pr_checks", "issue_view"]},
                 "cwd": {"type": "string", "description": "Sub-repo directory relative to workspace root"},
+                "repo": {"type": "string", "description": "Alias for cwd"},
                 "vcs": {"type": "string", "enum": ["git", "jj"], "description": "status/diff/log/commit: force git or jj"},
                 "start": {"type": "integer", "minimum": 1, "description": "blame: first line"},
                 "end": {"type": "integer", "minimum": 1, "description": "blame: last line"},

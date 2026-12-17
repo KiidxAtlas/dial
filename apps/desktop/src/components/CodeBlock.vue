@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watchPostEffect } from "vue";
 import type { LineRange } from "../ui";
-import { codeSurface, highlighterVersion } from "../markdown";
+import { codeSurface } from "../markdown";
 
 // A captioned code block for tool details; tall output scrolls inside it.
 const props = defineProps<{ caption: string; text: string; lang?: string; maxHeight?: number; lines?: LineRange | null }>();
 const block = ref<HTMLElement | null>(null);
 const unavailable = ref(false);
-const html = computed(() => {
-  void highlighterVersion.value;
-  return codeSurface(props.text, props.lang ?? "", false, !!props.lines);
-});
+const html = computed(() => codeSurface(props.text, props.lang ?? "", false, !!props.lines));
 watchPostEffect((cleanup) => {
   void html.value; // Reapply after syntax highlighting replaces the rendered nodes.
   const range = props.lines;

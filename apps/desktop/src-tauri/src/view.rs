@@ -936,6 +936,8 @@ pub struct Snapshot {
     pub turn_running: bool,
     pub turn_started_at_ms: Option<u64>,
     pub waiting_for_background: bool,
+    pub compacting: bool,
+    pub background_compacting: bool,
     pub model_progress: Option<crate::model::ModelProgress>,
     pub extension_progress: Option<crate::model::ExtensionProgress>,
     pub runtime_progress: Option<crate::model::RuntimeProgress>,
@@ -969,6 +971,10 @@ pub struct VoiceView {
     pub heard: Option<String>,
     pub problem: Option<String>,
     pub accepted_images: Vec<String>,
+    pub hearing_id: Option<u64>,
+    pub speech_preview: Option<String>,
+    pub push_to_talk: bool,
+    pub utterance_images: bool,
     /// The microphone level, 0 to 100.
     pub level: u8,
     /// An utterance is being heard.
@@ -1151,6 +1157,8 @@ impl Snapshot {
             turn_running: conversation.turn_running(),
             turn_started_at_ms: conversation.turn_started_at_ms(),
             waiting_for_background: conversation.waiting_for_background(),
+            compacting: model.compacting,
+            background_compacting: model.background_compacting,
             model_progress: model.model_progress,
             extension_progress: model.extension_progress.clone(),
             runtime_progress: model.runtime_progress.clone(),
@@ -1189,6 +1197,10 @@ impl Snapshot {
                 heard: model.voice.heard.clone(),
                 problem: model.voice.problem.clone(),
                 accepted_images: model.accepted_voice_images.clone(),
+                hearing_id: model.voice.hearing_id(),
+                speech_preview: model.voice.speech_preview.clone(),
+                push_to_talk: model.voice.push_to_talk,
+                utterance_images: model.live_utterance_images_supported,
                 level: model.voice.level,
                 hearing: model.voice.hearing,
                 reading: model.voice.reading,
@@ -1475,6 +1487,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         turn_running,
         turn_started_at_ms,
         waiting_for_background,
+        compacting,
+        background_compacting,
         model_progress,
         extension_progress,
         runtime_progress,
@@ -1527,6 +1541,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(turn_running, "turnRunning");
     field!(turn_started_at_ms, "turnStartedAtMs");
     field!(waiting_for_background, "waitingForBackground");
+    field!(compacting, "compacting");
+    field!(background_compacting, "backgroundCompacting");
     field!(model_progress, "modelProgress");
     field!(extension_progress, "extensionProgress");
     field!(runtime_progress, "runtimeProgress");
@@ -1548,7 +1564,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     let same = prev.entries[..shared]
         .iter()
         .zip(&entries[..shared])
-        .take_while(|(a, b)| a == b)
+        .take_while(|(a, b)| Arc::ptr_eq(a, b) || a == b)
         .count();
     // Keep suffix patches for appends, truncations and dense changes. For sparse edits, send
     // only the changed rows in the overlap, plus the usual suffix patch if the length changes.
@@ -1556,7 +1572,9 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     if same < shared && prev.session_id == next.session_id {
         let limit = (shared - same) / 2;
         let updates: Vec<_> = (same..shared)
-            .filter(|&i| prev.entries[i] != entries[i])
+            .filter(|&i| {
+                !Arc::ptr_eq(&prev.entries[i], &entries[i]) && prev.entries[i] != entries[i]
+            })
             .take(limit + 1)
             .map(|i| (i, &entries[i]))
             .collect();

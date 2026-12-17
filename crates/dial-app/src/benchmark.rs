@@ -9,7 +9,6 @@ use crate::config::types::LeanLocal;
 pub use crate::workspace_copy::{clone_project, freeze_source};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -377,6 +376,33 @@ pub struct WorkerExecution {
     /// Inclusive worker time. It overlaps the parent's wall time and is never added to it.
     /// Known only when every terminal worker recorded elapsed time.
     pub elapsed_ms: Option<u64>,
+    /// Team collaboration counters summed over terminal workers that recorded them. `None` when
+    /// no worker recorded them (older engines, or no worker finished).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaboration: Option<WorkerCollaboration>,
+}
+
+/// Collaboration counters from the team board, summed over workers. Shared check results are
+/// teammates' observations; `checks_reused` counts runs avoided, not verification performed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WorkerCollaboration {
+    /// Workers whose result carried collaboration counters.
+    pub workers: u64,
+    /// Check commands workers ran themselves and shared.
+    pub checks_run: u64,
+    /// Check commands answered from a teammate's identical run instead of running again.
+    pub checks_reused: u64,
+    /// Check commands run although a teammate had already finished the identical run.
+    pub duplicate_checks: u64,
+    /// Scope claims that overlapped another live claim when a worker started.
+    pub claim_overlaps: u64,
+    /// Typed board posts (finding, question, blocker, answer, interface_change).
+    pub posts: u64,
+    /// Letters to project peers relayed through the parent.
+    pub relayed: u64,
+    /// Time workers waited for `after`/`inputs` dependencies before starting, summed.
+    pub input_wait_ms: u64,
 }
 
 impl WorkerExecution {
@@ -741,7 +767,7 @@ impl UsefulWork {
 }
 
 pub fn response_sha256(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.trim().as_bytes()))
+    dial_core::sha256_hex(text.trim().as_bytes())
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -1745,7 +1771,7 @@ impl BenchmarkSuite {
                     false_completion,
                     failed_check_indices,
                     unavailable_check_indices,
-                    contract_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(case)?)),
+                    contract_sha256: dial_core::sha256_hex(serde_json::to_vec(case)?),
                     agent_error_detail,
                 }),
             });

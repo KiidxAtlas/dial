@@ -639,3 +639,43 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
         assert!(matches!(decide(agent), Decision::Continue(_)));
     });
 }
+
+#[test]
+fn completion_checks_literal_lines_against_the_request_not_the_passing_audit() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    with_agent("[compaction]\nenabled=false", |agent| {
+        let file = agent.workspace.root().join("result.txt");
+        std::fs::write(&file, "start\nwq\n").unwrap();
+        agent
+            .session
+            .set_control_state(json!({
+                "current_instruction": "Write ./result.txt.\nRequirements:\n      + Exit: :wq or :x"
+            }))
+            .unwrap();
+        agent.step_checks.uncheckpointed_shell_commands = 1;
+        let revision = agent.step_checks.revision();
+        agent.step_checks.shell_check_passed = Some(revision);
+        agent
+            .step_checks
+            .shell_check_runs
+            .push(("grep -qx wq result.txt".into(), true, revision));
+        let decide = |agent: &mut crate::agent::Agent<'_>| {
+            agent.completion_decision(
+                TurnOutcome::Completed,
+                ReplyChannel::Explicit,
+                &mut crate::agent::NullUi,
+            )
+        };
+        let Decision::Continue(reason) = decide(agent) else {
+            panic!("expected literal mismatch")
+        };
+        assert!(
+            reason.contains("literal line") && reason.contains("line(s) 3"),
+            "{reason}"
+        );
+        assert!(
+            matches!(decide(agent), Decision::Accept(_)),
+            "advice must not loop"
+        );
+    });
+}

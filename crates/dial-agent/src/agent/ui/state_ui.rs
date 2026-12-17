@@ -555,6 +555,12 @@ impl Ui for StateUi<'_> {
     fn heartbeat(&mut self) {
         self.inner.heartbeat()
     }
+    fn compacting(&mut self, active: bool) {
+        self.inner.compacting(active);
+    }
+    fn background_compacting(&mut self, active: bool) {
+        self.inner.background_compacting(active);
+    }
     fn model_wait(&mut self, s: Duration) {
         self.inner.model_wait(s)
     }

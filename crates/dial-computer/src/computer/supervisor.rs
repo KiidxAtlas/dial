@@ -123,9 +123,9 @@ struct Worker {
     child: Child,
     stdin: Arc<Mutex<WorkerInput>>,
     stopped: AbortSignal,
-    pending: HashMap<u64, flume::Sender<ComputerResult<Value>>>,
-    ready: Option<flume::Sender<ComputerResult<Value>>>,
-    closed: Option<flume::Sender<ComputerResult<Value>>>,
+    pending: HashMap<u64, crossbeam_channel::Sender<ComputerResult<Value>>>,
+    ready: Option<crossbeam_channel::Sender<ComputerResult<Value>>>,
+    closed: Option<crossbeam_channel::Sender<ComputerResult<Value>>>,
     /// Kept until the worker is stopped; dropping it removes the script file.
     _script: tempfile::TempPath,
 }
@@ -138,7 +138,7 @@ impl Worker {
 }
 
 struct Run {
-    reply: flume::Sender<ComputerResult<RunOutput>>,
+    reply: crossbeam_channel::Sender<ComputerResult<RunOutput>>,
     captures: NativeCaptures,
     host: Arc<dyn ComputerHost>,
     tool_signals: HashMap<String, AbortSignal>,
@@ -306,7 +306,7 @@ impl ComputerSupervisor {
             return Err(ComputerError::abort(ABORTED));
         }
         ensure_worker(inner, &request.cwd, signal)?;
-        let (reply, rx) = flume::bounded(1);
+        let (reply, rx) = crossbeam_channel::bounded(1);
         let id = {
             let mut guard = inner.state.lock();
             let st = &mut *guard;
@@ -356,10 +356,10 @@ impl ComputerSupervisor {
         let result = loop {
             match rx.recv_timeout(POLL) {
                 Ok(result) => break result,
-                Err(flume::RecvTimeoutError::Disconnected) => {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                     break Err(ComputerError::tool(WORKER_EXITED));
                 }
-                Err(flume::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
             if !aborted && signal.is_aborted() {
@@ -441,7 +441,7 @@ impl ComputerSupervisor {
 
     pub fn close(&self) -> ComputerResult<()> {
         let inner = &self.inner;
-        let (closed_tx, closed_rx) = flume::bounded(1);
+        let (closed_tx, closed_rx) = crossbeam_channel::bounded(1);
         let (runs, session, worker_running) = {
             let mut guard = inner.state.lock();
             let st = &mut *guard;
@@ -491,7 +491,7 @@ impl ComputerSupervisor {
 
         if let Some(session) = session {
             session.cancel_for(CancelReason::SessionClosed);
-            let (tx, rx) = flume::bounded(1);
+            let (tx, rx) = crossbeam_channel::bounded(1);
             let closing = Arc::clone(&session);
             std::thread::spawn(move || {
                 let _ = tx.send(closing.close());
@@ -503,13 +503,13 @@ impl ComputerSupervisor {
                         first_error = Some(desktop_error(error));
                     }
                 }
-                Err(flume::RecvTimeoutError::Timeout) => {
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                     if first_error.is_none() {
                         first_error =
                             Some(ComputerError::tool("Timed out closing computer worker"));
                     }
                 }
-                Err(flume::RecvTimeoutError::Disconnected) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {}
             }
         }
 
@@ -606,7 +606,7 @@ fn ensure_worker(inner: &Arc<Inner>, cwd: &Path, signal: &AbortSignal) -> Comput
     let stopped = AbortSignal::new();
     let tail = Arc::new(Mutex::new(String::new()));
     spawn_stderr(stderr, Arc::clone(&tail), stopped.clone());
-    let (ready_tx, ready_rx) = flume::bounded(1);
+    let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
     let generation = {
         let mut st = inner.state.lock();
         if st.status == Status::Closed {
@@ -1235,8 +1235,8 @@ fn send_scoped(
 
 fn register_pending(
     inner: &Arc<Inner>,
-) -> ComputerResult<(u64, flume::Receiver<ComputerResult<Value>>)> {
-    let (tx, rx) = flume::bounded(1);
+) -> ComputerResult<(u64, crossbeam_channel::Receiver<ComputerResult<Value>>)> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let mut guard = inner.state.lock();
     let st = &mut *guard;
     st.next_id += 1;
@@ -1255,7 +1255,7 @@ fn forget_pending(inner: &Arc<Inner>, id: u64) {
 fn await_reply(
     inner: &Arc<Inner>,
     key: Option<u64>,
-    rx: flume::Receiver<ComputerResult<Value>>,
+    rx: crossbeam_channel::Receiver<ComputerResult<Value>>,
     deadline: Instant,
     signal: Option<&AbortSignal>,
     timeout_message: &str,
@@ -1263,10 +1263,10 @@ fn await_reply(
     loop {
         match rx.recv_timeout(POLL) {
             Ok(result) => return result,
-            Err(flume::RecvTimeoutError::Disconnected) => {
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 return Err(ComputerError::tool(WORKER_EXITED));
             }
-            Err(flume::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
         }
         if signal.is_some_and(AbortSignal::is_aborted) {
             if let Some(id) = key {
@@ -1392,7 +1392,7 @@ fn ping_worker(inner: &Arc<Inner>, timeout: Duration) -> ComputerResult<()> {
 /// Unlike ordinary `close`, which tolerates a failed or lost handshake, the probe requires the
 /// worker's `closed` acknowledgement before it reports success.
 fn close_worker_strictly(inner: &Arc<Inner>) -> ComputerResult<()> {
-    let (closed_tx, closed_rx) = flume::bounded(1);
+    let (closed_tx, closed_rx) = crossbeam_channel::bounded(1);
     {
         let mut st = inner.state.lock();
         let worker = st.worker.as_mut().ok_or_else(not_running)?;

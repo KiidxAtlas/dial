@@ -219,7 +219,7 @@ impl Codebase {
     /// Check outcomes have their own provenance; a passing command never certifies model prose.
     pub fn record_behavior_check(&self, command: &str, passed: bool) -> Result<()> {
         let snapshot = self.source_snapshot()?;
-        let record = json!({"command_digest":format!("{:x}",Sha256::digest(command)),"passed":passed,"source_fingerprint":format!("{:x}",Sha256::digest(serde_json::to_vec(&snapshot.files)?)),"environment":snapshot.environment,"complete":snapshot.complete,"recorded_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()});
+        let record = json!({"command_digest":dial_core::sha256_hex(command),"passed":passed,"source_fingerprint":dial_core::sha256_hex(serde_json::to_vec(&snapshot.files)?),"environment":snapshot.environment,"complete":snapshot.complete,"recorded_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()});
         self.conn.lock().execute("INSERT INTO codebase_meta(key,value) VALUES('behavior_check',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[record.to_string()])?;
         Ok(())
     }
@@ -396,7 +396,7 @@ impl Codebase {
         });
         complete &= !walk.truncated;
         paths.sort();
-        let inventory = format!("{:x}", Sha256::digest(serde_json::to_vec(&paths)?));
+        let inventory = dial_core::sha256_hex(serde_json::to_vec(&paths)?);
         let git = self.root.join(".git");
         let git = if git.is_file() {
             fs::read_to_string(&git)
@@ -408,14 +408,11 @@ impl Codebase {
         };
         // Branch identity matters even when a checkout happens to have identical source bytes.
         let head = fs::read_to_string(git.join("HEAD")).unwrap_or_default();
-        let environment = format!(
-            "{:x}",
-            Sha256::digest(format!(
-                "scope-v2|{}|{}|{head}",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ))
-        );
+        let environment = dial_core::sha256_hex(format!(
+            "scope-v2|{}|{}|{head}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
         Ok(Snapshot {
             files,
             inventory,
@@ -502,10 +499,7 @@ impl Codebase {
     }
 
     fn neighbourhood_fingerprint(neighbours: &BTreeSet<String>) -> String {
-        format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(neighbours).unwrap_or_default())
-        )
+        dial_core::sha256_hex(serde_json::to_vec(neighbours).unwrap_or_default())
     }
 
     /// Hash of the paths sharing a directory with any dependency: a new or removed sibling can
@@ -526,10 +520,7 @@ impl Codebase {
             .keys()
             .filter(|p| dirs.contains(&parent(p)))
             .collect::<Vec<_>>();
-        format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&paths).unwrap_or_default())
-        )
+        dial_core::sha256_hex(serde_json::to_vec(&paths).unwrap_or_default())
     }
 
     pub(super) fn scope_status(scope: Option<&Freshness>, snapshot: &Snapshot) -> &'static str {
@@ -714,15 +705,12 @@ impl Codebase {
         if rows.is_empty() {
             return Ok(None);
         }
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                &rows,
-                &snapshot.environment,
-                &snapshot.inventory,
-                3
-            ))?)
-        );
+        let fingerprint = dial_core::sha256_hex(serde_json::to_vec(&(
+            &rows,
+            &snapshot.environment,
+            &snapshot.inventory,
+            3,
+        ))?);
         let attempted: Option<String> = conn
             .query_row(
                 "SELECT value FROM codebase_meta WHERE key=?1",
@@ -1103,7 +1091,7 @@ impl Codebase {
                 "unchecked"
             } else if behavior["environment"] != snapshot.environment
                 || behavior["source_fingerprint"]
-                    != format!("{:x}", Sha256::digest(serde_json::to_vec(&snapshot.files)?))
+                    != dial_core::sha256_hex(serde_json::to_vec(&snapshot.files)?)
             {
                 "stale"
             } else if behavior["passed"] == true {

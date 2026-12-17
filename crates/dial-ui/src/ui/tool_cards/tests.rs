@@ -20,6 +20,48 @@ fn tool(name: &str, state: ToolState) -> Tool {
 }
 
 #[test]
+fn lookup_tree_keeps_recent_targets_and_the_bound_expansion_key() {
+    let theme = Theme::builtin("dial-dark").unwrap();
+    let ctx = TranscriptCtx {
+        theme: &theme,
+        ui: &UiConfig::default(),
+        tick: 0,
+        tools_expanded: false,
+        expand_key: "Alt+E",
+    };
+    let calls: Vec<_> = (0..12)
+        .map(|i| {
+            let mut call = tool("read", ToolState::Completed);
+            call.presentation.label = "Read".into();
+            call.presentation.target = format!("file{i}.rs");
+            call
+        })
+        .collect();
+    let tools: Vec<_> = calls.iter().collect();
+    let short = plain(&lookup_tree(&tools[..5], 40, &ctx));
+    assert!(short[2].contains("file1.rs"), "{short:?}");
+    for count in [6, 12] {
+        let rows = lookup_tree(&tools[..count], 28, &ctx);
+        assert!(rows.iter().all(|r| text::line_width(r) <= 28));
+        let lines = plain(&rows);
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines[0].contains(&format!("Read ({count})")));
+        assert!(lines[1].contains("file0.rs"));
+        assert!(lines[2].contains(&format!("{} more (Alt+E)", count - 4)));
+        for (line, i) in lines[3..].iter().zip(count - 3..count) {
+            assert!(line.contains(&format!("file{i}.rs")), "{lines:?}");
+        }
+    }
+    let unbound = TranscriptCtx {
+        expand_key: "",
+        ..ctx
+    };
+    let lines = plain(&lookup_tree(&tools, 28, &unbound));
+    assert_eq!(lines.len(), tools.len() + 1);
+    assert!(lines[2].contains("file1.rs"));
+}
+
+#[test]
 fn answered_work_rows_are_neutral_not_success_or_warning() {
     let theme = Theme::builtin("dial-dark").unwrap();
     let ui = UiConfig::default();

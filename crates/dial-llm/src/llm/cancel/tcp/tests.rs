@@ -10,6 +10,42 @@ fn next(after: Duration) -> NextTimeout {
 }
 
 #[test]
+fn unchanged_timeout_skips_the_socket_option_but_a_new_timeout_is_applied() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut current = None;
+    let delay = Duration::from_millis(100);
+    arm(
+        &stream,
+        &mut current,
+        next(delay),
+        TcpStream::set_read_timeout,
+    )
+    .unwrap();
+    assert_eq!(current, Some(delay));
+    arm(&stream, &mut current, next(delay), |_, _| {
+        panic!("unchanged timeout must not touch the socket")
+    })
+    .unwrap();
+    let changed = Duration::from_secs(1);
+    let error = arm(&stream, &mut current, next(changed), |_, wanted| {
+        assert_eq!(wanted, Some(Duration::from_secs(1)));
+        Err(io::ErrorKind::PermissionDenied.into())
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(current, Some(delay));
+    arm(
+        &stream,
+        &mut current,
+        next(changed),
+        TcpStream::set_read_timeout,
+    )
+    .unwrap();
+    assert_eq!(current, Some(changed));
+}
+
+#[test]
 fn connections_probe_a_silent_peer_and_skip_unusable_addresses() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     // A port released right away refuses connections, so the next address is tried.

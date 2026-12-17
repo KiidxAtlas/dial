@@ -44,3 +44,26 @@ fn calibration_allows_context_to_shrink_after_projection() {
     assert_eq!(meter.predict(500), 300);
     assert_eq!(ContextMeter::default().predict(500), 500);
 }
+
+#[test]
+fn an_undercounted_calibration_scales_on_shrink_and_stays_additive_on_growth() {
+    let mut meter = ContextMeter::default();
+    // The provider counted 1.3x the local estimate of a large overflowing request.
+    meter.complete(100_000, 100_000, Some(130_000), 0);
+    for (label, estimate, predicted) in [
+        ("same request", 100_000, 130_000),
+        ("growth adds the estimated difference", 110_000, 140_000),
+        (
+            "compacted request keeps the ratio, not the 30k gap",
+            20_000,
+            26_000,
+        ),
+        ("tiny request", 10, 13),
+        ("empty request", 0, 0),
+    ] {
+        assert_eq!(meter.predict(estimate), predicted, "{label}");
+    }
+    // Extreme values do not overflow.
+    meter.complete(u64::MAX - 1, 0, Some(u64::MAX), 0);
+    assert_eq!(meter.predict(u64::MAX - 2), u64::MAX - 2);
+}

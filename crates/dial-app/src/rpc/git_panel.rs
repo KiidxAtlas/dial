@@ -1,6 +1,6 @@
 //! Fixed Git panel actions on the active workspace. The RPC actor collects one-shot review;
 //! only the Git owner's restricted mutation primitives may touch the index or a ref.
-use super::{check_keys, coded};
+use super::{check_keys, coded, invalid};
 use crate::agent::{Agent, Decision, Ui};
 use crate::commit::{
     GenerationConfig, GenerationInput, format_conventional_commit, generate, resolve_commit_config,
@@ -33,9 +33,6 @@ const DIFF: &[&str] = &[
     "--submodule=short",
 ];
 
-fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
-    coded(ErrorCode::InvalidParams, error)
-}
 fn refused(error: impl std::fmt::Display) -> anyhow::Error {
     coded(ErrorCode::Refused, error)
 }

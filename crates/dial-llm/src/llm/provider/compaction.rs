@@ -461,23 +461,6 @@ impl Backend {
         use NativeCompactionCapability::*;
         let timeout = self.response_timeout(timeout_secs);
         let timeout = if timeout == 0 { 300 } else { timeout.min(300) };
-        let codex = match &self.kind {
-            ProviderKind::ChatGpt { user_dir, .. } => Some(llm::chatgpt::scoped_account_access(
-                user_dir,
-                self.account_id
-                    .as_deref()
-                    .context("ChatGPT backend has no pinned account")?,
-                interrupt.clone(),
-            )?),
-            _ => None,
-        };
-        let oauth = match &self.kind {
-            ProviderKind::AnthropicSubscription { user_dir, .. } => Some(
-                llm::anthropic_oauth::access_token(user_dir, interrupt.clone())?,
-            ),
-            _ => None,
-        };
-        let headers = llm::model_config::resolve_validated_headers(&self.headers)?;
         let mut notices = Vec::new();
         let media = llm::media::prepare(
             request,
@@ -493,21 +476,15 @@ impl Backend {
             &mut |text| notices.push(text.to_owned()),
         );
         let request = prepared.as_ref().unwrap_or(request);
-        let pairs: Vec<_> = headers.pairs().collect();
-        let endpoint_key = self.endpoint_api_key()?;
-        let (url, model, token, account, anthropic) = match &self.kind {
+        let (base_url, model, anthropic) = match &self.kind {
             ProviderKind::ChatGpt { model, .. } => (
                 format!("{}/codex/responses", llm::chatgpt::BASE_URL),
-                model.as_str(),
-                codex.as_ref().map(|a| a.1.as_str()),
-                codex.as_ref().map(|a| a.0.as_str()),
+                model.clone(),
                 false,
             ),
             ProviderKind::AnthropicSubscription { model, .. } => (
                 format!("{}/messages", llm::anthropic::BASE_URL),
-                model.as_str(),
-                oauth.as_ref().map(|a| a.as_str()),
-                None,
+                model.clone(),
                 true,
             ),
             ProviderKind::Endpoint {
@@ -527,13 +504,7 @@ impl Backend {
                         .to_owned()
                         + "/responses"
                 };
-                (
-                    url,
-                    model.as_str(),
-                    endpoint_key.as_deref(),
-                    None,
-                    anthropic,
-                )
+                (url, model.clone(), anthropic)
             }
             ProviderKind::Local { .. }
             | ProviderKind::Apple
@@ -541,76 +512,192 @@ impl Backend {
                 bail!("local providers have no native compaction route")
             }
         };
-        if anthropic {
-            let mut reply = anthropic_compact(
-                llm::Endpoint {
-                    url: &url,
-                    auth: token,
-                    model,
-                    headers: &pairs,
-                },
-                request,
-                first_kept,
-                instructions,
-                timeout,
-                interrupt,
-                self.compaction_profile(),
-            )
-            .map_err(|error| headers.redact(error))?;
-            reply.notices = notices;
-            return Ok(reply);
-        }
-        let endpoint = llm::responses::Endpoint {
-            url: &url,
-            token: token.unwrap_or(""),
-            model,
-            account_id: account,
-            headers: &pairs,
-        };
-        let v2 = streaming_v2 && matches!(capability, Some(ResponsesV2 | ResponsesV1V2));
-        let v1 = account.is_none() && matches!(capability, Some(ResponsesV1 | ResponsesV1V2));
-        if v2 {
-            match llm::responses::compact(
-                endpoint,
-                request,
-                llm::responses::CompactOptions {
-                    instructions,
-                    v2: true,
-                    retained_budget: retained_user_budget,
-                },
-                timeout,
+        let initial_codex = match &self.kind {
+            ProviderKind::ChatGpt { user_dir, .. } => Some(llm::chatgpt::scoped_account_access(
+                user_dir,
+                self.account_id
+                    .as_deref()
+                    .context("ChatGPT backend has no pinned account")?,
                 interrupt.clone(),
-                self.compaction_profile(),
-                self.prompt_cache_key.as_deref(),
-            ) {
+            )?),
+            _ => None,
+        };
+        let initial_oauth = match &self.kind {
+            ProviderKind::AnthropicSubscription { user_dir, .. } => Some(
+                llm::anthropic_oauth::access_token(user_dir, interrupt.clone())?,
+            ),
+            _ => None,
+        };
+        let retry_policy = llm::retry::Policy::new(
+            &self
+                .retry_override
+                .clone()
+                .or_else(|| {
+                    self.steering_config
+                        .as_ref()
+                        .map(|config| config.retry.clone())
+                })
+                .unwrap_or_default(),
+            self.retry_backoff,
+        );
+        let mut tried_accounts = std::collections::BTreeSet::new();
+        if let Some(id) = self.account_id.clone() {
+            tried_accounts.insert(id);
+        }
+        let mut state = super::recovery::RetryState {
+            profile: self.compaction_profile().cloned(),
+            reasoning_stripped: false,
+            oauth_retry: super::recovery::OAuthRetry::NotRequested,
+            active_account: self.account_id.clone(),
+            tried_accounts,
+            chatgpt_renewed: false,
+            skip_cooldown_for: None,
+            last_failure: None,
+        };
+        let request_started = std::time::Instant::now();
+        for attempt in 1..=retry_policy.max_attempts {
+            if interrupt.load(Ordering::SeqCst) {
+                return Err(llm::Interrupted.into());
+            }
+            let fallback_auth = initial_codex
+                .as_ref()
+                .map(|a| a.1.as_str())
+                .or_else(|| initial_oauth.as_ref().map(|a| a.as_str()));
+            let prepared_auth = self.prepare_remote_auth(
+                &mut state,
+                super::recovery::AuthAttempt {
+                    attempt,
+                    interrupt: &interrupt,
+                    fallback_auth,
+                    fallback_url: &base_url,
+                },
+            )?;
+            let url = prepared_auth.url.as_deref().unwrap_or(base_url.as_str());
+            let token = prepared_auth.token();
+            let route = llm::retry::CooldownRoute::new((
+                if anthropic {
+                    "native_compact_anthropic"
+                } else {
+                    "native_compact_responses"
+                },
+                url,
+                model.as_str(),
+                token,
+            ));
+            let headers = llm::model_config::resolve_validated_headers(&self.headers)?;
+            let pairs: Vec<_> = headers.pairs().collect();
+            let account = state
+                .active_account
+                .as_deref()
+                .or_else(|| initial_codex.as_ref().map(|a| a.0.as_str()));
+            let attempt_started = std::time::Instant::now();
+            let result = if anthropic {
+                anthropic_compact(
+                    llm::Endpoint {
+                        url,
+                        auth: token,
+                        model: &model,
+                        headers: &pairs,
+                    },
+                    request,
+                    first_kept,
+                    instructions,
+                    timeout,
+                    interrupt.clone(),
+                    state.profile.as_ref(),
+                )
+            } else {
+                let endpoint = llm::responses::Endpoint {
+                    url,
+                    token: token.unwrap_or(""),
+                    model: &model,
+                    account_id: account,
+                    headers: &pairs,
+                };
+                let v2 = streaming_v2 && matches!(capability, Some(ResponsesV2 | ResponsesV1V2));
+                let v1 =
+                    account.is_none() && matches!(capability, Some(ResponsesV1 | ResponsesV1V2));
+                if v2 {
+                    match llm::responses::compact(
+                        endpoint,
+                        request,
+                        llm::responses::CompactOptions {
+                            instructions,
+                            v2: true,
+                            retained_budget: retained_user_budget,
+                        },
+                        timeout,
+                        interrupt.clone(),
+                        state.profile.as_ref(),
+                        self.prompt_cache_key.as_deref(),
+                    ) {
+                        Ok(reply) => Ok(reply),
+                        Err(error) if interrupt.load(Ordering::SeqCst) || !v1 => Err(error),
+                        Err(_) => llm::responses::compact(
+                            endpoint,
+                            request,
+                            llm::responses::CompactOptions {
+                                instructions,
+                                v2: false,
+                                retained_budget: retained_user_budget,
+                            },
+                            timeout,
+                            interrupt.clone(),
+                            state.profile.as_ref(),
+                            self.prompt_cache_key.as_deref(),
+                        ),
+                    }
+                } else {
+                    ensure!(v1, "no declared V1 fallback exists for this native route");
+                    llm::responses::compact(
+                        endpoint,
+                        request,
+                        llm::responses::CompactOptions {
+                            instructions,
+                            v2: false,
+                            retained_budget: retained_user_budget,
+                        },
+                        timeout,
+                        interrupt.clone(),
+                        state.profile.as_ref(),
+                        self.prompt_cache_key.as_deref(),
+                    )
+                }
+            };
+            let result = result.map_err(|error| headers.redact(error));
+            drop(headers);
+            if interrupt.load(Ordering::SeqCst) {
+                return Err(llm::Interrupted.into());
+            }
+            match result {
                 Ok(mut reply) => {
                     reply.notices = notices;
                     return Ok(reply);
                 }
                 Err(error) => {
-                    if interrupt.load(Ordering::SeqCst) || !v1 {
-                        return Err(headers.redact(error));
-                    }
+                    let url_owned = url.to_owned();
+                    drop(prepared_auth);
+                    self.recover_remote_attempt(
+                        &mut state,
+                        super::recovery::FailedAttempt {
+                            error,
+                            req: request,
+                            url: &url_owned,
+                            model: &model,
+                            attempt,
+                            route,
+                            retry_policy: &retry_policy,
+                            attempt_started,
+                            request_started,
+                            interrupt: &interrupt,
+                        },
+                        &mut |text| notices.push(text.to_owned()),
+                        &mut |_| true,
+                    )?;
                 }
             }
         }
-        ensure!(v1, "no declared V1 fallback exists for this native route");
-        let mut reply = llm::responses::compact(
-            endpoint,
-            request,
-            llm::responses::CompactOptions {
-                instructions,
-                v2: false,
-                retained_budget: retained_user_budget,
-            },
-            timeout,
-            interrupt,
-            self.compaction_profile(),
-            self.prompt_cache_key.as_deref(),
-        )
-        .map_err(|error| headers.redact(error))?;
-        reply.notices = notices;
-        Ok(reply)
+        unreachable!("bounded retries return on the final attempt")
     }
     /// Custom summary endpoints are authenticated against their OWN URL, never the origin model.
     pub fn compact_remote_summary(
@@ -744,23 +831,8 @@ pub(in crate::llm) fn post_json(
         Some(interrupt.clone()),
         headers,
     )?;
-    let status = response.status().as_u16();
-    let bytes = llm::read_bounded(
-        response.body_mut().as_reader(),
-        if (200..300).contains(&status) {
-            llm::MAX_RESPONSE_BYTES
-        } else {
-            llm::ERROR_EXCERPT_BYTES
-        },
-    )?;
-    if !(200..300).contains(&status) {
-        return Err(llm::http_error(
-            status,
-            &bytes,
-            token,
-            llm::retry::server_delay(response.headers()),
-        ));
-    }
+    llm::check_http_status(&mut response, token, None)?;
+    let bytes = llm::read_bounded(response.body_mut().as_reader(), llm::MAX_RESPONSE_BYTES)?;
     ensure!(
         !bytes.truncated,
         "compaction response exceeds the response byte limit"

@@ -1,6 +1,6 @@
 //! Background reads of the plain RPC controller, bounded and scoped to one connection.
 //!
-//! Reads run off the controller thread and are admitted to one of three bounded lanes. Local
+//! Reads run off the controller thread and are admitted to bounded lanes. Local
 //! settings and offline model lists stay available when network or history reads fill the general
 //! lane. Runtime update checks also have their own lane. A full lane refuses new work with `busy`
 //! at once, never queued.
@@ -38,6 +38,7 @@ pub(super) enum ReadLane {
     Sessions,
     Settings,
     ModelVerification,
+    ScreenChange,
 }
 
 /// Runtime update checks one connection may have in flight at once. A check probes package
@@ -52,6 +53,7 @@ pub(super) struct ReadJobs {
     sessions: Arc<AtomicUsize>,
     settings: Arc<AtomicUsize>,
     model_verification: Arc<AtomicUsize>,
+    screen_change: Arc<AtomicUsize>,
     /// Runtime update checks in flight, counted apart from the other two lanes.
     runtime_checks: Arc<AtomicUsize>,
     /// Connection lifetime. Set once the connection ends; it is also the cancel token that
@@ -66,6 +68,7 @@ impl ReadJobs {
             sessions: Arc::new(AtomicUsize::new(0)),
             settings: Arc::new(AtomicUsize::new(0)),
             model_verification: Arc::new(AtomicUsize::new(0)),
+            screen_change: Arc::new(AtomicUsize::new(0)),
             runtime_checks: Arc::new(AtomicUsize::new(0)),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -95,6 +98,9 @@ impl ReadJobs {
                 );
             }
             ReadLane::Settings => (&self.settings, MAX_CONCURRENT_SETTINGS_READS),
+            ReadLane::ScreenChange => {
+                return self.spawn_in(&self.screen_change, 1, "screen comparisons", work, deliver);
+            }
             ReadLane::ModelVerification => {
                 return self.spawn_in(
                     &self.model_verification,
@@ -178,6 +184,7 @@ impl ReadJobs {
             + self.settings.load(Ordering::SeqCst)
             + self.runtime_checks.load(Ordering::SeqCst)
             + self.model_verification.load(Ordering::SeqCst)
+            + self.screen_change.load(Ordering::SeqCst)
     }
 }
 

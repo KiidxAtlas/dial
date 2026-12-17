@@ -120,11 +120,11 @@ fn registration() -> Value {
     });
     json!({"tools":[{
         "name": TOOL,
-        "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require unlocked agent access. Use list/get for metadata and action IDs. save_action takes id, name, prompt and optional action_id to edit a manual action. Only users can configure automatic actions. Edits to identities selected in other chats are refused. Switch/use_default applies to this chat, starting with its next request.",
+        "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require unlocked agent access. Use list/get for metadata and action IDs. save_action takes id, name, prompt and optional action_id to edit a manual action. Only users can configure automatic actions. Edits affect all chats using the Identity. Switch/use_default applies to this chat, starting with its next request.",
         "parameters": parameters
     }, {
         "name": DELETE_TOOL,
-        "description": "Permanently delete one Dial Desktop Identity and all its resources. Use ONLY when the user explicitly asks to delete this exact Identity. Requires approval and unlocked agent access. Identities selected in other chats cannot be deleted by agents.",
+        "description": "Permanently delete one Dial Desktop Identity and all its resources. Use ONLY when the user explicitly asks to delete this exact Identity. Requires approval, unlocked agent access and user confirmation. All chats using it return to the default.",
         "parameters":{"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":string}}
     }]})
 }
@@ -158,38 +158,6 @@ impl Effect {
             ..Self::read(output)
         }
     }
-}
-
-impl Action {
-    fn edit_target(&self) -> Option<&str> {
-        match self {
-            Self::Update { id, .. }
-            | Self::Delete { id }
-            | Self::AddFile { id, .. }
-            | Self::UpdateFile { id, .. }
-            | Self::RemoveFile { id, .. }
-            | Self::AddLink { id, .. }
-            | Self::UpdateLink { id, .. }
-            | Self::RemoveLink { id, .. }
-            | Self::AddDoc { id, .. }
-            | Self::UpdateDoc { id, .. }
-            | Self::RemoveDoc { id, .. }
-            | Self::SaveShortcut { id, .. }
-            | Self::RemoveShortcut { id, .. } => Some(id),
-            _ => None,
-        }
-    }
-}
-
-fn check_edit_target(prefs: &selection::Preferences, scope: &str, id: &str) -> Result<(), String> {
-    if prefs
-        .selections
-        .iter()
-        .any(|(key, selected)| key != scope && selected.id.as_deref() == Some(id))
-    {
-        return Err("This Identity is selected in another chat. Duplicate it or ask the user to make the change in Desktop.".into());
-    }
-    Ok(())
 }
 
 fn call(
@@ -228,9 +196,6 @@ fn call(
     store.edit_preferences(|prefs| {
         if prefs.agent_locked {
             return Err(selection::LOCKED.into());
-        }
-        if let Some(id) = action.edit_target() {
-            check_edit_target(prefs, &scope, id)?;
         }
         // The same store methods enforce user-facing validation and publish attribution with each
         // Identity's own metadata. This actor is private to the locked transaction.
@@ -438,8 +403,7 @@ pub(crate) fn handle(app: &AppHandle, tab: &crate::tabs::Tab, root: &str, update
         let id = args["id"]
             .as_str()
             .ok_or("Expected the Identity id to delete")?;
-        let scope = selection::key(root, session)?;
-        check_edit_target(&prefs, &scope, id)?;
+        selection::key(root, session)?;
         Ok(store.get(id)?.def)
     })();
     let def = match preflight {

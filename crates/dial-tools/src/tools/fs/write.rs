@@ -3,7 +3,6 @@ use crate::tools::{
     ToolOutput, Workspace, edit::edit_transaction::Change, opt_bool, present, req_str,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 pub(super) const MAX_FILES: usize = 64;
 pub(super) const MAX_TOTAL: usize = 8 * 1024 * 1024;
@@ -163,7 +162,7 @@ pub(in crate::tools) fn artifact_bytes(
         .ok_or("source requires an artifact store")?
         .exact_bytes(uri, limit)
         .map_err(|error| format!("reading write source: {error:#}"))?;
-    let actual = format!("{:x}", Sha256::digest(&bytes));
+    let actual = dial_core::sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(expected)
         || !uri
             .strip_prefix("artifact://")
@@ -271,7 +270,7 @@ pub(crate) fn saved_structure(ws: &Workspace, policy: &Policy, receipt: &Value) 
         check["detail"] = json!("read-back unavailable; inspect destination");
         return Some(check);
     };
-    let matches = format!("{:x}", Sha256::digest(&bytes)) == receipt["sha256"].as_str()?;
+    let matches = dial_core::sha256_hex(&bytes) == receipt["sha256"].as_str()?;
     check["bytes_match"] = json!(matches);
     if !matches {
         check["valid"] = json!(false);
@@ -346,6 +345,7 @@ pub(in crate::tools) fn schema(description: &str) -> Value {
     properties["files"] = json!({"type":"array","minItems":1,"maxItems":MAX_FILES,"items":entry,
         "description":"Local UTF-8 batch instead of path/content/source. Rollback transaction, not crash-atomic; no binary/SSH batches."});
     properties["encoding"] = json!({"type":"string","enum":["base64"],"description":"Single NEW binary file: base64 content or raw artifact source; parent must exist."});
+    properties["action"] = json!({"type":"string","enum":["create","write","overwrite"],"description":"Optional no-op action alias; write creates or overwrites by default."});
     properties["receipt"] = json!({"type":"boolean","description":"Compact text receipt; structured data always returned."});
     properties["allow_syntax_errors"] =
         json!({"type":"boolean","description":"Only for a parser dialect gap in valid code."});

@@ -2,7 +2,6 @@
 //! historical model-name keys are deliberately not looked up by semantic recall.
 use super::{Embedder, Store};
 use anyhow::{Result, ensure};
-use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 /// Fingerprint the execution route and settings, before a response supplies its dimension.
@@ -14,8 +13,8 @@ pub(super) fn fingerprint(embedder: &dyn Embedder) -> String {
         embedder.embedding_settings(),
     ]);
     format!(
-        "embedding-space:v1:{:x}",
-        Sha256::digest(fields.to_string())
+        "embedding-space:v1:{}",
+        dial_core::sha256_hex(fields.to_string())
     )
 }
 

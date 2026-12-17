@@ -131,8 +131,9 @@ watch(() => [opened.value?.workspace.root, opened.value?.sessionId] as const, ([
   }
 });
 
-/** No conversation yet: the background shows at full strength. */
+/** No conversation yet: skip the additional reading scrim. */
 const empty = computed(() => !!opened.value && !opened.value.historyLoading && !opened.value.entries.length && !opened.value.turnRunning);
+const readingHistory = ref(false);
 const showCafe = computed(() => !showingType.value && appearance.companionCafe !== 'off' &&
   !!viewed.value?.collabSessionId && viewed.value.sessionId === viewed.value.collabSessionId);
 const showBackdrop = computed(
@@ -201,7 +202,7 @@ async function followFullscreen(): Promise<(() => void) | null> {
 /** The engine stopped or could not start: said in the conversation, not only the sidebar footer. */
 const disconnect = computed(() => {
   const c = opened.value?.connection;
-  if (c?.state === "ended") return { text: "The Dial engine stopped.", detail: "", hint: "", problem: "other" as const };
+  if (c?.state === "ended") return { text: "The Dial engine stopped.", detail: "", hint: "Reconnect to resume the session. Your last prompt won’t be sent again.", problem: "other" as const };
   if (c?.state !== "failed") return null;
   const text = c.problem === "missing" ? "No Dial engine is installed."
     : c.problem === "incompatible" ? "This Dial engine is too old or too new for the app."
@@ -405,8 +406,9 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     ui.modelPickerOpen = !ui.modelPickerOpen;
   } else if (command && event.shiftKey && !event.altKey && key === "v") {
-    // Voice: start it, or do what tapping the orb does (talk, stop recording, interrupt).
+    // Start voice, interrupt playback or toggle capture once per key press.
     event.preventDefault();
+    if (event.repeat) return;
     void (s.voice.phase === "off" ? engine.voiceStart() : engine.voiceTap());
   } else if (event.key === "F2" && !command && !event.altKey && !event.shiftKey && !event.defaultPrevented && !typingIn(event.target)) {
     // Rename the open session from anywhere but a text field (a focused sidebar row renames itself).
@@ -512,10 +514,10 @@ onBeforeUnmount(() => {
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
     <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer">
-      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed">
-        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated'" />
+      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed" :paused="readingHistory">
+        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated' && !readingHistory" />
       </Backdrop>
-      <TopBar :snap="viewed" />
+      <TopBar :snap="viewed" :reading="readingHistory" />
       <UpdateBanner />
       <CompanionTabs
         v-if="!showingType && viewed.collabSessionId && viewed.sessionId === viewed.collabSessionId && viewed.collabMind"
@@ -553,7 +555,7 @@ onBeforeUnmount(() => {
       <!-- Kept mounted behind an open type, so the transcript keeps its scroll. Timeline has several
            root nodes, so it is hidden through this wrapper. -->
       <div v-show="!showingType" class="transcript" :class="{ fresh, switching }" @animationend.self="switching = false">
-        <Timeline :snap="viewed" />
+        <Timeline :snap="viewed" @reading="readingHistory = $event" />
       </div>
       <TypeView v-if="showingType && ui.typeOpen" :id="ui.typeOpen" :key="ui.typeOpen" :snap="viewed" />
       <Composer v-if="composerShown" :snap="viewed" />
@@ -697,6 +699,9 @@ onBeforeUnmount(() => {
 .disconnect {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
+  max-height: 35vh;
+  overflow: auto;
   align-items: center;
   gap: var(--space-sm);
   margin: var(--space-sm) var(--space-xl) 0;
@@ -707,7 +712,11 @@ onBeforeUnmount(() => {
   color: var(--danger);
   font-size: var(--text-sm);
 }
-.disconnect-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-xxs); }
+.disconnect-text { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-xxs); overflow-wrap: anywhere; }
+@media (max-width: 799px) {
+  .disconnect { margin-inline: var(--space-sm); }
+  .disconnect-text { flex-basis: calc(100% - 32px); }
+}
 .disconnect-text strong { font-weight: 600; }
 .disconnect-detail {
   color: var(--text-muted);

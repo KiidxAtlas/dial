@@ -85,7 +85,7 @@ fn artifact_stamp(path: &std::path::Path) -> String {
             }
         }
     }
-    format!("{digest:x}", digest = digest.finalize())
+    dial_core::hex(&digest.finalize())
 }
 
 impl Embedder for LocalEmbedder {

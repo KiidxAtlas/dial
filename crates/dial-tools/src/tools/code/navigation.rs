@@ -25,6 +25,9 @@ use std::{
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 const MAX_OUTPUT: usize = 20 * 1024;
+const FIND_PARALLEL_BATCH: usize = 64;
+const FIND_PARALLEL_MIN_FILES: usize = 16;
+const MAX_FIND_WORKERS: usize = 8;
 /// Behavior rows from one file: nearby spans merge, and at most this many rows show.
 const NEAR_LINES: usize = 3;
 const MAX_ROWS_PER_FILE: usize = 3;
@@ -752,35 +755,54 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
     let mut byte_capped = false;
     let mut heap = BinaryHeap::new();
     let mut sequence = 0usize;
-    walk.run(&start, &mut |path| {
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(MAX_FIND_WORKERS);
+
+    enum PreparedFile {
+        Invalid,
+        Binary {
+            len: u64,
+        },
+        ByteCap {
+            len: u64,
+        },
+        Exact {
+            rel: String,
+            text: String,
+            len: u64,
+            source_sha256: String,
+            revision: Arc<Revision>,
+        },
+        Indexed {
+            rel: String,
+            len: u64,
+            source_sha256: String,
+            revision: Arc<Revision>,
+            term_hits: Vec<bool>,
+            source: Option<Arc<cache::Source>>,
+            text_for_syntax: Option<String>,
+        },
+    }
+
+    let prepare_one = |path: &Path, remaining_bytes: u64| -> PreparedFile {
         // Cache entries never enumerate files or bypass the current scope/ignore policy.
         let Ok(meta) = fs::symlink_metadata(path) else {
-            invalidate(path);
-            skipped += 1;
-            return true;
+            return PreparedFile::Invalid;
         };
-        if !meta.is_file()
-            || meta.file_type().is_symlink()
-            || !ws
-                .resolve_read(&ws.rel(path))
-                .is_ok_and(|resolved| resolved == path)
-            || meta.len() > MAX_FILE
-        {
-            invalidate(path);
-            skipped += 1;
-            return true;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_FILE {
+            return PreparedFile::Invalid;
         }
-        if bytes + meta.len() > MAX_TOTAL {
-            byte_capped = true;
-            return false;
+        if meta.len() > remaining_bytes {
+            return PreparedFile::ByteCap { len: meta.len() };
         }
         let identity = cache::Identity::of(&meta);
-        let Ok(mut file) = fs::File::open(path) else {
-            invalidate(path);
-            skipped += 1;
-            return true;
+        let Ok(mut file) = crate::tools::fs::walk::open_search_file(path) else {
+            return PreparedFile::Invalid;
         };
         let mut data = Vec::with_capacity(meta.len() as usize);
+        let rel = ws.rel(path);
         // Validate both the open descriptor and its path: replacement, same-size
         // overwrite, deletion and symlink races cannot reuse old evidence.
         let stable = file
@@ -798,247 +820,405 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
             && fs::symlink_metadata(path).is_ok_and(|meta| {
                 !meta.file_type().is_symlink() && cache::Identity::of(&meta) == identity
             })
-            && ws
-                .resolve_read(&ws.rel(path))
-                .is_ok_and(|resolved| resolved == path);
+            && ws.resolve_read(&rel).is_ok_and(|resolved| resolved == path);
         if !stable {
-            invalidate(path);
-            skipped += 1;
-            return true;
+            return PreparedFile::Invalid;
         }
-        if bytes + data.len() as u64 > MAX_TOTAL {
-            byte_capped = true;
-            return false;
+        let len = data.len() as u64;
+        if len > remaining_bytes {
+            return PreparedFile::ByteCap { len };
         }
-        bytes += data.len() as u64;
-        let Ok(text) = std::str::from_utf8(&data) else {
-            invalidate(path);
-            skipped += 1;
-            return true;
+        let Ok(text) = String::from_utf8(data) else {
+            return PreparedFile::Binary { len };
         };
         if text.contains('\0') {
-            invalidate(path);
-            skipped += 1;
-            return true;
+            return PreparedFile::Binary { len };
         }
-        scanned += 1;
-        let rel = ws.rel(path);
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(&data);
-        let source_sha256 = format!("{digest:x}");
+        let digest = Sha256::digest(text.as_bytes());
+        let source_sha256 = dial_core::hex(&digest);
         let revision = Arc::new(Revision {
             path: path.to_path_buf(),
             identity: identity.clone(),
             sha256: digest.into(),
         });
         if exact {
-            let lines: Vec<_> = text.lines().collect();
-            let (mut previous_offset, mut line) = (0, 1);
-            for (offset, matched) in text.match_indices(query).take(100) {
-                line += text[previous_offset..offset]
-                    .bytes()
-                    .filter(|b| *b == b'\n')
-                    .count();
-                previous_offset = offset;
-                let end = line + matched.bytes().filter(|b| *b == b'\n').count();
-                retain(
-                    &mut heap,
-                    &mut sequence,
-                    Span {
-                        path: &rel,
-                        start: line,
-                        end,
-                        score: 1,
-                        kind: "exact-text",
-                        source_sha256: &source_sha256,
-                        revision: &revision,
-                    },
-                    || (snippet(&lines, line, end), String::new(), None),
-                );
-            }
-        } else {
-            // Lexical retrieval retains its original global top 1000. Semantic
-            // retrieval first ranks a bounded file-local pool, then contributes
-            // at most four nonoverlapping spans to the bounded global pool.
-            let mut file_heap = BinaryHeap::new();
-            let target = if semantic { &mut file_heap } else { &mut heap };
-            let Some(source) = cache::evidence(
-                ws.root(),
-                path,
-                &rel,
-                &identity,
-                digest.into(),
+            return PreparedFile::Exact {
+                rel,
                 text,
-                |source| {
+                len,
+                source_sha256,
+                revision,
+            };
+        }
+        let source = cache::load_or_index(ws.root(), path, &rel, &identity, digest.into(), &text);
+        let term_hits = if lexical {
+            terms
+                .iter()
+                .map(|term| source.postings.contains_key(term))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // A necessary condition for a span to match, using the same normalized
+        // text/postings as scoring. Keep broad semantic candidates unchanged.
+        let accepted = semantic
+            || source.lines() > 0
+                && phrases
+                    .iter()
+                    .all(|phrase| source.folded(1, source.lines()).contains(phrase))
+                && (!phrases.is_empty()
+                    || terms.iter().any(|term| source.postings.contains_key(term))
+                    || keywords
+                        .iter()
+                        .any(|keyword| source.body(1, source.lines()).contains(keyword)));
+        let (source, text_for_syntax) = if accepted {
+            let needs_syntax = !source.syntax_indexed();
+            (Some(source), needs_syntax.then_some(text))
+        } else {
+            (None, None)
+        };
+        PreparedFile::Indexed {
+            rel,
+            len,
+            source_sha256,
+            revision,
+            term_hits,
+            source,
+            text_for_syntax,
+        }
+    };
+
+    let mut absorb_batch = |batch: &mut Vec<PathBuf>| -> bool {
+        let paths = std::mem::take(batch);
+        if paths.is_empty() {
+            return true;
+        }
+        let remaining_bytes = MAX_TOTAL.saturating_sub(bytes);
+        let prepared: Vec<PreparedFile> = if workers < 2 || paths.len() < FIND_PARALLEL_MIN_FILES {
+            paths
+                .iter()
+                .map(|path| prepare_one(path, remaining_bytes))
+                .collect()
+        } else {
+            use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+            let next = AtomicUsize::new(0);
+            let active = workers.min(paths.len());
+            let mut slots: Vec<Option<PreparedFile>> = (0..paths.len()).map(|_| None).collect();
+            let results: Vec<Vec<(usize, PreparedFile)>> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(active);
+                for _ in 0..active {
+                    let next = &next;
+                    let paths = &paths;
+                    let prepare_one = &prepare_one;
+                    handles.push(scope.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, AtomicOrdering::Relaxed);
+                            if idx >= paths.len() {
+                                break;
+                            }
+                            local.push((idx, prepare_one(&paths[idx], remaining_bytes)));
+                        }
+                        local
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("find worker panicked"))
+                    .collect()
+            });
+            for local in results {
+                for (idx, item) in local {
+                    slots[idx] = Some(item);
+                }
+            }
+            slots
+                .into_iter()
+                .map(|slot| slot.expect("every find batch item must produce a result"))
+                .collect()
+        };
+
+        for (path, item) in paths.iter().zip(prepared) {
+            match item {
+                PreparedFile::Invalid => {
+                    invalidate(path);
+                    skipped += 1;
+                }
+                PreparedFile::Binary { len } => {
+                    if bytes + len > MAX_TOTAL {
+                        byte_capped = true;
+                        return false;
+                    }
+                    bytes += len;
+                    invalidate(path);
+                    skipped += 1;
+                }
+                PreparedFile::ByteCap { len } => {
+                    if bytes + len > MAX_TOTAL {
+                        byte_capped = true;
+                        return false;
+                    }
+                    // Rare race where remaining_bytes changed; should not happen since
+                    // bytes only increases within a batch.
+                    byte_capped = true;
+                    return false;
+                }
+                PreparedFile::Exact {
+                    rel,
+                    text,
+                    len,
+                    source_sha256,
+                    revision,
+                } => {
+                    if bytes + len > MAX_TOTAL {
+                        byte_capped = true;
+                        return false;
+                    }
+                    bytes += len;
+                    scanned += 1;
+                    let lines: Vec<_> = text.lines().collect();
+                    let (mut previous_offset, mut line) = (0, 1);
+                    for (offset, matched) in text.match_indices(query).take(100) {
+                        line += text[previous_offset..offset]
+                            .bytes()
+                            .filter(|b| *b == b'\n')
+                            .count();
+                        previous_offset = offset;
+                        let end = line + matched.bytes().filter(|b| *b == b'\n').count();
+                        retain(
+                            &mut heap,
+                            &mut sequence,
+                            Span {
+                                path: &rel,
+                                start: line,
+                                end,
+                                score: 1,
+                                kind: "exact-text",
+                                source_sha256: &source_sha256,
+                                revision: &revision,
+                            },
+                            || (snippet(&lines, line, end), String::new(), None),
+                        );
+                    }
+                }
+                PreparedFile::Indexed {
+                    rel,
+                    len,
+                    source_sha256,
+                    revision,
+                    term_hits,
+                    source,
+                    text_for_syntax,
+                } => {
+                    if bytes + len > MAX_TOTAL {
+                        byte_capped = true;
+                        return false;
+                    }
+                    bytes += len;
+                    scanned += 1;
                     if lexical {
-                        for (term, count) in terms.iter().zip(&mut document_frequency) {
-                            *count += usize::from(source.postings.contains_key(term));
+                        for (hit, count) in term_hits.into_iter().zip(&mut document_frequency) {
+                            *count += usize::from(hit);
                         }
                     }
-                    // A necessary condition for a span to match, using the same normalized
-                    // text/postings as scoring. Keep broad semantic candidates unchanged.
-                    semantic
-                        || source.lines() > 0
-                            && phrases
-                                .iter()
-                                .all(|phrase| source.folded(1, source.lines()).contains(phrase))
-                            && (!phrases.is_empty()
-                                || terms.iter().any(|term| source.postings.contains_key(term))
-                                || keywords.iter().any(|keyword| {
-                                    source.body(1, source.lines()).contains(keyword)
-                                }))
-                },
-            ) else {
-                return true;
-            };
-            // Query tokens are compiled once; resolve their per-file postings once.
-            // A range query is equivalent to tokens(joined full-source lines), without
-            // copying, lowercasing or tokenizing each overlapping declaration/window.
-            let postings: Vec<_> = terms
-                .iter()
-                .filter_map(|term| source.postings.get(term))
-                .collect();
-            let path_score = terms.intersection(&source.path_terms).count() * 3;
-            let filename_terms = if lexical {
-                path.file_stem()
-                    .and_then(|name| name.to_str())
-                    .map_or_else(BTreeSet::new, search_terms)
-            } else {
-                BTreeSet::new()
-            };
-            let filename: Vec<_> = terms
-                .iter()
-                .enumerate()
-                .filter_map(|(i, term)| filename_terms.contains(term).then_some(i))
-                .collect();
-            let windows = (1..=source.lines())
-                .step_by(8)
-                .map(|line| (line, (line + 15).min(source.lines()), "lexical-window"));
-            let spans = source
-                .declarations
-                .iter()
-                .map(|(start, end, kind)| (*start, *end, kind.as_str()))
-                .chain(windows);
-            for (start, end, kind) in spans {
-                if start == 0 || start > source.lines() {
-                    continue;
-                }
-                let declaration_end = end.min(source.lines());
-                if !phrases
-                    .iter()
-                    .all(|phrase| source.folded(start, declaration_end).contains(phrase))
-                {
-                    continue;
-                }
-                let (start, end, fallback) = if semantic || kind == "lexical-window" {
-                    (start, declaration_end, false)
-                } else {
-                    lexical_declaration_focus(&source, start, declaration_end, &phrases, &keywords)
-                };
-                let body = source.body(start, end);
-                let hits = postings
-                    .iter()
-                    .filter(|lines| intersects(lines, start, end))
-                    .count();
-                let literal_hits = keywords
-                    .iter()
-                    .filter(|keyword| body.contains(keyword.as_str()))
-                    .count();
-                if hits == 0 && literal_hits == 0 && phrases.is_empty() && !semantic && !fallback {
-                    continue;
-                }
-                let title_hits = postings
-                    .iter()
-                    .filter(|lines| intersects(lines, start, start))
-                    .count();
-                let score = hits * 10
-                    + title_hits * 8
-                    + path_score
-                    + literal_hits * 15
-                    + phrases.len() * 20
-                    + usize::from(kind != "lexical-window") * 2;
-                // A fallback may establish a phrase match only in the enclosing
-                // scope. Prefer every self-contained method or window over it.
-                let (score, kind) = if fallback {
-                    (1, "declaration-match-window")
-                } else {
-                    (score, kind)
-                };
-                // A match on a large declaration's header is scored on the header
-                // alone, but still supplies the usual bounded source preview.
-                let end = if end == start && declaration_end > end {
-                    declaration_end.min(start + SOURCE_LINES - 1)
-                } else {
-                    end
-                };
-                retain(
-                    target,
-                    &mut sequence,
-                    Span {
-                        path: &rel,
-                        start,
-                        end,
-                        score,
-                        kind,
-                        source_sha256: &source_sha256,
-                        revision: &revision,
-                    },
-                    || {
-                        let snippet = matched_lines(&source, &postings, start, end);
-                        let context = if semantic {
-                            body.chars().take(2400).collect()
+                    let Some(source) = source else {
+                        continue;
+                    };
+                    let source = if let Some(text) = text_for_syntax {
+                        cache::with_declarations(
+                            ws.root(),
+                            path,
+                            &revision.identity,
+                            revision.sha256,
+                            &text,
+                            source,
+                        )
+                    } else {
+                        source
+                    };
+                    // Lexical retrieval retains its original global top 1000. Semantic
+                    // retrieval first ranks a bounded file-local pool, then contributes
+                    // at most four nonoverlapping spans to the bounded global pool.
+                    let mut file_heap = BinaryHeap::new();
+                    let target = if semantic { &mut file_heap } else { &mut heap };
+                    // Query tokens are compiled once; resolve their per-file postings once.
+                    // A range query is equivalent to tokens(joined full-source lines), without
+                    // copying, lowercasing or tokenizing each overlapping declaration/window.
+                    let postings: Vec<_> = terms
+                        .iter()
+                        .filter_map(|term| source.postings.get(term))
+                        .collect();
+                    let path_score = terms.intersection(&source.path_terms).count() * 3;
+                    let filename_terms = if lexical {
+                        path.file_stem()
+                            .and_then(|name| name.to_str())
+                            .map_or_else(BTreeSet::new, search_terms)
+                    } else {
+                        BTreeSet::new()
+                    };
+                    let filename: Vec<_> = terms
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, term)| filename_terms.contains(term).then_some(i))
+                        .collect();
+                    let windows = (1..=source.lines())
+                        .step_by(8)
+                        .map(|line| (line, (line + 15).min(source.lines()), "lexical-window"));
+                    let spans = source
+                        .declarations
+                        .iter()
+                        .map(|(start, end, kind)| (*start, *end, kind.as_str()))
+                        .chain(windows);
+                    for (start, end, kind) in spans {
+                        if start == 0 || start > source.lines() {
+                            continue;
+                        }
+                        let declaration_end = end.min(source.lines());
+                        if !phrases
+                            .iter()
+                            .all(|phrase| source.folded(start, declaration_end).contains(phrase))
+                        {
+                            continue;
+                        }
+                        let (start, end, fallback) = if semantic || kind == "lexical-window" {
+                            (start, declaration_end, false)
                         } else {
-                            String::new()
+                            lexical_declaration_focus(
+                                &source,
+                                start,
+                                declaration_end,
+                                &phrases,
+                                &keywords,
+                            )
                         };
-                        let lexical_match = (lexical && !fallback).then(|| {
-                            let mut matched = Vec::new();
-                            let mut header = Vec::new();
-                            for (i, term) in terms.iter().enumerate() {
-                                if let Some(lines) = source.postings.get(term) {
-                                    if intersects(lines, start, end.min(declaration_end)) {
-                                        matched.push(i);
+                        let body = source.body(start, end);
+                        let hits = postings
+                            .iter()
+                            .filter(|lines| intersects(lines, start, end))
+                            .count();
+                        let literal_hits = keywords
+                            .iter()
+                            .filter(|keyword| body.contains(keyword.as_str()))
+                            .count();
+                        if hits == 0
+                            && literal_hits == 0
+                            && phrases.is_empty()
+                            && !semantic
+                            && !fallback
+                        {
+                            continue;
+                        }
+                        let title_hits = postings
+                            .iter()
+                            .filter(|lines| intersects(lines, start, start))
+                            .count();
+                        let score = hits * 10
+                            + title_hits * 8
+                            + path_score
+                            + literal_hits * 15
+                            + phrases.len() * 20
+                            + usize::from(kind != "lexical-window") * 2;
+                        // A fallback may establish a phrase match only in the enclosing
+                        // scope. Prefer every self-contained method or window over it.
+                        let (score, kind) = if fallback {
+                            (1, "declaration-match-window")
+                        } else {
+                            (score, kind)
+                        };
+                        // A match on a large declaration's header is scored on the header
+                        // alone, but still supplies the usual bounded source preview.
+                        let end = if end == start && declaration_end > end {
+                            declaration_end.min(start + SOURCE_LINES - 1)
+                        } else {
+                            end
+                        };
+                        retain(
+                            target,
+                            &mut sequence,
+                            Span {
+                                path: &rel,
+                                start,
+                                end,
+                                score,
+                                kind,
+                                source_sha256: &source_sha256,
+                                revision: &revision,
+                            },
+                            || {
+                                let snippet = matched_lines(&source, &postings, start, end);
+                                let context = if semantic {
+                                    body.chars().take(2400).collect()
+                                } else {
+                                    String::new()
+                                };
+                                let lexical_match = (lexical && !fallback).then(|| {
+                                    let mut matched = Vec::new();
+                                    let mut header = Vec::new();
+                                    for (i, term) in terms.iter().enumerate() {
+                                        if let Some(lines) = source.postings.get(term) {
+                                            if intersects(lines, start, end.min(declaration_end)) {
+                                                matched.push(i);
+                                            }
+                                            if kind != "lexical-window"
+                                                && intersects(lines, start, start)
+                                            {
+                                                header.push(i);
+                                            }
+                                        }
                                     }
-                                    if kind != "lexical-window" && intersects(lines, start, start) {
-                                        header.push(i);
+                                    LexicalMatch {
+                                        terms: matched,
+                                        header,
+                                        filename: filename.clone(),
+                                        bonus: literal_hits * 15
+                                            + phrases.len() * 20
+                                            + usize::from(kind != "lexical-window") * 2,
                                     }
-                                }
-                            }
-                            LexicalMatch {
-                                terms: matched,
-                                header,
-                                filename: filename.clone(),
-                                bonus: literal_hits * 15
-                                    + phrases.len() * 20
-                                    + usize::from(kind != "lexical-window") * 2,
-                            }
-                        });
-                        (snippet, context, lexical_match)
-                    },
-                );
-            }
-            if semantic {
-                let mut selected: Vec<Ranked> = Vec::new();
-                for hit in file_heap.into_sorted_vec() {
-                    if semantic::can_add_candidate(
-                        selected.iter().map(|hit| &hit.evidence),
-                        &hit.evidence,
-                    ) {
-                        selected.push(hit);
+                                });
+                                (snippet, context, lexical_match)
+                            },
+                        );
                     }
-                    if selected.len() == semantic::MAX_PER_PATH {
-                        break;
-                    }
-                }
-                for hit in selected {
-                    heap.push(hit);
-                    if heap.len() > 1000 {
-                        heap.pop();
+                    if semantic {
+                        let mut selected: Vec<Ranked> = Vec::new();
+                        for hit in file_heap.into_sorted_vec() {
+                            if semantic::can_add_candidate(
+                                selected.iter().map(|hit| &hit.evidence),
+                                &hit.evidence,
+                            ) {
+                                selected.push(hit);
+                            }
+                            if selected.len() == semantic::MAX_PER_PATH {
+                                break;
+                            }
+                        }
+                        for hit in selected {
+                            heap.push(hit);
+                            if heap.len() > 1000 {
+                                heap.pop();
+                            }
+                        }
                     }
                 }
             }
         }
         true
+    };
+
+    let mut batch: Vec<PathBuf> = Vec::with_capacity(FIND_PARALLEL_BATCH);
+    let mut stopped = false;
+    walk.run(&start, &mut |path| {
+        batch.push(path.to_path_buf());
+        if batch.len() >= FIND_PARALLEL_BATCH && !absorb_batch(&mut batch) {
+            stopped = true;
+            return false;
+        }
+        true
     });
+    if !stopped {
+        absorb_batch(&mut batch);
+    }
     let mut current = BTreeMap::new();
     let mut stale = 0usize;
     let saturated = heap.len() >= 1000;

@@ -1858,9 +1858,8 @@ fn upstream(
                 ],
                 env,
             ))?)?;
-            use sha2::Digest;
             ensure!(
-                format!("{:x}", sha2::Sha256::digest(body.as_bytes())) == digest,
+                dial_core::sha256_hex(body.as_bytes()) == digest,
                 "nightly tag digest mismatch"
             );
             let tag = body.trim();

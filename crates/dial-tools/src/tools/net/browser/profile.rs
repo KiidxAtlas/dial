@@ -4,7 +4,7 @@
 //! workspace, so they cannot be committed or read by sandboxed tools. Files are
 //! written atomically; `tempfile` creates them with mode 0600.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -62,12 +62,7 @@ pub(super) fn save(path: &Path, state: &Value) -> Result<(), String> {
     if bytes.len() as u64 > MAX_STATE_BYTES {
         return Err("browser storage state exceeds 4 MiB; not saved".into());
     }
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
-    file.write_all(&bytes).map_err(|error| error.to_string())?;
-    crate::platform::fs::sync_file(file.as_file()).map_err(|error| error.to_string())?;
-    file.persist(path)
-        .map_err(|error| error.error.to_string())?;
-    Ok(())
+    crate::platform::atomic::write_synced_entry(path, &bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

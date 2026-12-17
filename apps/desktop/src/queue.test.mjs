@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
+import { setImmediate } from 'node:timers/promises';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 
 
 // Minimal in-memory IndexedDB shim so queue persistence works in plain Node tests.
@@ -40,8 +41,9 @@ function installMemoryIdb() {
       return req;
     },
   };
+  return stores;
 }
-installMemoryIdb();
+const stores = installMemoryIdb();
 function snap(over = {}) {
   return {
     workspace: { root: '/proj', name: 'proj', display: 'proj' },
@@ -59,8 +61,7 @@ function snap(over = {}) {
 }
 
 test('queued follow-up sends automatically when turn finishes, even if canSend settles a frame later', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const bridge = await vite.ssrLoadModule('/src/bridge.ts');
   const queueMod = await vite.ssrLoadModule('/src/queue.ts');
 
@@ -86,7 +87,7 @@ test('queued follow-up sends automatically when turn finishes, even if canSend s
   const settling = snap({ turnRunning: false, canSend: false });
   bridge.snapshot.value = settling;
   queueMod.syncQueue(settling);
-  await new Promise(r => setTimeout(r, 10));
+  await setImmediate();
   assert.equal(sent.length, 0, 'must wait until canSend settles');
   assert.equal(q.paused, false, 'must not permanently pause while settling');
   assert.equal(q.pendingDispatch, true);
@@ -95,7 +96,7 @@ test('queued follow-up sends automatically when turn finishes, even if canSend s
   const ready = snap({ turnRunning: false, canSend: true });
   bridge.snapshot.value = ready;
   queueMod.syncQueue(ready);
-  await new Promise(r => setTimeout(r, 10));
+  await setImmediate();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].text, 'first follow-up');
   assert.equal(q.items.length, 1);
@@ -106,15 +107,14 @@ test('queued follow-up sends automatically when turn finishes, even if canSend s
   queueMod.syncQueue(running2);
   bridge.snapshot.value = ready;
   queueMod.syncQueue(ready);
-  await new Promise(r => setTimeout(r, 10));
+  await setImmediate();
   assert.equal(sent.length, 2);
   assert.equal(sent[1].text, 'second follow-up');
   assert.equal(q.items.length, 0);
 });
 
 test('queued follow-up resumes if user returns while turn still runs, but pauses on abort or error', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const bridge = await vite.ssrLoadModule('/src/bridge.ts');
   const queueMod = await vite.ssrLoadModule('/src/queue.ts');
 
@@ -143,7 +143,7 @@ test('queued follow-up resumes if user returns while turn still runs, but pauses
   const doneA = snap({ sessionId: 'sa', turnRunning: false, canSend: true });
   bridge.snapshot.value = doneA;
   queueMod.syncQueue(doneA);
-  await new Promise(r => setTimeout(r, 10));
+  await setImmediate();
   assert.deepEqual(sent, ['after glance']);
 
   // A Stop refusal is reported, but the queue must not auto-send against the user's intent.
@@ -154,19 +154,34 @@ test('queued follow-up resumes if user returns while turn still runs, but pauses
   qC.loading = false;
   assert.equal(await queueMod.enqueuePrompt(runningErr, 'do not auto send', []), true);
   const origAbort = bridge.engine.abort;
-  bridge.engine.abort = async () => false;
+  let finishStop;
+  bridge.engine.abort = () => new Promise(resolve => { finishStop = resolve; });
   t.after(() => { bridge.engine.abort = origAbort; });
   const stopping = queueMod.stopTurn(runningErr);
+  assert.ok(qC.stopping);
+  assert.equal(queueMod.stopTurn(runningErr), stopping, 'repeated Stop shares the in-flight request');
   // Adding a follow-up while Stop is in flight must not clear the pause.
   assert.equal(await queueMod.enqueuePrompt(runningErr, 'also held', []), true);
+  finishStop(false);
   assert.equal(await stopping, false);
+  assert.ok(!qC.stopping, 'a refused Stop can be retried');
   const doneC = snap({ sessionId: 'sc', turnRunning: false, canSend: true });
   bridge.snapshot.value = doneC;
   queueMod.syncQueue(doneC);
-  await new Promise(r => setTimeout(r, 10));
+  await setImmediate();
   assert.deepEqual(sent, ['after glance']);
   assert.equal(qC.paused, true);
   assert.equal(qC.items.length, 2);
+
+  bridge.snapshot.value = runningErr;
+  queueMod.syncQueue(runningErr);
+  const retry = queueMod.stopTurn(runningErr);
+  const replacement = { ...runningErr, engineId: 2 };
+  bridge.snapshot.value = replacement;
+  queueMod.syncQueue(replacement);
+  assert.ok(!qC.stopping, 'a replacement worker is immediately stoppable');
+  finishStop(true);
+  await retry;
 
   // Failed turn (ends in error entry -> canRetry) pauses queue and does not send.
   const runningFail = snap({ sessionId: 'sd', turnRunning: true, canSend: false });
@@ -183,14 +198,13 @@ test('queued follow-up resumes if user returns while turn still runs, but pauses
   });
   bridge.snapshot.value = failedD;
   queueMod.syncQueue(failedD);
-  await new Promise(r => setTimeout(r, 10));
+  await setImmediate();
   assert.deepEqual(sent, ['after glance']);
   assert.equal(qD.paused, true);
 });
 
 test('replacing a worker never dispatches follow-ups from its unfinished turn', async t => {
-  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
-  t.after(() => vite.close());
+  const vite = await bridgeServer(t);
   const bridge = await vite.ssrLoadModule('/src/bridge.ts');
   const queue = await vite.ssrLoadModule('/src/queue.ts');
   const sent = [];
@@ -201,7 +215,7 @@ test('replacing a worker never dispatches follow-ups from its unfinished turn', 
     const old = snap({ sessionId: `replacement-${park}`, engineId: 1, turnRunning: true, canSend: false });
     const next = { ...old, engineId: 2 };
     show(old);
-    await new Promise(resolve => setImmediate(resolve));
+    await setImmediate();
     assert.equal(await queue.enqueuePrompt(old, 'keep for review', []), true);
     if (park) show(snap({ sessionId: 'elsewhere', engineId: 3 }));
     show(next);
@@ -209,8 +223,91 @@ test('replacing a worker never dispatches follow-ups from its unfinished turn', 
     assert.equal(queue.queueFor(next).paused, true, 'a new worker cannot resume the old auto-dispatch');
     const done = { ...next, turnRunning: false, canSend: true };
     show(done);
-    await new Promise(resolve => setImmediate(resolve));
+    await setImmediate();
     assert.equal(sent.length, Number(park));
     assert.equal(await queue.sendQueuedNext(done), true, 'the user can still send the saved item');
   }
+});
+
+test('draft migration, typing and queue transfers preserve attachments without rewriting images', async t => {
+  const vite = await bridgeServer(t);
+  const bridge = await vite.ssrLoadModule('/src/bridge.ts');
+  const { draftFor, beginSend } = await vite.ssrLoadModule('/src/drafts.ts');
+  const { queueFor, enqueuePrompt, editQueued } = await vite.ssrLoadModule('/src/queue.ts');
+  const s = snap({ sessionId: 'migration', turnRunning: true });
+  bridge.snapshot.value = s;
+  const key = JSON.stringify([s.workspace.root, s.sessionId]);
+  const image = { key: 'img', name: 'image.png', data: 'bytes', url: 'data:image/png;base64,bytes', path: null };
+  const drafts = stores.get('drafts');
+  // A legacy draft must migrate even when no startup edit triggers a save.
+  const untouched = snap({ sessionId: 'migration-untouched' });
+  const untouchedKey = JSON.stringify([untouched.workspace.root, untouched.sessionId]);
+  drafts.set(untouchedKey, { text: 'legacy', attachments: [image] });
+  const restored = draftFor(untouched);
+  drafts.set(key, { text: 'legacy', attachments: [image] });
+  const draft = draftFor(s);
+  const q = queueFor(s);
+  draft.text = 'startup';
+  await setImmediate();
+  assert.equal(draft.text, 'legacy\n\nstartup');
+  assert.equal(drafts.get(key).text, 'legacy\n\nstartup');
+  assert.equal(draft.attachments[0].data, image.data);
+  assert.ok(!JSON.stringify(drafts.get(key)).includes(image.data));
+  const files = stores.get('draftAttachments');
+  assert.equal(restored.text, 'legacy');
+  assert.deepEqual(drafts.get(untouchedKey), { text: 'legacy', count: 1 });
+  assert.deepEqual(files.get(untouchedKey), [image]);
+  const first = files.get(key);
+  assert.deepEqual(first, [image]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  draft.text = 'edited';
+  await setImmediate(); // Let the Vue watcher schedule the delayed save.
+  t.mock.timers.tick(350);
+  await setImmediate();
+  assert.equal(drafts.get(key).text, 'edited');
+  assert.equal(files.get(key), first, 'text save skipped the image store');
+  draft.text = 'queued';
+  const finish = beginSend(draft);
+  const queued = await enqueuePrompt(s, draft.pending.text, draft.pending.attachments, draft);
+  assert.ok(queued);
+  assert.ok(!drafts.has(key) && !files.has(key), 'both draft stores cleared by queue commit');
+  finish(queued);
+  assert.ok(await editQueued(s, q.items[0].id));
+  assert.equal(draft.text, 'queued');
+  assert.deepEqual(files.get(key), [image]);
+  assert.ok(!stores.get('queues').has(key));
+  draft.attachments = [];
+  await setImmediate();
+  assert.ok(!files.has(key));
+  assert.equal(drafts.get(key).text, 'queued');
+});
+
+test('revisiting a cold draft keeps active owners and restores split records without losing pending input', async t => {
+  const vite = await bridgeServer(t);
+  const { draftFor, beginSend, hasDraft } = await vite.ssrLoadModule('/src/drafts.ts');
+  await vite.ssrLoadModule('/src/localPrompts.ts').then(mod => mod.localKeys('drafts'));
+  const s = snap({ sessionId: 'cold' });
+  const key = JSON.stringify([s.workspace.root, s.sessionId]);
+  const drafts = stores.get('drafts');
+  const files = stores.get('draftAttachments');
+  const image = { key: 'cold-file', data: 'saved' };
+  drafts.set(key, { text: 'restore', count: 1 });
+  files.set(key, [image]);
+  const draft = draftFor(s);
+  await setImmediate();
+  assert.deepEqual(draft.attachments, [image]);
+  const finish = beginSend(draft);
+  for (let i = 0; i < 50; i++) draftFor(snap({ sessionId: `cold-${i}` }));
+  draft.text = 'next';
+  await setImmediate();
+  assert.equal(draftFor(s), draft);
+  assert.equal(drafts.get(key).text, 'restore\n\nnext');
+  assert.ok(hasDraft(s.workspace.root, s.sessionId));
+  finish(true);
+  await setImmediate();
+  assert.equal(drafts.get(key).text, 'next');
+  assert.ok(!files.has(key));
+  draft.text = '';
+  await setImmediate();
+  assert.ok(!hasDraft(s.workspace.root, s.sessionId));
 });

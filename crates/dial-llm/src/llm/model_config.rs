@@ -270,7 +270,7 @@ pub(super) fn native_replay_scope(
         }
         field(&mut hash, value);
     }
-    format!("{:x}", hash.finalize())
+    dial_core::hex(&hash.finalize())
 }
 /// Resolved values deliberately have no Debug/Serialize implementation.
 pub struct ResolvedHeaders<'a>(Vec<(&'a str, std::borrow::Cow<'a, str>)>);

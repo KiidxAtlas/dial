@@ -2,6 +2,7 @@
 use super::profiles::ModelProfile;
 use super::transports::{OnText, Route, Wire};
 use super::{Chat, Endpoint, Interrupted, Reply, StreamEvent};
+use crate::url::percent_encode;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::sync::{
@@ -9,18 +10,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char)
-        } else {
-            use std::fmt::Write;
-            write!(out, "%{b:02X}").expect("string write")
-        }
-    }
-    out
-}
 fn location(route: &Route<'_>) -> String {
     if let Some(host) = super::host_of(route.base_url)
         && let Some(loc) = host.strip_suffix("-aiplatform.googleapis.com")
@@ -58,9 +47,9 @@ fn vertex_url(route: &Route<'_>, publisher: &str, suffix: &str) -> Result<String
     Ok(format!(
         "{}/v1/projects/{}/locations/{}/publishers/{publisher}/models/{}:{suffix}",
         base(route),
-        encode(&project(route)?),
-        encode(&loc),
-        encode(route.model)
+        percent_encode(&project(route)?),
+        percent_encode(&loc),
+        percent_encode(route.model)
     ))
 }
 fn credentials(route: &Route<'_>, interrupt: &Arc<AtomicBool>) -> Result<Vec<(String, String)>> {

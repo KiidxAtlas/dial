@@ -67,11 +67,10 @@ pub(super) fn run(
     let scratch = ws.root.join(SCRATCH_DIR);
     fs::create_dir_all(&scratch).map_err(|e| format!("creating scratch directory: {e}"))?;
     let entries_before = super::directory_entries(cwd);
-    let mut spool = ws
-        .artifacts()
-        .map(|store| store.spool())
-        .transpose()
-        .map_err(|e| format!("creating command output artifact: {e}"))?;
+    let (mut spool, mut artifact_error) = super::command_spool(
+        ws.artifacts().map(|store| store.spool()).transpose(),
+        "creating command output artifact",
+    )?;
     let (mut reader, writer) = io::pipe().map_err(|e| format!("creating output pipe: {e}"))?;
     crate::platform::io::set_nonblocking(&reader)
         .map_err(|e| format!("configuring output pipe: {e}"))?;
@@ -85,7 +84,6 @@ pub(super) fn run(
     let timeout = Duration::from_secs(timeout_secs);
     let started = Instant::now();
     let mut capture = Capture::new();
-    let mut artifact_error = None;
     let mut capture_error = None;
     let mut eof = false;
     let mut timed_out = false;

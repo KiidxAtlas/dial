@@ -166,15 +166,12 @@ fn failure_message(code: Option<i32>, stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let text = text.trim();
     if !text.is_empty() {
-        let mut start = text.len().saturating_sub(FAILURE_STDERR);
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
+        let tail = dial_core::text::tail_bytes(text, FAILURE_STDERR);
         message.push_str(": ");
-        if start > 0 {
+        if tail.len() < text.len() {
             message.push('…');
         }
-        message.push_str(&text[start..]);
+        message.push_str(tail);
     }
     message
 }

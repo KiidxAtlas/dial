@@ -106,6 +106,13 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 				Failure(@"CaptureFailed", @"Native screenshot buffer exceeds the safety limit");
 				done(); return;
 			}
+			size_t nativeWidth = pixelWidth, nativeHeight = pixelHeight;
+			uint32_t maxEdge = [request[@"maxEdge"] unsignedIntValue];
+			if (maxEdge && MAX(pixelWidth, pixelHeight) > maxEdge) {
+				double ratio = (double)maxEdge / MAX(pixelWidth, pixelHeight);
+				pixelWidth = MAX(1, (size_t)round(pixelWidth * ratio));
+				pixelHeight = MAX(1, (size_t)round(pixelHeight * ratio));
+			}
 			size_t stride = pixelWidth * 4, length = stride * pixelHeight;
 			NSMutableData *pixels = [NSMutableData dataWithLength:length];
 			CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -116,9 +123,11 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 				Failure(@"CaptureFailed", @"Could not create the screenshot pixel buffer");
 				done(); return;
 			}
+			if (maxEdge) CGContextSetInterpolationQuality(bitmap, kCGInterpolationHigh);
 			CGContextDrawImage(bitmap, CGRectMake(0, 0, pixelWidth, pixelHeight), image);
 			CGContextRelease(bitmap);
 			Header(@{ @"kind": @"frame", @"index": @(index), @"width": @(pixelWidth), @"height": @(pixelHeight),
+				@"native": @[@(nativeWidth), @(nativeHeight)],
 				@"byteLength": @(length), @"bounds": @{ @"x": @(bounds.origin.x), @"y": @(bounds.origin.y),
 					@"width": @(bounds.size.width), @"height": @(bounds.size.height) } });
 			if (!WriteAll(pixels.bytes, pixels.length)) _exit(74);
@@ -137,6 +146,11 @@ static void Request(NSDictionary *request, dispatch_block_t done) {
 		id kind = target[@"kind"], identifier = target[@"id"];
 		double number = [identifier isKindOfClass:NSNumber.class] ? [identifier doubleValue] : 0;
 		if ((![@"window" isEqual:kind] && ![@"display" isEqual:kind]) || number < 1 || number > UINT32_MAX || floor(number) != number) {
+			valid = NO; break;
+		}
+		id edge = target[@"maxEdge"];
+		if (edge && (![edge isKindOfClass:NSNumber.class] || ![kind isEqual:@"display"] || targets.count != 1 ||
+			[edge doubleValue] < 1 || [edge doubleValue] != [edge unsignedIntValue])) {
 			valid = NO; break;
 		}
 	}

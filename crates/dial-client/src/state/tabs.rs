@@ -24,36 +24,105 @@ pub struct SessionTab {
 }
 
 /// Manages open session tabs, active tab selection, and duplicate-resume routing.
-#[derive(Debug, Clone, Default)]
-pub struct SessionMux {
-    tabs: Vec<SessionTab>,
-    active_tab_id: Option<String>,
+#[derive(Debug, Clone)]
+pub struct TabSet<T> {
+    tabs: Vec<T>,
+    // Zero for an empty mux; otherwise always a valid index.
+    active: usize,
 }
 
-impl SessionMux {
-    pub fn tabs(&self) -> &[SessionTab] {
+impl<T> Default for TabSet<T> {
+    fn default() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+        }
+    }
+}
+
+impl<T> TabSet<T> {
+    /// Open tabs in display order.
+    pub fn tabs(&self) -> &[T] {
         &self.tabs
     }
 
-    pub fn active_tab(&self) -> Option<&SessionTab> {
-        let id = self.active_tab_id.as_deref()?;
-        self.tabs.iter().find(|t| t.tab_id == id)
+    /// Update tab contents without changing the number of tabs.
+    pub fn tabs_mut(&mut self) -> &mut [T] {
+        &mut self.tabs
     }
 
-    pub fn open_tab(&mut self, tab: SessionTab) {
-        let id = tab.tab_id.clone();
-        if let Some(existing) = self.tabs.iter_mut().find(|t| t.tab_id == id) {
-            *existing = tab;
-        } else {
-            self.tabs.push(tab);
+    /// Return all tabs for shutdown.
+    pub fn into_tabs(self) -> Vec<T> {
+        self.tabs
+    }
+
+    /// Selected position, or none before the first tab opens.
+    pub fn active_index(&self) -> Option<usize> {
+        self.tabs.get(self.active).map(|_| self.active)
+    }
+
+    /// Currently selected tab.
+    pub fn active_tab(&self) -> Option<&T> {
+        self.tabs.get(self.active)
+    }
+
+    /// Find the first owner, including pending opens when the frontend tracks them.
+    pub fn session_index(&self, id: &str, owns: impl Fn(&T, &str) -> bool) -> Option<usize> {
+        self.tabs.iter().position(|tab| owns(tab, id))
+    }
+
+    /// Append a new tab without taking focus from another tab.
+    pub fn push_background(&mut self, tab: T) {
+        self.tabs.push(tab);
+    }
+
+    /// Append and select a new tab.
+    pub fn push_active(&mut self, tab: T) {
+        self.active = self.tabs.len();
+        self.tabs.push(tab);
+    }
+
+    /// Select a valid position, leaving selection unchanged on a miss.
+    pub fn select(&mut self, index: usize) -> Option<&mut T> {
+        let tab = self.tabs.get_mut(index)?;
+        self.active = index;
+        Some(tab)
+    }
+
+    /// Keep the same selection on background removal; prefer the previous neighbor on close.
+    pub fn remove(&mut self, index: usize) -> Option<T> {
+        if index >= self.tabs.len() {
+            return None;
         }
-        self.active_tab_id = Some(id);
+        let tab = self.tabs.remove(index);
+        if index <= self.active {
+            self.active = self.active.saturating_sub(1);
+        }
+        Some(tab)
+    }
+}
+
+/// Client tabs with string IDs, unread tracking and session routing.
+pub type SessionMux = TabSet<SessionTab>;
+
+impl SessionMux {
+    pub fn open_tab(&mut self, tab: SessionTab) {
+        if let Some(existing) = self.tabs.iter().position(|t| t.tab_id == tab.tab_id) {
+            self.tabs[existing] = tab;
+            self.active = existing;
+        } else {
+            self.push_active(tab);
+        }
     }
 
     pub fn activate(&mut self, tab_id: &str) -> bool {
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .position(|t| t.tab_id == tab_id)
+            .and_then(|i| self.select(i))
+        {
             tab.unread = false;
-            self.active_tab_id = Some(tab_id.to_owned());
             true
         } else {
             false
@@ -64,28 +133,19 @@ impl SessionMux {
         let Some(pos) = self.tabs.iter().position(|t| t.tab_id == tab_id) else {
             return false;
         };
-        self.tabs.remove(pos);
-        if self.active_tab_id.as_deref() == Some(tab_id) {
-            self.active_tab_id = self
-                .tabs
-                .get(pos.saturating_sub(1))
-                .or_else(|| self.tabs.first())
-                .map(|t| t.tab_id.clone());
-        }
-        true
+        self.remove(pos).is_some()
     }
 
     /// Finds the tab currently holding `session_id`, if any (so resuming switches instead of
     /// opening a duplicate writer on the same JSONL journal).
     pub fn tab_for_session(&self, session_id: &str) -> Option<&SessionTab> {
-        self.tabs
-            .iter()
-            .find(|t| t.session_id.as_deref() == Some(session_id))
+        self.session_index(session_id, |tab, id| tab.session_id.as_deref() == Some(id))
+            .map(|index| &self.tabs[index])
     }
 
     /// Marks `tab_id` unread if it is not currently active.
     pub fn mark_activity(&mut self, tab_id: &str) {
-        if self.active_tab_id.as_deref() == Some(tab_id) {
+        if self.active_tab().is_some_and(|tab| tab.tab_id == tab_id) {
             return;
         }
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {

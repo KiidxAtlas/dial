@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 import { answerConfirmation } from '../dev/confirmation-fixture.mjs';
 
-async function roleFixture(t) {
-  const server = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  t.after(() => server.close());
-  return server;
+function roleSnapshot(root, scope) {
+  return { workspace: { root }, connection: { state: 'live', model: 'test', engineVersion: null }, sessions: [], ...scope };
 }
 
 function fakeIpc(t, invoke) {
@@ -17,7 +15,7 @@ function fakeIpc(t, invoke) {
 
 // Exercise Desktop's role catalogs through fake IPC, with no provider probes or downloads.
 test('Roles reads embedding and decision choices from the completed shared provider scan', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { loadRoleModels } = await server.ssrLoadModule('/src/roles.ts');
   const talker = { provider: 'local', model_id: 'chat', label: 'Chat', thinking_levels: [], sources: ['listing'] };
   const vectors = { provider: 'local', provider_label: 'Local', model_id: 'vectors', label: 'Vectors', base_url: 'http://localhost:1234/v1' };
@@ -69,7 +67,7 @@ test('Roles reads embedding and decision choices from the completed shared provi
 });
 
 test('one versioned inventory projects independent role states, including blocked routes', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { loadRoleModels, assignListedRole } = await server.ssrLoadModule('/src/roles.ts');
   const { roleSelectable } = await server.ssrLoadModule('/src/roleInventory.ts');
   const root = '/fixture/project';
@@ -99,7 +97,7 @@ test('one versioned inventory projects independent role states, including blocke
 });
 
 test('role pickers offer only compatible models reachable on configured providers or downloaded', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { roleOffered } = await server.ssrLoadModule('/src/roleInventory.ts');
   const unverified = { state: 'unverified' };
   const row = (overrides) => ({ provider: 'p', model_id: 'm', label: 'M', sources: ['listing'], kind: 'unknown', ...overrides });
@@ -125,7 +123,7 @@ test('role pickers offer only compatible models reachable on configured provider
 });
 
 test('Verify confirms the exact route and never assigns; a later opt-in selection is separate', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { assignListedRole } = await server.ssrLoadModule('/src/roles.ts');
   const { verifyModelRole, withReadiness } = await server.ssrLoadModule('/src/roleInventory.ts');
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
@@ -135,7 +133,7 @@ test('Verify confirms the exact route and never assigns; a later opt-in selectio
   const sibling = { ...row, provider: 'other' };
   t.after(() => { snapshot.value = null; });
   for (const accept of [false, true]) await t.test(accept ? 'accept' : 'cancel', async s => {
-    snapshot.value = { workspace: { root }, ...scope, connection: { state: 'live' } };
+    snapshot.value = roleSnapshot(root, scope);
     const calls = [];
     const readiness = { state: 'ready', evidence: 'probe', capabilities: { dimension: 768 } };
     await answerConfirmation(s, server, prompt => { calls.push(['confirm', prompt]); return accept; });
@@ -161,7 +159,7 @@ test('Verify confirms the exact route and never assigns; a later opt-in selectio
 });
 
 test('selecting a served embedding sends only its identity and scopes reload to the original session', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { assignListedRole } = await server.ssrLoadModule('/src/roles.ts');
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const root = '/fixture/project';
@@ -171,12 +169,12 @@ test('selecting a served embedding sends only its identity and scopes reload to 
   t.after(() => { snapshot.value = null; });
   for (const [name, fail] of [['session switched after save', false], ['stale catalog', true], ['older engine', true]]) await t.test(name, async s => {
     const calls = [];
-    snapshot.value = { workspace: { root }, ...scope };
+    snapshot.value = roleSnapshot(root, scope);
     fakeIpc(s, async (method, args) => {
       calls.push([method, args]);
       if (name === 'stale catalog') throw new Error('Not a selectable role model');
       if (name === 'older engine') throw new Error('unknown RPC method set_role_model');
-      if (method === 'engine_call') snapshot.value = { workspace: { root }, sessionId: 'another', engineId: 18 };
+      if (method === 'engine_call') snapshot.value = { ...snapshot.value, sessionId: 'another', engineId: 18 };
       if (method === 'apply_saved_settings' && args.expectSession.engineId !== snapshot.value.engineId) throw new Error('The active session changed');
     });
     assert.equal(await assignListedRole('embedding', row, root), !fail);
@@ -190,7 +188,7 @@ test('selecting a served embedding sends only its identity and scopes reload to 
 });
 
 test('Unassigned clears the effective scope only and reloads the originating session', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { unassignRole } = await server.ssrLoadModule('/src/roles.ts');
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const root = '/fixture/project';
@@ -207,7 +205,7 @@ test('Unassigned clears the effective scope only and reloads the originating ses
     ['cancelled clear on an older engine', undefined, false, false, false],
   ]) await t.test(name, async s => {
     const calls = [];
-    snapshot.value = { workspace: { root }, ...session };
+    snapshot.value = roleSnapshot(root, session);
     await answerConfirmation(s, server, () => { calls.push(['confirm']); return accept; });
     fakeIpc(s, async (command, args) => {
       assert.equal(args.workspaceRoot, root);
@@ -235,7 +233,7 @@ test('Unassigned clears the effective scope only and reloads the originating ses
 });
 
 test('older decision listings mark the configured chat fallback without adopting special services', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { listDecisionModels } = await server.ssrLoadModule('/src/roles.ts');
   const root = '/fixture/project';
   const chat = { provider: 'local', model_id: 'chat', label: 'Chat', thinking_levels: [], sources: ['listing'], current: false };
@@ -275,7 +273,7 @@ test('older decision listings mark the configured chat fallback without adopting
 });
 
 test('decision assignment sends a thinking level only for a chat model', async t => {
-  const server = await roleFixture(t);
+  const server = await bridgeServer(t);
   const { assignDecisionModel } = await server.ssrLoadModule('/src/roles.ts');
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const root = '/fixture/project';
@@ -286,7 +284,7 @@ test('decision assignment sends a thinking level only for a chat model', async t
     ['local', 'chat', false, true, 'low'],
   ]) await t.test(`${provider}, enabled=${enabled}`, async s => {
     const calls = [];
-    snapshot.value = { workspace: { root }, ...scope };
+    snapshot.value = roleSnapshot(root, scope);
     fakeIpc(s, async (command, args) => {
       calls.push([command, args]);
       if (command === 'apply_saved_settings') { snapshot.value = null; return true; }

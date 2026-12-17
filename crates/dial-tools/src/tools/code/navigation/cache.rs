@@ -114,6 +114,9 @@ impl Source {
     pub(super) fn lines(&self) -> usize {
         self.starts.len()
     }
+    pub(super) fn syntax_indexed(&self) -> bool {
+        self.syntax_indexed
+    }
     fn slice<'a>(text: &'a str, starts: &[usize], start: usize, end: usize) -> &'a str {
         let begin = starts[start - 1];
         let end = starts.get(end).map_or(text.len(), |next| next - 1);
@@ -183,6 +186,31 @@ impl Cache {
         }
         true
     }
+    /// Refresh recency/sweep in place when an existing entry matches `identity` and `revision`.
+    /// Removes and returns `None` when the entry is stale.
+    fn touch_matching(
+        &mut self,
+        key: &Key,
+        identity: &Identity,
+        revision: [u8; 32],
+    ) -> Option<Arc<Source>> {
+        let matched = self
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.identity == *identity && entry.revision == revision);
+        if !matched {
+            self.remove(key);
+            return None;
+        }
+        let entry = self.entries.get_mut(key)?;
+        self.order.remove(&entry.stamp);
+        entry.stamp = self.next_stamp;
+        entry.sweep = self.sweep;
+        self.next_stamp += 1;
+        let source = Arc::clone(&entry.source);
+        self.order.insert(entry.stamp, key.clone());
+        Some(source)
+    }
     fn keys_where(&self, mut keep: impl FnMut(&Key, &Entry) -> bool) -> Vec<Key> {
         self.entries
             .iter()
@@ -218,38 +246,59 @@ pub(super) fn prune(root: &Path) {
         }
     }
 }
-pub(super) fn evidence(
+/// Load a verified cached `Source` or build and cache its token index (without syntax
+/// declarations yet). Call [`with_declarations`] only when a file actually matches the query.
+pub(super) fn load_or_index(
     root: &Path,
     path: &Path,
     relative: &str,
     identity: &Identity,
     revision: [u8; 32],
     text: &str,
-    accepts: impl FnOnce(&Source) -> bool,
-) -> Option<Arc<Source>> {
+) -> Arc<Source> {
     let key: Key = (root.to_path_buf(), path.to_path_buf());
-    let cached = CACHE.lock().ok().and_then(|mut cache| {
-        let entry = cache.remove(&key)?;
-        if entry.identity != *identity || entry.revision != revision {
-            return None;
-        }
-        let source = Arc::clone(&entry.source);
-        cache.insert(key.clone(), entry);
-        Some(source)
-    });
-    let was_cached = cached.is_some();
-    let mut source = cached.unwrap_or_else(|| Arc::new(Source::new(relative, text)));
-    let accepted = accepts(&source);
-    if was_cached && (!accepted || source.syntax_indexed) {
-        return accepted.then_some(source);
+    if let Some(source) = CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.touch_matching(&key, identity, revision))
+    {
+        return source;
     }
-    // Retain query-independent token indexes even for nonmatches, so the next query
-    // can reuse them. Only matching files need syntax; never cache a negative verdict.
-    if accepted {
-        let source = Arc::make_mut(&mut source);
-        source.declarations = declarations(path, text);
-        source.syntax_indexed = true;
+    let source = Arc::new(Source::new(relative, text));
+    store(root, path, key, identity, revision, Arc::clone(&source));
+    source
+}
+
+/// Populate and cache tree-sitter declarations for a matching `Source` when not yet indexed.
+pub(super) fn with_declarations(
+    root: &Path,
+    path: &Path,
+    identity: &Identity,
+    revision: [u8; 32],
+    text: &str,
+    mut source: Arc<Source>,
+) -> Arc<Source> {
+    if source.syntax_indexed {
+        return source;
     }
+    {
+        let mutable = Arc::make_mut(&mut source);
+        mutable.declarations = declarations(path, text);
+        mutable.syntax_indexed = true;
+    }
+    let key: Key = (root.to_path_buf(), path.to_path_buf());
+    store(root, path, key, identity, revision, Arc::clone(&source));
+    source
+}
+
+fn store(
+    root: &Path,
+    path: &Path,
+    key: Key,
+    identity: &Identity,
+    revision: [u8; 32],
+    source: Arc<Source>,
+) {
     let bytes = source.decoded_bytes() + 256 + root.as_os_str().len() + path.as_os_str().len();
     if bytes <= MAX_CACHE_BYTES
         && let Ok(mut cache) = CACHE.lock()
@@ -262,7 +311,7 @@ pub(super) fn evidence(
                 Entry {
                     identity: identity.clone(),
                     revision,
-                    source: Arc::clone(&source),
+                    source,
                     bytes,
                     stamp: 0,
                     sweep: 0,
@@ -270,7 +319,24 @@ pub(super) fn evidence(
             );
         }
     }
-    accepted.then_some(source)
+}
+
+pub(super) fn evidence(
+    root: &Path,
+    path: &Path,
+    relative: &str,
+    identity: &Identity,
+    revision: [u8; 32],
+    text: &str,
+    accepts: impl FnOnce(&Source) -> bool,
+) -> Option<Arc<Source>> {
+    let source = load_or_index(root, path, relative, identity, revision, text);
+    if !accepts(&source) {
+        return None;
+    }
+    Some(with_declarations(
+        root, path, identity, revision, text, source,
+    ))
 }
 
 #[cfg(test)]

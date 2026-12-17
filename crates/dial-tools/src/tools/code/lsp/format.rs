@@ -25,10 +25,7 @@ const MAX_HOVER: usize = 4000;
 
 /// Cut `text` to at most `limit` characters, marking the cut.
 pub fn clip(text: &str, limit: usize) -> String {
-    match text.char_indices().nth(limit) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
+    dial_core::text::truncate_chars(text, limit)
 }
 
 /// Lazily read source lines of workspace files, for line text and column conversion.

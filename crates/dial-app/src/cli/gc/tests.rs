@@ -28,7 +28,6 @@ fn set_age(path: &Path, age: Duration) {
 #[test]
 fn manifest_only_reference_keeps_parent_representations_and_reports_missing() {
     use crate::storage::artifact::ArtifactStore;
-    use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir().unwrap();
     let l = layout(dir.path());
     let root = l.state_dir.join(ARTIFACTS_DIR);
@@ -40,7 +39,7 @@ fn manifest_only_reference_keeps_parent_representations_and_reports_missing() {
             "source":"file:///not-fetched", "location":{"kind":"whole"},
             "method":"read", "producer":"gc-test", "kind":"observation",
             "summary":"retained", "representation":{"media_type":"text/plain",
-            "sha256":format!("{:x}", Sha256::digest(bytes))}, "limitations":[],
+            "sha256":dial_core::sha256_hex(bytes)}, "limitations":[],
             "context":{"parents":parents}
         }))
         .unwrap();

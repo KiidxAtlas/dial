@@ -119,7 +119,11 @@ impl LiveTasks {
                 fields.remove("waiting_for_outputs");
             }
             data["phase"] = json!("starting");
-            data["started_ms"] = json!(epoch_ms());
+            let now = epoch_ms();
+            if let Some(queued) = data["started_ms"].as_u64() {
+                data["input_wait_ms"] = json!(now.saturating_sub(queued));
+            }
+            data["started_ms"] = json!(now);
             body.settle(String::new(), Some(data), crate::runtime::Phase::Running);
             let work = Box::new(move |slot: &mut slot::SlotState| {
                 let _lease = lease;

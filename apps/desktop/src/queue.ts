@@ -1,9 +1,9 @@
 // Per-session follow-up prompt queue: prepare next prompts while a turn runs without interrupting it.
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
 import { engine, showToast, snapshot } from './bridge';
-import { draftFor, draftRecord } from './drafts';
+import { draftFor, transferDraft, type Draft } from './drafts';
 import { draftReady, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
-import { DRAFTS, QUEUES, localKeys, readLocal, writeLocal } from './localPrompts';
+import { QUEUES, localKeys, readLocal, writeLocal } from './localPrompts';
 import { canRetry } from "./sessionActions";
 import type { Attachment, OpenSnapshot } from "./types";
 import { focusComposer } from "./ui";
@@ -28,11 +28,14 @@ export interface SessionQueue {
   loading: boolean;
   saving: boolean;
   recovered: boolean;
+  /** In-flight abort only; never saved with the journal's queued prompts. */
+  stopping?: Promise<boolean>;
 }
 
 const queues = new Map<string, SessionQueue>();
 const queuedKeys = reactive(new Set<string>());
 let queuedIndex: Promise<void> | undefined;
+export const queueIndexReady = ref(false);
 
 // The persisted queue belongs to the journal; permission to auto-dispatch belongs to its worker.
 const queueWorkers = new WeakMap<SessionQueue, OpenSnapshot['engineId']>();
@@ -41,6 +44,7 @@ export function hasQueuedFollowUp(root: string, id: string): boolean {
   const key = JSON.stringify([root, id]);
   queuedIndex ??= localKeys(QUEUES).then(keys => {
     for (const k of keys) if (typeof k === 'string') queuedKeys.add(k);
+    queueIndexReady.value = true;
   }).catch(() => { /* In-memory queues remain visible even without storage. */ });
   const saved = queuedKeys.has(key);
   const queue = queues.get(key);
@@ -124,7 +128,7 @@ export function queueFor(snap: Pick<OpenSnapshot, "workspace" | "sessionId">): S
 }
 
 /** Add a follow-up prompt to this session's queue; returns whether anything was queued. */
-export async function enqueuePrompt(snap: OpenSnapshot, text: string, attachments: Attachment[]): Promise<boolean> {
+export async function enqueuePrompt(snap: OpenSnapshot, text: string, attachments: Attachment[], source?: Draft): Promise<boolean> {
   if (!snap.sessionId || !snap.turnRunning || snap.connection.state !== "live" || !sameSessionWorker(snapshot.value, snap)) return false;
   const trimmed = text.trim();
   if (!trimmed && !attachments.length) return false;
@@ -137,7 +141,9 @@ export async function enqueuePrompt(snap: OpenSnapshot, text: string, attachment
     observedRunning = snap.turnRunning;
   }
   const started = turnEpoch;
-  const saved = await changeItems(key, queue, [...queue.items, { id: ++nextId, text: trimmed, attachments: [...attachments] }]);
+  const items = [...queue.items, { id: ++nextId, text: trimmed, attachments: [...attachments] }];
+  const saveQueue = (extra?: Record<string, unknown>) => changeItems(key, queue, items, extra);
+  const saved = source ? await transferDraft(key, source, source, saveQueue) : await saveQueue();
   if (!saved) return false;
   if (observedKey !== key || observedWorker !== snap.engineId) {
     queue.paused = true;
@@ -194,7 +200,7 @@ export async function editQueued(snap: OpenSnapshot, id: number): Promise<boolea
   const remaining = queue.items.filter((entry) => entry.id !== id);
   draft.sending = true;
   try {
-    const saved = await changeItems(key, queue, remaining, { [DRAFTS]: draftRecord(item.text, item.attachments) });
+    const saved = await transferDraft(key, draft, item, extra => changeItems(key, queue, remaining, extra));
     if (!saved) return false;
     // Preserve input added by another control while the local transaction finished.
     restoreInput(draft, item);
@@ -250,7 +256,12 @@ export function stopTurn(snap: OpenSnapshot): Promise<boolean> {
   queue.paused = true;
   queue.pausedBySwitch = false;
   queue.pendingDispatch = false;
-  return engine.abort(snap);
+  if (queue.stopping) return queue.stopping;
+  const request = engine.abort(snap).finally(() => {
+    if (queue.stopping === request) queue.stopping = undefined;
+  });
+  queue.stopping = request;
+  return request;
 }
 
 /** Observe snapshots so a finished turn advances the queue (or pauses on error/abort). */
@@ -275,6 +286,7 @@ export function syncQueue(snap: OpenSnapshot) {
   if (queue) {
     const changedWorker = queueWorkers.has(queue) && queueWorkers.get(queue) !== snap.engineId;
     queueWorkers.set(queue, snap.engineId);
+    if (changedWorker || !snap.turnRunning) queue.stopping = undefined;
     if (changedWorker && (queue.items.length || queue.saving)) {
       queue.paused = true;
       queue.pausedBySwitch = false;

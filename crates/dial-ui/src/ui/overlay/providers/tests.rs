@@ -494,7 +494,7 @@ fn pending_chatgpt_login_can_be_cancelled_explicitly() {
     send(&mut o, &rig, key(KeyCode::Down));
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::ChatGptCancel
+        OverlayEvent::Auth { id, action: AuthAction::Cancel } if id == "chatgpt"
     ));
     o.set_chatgpt_pending(false);
     send(&mut o, &rig, key(KeyCode::Enter));
@@ -561,7 +561,7 @@ fn chatgpt_actions_use_account_login_and_never_the_api_key_editor() {
     send(&mut o, &rig, key(KeyCode::Down));
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::ChatGptLogin { client_id: None }
+        OverlayEvent::Auth { id, action: AuthAction::Login { client_id: None } } if id == "chatgpt"
     ));
     o.set_chatgpt_accounts(
         (0..8)
@@ -582,9 +582,19 @@ fn chatgpt_actions_use_account_login_and_never_the_api_key_editor() {
         shown.contains("person7@example.com"),
         "selection stays visible in a short account menu: {shown}"
     );
-    assert!(
-        matches!(send(&mut o,&rig,key(KeyCode::Enter)),OverlayEvent::ChatGptSignOut { client_id } if client_id=="oaiapp_7")
-    );
+    assert!(matches!(
+        send(&mut o, &rig, key(KeyCode::Enter)),
+        OverlayEvent::Auth { id, action: AuthAction::RemoveAccount(key) } if id == "chatgpt" && key == "oaiapp_7"
+    ));
+    send(&mut o, &rig, key(KeyCode::Enter));
+    pick(&mut o, "Sign in again: person7@example.com");
+    let event = send(&mut o, &rig, key(KeyCode::Enter));
+    assert_eq!(format!("{event:?}"), "AuthLogin");
+    assert!(matches!(
+        event,
+        OverlayEvent::Auth { id, action: AuthAction::Login { client_id: Some(client_id) } }
+            if id == "chatgpt" && client_id == "oaiapp_7"
+    ));
 }
 
 fn draw(o: &mut ProviderOverlay, rig: &Rig, w: u16, h: u16) -> String {
@@ -751,8 +761,10 @@ fn openrouter_login_is_offered_only_for_its_canonical_endpoint() {
     assert!(draw(&mut o, &rig, 100, 24).contains("Sign in with OpenRouter"));
     pick(&mut o, "Sign in with OpenRouter");
     let event = send(&mut o, &rig, key(KeyCode::Enter));
-    assert!(matches!(event, OverlayEvent::OpenRouterLogin));
-    assert_eq!(format!("{event:?}"), "OpenRouterLogin");
+    assert!(
+        matches!(&event, OverlayEvent::Auth { id, action: AuthAction::Login { client_id: None } } if id == "openrouter")
+    );
+    assert_eq!(format!("{event:?}"), "AuthLogin");
 
     let mut configured = configured();
     configured.insert(
@@ -803,11 +815,24 @@ fn anthropic_subscription_sign_in_starts_browser_oauth() {
     pick(&mut o, "Sign in with Claude subscription");
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::AnthropicLogin
+        OverlayEvent::Auth { id, action: AuthAction::Login { client_id: None } } if id == "anthropic"
     ));
     o.set_anthropic_signed_in(true);
     send(&mut o, &rig, key(KeyCode::Enter));
     assert!(draw(&mut o, &rig, 120, 24).contains("Sign out of Claude subscription"));
+    pick(&mut o, "Sign out of Claude subscription");
+    assert!(matches!(
+        send(&mut o, &rig, key(KeyCode::Enter)),
+        OverlayEvent::None
+    ));
+    assert!(matches!(
+        o.mode,
+        Mode::Confirm(_, Removal::AnthropicSignOut)
+    ));
+    assert!(matches!(
+        send(&mut o, &rig, key(KeyCode::Enter)),
+        OverlayEvent::Auth { id, action: AuthAction::SignOut } if id == "anthropic"
+    ));
 }
 
 #[test]
@@ -1435,7 +1460,7 @@ fn oauth_signout_uses_grant_presence_not_selected_api_status() {
                 !menu
                     .items
                     .iter()
-                    .any(|(action, _)| matches!(action, ProviderAction::OAuthSignOut(_)))
+                    .any(|(action, _)| matches!(action, ProviderAction::Auth(AuthAction::SignOut)))
             );
             overlay.set_oauth_accounts(BTreeMap::from([(
                 flow.id.to_owned(),
@@ -1453,14 +1478,14 @@ fn oauth_signout_uses_grant_presence_not_selected_api_status() {
             let index = menu
                 .items
                 .iter()
-                .position(|(action, _)| matches!(action, ProviderAction::OAuthSignOut(_)))
+                .position(|(action, _)| matches!(action, ProviderAction::Auth(AuthAction::SignOut)))
                 .unwrap();
             let Mode::Menu(menu) = &mut overlay.mode else {
                 panic!()
             };
             menu.cursor = index;
             assert!(
-                matches!(send(&mut overlay, &rig, key(KeyCode::Enter)), OverlayEvent::OAuthSignOut { id } if id == flow.id)
+                matches!(send(&mut overlay, &rig, key(KeyCode::Enter)), OverlayEvent::Auth { id, action: AuthAction::SignOut } if id == flow.id)
             );
         }
     }
@@ -1527,7 +1552,7 @@ fn oauth_accounts_submenu_selects_and_removes_one_account() {
     )]));
 
     overlay.open_menu();
-    let index = oauth_menu_index(&overlay, |a| matches!(a, ProviderAction::OAuthAccounts(_)));
+    let index = oauth_menu_index(&overlay, |a| matches!(a, ProviderAction::OAuthAccounts));
     oauth_choose(&mut overlay, index);
     assert!(matches!(
         send(&mut overlay, &rig, key(KeyCode::Enter)),
@@ -1542,26 +1567,26 @@ fn oauth_accounts_submenu_selects_and_removes_one_account() {
 
     let index = oauth_menu_index(
         &overlay,
-        |a| matches!(a, ProviderAction::OAuthSelectAccount(_, key) if key == "b"),
+        |a| matches!(a, ProviderAction::Auth(AuthAction::SelectAccount(key)) if key == "b"),
     );
     oauth_choose(&mut overlay, index);
     assert!(matches!(
         send(&mut overlay, &rig, key(KeyCode::Enter)),
-        OverlayEvent::OAuthSelectAccount { id, key } if id == flow.id && key == "b"
+        OverlayEvent::Auth { id, action: AuthAction::SelectAccount(key) } if id == flow.id && key == "b"
     ));
 
     overlay.open_menu();
-    let index = oauth_menu_index(&overlay, |a| matches!(a, ProviderAction::OAuthAccounts(_)));
+    let index = oauth_menu_index(&overlay, |a| matches!(a, ProviderAction::OAuthAccounts));
     oauth_choose(&mut overlay, index);
     send(&mut overlay, &rig, key(KeyCode::Enter));
     let index = oauth_menu_index(
         &overlay,
-        |a| matches!(a, ProviderAction::OAuthRemoveAccount(_, key) if key == "a"),
+        |a| matches!(a, ProviderAction::Auth(AuthAction::RemoveAccount(key)) if key == "a"),
     );
     oauth_choose(&mut overlay, index);
     assert!(matches!(
         send(&mut overlay, &rig, key(KeyCode::Enter)),
-        OverlayEvent::OAuthRemoveAccount { id, key } if id == flow.id && key == "a"
+        OverlayEvent::Auth { id, action: AuthAction::RemoveAccount(key) } if id == flow.id && key == "a"
     ));
 }
 

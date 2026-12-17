@@ -562,24 +562,24 @@ pub fn discover(
                         }
                     }
                     updates.insert(probe_cache_key(probe), models.clone());
-                } else if status.state == "unavailable" {
+                } else if status.state != "disabled" {
                     let saved = cache.get(&probe_cache_key(probe)).map(Vec::as_slice);
-                    if let Some(subscription_models) =
-                        anthropic_subscription_catalog(probe, &mut status, saved)
+                    if status.state == "unavailable"
+                        && let Some(subscription_models) =
+                            anthropic_subscription_catalog(probe, &mut status, saved)
                     {
                         models = subscription_models;
-                    } else if status.state != "disabled"
-                        && let Some(stale) = cache.get(&probe_cache_key(probe))
-                    {
+                    } else if let Some(stale) = saved {
+                        let protocol = probe
+                            .spec
+                            .protocol
+                            .unwrap_or_else(|| ApiProtocol::builtin(&probe.id));
                         models = stale
                             .iter()
                             .filter(|entry| {
                                 entry.selection.protocol.unwrap_or_else(|| {
                                     ApiProtocol::builtin(&entry.selection.provider)
-                                }) == probe
-                                    .spec
-                                    .protocol
-                                    .unwrap_or_else(|| ApiProtocol::builtin(&probe.id))
+                                }) == protocol
                             })
                             .take(MAX_MODELS)
                             .cloned()
@@ -599,38 +599,6 @@ pub fn discover(
                                 .push_str("; showing cached metadata as unverified");
                             status.models = models.len();
                         }
-                    }
-                } else if status.state != "disabled"
-                    && let Some(stale) = cache.get(&probe_cache_key(probe))
-                {
-                    models =
-                        stale
-                            .iter()
-                            .filter(|entry| {
-                                entry.selection.protocol.unwrap_or_else(|| {
-                                    ApiProtocol::builtin(&entry.selection.provider)
-                                }) == probe
-                                    .spec
-                                    .protocol
-                                    .unwrap_or_else(|| ApiProtocol::builtin(&probe.id))
-                            })
-                            .take(MAX_MODELS)
-                            .cloned()
-                            .map(|mut entry| {
-                                entry.available = false;
-                                entry.source = format!("{} (cached, unverified)", probe.spec.label);
-                                entry.selection.provider = probe.id.clone();
-                                entry.selection.api_key_env = probe.spec.api_key_env.clone();
-                                entry.selection.allow_insecure = probe.spec.allow_insecure;
-                                entry.selection.headers = probe.spec.headers.clone();
-                                entry
-                            })
-                            .collect();
-                    if !models.is_empty() {
-                        status
-                            .detail
-                            .push_str("; showing cached metadata as unverified");
-                        status.models = models.len();
                     }
                 }
                 if status.detail.starts_with(UNREACHABLE_DETAIL) {

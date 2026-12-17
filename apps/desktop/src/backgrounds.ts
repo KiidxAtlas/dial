@@ -122,11 +122,11 @@ export function motionAllowed() {
 
 /**
  * Paint `p` onto `canvas` at its displayed size, as at `time`. Moving backgrounds render at one
- * pixel per point (they are soft, and repainted every frame); still ones at full sharpness. A
+ * pixel per point unless fine detail needs display density; still ones at full sharpness. A
  * reactive background without a signal shows a sample one (thumbnails).
  */
 export function paintCanvas(canvas: HTMLCanvasElement, p: Preset, time = STILL_TIME, signal?: Signal) {
-  const scale = p.moving ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  const scale = p.moving && !p.highDpi ? 1 : Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.round(canvas.clientWidth * scale);
   const h = Math.round(canvas.clientHeight * scale);
   if (!w || !h) return;

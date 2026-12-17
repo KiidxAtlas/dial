@@ -4,6 +4,8 @@
 //! checkout` or a build) into a single callback so the Files, Changes, and Diff panels refresh
 //! automatically when files change outside Dial.
 
+use crate::files::WorkspaceIndex;
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -60,6 +62,7 @@ impl ActiveWatch {
 pub struct WorkspaceWatcher {
     on_change: Callback,
     active: Mutex<Option<ActiveWatch>>,
+    pub(crate) index: Arc<WorkspaceIndex>,
 }
 
 impl WorkspaceWatcher {
@@ -67,6 +70,7 @@ impl WorkspaceWatcher {
         Self {
             on_change: Arc::new(on_change),
             active: Mutex::new(None),
+            index: Arc::default(),
         }
     }
 
@@ -87,7 +91,13 @@ impl WorkspaceWatcher {
         if let Some(prev) = slot.take() {
             prev.shutdown();
         }
-        match start_watch(&canonical, emit_root, Arc::clone(&self.on_change)) {
+        self.index.invalidate(true);
+        match start_watch(
+            &canonical,
+            emit_root,
+            Arc::clone(&self.on_change),
+            self.index.clone(),
+        ) {
             Ok(active) => *slot = Some(active),
             Err(error) => {
                 eprintln!(
@@ -117,12 +127,19 @@ fn start_watch(
     canonical: &Path,
     emit_root: String,
     on_change: Callback,
+    index: Arc<WorkspaceIndex>,
 ) -> Result<ActiveWatch, String> {
     let (tx, rx) = mpsc::channel::<Signal>();
     let root_filter = canonical.to_path_buf();
     let tx_events = tx.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
-        let Ok(event) = result else { return };
+        let Ok(event) = result else {
+            index.invalidate(true);
+            return;
+        };
+        if event.need_rescan() {
+            index.invalidate(true);
+        }
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
@@ -132,6 +149,7 @@ fn start_watch(
                 .iter()
                 .any(|path| !should_ignore_path(&root_filter, path));
         if relevant {
+            invalidate_discovery(&index, &root_filter, &event);
             let _ = tx_events.send(Signal::Changed);
         }
     })
@@ -153,6 +171,48 @@ fn start_watch(
         signal: tx,
         thread: Some(thread),
     })
+}
+
+// Ordinary writes don't change candidate names or repository boundaries. Keep index
+// invalidation independent of the debounced UI notification so typing sees renames promptly.
+fn invalidate_discovery(index: &WorkspaceIndex, root: &Path, event: &Event) {
+    if event.paths.is_empty() {
+        index.invalidate(true);
+        return;
+    }
+    for path in &event.paths {
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+        {
+            index.invalidate(true);
+            return;
+        }
+        if rel
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+        {
+            if matches!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some("index" | "exclude" | "config" | "HEAD")
+            ) {
+                index.invalidate(false);
+            }
+            continue;
+        }
+        match event.kind {
+            EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+                if path.ends_with(".gitignore") {
+                    index.invalidate(false);
+                }
+            }
+            EventKind::Create(CreateKind::File) | EventKind::Remove(RemoveKind::File) => {
+                index.invalidate(false)
+            }
+            _ => index.invalidate(true),
+        }
+    }
 }
 
 fn debounce_loop(rx: mpsc::Receiver<Signal>, root: String, on_change: Callback) {
@@ -231,7 +291,16 @@ pub(crate) fn should_ignore_path(root: &Path, path: &Path) -> bool {
     if parts[0] == ".git" {
         return !matches!(
             parts.get(1).copied(),
-            Some("HEAD" | "index" | "refs" | "packed-refs" | "MERGE_HEAD" | "REBASE_HEAD")
+            None | Some(
+                "HEAD"
+                    | "index"
+                    | "refs"
+                    | "packed-refs"
+                    | "MERGE_HEAD"
+                    | "REBASE_HEAD"
+                    | "config"
+                    | "info"
+            )
         );
     }
     parts.iter().any(|part| IGNORED_DIRS.contains(part))

@@ -2,7 +2,7 @@
 // Pick one value from a long list (models, themes, providers) by clicking or by filtering.
 // `custom` also accepts a value that is not listed, typed into the filter.
 // `collapsible` folds each group under a heading that opens it; a search shows every match.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import Icon from "../Icon.vue";
 
 export interface ComboOption {
@@ -28,6 +28,8 @@ const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const open = ref(false);
 const query = ref("");
 const active = ref(0);
+const listId = useId();
+const face = ref<HTMLButtonElement | null>(null);
 const root = ref<HTMLElement | null>(null);
 const input = ref<HTMLInputElement | null>(null);
 const list = ref<HTMLElement | null>(null);
@@ -100,14 +102,19 @@ watch(open, async (now) => {
 });
 watch(query, () => (active.value = 0));
 
-function pick(o: ComboOption) {
+function close() {
   open.value = false;
+  face.value?.focus({ preventScroll: true });
+}
+function pick(o: ComboOption) {
+  close();
   if (o.value !== props.modelValue) emit("update:modelValue", o.value);
 }
 function scrollActive() {
   nextTick(() => list.value?.querySelector<HTMLElement>(".opt.active")?.scrollIntoView({ block: "nearest" }));
 }
 function key(event: KeyboardEvent) {
+  if (event.isComposing) return;
   const n = visible.value.length;
   if (event.key === "ArrowDown" && n) {
     active.value = (active.value + 1) % n;
@@ -118,8 +125,6 @@ function key(event: KeyboardEvent) {
   } else if (event.key === "Enter") {
     const o = visible.value[active.value];
     if (o) pick(o);
-  } else if (event.key === "Escape") {
-    open.value = false;
   } else return;
   event.preventDefault();
   event.stopPropagation();
@@ -135,6 +140,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 <template>
   <div ref="root" class="combo">
     <button
+      ref="face" type="button"
       class="s-select face"
       :class="{ empty: modelValue === '' }"
       :aria-label="label"
@@ -146,12 +152,15 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
     >
       <span class="truncate">{{ shown || placeholder || "Choose…" }}</span>
     </button>
-    <div v-if="open" class="pop" @keydown="key">
+    <div v-if="open" class="pop" @keydown.esc.stop.prevent="close">
       <label class="find">
         <Icon name="search" :size="13" />
-        <input ref="input" v-model="query" :placeholder="custom ? 'Search, or type a value' : 'Search'" spellcheck="false" />
+        <input ref="input" v-model="query" role="combobox" :aria-label="label" aria-expanded="true"
+          :aria-controls="listId" aria-autocomplete="list" @keydown="key"
+          :aria-activedescendant="visible[active] ? `${listId}-${active}` : undefined"
+          :placeholder="custom ? 'Search, or type a value' : 'Search'" spellcheck="false" />
       </label>
-      <div ref="list" class="list" role="listbox" :aria-label="label">
+      <div :id="listId" ref="list" class="list" role="listbox" :aria-label="label">
         <template v-for="r in rows" :key="`${r.o.group ?? ''}:${r.o.value}`">
           <button
             v-if="r.heading && folds(r.o.group)"
@@ -168,6 +177,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
           <button
             v-if="r.index >= 0"
             class="opt"
+            type="button" :id="`${listId}-${r.index}`" @focus="active = r.index"
             role="option"
             :aria-selected="r.o.value === modelValue"
             :class="{ active: r.index === active, custom: r.o.group === '\u0000custom' }"

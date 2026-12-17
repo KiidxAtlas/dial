@@ -2,6 +2,8 @@
 
 Use **Identities** in the Desktop sidebar to create a reusable set of instructions and reference resources. Click an Identity row to turn it on for the current chat. Click it again to turn it off and return to **Default Dial**. Click the pencil to edit its `AGENTS.md`, files, site links, or documentation without changing which Identity is active. You can also switch Identities with the picker beside the prompt. Desktop remembers the choice across reopening and restarts. New chats start with **Default Dial** unless you start them in a [folder with a default Identity](sessions.md#the-sidebar).
 
+Dial asks before removing a document, file, link or action in this editor. When an Identity refreshes, unsaved edits to document fields and file notes stay in place for items that still exist.
+
 In the pencil editor, **Identity title** is the label shown in Dial. Set **Identity name** separately if you want a shorter name to type after `@` or say after “Hey.” Leave the name blank to use the title. Press Enter or leave a field to save. Editing either field does not change which Identity is selected.
 
 In the main Companion chat, click the pencil on the active Identity’s badge to open the same editor.
@@ -14,7 +16,9 @@ Names are matched without regard to case. Without braces, the longest matching n
 
 **Agents locked** is on by default so only you can change Identities or which one a chat uses. The setting is shared by all projects and survives a restart. Click it to unlock or lock agent changes again. This never prevents you from managing Identities yourself. When locked, approving an agent tool call does not unlock anything: Desktop refuses the mutation and tells the agent why.
 
-With a compatible engine and the lock off, an agent can use the Desktop host tools to create or duplicate Identities, edit metadata or `AGENTS.md`, and add, update or remove reference files, links and docs. Agent files are supplied inline; the agent tool cannot open arbitrary paths through Desktop. Adding a link stores its URL and metadata; you can fetch the page in the editor. Agent tools use Dial’s normal approval flow. `identity_delete` is separate from the management tool and is for an explicit request to delete a specific Identity. Desktop asks you to confirm the named Identity before removing it, even if your engine approval settings would allow the tool automatically. An agent cannot edit or delete an Identity selected in another chat; it can duplicate it instead.
+With a compatible engine and the lock off, an agent can use the Desktop host tools to create or duplicate Identities, edit metadata or `AGENTS.md`, and add, update or remove reference files, links and docs. Agent files are supplied inline; the agent tool cannot open arbitrary paths through Desktop. Adding a link stores its URL and metadata; you can fetch the page in the editor. Agent tools use Dial’s normal approval flow. Edits affect every chat using the Identity without changing which Identity each chat has selected.
+
+`identity_delete` is separate from the management tool and is for an explicit request to delete a specific Identity. Desktop asks you to confirm the named Identity before removing it, even if your engine approval settings would allow the tool automatically. Deleting an Identity returns every chat that selected it to the default, including chats in other projects. Other selections stay unchanged.
 
 The deletion confirmation appears inside Dial. Cancel or press Escape to keep the Identity and its resources.
 

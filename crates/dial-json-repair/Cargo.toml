@@ -1,0 +1,17 @@
+[package]
+name = "dial-json-repair"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Lenient JSON parsing for language-model tool-call arguments: raw control characters, invalid escapes, single quotes, unquoted keys, trailing commas and double encoding"
+repository = "https://github.com/KiidxAtlas/dial"
+readme = "README.md"
+keywords = ["json", "llm", "repair", "tool-calling", "parser"]
+categories = ["parser-implementations", "encoding"]
+
+# Standalone and published: depends on no other Dial crate.
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

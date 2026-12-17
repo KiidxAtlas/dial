@@ -121,6 +121,19 @@ pub(in crate::agent) trait Approver {
     fn peer_output(&mut self, _args: &Value) -> Result<Value, String> {
         Err("output exchange requires a collaborating live task".into())
     }
+    /// Answer a check command from a teammate's identical run (same command, cwd and source
+    /// tree), or announce this worker's own run. `None` runs the command here.
+    fn check_before(
+        &mut self,
+        _command: &str,
+        _fingerprint: &str,
+        _cancel: &AtomicBool,
+    ) -> Option<crate::runtime::tool_output::ToolOutput> {
+        None
+    }
+    /// Publish the announced run; `exit` is `None` when it has no trustworthy result.
+    fn check_after(&mut self, _command: &str, _fingerprint: &str, _exit: Option<i32>, _text: &str) {
+    }
     fn tool_started(&mut self, _call_id: &str, _name: &str, _registry: &Registry) {}
     fn tool_finished(&mut self, _call_id: &str) {}
     /// Worker-only settings queued by the owner; applied at the next request boundary, never global.

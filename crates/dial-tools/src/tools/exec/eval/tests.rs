@@ -114,7 +114,7 @@ fn eval_callback_files_are_visible_after_a_running_cell() {
     let ctx = context(&workspace, &config);
     let out = tool.call_with_dispatch(
         &ctx,
-        &json!({"code":"await tool.read({path:'input.csv',format:'text'}); throw new Error('after read')", "background":false}),
+        &json!({"language":"js","code":"await tool.read({path:'input.csv',format:'text'}); throw new Error('after read')", "background":false}),
         &|_| {},
         &AtomicBool::new(false),
         &no_background,
@@ -298,6 +298,10 @@ fn control_operations_do_not_start_an_interpreter() {
     config.eval.node = "/missing-dial-test-node".into();
     config.kernel.python = "/missing-dial-test-python".into();
     let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    for action in ["status", "reset", "cancel"] {
+        let output = tool.call(&context(&workspace, &config), &json!({"action":action}));
+        assert!(!output.is_error, "{action}: {}", output.text);
+    }
     for language in ["js", "py"] {
         for action in ["status", "reset", "cancel"] {
             let output = tool.call(
@@ -308,6 +312,74 @@ fn control_operations_do_not_start_an_interpreter() {
         }
     }
     assert_eq!(tool.js.cell.pid.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn eval_refuses_missing_or_mismatched_language_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let config = Config::default();
+    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    for (args, hint) in [
+        (json!({"code":"1 + 1"}), "language"),
+        (json!({"language":null,"code":"1"}), "language"),
+        (
+            json!({"code":"import pathlib,json,collections"}),
+            "language=py",
+        ),
+        (
+            json!({"language":"js","code":"import pathlib,json,collections"}),
+            "language=py",
+        ),
+        (
+            json!({"language":"js","code":"# note\nfrom pathlib import Path"}),
+            "language=py",
+        ),
+        (
+            json!({"language":"js","code":"for n in [3,4]:\n    print(n)"}),
+            "language=py",
+        ),
+        (
+            json!({"language":"js","code":"for n in ('03','04'): print(n)"}),
+            "language=py",
+        ),
+        (json!({"language":"py","code":"const x = 1"}), "language=js"),
+    ] {
+        let output = tool.call(&context(&workspace, &config), &args);
+        assert!(
+            output.is_error && output.text.contains(hint),
+            "{args}: {}",
+            output.text
+        );
+        assert!(!output.text.contains("node:internal"));
+        assert_eq!(
+            output.execution.effects,
+            crate::runtime::execution::Effects::None
+        );
+    }
+    assert_eq!(tool.js.cell.pid.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn eval_allows_shared_syntax_and_embedded_source() {
+    for code in [
+        "print(1)",
+        "for (const n of [3,4]) console.log(n)",
+        "for (n in {x:1}) {}",
+        "`for n in [3,4]:`",
+        "import('fs')",
+        "const s = `\nimport pathlib\n`",
+        "import x from 'pkg'",
+    ] {
+        assert_eq!(validate_cell_language(Some("js"), code), Ok(()), "{code}");
+    }
+    for code in [
+        "import pathlib,json,collections",
+        "s = '''\nconst x = 1\n'''",
+        "let = 1",
+    ] {
+        assert_eq!(validate_cell_language(Some("py"), code), Ok(()), "{code}");
+    }
 }
 
 #[test]
@@ -538,14 +610,14 @@ fn cancel_reports_and_preserves_idle_namespace_but_discards_active_namespace() {
         .map(settled)
         .unwrap()
     };
-    assert!(run(json!({"code":"const kept = 42"}))["error"].is_null());
+    assert!(run(json!({"language":"js","code":"const kept = 42"}))["error"].is_null());
     let pid = tool.js.cell.pid.load(Ordering::Acquire);
     assert!(pid > 0);
     assert_eq!(
         run(json!({"action":"cancel","language":"js"})),
         json!({"cancelled":false,"namespace_discarded":false})
     );
-    assert_eq!(run(json!({"code":"kept"}))["value"], "42");
+    assert_eq!(run(json!({"language":"js","code":"kept"}))["value"], "42");
     assert_eq!(tool.js.cell.pid.load(Ordering::Acquire), pid);
 
     let started = AtomicBool::new(false);
@@ -557,7 +629,7 @@ fn cancel_reports_and_preserves_idle_namespace_but_discards_active_namespace() {
         let running = scope.spawn(move || {
             tool_ref.run(
                 &context(workspace_ref, config_ref),
-                &json!({"code":"while (true) {}"}),
+                &json!({"language":"js","code":"while (true) {}"}),
                 &AtomicBool::new(false),
                 &no_background,
                 &mut |_| unreachable!(),
@@ -577,7 +649,7 @@ fn cancel_reports_and_preserves_idle_namespace_but_discards_active_namespace() {
     });
     assert_eq!(tool.js.cell.pid.load(Ordering::Acquire), 0);
     assert!(tool.js.cell.session.lock().is_none());
-    let fresh = run(json!({"code":"typeof kept"}));
+    let fresh = run(json!({"language":"js","code":"typeof kept"}));
     assert_eq!(fresh["value"], "'undefined'");
 }
 
@@ -649,7 +721,7 @@ fn slow_cell_moves_at_the_threshold_and_its_display_output_moves_with_it() {
     let outcome = run_cell(
         &tool,
         &ctx,
-        json!({"code":"__dial_display__('before'); await new Promise(r => setTimeout(r, 2500)); 'done'"}),
+        json!({"language":"js","code":"__dial_display__('before'); await new Promise(r => setTimeout(r, 2500)); 'done'"}),
         &adopt,
     )
     .unwrap();
@@ -675,7 +747,15 @@ fn edited_js_cells_redeclare_their_top_level_names() {
     let ctx = context(&workspace, &config);
     let adopt = |_: AdoptedJob| Err("no background".to_owned());
     let cell = |code: &str| {
-        settled(run_cell(&tool, &ctx, json!({"code":code,"background":false}), &adopt).unwrap())
+        settled(
+            run_cell(
+                &tool,
+                &ctx,
+                json!({"language":"js","code":code,"background":false}),
+                &adopt,
+            )
+            .unwrap(),
+        )
     };
     assert_eq!(cell(REDECLARED_CELLS[0])["error"], Value::Null);
     let thrown = cell(REDECLARED_CELLS[1]);
@@ -705,7 +785,7 @@ fn moved_cell_is_a_launch_receipt_not_an_uncertain_effect() {
     let adopt = |job: AdoptedJob| bg.adopt_job(job);
     let out = tool.call_with_dispatch(
         &ctx,
-        &json!({"code":"await new Promise(r => setTimeout(r, 2500)); 'done'"}),
+        &json!({"language":"js","code":"await new Promise(r => setTimeout(r, 2500)); 'done'"}),
         &|_| {},
         &AtomicBool::new(false),
         &adopt,
@@ -821,7 +901,7 @@ fn background_true_moves_at_once_and_background_false_stays_foreground() {
         run_cell(
             &tool,
             &ctx,
-            json!({"code":"await new Promise(r => setTimeout(r, 800)); 2","background":true}),
+            json!({"language":"js","code":"await new Promise(r => setTimeout(r, 800)); 2","background":true}),
             &adopt,
         )
         .unwrap(),
@@ -830,7 +910,7 @@ fn background_true_moves_at_once_and_background_false_stays_foreground() {
     let foreground = run_cell(
         &tool,
         &ctx,
-        json!({"code":"await new Promise(r => setTimeout(r, 1500)); 7","background":false}),
+        json!({"language":"js","code":"await new Promise(r => setTimeout(r, 1500)); 7","background":false}),
         &adopt,
     )
     .map(settled)
@@ -852,12 +932,12 @@ fn a_moved_cell_keeps_the_runtime_busy_until_its_job_finishes() {
         run_cell(
             &tool,
             &ctx,
-            json!({"code":"await new Promise(r => setTimeout(r, 2500)); 1","background":true}),
+            json!({"language":"js","code":"await new Promise(r => setTimeout(r, 2500)); 1","background":true}),
             &adopt,
         )
         .unwrap(),
     );
-    let busy = run_cell(&tool, &ctx, json!({"code":"1"}), &adopt)
+    let busy = run_cell(&tool, &ctx, json!({"language":"js","code":"1"}), &adopt)
         .err()
         .unwrap();
     assert!(
@@ -865,7 +945,7 @@ fn a_moved_cell_keeps_the_runtime_busy_until_its_job_finishes() {
         "{busy}"
     );
     bg_output(bg.as_ref(), &ctx, &job);
-    let fresh = run_cell(&tool, &ctx, json!({"code":"1"}), &adopt)
+    let fresh = run_cell(&tool, &ctx, json!({"language":"js","code":"1"}), &adopt)
         .map(settled)
         .unwrap();
     assert_eq!(fresh["value"], "1");
@@ -885,7 +965,7 @@ fn host_callbacks_from_a_moved_cell_are_refused_with_the_acceptance_message() {
         run_cell(
             &tool,
             &ctx,
-            json!({"code":"await new Promise(r => setTimeout(r, 1500)); (() => { try { tool.bg({action:'list'}); return 'ok'; } catch (e) { return 'refused: ' + e.message; } })()"}),
+            json!({"language":"js","code":"await new Promise(r => setTimeout(r, 1500)); (() => { try { tool.bg({action:'list'}); return 'ok'; } catch (e) { return 'refused: ' + e.message; } })()"}),
             &adopt,
         )
         .unwrap(),
@@ -913,7 +993,7 @@ fn killing_a_moved_cell_frees_the_runtime_for_the_next_cell() {
         run_cell(
             &tool,
             &ctx,
-            json!({"code":"await new Promise(r => setTimeout(r, 30000)); 1","background":true}),
+            json!({"language":"js","code":"await new Promise(r => setTimeout(r, 30000)); 1","background":true}),
             &adopt,
         )
         .unwrap(),
@@ -924,7 +1004,7 @@ fn killing_a_moved_cell_frees_the_runtime_for_the_next_cell() {
     // runtime shortly after the kill, so retry the next cell until it is no longer busy.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let next = loop {
-        match run_cell(&tool, &ctx, json!({"code":"1+1"}), &adopt) {
+        match run_cell(&tool, &ctx, json!({"language":"js","code":"1+1"}), &adopt) {
             Ok(outcome) => break settled(outcome),
             Err(error)
                 if error.contains("runtime busy") && std::time::Instant::now() < deadline =>
@@ -949,7 +1029,7 @@ fn refused_adoption_keeps_the_cell_in_the_foreground_with_a_notice() {
     let value = run_cell(
         &tool,
         &ctx,
-        json!({"code":"await new Promise(r => setTimeout(r, 1500)); 5"}),
+        json!({"language":"js","code":"await new Promise(r => setTimeout(r, 1500)); 5"}),
         &refuse,
     )
     .map(settled)
@@ -984,7 +1064,7 @@ fn a_full_background_table_keeps_the_cell_in_the_foreground_with_a_notice() {
     let value = run_cell(
         &tool,
         &ctx,
-        json!({"code":"await new Promise(r => setTimeout(r, 1500)); 9"}),
+        json!({"language":"js","code":"await new Promise(r => setTimeout(r, 1500)); 9"}),
         &adopt,
     )
     .map(settled)
@@ -1013,7 +1093,7 @@ fn native_callback_receipts_and_image_references_survive_eval_without_trusting_p
     for native in [false, true] {
         let out = tool.call_with_dispatch(
             &ctx,
-            &json!({"code":"tool.capture({}); 'done'", "background":false}),
+            &json!({"language":"js","code":"tool.capture({}); 'done'", "background":false}),
             &|_| {},
             &AtomicBool::new(false),
             &no_background,
@@ -1058,7 +1138,7 @@ fn eval_cannot_relabel_pixels_from_before_a_later_callback_as_current() {
     ] {
         let out = tool.call_with_dispatch(
             &ctx,
-            &json!({"code":code, "background":false}),
+            &json!({"language":"js","code":code, "background":false}),
             &|_| {},
             &AtomicBool::new(false),
             &no_background,

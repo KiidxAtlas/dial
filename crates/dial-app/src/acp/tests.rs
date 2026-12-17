@@ -20,6 +20,30 @@ fn session_updates(events: Vec<Value>) -> Vec<Value> {
 }
 
 #[test]
+fn replay_separates_thoughts_and_reports_worker_failures() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_path_buf()).unwrap();
+    let mut adapter = Adapter::new(layout);
+    adapter.emit(json!({"event":"active_session","session_id":"s1"}));
+    let updates = adapter.replay(&json!({"role":"assistant","content":"done",
+        "dial_provider_content":[{"type":"thinking","thinking":"plan"}]}));
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        updates[0]["params"]["update"]["sessionUpdate"],
+        "agent_thought_chunk"
+    );
+    assert_eq!(updates[1]["params"]["update"]["content"]["text"], "done");
+    let updates = adapter.replay(
+        &json!({"role":"tool","content":"summary","tool_call_id":"a",
+        "dial_child_tool_result":{"text":"detail","is_error":true}}),
+    );
+    let result = &updates[0]["params"]["update"];
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["content"][0]["content"]["text"], "detail");
+}
+
+#[test]
 fn overlapping_same_name_calls_keep_their_own_results() {
     let updates = session_updates(vec![
         json!({"event":"tool_call","call_id":"a","name":"read","summary":"first"}),

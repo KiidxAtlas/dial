@@ -12,7 +12,6 @@ use super::{Goal, remaining};
 use crate::agent::workflow::todo::TodoList;
 use crate::tools::Workspace;
 use serde_json::Value;
-use std::io::Write;
 
 /// The progress file's Markdown. Model-recorded todos and working state are shown as written;
 /// they are claims, not verification.
@@ -63,11 +62,8 @@ pub(super) fn write(workspace: &Workspace, path: &str, text: &str) -> Result<boo
             "{path} changed location while it was being written"
         ));
     }
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
-    file.write_all(text.as_bytes())
+    crate::platform::atomic::write_volatile_entry(&target, text.as_bytes())
         .map_err(|error| error.to_string())?;
-    file.persist(&target)
-        .map_err(|error| error.error.to_string())?;
     Ok(true)
 }
 

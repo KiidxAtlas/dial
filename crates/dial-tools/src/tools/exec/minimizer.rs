@@ -730,7 +730,7 @@ fn failing_test_blocks(text: &str) -> Option<Vec<String>> {
 }
 
 fn clip(line: &str) -> String {
-    line.chars().take(DIGEST_LINE_CHARS).collect()
+    dial_core::text::take_chars(line, DIGEST_LINE_CHARS).to_owned()
 }
 
 /// The first error lines with their `file:line` locations, and the byte offset of the first.

@@ -373,7 +373,7 @@ fn worker_payload_cannot_forge_native_capture_receipts() {
     }
     for observed in [false, true] {
         let inner = gate_inner();
-        let (reply, receiver) = flume::bounded(1);
+        let (reply, receiver) = crossbeam_channel::bounded(1);
         let capture = NativeCapture::new(b"native pixels", "image/png", Some("window:7".into()));
         let captures = if observed {
             vec![capture.clone()]

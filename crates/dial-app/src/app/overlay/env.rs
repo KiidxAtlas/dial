@@ -275,15 +275,7 @@ impl OverlayEnv<'_> {
         if let Some((provider, result)) = result {
             if let ActiveOverlay::Providers(providers) = overlay {
                 providers.set_chatgpt_pending(false);
-                providers.set_chatgpt_accounts(
-                    crate::llm::chatgpt::accounts(&self.app.layout.user_dir).unwrap_or_default(),
-                );
-                providers.set_anthropic_signed_in(crate::llm::anthropic_oauth::signed_in(
-                    &self.app.layout.user_dir,
-                ));
-                providers.set_oauth_accounts(crate::llm::oauth::accounts_by_provider(
-                    &self.app.layout.user_dir,
-                ));
+                providers.refresh_accounts(&self.app.layout.user_dir);
             }
             let result = if matches!(provider, "Model" | "Voice") {
                 result.and_then(|message| {

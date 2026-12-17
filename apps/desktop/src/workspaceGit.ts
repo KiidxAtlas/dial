@@ -33,6 +33,12 @@ export interface GrepMatch {
   text: string;
 }
 
+export interface GrepResult {
+  matches: GrepMatch[];
+  truncated: boolean;
+  partial: boolean;
+}
+
 /** Whether a changed file's checkbox shows staged: all of it (`true`), part (`"mixed"`) or none. */
 export function stageState(git: GitFileStatus | null): boolean | "mixed" {
   if (!git?.staged) return false;

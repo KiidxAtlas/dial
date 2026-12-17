@@ -3,11 +3,13 @@
 import { computed, ref, watch } from "vue";
 import type { OpenSnapshot } from "../types";
 import { loadModes, modes, READ_ONLY_TOOLS_LABEL, setMode, setPlanMode } from "../engineTools";
+import { APPROVAL_MODES } from "../approvalModes";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 
 const busy = ref("");
 const live = computed(() => props.snap.connection.state === "live");
+const approval = computed(() => APPROVAL_MODES.find(m => m.mode === props.snap.approval));
 interface Row { id: string; label: string; detail: string; on: boolean; run: () => Promise<boolean> }
 
 const rows = computed<{ title: string; items: Row[] }[]>(() => {
@@ -51,7 +53,8 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
 
 <template>
       <div class="modes-list" aria-label="Session modes">
-        <p v-if="!modes" class="empty">Loading modes…</p>
+        <p v-if="live && !modes" class="empty">Loading modes…</p>
+        <p v-if="approval" class="note">Approvals: <strong>{{ approval.label }}</strong> · {{ approval.detail }}. Turning off read-only modes does not change this permission.</p>
         <template v-for="group in rows" :key="group.title">
           <div class="head">{{ group.title }}</div>
           <button
@@ -60,7 +63,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
             class="row"
             role="switch"
             :aria-checked="r.on"
-            :disabled="!!busy || snap.turnRunning"
+            :disabled="!live || !!busy || snap.turnRunning"
             :title="snap.turnRunning ? 'Modes change between turns' : ''"
             @click="run(r)"
           >
@@ -71,7 +74,8 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
             <span class="switch" :class="{ on: r.on, busy: busy === r.id }"><i /></span>
           </button>
         </template>
-        <p v-if="snap.turnRunning" class="note">Modes change between turns.</p>
+        <p v-if="!live" class="note">Reconnect to change modes.</p>
+        <p v-else-if="snap.turnRunning" class="note">Modes change between turns.</p>
       </div>
 </template>
 

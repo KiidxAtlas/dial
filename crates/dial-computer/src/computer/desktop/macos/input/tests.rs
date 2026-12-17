@@ -1,18 +1,18 @@
 use super::*;
 
-fn shift_transition(event: &CGEvent) -> (i64, u32, bool) {
+fn shift_transition(event: &CGEvent) -> (i64, CGEventType, bool) {
     (
-        event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE),
-        event.get_type() as u32,
-        event.get_flags().contains(CGEventFlags::CGEventFlagShift),
+        CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode),
+        CGEvent::r#type(Some(event)),
+        CGEvent::flags(Some(event)).contains(CGEventFlags::MaskShift),
     )
 }
 
-const SHIFT_SPACE_TRANSITIONS: [(i64, u32, bool); 4] = [
-    (56, CGEventType::FlagsChanged as u32, true),
-    (49, CGEventType::KeyDown as u32, true),
-    (49, CGEventType::KeyUp as u32, true),
-    (56, CGEventType::FlagsChanged as u32, false),
+const SHIFT_SPACE_TRANSITIONS: [(i64, CGEventType, bool); 4] = [
+    (56, CGEventType::FlagsChanged, true),
+    (49, CGEventType::KeyDown, true),
+    (49, CGEventType::KeyUp, true),
+    (56, CGEventType::FlagsChanged, false),
 ];
 
 #[test]
@@ -48,9 +48,10 @@ fn computer_partial_held_key_delivery_still_releases_every_attempted_key() {
         &source,
         &[KeyName::Shift, KeyName::Space],
         |event| {
-            let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+            let code =
+                CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
             events.push(shift_transition(event));
-            if code == 49 && matches!(event.get_type(), CGEventType::KeyDown) {
+            if code == 49 && matches!(CGEvent::r#type(Some(event)), CGEventType::KeyDown) {
                 Err(DesktopError::input_failed("delivery may be partial"))
             } else {
                 Ok(())
@@ -70,8 +71,8 @@ fn computer_cancelling_text_releases_current_grapheme_and_stops() {
     let mut events = Vec::new();
     let result = control::with_token_for_test(&token, || {
         type_text(&source, "e\u{301}later", |event| {
-            events.push(event.get_type());
-            if matches!(event.get_type(), CGEventType::KeyDown) {
+            events.push(CGEvent::r#type(Some(event)));
+            if matches!(CGEvent::r#type(Some(event)), CGEventType::KeyDown) {
                 cancellation.cancel();
             }
             Ok(())
@@ -95,8 +96,8 @@ fn computer_cancelling_chord_releases_modifier_without_pressing_next_key() {
     let result = control::with_token_for_test(&token, || {
         key_chord(&source, &[KeyName::Ctrl, KeyName::Char('a')], |event| {
             events.push((
-                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE),
-                event.get_flags().contains(CGEventFlags::CGEventFlagControl),
+                CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode),
+                CGEvent::flags(Some(event)).contains(CGEventFlags::MaskControl),
             ));
             if events.len() == 1 {
                 cancellation.cancel();
@@ -111,16 +112,14 @@ fn computer_cancelling_chord_releases_modifier_without_pressing_next_key() {
 #[test]
 fn computer_event_source_never_suppresses_local_input() {
     let source = source().expect("Quartz event source");
-    // SAFETY: `source` remains live for both CoreGraphics getter calls.
-    unsafe {
-        assert_eq!(get_local_events_suppression_interval(source.as_ptr()), 0.0);
+    assert_eq!(
+        CGEventSource::local_events_suppression_interval(Some(&source)),
+        0.0
+    );
+    for state in [SUPPRESSION_INTERVAL, REMOTE_MOUSE_DRAG] {
         assert_eq!(
-            get_local_events_filter_during_suppression_state(source.as_ptr(), SUPPRESSION_INTERVAL,),
-            LOCAL_EVENT_FILTER,
-        );
-        assert_eq!(
-            get_local_events_filter_during_suppression_state(source.as_ptr(), REMOTE_MOUSE_DRAG,),
-            LOCAL_EVENT_FILTER,
+            CGEventSource::local_events_filter_during_suppression_state(Some(&source), state),
+            LOCAL_EVENT_FILTER
         );
     }
 }
@@ -158,12 +157,12 @@ fn computer_interrupted_chord_releases_every_attempted_key() {
     let source = source().expect("Quartz event source");
     let mut events = Vec::new();
     let result = key_chord(&source, &[KeyName::Ctrl, KeyName::Enter], |event| {
-        let kind = event.get_type();
-        let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+        let kind = CGEvent::r#type(Some(event));
+        let code = CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
         events.push((
-            kind as u32,
+            kind,
             code,
-            event.get_flags().contains(CGEventFlags::CGEventFlagControl),
+            CGEvent::flags(Some(event)).contains(CGEventFlags::MaskControl),
         ));
         if matches!(kind, CGEventType::KeyDown) && code == 36 {
             Err(DesktopError::input_failed("focus changed"))
@@ -177,10 +176,10 @@ fn computer_interrupted_chord_releases_every_attempted_key() {
     assert_eq!(
         events,
         vec![
-            (CGEventType::FlagsChanged as u32, 59, true),
-            (CGEventType::KeyDown as u32, 36, true),
-            (CGEventType::KeyUp as u32, 36, true),
-            (CGEventType::FlagsChanged as u32, 59, false),
+            (CGEventType::FlagsChanged, 59, true),
+            (CGEventType::KeyDown, 36, true),
+            (CGEventType::KeyUp, 36, true),
+            (CGEventType::FlagsChanged, 59, false),
         ]
     );
 }
@@ -193,16 +192,12 @@ fn computer_failed_modifier_press_leaves_no_flag_on_cleanup_releases() {
         &source,
         &[KeyName::Ctrl, KeyName::Shift, KeyName::Enter],
         |event| {
-            let kind = event.get_type();
-            let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-            let flags = event.get_flags();
-            let shift = flags.contains(CGEventFlags::CGEventFlagShift);
-            events.push((
-                kind as u32,
-                code,
-                flags.contains(CGEventFlags::CGEventFlagControl),
-                shift,
-            ));
+            let kind = CGEvent::r#type(Some(event));
+            let code =
+                CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
+            let flags = CGEvent::flags(Some(event));
+            let shift = flags.contains(CGEventFlags::MaskShift);
+            events.push((kind, code, flags.contains(CGEventFlags::MaskControl), shift));
             if code == 56 && shift {
                 Err(DesktopError::input_failed("focus changed"))
             } else {
@@ -216,10 +211,10 @@ fn computer_failed_modifier_press_leaves_no_flag_on_cleanup_releases() {
     assert_eq!(
         events,
         vec![
-            (CGEventType::FlagsChanged as u32, 59, true, false),
-            (CGEventType::FlagsChanged as u32, 56, true, true),
-            (CGEventType::FlagsChanged as u32, 56, true, false),
-            (CGEventType::FlagsChanged as u32, 59, false, false),
+            (CGEventType::FlagsChanged, 59, true, false),
+            (CGEventType::FlagsChanged, 56, true, true),
+            (CGEventType::FlagsChanged, 56, true, false),
+            (CGEventType::FlagsChanged, 59, false, false),
         ]
     );
 }

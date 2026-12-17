@@ -174,6 +174,11 @@ fn a_refusal_identifies_only_the_exact_offered_owner_without_lowering_the_call()
             expected,
             "{name}: {args}"
         );
+        if expected == Some(("finish", "finish")) {
+            for field in ["outcome", "summary", "reason"] {
+                assert!(refusal.reason.contains(field), "{}", refusal.reason);
+            }
+        }
         assert_eq!(rejected.name, name);
         assert_eq!(rejected.arguments, args);
     }

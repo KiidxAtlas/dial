@@ -105,6 +105,35 @@ fn live(model: &mut Model) {
 }
 
 #[test]
+fn voice_preview_never_submits_or_survives_the_utterance() {
+    let mut model = connected();
+    live(&mut model);
+    let preview = |model: &mut Model, session: &str, id: u64, text: &str| {
+        let commands = event(
+            model,
+            json!({"event":"live_voice_preview","session_id":session,"utterance_id":id,"text":text}),
+        );
+        assert!(commands.is_empty());
+        assert!(model.voice.heard.is_none());
+        assert!(model.voice.queued.is_empty());
+    };
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":true}),
+    );
+    preview(&mut model, "s1", 1, "open");
+    preview(&mut model, "other", 1, "wrong session");
+    preview(&mut model, "s1", 2, "wrong utterance");
+    assert_eq!(model.voice.speech_preview.as_deref(), Some("open"));
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":false}),
+    );
+    preview(&mut model, "s1", 1, "late");
+    assert!(model.voice.speech_preview.is_none());
+}
+
+#[test]
 fn companion_wake_never_reports_a_failed_mic_as_listening() {
     let mut voice = Voice::default();
     voice.start_with_wake_word(None, true).unwrap();
@@ -112,6 +141,32 @@ fn companion_wake_never_reports_a_failed_mic_as_listening() {
     voice.started(Ok(&json!({"listening":true})));
     assert!(!voice.wake_standby());
     assert!(voice.problem.as_deref().unwrap().contains("permission"));
+}
+
+#[test]
+fn hands_free_start_preserves_a_microphone_failure_before_ack() {
+    let mut voice = Voice::default();
+    voice.start(None).unwrap();
+    voice.listening_changed(false, Some("error"), Some("permission denied"));
+    voice.started(Ok(&json!({"listening":true})));
+    assert_eq!(voice.phase, Phase::Paused);
+    assert!(!voice.listening);
+    assert!(voice.problem.as_deref().unwrap().contains("permission"));
+    assert_eq!(voice.tap(), Some(Command::LiveMicrophone(true)));
+}
+
+#[test]
+fn hands_free_mic_remains_controllable_while_working() {
+    let mut voice = Voice::default();
+    voice.start(None).unwrap();
+    voice.started(Ok(&json!({"listening":true})));
+    voice.transcript(1, "check the build");
+    assert_eq!(voice.tap(), Some(Command::LiveMicrophone(false)));
+    voice.listening_changed(false, None, None);
+    assert_eq!(voice.phase, Phase::Thinking);
+    assert_eq!(voice.tap(), Some(Command::LiveMicrophone(true)));
+    voice.push_to_talk = true;
+    assert_eq!(voice.tap(), None);
 }
 
 #[test]
@@ -524,6 +579,25 @@ fn stopping_ends_voice_mode_and_late_events_do_not_restart_it() {
 }
 
 #[test]
+fn ptt_ends_the_session_unless_the_engine_confirms_mic_off() {
+    for result in [
+        failure(None, "refused"),
+        Ok(json!({})),
+        Ok(json!({"listening":true})),
+    ] {
+        let mut model = connected();
+        live(&mut model);
+        model.voice.push_to_talk = true;
+        let id = requested(&mut model, Command::LiveMicrophone(false), 7);
+        assert_eq!(
+            respond(&mut model, id, "live_mute", result),
+            [Command::LiveStopListening]
+        );
+        assert!(!model.voice.active());
+    }
+}
+
+#[test]
 fn a_failed_microphone_pauses_with_a_hint_and_a_tap_reopens_it() {
     let mut model = connected();
     live(&mut model);
@@ -556,6 +630,11 @@ fn tapping_while_a_reply_plays_stops_the_audio_only() {
     live(&mut model);
     event(&mut model, json!({"event":"live_speech","speaking":true}));
     assert_eq!(model.voice_tap(), Some(Command::LiveSpeak(None)));
+    assert_eq!(
+        model.voice.microphone(false),
+        Some(Command::LiveMicrophone(false))
+    );
+    assert_eq!(model.voice.microphone(true), None);
     assert!(model.voice.listening);
 }
 
@@ -679,6 +758,7 @@ fn starting_voice_during_a_turn_preserves_the_turn_and_custom_style() {
             identity_context: None,
             text: "work".into(),
             images: vec![],
+            live: None,
             inline_images: vec![],
             media: Vec::new(),
         },
@@ -775,6 +855,7 @@ fn desktop_speaks_a_typed_reply_only_when_the_chat_opts_in() {
             Command::Send {
                 text: "Question".into(),
                 images: vec![],
+                live: None,
                 inline_images: vec![],
                 media: vec![],
                 type_context: None,

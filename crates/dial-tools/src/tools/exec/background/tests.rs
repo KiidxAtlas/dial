@@ -82,6 +82,19 @@ fn starting_work_a_running_job_already_does_is_flagged() {
 }
 
 #[test]
+fn controller_wait_skips_progress_timeout_but_still_collects_exit() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    assert!(!start(&tool, &ws, "build", "sleep 4; echo built").is_error);
+    use crate::tools::exec::signals;
+    let out = signals::scope(&signals::CallSignals::cooperative_wait(), || {
+        bg(&tool, &ws, json!({"action":"wait","name":"build"}))
+    });
+    assert!(out.text.contains("built"), "{}", out.text);
+    assert!(out.execution.observation.unwrap().satisfied);
+}
+
+#[test]
 fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
@@ -118,6 +131,30 @@ fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
         "{}",
         out.text
     );
+}
+
+#[test]
+fn worker_wake_probe_preserves_explicit_job_diagnostic_and_output() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    assert!(!start(&tool, &ws, "build", "echo 'error: build failed'; sleep 30").is_error);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !tool.has_job_event() {
+        assert!(Instant::now() < end, "no failure wake");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(tool.has_job_event());
+    assert_eq!(
+        tool.take_live_job_failures(),
+        [("build".to_owned(), "error: build failed".to_owned())]
+    );
+    assert!(!tool.has_job_event());
+    assert!(
+        bg(&tool, &ws, json!({"action":"output","name":"build"}))
+            .text
+            .contains("error: build failed")
+    );
+    assert!(!bg(&tool, &ws, json!({"action":"kill","name":"build"})).is_error);
 }
 
 #[test]

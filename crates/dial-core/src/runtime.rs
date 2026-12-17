@@ -12,10 +12,12 @@ pub mod process;
 pub mod schema;
 pub mod stream_journal;
 pub mod structural;
+pub mod supervisor;
 pub mod template;
 pub mod terminal;
 pub mod tool_output;
 
+use clock::unix_millis as now_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -136,13 +138,6 @@ pub struct Node {
     pub result: ResultBody,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<presentation::Presentation>,
-}
-
-/// Wall-clock milliseconds since the Unix epoch, stamped on a running body's last progress.
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64)
 }
 
 /// Worker shards expose only this UTF-8 tail; complete answers live in result/artifact records.

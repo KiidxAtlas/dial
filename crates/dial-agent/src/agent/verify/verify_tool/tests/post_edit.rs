@@ -536,6 +536,70 @@ fn batch_entries_run_once_after_the_last_mutation() {
     }
 }
 
+#[test]
+fn post_edit_target_limit_is_per_call_but_resolution_is_atomic() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    let names: Vec<_> = (0..=MAX_VERIFY_TARGETS)
+        .map(|i| format!("case{i}"))
+        .collect();
+    for name in &names {
+        config
+            .verification
+            .commands
+            .push(crate::config::types::VerificationCommand {
+                name: name.clone(),
+                command: format!("echo {name}"),
+                file_extensions: vec![],
+                timeout_secs: 5,
+            });
+    }
+    let mut agent = hermetic_agent(&config, root.path());
+    let oversized = agent.verify_tool(&json!({"targets":names}), &mut NullUi);
+    assert!(oversized.is_error);
+    let call = |name: &str, targets: &[String]| ToolCall {
+        id: name.into(),
+        name: name.into(),
+        arguments: json!({"verify":targets}),
+        malformed_arguments: false,
+    };
+    for invalid in [true, false] {
+        let mut tail = names[MAX_VERIFY_TARGETS..].to_vec();
+        if invalid {
+            tail.push("missing_test.py".into());
+        }
+        let calls = [
+            call("write", &names[..MAX_VERIFY_TARGETS]),
+            call("edit", &tail),
+        ];
+        let mut batch = VerifyBatch::default();
+        batch.begin(&calls);
+        assert!(matches!(
+            batch.mutation_finished(&calls[0], true),
+            VerifyStep::Deferred
+        ));
+        let VerifyStep::Run(requested) = batch.mutation_finished(&calls[1], true) else {
+            panic!("expected a settled selection");
+        };
+        let out = agent.run_requested_checks(requested, &mut NullUi);
+        assert_eq!(out.is_error, invalid, "{}", out.text);
+        let data = out.data.unwrap();
+        if invalid {
+            assert_eq!(data["unresolved_targets"][0]["target"], "missing_test.py");
+            assert!(data.get("retry_args").is_none());
+            assert!(config.verification.commands.iter().all(|check| {
+                agent
+                    .step_checks
+                    .evidence
+                    .latest_status(&check.command)
+                    .is_none()
+            }));
+        } else {
+            assert_eq!(data["results"].as_array().unwrap().len(), names.len());
+        }
+    }
+}
+
 fn with_acceptance(mut args: Value, name: &str, command: &str) -> Value {
     args["acceptance"] = json!({"name":name,"command":command});
     args
@@ -748,6 +812,19 @@ fn batch_acceptance_runs_once_with_collected_targets_and_never_after_a_failed_la
             );
         }
         _ => panic!("the last mutation runs every collected check"),
+    }
+    for (name, command, count) in [
+        (" shape ", " python3 check.py ", 1),
+        ("other", "python3 check.py", 2),
+        ("shape", "python3 other.py", 2),
+    ] {
+        let next = call("2", "edit", with_acceptance(json!({}), name, command));
+        batch.begin(&[first.clone(), next.clone()]);
+        batch.mutation_finished(&first, true);
+        let VerifyStep::Run(requested) = batch.mutation_finished(&next, true) else {
+            panic!("expected collected checks");
+        };
+        assert_eq!(requested.acceptance.len(), count, "{name}: {command}");
     }
 
     batch.begin(&[first.clone(), last.clone()]);

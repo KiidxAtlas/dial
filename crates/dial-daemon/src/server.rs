@@ -222,6 +222,8 @@ impl DaemonServer {
     /// or the idle timeout expires with zero active sessions, pools, or connections.
     #[cfg(unix)]
     pub fn run(self, on_ready: impl FnOnce(&DaemonInfo)) -> Result<()> {
+        use std::os::unix::io::AsRawFd;
+
         let info = {
             let guard = self
                 .state
@@ -234,6 +236,7 @@ impl DaemonServer {
         let idle_timeout =
             (info.idle_timeout_secs > 0).then(|| Duration::from_secs(info.idle_timeout_secs));
         let mut workers = Vec::new();
+        let listener_fd = self.listener.as_raw_fd();
 
         loop {
             if self.shutdown.load(Ordering::Acquire) {
@@ -241,6 +244,7 @@ impl DaemonServer {
             }
             match self.listener.accept() {
                 Ok((stream, _addr)) => {
+                    prune_finished_workers(&mut workers);
                     let state = Arc::clone(&self.state);
                     let shutdown = Arc::clone(&self.shutdown);
                     let active = Arc::clone(&self.active_connections);
@@ -252,6 +256,9 @@ impl DaemonServer {
                     workers.push(handle);
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if !workers.is_empty() {
+                        prune_finished_workers(&mut workers);
+                    }
                     if let Some(timeout) = idle_timeout
                         && self.active_connections.load(Ordering::Acquire) == 0
                         && let Ok(guard) = self.state.lock()
@@ -260,7 +267,7 @@ impl DaemonServer {
                     {
                         break;
                     }
-                    std::thread::sleep(ACCEPT_POLL_INTERVAL);
+                    poll_readable(listener_fd, ACCEPT_POLL_INTERVAL);
                 }
                 Err(err) => {
                     return Err(err).context("daemon accept failed");
@@ -281,6 +288,52 @@ impl DaemonServer {
         let _ = (&self.state, &self.lock, &self.active_connections);
         bail!("diald local IPC server is not yet implemented on this platform")
     }
+}
+
+#[cfg(unix)]
+fn prune_finished_workers(workers: &mut Vec<std::thread::JoinHandle<()>>) {
+    let mut i = 0;
+    while i < workers.len() {
+        if workers[i].is_finished() {
+            let handle = workers.swap_remove(i);
+            let _ = handle.join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn poll_readable(fd: std::os::unix::io::RawFd, timeout: Duration) {
+    #[repr(C)]
+    struct PollFd {
+        fd: std::ffi::c_int,
+        events: std::ffi::c_short,
+        revents: std::ffi::c_short,
+    }
+
+    #[cfg(target_os = "linux")]
+    type Nfds = std::ffi::c_ulong;
+    #[cfg(all(unix, not(target_os = "linux")))]
+    type Nfds = std::ffi::c_uint;
+
+    const POLLIN: std::ffi::c_short = 0x0001;
+
+    // SAFETY: POSIX `poll(2)` is provided by libc on all Unix targets with `struct pollfd`,
+    // `nfds_t`, and `int timeout`.
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, nfds: Nfds, timeout: std::ffi::c_int) -> std::ffi::c_int;
+    }
+
+    let timeout_ms = std::ffi::c_int::try_from(timeout.as_millis()).unwrap_or(std::ffi::c_int::MAX);
+    let mut pfd = PollFd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid, properly aligned `PollFd` describing the single live listener
+    // file descriptor (`nfds == 1`) owned by `DaemonServer::listener` for the duration of this call.
+    let _ = unsafe { poll(&mut pfd, 1, timeout_ms) };
 }
 
 #[cfg(unix)]

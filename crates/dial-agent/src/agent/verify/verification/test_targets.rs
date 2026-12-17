@@ -116,6 +116,24 @@ pub fn target_check(
             "`{entry}` is not a verify target; name a test file/directory, `path::test`, or project check (`clippy`/`fmt`/`lint`/`typecheck`/`build`/`check`/`test` or `dir:kind`)"
         ));
     }
+    // A focused package label can outlive the selection that displayed it (for
+    // example, a later Cargo.lock edit broadens the gate to the workspace).
+    if let Some(dir) = entry.strip_prefix("cargo check:") {
+        let dir = workspace_relative(root, Path::new(dir.trim()))?;
+        let manifest = dir.join("Cargo.toml");
+        if !root
+            .join(&manifest)
+            .canonicalize()
+            .ok()
+            .zip(root.canonicalize().ok())
+            .is_some_and(|(path, root)| path.starts_with(root) && path.is_file())
+        {
+            return Err(format!(
+                "`{entry}` needs a Cargo.toml inside this workspace; inspect verify with plan: true for current checks"
+            ));
+        }
+        return Ok(super::cargo_manifest_check(&manifest));
+    }
     let (path_text, selector) = match entry.split_once("::") {
         Some((path, selector)) => (path.trim(), Some(selector.trim())),
         None => (entry, None),
@@ -299,7 +317,7 @@ fn rust_check(root: &Path, path: &Path, selector: Option<&str>) -> Result<Focuse
     let mut packages = Default::default();
     let Some(selector) = selector else {
         return match rust_selection(root, path, &mut packages) {
-            RustSelection::Check(check) => Ok(check),
+            RustSelection::Check { check, .. } => Ok(check),
             RustSelection::Gap(reason) => Err(format!("`{}`: {reason}", path.display())),
             RustSelection::Static => Err(format!(
                 "`{}` has no Rust tests to run; name a test file or `path::test`",

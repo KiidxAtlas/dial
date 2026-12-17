@@ -56,6 +56,7 @@ impl TurnState<'_> {
             turn_cost_warn: _,
             wrap_up_noted: _,
             context_pressure_noted,
+            background_compacting: _,
             time_marks: _,
             turn_effort: _,
             pending_thinking: _,
@@ -77,6 +78,7 @@ impl TurnState<'_> {
             repaired_calls: _,
             // Per-reply recovery owned by `reply_received` and the compaction helpers.
             compacted_without_reply: _,
+            last_cache_read_tokens,
             // Consumed by the step that set it.
             steering_pending: _,
             final_step: _,
@@ -85,8 +87,7 @@ impl TurnState<'_> {
             // Everything below describes the instruction being worked on.
             pending,
             overflow_retries,
-            compaction_failed,
-            compaction_retry_floor,
+            compaction_retry,
             recovering_output,
             repair,
             stall_continues,
@@ -136,8 +137,7 @@ impl TurnState<'_> {
             *overflow_retries = 0;
             *reasoning_budget = None;
             *wrap_up_next_step = false;
-            *compaction_failed = false;
-            *compaction_retry_floor = None;
+            compaction_retry.reset();
             *automatic_coach_pending = false;
             *auto_continues = 0;
         }
@@ -150,6 +150,7 @@ impl TurnState<'_> {
         if rewritten {
             *pace = Default::default();
             *context_pressure_noted = false;
+            *last_cache_read_tokens = None;
         }
     }
 

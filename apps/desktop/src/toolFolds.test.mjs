@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bookkeeping, conversationEntries, keepRuns, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns } from "./toolFolds.ts";
+import { bookkeeping, conversationEntries, keepRuns, liveActivity, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, routineGroups, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns, toolTarget } from "./toolFolds.ts";
 import { findOccurrences, transcriptCandidates } from "./chatFind.ts";
 
 const tool = (key, activity, state = "succeeded", extra = {}) =>
@@ -8,6 +8,17 @@ const tool = (key, activity, state = "succeeded", extra = {}) =>
 
 const notice = (lane = null) => ({ kind: "notice", message: "note", lane, noticeKind: null });
 const received = (sender = "task-1") => ({ kind: "received", sender, text: "done", source: "live" });
+
+test('mixed runs condense only consecutive routine successes without losing source positions', () => {
+  const reads = ['a', 'b', 'c'].map(key => tool(key, 'read'));
+  assert.equal(routineGroups(toolRuns(reads).get(0))[0].label, undefined);
+  const entries = [...reads, tool('d', 'read', 'failed'), tool('e', 'read', 'running'),
+    ...['f', 'g', 'h'].map(key => tool(key, 'run', 'succeeded', { outcome: 'commandSucceeded' })),
+    tool('i', 'run', 'succeeded', { outcome: 'blocked' }), tool('j', 'run', 'succeeded', { changedPaths: ['file'] })];
+  const groups = routineGroups(toolRuns(entries).get(0));
+  assert.deepEqual(groups.map(g => [g.start, g.label]), [[0, 'Read 3 files'], [3, undefined], [5, 'Ran 3 commands'], [8, undefined]]);
+  assert.deepEqual(groups.flatMap(g => g.items.map(item => item.entry)), entries);
+});
 
 test("one run per burst of calls; dividers, alerts and questions to the user break it, reasoning-only rows do not", () => {
   const entries = [
@@ -110,9 +121,9 @@ test("the summary counts distinct files and calls in the order the work happened
     tool("cargo test", "verify", "failed", { label: "Shell" }), tool("m", "jobs", "succeeded", { label: "Run" }),
     tool("v", "verifyPlan", "succeeded", { label: "Verify" }),
   ]).get(0);
-  assert.equal(runSummary(run), "Read 2 files, 1 search, edited 1 file, 1 check call, used 2 tools");
-  assert.equal(runHeadline(run), "Edited 1 file, 1 check call · 3 more");
-  assert.equal(runHeadline(run, 9), "Edited 1 file, 1 check call, used 2 tools, 1 search, read 2 files");
+  assert.equal(runSummary(run), "Read 2 files, 1 search, edited 1 file, 1 check call, 1 job action, 1 check plan review");
+  assert.equal(runHeadline(run), "Edited 1 file, 1 check call · 4 more");
+  assert.equal(runHeadline(run, 9), "Edited 1 file, 1 check call, 1 job action, 1 check plan review, 1 search, read 2 files");
 });
 
 test("progress lines that state a count read as a fraction", () => {
@@ -178,6 +189,25 @@ test("the engine's per-file totals win, including whole-file writes and multi-fi
     { path: "big.ts", added: 300, removed: 0 },
     { path: "old.ts", added: 4, removed: 2 },
   ]);
+});
+
+test('live activities name the work without showing argument payloads or changing the evidence', () => {
+  for (const [activity, target, subject, live] of [
+    ['read', 'src/main.ts', 'src/main.ts', 'Reading · src/main.ts…'],
+    ['read', '{"paths":["a","b"]}', '2 paths', 'Reading · 2 paths…'],
+    ['search', 'search {"pattern":"test","path":"src"}', 'test', 'Searching · test…'],
+    ['verify', '{"command":"cargo test"}', 'cargo test', 'Verifying · cargo test…'],
+    ['edit', '{"input":"clipped…', '', 'Editing…'],
+    ['search', '[abc]', '[abc]', 'Searching · [abc]…'],
+    ['verify', '[1/5] lint', '[1/5] lint', 'Verifying · [1/5] lint…'],
+    ['other', '[1,2]', '', 'Using Git…'],
+    ['other', '[{"content":"payload"}]', '', 'Using Git…'],
+  ]) {
+    const entry = tool('id', activity, 'running', { label: 'Git', target });
+    assert.equal(toolTarget(entry), subject);
+    assert.equal(liveActivity(entry), live);
+    assert.equal(entry.target, target);
+  }
 });
 
 test("activity, not the card title, controls the live phase and whether the target is a file", () => {

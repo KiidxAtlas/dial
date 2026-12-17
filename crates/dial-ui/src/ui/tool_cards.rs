@@ -857,7 +857,7 @@ pub(super) fn may_join(
         && text::one_line(&presentation.label) == label
 }
 
-/// `·  Read (3)` and one branch per call: its target, and its own facts at the right edge.
+/// `·  Read (3)` with a branch per call. Long runs keep the first target and recent context.
 /// A run of skill loads folds by skill instead, see [`skill_rows`].
 pub(super) fn lookup_tree(tools: &[&Tool], w: u16, ctx: &TranscriptCtx) -> Rows {
     let w = w as usize;
@@ -881,12 +881,29 @@ pub(super) fn lookup_tree(tools: &[&Tool], w: u16, ctx: &TranscriptCtx) -> Rows 
     let mut rows = vec![fitted(head, w, theme)];
     let (branch, last) = (theme.sym(Sym::TreeBranch), theme.sym(Sym::TreeLast));
     let sep = theme.dot_sep();
-    for (i, t) in tools.iter().enumerate() {
-        let rail = format!(
-            "{}{} ",
-            " ".repeat(GUTTER),
-            if i + 1 == tools.len() { last } else { branch }
-        );
+    // Only fold when the hint saves at least one row. Expanded views bypass grouping.
+    const RECENT: usize = 3;
+    let hidden = tools.len().saturating_sub(1 + RECENT);
+    let skip = if hidden > 1 && !ctx.expand_key.is_empty() {
+        hidden
+    } else {
+        0
+    };
+    for i in std::iter::once(0).chain(1 + skip..tools.len()) {
+        let t = tools[i];
+        let edge = if i + 1 == tools.len() { last } else { branch };
+        let rail = format!("{}{edge} ", " ".repeat(GUTTER));
+        if i == 1 + skip && skip > 0 {
+            let hint = format!("{} {skip} more ({})", ellipsis(theme), ctx.expand_key);
+            rows.push(fitted(
+                vec![
+                    Span::styled(rail.clone(), theme.fg(Tok::Border)),
+                    Span::styled(hint, theme.fg(Tok::Dim)),
+                ],
+                w,
+                theme,
+            ));
+        }
         let full = target(t);
         let want = text::width(&full).min(TARGET_MIN);
         let (facts_text, room) = fit_facts(facts(t, theme), w, text::width(&rail), want, &sep);

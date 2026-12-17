@@ -8,6 +8,7 @@ use crate::storage::checkpoint::TurnVersion;
 use crate::storage::redact::redact_text;
 use crate::tools::integrations::ext::{Tool, ToolContext};
 use anyhow::{Context, Result, ensure};
+use dial_core::runtime::clock::unix_secs as now;
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -16,7 +17,7 @@ use similar::{Algorithm, ChangeTag, TextDiff};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -135,21 +136,11 @@ fn bounded(mut text: String) -> (String, bool) {
     (text, true)
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 /// The checked-out branch, `detached@<short sha>` for a detached HEAD, or `None` outside git.
 pub fn current_branch(root: &Path) -> Option<String> {
     let git = |args: &[&str]| -> Option<String> {
-        let output = Command::new("git")
-            .args(["-c", "core.fsmonitor=false", "-C"])
-            .arg(root)
+        let output = dial_core::platform::git::GitCommand::read_only(root)
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()

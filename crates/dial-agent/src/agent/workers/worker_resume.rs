@@ -46,9 +46,7 @@ pub struct Resume {
     pub task: Value,
     pub messages: Vec<Value>,
     pub tools: Vec<String>,
-    pub model: String,
-    pub definition: Value,
-    /// The last settings the worker applied at a request boundary; `model` stays the launch model.
+    /// The last settings the worker applied at a request boundary.
     pub settings: Option<super::live_tasks::control::WorkerSettings>,
     pub lease: File,
 }
@@ -119,16 +117,13 @@ pub fn load(
         .unwrap_or_else(|| task["task"].take());
     task["task"] = json!(message);
     task["action"] = json!("start");
+    let tools = serde_json::from_value(execution["tools"].clone())?;
+    contract["model"].as_str().context("missing worker model")?;
     Ok(Resume {
         task,
         messages,
         lease,
-        tools: serde_json::from_value(execution["tools"].clone())?,
-        model: contract["model"]
-            .as_str()
-            .context("missing worker model")?
-            .into(),
-        definition: contract["definition"].clone(),
+        tools,
         settings,
     })
 }

@@ -587,8 +587,8 @@ impl Agent<'_> {
             self.note_text_calls(ui);
             self.local_session.pending.rounds.add(!failed);
             // Planning and recovery think; a step after a successful round is mechanical.
-            self.local_session.think_next =
-                failed || std::mem::take(&mut self.local_session.plan_changed);
+            let plan_changed = std::mem::take(&mut self.local_session.plan_changed);
+            self.local_session.think_next = failed || plan_changed;
         }
         let after = self.config.assistance.local.escalate_after;
         if !self.local_profile_active() || after == 0 {
@@ -907,7 +907,7 @@ impl Agent<'_> {
     }
 
     /// Whether this request's profile already decides thinking; then phase thinking stays out.
-    fn thinking_pinned(profile: Option<&ModelProfile>) -> bool {
+    pub(in crate::agent) fn thinking_pinned(profile: Option<&ModelProfile>) -> bool {
         profile.is_some_and(|profile| {
             profile.thinking.is_some()
                 || profile.reasoning_effort.is_some()
@@ -926,6 +926,7 @@ impl Agent<'_> {
         &mut self,
         backend: &mut Backend,
         profile: &mut Option<ModelProfile>,
+        review_retry: bool,
     ) -> Option<Value> {
         if !self.local_profile_active() {
             return None;
@@ -955,10 +956,11 @@ impl Agent<'_> {
             ..Default::default()
         }));
         let mut hints = LocalHints::default();
-        if let Some(effort) = self.local_phase_effort(profile.as_ref(), false) {
+        let effort = if review_retry { recovery_effort } else { None };
+        if let Some(effort) = effort.or_else(|| self.local_phase_effort(profile.as_ref(), false)) {
             hints.reasoning_effort = Some(effort);
         } else if toggle_recovery && local.thinking == LocalThinking::Phase {
-            hints.thinking = Some(self.local_session.think_next);
+            hints.thinking = Some(!review_retry && self.local_session.think_next);
         }
         let penalty_triggered = std::mem::take(&mut self.local_session.penalty_next);
         // A server with no penalty field is sent none: nothing to count as a penalty retry or report.

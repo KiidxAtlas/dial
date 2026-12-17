@@ -7,7 +7,7 @@ use ashpd::desktop::{
     PersistMode, Session,
     remote_desktop::{DeviceType, RemoteDesktop},
 };
-use futures::StreamExt;
+use futures_util::StreamExt;
 use reis::{
     ei,
     event::Connection,
@@ -170,9 +170,9 @@ pub(super) async fn cancellable<T>(future: impl Future<Output = T>) -> CoreResul
     };
     let future = std::pin::pin!(future);
     let cancelled = std::pin::pin!(token.cancelled());
-    match futures::future::select(cancelled, future).await {
-        futures::future::Either::Left((error, _)) => Err(error),
-        futures::future::Either::Right((result, _)) => {
+    match futures_util::future::select(cancelled, future).await {
+        futures_util::future::Either::Left((error, _)) => Err(error),
+        futures_util::future::Either::Right((result, _)) => {
             token.check()?;
             Ok(result)
         }

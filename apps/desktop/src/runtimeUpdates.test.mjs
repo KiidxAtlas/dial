@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "vite";
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 import vue from "@vitejs/plugin-vue";
 import { createSSRApp, h, nextTick } from "vue";
 import { renderToString } from "vue/server-renderer";
@@ -241,8 +241,7 @@ test('failed check drops stale current results until retry succeeds', async () =
 
 // The real store and page against a fake snapshot. Rendering on the server runs no check, so no IPC is needed.
 test('the page shows the state of the session on screen, which outlives the page until its engine stops', async t => {
-  const server = await createServer({ configFile: false, plugins: [vue()], server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  t.after(() => server.close());
+  const server = await bridgeServer(t, { plugins: [vue()] });
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const { runtimeHost, runtimeState } = await server.ssrLoadModule('/src/runtimeUpdateStore.ts');
   const { default: Page } = await server.ssrLoadModule('/src/components/RuntimeUpdates.vue');

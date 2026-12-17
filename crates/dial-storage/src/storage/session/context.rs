@@ -22,10 +22,9 @@ pub(super) fn context_notes_text(data: &Value) -> Option<&str> {
 }
 
 fn context_notes_revision(entry_id: &str, text: &str) -> ContextNotesRevision {
-    use sha2::{Digest, Sha256};
     ContextNotesRevision {
         entry_id: entry_id.to_owned(),
-        revision: format!("{:x}", Sha256::digest(text.as_bytes())),
+        revision: dial_core::sha256_hex(text.as_bytes()),
         text: text.to_owned(),
     }
 }

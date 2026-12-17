@@ -2,15 +2,11 @@
 //! `checkpoint_diff`, `restore_checkpoint_files` and `undo`. They call the same storage and
 //! rewind owners as the terminal's `/review`, `/changes` and `/undo`, through the active agent's
 //! checkpoint journal; a separate journal handle would race the running turn's pre-images.
-use super::coded;
+use super::{coded, invalid};
 use crate::storage::checkpoint::Checkpoints;
 use anyhow::Result;
 use dial_protocol::ErrorCode;
 use serde_json::{Value, json};
-
-fn invalid(message: impl std::fmt::Display) -> anyhow::Error {
-    coded(ErrorCode::InvalidParams, message)
-}
 
 fn journal(checkpoints: Option<&std::sync::Arc<Checkpoints>>) -> Result<&Checkpoints> {
     checkpoints

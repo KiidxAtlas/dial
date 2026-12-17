@@ -12,7 +12,6 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
@@ -234,10 +233,7 @@ impl ProvenanceMemory {
                 INSERT INTO memory_search(rowid,content,source) SELECT new.id,new.content,new.source WHERE new.forgotten_at IS NULL; END;")?;
         Ok(Self {
             conn: Mutex::new(conn),
-            project: format!(
-                "{:x}",
-                Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-            ),
+            project: dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes()),
             root: layout.project_root.clone(),
             legacy_project: layout.project_memory_file(),
             legacy_global: layout.user_memory_file(),
@@ -646,7 +642,7 @@ impl ProvenanceMemory {
             text.len() as u64 <= MAX_LEGACY_BYTES,
             "legacy memory grew past its limit; originals are untouched"
         );
-        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let digest = dial_core::sha256_hex(text.as_bytes());
         let at = now()?;
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

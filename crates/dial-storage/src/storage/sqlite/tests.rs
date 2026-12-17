@@ -65,11 +65,31 @@ fn private_writable_database_is_owner_only_wal_and_refuses_newer_schema() {
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
+    let sync: i64 = conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(sync, 1, "WAL databases should use synchronous=NORMAL (1)");
     assert!(platform_fs::is_owner_only(&std::fs::File::open(&path).unwrap()).unwrap());
     conn.execute_batch("PRAGMA user_version=2;").unwrap();
     drop(conn);
     assert!(open_private_writable(&layout, "sample.sqlite3", Duration::from_secs(1), 1).is_err());
     assert!(open_private_writable(&layout, "sample.sqlite3", Duration::from_secs(1), 2).is_ok());
+}
+
+#[test]
+fn migrate_skips_write_transaction_when_schema_is_already_current() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("current.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    let migrations = ["CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY);"];
+    migrate(&conn, &migrations).unwrap();
+    drop(conn);
+
+    // A read-only connection cannot begin an IMMEDIATE write transaction, so succeeding here
+    // proves `migrate` fast-paths out after checking `user_version`.
+    let ro =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    migrate(&ro, &migrations).unwrap();
 }
 
 #[test]

@@ -27,6 +27,14 @@ impl Scope {
         scope.sync();
         scope
     }
+    /// Create a standalone root cancellation scope.
+    pub fn root() -> Self {
+        Self::new(Arc::new(AtomicBool::new(false)), None)
+    }
+    /// Wrap an existing leaf interrupt flag as a root [`Scope`].
+    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self::new(flag, None)
+    }
     pub fn child(&self) -> Self {
         Self::new(Arc::new(AtomicBool::new(false)), Some(self))
     }
@@ -51,6 +59,10 @@ impl Scope {
         self.sync();
         self.0.flag.load(Ordering::SeqCst)
     }
+    /// True if this scope's own flag was set without syncing from ancestors.
+    pub fn is_locally_cancelled(&self) -> bool {
+        self.0.flag.load(Ordering::SeqCst)
+    }
     pub fn cancel(&self) {
         self.0.flag.store(true, Ordering::SeqCst);
         let children: Vec<_> = self
@@ -64,6 +76,18 @@ impl Scope {
         for child in children {
             Self(child).cancel();
         }
+    }
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Self::root()
+    }
+}
+
+impl From<Arc<AtomicBool>> for Scope {
+    fn from(flag: Arc<AtomicBool>) -> Self {
+        Self::from_flag(flag)
     }
 }
 

@@ -9,6 +9,7 @@ use super::render::{finish_row, list_rows, render_list, substring_hits};
 use super::{Composer, ComposerCtx, ComposerEvent, HistoryProvider, Search};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{style::Modifier, text::Span};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Sent drafts whose chips are kept for recall.
 const MAX_RECALLS: usize = 20;
@@ -273,21 +274,39 @@ impl Composer {
         ctx: &ComposerCtx,
     ) -> (Rows, usize) {
         let theme = ctx.theme;
-        let label = "search";
-        let prompt = theme.sym(Sym::Prompt);
-        let head = vec![
-            Span::styled(format!("{label} "), theme.fg(Tok::Muted)),
-            Span::styled(format!("{prompt} "), theme.fg(Tok::Accent)),
-            Span::raw(search.query.text.clone()),
-        ];
-        let col = text::width(label)
-            + 1
-            + text::width(prompt)
-            + 1
-            + text::width(&search.query.text[..search.query.cursor]);
-        let mut rows = vec![finish_row(head, w)];
-
         let matches = self.search_matches();
+        let total = matches.len();
+        let shown = list_rows(ctx.ui).min(total);
+        let prompt = theme.sym(Sym::Prompt);
+        let mut head = Vec::new();
+        let query = &search.query;
+        let prompt_width = text::width(prompt) + 1;
+        // At very narrow widths keep the mode visible until typing starts.
+        if w > "search ".len() + prompt_width + 2 || query.text.is_empty() {
+            head.push(Span::styled("search ", theme.fg(Tok::Muted)));
+        }
+        if w > text::spans_width(&head) + prompt_width + 2 {
+            head.push(Span::styled(format!("{prompt} "), theme.fg(Tok::Accent)));
+        }
+        let lead = text::spans_width(&head);
+        let (before, after) = query.text.split_at(query.cursor);
+        let cursor_cells = after.graphemes(true).next().map_or(1, text::width).max(1);
+        let before =
+            text::ellipsize_start(before, w.saturating_sub(lead + cursor_cells), theme.ascii());
+        let col = lead + text::width(&before);
+        head.push(Span::raw(format!("{before}{after}")));
+        // Scrolling lists already carry the position beside the scrollbar.
+        if total > 0 && shown == total {
+            let count = format!("{}/{total}", search.selected + 1);
+            let gap = w.saturating_sub(lead + text::width(&query.text) + count.len());
+            if gap >= 2 {
+                head.push(Span::styled(
+                    format!("{}{count}", " ".repeat(gap)),
+                    theme.fg(Tok::Muted),
+                ));
+            }
+        }
+        let mut rows = vec![finish_row(head, w)];
         if matches.is_empty() {
             rows.push(finish_row(
                 vec![Span::styled("  No matching history", theme.fg(Tok::Dim))],
@@ -295,8 +314,6 @@ impl Composer {
             ));
             return (rows, col.min(w - 1));
         }
-        let total = matches.len();
-        let shown = list_rows(ctx.ui).min(total);
         let start = chrome::keep_in_view(search.selected, search.scroll, shown, total);
         let pointer = theme.sym(Sym::Pointer);
         let blank_pointer = " ".repeat(text::width(pointer));
@@ -312,7 +329,8 @@ impl Composer {
             search.selected,
             |i, budget, selected| {
                 let entry = text::one_line(&search.entries[matches[i]]);
-                let entry = text::ellipsize(&entry, budget.saturating_sub(2), theme.ascii());
+                let room = budget.saturating_sub(blank_pointer.len() + 1);
+                let entry = match_preview(&entry, &query, room, theme);
                 let hits = substring_hits(&entry, &query);
                 let mut spans = vec![
                     Span::styled(
@@ -342,3 +360,36 @@ fn search_selection(entries: &[String], query: &str, selected: usize) -> Option<
         .nth(selected)
         .cloned()
 }
+
+/// Keep the first match in view with context on either side when the entry overflows.
+fn match_preview(entry: &str, query: &str, room: usize, theme: &super::Theme) -> String {
+    let ascii = theme.ascii();
+    if query.is_empty() || text::width(entry) <= room {
+        return text::ellipsize(entry, room, ascii);
+    }
+    let Some(&first) = substring_hits(entry, query).first() else {
+        return text::ellipsize(entry, room, ascii);
+    };
+    let mut chars = 0;
+    let start = entry
+        .grapheme_indices(true)
+        .find_map(|(i, g)| {
+            chars += g.chars().count();
+            (chars > first).then_some(i)
+        })
+        .unwrap_or(entry.len());
+    let (left, rest) = entry.split_at(start);
+    let spare = room.saturating_sub(text::width(query));
+    let left_room = (spare / 2).max(room.saturating_sub(text::width(rest)));
+    let left = text::ellipsize_start(left, left_room, ascii);
+    let right_room = room - text::width(&left);
+    let right = if right_room < text::width(query) + text::width(theme.sym(Sym::Ellipsis)) {
+        text::clip(rest, right_room)
+    } else {
+        text::ellipsize(rest, right_room, ascii)
+    };
+    left + &right
+}
+
+#[cfg(test)]
+mod tests;

@@ -57,6 +57,7 @@ pub struct Voice {
     /// Recent voiced activity in a confirmed utterance, not the endpoint wait.
     pub hearing: bool,
     capturing_utterance: Option<u64>,
+    pub speech_preview: Option<String>,
     /// Something is being read aloud: a reply, an update, or one asked for with "Read aloud".
     pub reading: bool,
     /// Model speech lanes still draining, including the gaps while a clip is synthesized.
@@ -65,6 +66,8 @@ pub struct Voice {
     pub listening: bool,
     /// This live session accepts only a wake phrase and its request.
     pub wake_word: bool,
+    /// Only the physical shortcut may reopen this session's microphone.
+    pub push_to_talk: bool,
     /// A wake phrase without a request opened the engine's follow-up window.
     pub wake_active: bool,
     /// Tentative local recognition only. Never part of `heard` or the turn queue.
@@ -104,6 +107,19 @@ impl Voice {
 
     pub fn capture_generation(&self) -> u64 {
         self.capture_generation
+    }
+
+    pub fn hearing_id(&self) -> Option<u64> {
+        self.capturing_utterance
+    }
+
+    pub fn accepts_image(&self, id: u64) -> bool {
+        matches!(
+            self.phase,
+            Phase::Listening | Phase::Thinking | Phase::Speaking
+        ) && !self.stopping
+            && self.listening
+            && (self.capturing_utterance == Some(id) || self.pending_utterances.contains(&id))
     }
 
     pub fn wake_changed(&mut self, active: bool) {
@@ -218,7 +234,7 @@ impl Voice {
                     wake_chats: vec![],
                 })
             }
-            Phase::Paused if !self.stopping => {
+            Phase::Paused if !self.stopping && !self.push_to_talk => {
                 self.problem = None;
                 Some(Command::LiveMicrophone(true))
             }
@@ -226,17 +242,23 @@ impl Voice {
         }
     }
 
-    /// The main control: stop what is being read aloud, close the open microphone while nothing
-    /// else happens, or reopen a closed one. Heard speech is kept when the microphone closes.
+    /// The keyboard shortcut interrupts playback first. Panel buttons instead send
+    /// an explicit intent so a phase change in flight cannot toggle capture.
     pub fn tap(&mut self) -> Option<Command> {
-        match self.phase {
-            Phase::Speaking => Some(Command::LiveSpeak(None)),
-            Phase::Listening if self.listening && !self.stopping => {
-                Some(Command::LiveMicrophone(false))
-            }
-            Phase::Paused => self.start_with_wake_word(None, self.wake_word),
-            _ => None,
+        if self.phase == Phase::Speaking {
+            return Some(Command::LiveSpeak(None));
         }
+        self.microphone(!self.listening)
+    }
+
+    pub fn microphone(&self, open: bool) -> Option<Command> {
+        (matches!(
+            self.phase,
+            Phase::Listening | Phase::Paused | Phase::Speaking | Phase::Thinking
+        ) && !self.stopping
+            && !self.push_to_talk
+            && self.listening != open)
+            .then_some(Command::LiveMicrophone(open))
     }
 
     /// Mute (or unmute) spoken replies. The microphone keeps listening.
@@ -305,11 +327,11 @@ impl Voice {
                 let engine_muted = session["muted"].as_bool().unwrap_or_default();
                 // Starting the worker is not proof that the OS opened the microphone.
                 // For wake capture only live_listening confirms it, in either event order.
-                if !self.wake_word {
+                if !self.wake_word && self.problem.is_none() && !self.listening {
                     self.listening = session["listening"].as_bool().unwrap_or_default();
                 }
                 self.muted = self.startup_mute.take().unwrap_or(engine_muted);
-                if session["listening"] != true && self.problem.is_none() {
+                if session["listening"] != true && !self.listening && self.problem.is_none() {
                     self.problem = Some("Update the Dial engine to talk hands-free".into());
                 }
                 self.phase = Phase::Listening;
@@ -322,6 +344,7 @@ impl Voice {
             }
             Err(error) => {
                 self.wake_word = false;
+                self.push_to_talk = false;
                 self.wake_changed(false);
                 self.phase = Phase::Off;
                 self.problem = Some(hint(&error));
@@ -337,10 +360,7 @@ impl Voice {
         reason: Option<&str>,
         message: Option<&str>,
     ) {
-        if !self.active()
-            || self.phase == Phase::Starting
-                && !listening
-                && !(self.wake_word && reason == Some("error"))
+        if !self.active() || self.phase == Phase::Starting && !listening && reason != Some("error")
         {
             return;
         }
@@ -351,6 +371,7 @@ impl Voice {
             self.wake_changed(false);
             self.hearing = false;
             self.capturing_utterance = None;
+            self.speech_preview = None;
             self.pending_utterances.clear();
             self.level = 0;
             if reason == Some("error") {
@@ -375,10 +396,12 @@ impl Voice {
                 // Older captures can drain after the mic has reopened.
                 if self.capturing_utterance.is_none_or(|current| current <= id) {
                     self.capturing_utterance = Some(id);
+                    self.speech_preview = None;
                     self.hearing = true;
                 }
             } else if self.capturing_utterance == Some(id) {
                 self.capturing_utterance = None;
+                self.speech_preview = None;
                 self.hearing = false;
                 self.level = 0;
             }

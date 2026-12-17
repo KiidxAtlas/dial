@@ -90,6 +90,7 @@ pub(super) async fn set_capture_paused(
             .map_err(|err| format!("Could not change capture privacy: {err}"))?;
         apply(&shared, &mut inner, paused, &mut checks)?;
     }
+    collab::web::sync_capture(webview.app_handle());
     shared.poke();
     confirm(checks, paused).await
 }

@@ -7,7 +7,6 @@ use crate::{config::paths::Layout, llm};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Read};
 
 struct Hindsight {
@@ -64,8 +63,8 @@ impl Hindsight {
     fn tags(&self, op: &Operation) -> Option<Vec<String>> {
         (self.config.scoping == MemoryScoping::PerProjectTagged).then(|| {
             vec![format!(
-                "project:{:x}",
-                Sha256::digest(op.scope.project.as_bytes())
+                "project:{}",
+                dial_core::sha256_hex(op.scope.project.as_bytes())
             )]
         })
     }
@@ -258,7 +257,10 @@ impl Hindsight {
             };
             let raw_id = seed["id"].as_str().context("seed id missing")?;
             let id = if self.config.scoping == MemoryScoping::PerProjectTagged && project_tagged {
-                format!("{raw_id}-{:x}", Sha256::digest(op.scope.project.as_bytes()))
+                format!(
+                    "{raw_id}-{}",
+                    dial_core::sha256_hex(op.scope.project.as_bytes())
+                )
             } else {
                 raw_id.to_owned()
             };
@@ -364,7 +366,7 @@ impl Hindsight {
                 content.push_str(&format!("[role: {role}]\n{}\n", visible_text(message)));
             }
         }
-        let branch_digest = format!("{:x}", Sha256::digest(op.authority.branch_id.as_bytes()));
+        let branch_digest = dial_core::sha256_hex(op.authority.branch_id.as_bytes());
         let id = if self.config.retain_mode == RetainMode::LastTurn {
             format!("{}-{branch_digest}-{turns}", op.authority.session_id)
         } else {

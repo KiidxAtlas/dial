@@ -1,6 +1,41 @@
 use super::key_window;
 
 #[test]
+fn replay_raster_maps_to_the_full_retina_display_and_checks_native_scale() {
+    let mut display = super::DesktopDisplay {
+        id: "1".into(),
+        name: "fixture".into(),
+        x: 0,
+        y: 0,
+        width: 1440,
+        height: 900,
+        scale: 2.0,
+        pixel_x: 0,
+        pixel_y: 0,
+        pixel_width: 2880,
+        pixel_height: 1800,
+        is_primary: true,
+    };
+    let capture = super::screen_capture_kit::Captured {
+        image: image::RgbaImage::new(1600, 1000),
+        native_size: (2880, 1800),
+        bounds: super::capture_bounds(0, 0, 1440, 900),
+    };
+    let raster = super::captured_display(display.clone(), &capture).unwrap();
+    let mut geometry = super::FrameGeometry::for_displays(&[raster]);
+    geometry
+        .record_layout(std::slice::from_ref(&display))
+        .unwrap();
+    assert_eq!(geometry.dimensions(), (1600, 1000));
+    assert_eq!(
+        geometry.map_point(800.0, 500.0, None).unwrap(),
+        (720.0, 450.0)
+    );
+    display.scale = 1.0;
+    assert!(geometry.record_layout(&[display]).is_err());
+}
+
+#[test]
 fn computer_key_window_is_the_accessibility_focused_window_not_the_frontmost() {
     assert_eq!(key_window(&[41, 42, 43], Some(42)), Some(42));
 }

@@ -1351,6 +1351,8 @@ mod qemu_display {
         assert_eq!(&frame.rgba[..4], &[1, 2, 3, 255]);
         assert_eq!(channel.screen_size, Some((2, 1)));
         assert!(!dir.path().join("screen.ppm").exists());
+        // The cached VNC frame cannot stand in for a fresh Live confirmation.
+        assert!(super::super::fresh_capture(&mut channel, dir.path()).is_err());
         assert!(channel.vnc.is_some());
     }
 
@@ -1392,5 +1394,40 @@ mod qemu_display {
             vnc_socket_for(&long).is_none(),
             "too long for sun_path: screendumps instead"
         );
+    }
+}
+
+#[test]
+fn live_click_requires_an_uninterrupted_unchanged_frame_even_before_the_next_poll() {
+    let original = Frame::from_rgb(1, 1, &[1, 2, 3]).unwrap();
+    let changed = Frame::from_rgb(1, 1, &[1, 2, 4]).unwrap();
+    for case in [
+        "unchanged",
+        "fresh change",
+        "changed then restored",
+        "user input",
+        "access revoked",
+    ] {
+        let mut ledger = super::Ledger::agent_launch();
+        let mut screen = super::Screen::default();
+        let seq = screen.record(&original, || ledger.advance_frame()).unwrap();
+        let token = ledger.issue_token(7).unwrap();
+        match case {
+            "changed then restored" => {
+                screen.record(&changed, || ledger.advance_frame());
+                screen.record(&original, || ledger.advance_frame());
+            }
+            "user input" => ledger.user_acted(),
+            "access revoked" => ledger.take_over(),
+            _ => {}
+        }
+        let fresh = if case == "fresh change" {
+            &changed
+        } else {
+            &original
+        };
+        let result = super::approve_live_click(&mut ledger, &screen, fresh, seq, token);
+        assert_eq!(result.is_ok(), case == "unchanged", "{case}");
+        assert!(super::approve_live_click(&mut ledger, &screen, &original, seq, token).is_err());
     }
 }

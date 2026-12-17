@@ -4,7 +4,6 @@ use super::{curriculum::Task, verify::Check};
 use crate::{config::types::Config, tools::Workspace};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
@@ -164,10 +163,7 @@ impl Snapshot {
     }
 }
 fn fingerprint(files: &BTreeMap<String, String>, checks: &BTreeMap<String, String>) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(files, checks)).expect("string maps serialize"))
-    )
+    dial_core::sha256_hex(serde_json::to_vec(&(files, checks)).expect("string maps serialize"))
 }
 pub fn load(config: &Config) -> Result<Vec<Snapshot>> {
     let dir = config.state_dir.join("repository-tasks");
@@ -311,7 +307,7 @@ pub fn register_repair(
         );
         let bytes = fs::read(path)?;
         ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == *digest,
+            dial_core::sha256_hex(&bytes) == *digest,
             "repair source digest mismatch"
         );
         Ok(Some(String::from_utf8(bytes)?))

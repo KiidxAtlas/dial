@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn typed_params_only_default_null_for_opted_in_methods() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Flags {
+        #[serde(default)]
+        enabled: bool,
+    }
+
+    let defaults = Flags { enabled: false };
+    assert_eq!(decode_params::<Flags>(&json!({})).unwrap(), defaults);
+    assert_eq!(
+        decode_params_or_empty::<Flags>(&Value::Null).unwrap(),
+        defaults
+    );
+    assert_eq!(
+        decode_params::<Flags>(&json!({"enabled":true})).unwrap(),
+        Flags { enabled: true }
+    );
+    for params in [
+        Value::Null,
+        json!(false),
+        json!({"enabled":null}),
+        json!({"extra":true}),
+    ] {
+        let expected = serde_json::from_value::<Flags>(params.clone()).unwrap_err();
+        let error = decode_params::<Flags>(&params).unwrap_err();
+        let failure = error.downcast_ref::<RequestError>().unwrap();
+        assert_eq!(failure.code, ErrorCode::InvalidParams, "{params}");
+        assert_eq!(failure.message, expected.to_string(), "{params}");
+        if !params.is_null() {
+            let error = decode_params_or_empty::<Flags>(&params).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<RequestError>().unwrap().code,
+                failure.code
+            );
+            assert_eq!(error.to_string(), failure.message);
+        }
+    }
+}
+
+#[test]
 fn changelog_rpc_selects_the_same_sections_as_the_terminal() {
     for args in ["", "last", "last 2", "full"] {
         let report = changelog_result(&json!({"args": args})).unwrap();
@@ -433,7 +474,22 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
     found
 }
 fn emitted_events() -> std::collections::BTreeSet<String> {
-    let mut found = std::collections::BTreeSet::new();
+    // Typed emitters have no literal JSON event field for the source scan below.
+    let frames = actor::tests::typed_ui_events();
+    let mut found = names(
+        frames
+            .iter()
+            .map(|frame| frame["event"].as_str().unwrap().to_owned()),
+    );
+    let progress: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["event"] == "model_progress")
+        .collect();
+    assert_eq!(progress.len(), 2);
+    assert_eq!(progress[0].get("progress"), Some(&Value::Null));
+    assert_eq!(progress[0]["compacting"], true);
+    assert_eq!(progress[1].get("progress"), None);
+    assert_eq!(progress[1]["background_compacting"], false);
     for source in [
         include_str!("../rpc.rs"),
         include_str!("framing.rs"),
@@ -551,6 +607,42 @@ fn schema_limits_equal_the_enforced_constants() {
 }
 
 #[test]
+fn live_images_isolate_queued_microphone_frames_from_draft_and_later_speech() {
+    let mut state = LiveState::default();
+    let frame = |id: Value| json!({"images":[{"id":format!("frame-{id}"),"path":"frame.png","utterance_id":id}]});
+    for id in [Value::Null, json!(0), json!(-1), json!(1.5), json!("2")] {
+        assert!(stage_live_images(&mut state, &frame(id)).is_err());
+    }
+    for id in 1..=11 {
+        assert_eq!(
+            stage_live_images(&mut state, &frame(json!(id))).unwrap()["staged"],
+            1
+        );
+    }
+    for draft in ["old", "draft"] {
+        stage_live_images(
+            &mut state,
+            &json!({"images":[{"id":draft,"path":"draft.png"}]}),
+        )
+        .unwrap();
+    }
+    let ids = |state: &LiveState, id| {
+        state
+            .images_for_utterance(id)
+            .into_iter()
+            .map(|image| image.id)
+            .collect::<Vec<_>>()
+    };
+    for id in [None, Some(1), Some(12)] {
+        assert_eq!(ids(&state, id), ["draft"]);
+    }
+    assert_eq!(ids(&state, Some(2)), ["draft", "frame-2"]);
+    stage_live_images(&mut state, &json!({"images":[]})).unwrap();
+    assert!(ids(&state, None).is_empty());
+    assert_eq!(ids(&state, Some(11)), ["frame-11"]);
+}
+
+#[test]
 fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     let rpc = ready_frame("s1", "m", json!(["read"]), true, false);
     // Connections start on protocol 1 until the client sends `hello`.
@@ -586,10 +678,12 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     assert_eq!(rpc["features"]["client_context"], json!(true));
     assert_eq!(rpc["features"]["identity_context"], json!(true));
     assert_eq!(rpc["features"]["worker_draft_collaboration"], true);
+    assert_eq!(rpc["features"]["live_utterance_images"], true);
 
     let acp = ready_frame("s1", "m", json!([]), false, true);
     assert_eq!(acp["limits"]["max_request_bytes"], MAX_ACP_REQUEST);
     assert_eq!(acp["features"]["worker_draft_collaboration"], false);
+    assert_eq!(acp["features"]["live_utterance_images"], false);
     assert!(!capability(&acp, "questions") && !capability(&acp, "live_voice"));
     assert!(capability(&acp, "prompt"));
     // The new workflow capabilities are native-only: ACP never announces or serves them.

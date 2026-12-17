@@ -464,8 +464,17 @@ fn a_single_prompt_defaults_to_a_scout_with_the_types_step_budget() {
 #[test]
 fn batches_are_validated_whole_and_capped() {
     let config = config(&[]);
-    let ok = parse(&json!({"tasks":[{"agent":"reviewer","task":"a","solution_space":"s","name":"first"},{"task":"b","solution_space":"s","max_steps":999}]}), &config).unwrap();
+    let ok = parse(
+        &json!({"tasks":[
+            {"agent":"reviewer","task":"a","solution_space":"s","name":"first"},
+            {"task":"b","max_steps":999}
+        ]}),
+        &config,
+    )
+    .unwrap();
     assert!(ok.batch);
+    assert_eq!(ok.jobs[0].solution_space, "s");
+    assert_eq!(ok.jobs[1].solution_space, "moderate");
     assert_eq!(
         (ok.jobs[0].label.as_str(), ok.jobs[0].spec.name),
         ("first", "reviewer")
@@ -486,8 +495,8 @@ fn batches_are_validated_whole_and_capped() {
         .contains("tasks[1]: needs a non-empty `task`")
     );
     assert!(
-        bad(json!({"tasks":[{"task":"a"}]}))
-            .contains("tasks[0]: needs a non-empty `solution_space`")
+        bad(json!({"tasks":[{"task":"a","solution_space":false}]}))
+            .contains("tasks[0]: `solution_space` must be a string")
     );
     assert!(
         bad(json!({"tasks":(0..MAX_BATCH+1).map(|_| json!({"task":"x","solution_space":"s"})).collect::<Vec<_>>()}))

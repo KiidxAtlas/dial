@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 dial-core.workspace = true
+dial-json-repair.workspace = true
+dial-tool-calls.workspace = true
 anyhow.workspace = true
 aws-config = { workspace = true, optional = true }
 aws-credential-types = { workspace = true, optional = true }
@@ -24,27 +26,27 @@ regex.workspace = true
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 sha2.workspace = true
 socket2.workspace = true
 tempfile.workspace = true
 tiktoken-rs.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time", "macros"] }
 toml.workspace = true
 tungstenite.workspace = true
 ureq.workspace = true
 url.workspace = true
 zeroize.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys.workspace = true
 
 [features]
 default = ["aws"]
 # AWS credential chain (env, profiles, SSO, process, web identity, ECS/IMDS) and SigV4 for Bedrock.
 # Bearer-key Bedrock works without it; SigV4 without it fails with a clear error.
-aws = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-http-client"]
+aws = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-http-client", "dep:tokio"]
 # Test helpers used by other crates' tests (`#[cfg(test)]` items compiled only for this crate otherwise).
 test-support = []
 

@@ -42,7 +42,9 @@ async function scopeToProject(item: IdentitySummary, root: string) {
 }
 
 const naming = ref<{ id: string | null; before: string } | null>(null);
-const field = ref<HTMLInputElement | null>(null);
+const draft = ref('');
+// A template ref inside v-for would be an array, even with only one editor.
+const vSelectName = { mounted(input: HTMLInputElement) { input.focus(); input.select(); } };
 const busy = ref(false);
 const locking = ref(false);
 
@@ -61,18 +63,16 @@ async function toggleAgentLock() {
 /** What had focus before the name field took it. */
 let opener: HTMLElement | null = null;
 
-async function startNaming(id: string | null = null, before = "") {
+function startNaming(id: string | null = null, before = "") {
   open.value = true;
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  draft.value = before;
   naming.value = { id, before };
-  await nextTick();
-  field.value?.focus();
-  field.value?.select();
 }
 
 async function finishNaming() {
   const target = naming.value;
-  const name = field.value?.value.trim() ?? "";
+  const name = draft.value.trim();
   if (!target || busy.value) return;
   if (!name || name === target.before) return cancelNaming();
   busy.value = true;
@@ -168,7 +168,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         : []),
     { divider: true },
     { label: "Delete", icon: "trash", danger: true, run: () => void remove(item) },
-  ]);
+  ], event.type === 'click' ? event.currentTarget as HTMLElement : null);
 }
 </script>
 
@@ -200,7 +200,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
       <div v-if="naming && !naming.id" class="row naming">
         <span class="glyph">✦</span>
         <input
-          ref="field"
+          v-model="draft" v-select-name
           class="name-field"
           placeholder="Name it — Rust Lead, Reviewer…"
           aria-label="Identity title"
@@ -223,9 +223,8 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         <div v-if="naming?.id === item.id" class="row naming">
           <span class="glyph" :style="{ color: item.accent || 'var(--accent)' }">{{ item.icon || "✦" }}</span>
           <input
-            ref="field"
+            v-model="draft" v-select-name
             class="name-field"
-            :value="item.name"
             aria-label="Identity title"
             maxlength="60"
             :disabled="busy"
@@ -260,6 +259,9 @@ function menu(event: MouseEvent, item: IdentitySummary) {
             @click.stop="openIdentityEditor(item.id)"
           >
             <Icon name="pencil" :size="12" />
+          </button>
+          <button class="edit-btn" :aria-label="`More actions for ${item.name}`" aria-haspopup="menu" @click="menu($event, item)">
+            <Icon name="more" :size="14" />
           </button>
         </div>
       </template>

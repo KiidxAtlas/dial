@@ -21,7 +21,6 @@ use dial::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -1177,7 +1176,7 @@ fn select_configuration(
         "experimental": selected.experimental,
         "policy_contract_version": 1,
         "policy": shipped_policy(&selected),
-        "policy_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&shipped_policy(&selected))?)),
+        "policy_sha256": dial_core::sha256_hex(serde_json::to_vec(&shipped_policy(&selected))?),
         "case_requirement_mapping": "none_grader_independent_v2",
         "local_runtime": selected.local_runtime,
     });
@@ -1315,7 +1314,7 @@ fn run_machine(
     Ok(MachineBenchmarkReport {
         machine: machine_identity(),
         suite: suite.name.clone(),
-        suite_sha256: format!("{:x}", Sha256::digest(source.as_bytes())),
+        suite_sha256: dial_core::sha256_hex(source.as_bytes()),
         measured_at_unix_secs: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs(),

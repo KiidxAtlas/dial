@@ -561,8 +561,7 @@ pub(super) fn set_role_model_for_scan(
         route_id: Option<String>,
     }
 
-    let choice: Choice =
-        serde_json::from_value(params.clone()).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+    let choice: Choice = super::decode_params(params)?;
     let companion_chat = matches!(choice.role.as_str(), "task" | "companion");
     let purpose = match choice.role.as_str() {
         "image" => Some(Purpose::Image),

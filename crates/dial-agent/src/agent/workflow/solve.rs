@@ -21,7 +21,6 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     net::IpAddr,
     path::{Component, Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -629,13 +628,8 @@ fn unchanged(root: &Path, before: &Tree, max_bytes: usize) -> Result<()> {
 pub(in crate::agent) fn install(path: &Path, state: Option<&FileState>) -> Result<()> {
     match state {
         Some(state) => {
-            let dir = path.parent().context("patch destination has no parent")?;
-            fs::create_dir_all(dir)?;
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(&state.bytes)?;
-            crate::platform::fs::set_mode(file.path(), state.mode)?;
-            crate::platform::fs::sync_file(file.as_file())?;
-            file.persist(path).map_err(|e| e.error)?;
+            path.parent().context("patch destination has no parent")?;
+            crate::platform::atomic::write_checkpoint(path, &state.bytes, state.mode)?;
         }
         None => fs::remove_file(path)?,
     }

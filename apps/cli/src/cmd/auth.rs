@@ -2,18 +2,17 @@
 
 mod keys;
 
-use super::login::{self, Target};
+use super::login;
 use crate::args::{AccountCommand, AuthCommand};
 use anyhow::{Result, bail, ensure};
-use dial::config::paths::{Layout, subscription_auth_dir};
+use dial::config::paths::Layout;
 use dial::llm::{
-    anthropic_oauth, chatgpt,
-    oauth::{self, AccountSummary},
+    auth_service::{Logout, Provider, Target, resolve_target},
+    oauth::AccountSummary,
 };
 use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
-use std::sync::{Arc, atomic::AtomicBool};
 
 pub(crate) fn run(layout: &Layout, action: &AuthCommand) -> Result<()> {
     match action {
@@ -61,73 +60,56 @@ fn choose_index(
 
 fn sign_out(user_dir: &Path, provider: &str) -> Result<()> {
     require_interactive()?;
-    let target = login::resolve_target(provider)?;
-    let (name, dir) = match target {
-        Target::Anthropic => ("Claude subscription", subscription_auth_dir(user_dir)?),
-        Target::OpenAi => ("ChatGPT subscription", subscription_auth_dir(user_dir)?),
-        Target::OAuth(id) => (
-            oauth::flow(id).expect("resolved provider").name,
-            user_dir.to_owned(),
-        ),
-    };
+    let target = resolve_target(provider)?;
+    let store = target.bind(user_dir)?;
+    let name = target.name();
     let prompt = format!(
         "Remove ALL saved {name} sign-ins in {}? API keys are unchanged. This does not request remote revocation.",
-        clean(&dir.display().to_string())
+        clean(&store.directory().display().to_string())
     );
     if !confirm(&prompt, &mut io::stdin().lock(), &mut io::stdout().lock())? {
         println!("No sign-in changed.");
         return Ok(());
     }
-    let message = match target {
-        Target::Anthropic => anthropic_oauth::sign_out(&dir)?,
-        Target::OpenAi => {
-            chatgpt::forget_accounts(&dir)?;
-            "Forgot all local ChatGPT accounts; remote grants were not revoked.".to_owned()
-        }
-        Target::OAuth(id) => oauth::sign_out(&dir, id)?,
-    };
+    let message = store.logout(Logout::AllLocal)?;
     println!("{}", clean(&message));
     Ok(())
 }
 
 fn accounts(user_dir: &Path, provider: &str, action: Option<&AccountCommand>) -> Result<()> {
-    let (provider, dir, subscription) = match login::resolve_target(provider)? {
-        Target::OpenAi => ("openai", subscription_auth_dir(user_dir)?, true),
-        Target::OAuth(id) => (id, user_dir.to_owned(), false),
-        Target::Anthropic => bail!(
+    let target = resolve_target(provider)?;
+    if target == Target::Anthropic {
+        bail!(
             "Claude has no multi-account picker; use `dial login anthropic` or `dial auth logout anthropic`"
-        ),
-    };
+        );
+    }
+    let store = target.bind(user_dir)?;
     match action {
         None | Some(AccountCommand::List { .. }) => {
-            let accounts = list_accounts(&dir, provider, subscription)?;
+            let accounts = store.accounts()?;
             print_list(
-                provider,
+                target.id(),
                 &accounts,
                 matches!(action, Some(AccountCommand::List { json: true })),
             )
         }
-        Some(AccountCommand::Select { key }) => {
-            change(&dir, provider, key, subscription, AccountMode::Select)
-        }
-        Some(AccountCommand::Remove { key }) => {
-            change(&dir, provider, key, subscription, AccountMode::Remove)
-        }
+        Some(AccountCommand::Select { key }) => change(&store, key, AccountMode::Select),
+        Some(AccountCommand::Remove { key }) => change(&store, key, AccountMode::Remove),
         Some(AccountCommand::Choose { .. } | AccountCommand::Reauthenticate) => {
             require_interactive()?;
             let mode = match action {
                 Some(AccountCommand::Choose { remove: true }) => AccountMode::Remove,
                 Some(AccountCommand::Reauthenticate) => {
                     ensure!(
-                        subscription,
+                        target == Target::OpenAi,
                         "exact-account sign-in is available only for ChatGPT"
                     );
                     AccountMode::Reauthenticate
                 }
                 _ => AccountMode::Select,
             };
-            let accounts = list_accounts(&dir, provider, subscription)?;
-            println!("Store: {}", clean(&dir.display().to_string()));
+            let accounts = store.accounts()?;
+            println!("Store: {}", clean(&store.directory().display().to_string()));
             let account = review_account(
                 &accounts,
                 mode,
@@ -135,32 +117,13 @@ fn accounts(user_dir: &Path, provider: &str, action: Option<&AccountCommand>) ->
                 &mut io::stdout().lock(),
             )?;
             if let Some(account) = account {
-                change(&dir, provider, &account.key, subscription, mode)
+                change(&store, &account.key, mode)
             } else {
                 println!("No account changed.");
                 Ok(())
             }
         }
     }
-}
-
-fn list_accounts(dir: &Path, provider: &str, subscription: bool) -> Result<Vec<AccountSummary>> {
-    if !subscription {
-        return oauth::list_accounts(dir, provider);
-    }
-    Ok(chatgpt::accounts(dir)?
-        .into_iter()
-        .map(|row| AccountSummary {
-            key: row.client_id,
-            label: if row.signed_in {
-                row.label
-            } else {
-                format!("{} (signed out)", row.label)
-            },
-            active: row.active,
-            cooling: false,
-        })
-        .collect())
 }
 
 #[derive(Clone, Copy)]
@@ -170,27 +133,11 @@ enum AccountMode {
     Reauthenticate,
 }
 
-fn change(
-    dir: &Path,
-    provider: &str,
-    key: &str,
-    subscription: bool,
-    mode: AccountMode,
-) -> Result<()> {
-    let message = match (subscription, mode) {
-        (true, AccountMode::Select) => {
-            chatgpt::select_account(dir, key)?;
-            "ChatGPT account selected".to_owned()
-        }
-        (true, AccountMode::Remove) => {
-            chatgpt::sign_out(dir, key, Arc::new(AtomicBool::new(false)))?
-        }
-        (true, AccountMode::Reauthenticate) => login::login_chatgpt(dir, Some(key))?,
-        (false, AccountMode::Select) => oauth::select_account(dir, provider, key)?,
-        (false, AccountMode::Remove) => oauth::sign_out_account(dir, provider, key)?,
-        (false, AccountMode::Reauthenticate) => {
-            bail!("exact-account sign-in is available only for ChatGPT")
-        }
+fn change(store: &Provider, key: &str, mode: AccountMode) -> Result<()> {
+    let message = match mode {
+        AccountMode::Select => store.select(key)?,
+        AccountMode::Remove => store.logout(Logout::Account(key))?,
+        AccountMode::Reauthenticate => login::sign_in(store, Some(key))?,
     };
     println!("{}", clean(&message));
     Ok(())
@@ -252,17 +199,6 @@ fn print_list(provider: &str, accounts: &[AccountSummary], json: bool) -> Result
 }
 
 fn json_view(provider: &str, accounts: &[AccountSummary]) -> serde_json::Value {
-    let accounts: Vec<serde_json::Value> = accounts
-        .iter()
-        .map(|account| {
-            serde_json::json!({
-                "key": account.key,
-                "label": account.label,
-                "active": account.active,
-                "cooling": account.cooling,
-            })
-        })
-        .collect();
     serde_json::json!({ "provider": provider, "accounts": accounts })
 }
 

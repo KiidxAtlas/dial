@@ -231,6 +231,31 @@ therefore stay deferred: neither barrier occurred. Reproduce the local timings w
 python3 scripts/embedded-host.py -- cargo test --locked --test integration scheduling_measurements -- --ignored --nocapture --test-threads=1
 ```
 
+## Background wait downtime
+
+Run the opt-in Unix agent dispatch benchmark with:
+
+```sh
+python3 scripts/embedded-host.py -- cargo test --locked -p dial-agent --lib measure_background_wait_downtime -- --ignored --nocapture --test-threads=1
+```
+
+Local macOS debug medians (ms), five samples per mode in alternating order. Each cell
+compares a blocking control → ordinary agent wait on the same binary, not two releases.
+First return is measured from job launch, not from the instant a failure occurs.
+
+| Scenario | First return | Time inside waits | Total elapsed | Wait calls |
+| --- | ---: | ---: | ---: | ---: |
+| Sibling exits 7 after 150 ms | 1100 → 362 | 1093 → 592 | 1603 → 1102 | 1 → 2 |
+| Independent plan step ready | 1087 → 3 | 1086 → 584 | 1588 → 1087 | 1 → 2 |
+| Quiet four-second job | 3007 → 4080 | 4072 → 4075 | 4073 → 4080 | 2 → 1 |
+
+The first two controls wait for a one-second build to exit. Both modes simulate 500 ms
+of independent work after the first return. Yielding overlaps that interval with the
+build, then needs a second wait to collect it. The quiet control uses a three-second
+timeout and immediately resumes; avoiding that timeout saves a call, not build time.
+The fixture checks terminal output and sibling receipt count. It uses real local jobs
+but no inference, so it cannot measure model decisions or hosted round-trip savings.
+
 ## Stop receipts and job history
 
 In Jobs, `s` requests Stop for the selected live job. A request is not proof of cancellation:

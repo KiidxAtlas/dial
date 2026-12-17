@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
+import { bridgeServer } from '../dev/bridge-fixture.mjs';
 import vue from '@vitejs/plugin-vue';
 import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
@@ -79,8 +80,7 @@ function fakeIpc(t, invoke) {
 }
 
 test('embedding setup reviews first, assigns only after consent, and applies in its originating workspace', async t => {
-  const server = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  t.after(() => server.close());
+  const server = await bridgeServer(t, { appType: 'custom' });
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const { setupEmbeddingModel } = await server.ssrLoadModule('/src/embeddingModels.ts');
   t.after(() => { snapshot.value = null; });
@@ -330,8 +330,7 @@ test('chat model selection needs runtime setup consent and stays with the origin
 });
 
 test('a dispatched model pick waits for the original worker reply after navigation', async t => {
-  const server = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  t.after(() => server.close());
+  const server = await bridgeServer(t, { appType: 'custom' });
   const { useConversationModelChoice } = await server.ssrLoadModule('/src/conversationModelChoice.ts');
   for (const confirmed of [true, false]) {
     await t.test(confirmed ? 'confirmed' : 'rejected', async s => {

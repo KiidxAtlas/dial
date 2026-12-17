@@ -672,42 +672,25 @@ pub(super) fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
     )
 }
 
-/// A file writer that refuses to grow past [`MAX_EXTRACTED_BYTES`].
-struct CappedFile {
-    file: File,
-    written: u64,
-}
-
-impl io::Write for CappedFile {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.written + buf.len() as u64 > MAX_EXTRACTED_BYTES {
-            return Err(io::Error::other(format!(
-                "archive expands beyond {MAX_EXTRACTED_BYTES} bytes"
-            )));
-        }
-        let n = self.file.write(buf)?;
-        self.written += n as u64;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-/// lzma-rs has no streaming reader, so the tar is decompressed to a bounded temporary file first.
+/// Validate the entire XZ stream before creating any installation files.
 fn extract_tar_xz(archive: &Path, dest: &Path) -> Result<()> {
     let parent = archive
         .parent()
         .context("archive has no parent directory")?;
-    let tar = tempfile::NamedTempFile::new_in(parent)?;
-    let mut out = CappedFile {
-        file: tar.reopen()?,
-        written: 0,
-    };
-    lzma_rs::xz_decompress(&mut io::BufReader::new(File::open(archive)?), &mut out)
-        .map_err(|error| anyhow::anyhow!("invalid xz archive: {error}"))?;
-    extract_tar(File::open(tar.path())?, dest, false)
+    let mut tar = tempfile::tempfile_in(parent)?;
+    let reader = lzma_rust2::XzReader::new_mem_limit(
+        io::BufReader::new(File::open(archive)?),
+        true,
+        (MAX_EXTRACTED_BYTES / 1024) as u32,
+    );
+    let size = io::copy(&mut reader.take(MAX_EXTRACTED_BYTES + 1), &mut tar)
+        .context("invalid xz archive")?;
+    ensure!(
+        size <= MAX_EXTRACTED_BYTES,
+        "archive expands beyond {MAX_EXTRACTED_BYTES} bytes"
+    );
+    io::Seek::rewind(&mut tar)?;
+    extract_tar(tar, dest, false)
 }
 
 /// Saves a verified single-file download as the executable `name` inside `dest`.

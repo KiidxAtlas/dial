@@ -213,10 +213,14 @@ impl<'a> Walk<'a> {
             self.truncated = true;
             return true;
         }
-        if !self
-            .ws
-            .resolve_read(&self.ws.rel(path))
-            .is_ok_and(|resolved| resolved == path)
+        // At depth 0 or when draining deferred build-output directories, revalidate the full
+        // path chain; immediate non-symlink children of an already-validated parent directory
+        // were just checked via `symlink_metadata` and `is_protected_canonical` above.
+        if (depth == 0 || self.draining)
+            && !self
+                .ws
+                .resolve_read(&self.ws.rel(path))
+                .is_ok_and(|resolved| resolved == path)
         {
             self.truncated = true;
             return true;
@@ -541,11 +545,17 @@ impl<'a> SearchWalk<'a> {
             self.omit(path, "depth-capped directory");
             return true;
         }
-        if !self
-            .ws
-            .resolve_read(&self.ws.rel(path))
-            .is_ok_and(|resolved| resolved == path)
-        {
+        let confined_dir = if depth == 0 {
+            self.ws
+                .resolve_read(&self.ws.rel(path))
+                .is_ok_and(|resolved| resolved == path)
+        } else {
+            // Immediate child of an already-validated canonical directory; `is_protected_canonical`
+            // was checked above. Verify it is still a real non-symlink directory with one lstat.
+            std::fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        };
+        if !confined_dir {
             self.unreadable += 1;
             self.unreadable_directories += 1;
             self.omit(path, "unconfined or changed directory");
@@ -577,7 +587,13 @@ impl<'a> SearchWalk<'a> {
             }
         };
         let inherited = rules.len();
-        if self.gitignore {
+        if self.gitignore
+            && children
+                .binary_search_by(|(name, _)| {
+                    name.as_os_str().cmp(std::ffi::OsStr::new(".gitignore"))
+                })
+                .is_ok()
+        {
             match bounded_ignore(path, &path.join(".gitignore"), &mut self.ignore_bytes) {
                 Ok(Some(rule)) => rules.push(rule),
                 Ok(None) => {}

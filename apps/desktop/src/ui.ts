@@ -80,6 +80,7 @@ export const ui = reactive({
   /** Bumped to move keyboard focus to the composer. */
   focusComposer: 0,
   sessionFilter: "",
+  filePaletteQuery: '',
   transcriptJump: null as (import("./types").TranscriptHit & { root: string }) | null,
   /** Explicitly reopening the current chat should scroll even though its session key is unchanged. */
   transcriptEndRequest: null as { root: string; id: string } | null,

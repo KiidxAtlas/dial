@@ -729,6 +729,7 @@ impl Drop for Deadline {
 
 struct WorkerResult {
     prepared: Result<PreparedCompaction>,
+    elapsed: Duration,
     permanent_native_failure: bool,
 }
 struct Slot {
@@ -744,9 +745,48 @@ struct Slot {
     armed: Option<PreparedCompaction>,
 }
 
+/// Per-session estimate of how much new context will arrive during one summary.
+#[derive(Default)]
+struct CompactionPace {
+    sample: Option<(Instant, u64)>,
+    tokens_per_second: f64,
+    summary_time: Option<Duration>,
+}
+
+impl CompactionPace {
+    fn observe(&mut self, now: Instant, tokens: u64) {
+        let Some((previous, count)) = self.sample else {
+            self.sample = Some((now, tokens));
+            return;
+        };
+        let elapsed = now.saturating_duration_since(previous);
+        // Coalesce rapid re-planning; idle time and history replacement aren't throughput.
+        if tokens < count || elapsed > Duration::from_secs(MAINTENANCE_TIMEOUT_SECS) {
+            self.tokens_per_second = 0.0;
+        } else if elapsed < Duration::from_secs(1) {
+            return;
+        } else {
+            let rate = (tokens - count) as f64 / elapsed.as_secs_f64();
+            self.tokens_per_second = if self.tokens_per_second == 0.0 {
+                rate
+            } else {
+                (self.tokens_per_second * 3.0 + rate) / 4.0
+            };
+        }
+        self.sample = Some((now, tokens));
+    }
+
+    fn lead(&self, threshold: u64) -> u64 {
+        let seconds = self.summary_time.map_or(60.0, |d| d.as_secs_f64());
+        let forecast = (self.tokens_per_second * seconds).ceil() as u64;
+        speculation_lead(threshold).max(forecast.min(threshold / 3))
+    }
+}
+
 #[derive(Default)]
 pub struct CompactionRuntime {
     slot: Option<Slot>,
+    pace: CompactionPace,
     // A cancelled transport may still be blocked. Retain the one-worker occupancy until it exits;
     // never launch another speculative worker alongside it and never synchronously join it.
     retiring: Option<JoinHandle<()>>,
@@ -756,6 +796,14 @@ pub struct CompactionRuntime {
     closed: bool,
 }
 impl CompactionRuntime {
+    pub(in crate::agent) fn observe_context(&mut self, tokens: u64) {
+        self.pace.observe(Instant::now(), tokens);
+    }
+
+    pub(in crate::agent) fn record_summary_time(&mut self, elapsed: Duration) {
+        self.pace.summary_time = Some(elapsed);
+    }
+
     pub fn control(&self) -> CompactionControl {
         self.control.clone()
     }
@@ -838,6 +886,7 @@ impl CompactionRuntime {
         }
     }
     pub fn on_committed(&mut self) {
+        self.pace.sample = None;
         self.failed_native = None;
         self.idle.activity(Instant::now());
     }
@@ -866,6 +915,7 @@ impl CompactionRuntime {
     pub fn reset(&mut self) {
         self.control.cancel();
         self.cancel();
+        self.pace = CompactionPace::default();
         self.failed_native = None;
         self.idle.activity(Instant::now());
     }
@@ -942,7 +992,7 @@ impl CompactionRuntime {
             return Ok(SpeculationAction::None);
         };
         let threshold = policy.effective_threshold(context.identity, context.window)?;
-        let lead = speculation_lead(threshold);
+        let lead = self.pace.lead(threshold);
         if context.tokens < threshold {
             if threshold - context.tokens > lead {
                 return Ok(SpeculationAction::None);
@@ -963,7 +1013,10 @@ impl CompactionRuntime {
                     context.window,
                     context.fixed_tokens,
                 )?;
-                if growth > keep_recent.max(SPECULATION_LEAD_MIN_TOKENS) && !native_anthropic {
+                // Expected growth during a slow summary is not itself a reason to throw it away.
+                if growth > keep_recent.max(SPECULATION_LEAD_MIN_TOKENS).max(lead)
+                    && !native_anthropic
+                {
                     return Ok(SpeculationAction::Refresh(method));
                 }
                 return Ok(SpeculationAction::None);
@@ -977,12 +1030,8 @@ impl CompactionRuntime {
         if self.is_armed() {
             return Ok(SpeculationAction::Claim);
         }
-        let grace = threshold.saturating_add(lead).min(
-            u64::from(context.window).saturating_sub(u64::from(policy.reserve(context.window))),
-        );
-        if context.tokens >= grace {
-            return Ok(SpeculationAction::Blocking);
-        }
+        // The planning window can be much smaller than the real model window. Admission
+        // enforces the exact prompt + output budget independently of this soft trigger.
         if let Some(slot) = &self.slot {
             return Ok(
                 if slot.kind == WorkKind::Speculative && !slot.cancel.load(Ordering::SeqCst) {
@@ -1120,6 +1169,7 @@ impl CompactionRuntime {
         if let Some(parallel) = &mut execution.parallel {
             parallel.backend.set_usage_scope(Some(ledger_scope.clone()));
         }
+        let started = Instant::now();
         let worker = thread::Builder::new()
             .name("dial-compaction".into())
             .spawn(move || {
@@ -1225,6 +1275,7 @@ impl CompactionRuntime {
                 // A distinct one-result channel cannot be starved by progress. Neither send blocks.
                 let _ = result_tx.try_send(WorkerResult {
                     prepared,
+                    elapsed: started.elapsed(),
                     permanent_native_failure,
                 });
             })?;
@@ -1280,6 +1331,7 @@ impl CompactionRuntime {
                 }
                 match result.prepared {
                     Ok(prepared) => {
+                        self.pace.summary_time = Some(result.elapsed);
                         slot.armed = Some(prepared);
                         PollState::Armed
                     }
@@ -1416,6 +1468,22 @@ impl crate::agent::Agent<'_> {
             }
             _ => {}
         }
+        state
+    }
+
+    /// Only used when the next request cannot fit. Reuse the worker's existing deadline
+    /// and cancellation token rather than starting the same summary over from scratch.
+    pub(in crate::agent) fn finish_pending_compaction(&mut self, ui: &mut dyn Ui) -> PollState {
+        ui.compacting(true);
+        let state = loop {
+            let state = self.poll_background_compaction(ui);
+            if state != PollState::Running {
+                break state;
+            }
+            ui.heartbeat();
+            thread::sleep(POLL_INTERVAL);
+        };
+        ui.compacting(false);
         state
     }
 

@@ -15,6 +15,8 @@ fn absolute_paths_resolve_under_added_roots_and_relative_under_primary() {
         inside.canonicalize().unwrap()
     );
     assert_eq!(ws.resolve("p.txt").unwrap(), ws.root().join("p.txt"));
+    let nested = "apps/new_dir/new_file.rs";
+    assert_eq!(ws.resolve(nested).unwrap(), ws.root().join(nested));
     assert_eq!(ws.roots().count(), 2);
     assert_eq!(
         ws.additional_roots(),
@@ -35,6 +37,7 @@ fn paths_outside_every_root_are_refused() {
     assert!(err.contains("outside the workspace"), "{err}");
     let escape = format!("{}/../{}", extra.path().display(), "o.txt");
     assert!(ws.resolve(&escape).is_err());
+    assert!(ws.resolve("../../outside").is_err());
 }
 
 #[test]

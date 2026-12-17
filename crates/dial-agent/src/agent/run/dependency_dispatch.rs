@@ -629,12 +629,23 @@ impl BatchPrerequisites {
             return None;
         }
         // Checks consume the candidate source even though their own approval gate is read-only.
-        // Job observations and cancellation do not start work against that candidate.
+        // Job observations, cancellation, and read-only diagnostic probes do not mutate state.
         if (call.name == "bg"
             && matches!(
                 call.arguments["action"].as_str(),
                 Some("output" | "wait" | "list" | "kill")
             ))
+            || matches!(
+                call.name.as_str(),
+                "read"
+                    | "glob"
+                    | "grep"
+                    | "find"
+                    | "tool_search"
+                    | "tool_load"
+                    | "memory_search"
+                    | "session_search"
+            )
             || (call.name != "verify"
                 && !is_check_call(call)
                 && crate::agent::safety::approval::is_read_only(

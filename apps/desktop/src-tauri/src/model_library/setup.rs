@@ -2,7 +2,6 @@
 //! Bootstrap with a checksum-pinned uv executable; never evaluate a remote installer or require
 //! system Python, administrator privileges, shell startup edits or a restart.
 use reqwest::blocking::Client;
-use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{self, Cursor, Read},
@@ -90,7 +89,7 @@ pub(super) fn hf_program(app: &AppHandle) -> Result<Option<PathBuf>, String> {
 }
 
 fn extract_uv(bytes: Vec<u8>, digest: &str, work: &Path) -> Result<PathBuf, Error> {
-    if format!("{:x}", Sha256::digest(&bytes)) != digest {
+    if dial_core::sha256_hex(&bytes) != digest {
         return Err("Model helper bootstrap checksum mismatch; nothing was installed".into());
     }
     let exe = format!("uv{}", env::consts::EXE_SUFFIX);

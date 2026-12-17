@@ -121,13 +121,10 @@ pub fn autosave(root: &Path, configured_dir: &str, plan: &str) -> Result<Option<
 /// The `approved_plan` control-state record: the plan text (at most [`MAX_CARRIED_PLAN_BYTES`],
 /// cut at a character boundary) and where the full text was saved.
 pub fn approved_record(plan: &str, saved: Option<&Path>, autosaved: Option<&Path>) -> Value {
-    let mut end = plan.len().min(MAX_CARRIED_PLAN_BYTES);
-    while !plan.is_char_boundary(end) {
-        end -= 1;
-    }
+    let text = dial_core::text::truncate_bytes(plan, MAX_CARRIED_PLAN_BYTES);
     json!({
-        "text": &plan[..end],
-        "truncated": end < plan.len(),
+        "text": text,
+        "truncated": text.len() < plan.len(),
         "bytes": plan.len(),
         "saved": saved.map(|path| path.display().to_string()),
         "autosaved": autosaved.map(|path| path.display().to_string()),

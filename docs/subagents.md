@@ -27,9 +27,10 @@ blockers, acceptance/audit details and isolation/merge warnings remain visible. 
 `agent(action:"status", id:...)` recovers the full existing preview; `read` on its `artifact://` URI retrieves the complete
 canonical report. Polling never labels a running worker complete or counts a report as verification.
 
-A task wait keeps pumping completion bookkeeping until the finished worker is joined, unless
-the wait times out or is interrupted. A published result alone is not a settled worker;
-normal wait completion permits immediate retained-output verification without another poll.
+A task wait pumps completion bookkeeping until the target worker is joined, unless the wait
+times out, is interrupted or yields to another result, message, failure or ready plan step.
+Pending workers keep running. A published result alone is not a settled worker; normal wait
+completion permits immediate retained-output verification without another poll.
 
 When the foreground agent has no independent work left, it can state what is pending and yield
 without tools. The harness suspends inference until owned workers or side questions settle, a
@@ -377,12 +378,58 @@ JSON, with up to four revisions retained per name while the producer remains tra
 a bounded live-session ledger, not long-term artifact storage; do not put secrets in drafts.
 
 Drafts, dependency waits and revision pins exist only in the live session. They are not restored
-from transcripts or shared with peer sessions. Batch and pool starts, strict named workflows,
-and Seance workers cannot opt in. A collaborating worker's transcript can still be inspected
-if retained, but to continue its work, start a new task. Ordinary workers that omit `inputs`
-keep the existing launch behavior.
+from transcripts or shared with peer sessions. Pool starts, strict named workflows and Seance
+workers cannot opt in; a `tasks[]` batch opts in with `after` (below). A collaborating worker's
+transcript can still be inspected if retained, but to continue its work, start a new task.
+Ordinary workers that omit `inputs` and `after` keep the existing launch behavior.
 Draft payloads may still appear in the ordinary tool history; session-local does not mean
 the text was never stored.
+
+#### Launch-time dependencies
+
+A `tasks[]` start can order its entries with `after`, a map from a 0-based entry index to up to
+eight earlier indexes: `{"tasks":[…scout…,…fix…,…review…],"after":{"1":[0],"2":[0,1]}}`. Every
+entry in such a batch is a collaborating worker. Each one publishes its final result as
+`task-N/result` when it finishes as `done`; a dependent entry waits for those drafts, receives them
+in its first request, and is cancelled as `incomplete` if a prerequisite fails. Entries without
+dependencies start at once. `after` is not available for pools, `inputs`, resume or contracts.
+
+### Team board
+
+Each session's live workers share one bounded team board next to their mailboxes. It is advisory,
+untrusted data: nothing on it grants permission, and nothing on it counts as verification.
+
+- **Typed messages.** `message` accepts an optional `kind`: `finding`, `question`, `blocker`,
+  `answer` or `interface_change`. A typed message is posted to the board and routed by kind when `to`
+  is omitted: a finding is only posted, a question or blocker goes to `parent`, and an
+  interface change goes to the parent and every other live worker. An `answer` needs `to` and
+  closes the recipient's open questions and blockers. A finished worker's open posts close.
+- **Revision stamps.** When a post's text names existing workspace files (`src/lib.rs` or a cited
+  span such as `src/lib.rs:12-40`), each file is stamped with the SHA-256 of its bytes at post time
+  (up to 8 files, each at most 8 MiB). Once a stamped file changes or disappears, the digest marks
+  the post `[stale: … changed since posted]` and `task_board` lists the paths in `stale_cites`.
+  A post that is not stale only shows the cited files still have the same bytes; it is not
+  re-verified.
+- **Briefing.** A worker starting while the board has entries gets a digest at its first request:
+  other agents' posts, claims and finished checks, bounded to 4 KiB.
+- **Scope claims.** A mutating worker claims the existing workspace paths named in its
+  `solution_space` or work-packet scope. Overlapping claims of live workers and project peers
+  are reported in the start reply (`claims`, `claim_overlaps`), and the overlapped worker is told.
+  The top-level session adds its workers' claims to the scopes it publishes to project peers.
+- **Shared checks.** When a live worker runs a check command (tests, build, lint) through `bash`,
+  the board keys it by command, cwd and source tree fingerprint. An identical run by a teammate
+  that already finished answers the call once, marked as a shared result that is not the worker's
+  own verification. A run still in progress is awaited instead of being started twice. Calling
+  the same command again runs it in the worker. A run is published only when it exited normally
+  in the foreground and the tree did not change during it.
+- **Peers.** Workers see the parent's latest project peer roster when they list recipients. A
+  worker's letter to a peer id is queued for the parent to relay; workers never write to the
+  peer registry.
+- **Counters.** Each worker result carries `collaboration` counters (`checks_run`,
+  `checks_reused`, `duplicate_checks`, `claim_overlaps`, `posts`, `relayed`). Benchmark reports sum them
+  in `worker_execution.collaboration`, together with `input_wait_ms`.
+
+Clients read the whole board with the `task_board` RPC method.
 
 ### Slow and stalled workers
 

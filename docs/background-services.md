@@ -8,11 +8,13 @@ Jobs are session-owned unless a call explicitly supplies `persist: true`: use `l
 
 When `bg` is offered on a model request, Dial includes a short preview of new output from each running session process (the newest 1 KiB of pipe output or rendered PTY screen). This does not wake an idle model, consume `bg output`, or prove readiness.
 
-A plain session `bg wait` returns on exit, an early failure line or a three-second progress check, whichever comes first. Streaming completion waits show elapsed time and output size each second, even for quiet jobs. PTY and readiness waits default to five seconds. A timeout leaves the job running and shows the size and last five lines of new output without consuming `bg output`; PTY waits show the current screen. Check for prompts or redirected logs before waiting again. For an unlimited session wait, explicitly set `timeout: 0`. New user input still ends the wait.
+Do independent work first. Dial delivers session job exit notices and available artifact references on the next model request, including when another job was being observed. A first failure line from a running pipe job is a diagnostic, not an exit verdict. Neither a notice nor a wait proves that a check still applies to the current files. Don't change a running check's inputs; recheck after changes.
+
+When blocked, use a plain `jobs wait`. In the agent, an ordinary session wait can yield for another job's completion, an actionable failure, a worker message or a worker result. A yield leaves the target running and doesn't satisfy the wait. Quiet noninteractive agent waits default to 60 seconds, not repeated three-second progress checks. Direct native calls and jobs with piped input retain the three-second inspection window. PTY and readiness waits default to five seconds. Streaming waits still report elapsed time and output size to the UI each second. Timeouts leave the job running; check for prompts or redirected logs before waiting again. Set `timeout: 0` for an unlimited session wait. User input still ends the wait.
 
 When a foreground command moves to the background automatically, Dial also limits automatic parking to three seconds before handing the job back for inspection. This is a one-time check, not periodic model polling. Continue independent work first. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
 
-For a finite session job such as a build or test, use `jobs` action `wait` with
+Only when a specific terminal receipt is required and other events can wait, use `jobs` action `wait` with
 `until_exit: true` (native `bg` accepts the same option). For non-PTY jobs this defaults to unlimited in interactive sessions and 60 seconds unattended; set a timeout to bound it. It ignores early failure-line matches
 and returns the terminal status and captured output together. A failed exit includes bounded
 diagnostic context and a retained log reference when available, even if earlier output was

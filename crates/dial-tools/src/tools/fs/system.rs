@@ -728,8 +728,8 @@ mod inventory;
 pub mod screen;
 #[cfg(windows)]
 mod win;
-pub(crate) use inventory::find_on_path;
 pub use inventory::{Inventory, inventory, session_inventory};
+pub(crate) use inventory::{disk_free, find_on_path};
 
 #[cfg(test)]
 mod tests;

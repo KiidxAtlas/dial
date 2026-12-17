@@ -233,8 +233,15 @@ fn flat_and_single_file_downloads_unpack_at_the_install_root() {
         builder.into_inner().unwrap()
     };
     let xz = tmp.path().join("tool.tar.xz");
-    let mut packed = Vec::new();
-    lzma_rs::xz_compress(&mut &tar[..], &mut packed).unwrap();
+    let mut writer =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    writer.write_all(&tar).unwrap();
+    let packed = writer.finish().unwrap();
+    fs::write(&xz, &packed[..packed.len() - 1]).unwrap();
+    let invalid = tmp.path().join("invalid");
+    fs::create_dir(&invalid).unwrap();
+    assert!(unpack(&xz, Format::FlatTarXz, &invalid).is_err());
+    assert!(!invalid.join("tool").exists());
     fs::write(&xz, packed).unwrap();
     let binary = tmp.path().join("tool-linux-x64");
     fs::write(&binary, b"#!/bin/sh\n").unwrap();

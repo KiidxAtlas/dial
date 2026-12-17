@@ -166,3 +166,25 @@ fn terminal_projection_preserves_emulator_cells_and_input_modes() {
     assert!(!screen.bracketed_paste && !screen.application_cursor);
     assert_eq!(screen.cursor, Some((0, 4)));
 }
+
+#[test]
+fn spool_failure_survives_reader_completion_and_ring_overrun() {
+    let ring = Arc::new(Mutex::new(Ring::new(3)));
+    lock(&ring).error = Some("no spool".into());
+    spawn_reader(
+        DelayedOutput::new(),
+        false,
+        ring.clone(),
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap()
+    .join()
+    .unwrap();
+    let ring = lock(&ring);
+    assert!(ring.closed && ring.reached_eof && !ring.read_failed);
+    assert_eq!(ring.error.as_deref(), Some("no spool"));
+    assert!(ring.artifact.is_none());
+    assert_eq!((ring.total, ring.retained_bytes()), (6, 3));
+    assert_eq!(ring.text(), "dy\n");
+}

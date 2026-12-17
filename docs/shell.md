@@ -12,6 +12,12 @@ By default, commands run with stdin at EOF and stdout/stderr captured, without a
 
 Commands are placed in a dedicated process group. The tool combines stdout and stderr, streams output while running, and bounds retained output while preserving diagnostic lines. The configured timeout defaults to 300 seconds; a positive `timeout` argument requests a shorter duration, capped by the configured limit. A timeout of zero in configuration disables the deadline. Long-lived services should be started with the managed background tool rather than detached from foreground Bash.
 
+If the volume is full when opening an output artifact, the shell can still start with bounded
+in-memory capture (foreground head/tail or background ring). Dial flags the artifact failure,
+reports retained and omitted bytes on output reads, and preserves the process status separately.
+An output delivery error does **not** mean the command did not run. Other artifact open errors
+still prevent launch. This fallback cannot help if scratch files or job state cannot be created.
+
 For downloads, set a deadline in the transfer itself (for example, `curl --max-time 120`),
 especially for background jobs: timing out a job wait does not stop the transfer. Check the partial
 file's size or the job's output before waiting again. Increase the deadline only when the observed
@@ -113,6 +119,8 @@ The active shell is shown in the start-up banner (the `shell` row), for example 
 
 The built-in shell runs as a child process of `dial` itself (no extra install). It is included in the default build; a build without the `embedded-shell` feature reports a clear error if `embedded` is selected. Its builtins and utilities run inside that host child process, not as separate programs, so on macOS and Linux they inherit the OS sandbox applied to the process: the sandbox grants the running `dial` binary read and execute access, and every builtin or utility runs under the same sandbox rules as the system shell and the commands it starts.
 
+On Unix, a managed embedded shell checks once a second that its direct parent is still present. If that parent exits unexpectedly, the host stops itself and, when it leads its own process group, that group. Persistent jobs watch their separate durable owner, so quitting Desktop does not end them. Descendants that leave the group are not covered.
+
 The built-in shell provides the POSIX shell language (pipelines, redirections, `&&`/`||`, variables, `$(( ))`, globs, functions, `case`/`if`/`for`/`while`) with the standard shell builtins (`cd`, `echo`, `printf`, `test`/`[`, `export`, `read`, and so on). Dial also ships these commands so scripts run without GNU or BSD coreutils:
 
 - files: `basename`, `cat`, `cp`, `dirname`, `find`, `head`, `ls`, `mkdir`, `mktemp`, `mv`, `realpath`, `rm`, `tail`, `touch`, `wc`
@@ -139,7 +147,9 @@ Limits of the built-in shell:
 Commands Dial runs (`bash`, the built-in shell and background shell jobs) set `CARGO_TARGET_DIR` to a directory unique to the session: `<workspace>/.tmp/cargo-target/<session id>`. Concurrent sessions therefore stop contending for one `target/` build lock. The directory is fixed per session, not per command, so builds reuse their cache. It lives in the workspace scratch directory, which the sandbox already allows Dial to write.
 
 - Each command Dial runs refreshes a `.dial-last-used` marker in an existing session directory. A new session that has no directory yet takes over (renames) the most recently used directory of another session idle for at least 30 minutes, so its first build is incremental rather than cold. When a session starts, other sessions' directories unused for three days are deleted in the background, so finished sessions do not keep gigabytes of build output indefinitely. Live workspaces and their clones retain a shared session lease; adoption/pruning requires exclusive ownership through the rename/removal. Existing native and cross-target profile `.cargo-lock` files are locked through maintenance too; unreadable or ambiguous layouts are skipped. Lease acquisition errors refuse workspace setup rather than exporting an unprotected target. Resuming a session keeps its directory and its warm cache.
+- After adoption, background cleanup keeps up to **16 GiB** of other idle, Dial-marked Cargo targets per workspace, preferring newer caches that fit. Set `DIAL_CARGO_IDLE_MIB` in Dial's environment to change the limit in MiB (`0` retains no nonempty eligible caches). When free space is known, the limit is also capped at one quarter of the available bytes above a 512 MiB reserve. This counts logical file sizes, including each hard link. It excludes active, locked, recently used (under 30 minutes), and adopted targets, so this is not a hard limit on total disk usage. The three-day expiration still applies.
 
+- With less than **512 MiB** available on the session target volume, Dial refuses recognized direct Cargo builds (including `check`, `clippy` and `test`) before launch. Free space or select another target volume. This is a last-resort check, not an estimate of build size. Cleanup, explicit target overrides, named shell sessions and unknown free space do not trigger it. Scripts and wrappers can still run builds.
 - An explicit `CARGO_TARGET_DIR` in Dial's inherited environment or named-shell state is kept as is.
 - A `--target-dir` flag on a Cargo command still wins, because Cargo applies it after the environment.
 - Copied workers (`isolation = "copy"`) run in their own root, so they get their own directory under that copy.

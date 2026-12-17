@@ -253,6 +253,10 @@ impl Actor {
                         Session::ephemeral()
                     } else if let Some(session) = initial_session.take() {
                         session
+                    } else if print.is_none()
+                        && std::env::var("DIAL_DEFER_SESSION").as_deref() == Ok("1")
+                    {
+                        Session::deferred(config.model.clone())
                     } else {
                         Session::create(
                             &layout,
@@ -622,7 +626,11 @@ impl ActorRuntime<'_> {
                         }
                     }
                 };
-                attachment_session = session_id.to_owned();
+                attachment_session = self
+                    .agent
+                    .session()
+                    .path()
+                    .map_or_else(String::new, |_| session_id.to_owned());
             }
             let request = match self.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(request) => request,
@@ -775,8 +783,9 @@ impl ActorRuntime<'_> {
         if self.acp {
             return Err(super::unknown_method());
         }
-        if workflows::mode_settings(self.agent.effective_config(), params)?.is_none() {
-            let result = workflows::set_mode(&mut self.agent, params)?;
+        let change = super::decode_params(params)?;
+        if workflows::mode_settings(self.agent.effective_config(), &change)?.is_none() {
+            let result = workflows::set_mode(&mut self.agent, change)?;
             return Ok(SettingsChange::Live(result));
         }
         if self
@@ -796,7 +805,7 @@ impl ActorRuntime<'_> {
         // Session model switches do not change saved preferences, but tier eligibility follows
         // the model actually receiving requests, just as in the terminal.
         saved.provider = Some(self.agent.effective_config().selection().provider);
-        let (scope, changes) = workflows::mode_settings(&saved, params)?
+        let (scope, changes) = workflows::mode_settings(&saved, &change)?
             .context("persistent mode plan disappeared")?;
         let preview = crate::config::settings_store::preview_config(
             self.layout,
@@ -863,7 +872,12 @@ impl ActorRuntime<'_> {
             }
         }
         if let Some(utterance_id) = utterance_id {
-            voice_stream::emit_turn_done(self.worker_out, utterance_id, result);
+            if !result
+                .as_ref()
+                .is_err_and(|error| error.is::<voice_stream::Deferred>())
+            {
+                voice_stream::emit_turn_done(self.worker_out, utterance_id, result);
+            }
         } else if request["_collaboration"] == true {
             match result {
                 Ok(result) => {
@@ -899,7 +913,11 @@ impl ActorRuntime<'_> {
 
     fn idle_tick(&mut self) -> Result<()> {
         self.agent.pump_subagents(&mut self.ui);
-        if self.current && !crate::collab::room::is_guest() {
+        // Project maintenance must not attach paid work to an unused startup chat.
+        if self.current
+            && self.agent.session().message_count() > 0
+            && !crate::collab::room::is_guest()
+        {
             let queued = self.worker_prompt_queued.load(Ordering::SeqCst)
                 || self.active.load(Ordering::SeqCst);
             let foreground =
@@ -997,6 +1015,25 @@ impl ActorRuntime<'_> {
                 "command admission cannot be combined with a literal or unattended send",
             ));
         }
+        if let Some(no_tools) = params.get("no_tools") {
+            if !no_tools.is_boolean()
+                || method != "send"
+                || self.acp
+                || print.is_some()
+                || params.get("companion_notice").is_some()
+            {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "no_tools must be a boolean on an interactive native send",
+                ));
+            }
+            if no_tools == true && crate::collab::room::is_guest() {
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "no_tools requires the local session owner",
+                ));
+            }
+        }
         let submission = if method == "send_once" {
             if self.acp {
                 return Err(super::unknown_method());
@@ -1034,7 +1071,8 @@ impl ActorRuntime<'_> {
                 return Ok(json!({"session_id":owner,"run_id":run.run_id,
                     "duplicate":true,"terminal":run.terminal,"events":events}));
             }
-            if !session.owns_journal() {
+            self.agent.session_mut().persist_deferred(self.layout)?;
+            if !self.agent.session().owns_journal() {
                 return Err(coded(
                     ErrorCode::Refused,
                     "send_once requires a persisted session",
@@ -1113,7 +1151,10 @@ impl ActorRuntime<'_> {
                     "slash command admission requires the local session owner",
                 ));
             }
-            if !require_slash_command && let Some(result) = collaboration::prompt(method, params) {
+            if !require_slash_command
+                && params["no_tools"] != true
+                && let Some(result) = collaboration::prompt(method, params)
+            {
                 return result;
             }
         }
@@ -1292,7 +1333,7 @@ impl ActorRuntime<'_> {
                 }
                 Ok(result)
             }
-            "set_mode" => workflows::set_mode(&mut self.agent, params),
+            "set_mode" => workflows::set_mode(&mut self.agent, super::decode_params(params)?),
             "goal" => {
                 let prompt = match goal_edit {
                     Some(edit) => self.agent.commit_goal_edit(edit)?,
@@ -1827,6 +1868,16 @@ impl ActorRuntime<'_> {
             "set_host_tools" => self.set_host_tools(params),
             "set_host_uri_schemes" => self.set_host_uri_schemes(params),
             "new_session" => self.new_session(),
+            "save_session" if !self.acp => {
+                if crate::collab::room::is_guest() {
+                    return Err(coded(ErrorCode::Refused, "Guests cannot save sessions"));
+                }
+                if params["session_id"].as_str() != Some(self.agent.session().id()) {
+                    return Err(coded(ErrorCode::Conflict, "The active session changed"));
+                }
+                self.agent.session_mut().persist_deferred(self.layout)?;
+                Ok(json!({"session_id":self.agent.session().id()}))
+            }
             "checkpoint_diff" | "restore_checkpoint_files"
                 if params.get("session_id").is_some()
                     && (params["session_id"].as_str() != Some(self.agent.session().id())
@@ -1889,6 +1940,7 @@ impl ActorRuntime<'_> {
             "list_sessions" if self.acp => self.list_sessions(params),
             "messages" => Ok(json!({"messages":self.agent.session().client_messages()})),
             "rename" => {
+                self.agent.session_mut().persist_deferred(self.layout)?;
                 self.agent.session_mut().rename(
                     params["title"]
                         .as_str()
@@ -1906,6 +1958,10 @@ impl ActorRuntime<'_> {
                     workers,
                     &self.agent.live_task_control(),
                 ))
+            }
+            "task_board" if !self.acp => {
+                super::task_board_params(params)?;
+                Ok(self.agent.live_task_control().board())
             }
             "task_transcript" => {
                 let page = super::transcript_page_params(params)?;
@@ -1949,7 +2005,7 @@ impl ActorRuntime<'_> {
     /// Maintenance temporarily owns exclusive compute; no foreground lease may survive into it.
     fn research_action(&mut self, params: &Value) -> Result<Value> {
         let config = self.agent.effective_config().clone();
-        research::validate(&config, params)?;
+        let change = research::request(&config, params)?;
         if self
             .agent
             .live_task_control()
@@ -1965,7 +2021,7 @@ impl ActorRuntime<'_> {
         self.agent.cancel_background_compaction();
         self.agent.release_idle_models();
         let had_compute = self.release_foreground_compute()?;
-        let mut result = research::action(&config, params, self.flag.clone(), &mut |text| {
+        let mut result = research::action(&config, change, self.flag.clone(), &mut |text| {
             self.worker_out
                 .emit(json!({"event":"research_progress","phase":"evaluation","text":text}));
         });
@@ -2132,15 +2188,17 @@ impl ActorRuntime<'_> {
                 !heard.trim().is_empty(),
                 "transcription backend returned no text"
             );
-            let (prompt, staged, generation) = {
-                let state = live_state(&self.worker_live);
-                let session = state.session.as_ref().context("voice capture cancelled")?;
+            let (staged, generation) = {
+                let mut state = live_state(&self.worker_live);
+                anyhow::ensure!(!self.flag.load(Ordering::SeqCst), "voice capture cancelled");
+                voice_stream::admit_dispatch(&mut state, self.worker_out, request)?;
+                state.session.as_ref().context("voice capture cancelled")?;
                 let staged = if params.get("images").is_none() {
-                    state.pending_images.clone()
+                    state.images_for_utterance(utterance_id)
                 } else {
                     Vec::new()
                 };
-                (session.prompt_for(&heard), staged, state.session_seq)
+                (staged, state.session_seq)
             };
             if utterance_id.is_some()
                 && params["resolve_voice_identity"] == true
@@ -2158,7 +2216,7 @@ impl ActorRuntime<'_> {
                 attachment_params["images"] =
                     json!(staged.iter().map(|image| &image.path).collect::<Vec<_>>());
             }
-            attached = self.attachments(&prompt, &attachment_params)?;
+            attached = self.attachments(&heard, &attachment_params)?;
             let image_ids: Vec<_> = staged.into_iter().map(|image| image.id).collect();
             {
                 let mut state = live_state(&self.worker_live);
@@ -2168,6 +2226,7 @@ impl ActorRuntime<'_> {
                         && !self.flag.load(Ordering::SeqCst),
                     "voice capture cancelled"
                 );
+                voice_stream::admit_dispatch(&mut state, self.worker_out, request)?;
                 state
                     .pending_images
                     .retain(|image| !image_ids.contains(&image.id));
@@ -2242,6 +2301,7 @@ impl ActorRuntime<'_> {
             }
             (text, None)
         };
+        self.agent.session_mut().persist_deferred(self.layout)?;
         // The Type applies to this turn only; it never outlives the request.
         self.agent.set_type_context(type_context);
         self.agent.set_client_context(client_context);
@@ -2320,21 +2380,16 @@ impl ActorRuntime<'_> {
         let started = Instant::now();
         let goal = spoken.clone();
         let companion_notice = params["companion_notice"] == true;
-        let prompt = if companion_notice {
-            None
-        } else {
+        if !companion_notice {
             let mut state = live_state(&self.worker_live);
             stop_speech(&mut state);
-            state
-                .session
-                .as_ref()
-                .map(|session| session.prompt_for(&spoken))
-        };
-        let text = if print.is_some() {
-            spoken
-        } else {
-            prompt.unwrap_or(spoken)
-        };
+            if print.is_none()
+                && let Some(session) = &state.session
+            {
+                self.agent.set_voice_instructions(session.instructions());
+            }
+        }
+        let text = spoken;
         if !self.acp {
             self.sides.bind(&self.agent, Some(&text))?;
             self.worker_query_cache
@@ -2392,13 +2447,23 @@ impl ActorRuntime<'_> {
             self.agent.turn_companion_notice(&text, &mut self.ui)
         } else if let Some(review) = print.as_ref().and_then(|profile| profile.review) {
             print::review(&mut self.agent, review, &mut self.ui)
-        } else if let Some(submission) = submission {
+        } else if submission.is_some() || params["no_tools"] == true {
             let (text, message) = match attached {
                 Some(prepared) => (prepared.text, Some(prepared.message)),
                 None => (text, None),
             };
-            self.agent
-                .turn_submitted_preserving_interrupt(&text, message, submission, &mut self.ui)
+            match submission {
+                Some(submission) => self.agent.turn_submitted_preserving_interrupt(
+                    &text,
+                    message,
+                    submission,
+                    &mut self.ui,
+                ),
+                None => {
+                    self.agent
+                        .turn_without_tools_preserving_interrupt(&text, message, &mut self.ui)
+                }
+            }
         } else if self.acp {
             self.agent.turn_prepared_preserving_interrupt(
                 &text,
@@ -2841,7 +2906,7 @@ impl ActorRuntime<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod research_tests;

@@ -130,15 +130,14 @@ impl Runner<'_, '_> {
         role: &str,
         model: Option<&str>,
     ) -> Result<(crate::config::types::Config, String)> {
-        use sha2::{Digest, Sha256};
         let mut config = self
             .frozen
             .unwrap_or(&self.agent.auth_config)
             .memory_role_config(role, model)?;
         self.ui.role(role, &config.selection().display_label());
         let key = format!(
-            "memory:{role}:{:x}",
-            Sha256::digest(serde_json::to_vec(&config.selection())?)
+            "memory:{role}:{}",
+            dial_core::sha256_hex(serde_json::to_vec(&config.selection())?)
         );
         if !self.agent.role_backends.contains_key(&key) {
             config.provider_cache_namespace = Some(compaction_runtime::side_request_namespace(

@@ -1,5 +1,5 @@
 //! Session maintenance and project schedules through the same owners as the terminal.
-use super::coded;
+use super::{coded, decode_params_or_empty as request, invalid};
 use crate::agent::Agent;
 use crate::config::{paths::Layout, types::Config};
 use crate::schedule::{Entry, Store};
@@ -7,14 +7,9 @@ use crate::storage::{archive::Archive, session::pack as session_pack};
 use anyhow::Result;
 use dial_protocol::ErrorCode;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::AtomicBool};
-
-fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
-    coded(ErrorCode::InvalidParams, error)
-}
 
 fn owner_error(error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<super::RequestError>().is_some() {
@@ -29,15 +24,6 @@ fn owner_error(error: anyhow::Error) -> anyhow::Error {
         _ => ErrorCode::Failed,
     };
     coded(code, error)
-}
-
-fn request<T: DeserializeOwned>(params: &Value) -> Result<T> {
-    serde_json::from_value(if params.is_null() {
-        json!({})
-    } else {
-        params.clone()
-    })
-    .map_err(invalid)
 }
 
 fn consent(confirmed: bool) -> Result<()> {

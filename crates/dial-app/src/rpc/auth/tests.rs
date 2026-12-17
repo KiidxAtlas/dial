@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn chatgpt_account_dispatch_uses_the_subscription_store() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    // Never touch a shared store when this test runs under a subscription override.
+    if crate::config::paths::subscription_auth_dir(dir).unwrap() != dir {
+        return;
+    }
+    let path = crate::llm::chatgpt::credential_path(dir);
+    let state = json!({"active": "first", "accounts": {
+        "first": {"client_id":"old", "subject":"a", "email":"first", "tokens":null},
+        "other": {"client_id":"old", "subject":"b", "email":"other", "tokens":null}
+    }});
+    crate::platform::atomic::write_private(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+    let auth = AuthState::default();
+    let list = accounts(&auth, dir, &json!({"provider":"openai"})).unwrap();
+    assert_eq!(
+        list["accounts"][0],
+        json!({"key":"first","label":"first (first) (signed out)","active":true,"cooling":false})
+    );
+    let select = json!({"provider":"openai","action":"select","key":"other"});
+    assert!(
+        accounts(&auth, dir, &select)
+            .unwrap_err()
+            .to_string()
+            .contains("sign in")
+    );
+    assert!(logout(&auth, dir, &json!({"provider":"openai"})).is_err());
+    assert_eq!(
+        accounts(&auth, dir, &json!({"provider":"openai"})).unwrap(),
+        list
+    );
+    let removed = accounts(
+        &auth,
+        dir,
+        &json!({"provider":"openai","action":"remove","key":"first"}),
+    )
+    .unwrap();
+    assert_eq!(removed["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(removed["accounts"][0]["key"], "other");
+}
+
+#[test]
 fn prompt_announces_only_its_id_and_takes_the_answer() {
     let state = Arc::new(AuthState::default());
     let cancel = Arc::new(AtomicBool::new(false));
@@ -74,6 +116,7 @@ fn provider_listing_is_keyed_by_provider_id() {
     assert!(!entries.is_empty());
     for entry in entries {
         assert!(entry["provider"].as_str().is_some());
+        assert!(entry.get("identity").is_none());
         assert_eq!(entry["signed_in"], json!(false));
     }
 }
