@@ -273,7 +273,7 @@ def main():
         assert run("--version").startswith("dial ")
         assert "annotate" in run("--help")
         reference = json.loads(run("config", "--json", "reference"))
-        assert reference["schema_version"] == 1
+        assert reference["schema_version"] == 2
         settings = {entry["path"]: entry for entry in reference["settings"]}
         assert settings["harness.max_steps"]["default"] == 0
         assert "ui.pinned_workers" in settings and "memory.backend" in settings
