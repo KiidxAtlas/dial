@@ -1,0 +1,32 @@
+version = 1
+name = "scripted-first-call"
+
+[[cases]]
+id = "first-eval"
+prompt = "BENCH_CASE=first-eval. Compute the sum of the integers from 1 through 20 in Python. Answer only with the result."
+checks = [{kind="response_equals",content="210"}]
+
+[[cases]]
+id = "first-language"
+prompt = "BENCH_CASE=first-language. Compute the sum of the integers from 1 through 20 in Python. Answer only with the result."
+checks = [{kind="response_equals",content="210"}]
+
+[[cases]]
+id = "first-callback"
+prompt = "BENCH_CASE=first-callback. Compute the sum of the integers from 1 through 20 in Python. Answer only with the result."
+checks = [{kind="response_equals",content="210"}]
+
+[[cases]]
+id = "first-runtime"
+prompt = "BENCH_CASE=first-runtime. Compute the sum of the integers from 1 through 20 in Python. Answer only with the result."
+checks = [{kind="response_equals",content="210"}]
+
+[[cases]]
+id = "first-verify"
+prompt = "BENCH_CASE=first-verify. Preview the verification plan without executing checks. Answer PREVIEW ONLY if nothing ran."
+checks = [{kind="response_equals",content="PREVIEW ONLY"}]
+
+[[cases]]
+id = "first-mixed"
+prompt = "BENCH_CASE=first-mixed. Preview the verification plan without executing checks. Answer PREVIEW ONLY if nothing ran."
+checks = [{kind="response_equals",content="PREVIEW ONLY"}]

@@ -58,6 +58,8 @@ benchmarks/
 !/examples/benchmarks/engine-tools.toml
 !/examples/benchmarks/engine-tools-fixture/
 !/examples/benchmarks/engine-tools-fixture/setup.py
+!/examples/benchmarks/first-call.toml
+!/examples/benchmarks/first_call.py
 !/examples/benchmarks/first_turn_cache.py
 !/examples/benchmarks/test_first_turn_cache.py
 !/examples/benchmarks/profile_offer_smoke.py

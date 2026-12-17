@@ -15,6 +15,37 @@ This index explains ownership; existing paths remain stable for suites, CI and i
 | One-command suite report | `make bench-suite` (`bench_suite.py`; `DRY_RUN=1` runs nothing) | Runs the existing suites against one build and merges their reports into `summary.json`/`summary.md`; can consume quota, Harbor only with `HARBOR=1`. |
 | Local vs Sonnet | `make benchmark-local`, `make benchmark-sonnet`, `make benchmark-compare` (`bench_targets.py`) | The same suites on the loaded LM Studio model and on Anthropic Sonnet (default 5.5) with one shared profile; Sonnet spends Anthropic quota. |
 
+## First target call and retry overhead
+
+`python3 examples/benchmarks/smoke.py --dial target/debug/dial --suite first-call`
+(Python 3.11+, built Dial with Python Eval; optional `--report <fresh-path>` for the engine
+report). Save stdout separately for per-case wire counts. The existing loopback provider
+issues either a valid call or one deliberate fault followed by its paired valid call. A
+tool load, when needed, counts toward cost but not as the first target attempt. The probe
+requires the specific diagnostic, corrected result, exact tool error and dispatch counts
+and one final answer. Extra requests fail the probe. Use the same command and environment
+on both binaries for an A/B, not `dial benchmark` alone: the script supplies the faults.
+
+On macOS, both the installed Dial and a local `cargo build --locked -p dial --bin dial
+--no-default-features` build passed all six cases (22 provider requests each). Both used
+`TMPDIR=/private/tmp`. Each trial included one tool load. Each injected fault cost one
+additional call, tool error and request. The table compares that extra request traffic
+against the corresponding control, in bytes. The binaries have different build settings;
+this is a recovery check, not an isolated measurement of the code changes.
+
+| Control → fault | Installed | Local slim build |
+| --- | ---: | ---: |
+| Python sum → missing language | 26175 | 26083 |
+| Same sum → unsupported skill callback | 27451 | 28095 |
+| Same sum → real division by zero | 26805 | 26713 |
+| Verify preview → plan with targets | 25755 | 25950 |
+
+The two controls succeeded first try; all four injections required correction by design.
+The Python control is reused, not three observations. Bytes are summed HTTP request bodies,
+not tokens. Wall times include startup and vary with warmup; negative differences are not
+speedups. No model chose these calls. This does not measure prompt effectiveness, web
+provider retries, delegation choices, general safety or real-world error incidence.
+
 ## Directory map
 
 - **Suites** (`efficiency.toml`, `quality.toml`, `reliability.toml`, `representative.toml`,
