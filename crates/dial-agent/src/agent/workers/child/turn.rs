@@ -1,7 +1,23 @@
 //! Child-local phases over the same history, budget and live authority.
 use super::*;
-use crate::agent::run::engine::{Engine, Tick};
+use crate::agent::run::engine::{CompactionRetry, Engine, Tick, advance};
+use std::collections::HashSet;
 use std::ops::ControlFlow;
+
+fn full_result_ids<'a>(
+    superseded: &crate::agent::workflow::evidence::Supersession,
+    messages: &'a [Value],
+) -> HashSet<&'a str> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let id = message["tool_call_id"].as_str()?;
+            (superseded.holds_full(id)
+                && message["dial_execution"]["output"]["presentation"] != "partial")
+                .then_some(id)
+        })
+        .collect()
+}
 
 /// The former drive closure's mutable captures. Live authorities remain uniquely borrowed;
 /// request and reply facts cross phases by value rather than cloning authority or history.
@@ -30,8 +46,7 @@ pub(super) struct ChildTurn<'a> {
     superseded: crate::agent::workflow::evidence::Supersession,
     pending_coordination: std::cell::RefCell<Vec<String>>,
     overflow_retried: bool,
-    compaction_failed: bool,
-    compaction_retry_floor: Option<u64>,
+    compaction_retry: CompactionRetry,
     active_settings: Option<(
         crate::agent::workers::live_tasks::control::WorkerSettings,
         crate::config::types::Config,
@@ -319,10 +334,6 @@ impl<'a> ChildTurn<'a> {
         // accepts them. In particular, cancellation must not consume coordination.
         let pending_coordination = std::cell::RefCell::new(Vec::new());
         let overflow_retried = false;
-        let compaction_failed = false;
-        // After a failed compaction, retry only once the request grew by a real amount or must make
-        // room: resetting the failure every tool step re-ran the whole method chain each step.
-        let compaction_retry_floor: Option<u64> = None;
         // Keep settings and their resolved route together; `None` means the launch config.
         let active_settings: Option<(
             crate::agent::workers::live_tasks::control::WorkerSettings,
@@ -354,8 +365,7 @@ impl<'a> ChildTurn<'a> {
             superseded,
             pending_coordination,
             overflow_retried,
-            compaction_failed,
-            compaction_retry_floor,
+            compaction_retry: CompactionRetry::default(),
             active_settings,
             cached_memory_prompt,
             inspections,
@@ -368,38 +378,15 @@ impl<'a> ChildTurn<'a> {
         })
     }
     pub(super) fn step(&mut self, engine: &mut Engine) -> Result<Tick<Outcome>> {
-        let prepared = match self.prepare_step(engine)? {
-            ControlFlow::Continue(prepared) => prepared,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let request = match self.prepare_request(engine, &prepared)? {
-            ControlFlow::Continue(request) => request,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let generated = match self.request_reply(engine, request, &prepared)? {
-            ControlFlow::Continue(generated) => generated,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let reply = match self.recover_reply(engine, generated)? {
-            ControlFlow::Continue(reply) => reply,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let admitted = match self.accept_reply(engine, prepared, reply)? {
-            ControlFlow::Continue(admitted) => admitted,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let admitted = match self.prepare_round(engine, admitted)? {
-            ControlFlow::Continue(admitted) => admitted,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let settlement = match self.dispatch_round(engine, admitted)? {
-            ControlFlow::Continue(settlement) => settlement,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        match self.settle_round(engine, settlement)? {
-            ControlFlow::Break(tick) => Ok(tick),
-            ControlFlow::Continue(()) => Ok(Tick::Again),
-        }
+        let prepared = advance!(self.prepare_step(engine));
+        let request = advance!(self.prepare_request(engine, &prepared));
+        let generated = advance!(self.request_reply(engine, request, &prepared));
+        let reply = advance!(self.recover_reply(engine, generated));
+        let admitted = advance!(self.accept_reply(engine, prepared, reply));
+        let round = advance!(self.prepare_round(engine, admitted));
+        let settlement = advance!(self.dispatch_round(engine, round));
+        advance!(self.settle_round(engine, settlement));
+        Ok(Tick::Again)
     }
     fn prepare_step(
         &mut self,
@@ -697,12 +684,12 @@ impl<'a> ChildTurn<'a> {
             }
         }
         let window = child_window(env, backend);
-        let needs_room = estimate
-            > crate::agent::compact::compaction::prompt_budget(
-                &env.config.compaction,
-                window,
-                backend.output_budget(self.max_tokens),
-            );
+        let prompt_budget = crate::agent::compact::compaction::prompt_budget(
+            &env.config.compaction,
+            window,
+            backend.output_budget(self.max_tokens),
+        );
+        let needs_room = estimate > prompt_budget;
         let should_compact =
             match env
                 .config
@@ -734,12 +721,8 @@ impl<'a> ChildTurn<'a> {
                 )),
             ));
         }
-        if !self.compaction_failed
-            && should_compact
-            && (needs_room
-                || self
-                    .compaction_retry_floor
-                    .is_none_or(|floor| estimate >= floor))
+        if should_compact
+            && self.compaction_retry.ready(estimate, prompt_budget)
             && !env.config.compaction.experimental_context_management
         {
             let reason = if needs_room {
@@ -764,16 +747,10 @@ impl<'a> ChildTurn<'a> {
                 children,
             ) {
                 Ok(true) => {
-                    self.compaction_retry_floor = None;
+                    self.compaction_retry.reset();
                     // Retain duplicate and read-reuse memory for results kept verbatim in the tail.
-                    engine.evidence_compacted_retaining(|id| {
-                        self.superseded.holds_full(id)
-                            && request.messages.iter().any(|message| {
-                                message["tool_call_id"].as_str() == Some(id)
-                                    && message["dial_execution"]["output"]["presentation"]
-                                        != "partial"
-                            })
-                    });
+                    let full_ids = full_result_ids(&self.superseded, &request.messages);
+                    engine.evidence_compacted_retaining(|id| full_ids.contains(id));
                 }
                 Ok(false) => {
                     return Ok(ControlFlow::Break(
@@ -792,11 +769,7 @@ impl<'a> ChildTurn<'a> {
                             )),
                         ));
                     }
-                    self.compaction_failed = true;
-                    self.compaction_retry_floor = Some(
-                        estimate
-                            .saturating_add(crate::config::compaction::SPECULATION_LEAD_MIN_TOKENS),
-                    );
+                    self.compaction_retry.failed_at(estimate);
                     if env.interrupt.load(Ordering::SeqCst) {
                         return Ok(ControlFlow::Break(
                             crate::agent::run::engine::Tick::Finished(Outcome::interrupted(
@@ -1082,13 +1055,10 @@ impl<'a> ChildTurn<'a> {
                 },
             )
             // Same coverage rule as the parallel-read path: only results still held in full.
-            .with_reuse(engine.reusable_reads(|id| {
-                self.superseded.holds_full(id)
-                    && self.messages.iter().any(|message| {
-                        message["tool_call_id"].as_str() == Some(id)
-                            && message["dial_execution"]["output"]["presentation"] != "partial"
-                    })
-            }))
+            .with_reuse({
+                let full_ids = full_result_ids(&self.superseded, &self.messages);
+                engine.reusable_reads(|id| full_ids.contains(id))
+            })
             .with_wire_tools(provider_request.tools.clone())
         });
         let mut authorize = |call: &llm::ToolCall| {
@@ -2244,14 +2214,8 @@ impl<'a> ChildTurn<'a> {
                     // completion as parallel_tools emits them, so the parent's agent tree counts
                     // and names them like any other call.
                     let observer = std::cell::RefCell::new(&mut *approver);
-                    let read_reuse = engine.reusable_reads(|id| {
-                        self.superseded.holds_full(id)
-                            && self.messages.iter().any(|message| {
-                                message["tool_call_id"].as_str() == Some(id)
-                                    && message["dial_execution"]["output"]["presentation"]
-                                        != "partial"
-                            })
-                    });
+                    let full_ids = full_result_ids(&self.superseded, &self.messages);
+                    let read_reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let mut ui = RuleUi {
                         observer: &observer,
                         steps: self.steps,
@@ -2430,12 +2394,9 @@ impl<'a> ChildTurn<'a> {
                     tool: env.ext.get(&call.name).map(|tool| tool.as_ref()),
                     ..Default::default()
                 },
-                |id| {
-                    self.superseded.holds_full(id)
-                        && self.messages.iter().any(|message| {
-                            message["tool_call_id"].as_str() == Some(id)
-                                && message["dial_execution"]["output"]["presentation"] != "partial"
-                        })
+                {
+                    let full_ids = full_result_ids(&self.superseded, &self.messages);
+                    move |id| full_ids.contains(id)
                 },
             );
             if let Some(reason) = stop {
@@ -2894,7 +2855,7 @@ impl<'a> ChildTurn<'a> {
         }
         self.messages = next.messages;
         self.schemas = next.tools;
-        self.compaction_failed = false;
+        self.compaction_retry.history_changed();
         if coordinated {
             return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
         }

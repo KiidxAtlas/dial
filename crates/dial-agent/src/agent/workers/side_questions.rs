@@ -1,126 +1,84 @@
 //! Bounded, tool-free model questions over immutable session snapshots.
 use crate::agent::{Agent, ToolOutput};
 use anyhow::{Result, bail, ensure};
+use dial_core::runtime::supervisor::{Outcome, SpawnError, Supervised, Supervisor};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc,
 };
 use std::time::{Duration, Instant};
 
 const MAX_LIVE: usize = 2;
 const MAX_RETAINED: usize = 8;
 
-struct Job {
-    id: String,
-    cancel: Arc<AtomicBool>,
-    receiver: mpsc::Receiver<Result<String, String>>,
-    result: Option<Result<String, String>>,
-    delivered: bool,
+type Job = Supervised<Result<String, String>>;
+
+pub(in crate::agent) struct Questions {
+    jobs: Supervisor<Result<String, String>>,
 }
 
-#[derive(Default)]
-pub(in crate::agent) struct Questions {
-    sequence: u64,
-    jobs: VecDeque<Job>,
+impl Default for Questions {
+    fn default() -> Self {
+        Self {
+            jobs: Supervisor::new("side", MAX_LIVE, MAX_RETAINED),
+        }
+    }
 }
 
 impl Questions {
     pub(in crate::agent) fn pump(&mut self) {
-        for job in &mut self.jobs {
-            if job.result.is_none() {
-                job.result = match job.receiver.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        Some(Err("side question thread disconnected".into()))
-                    }
-                };
-            }
-        }
+        self.jobs.pump();
     }
 
     fn start(
         &mut self,
         run: impl FnOnce(Arc<AtomicBool>) -> Result<String, String> + Send + 'static,
     ) -> Result<String> {
-        self.pump();
-        ensure!(
-            self.running_ids().len() < MAX_LIVE,
-            "at most {MAX_LIVE} side questions may run at once"
-        );
-        while self.jobs.len() >= MAX_RETAINED {
-            let index = self
-                .jobs
-                .iter()
-                .position(|job| job.delivered && job.result.is_some());
-            let Some(index) = index else {
-                bail!("collect completed side questions before starting more");
-            };
-            self.jobs.remove(index);
-        }
-        self.sequence += 1;
-        let id = format!("side-{}", self.sequence);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let (sender, receiver) = mpsc::channel();
-        std::thread::Builder::new()
-            .name(id.clone())
-            .spawn(move || {
-                let result = run(Arc::clone(&flag));
-                let result = if flag.load(Ordering::Relaxed) {
+        self.jobs
+            .spawn(move |scope| {
+                let flag = scope.flag();
+                let result = run(flag);
+                if scope.is_cancelled() {
                     Err("side question cancelled".into())
                 } else {
                     result
-                };
-                let _ = sender.send(result);
-                crate::platform::wake::signal();
-            })?;
-        self.jobs.push_back(Job {
-            id: id.clone(),
-            cancel,
-            receiver,
-            result: None,
-            delivered: false,
-        });
-        Ok(id)
+                }
+            })
+            .map_err(|err| match err {
+                SpawnError::LiveLimitReached { .. } => {
+                    anyhow::anyhow!("at most {MAX_LIVE} side questions may run at once")
+                }
+                SpawnError::RetentionLimitReached { .. } => {
+                    anyhow::anyhow!("collect completed side questions before starting more")
+                }
+                SpawnError::SpawnFailed(io) => io.into(),
+            })
     }
 
     pub(in crate::agent) fn cancel_all(&self) {
-        for job in &self.jobs {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
+        self.jobs.cancel_all();
     }
 
     pub(in crate::agent) fn running_ids(&self) -> Vec<String> {
-        self.jobs
-            .iter()
-            .filter(|job| job.result.is_none())
-            .map(|job| job.id.clone())
-            .collect()
+        self.jobs.running_ids()
     }
 
     pub(in crate::agent) fn undelivered(&mut self) -> Vec<(String, Value)> {
         self.pump();
         self.jobs
             .iter()
-            .filter(|job| !job.delivered && job.result.is_some())
-            .map(|job| (job.id.clone(), view(job)))
+            .filter(|job| !job.is_delivered() && job.is_finished())
+            .map(|job| (job.id().to_owned(), view(job)))
             .collect()
     }
 
     pub(in crate::agent) fn has_undelivered(&self) -> bool {
-        self.jobs
-            .iter()
-            .any(|job| !job.delivered && job.result.is_some())
+        self.jobs.has_undelivered()
     }
 
     pub(in crate::agent) fn deliver(&mut self, id: &str) {
-        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
-            job.delivered = true;
-        }
+        self.jobs.mark_delivered(id);
     }
 
     /// Returns the selected views and whether a wait ended early because `input_pending` became
@@ -139,10 +97,7 @@ impl Questions {
         let id = args["id"].as_str();
         ensure!(action == "status" || id.is_some(), "{action} requires id");
         if let Some(id) = id {
-            ensure!(
-                self.jobs.iter().any(|job| job.id == id),
-                "unknown side question {id}"
-            );
+            ensure!(self.jobs.contains(id), "unknown side question {id}");
         }
         let seconds = args
             .get("timeout")
@@ -162,18 +117,18 @@ impl Questions {
             if interrupt.load(Ordering::Relaxed) {
                 self.cancel_all();
             }
-            if action == "cancel" {
-                for job in self.jobs.iter().filter(|job| Some(job.id.as_str()) == id) {
-                    job.cancel.store(true, Ordering::Relaxed);
-                }
+            if action == "cancel"
+                && let Some(id) = id
+            {
+                self.jobs.cancel(id);
             }
             let selected: Vec<_> = self
                 .jobs
                 .iter()
-                .filter(|job| id.is_none_or(|id| job.id == id))
+                .filter(|job| id.is_none_or(|id| job.id() == id))
                 .collect();
             let done = action != "wait"
-                || selected.iter().all(|job| job.result.is_some())
+                || selected.iter().all(|job| job.is_finished())
                 || Instant::now() >= deadline
                 || interrupt.load(Ordering::Relaxed);
             let stopped = !done && input_pending();
@@ -198,24 +153,19 @@ impl Questions {
     }
 }
 
-impl Drop for Questions {
-    fn drop(&mut self) {
-        self.cancel_all();
-    }
-}
-
 /// Polls never carry result bodies: the persisted request-boundary message is the sole
 /// answer delivery, even when a wait observes completion before that message is appended.
 fn status_view(job: &Job) -> Value {
-    if job.result.is_none() {
+    if job.is_running() {
         return view(job);
     }
+    let ok = matches!(job.outcome(), Some(Outcome::Completed(Ok(_))));
     json!({
-        "id": job.id,
-        "status": if job.result.as_ref().is_some_and(Result::is_ok) { "completed" } else { "failed" },
-        "delivery": if job.delivered { "delivered" } else { "pending" },
-        "result_message": {"dial_side_result": job.id},
-        "notice": if job.delivered {
+        "id": job.id(),
+        "status": if ok { "completed" } else { "failed" },
+        "delivery": if job.is_delivered() { "delivered" } else { "pending" },
+        "result_message": {"dial_side_result": job.id()},
+        "notice": if job.is_delivered() {
             "Result already delivered in the referenced conversation message."
         } else {
             "Result will be delivered once at the next request boundary."
@@ -224,12 +174,19 @@ fn status_view(job: &Job) -> Value {
 }
 
 fn view(job: &Job) -> Value {
-    match &job.result {
+    match job.outcome() {
         None => {
-            json!({"id":job.id,"status":if job.cancel.load(Ordering::Relaxed) { "cancelling" } else { "running" }})
+            json!({"id":job.id(),"status":if job.is_cancelled() { "cancelling" } else { "running" }})
         }
-        Some(Ok(answer)) => json!({"id":job.id,"status":"completed","answer":answer}),
-        Some(Err(error)) => json!({"id":job.id,"status":"failed","error":error}),
+        Some(Outcome::Completed(Ok(answer))) => {
+            json!({"id":job.id(),"status":"completed","answer":answer})
+        }
+        Some(Outcome::Completed(Err(error))) => {
+            json!({"id":job.id(),"status":"failed","error":error})
+        }
+        Some(Outcome::Disconnected) => {
+            json!({"id":job.id(),"status":"failed","error":"side question thread disconnected"})
+        }
     }
 }
 

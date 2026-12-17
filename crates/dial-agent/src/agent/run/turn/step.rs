@@ -1,6 +1,7 @@
 //! One engine tick of the parent turn. Each phase owns its request/reply facts, while the
 //! canonical turn state and runtime owners remain borrowed for the duration of the tick.
 use super::*;
+use crate::agent::run::engine::advance;
 use std::ops::ControlFlow;
 
 mod admit;
@@ -105,36 +106,18 @@ impl Agent<'_> {
         &mut self,
         context: &mut StepContext<'_, '_>,
     ) -> Result<crate::agent::run::engine::Tick<TurnReport>> {
-        let step = match self.begin_step(
+        let step = advance!(self.begin_step(
             context.turn,
             context.engine,
             context.backend,
             context.schemas,
             context.ui,
-        )? {
-            ControlFlow::Continue(step) => step,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let prepared = match self.prepare_step_request(context, step)? {
-            ControlFlow::Continue(prepared) => prepared,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let generation = match self.generate_step(context, prepared)? {
-            ControlFlow::Continue(generation) => generation,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let received = match self.recover_generation(context, generation)? {
-            ControlFlow::Continue(received) => received,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let received = match self.process_reply_or_finish(context, received)? {
-            ControlFlow::Continue(received) => received,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
-        let round = match self.admit_tool_round(context, received)? {
-            ControlFlow::Continue(round) => round,
-            ControlFlow::Break(tick) => return Ok(tick),
-        };
+        ));
+        let prepared = advance!(self.prepare_step_request(context, step));
+        let generation = advance!(self.generate_step(context, prepared));
+        let received = advance!(self.recover_generation(context, generation));
+        let received = advance!(self.process_reply_or_finish(context, received));
+        let round = advance!(self.admit_tool_round(context, received));
         self.execute_round(
             context.turn,
             context.engine,

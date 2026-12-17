@@ -52,14 +52,10 @@ impl Agent<'_> {
         }) {
             return None;
         }
-        use sha2::Digest as _;
         let authority = json!({"name":name,"session":self.session.id(),"step":self.cur_step,"root":self.workspace.root(),
             "approval":self.approval(),"plan":self.plan_mode,"rules":self.always,
             "sandbox":format!("{:?}",self.workspace.sandbox_policy()),"revision":tool.map(|tool| tool.contract_revision()),"schema":tool.map(|tool| tool.schema()),"builtin_schema":crate::tools::schemas(&[name], self.workspace.edit_mode()).ok()});
-        Some(format!(
-            "{:x}",
-            sha2::Sha256::digest(serde_json::to_vec(&authority).ok()?)
-        ))
+        Some(dial_core::sha256_hex(serde_json::to_vec(&authority).ok()?))
     }
     pub(in crate::agent) fn speculative_pending(&self, call: &ToolCall) -> bool {
         self.speculation_key(&call.name, &call.arguments)
@@ -417,12 +413,12 @@ impl Agent<'_> {
         let mut base_config = self.effective_config().clone();
         if foreground {
             base_config.shell.auto_background_secs = 0;
-        } else if self.modes.launch.unattended && base_config.shell.auto_background_secs == 0 {
-            // Nobody can rerun a long command an unattended run killed at the default bash
-            // timeout, so it moves to `bg` then instead; an explicit shorter `timeout` still
-            // kills. Ending such a run is left to `--max-time`.
+        } else if base_config.shell.auto_background_secs == 0 {
+            // Long commands reaching the default bash timeout move to `bg` instead of being
+            // killed so builds/tests aren't lost; an explicit shorter `timeout` still kills.
             base_config.shell.auto_background_secs = base_config.shell.bash_timeout_secs;
         }
+        let mut cooperative = false;
         for (index, call) in calls.iter().enumerate() {
             let name = call.name.clone();
             let arguments = call.arguments.clone();
@@ -451,7 +447,19 @@ impl Agent<'_> {
             let mutation_cancel = turn_cancel.mutation();
             let cancel = mutation_cancel.interrupt.flag();
             let worker_cancel = mutation_cancel;
-            let worker_signals = crate::tools::exec::signals::CallSignals::new();
+            use crate::tools::exec::signals::CallSignals;
+            let worker_signals = if name == "bg"
+                && arguments["action"] == "wait"
+                && arguments["persist"] != true
+                && arguments["until_exit"] != true
+                && arguments["ready"].is_null()
+                && arguments["until"].is_null()
+            {
+                cooperative = true;
+                CallSignals::cooperative_wait()
+            } else {
+                CallSignals::new()
+            };
             signals.push(worker_signals.clone());
             let active = Arc::new(AtomicBool::new(false));
             active_calls.push(active.clone());
@@ -662,6 +670,9 @@ impl Agent<'_> {
         });
         let mut outputs = vec![None; calls.len()];
         let mut deadline_signalled = false;
+        let mut next_pump = Instant::now();
+        // Plan state is fixed for the duration of this dispatch, not a heartbeat source.
+        let mut check_plan = cooperative;
         while outputs.iter().any(Option::is_none) {
             turn_cancel.sync();
             let queued = ui.take_steering();
@@ -701,6 +712,26 @@ impl Agent<'_> {
                 }
             }
 
+            // Observe workers even under continuous job output. Only actionable events
+            // resume inference; ordinary progress stays on the UI channel.
+            if cooperative && Instant::now() >= next_pump {
+                self.pump_subagents(ui);
+                self.collect_live_job_failures();
+                let reason = if self.background_result_ready() || self.peer_mail_ready() {
+                    Some("background result or message available".to_owned())
+                } else if std::mem::take(&mut check_plan) {
+                    self.ready_work_hint()
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    for signal in &signals {
+                        signal.yield_wait(&reason);
+                    }
+                    cooperative = false;
+                }
+                next_pump = Instant::now() + Duration::from_millis(80);
+            }
             match rx.recv_timeout(Duration::from_millis(80)) {
                 Ok((position, event)) => {
                     let original_call = Some(calls[position].clone());
@@ -734,6 +765,13 @@ impl Agent<'_> {
                                     &event.text,
                                 );
                             } else if event.kind != "start" {
+                                if callback_owner == "bg" && event.kind == "complete" {
+                                    self.job_receipt(
+                                        &event.name,
+                                        &event.text,
+                                        event.artifact.as_deref(),
+                                    );
+                                }
                                 // Job starts are already visible in the launching tool's card.
                                 ui.background_notice(&format!(
                                     "{}: {}{}",

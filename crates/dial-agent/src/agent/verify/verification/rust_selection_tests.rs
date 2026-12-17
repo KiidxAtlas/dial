@@ -84,6 +84,63 @@ fn external_tests_module_and_its_file_select_the_same_filter_once() {
 }
 
 #[test]
+fn shared_boundaries_select_the_whole_target_once_in_either_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "Cargo.toml", "[package]\nname = 'pkg'\n");
+    write(root, "src/lib.rs", "mod parser; mod security; mod schema;");
+    write(root, "src/parser.rs", "#[cfg(test)] mod tests;");
+    write(root, "src/security/policy.rs", "pub fn policy() {}");
+    write(root, "src/schema.rs", "#[cfg(test)] mod tests;");
+    write(root, "tests/api.rs", "#[test] fn api() {}");
+    write(root, "src/shared/fixture.rs", "pub fn fixture() {}");
+    for boundary in [
+        "src/security/policy.rs",
+        "src/schema.rs",
+        "src/shared/fixture.rs",
+    ] {
+        for paths in [[boundary, "src/parser.rs"], ["src/parser.rs", boundary]] {
+            let plan = plan_for(root, &[paths[0], paths[1], "tests/api.rs"]);
+            assert!(plan.limits.is_empty(), "{:?}", plan.limits);
+            assert_eq!(
+                commands(&plan),
+                [
+                    "cargo test --offline --manifest-path 'Cargo.toml' --lib --quiet -j1",
+                    "cargo test --offline --manifest-path 'Cargo.toml' --test 'api' --quiet -j1",
+                ],
+                "{paths:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_test_files_focus_cases_but_keep_shared_fixtures_broad() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "Cargo.toml", "[package]\nname = 'pkg'\n");
+    write(root, "src/lib.rs", "mod provider;");
+    let cases = "src/provider/tests/streams.rs";
+    let helper = "src/provider/tests/fixture.rs";
+    write(root, cases, "#[test] fn streaming() {}");
+    write(root, helper, "pub fn fixture() {}");
+    for (paths, filter) in [
+        (vec![cases], "provider::tests::streams::"),
+        (vec![helper], "provider::tests::"),
+        (vec![cases, helper], "provider::tests::"),
+        (vec![helper, cases], "provider::tests::"),
+    ] {
+        let plan = plan_for(root, &paths);
+        assert_eq!(plan.checks.len(), 1, "{paths:?}");
+        assert!(
+            plan.checks[0]
+                .command
+                .ends_with(&format!("--lib '{filter}' --quiet -j1"))
+        );
+    }
+}
+
+#[test]
 fn repaired_member_manifest_is_visible_on_the_next_selection() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

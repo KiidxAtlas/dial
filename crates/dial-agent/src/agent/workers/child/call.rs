@@ -1463,8 +1463,61 @@ fn execute_child_call(
         })();
         result.unwrap_or_else(|error| ToolOutput::err(format!("{error:#}")))
     } else {
-        execute(env, call, Some(&authorize_mutation), Some(&confirm))
+        shared_check(context, call, || {
+            execute(env, call, Some(&authorize_mutation), Some(&confirm))
+        })
     }
+}
+
+/// Live workers share identical check commands (same command, cwd and source tree) through the
+/// team board: a teammate's finished result answers once, and a running one is awaited instead of
+/// compiling twice. Asking again runs the command here. A shared result is never this worker's
+/// own verification, and a run is published only when the tree was unchanged throughout.
+fn shared_check(
+    context: &CallContext<'_, '_, '_>,
+    call: &llm::ToolCall,
+    run: impl FnOnce() -> ToolOutput,
+) -> ToolOutput {
+    use crate::agent::verify::shared_runs::tree_fingerprint;
+    let root = context.env.workspace.root();
+    let identity = (call.name == "bash" && context.approver.borrow().live_coordination())
+        .then(|| call.arguments["command"].as_str())
+        .flatten()
+        .filter(|command| crate::agent::memory::selfplay::is_check_command(command))
+        .and_then(|command| {
+            let cwd = call.arguments["cwd"].as_str().unwrap_or_default();
+            tree_fingerprint(root, command, cwd)
+                .map(|fingerprint| (command.to_owned(), cwd.to_owned(), fingerprint))
+        });
+    let Some((command, cwd, fingerprint)) = identity else {
+        return run();
+    };
+    if let Some(shared) =
+        context
+            .approver
+            .borrow_mut()
+            .check_before(&command, &fingerprint, context.env.interrupt)
+    {
+        return shared;
+    }
+    let output = run();
+    let background = output
+        .data
+        .as_ref()
+        .is_some_and(|data| data["background_job"].is_string());
+    let exit = (!background)
+        .then(|| output.process_outcome())
+        .flatten()
+        .filter(|process| process.started && !process.timed_out && !process.cancelled)
+        .and_then(|process| process.exit_code)
+        .filter(|_| {
+            tree_fingerprint(root, &command, &cwd).as_deref() == Some(fingerprint.as_str())
+        });
+    context
+        .approver
+        .borrow_mut()
+        .check_after(&command, &fingerprint, exit, &output.text);
+    output
 }
 
 fn finish_child_call(

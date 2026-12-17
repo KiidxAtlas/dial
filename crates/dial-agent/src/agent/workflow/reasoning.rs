@@ -52,11 +52,8 @@ impl Prefix {
             return;
         }
         let budget = PREFIX_CAPTURE_BYTES - self.0.len();
-        let mut end = text.len().min(budget);
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        self.0.push_str(&text[..end]);
+        self.0
+            .push_str(dial_core::text::truncate_bytes(text, budget));
     }
 
     /// Compact sentence-bounded digest of the early reasoning.
@@ -65,12 +62,8 @@ impl Prefix {
         if trimmed.chars().count() < PREFIX_MIN_CHARS {
             return None;
         }
-        let mut end = trimmed.len().min(PREFIX_MAX_BYTES);
-        while end > 0 && !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        let slice = &trimmed[..end];
-        let clipped = if end < trimmed.len() {
+        let slice = dial_core::text::truncate_bytes(trimmed, PREFIX_MAX_BYTES);
+        let clipped = if slice.len() < trimmed.len() {
             slice
                 .rfind("\n\n")
                 .or_else(|| slice.rfind(". ").map(|i| i + 1))
@@ -84,7 +77,7 @@ impl Prefix {
         } else {
             slice
         };
-        let normalized = clipped.split_whitespace().collect::<Vec<_>>().join(" ");
+        let normalized = dial_core::text::collapse_whitespace(clipped);
         (normalized.chars().count() >= PREFIX_MIN_CHARS).then_some(normalized)
     }
 }

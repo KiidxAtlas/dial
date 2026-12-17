@@ -1,6 +1,5 @@
 //! Bounded startup preparation through the existing idle owner, never a new user turn.
 use crate::agent::*;
-use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 pub(in crate::agent) struct State {
@@ -43,17 +42,14 @@ impl Action {
 impl Agent<'_> {
     fn preparation_identity(&self) -> String {
         let config = self.effective_config();
-        format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&(
-                    self.session.id(),
-                    self.workspace.root(),
-                    config.selection(),
-                    &config.preparation,
-                ))
-                .unwrap_or_default()
-            )
+        dial_core::sha256_hex(
+            serde_json::to_vec(&(
+                self.session.id(),
+                self.workspace.root(),
+                config.selection(),
+                &config.preparation,
+            ))
+            .unwrap_or_default(),
         )
     }
 

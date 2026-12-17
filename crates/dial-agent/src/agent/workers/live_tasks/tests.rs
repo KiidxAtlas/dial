@@ -432,6 +432,7 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
                 },
                 &AtomicBool::new(false),
                 &mut ui,
+                || false,
             )
             .unwrap();
         assert!(stopped.is_none());
@@ -823,6 +824,26 @@ fn a_worker_message_to_the_parent_ends_a_wait_early_and_stays_queued() {
         .team
         .enlist("task-1", "scout", Box::new(|| {}))
         .unwrap();
+    let (running, stop) = tasks
+        .wait(
+            Some("task-1"),
+            5,
+            ApprovalGate {
+                approval: Approval::Ask,
+                read_only: false,
+                rules: &mut Vec::new(),
+                root: std::path::Path::new("."),
+                extra_roots: &[],
+                layout: None,
+                cost: &mut None,
+            },
+            &AtomicBool::new(false),
+            &mut View,
+            || true,
+        )
+        .unwrap();
+    assert_eq!(stop, Some(WaitStop::Event));
+    assert_eq!(running["status"], "running");
     tasks
         .team
         .send("task-1", mailbox::PARENT, "found it")
@@ -843,6 +864,7 @@ fn a_worker_message_to_the_parent_ends_a_wait_early_and_stays_queued() {
             },
             &AtomicBool::new(false),
             &mut View,
+            || false,
         )
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(10));
@@ -1082,6 +1104,7 @@ fn a_wait_ends_early_when_a_worker_stalls_and_leaves_it_running() {
             },
             &AtomicBool::new(false),
             &mut View,
+            || false,
         )
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(10));
@@ -1471,3 +1494,4 @@ fn collaboration_start_at_capacity_only_retires_unrelated_history_after_validati
 }
 
 mod collaboration;
+mod team_board;

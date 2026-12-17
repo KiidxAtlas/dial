@@ -97,8 +97,23 @@ impl Agent<'_> {
         }
         self.probe_context();
         self.efficiency_metrics.generation(&reply);
+        let cache_read_delta = match (turn.last_cache_read_tokens, reply.cached_prompt_tokens) {
+            (Some(prev), Some(curr)) => {
+                if prev.saturating_sub(curr) > 256 {
+                    ui.diagnostic(&format!(
+                        "Prompt cache read dropped by {} tokens ({prev} -> {curr}).",
+                        prev - curr
+                    ));
+                }
+                Some(curr as i64 - prev as i64)
+            }
+            _ => None,
+        };
+        if reply.cached_prompt_tokens.is_some() {
+            turn.last_cache_read_tokens = reply.cached_prompt_tokens;
+        }
         self.record(sent.step, "generation", json!({"output":reply.text,"tool_calls":reply.tool_calls.len(),
-                "prompt_tokens":reply.prompt_tokens,"completion_tokens":reply.completion_tokens,"cache_read_tokens":reply.cached_prompt_tokens,"cache_write_tokens":reply.cache_creation_tokens,"elapsed_ms":sent.started.elapsed().as_millis()}))?;
+                "prompt_tokens":reply.prompt_tokens,"completion_tokens":reply.completion_tokens,"cache_read_tokens":reply.cached_prompt_tokens,"cache_read_delta":cache_read_delta,"cache_write_tokens":reply.cache_creation_tokens,"elapsed_ms":sent.started.elapsed().as_millis()}))?;
         let steering = self.drain_steering(ui);
         if !steering.is_empty() {
             // Earlier accepted steering precedes the new local input in the journal.
@@ -352,7 +367,7 @@ impl Agent<'_> {
         // end normally; uncertain effects must stop rather than enter another continuation.
         if plain
             && !self.hermetic
-            && (turn.budget.limit() == 0 || turn.budget.spent() < turn.budget.limit())
+            && turn.budget.has_remaining()
             && engine.pending_refusal().is_none()
             && !asks_user
             && declared.is_none()

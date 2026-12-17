@@ -164,13 +164,7 @@ pub fn summarize(args: &Value) -> String {
 
 /// Cut `text` to at most `max` bytes on a character boundary, marking the cut.
 pub(in crate::agent) fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    format!(
-        "{} [cut]",
-        crate::agent::base::helpers::byte_prefix(text, max)
-    )
+    dial_core::text::truncate_bytes_with(text, max, " [cut]")
 }
 
 /// User-authored scope and acceptance conditions for a delegated job.

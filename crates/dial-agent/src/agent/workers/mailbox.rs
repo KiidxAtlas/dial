@@ -116,6 +116,8 @@ struct Room {
     traffic: BTreeMap<String, VecDeque<Traffic>>,
     /// Oldest first, at most [`TOMBSTONES_KEEP`].
     retired: VecDeque<Tombstone>,
+    /// Shared findings, claims, check results and counters; see [`board`].
+    board: board::Board,
 }
 
 /// Every open team, keyed by team id. A team lives while some [`Team`] handle does.
@@ -193,6 +195,7 @@ impl Team {
                 workers: BTreeMap::new(),
                 traffic: BTreeMap::new(),
                 retired: VecDeque::new(),
+                board: board::Board::default(),
             },
         );
         Self(Arc::new(Seat(id)))
@@ -263,7 +266,62 @@ impl Team {
                 label,
                 status: status.to_owned(),
             });
+            room.board.retire(id);
         }
+    }
+
+    /// Runs `f` on this team's board; `None` once the team closed.
+    pub(in crate::agent) fn with_board<T>(
+        &self,
+        f: impl FnOnce(&mut board::Board) -> T,
+    ) -> Option<T> {
+        rooms().get_mut(&self.id()).map(|room| f(&mut room.board))
+    }
+
+    /// Records a typed post from `from` (`parent` or a worker id).
+    pub fn post(&self, from: &str, kind: &str, text: &str) -> Option<u64> {
+        self.with_board(|board| board.post(from, kind, text))
+    }
+
+    /// Sets the workspace root the board uses to stamp and recheck cited file revisions.
+    pub fn set_root(&self, root: &std::path::Path) {
+        self.with_board(|board| board.set_root(root));
+    }
+
+    /// Records `owner`'s advisory scope claim and returns the overlapping claims by owner.
+    pub fn claim(&self, owner: &str, scopes: &[String]) -> Vec<(String, Vec<String>)> {
+        self.with_board(|board| board.claim(owner, scopes))
+            .unwrap_or_default()
+    }
+
+    /// Every path live workers of this team claim, for the project peer registry.
+    pub fn claimed_scopes(&self) -> Vec<String> {
+        self.with_board(|board| board.claimed_scopes())
+            .unwrap_or_default()
+    }
+
+    /// Stores the parent's latest view of project peers, so workers can see and relay to them.
+    pub fn set_peers(&self, peers: Vec<Value>) {
+        self.with_board(|board| board.set_peers(peers));
+    }
+
+    /// Collaboration counters of `who` as JSON.
+    pub fn counters(&self, who: &str) -> Value {
+        json!(
+            self.with_board(|board| board.counters(who))
+                .unwrap_or_default()
+        )
+    }
+
+    /// Board summary for a worker that is starting; `None` when the board is empty.
+    pub fn digest(&self, who: &str) -> Option<String> {
+        self.with_board(|board| board.digest(who)).flatten()
+    }
+
+    /// The whole board, for `agent` status and the `task_board` RPC method.
+    pub fn board_view(&self) -> Value {
+        self.with_board(|board| board.view())
+            .unwrap_or_else(|| json!({}))
     }
 
     /// The mailbox of `who` (`parent` or a worker id). The rooms lock is released on return, so
@@ -466,8 +524,9 @@ fn preview(text: &str) -> String {
     out
 }
 
-/// `message` only reaches workers of this session; the top-level session routes peer ids itself.
-const PEERS_HINT: &str = "Other Dial sessions in this checkout are addressed by their 32-hex peer id, and only from the top-level session.";
+/// `message` only reaches workers of this session; the top-level session routes peer ids itself and
+/// relays a worker's letter to a peer when the parent agent decides to.
+const PEERS_HINT: &str = "Other Dial sessions in this checkout are addressed by their 32-hex peer id; a worker's letter to a peer id is queued for the parent to relay.";
 
 /// Project peer instance ids are 32 lowercase hex digits; worker ids are `task-N`.
 pub(in crate::agent) fn is_peer_id(to: &str) -> bool {
@@ -573,5 +632,6 @@ fn resolve(room: &Room, from: &str, to: &str) -> Result<Resolved, String> {
     Ok(Resolved::Live(vec![(id, inbox)]))
 }
 
+pub mod board;
 #[cfg(test)]
 mod tests;

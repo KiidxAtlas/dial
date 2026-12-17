@@ -211,7 +211,7 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
             properties.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "name" | "timeout" | "until" | "until_exit" | "ready" | "persist"
+                    "name" | "timeout" | "until" | "until_exit" | "ready" | "persist" | "tail"
                 )
             });
         }
@@ -232,7 +232,7 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
             });
         }
         ("jobs", "kill") => {
-            properties.retain(|key, _| matches!(key.as_str(), "name" | "all" | "persist"));
+            properties.retain(|key, _| matches!(key.as_str(), "name" | "job" | "all" | "persist"));
         }
         ("jobs", action) if action != "start" => {
             properties.remove("call");

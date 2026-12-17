@@ -106,7 +106,7 @@ pub(crate) fn key_for(material: &CacheKeyMaterial<'_>) -> String {
         hasher.update(b"\n");
     }
     hasher.update(b"\n");
-    format!("{:x}", hasher.finalize())
+    dial_core::hex(&hasher.finalize())
 }
 
 /// A stored model reply: the raw text and the provider's finish reason.

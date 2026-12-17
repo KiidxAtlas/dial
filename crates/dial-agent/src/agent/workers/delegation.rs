@@ -25,6 +25,16 @@ impl LaunchFailure {
 }
 
 impl<'a> Agent<'a> {
+    /// Streaming calls and the between-call pump share a single completion cursor.
+    pub(in crate::agent) fn job_receipt(&mut self, job: &str, label: &str, artifact: Option<&str>) {
+        let suffix = artifact
+            .map(|uri| format!("\n[Saved output: {uri}]"))
+            .unwrap_or_default();
+        self.background_notices
+            .push(format!("[background job {job} finished] {label}{suffix}"));
+        self.shared_run_job_finished(job, label, artifact);
+    }
+
     pub fn pump_subagents(&mut self, ui: &mut dyn Ui) {
         self.collect_active_watch_observations();
         self.memory_maintenance_tick(ui, true);
@@ -113,10 +123,6 @@ impl<'a> Agent<'a> {
                                 event.text.clone(),
                                 event.artifact.clone(),
                             ));
-                            self.background_notices.push(format!(
-                                "[background job {} finished] {}{}",
-                                event.name, event.text, suffix
-                            ));
                         }
                         ui.background_notice(&format!("{}: {}{}", event.name, event.text, suffix));
                     }
@@ -124,7 +130,7 @@ impl<'a> Agent<'a> {
             }
         }
         for (job, label, artifact) in finished_jobs {
-            self.shared_run_job_finished(&job, &label, artifact.as_deref());
+            self.job_receipt(&job, &label, artifact.as_deref());
         }
         self.poll_joined_runs();
     }
@@ -364,6 +370,8 @@ impl<'a> Agent<'a> {
                 return crate::agent::workers::live_tasks::output(reply);
             }
             "wait" => {
+                let hint = self.ready_work_hint();
+                let bg = self.ext.owner("bg");
                 let reply = self.live_tasks.wait(
                     args["id"].as_str(),
                     args["timeout"].as_u64().unwrap_or(30),
@@ -378,14 +386,39 @@ impl<'a> Agent<'a> {
                     },
                     &self.interrupt,
                     ui,
+                    || {
+                        self.side_questions.pump();
+                        hint.is_some()
+                            || !self.background_notices.is_empty()
+                            || self.side_questions.has_undelivered()
+                            || bg.is_some_and(|owner| owner.has_job_event())
+                            || self.modes.launch.expired()
+                    },
                 );
                 let (reply, stopped) = match reply {
                     Ok((value, stopped)) => (Ok(value), stopped),
                     Err(error) => (Err(error), None),
                 };
+                use live_tasks::WaitStop;
+                let reason = match stopped {
+                    Some(WaitStop::Input) => "steering",
+                    Some(WaitStop::Message) => "worker_message",
+                    Some(WaitStop::Stalled) => "worker_stalled",
+                    Some(WaitStop::Timeout) => "timeout",
+                    Some(WaitStop::Event) if hint.is_some() => "runnable_plan",
+                    Some(WaitStop::Event) => "background_event",
+                    None if reply.is_err() => "error",
+                    None => "result",
+                };
+                *self.metrics.waiting.wake_reasons.entry(reason).or_default() += 1;
                 let mut output = self.live_tasks.polling_output(reply);
                 if let Some(stopped) = stopped {
                     output.text.push_str(stopped.note());
+                    if stopped == live_tasks::WaitStop::Event
+                        && let Some(hint) = hint
+                    {
+                        output.text.push_str(&format!("\n{hint}"));
+                    }
                 }
                 return output;
             }

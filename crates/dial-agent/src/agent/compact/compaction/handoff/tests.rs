@@ -259,6 +259,7 @@ fn live_soft_summary_appends_its_own_instruction_to_the_unchanged_prefix() {
     assert_eq!(instruction["dial_transient"], true);
     let text = instruction["content"].as_str().unwrap();
     assert!(text.contains("return only the requested summary"), "{text}");
+    assert!(text.contains("600 words or fewer"));
     assert!(
         text.contains(&summary_instructions(
             CompactionMethod::Soft,

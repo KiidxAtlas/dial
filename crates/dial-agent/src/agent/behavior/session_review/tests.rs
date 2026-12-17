@@ -2,6 +2,22 @@ use super::*;
 use std::time::Duration;
 
 #[test]
+fn streamed_excerpt_tracks_the_longest_span_across_small_deltas() {
+    let now = Instant::now();
+    let mut stream = Stream::default();
+    for i in 0..10_000 {
+        stream.reasoning(now + Duration::from_millis(i), "abc ");
+    }
+    stream.end_span();
+    stream.reasoning(now, "short");
+    assert_eq!(stream.longest_excerpt(), "abc ".repeat(30));
+    stream.reasoning(now + Duration::from_secs(11), " becomes longest");
+    assert_eq!(stream.longest_excerpt(), "short becomes longest");
+    stream.reasoning(now + Duration::from_secs(11), " again");
+    assert_eq!(stream.longest_excerpt(), "short becomes longest again");
+}
+
+#[test]
 fn repeated_reads_review_once_with_all_metrics() {
     let mut review = Review::default();
     for n in 0..4 {
@@ -10,6 +26,7 @@ fn repeated_reads_review_once_with_all_metrics() {
     let note = review.note(true).unwrap();
     assert_eq!(note["dial_transient"], true);
     let text = note["content"].as_str().unwrap();
+    assert_eq!(text.matches("Repeats:").count(), 1);
     for label in [
         "Reasoning time: unavailable",
         "Actions / reads",
@@ -238,6 +255,35 @@ fn repetition_respects_eligibility_settings_and_span_boundaries() {
 }
 
 #[test]
+fn dense_short_loops_get_an_earlier_review_only_while_streaming() {
+    let now = Instant::now();
+    let later = now + Duration::from_secs(30);
+    let mut ui = crate::agent::NullUi;
+    let base = Review::default();
+    for (gap, streaming, expected) in [(0, true, true), (10, true, false), (0, false, false)] {
+        let mut live = Live::new("test", &base, true, false, true);
+        for i in 0..8 {
+            let time = if streaming && i == 7 { later } else { now };
+            let mut text =
+                format!("{i} compare the same candidate against the known evidence {i} ");
+            for j in 0..if i == 7 { 0 } else { gap } {
+                text.push_str(&format!("{i}x{j} "));
+            }
+            live.reasoning(time, &text);
+        }
+        assert!(live.tick(later, false, &mut ui).is_none());
+        assert_eq!(
+            matches!(
+                live.tick(later, true, &mut ui),
+                Some(ReasoningNudge::Repetition)
+            ),
+            expected,
+            "gap={gap}, streaming={streaming}"
+        );
+    }
+}
+
+#[test]
 fn shorter_recurring_phrases_need_a_longer_reasoning_only_span() {
     let base = Review::default();
     let now = Instant::now();
@@ -277,6 +323,55 @@ fn shorter_recurring_phrases_need_a_longer_reasoning_only_span() {
         live.tick(now + Duration::from_secs(120), true, &mut ui)
             .is_none()
     );
+}
+
+#[test]
+fn sustained_reasoning_requires_both_stream_progress_and_volume() {
+    let base = Review::default();
+    let now = Instant::now();
+    let mut ui = crate::agent::NullUi;
+    let mut live = Live::new("test", &base, true, false, true);
+    let later = now + Duration::from_secs(60);
+    live.reasoning(now, &"界".repeat(49_999));
+    assert!(live.tick(later, true, &mut ui).is_none());
+    live.reasoning(later, "x");
+    assert!(live.tick(later, false, &mut ui).is_none());
+    assert!(matches!(
+        live.tick(later, true, &mut ui),
+        Some(ReasoningNudge::Sustained)
+    ));
+    live.end_span(&mut ui);
+    live.reasoning(later, "new evidence");
+    assert!(
+        live.tick(later + Duration::from_secs(60), true, &mut ui)
+            .is_none()
+    );
+}
+
+#[test]
+fn sustained_reasoning_respects_request_and_time_gates() {
+    let now = Instant::now();
+    for (eligible, tools, threshold, elapsed) in [
+        (false, true, 30, 60),
+        (true, false, 30, 60),
+        (true, true, 0, 60),
+        (true, true, 30, 59),
+        (true, true, 45, 89),
+    ] {
+        let mut base = Review::default();
+        base.thresholds.reasoning = threshold;
+        let mut live = Live::new("test", &base, eligible, false, tools);
+        live.reasoning(now, "first");
+        live.reasoning(now + Duration::from_secs(elapsed), &"界".repeat(50_000));
+        assert!(
+            live.tick(
+                now + Duration::from_secs(300),
+                true,
+                &mut crate::agent::NullUi
+            )
+            .is_none()
+        );
+    }
 }
 
 #[test]

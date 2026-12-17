@@ -104,6 +104,15 @@ pub(super) fn resolve_pattern_alias(
         && let (Some(pattern), Some(alias)) = (arguments.get("pattern"), arguments.get("glob"))
     {
         if pattern != alias {
+            if let (Some(pat_str), Some(glob_str)) = (pattern.as_str(), alias.as_str())
+                && glob_str.split(';').all(|part| part.trim().starts_with('!'))
+            {
+                let merged = format!("{pat_str};{glob_str}");
+                let obj = arguments.as_object_mut().expect("arguments object");
+                obj.insert("pattern".into(), Value::String(merged));
+                obj.remove("glob");
+                return Ok(());
+            }
             return Err("conflicting `pattern` and `glob`; pass only `pattern`");
         }
         arguments

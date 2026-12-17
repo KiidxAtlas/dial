@@ -383,6 +383,23 @@ fn nested_crates_without_a_root_manifest_are_checked_by_their_owner() {
             .command
             .ends_with("--manifest-path 'tools/gen/Cargo.toml'")
     );
+    let explicit =
+        |entry| test_targets::target_check(root.path(), Path::new("python3"), &[], entry);
+    assert_eq!(explicit(&checks[0].name).unwrap(), checks[0]);
+    for entry in [
+        "cargo check: tools/missing",
+        "cargo check: tools/../tools/gen",
+    ] {
+        assert!(explicit(entry).is_err(), "{entry}");
+    }
+    fs::write(root.path().join("probe.py"), "").unwrap();
+    let mixed = plan(
+        root.path(),
+        Path::new("python3"),
+        &["tools/gen/src/main.rs".into(), "probe.py".into()],
+    );
+    assert_eq!(mixed[0].name, "python AST: probe.py");
+    assert_eq!(mixed[1..], checks);
 }
 
 #[test]

@@ -1837,7 +1837,7 @@ fn parse_rule(
     hash.update(source.as_bytes());
     hash.update([0]);
     hash.update(text.as_bytes());
-    let id = format!("{:x}", hash.finalize());
+    let id = dial_core::hex(&hash.finalize());
     Ok(Some(Rule {
         id,
         source: source.into(),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::tool_output::ToolOutput;
+use dial_core::sha256_hex;
 use serde_json::json;
 
 fn workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Workspace) {
@@ -35,11 +36,6 @@ fn text_output(text: &str) -> ToolOutput {
         is_error: false,
         execution: Default::default(),
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    crate::hex(&Sha256::digest(bytes))
 }
 
 const REVISION: &str =

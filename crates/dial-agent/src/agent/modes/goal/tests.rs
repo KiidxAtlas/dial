@@ -334,6 +334,27 @@ fn coach_repair_does_not_refund_the_turn_step_budget() {
 }
 
 #[test]
+fn exhausted_step_budget_skips_unusable_coach_request() {
+    let server = fake::serve(vec![
+        sse_tool_call("read", json!({"path":"missing.txt"})),
+        sse_reply("Second turn."),
+    ]);
+    let mut config = coached_config(&server.url);
+    config.harness.max_steps = 1;
+    config.escalation.enabled = true;
+    config.escalation.auto_after_failed_rounds = 1;
+    let dir = workspace();
+    let mut agent = new_agent(&config, &server.url, dir.path());
+    assert!(agent.turn("Inspect notes", &mut NullUi).is_err());
+    // A second turn must get the next scripted response, not the first turn's coach.
+    let next = agent.turn("Reply with Second turn.", &mut NullUi);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(fake::body(&requests[1])["model"], "test");
+    assert_eq!(next.unwrap().text, "Second turn.");
+}
+
+#[test]
 fn automatic_coach_uses_observed_results_to_recover_during_turn() {
     let server = fake::serve(vec![
         sse_tool_call("read", json!({"path":"missing.txt"})),

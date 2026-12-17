@@ -5,31 +5,19 @@ use crate::agent::*;
 /// System-prompt clauses for judgement the tool descriptions do not carry. A clause is emitted only
 /// when its tool is offered or listed as loadable; mechanics (next-round activation, permissions,
 /// batching, live runs) stay in each tool's own description.
-fn capability_prose(offered: &[String], discoverable: &[(String, String)]) -> String {
-    let available = |name: &str| {
-        offered.iter().any(|tool| tool.as_str() == name)
-            || discoverable.iter().any(|(tool, _)| tool.as_str() == name)
-    };
-    // Discovery itself is stated once in the environment section.
-    let mut out = String::new();
-    // Offered web tools are used directly; only loadable ones need loading first, so the model is
-    // never told to rediscover a tool already in its schema.
-    let offered_tool = |name: &str| offered.iter().any(|tool| tool.as_str() == name);
-    let (ready, loadable): (Vec<&str>, Vec<&str>) = ["web_search"]
-        .into_iter()
-        .filter(|tool| available(tool))
-        .partition(|tool| offered_tool(tool));
-    if !ready.is_empty() || !loadable.is_empty() {
-        let mut steps = Vec::new();
-        if !ready.is_empty() {
-            steps.push(format!("use {}", ready.join(" and ")));
-        }
-        if !loadable.is_empty() {
-            steps.push(format!("load {} first", loadable.join(" and ")));
-        }
-        out.push_str(&format!("\nFor live web research, {}; cite source URLs and report real search or network failures rather than inventing results.", steps.join("; ")));
+fn capability_prose(offered: &[String], discoverable: &[(String, String)], direct: bool) -> String {
+    let offered = offered.iter().any(|tool| tool == "web_search");
+    if !offered && !discoverable.iter().any(|(tool, _)| tool == "web_search") {
+        return String::new();
     }
-    out
+    let step = if offered || direct {
+        "use web_search"
+    } else {
+        "load web_search first"
+    };
+    format!(
+        "\nFor live web research, {step}; cite source URLs and report real search or network failures rather than inventing results."
+    )
 }
 /// The public route that can actually load a skill (not just manage skills or search tools).
 #[derive(Clone, Copy)]
@@ -61,22 +49,23 @@ impl Agent<'_> {
         if !crate::agent::safety::hooks::wanted(self.tool_hooks(), "session_end") {
             return;
         }
-        let root = self.workspace.root().to_path_buf();
-        let interrupt = std::sync::atomic::AtomicBool::new(false);
-        let payload = json!({"session_id":self.session.id()});
+        self.observe_session_hook("session_end", self.cur_step, &AtomicBool::new(false));
+    }
+
+    fn observe_session_hook(&self, event: &str, step: u32, interrupt: &AtomicBool) {
         let notices = crate::agent::safety::hooks::observe(
             self.tool_hooks(),
-            &root,
-            "session_end",
-            payload,
-            &interrupt,
+            self.workspace.root(),
+            event,
+            json!({"session_id":self.session.id()}),
+            interrupt,
         );
+        self.record_hook_notices(event, step, notices);
+    }
+
+    fn record_hook_notices(&self, event: &str, step: u32, notices: Vec<String>) {
         for notice in notices {
-            let _ = self.record(
-                self.cur_step,
-                "hook_notice",
-                json!({"event":"session_end","notice":notice}),
-            );
+            let _ = self.record(step, "hook_notice", json!({"event":event,"notice":notice}));
         }
     }
 
@@ -86,22 +75,7 @@ impl Agent<'_> {
     pub fn begin_session_lifecycle(&mut self) {
         self.initialize_coordination();
         self.session_lifecycle = true;
-        let root = self.workspace.root().to_path_buf();
-        let payload = json!({"session_id":self.session.id()});
-        let notices = crate::agent::safety::hooks::observe(
-            self.tool_hooks(),
-            &root,
-            "session_start",
-            payload,
-            self.interrupt.as_ref(),
-        );
-        for notice in notices {
-            let _ = self.record(
-                0,
-                "hook_notice",
-                json!({"event":"session_start","notice":notice}),
-            );
-        }
+        self.observe_session_hook("session_start", 0, &self.interrupt);
     }
 
     /// Queue a bounded `additional_context` note from a lifecycle hook for the next model
@@ -144,13 +118,7 @@ impl Agent<'_> {
             latency,
             &mut |notice| notices.push(notice.to_owned()),
         );
-        for notice in notices {
-            let _ = self.record(
-                self.cur_step,
-                "hook_notice",
-                json!({"event":"after_provider_response","notice":notice}),
-            );
-        }
+        self.record_hook_notices("after_provider_response", self.cur_step, notices);
     }
 
     /// `assistant_message`: a final assistant reply is complete. The text is already persisted
@@ -197,25 +165,18 @@ impl Agent<'_> {
     /// Run a cancelable `session_before_branch` / `session_before_switch` hook. `Err(reason)`
     /// means a hook refused the change and the caller must leave the session as it is.
     pub fn gate_session_change(&self, event: &str, detail: Value) -> Result<(), String> {
-        let root = self.workspace.root().to_path_buf();
         let mut payload = detail;
         payload["session_id"] = json!(self.session.id());
         let mut notices = Vec::new();
         let result = crate::agent::safety::hooks::gate(
             self.tool_hooks(),
-            &root,
+            self.workspace.root(),
             event,
             payload,
             self.interrupt.as_ref(),
             &mut |notice| notices.push(notice.to_owned()),
         );
-        for notice in notices {
-            let _ = self.record(
-                self.cur_step,
-                "hook_notice",
-                json!({"event":event,"notice":notice}),
-            );
-        }
+        self.record_hook_notices(event, self.cur_step, notices);
         result.map_err(|reason| format!("{event} hook refused: {reason}"))
     }
 
@@ -239,6 +200,21 @@ impl Agent<'_> {
         self.session_lifecycle = false;
         self.end_local_session();
     }
+}
+
+/// Mode-specific inputs required before constructing common turn and session state.
+struct AgentInit {
+    auth_config: Config,
+    backend: Backend,
+    image_input_supported: bool,
+    version: Version,
+    legacy_memory_migrated: bool,
+    session: Session,
+    workspace: Workspace,
+    ext: Registry,
+    approval: Approval,
+    interrupt: Arc<AtomicBool>,
+    hermetic: bool,
 }
 
 impl<'a> Agent<'a> {
@@ -393,142 +369,51 @@ impl<'a> Agent<'a> {
             crate::agent::behavior::session_review::Review::restore(&session.control_state());
         // The screen replay recorder is process-wide; each full agent build applies its setting.
         crate::computer::replay::reconcile(config);
-        let mut agent = Self {
-            cancellation: Default::default(),
-            step_probe: None,
-            session_lifecycle: false,
-            config,
-            auth_config,
-            backend: Some(backend),
-            experience: if config.improve.enabled && config.assistance.enabled {
-                crate::storage::experience::Experience::open(&layout)
-                    .ok()
-                    .map(Arc::new)
-            } else {
-                None
-            },
-            assistance: crate::agent::model::assistance::State::restore(&session.control_state()),
-            modes: modes::State::restore(&session.control_state()),
-            workflow_contracts: Default::default(),
-            layout: Some(layout),
-            session,
-            workspace,
-            ext: Registry::standard(config, {
-                let mut native = crate::computer::tools(config);
-                native.extend(crate::weights::tool::tools(config));
-                native
-            }),
-            background_notices: Vec::new(),
-            exit_bound_jobs_noticed: Default::default(),
-            unattended_wait_noticed: Default::default(),
-            attended_wait_noticed: Default::default(),
-            background_job_wait: crate::agent::run::waiting::BACKGROUND_JOB_WAIT,
-            hook_context: Vec::new(),
-            peer_state: Default::default(),
-            monitor_state: Default::default(),
-            shared_runs: Default::default(),
-            todo: TodoList::default(),
-            memory,
-            memory_runtime,
-            codebase,
-            guardrails: Default::default(),
-            history,
-            checkpoints: Some(checkpoints),
-            store,
-            approval: crate::config::types::LiveApproval::new(config.approval),
-            always,
-            interrupt,
-            wrap_up_thinking: Arc::new(AtomicBool::new(false)),
-            plan_mode: false,
-            session_cost: None,
-            pending_plan: None,
-            model_override: None,
-            plan_model_prior: None,
-            latest_plan: None,
-            callback_question_results: Vec::new(),
-            pending_context_rollover: None,
-            exploration: Default::default(),
-            context_notes_reminder_boundary: None,
-            active_side_namespace: None,
-            context_rule_catalog,
-            omni_runtime: Default::default(),
-            hermetic: false,
-            domain_override: None,
-            trajectory: None,
-            last_trajectory: None,
-            training_capture: crate::agent::memory::training::Capture::default(),
-            logging: true,
-            verifications: Vec::new(),
-            behavioral_checks: Vec::new(),
-            step_checks: StepChecks::default(),
-            portable_callback_intercepted: false,
-            edit_preview_intercepted: false,
-            pending_batch_approvals: Vec::new(),
-            pending_check: None,
-            verify_batch: Default::default(),
-            cur_step: 0,
-            last_prompt_tokens: 0,
-            context_meter: crate::agent::window::context_meter::ContextMeter::default(),
-            reported_messages: 0,
-            version,
-            system: String::new(),
-            system_messages: Vec::new(),
-            agents_messages: Vec::new(),
-            parts,
-            subagent_backend,
-            role_backends: BTreeMap::new(),
-            context_cap: None,
-            memory_ceiling: None,
-            route: Default::default(),
-            enabled_tools: HashSet::new(),
-            tool_routing: Default::default(),
-            compaction_retry_carry: None,
-            lean_tools: false,
-            local_escalation: Default::default(),
-            local_session: Default::default(),
-            metrics: AgentMetrics::default(),
-            usage_scope: llm::usage::Scope::default().next_turn(config.harness.max_steps)?,
-            cache_warm: None,
-            preparation: Default::default(),
-            compaction_runtime:
-                crate::agent::compact::compaction_runtime::CompactionRuntime::default(),
-            memory_controller: crate::agent::memory::memory_controller::Controller::default(),
-            usage_cost_base: 0.0,
-            session_cost_warn: None,
-            last_auto_thinking: None,
-            live_tasks: crate::agent::workers::live_tasks::LiveTasks::default(),
-            side_questions: Default::default(),
-            superseded: crate::agent::workflow::evidence::Supersession::default(),
-            legacy_memory_migrated,
-            pending_type: None,
-            active_client_context: None,
-            spoken_replies: None,
-            active_identity_context: None,
-            identity_read_only_root: None,
-            last_vcs_notice: None,
-            session_date,
-            last_jobs_notice: None,
-            last_route_notice: None,
-            image_input_supported,
-            accepted_live_steering: Vec::new(),
-            pending_tool_steering: Vec::new(),
-            undrafted_steering: Vec::new(),
-            request_prefix: Default::default(),
-            file_snapshot: None,
-            workflow_metrics: Default::default(),
-            efficiency_metrics: Default::default(),
-            session_review,
-            prefix_resets: Default::default(),
-            workflow_started: Instant::now(),
-            request_phase: crate::adaptive::State::begin(
-                crate::learn::task_policy::Kind::General,
-                "",
-            ),
-            task_policy: crate::learn::task_policy::Policy::for_prompt(""),
-            repair_tracker: Default::default(),
-            repair_sequence: 0,
-            task_packet: Default::default(),
+        let experience = if config.improve.enabled && config.assistance.enabled {
+            crate::storage::experience::Experience::open(&layout)
+                .ok()
+                .map(Arc::new)
+        } else {
+            None
         };
+        let assistance = crate::agent::model::assistance::State::restore(&session.control_state());
+        let modes = modes::State::restore(&session.control_state());
+        let mut agent = Self::from_init(
+            config,
+            store,
+            AgentInit {
+                auth_config,
+                backend,
+                image_input_supported,
+                version,
+                legacy_memory_migrated,
+                session,
+                workspace,
+                ext: Registry::standard(config, {
+                    let mut native = crate::computer::tools(config);
+                    native.extend(crate::weights::tool::tools(config));
+                    native
+                }),
+                approval: config.approval,
+                interrupt,
+                hermetic: false,
+            },
+        )?;
+        agent.experience = experience;
+        agent.assistance = assistance;
+        agent.modes = modes;
+        agent.layout = Some(layout);
+        agent.memory = memory;
+        agent.memory_runtime = memory_runtime;
+        agent.codebase = codebase;
+        agent.history = history;
+        agent.checkpoints = Some(checkpoints);
+        agent.always = always;
+        agent.context_rule_catalog = context_rule_catalog;
+        agent.parts = parts;
+        agent.subagent_backend = subagent_backend;
+        agent.session_date = session_date;
+        agent.session_review = session_review;
         if let Some(memory) = &agent.memory {
             agent
                 .ext
@@ -580,19 +465,43 @@ impl<'a> Agent<'a> {
         let mode = config.base_edit_mode(&version.harness);
         let workspace = configure_strict(Workspace::new(workspace)?, &strict, mode)?;
         let image_input_supported = backend.accepts_image_input();
-        let mut agent = Self {
+        let mut agent = Self::from_init(
+            config,
+            store,
+            AgentInit {
+                auth_config: config.clone(),
+                backend: backend.without_steering(),
+                image_input_supported,
+                version,
+                legacy_memory_migrated,
+                session: Session::ephemeral(),
+                workspace,
+                ext: Registry::new().with_shell_backend(config.shell.backend),
+                approval: Approval::Auto,
+                interrupt: Arc::new(AtomicBool::new(false)),
+                hermetic: true,
+            },
+        )?;
+        agent.domain_override = domain;
+        agent.live_tasks.bind(agent.session.runtime());
+        agent.rebuild_system();
+        Ok(agent)
+    }
+
+    fn from_init(config: &'a Config, store: Option<&'a Store>, init: AgentInit) -> Result<Self> {
+        Ok(Self {
             cancellation: Default::default(),
             step_probe: None,
             session_lifecycle: false,
             config,
-            auth_config: config.clone(),
-            backend: Some(backend.without_steering()),
+            auth_config: init.auth_config,
+            backend: Some(init.backend),
             experience: None,
             assistance: Default::default(),
             layout: None,
-            session: Session::ephemeral(),
-            workspace,
-            ext: Registry::new().with_shell_backend(config.shell.backend),
+            session: init.session,
+            workspace: init.workspace,
+            ext: init.ext,
             background_notices: Vec::new(),
             exit_bound_jobs_noticed: Default::default(),
             unattended_wait_noticed: Default::default(),
@@ -610,7 +519,7 @@ impl<'a> Agent<'a> {
             memory_runtime: None,
             checkpoints: None,
             store,
-            approval: crate::config::types::LiveApproval::new(Approval::Auto),
+            approval: crate::config::types::LiveApproval::new(init.approval),
             always: Vec::new(),
             plan_mode: false,
             session_cost: None,
@@ -625,11 +534,11 @@ impl<'a> Agent<'a> {
             context_notes_reminder_boundary: None,
             active_side_namespace: None,
             context_rule_catalog: None,
-            interrupt: Arc::new(AtomicBool::new(false)),
+            interrupt: init.interrupt,
             wrap_up_thinking: Arc::new(AtomicBool::new(false)),
             omni_runtime: Default::default(),
-            hermetic: true,
-            domain_override: domain,
+            hermetic: init.hermetic,
+            domain_override: None,
             trajectory: None,
             last_trajectory: None,
             training_capture: crate::agent::memory::training::Capture::default(),
@@ -646,7 +555,7 @@ impl<'a> Agent<'a> {
             last_prompt_tokens: 0,
             context_meter: crate::agent::window::context_meter::ContextMeter::default(),
             reported_messages: 0,
-            version,
+            version: init.version,
             workflow_metrics: Default::default(),
             efficiency_metrics: Default::default(),
             session_review: Default::default(),
@@ -699,9 +608,10 @@ impl<'a> Agent<'a> {
             workflow_contracts: Default::default(),
             side_questions: Default::default(),
             superseded: crate::agent::workflow::evidence::Supersession::default(),
-            legacy_memory_migrated,
+            legacy_memory_migrated: init.legacy_memory_migrated,
             pending_type: None,
             active_client_context: None,
+            turn_no_tools: false,
             spoken_replies: None,
             active_identity_context: None,
             identity_read_only_root: None,
@@ -709,23 +619,24 @@ impl<'a> Agent<'a> {
             session_date: String::new(),
             last_jobs_notice: None,
             last_route_notice: None,
-            image_input_supported,
+            image_input_supported: init.image_input_supported,
             accepted_live_steering: Vec::new(),
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
             request_prefix: Default::default(),
             file_snapshot: None,
-        };
-        agent.live_tasks.bind(agent.session.runtime());
-        agent.rebuild_system();
-        Ok(agent)
+        })
     }
 
     fn skill_loader(&self, tools: &[String]) -> Option<SkillLoader> {
         if !self.controller_operation_available("skill") {
             return None;
         }
-        if tools.iter().any(|tool| tool == "skill") {
+        if tools.iter().any(|tool| tool == "skill")
+            || (self.advertise_direct_calls()
+                && self.tool_eligible("skill")
+                && !self.tool_routing.is_suppressed("skill"))
+        {
             Some(SkillLoader::Direct)
         } else if tools.iter().any(|tool| tool == "tool_search")
             && self.controller_operation_available("tool_load")
@@ -904,6 +815,7 @@ impl<'a> Agent<'a> {
                 prefer_subagents: self.config.task.prefer_subagents,
                 one_call: self.local_one_call(),
                 worked_example: self.local_one_call(),
+                direct_calls: self.advertise_direct_calls(),
                 reasoning_strategy: if self.hermetic {
                     Default::default()
                 } else {
@@ -926,7 +838,11 @@ impl<'a> Agent<'a> {
         let mut system = String::new();
         if !self.hermetic {
             if !stable {
-                system.push_str(&capability_prose(&offered, &discoverable));
+                system.push_str(&capability_prose(
+                    &offered,
+                    &discoverable,
+                    self.advertise_direct_calls(),
+                ));
             }
             let has_mcp_tools = offered.iter().any(|name| name.starts_with("mcp__"))
                 || discoverable

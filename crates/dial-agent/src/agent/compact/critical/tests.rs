@@ -208,8 +208,7 @@ fn identical_large_request_is_carried_once_and_distinct_original_and_draft_still
 }
 
 fn sha(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    dial_core::sha256_hex(text.as_bytes())
 }
 
 fn carried_file(

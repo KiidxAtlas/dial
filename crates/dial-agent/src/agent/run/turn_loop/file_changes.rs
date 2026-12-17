@@ -312,7 +312,10 @@ fn track(
         return Err(over_budget());
     }
     let mut hash = Sha256::new();
-    let read = io::copy(&mut (&file).take(before.len().saturating_add(1)), &mut hash);
+    let read = io::copy(
+        &mut (&file).take(before.len().saturating_add(1)),
+        &mut dial_core::runtime::fingerprint::Sha256Writer(&mut hash),
+    );
     // Charge failed/unstable reads too, not only successful fingerprints.
     *remaining = remaining.saturating_sub(read.as_ref().copied().unwrap_or(before.len()));
     let after = file.metadata()?;

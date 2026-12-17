@@ -235,3 +235,47 @@ fn mapped_visual_contract_does_not_accept_an_unrelated_rendered_target() {
         );
     }
 }
+
+#[test]
+fn literal_review_respects_alternatives_position_and_original_punctuation() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    with_agent("[compaction]\nenabled=false", |agent| {
+        let file = agent.workspace.root().join("out.txt");
+        let request = "Write out.txt\nFirst line: `A B`\nExit: :wq or :x";
+        for valid in ["A B\n:wq\n", "A B\r\n:x\r\n"] {
+            std::fs::write(&file, valid).unwrap();
+            assert!(request_review(&agent.workspace, request, false).is_none());
+        }
+        std::fs::write(&file, "wrong\nA B\n:xtra\nwq\n").unwrap();
+        let reason = request_review(&agent.workspace, request, false).unwrap();
+        assert!(reason.contains("2, 3"), "{reason}");
+        assert!(
+            request_review(&agent.workspace, "Write out.txt\n```\nExit: :x\n```", true).is_none()
+        );
+        assert!(
+            request_review(
+                &agent.workspace,
+                "Write out.txt\nRequirements:\n- Sort entries",
+                true
+            )
+            .is_some()
+        );
+    });
+}
+
+#[test]
+fn artifact_plan_points_to_requirements_without_copying_user_data() {
+    let request =
+        "```\nSave fake.csv\n```\nOutput: Create `./private.ics`\nMust use UTC\nHeader: `SECRET`";
+    let plan = artifact_plan(request).unwrap();
+    assert!(plan.contains("line 4; constraint hints [5], literal rules [6]"));
+    assert!(!plan.contains("private") && !plan.contains("SECRET"));
+    assert!(artifact_plan("Save your pattern in ./result.txt").is_some());
+    for request in [
+        "Read private.ics",
+        "Write main.rs",
+        "```\nOutput: fake.csv\n```",
+    ] {
+        assert!(artifact_plan(request).is_none(), "{request}");
+    }
+}

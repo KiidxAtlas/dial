@@ -1786,7 +1786,7 @@ fn records_digest(records: &[String]) -> String {
         digest.update(record.as_bytes());
         digest.update(b"\n");
     }
-    format!("{:x}", digest.finalize())
+    dial_core::hex(&digest.finalize())
 }
 
 fn training_prefix_digest(path: &Path, watermark: u64) -> Result<String> {
@@ -1811,7 +1811,7 @@ fn training_prefix_digest(path: &Path, watermark: u64) -> Result<String> {
         remaining == 0,
         "training dataset changed while reading its committed prefix"
     );
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(dial_core::hex(&digest.finalize()))
 }
 
 #[cfg(test)]
@@ -2670,7 +2670,7 @@ pub(crate) fn adapter_digest(path: &Path) -> Result<String> {
             digest.update(&buffer[..count]);
         }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(dial_core::hex(&digest.finalize()))
 }
 
 fn bounded(value: &Value) -> Value {

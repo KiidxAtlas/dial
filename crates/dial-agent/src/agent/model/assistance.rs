@@ -3,7 +3,6 @@ use crate::agent::verify::verification::{CheckStatus, FocusedCheck, classify_wit
 use crate::agent::*;
 use crate::storage::experience::{self, Recipe, Step};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -459,10 +458,9 @@ impl Agent<'_> {
         if matches!(call.name.as_str(), "read" | "grep" | "glob" | "ast_search")
             && !sources.is_empty()
         {
-            let digest = format!("{:x}", Sha256::digest(out.text.as_bytes()));
-            let id = format!(
-                "{:x}",
-                Sha256::digest(format!("{}:{}:{sources:?}", call.name, call.arguments).as_bytes())
+            let digest = dial_core::sha256_hex(out.text.as_bytes());
+            let id = dial_core::sha256_hex(
+                format!("{}:{}:{sources:?}", call.name, call.arguments).as_bytes(),
             );
             if !self.assistance.observations.iter().any(|v| v["id"] == id) {
                 self.assistance.observations.push(json!({"id":id,"tool":call.name,"question":self.todo.tasks().iter().find(|task|task.investigation&&task.status.is_open()).map(|task|task.content.as_str()).unwrap_or(&self.assistance.objective),"sources":sources,"digest":digest}));

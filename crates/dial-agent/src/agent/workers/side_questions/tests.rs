@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::mpsc;
 
 fn query(questions: &mut Questions, args: &Value, interrupt: &AtomicBool) -> Result<Value> {
     questions
@@ -151,9 +152,9 @@ fn undelivered_results_are_not_evicted_and_delivered_results_are_bounded() {
         );
     }
     assert!(questions.start(|_| Ok("overflow".into())).is_err());
-    let first = questions.jobs.front().unwrap().id.clone();
+    let first = questions.undelivered().remove(0).0;
     questions.deliver(&first);
     questions.start(|_| Ok("new".into())).unwrap();
-    assert_eq!(questions.jobs.len(), MAX_RETAINED);
-    assert!(!questions.jobs.iter().any(|job| job.id == first));
+    assert_eq!(questions.jobs.iter().count(), MAX_RETAINED);
+    assert!(!questions.jobs.contains(&first));
 }

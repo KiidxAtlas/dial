@@ -12,7 +12,7 @@ fn worn(turn: &mut TurnState<'_>) {
     turn.solo_todo_noted = true;
     turn.automatic_coach_pending = true;
     turn.rejected_edit_previews = 3;
-    turn.compaction_failed = true;
+    turn.compaction_retry.failed_at(100);
     turn.rule_regenerations = 1;
     turn.unpriced_cap_noted = true;
     turn.reviewed_paths.insert("src/lib.rs".into());
@@ -49,7 +49,7 @@ fn steering_starts_the_instruction_over_but_keeps_turn_bounds_and_project_facts(
         assert!(!turn.solo_todo_noted);
         assert!(!turn.automatic_coach_pending);
         assert_eq!(turn.rejected_edit_previews, 0);
-        assert!(!turn.compaction_failed);
+        assert!(turn.compaction_retry.ready(100, 100));
         assert_eq!(turn.completion_candidate, None);
         assert_eq!(turn.reliability.consecutive_contract_failures, 0);
         assert_eq!(turn.enrichment_epoch, epoch.wrapping_add(1));
@@ -91,7 +91,7 @@ fn a_rewritten_context_keeps_the_task_state() {
         turn.reset(Transition::ContextRewritten);
         assert_eq!(turn.auto_continues, 2);
         assert_eq!(turn.reliability.consecutive_contract_failures, 2);
-        assert!(turn.compaction_failed);
+        assert!(!turn.compaction_retry.ready(101, 100));
         assert_eq!(turn.completion_candidate.as_deref(), Some("done"));
         assert_eq!(turn.notices.pending().len(), 2);
         assert!(turn.reviewed_paths.contains("src/lib.rs"));

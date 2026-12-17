@@ -124,7 +124,7 @@ pub fn matches_current(record: &RepairRecord, workspace: &Workspace, budget: &mu
         }
         files.insert(
             change.path.clone(),
-            Some(format!("{:x}", digest.finalize())),
+            Some(dial_core::hex(&digest.finalize())),
         );
     }
     record.applies_to(&workspace.root().to_string_lossy(), &files)

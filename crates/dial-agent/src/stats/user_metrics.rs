@@ -6,9 +6,9 @@
 
 use super::{Db, for_each_record, injected, session_file_in_tree};
 use anyhow::Result;
+use dial_core::text::content_text as message_text;
 use fancy_regex::Regex;
 use serde::Serialize;
-use serde_json::Value;
 use std::{path::Path, sync::LazyLock};
 
 /// Shouting needs at least this many letters in a sentence.
@@ -244,19 +244,6 @@ pub fn compute(text: &str) -> UserMessageMetrics {
     metrics.yelling = count_yelling_sentences(prose);
     metrics.profanity = count(&PROFANITY_RE, prose);
     metrics
-}
-
-/// Text of a transcript message: a plain string, or the `text` parts of a content array.
-fn message_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 /// Tallies the user messages of one transcript. Errors (unreadable file) discard the tally.

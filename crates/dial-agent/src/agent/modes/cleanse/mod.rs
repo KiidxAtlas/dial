@@ -335,9 +335,52 @@ impl Agent<'_> {
             }
         }
     }
+    /// Waits for a batch of subagents to settle. `None` when the interrupt flag fired (all still-
+    /// running subagents are cancelled).
+    fn await_subagents(
+        &mut self,
+        ids: &[String],
+        interrupt: &AtomicBool,
+        ui: &mut dyn Ui,
+    ) -> Result<Option<Vec<Value>>> {
+        let mut settled: Vec<Option<Value>> = vec![None; ids.len()];
+        loop {
+            if interrupt.load(AtomicOrdering::SeqCst) {
+                for (id, slot) in ids.iter().zip(&settled) {
+                    if slot.is_none() {
+                        let _ = self.cancel_subagent(id);
+                    }
+                }
+                return Ok(None);
+            }
+            let mut any_running = false;
+            for (id, slot) in ids.iter().zip(&mut settled) {
+                if slot.is_some() {
+                    continue;
+                }
+                let status = self.subagent_status(Some(id), ui)?;
+                let job = match status {
+                    Value::Array(jobs) => jobs
+                        .into_iter()
+                        .find(|job| job["id"].as_str() == Some(id.as_str()))
+                        .unwrap_or(Value::Null),
+                    other => other,
+                };
+                match job["status"].as_str() {
+                    Some("running") => any_running = true,
+                    Some(_) => *slot = Some(job),
+                    None => bail!("subagent {id} reported no status"),
+                }
+            }
+            if !any_running {
+                return Ok(Some(settled.into_iter().flatten().collect()));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
-/// Repair dispatch: one `worker` subagent per assignment, run to completion before the next.
+/// Repair dispatch: launches one `worker` subagent per assignment, concurrently within a wave.
 struct RepairWorker<'a, 'g> {
     agent: &'a mut Agent<'g>,
     ui: &'a mut dyn Ui,
@@ -345,8 +388,8 @@ struct RepairWorker<'a, 'g> {
     commands: Vec<String>,
 }
 
-impl repair::Worker for RepairWorker<'_, '_> {
-    fn repair(&mut self, assignment: &repair::Assignment) -> Result<repair::Dispatch> {
+impl RepairWorker<'_, '_> {
+    fn start_assignment(&mut self, assignment: &repair::Assignment) -> Result<String> {
         let prompt = prompts::render_assignment(assignment, &self.commands);
         let started = self.agent.start_subagents(
             &json!({
@@ -357,20 +400,86 @@ impl repair::Worker for RepairWorker<'_, '_> {
             }),
             self.ui,
         )?;
-        let id = started_id(&started)?;
-        let Some(job) = self.agent.await_subagent(&id, self.interrupt, self.ui)? else {
-            return Ok(repair::Dispatch::Cancelled);
-        };
+        started_id(&started)
+    }
+
+    fn classify_job(index: usize, job: &Value) -> Result<repair::Dispatch> {
         match job["status"].as_str() {
             Some("done") => Ok(repair::Dispatch::Done),
             Some("interrupted") => Ok(repair::Dispatch::Cancelled),
             status => bail!(
                 "repair worker {} {}: {}",
-                assignment.index,
+                index,
                 status.unwrap_or("ended without a status"),
                 job["result"].as_str().unwrap_or("no details")
             ),
         }
+    }
+}
+
+impl repair::Worker for RepairWorker<'_, '_> {
+    fn repair(&mut self, assignment: &repair::Assignment) -> Result<repair::Dispatch> {
+        let id = self.start_assignment(assignment)?;
+        let Some(job) = self.agent.await_subagent(&id, self.interrupt, self.ui)? else {
+            return Ok(repair::Dispatch::Cancelled);
+        };
+        Self::classify_job(assignment.index, &job)
+    }
+
+    fn repair_batch(
+        &mut self,
+        assignments: &[repair::Assignment],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(usize, repair::Dispatch)> {
+        if assignments.is_empty() {
+            return Ok((0, repair::Dispatch::Done));
+        }
+        if assignments.len() == 1 {
+            if cancelled() || self.interrupt.load(AtomicOrdering::SeqCst) {
+                return Ok((0, repair::Dispatch::Cancelled));
+            }
+            return Ok((1, self.repair(&assignments[0])?));
+        }
+        let mut started_ids: Vec<String> = Vec::with_capacity(assignments.len());
+        for assignment in assignments {
+            if cancelled() || self.interrupt.load(AtomicOrdering::SeqCst) {
+                for id in &started_ids {
+                    let _ = self.agent.cancel_subagent(id);
+                }
+                return Ok((started_ids.len(), repair::Dispatch::Cancelled));
+            }
+            match self.start_assignment(assignment) {
+                Ok(id) => started_ids.push(id),
+                Err(error) => {
+                    for id in &started_ids {
+                        let _ = self.agent.cancel_subagent(id);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let dispatched = started_ids.len();
+        let Some(jobs) = self
+            .agent
+            .await_subagents(&started_ids, self.interrupt, self.ui)?
+        else {
+            return Ok((dispatched, repair::Dispatch::Cancelled));
+        };
+        let mut any_cancelled = false;
+        for (assignment, job) in assignments.iter().zip(&jobs) {
+            if matches!(
+                Self::classify_job(assignment.index, job)?,
+                repair::Dispatch::Cancelled
+            ) {
+                any_cancelled = true;
+            }
+        }
+        let status = if any_cancelled {
+            repair::Dispatch::Cancelled
+        } else {
+            repair::Dispatch::Done
+        };
+        Ok((dispatched, status))
     }
 }
 

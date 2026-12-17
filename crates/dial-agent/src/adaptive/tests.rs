@@ -38,6 +38,122 @@ fn experimental_output_effort_raises_on_failure_but_never_overrides_an_explicit_
 }
 
 #[test]
+fn review_effort_steps_down_only_with_supported_reasoning_levels() {
+    use ReasoningEffort::{High, Low, Minimal};
+    let mut profile = ModelProfile::minimal("test", "model");
+    profile.capabilities.reasoning_efforts = vec![High, ReasoningEffort::None, Minimal, Low];
+    profile.reasoning_effort = Some(High);
+    let mut retry = profile.clone();
+    assert_eq!(reduce_review_effort(&mut retry, false), Some(Low));
+    assert_eq!(retry.reasoning_effort, Some(Low));
+    assert_eq!(profile.reasoning_effort, Some(High));
+    assert_eq!(reduce_review_effort(&mut profile, true), Some(Minimal));
+    assert_eq!(reduce_review_effort(&mut profile, true), None);
+    assert_eq!(profile.reasoning_effort, Some(Minimal));
+    retry.capabilities.reasoning_efforts = vec![Low, High];
+    assert_eq!(reduce_review_effort(&mut retry, true), None);
+}
+
+#[test]
+fn local_progress_spends_one_request_then_reconsiders_failed_batches() {
+    use ReasoningEffort::{High, Low, Medium, None as Off};
+    let mut cfg = config();
+    cfg.adaptive.enabled = true;
+    cfg.adaptive.reasoning = true;
+    cfg.assistance.local.thinking = crate::config::types::LocalThinking::Phase;
+    let mut state = State::begin(Kind::Editing, "fix");
+    let mut base = ModelProfile::minimal("lm-studio", "test");
+    base.capabilities.reasoning = ReasoningApi::OpenaiEffort;
+    base.capabilities.reasoning_efforts = vec![Off, Low, High];
+    let mut profile = choose(&cfg, &state, Some(&base), false, false)
+        .profile
+        .unwrap();
+    assert_eq!(profile.reasoning_effort, Some(Low));
+    let next = |s: &mut State, p: &ModelProfile| s.progress_effort(&cfg, p, false).map(|v| v.0);
+    assert_eq!(next(&mut state, &profile), None);
+    state.finish_round(true, false);
+    assert_eq!(next(&mut state, &profile), Some(Off));
+    assert_eq!(next(&mut state, &profile), None);
+    state.finish_round(true, true);
+    assert_eq!(next(&mut state, &profile), Some(Low));
+    state.finish_round(false, false);
+    state.finish_round(false, true);
+    assert_eq!(next(&mut state, &profile), Some(High));
+    profile.capabilities.reasoning_efforts = vec![Off, Low, Medium];
+    assert_eq!(next(&mut state, &profile), Some(Medium));
+    assert_eq!(state.progress_effort(&cfg, &profile, true).unwrap().0, Off);
+    state.finish_round(true, false);
+    assert_eq!(next(&mut state, &profile), Some(Off));
+    assert_eq!(profile.reasoning_effort, Some(Low));
+    assert_eq!(base.reasoning_effort, None);
+}
+
+#[test]
+fn productive_batch_lowers_declared_effort_once_without_needing_off() {
+    use ReasoningEffort::{Low, Medium, Minimal};
+    let mut cfg = config();
+    cfg.adaptive.enabled = true;
+    cfg.adaptive.reasoning = true;
+    cfg.assistance.local.thinking = crate::config::types::LocalThinking::Phase;
+    for api in [ReasoningApi::OpenaiEffort, ReasoningApi::OpenaiResponses] {
+        let mut profile = ModelProfile::minimal("test", "test");
+        profile.capabilities.reasoning = api;
+        profile.capabilities.reasoning_efforts = vec![Minimal, Low, Medium];
+        for (phase, expected) in [
+            (Phase::Investigation, Some(Low)),
+            (Phase::Editing, Some(Minimal)),
+            (Phase::Verification, Some(Minimal)),
+            (Phase::Exploration, None),
+            (Phase::Recovery, None),
+        ] {
+            let mut state = State::begin(Kind::Editing, "fix");
+            state.phase = phase;
+            profile.reasoning_effort = Some(Medium);
+            let next = |s: &mut State| s.progress_effort(&cfg, &profile, false).map(|v| v.0);
+            state.finish_round(true, true);
+            assert_eq!(next(&mut state), None);
+            state.finish_round(true, false);
+            assert_eq!(next(&mut state), expected, "{phase:?}");
+            assert_eq!(next(&mut state), None);
+            state.finish_round(true, false);
+            assert_eq!(state.progress_effort(&cfg, &profile, true), None);
+        }
+    }
+}
+
+#[test]
+fn local_progress_requires_unpinned_phase_and_declared_off_support() {
+    use ReasoningEffort::{High, Low, None as Off};
+    let mut cfg = config();
+    cfg.adaptive.enabled = true;
+    cfg.adaptive.reasoning = true;
+    cfg.assistance.local.thinking = crate::config::types::LocalThinking::Phase;
+    let mut profile = ModelProfile::minimal("lm-studio", "test");
+    profile.reasoning_effort = Some(Low);
+    profile.capabilities.reasoning = ReasoningApi::OpenaiEffort;
+    profile.capabilities.reasoning_efforts = vec![Low, High];
+    let attempt = |cfg: &AppConfig, profile: &ModelProfile| {
+        let mut state = State::begin(Kind::Editing, "fix");
+        state.finish_round(true, false);
+        state.progress_effort(cfg, profile, false).map(|v| v.0)
+    };
+    assert_eq!(attempt(&cfg, &profile), None);
+    profile.capabilities.reasoning_efforts.push(Off);
+    assert_eq!(attempt(&cfg, &profile), Some(Off));
+    profile.capabilities.reasoning = ReasoningApi::OllamaThink;
+    assert_eq!(attempt(&cfg, &profile), None);
+    profile.capabilities.reasoning = ReasoningApi::OpenaiEffort;
+    cfg.adaptive.phase = Phase::Editing;
+    assert_eq!(attempt(&cfg, &profile), None);
+    cfg.adaptive.phase = Phase::Auto;
+    cfg.adaptive.reasoning = false;
+    assert_eq!(attempt(&cfg, &profile), None);
+    cfg.adaptive.reasoning = true;
+    cfg.assistance.local.enabled = false;
+    assert_eq!(attempt(&cfg, &profile), None);
+}
+
+#[test]
 fn phase_reasoning_selects_effort_across_effort_capable_providers() {
     let mut cfg = config();
     cfg.adaptive.enabled = true;

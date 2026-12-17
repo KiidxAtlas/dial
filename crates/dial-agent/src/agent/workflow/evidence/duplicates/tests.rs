@@ -67,6 +67,59 @@ fn appended_repeat_shrinks_before_pressure_without_rewriting_the_sent_prefix() {
 }
 
 #[test]
+fn medium_exact_repeats_must_pay_for_the_pointer() {
+    for (bytes, extra, folded) in [(511, 0, false), (512, 0, true), (512, 300, false)] {
+        let mut history = exchange("first", "grep");
+        history.extend(exchange("repeat", "grep"));
+        for index in [1, 3] {
+            history[index]["content"] = json!("x".repeat(bytes));
+        }
+        history[3]["dial_evidence"]["artifact"] =
+            json!(format!("artifact://repeat{}", "a".repeat(extra)));
+        let projected = project_early(&history, &mut Supersession::default());
+        assert_eq!(projected[1], crate::llm::messages::canonical(&history[1]));
+        if folded {
+            assert!(estimate(&projected[3]) < estimate(&history[3]));
+            assert!(
+                projected[3]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("artifact://repeat")
+            );
+        } else {
+            assert_eq!(projected[3], crate::llm::messages::canonical(&history[3]));
+        }
+    }
+}
+
+#[test]
+fn growing_grep_page_preserves_new_witnesses_and_trailing_rows() {
+    let mut history = exchange("first", "grep");
+    history.extend(exchange("repeat", "grep"));
+    let common = format!("[a#ABCD]\na:1:{}\n", "needle".repeat(300));
+    let added = "[b#FFFF]\nb:2:needle\nc:3:new\n[coverage: complete]";
+    history[1]["content"] = json!(format!(
+        "{common}[b#1234]\nb:2:needle\n[coverage: complete]"
+    ));
+    history[3]["content"] = json!(format!("{common}{added}"));
+    let mut memo = Supersession::default();
+    let projected = project_early(&history, &mut memo);
+    let delta = projected[3]["content"].as_str().unwrap();
+    assert!(
+        delta.ends_with(&format!("[a#ABCD]\n[1 unchanged rows]\n{added}")),
+        "{delta}"
+    );
+    assert!(estimate(&projected[3]) < estimate(&history[3]));
+    assert_eq!(project_early(&history, &mut memo), projected);
+    let restored = project_early(&history[2..], &mut memo);
+    assert_eq!(restored[1], crate::llm::messages::canonical(&history[3]));
+
+    history.rotate_left(2);
+    let shorter = project_early(&history, &mut Supersession::default());
+    assert_eq!(shorter[3], crate::llm::messages::canonical(&history[3]));
+}
+
+#[test]
 fn only_exact_successful_plain_read_only_pairs_are_eligible() {
     for case in [
         "arguments",

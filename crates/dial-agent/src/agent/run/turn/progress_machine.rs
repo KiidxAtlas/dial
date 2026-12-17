@@ -102,7 +102,6 @@ pub(in crate::agent::run::turn) struct HardStop {
 
 /// Consolidated verdict for one settled tool round.
 pub(in crate::agent::run::turn) struct RoundEvaluation {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::agent::run::turn) effective_progress: RoundProgress,
     pub(in crate::agent::run::turn) schema_contract_failed: bool,
     pub(in crate::agent::run::turn) tool_round_failed: bool,

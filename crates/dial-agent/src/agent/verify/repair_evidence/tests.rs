@@ -56,7 +56,6 @@ fn records_reproducible_failure_change_pass_and_exact_applicability() {
 
 #[test]
 fn applicability_checks_current_bytes_and_refuses_exhausted_budget() {
-    use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), "broken").unwrap();
@@ -69,7 +68,7 @@ fn applicability_checks_current_bytes_and_refuses_exhausted_budget() {
     record.project_root = workspace.root().to_string_lossy().into_owned();
     record.before.cwd = record.project_root.clone();
     record.after.cwd = record.project_root.clone();
-    record.changes[0].before_sha256 = Some(format!("{:x}", Sha256::digest(b"broken")));
+    record.changes[0].before_sha256 = Some(dial_core::sha256_hex(b"broken"));
     assert!(matches_current(&record, &workspace, &mut 100));
     assert!(!matches_current(&record, &workspace, &mut 2));
     std::fs::write(dir.path().join("src/lib.rs"), "different").unwrap();

@@ -349,8 +349,8 @@ pub(in crate::agent) struct CallCycle {
 impl CallCycle {
     /// Full cycles required before the pattern is reported.
     const MIN_CYCLES: usize = 3;
-    /// Longest cycle looked for; longer ones are rarely loops and often legitimate work.
-    const MAX_PERIOD: usize = 3;
+    /// Longest cycle looked for (periods 2..=4); longer ones are rarely loops and often legitimate work.
+    const MAX_PERIOD: usize = 4;
 
     /// Walks assistant turns from the newest backwards, as [`RepeatedToolCall::detect`] does: a
     /// turn with no calls, or with only exempt calls, ends the window.
@@ -831,9 +831,14 @@ impl StepBudget {
         self.max >= 2 && self.spent == self.max
     }
 
+    /// Whether another step can start, accounting for any refunds already applied.
+    pub fn has_remaining(&self) -> bool {
+        self.max == 0 || self.spent < self.max
+    }
+
     /// Start a step; false once a finite budget is used up. Zero means unlimited.
     pub fn begin(&mut self) -> bool {
-        if self.max != 0 && self.spent >= self.max {
+        if !self.has_remaining() {
             return false;
         }
         self.spent = self.spent.saturating_add(1);

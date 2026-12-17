@@ -789,6 +789,8 @@ impl Db {
                             | "not_executable"
                             | "signalled"
                             | "not_started"
+                            | "resource_exhausted"
+                            | "capture_incomplete"
                             | "integration",
                         ) => &mut breakdown.execution_failure,
                         _ => &mut breakdown.unclassified,

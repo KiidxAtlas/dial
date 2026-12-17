@@ -256,6 +256,10 @@ pub trait Ui {
     }
     /// Called while an inference/tool worker is pending so interactive surfaces can repaint and pump input.
     fn heartbeat(&mut self) {}
+    /// Foreground history maintenance, independent of its internal model requests.
+    fn compacting(&mut self, _active: bool) {}
+    /// A speculative summary is running alongside the current turn.
+    fn background_compacting(&mut self, _active: bool) {}
     /// Elapsed time without visible model output while its request is still pending.
     fn model_wait(&mut self, _silence: Duration) {}
     /// Start a model request, distinct from returning to waiting after startup.

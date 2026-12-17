@@ -1074,9 +1074,22 @@ fn decode_inner(
     crate::runtime::arguments::validate(action_params, &arguments).map_err(|error| {
         *problem = crate::runtime::arguments::field_problem(action_params, &arguments);
         let mut message = format!("{public}.{selection}: {error}");
-        if public == "memory"
-            && let Some(hint) = memory::argument_recovery(route, &arguments)
-        {
+        let hint = match (public, selection) {
+            ("memory", _) => memory::argument_recovery(route, &arguments),
+            ("agent", "run")
+                if arguments.get("scope").is_some() || arguments.get("deliverable").is_some() =>
+            {
+                message.push_str(". For agent.run, remove `scope` and `deliverable`; put constraints in `solution_space` and expected output in `task` per assignment");
+                (grouped[ROUTES]["start"] == "task").then_some(
+                    "For a single live worker instead, use agent.start with `role`, `task`, `scope` and `deliverable`.",
+                )
+            }
+            ("plan", "finish") if arguments["summary"].as_str().is_none_or(|s| s.trim().is_empty()) => {
+                Some("Retry plan.finish with `outcome` and a nonempty `summary` containing the user-facing reply. For blocked or needs_input, also give the missing prerequisite or question in `reason`.")
+            }
+            _ => None,
+        };
+        if let Some(hint) = hint {
             message.push_str(". ");
             message.push_str(hint);
         }
@@ -1175,13 +1188,17 @@ pub(in crate::agent) fn encode(call: &mut ToolCall) {
     let Some(route) = recorded_route(&call.name, &call.arguments) else {
         return;
     };
+    encode_with_route(call, route);
+}
+
+fn encode_with_route(call: &mut ToolCall, route: &'static Route) -> bool {
     // Old single starts did not record a separate scope and deliverable. Preserve their
     // spelling in settled history instead of inventing an assignment or an invalid public call.
     if (route.public, route.action) == ("agent", "start")
         && call.arguments.get("tasks").is_none()
         && (call.arguments.get("scope").is_none() || call.arguments.get("deliverable").is_none())
     {
-        return;
+        return false;
     }
     if call.name == "todo"
         && let Some((arguments, false)) = planning::legacy_todo_arguments(&call.arguments)
@@ -1189,7 +1206,7 @@ pub(in crate::agent) fn encode(call: &mut ToolCall) {
         call.arguments = arguments;
     }
     let Some(object) = call.arguments.as_object_mut() else {
-        return;
+        return false;
     };
     if let Some((key, _)) = route.owner_action {
         object.remove(key);
@@ -1206,6 +1223,7 @@ pub(in crate::agent) fn encode(call: &mut ToolCall) {
     }
     call.arguments["action"] = json!(route.action);
     call.name = route.public.to_owned();
+    true
 }
 
 pub(in crate::agent) fn project_history(messages: &mut [Value]) {
@@ -1224,22 +1242,24 @@ pub(in crate::agent) fn project_history(messages: &mut [Value]) {
             };
             let Some(args) = function["arguments"]
                 .as_str()
-                .and_then(|value| serde_json::from_str(value).ok())
+                .and_then(|value| serde_json::from_str::<Value>(value).ok())
             else {
                 continue;
             };
+            let Some(route) = recorded_route(name, &args) else {
+                continue;
+            };
+            let original_args = (route.public == name).then(|| args.clone());
             let mut call = ToolCall {
                 id: String::new(),
                 name: name.to_owned(),
                 arguments: args,
                 malformed_arguments: false,
             };
-            encode(&mut call);
-            if call.name != name
-                || function["arguments"].as_str().is_some_and(|old| {
-                    serde_json::from_str::<Value>(old).ok().as_ref() != Some(&call.arguments)
-                })
-            {
+            if !encode_with_route(&mut call, route) {
+                continue;
+            }
+            if call.name != name || original_args.as_ref() != Some(&call.arguments) {
                 function["name"] = json!(call.name);
                 function["arguments"] = json!(call.arguments.to_string());
             }

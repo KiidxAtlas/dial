@@ -32,6 +32,7 @@ pub struct ClientBrowserFocus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientContext {
     pub voice_mode: bool,
+    pub voice_instructions: Option<String>,
     pub collab_mode: bool,
     pub active_panel: Option<String>,
     pub active_file: Option<ClientFileFocus>,
@@ -41,6 +42,7 @@ pub struct ClientContext {
 impl ClientContext {
     pub fn is_empty(&self) -> bool {
         !self.voice_mode
+            && self.voice_instructions.is_none()
             && !self.collab_mode
             && self.active_panel.is_none()
             && self.active_file.is_none()
@@ -57,7 +59,9 @@ pub(in crate::agent) fn format_client_context(
         return None;
     }
     let mut parts = Vec::new();
-    if ctx.voice_mode {
+    if let Some(style) = &ctx.voice_instructions {
+        parts.push(format!("Voice reply: {}", quoted(style)));
+    } else if ctx.voice_mode {
         parts.push("Voice reply: be concise and conversational unless asked otherwise.".to_owned());
     }
     if ctx.collab_mode {
@@ -495,7 +499,8 @@ struct GitSummary {
 }
 
 fn probe_git_repo(dir: &Path, budget: Duration) -> Option<GitSummary> {
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args([
@@ -509,7 +514,13 @@ fn probe_git_repo(dir: &Path, budget: Duration) -> Option<GitSummary> {
             "--untracked-files=normal",
         ])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let output = run_vcs_probe(command, budget)?;
+    parse_porcelain_v1(&String::from_utf8_lossy(&output))
+}
+
+fn run_vcs_probe(mut command: Command, budget: Duration) -> Option<Vec<u8>> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -519,15 +530,10 @@ fn probe_git_repo(dir: &Path, budget: Duration) -> Option<GitSummary> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
+            Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(_) => {
+            Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -542,8 +548,7 @@ fn probe_git_repo(dir: &Path, budget: Duration) -> Option<GitSummary> {
     if let Some(stdout) = child.stdout.take() {
         let _ = stdout.take(MAX_STDOUT).read_to_end(&mut buf);
     }
-    let text = String::from_utf8_lossy(&buf);
-    parse_porcelain_v1(&text)
+    Some(buf)
 }
 
 fn parse_porcelain_v1(text: &str) -> Option<GitSummary> {
@@ -572,49 +577,15 @@ struct JjSummary {
 }
 
 fn probe_jj_repo(dir: &Path, budget: Duration) -> Option<JjSummary> {
-    let mut child = Command::new("jj")
-        .arg("--repository")
-        .arg(dir)
-        .args([
-            "--no-pager",
-            "--color=never",
-            "--ignore-working-copy",
-            "status",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + budget;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    if !status.success() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    const MAX_STDOUT: u64 = 64 * 1024;
-    if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(MAX_STDOUT).read_to_end(&mut buf);
-    }
-    let text = String::from_utf8_lossy(&buf);
-    parse_jj_status(&text)
+    let mut command = Command::new("jj");
+    command.arg("--repository").arg(dir).args([
+        "--no-pager",
+        "--color=never",
+        "--ignore-working-copy",
+        "status",
+    ]);
+    let output = run_vcs_probe(command, budget)?;
+    parse_jj_status(&String::from_utf8_lossy(&output))
 }
 
 fn parse_jj_status(text: &str) -> Option<JjSummary> {

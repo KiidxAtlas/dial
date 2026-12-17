@@ -834,6 +834,7 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
         agent.set_approval(crate::config::types::Approval::Readonly);
         agent.set_client_context(Some(crate::agent::ClientContext {
             voice_mode: true,
+            voice_instructions: None,
             collab_mode: true,
             active_panel: Some("files".into()),
             active_file: Some(crate::agent::ClientFileFocus {

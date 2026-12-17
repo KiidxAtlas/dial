@@ -1,8 +1,8 @@
 //! The `todo` tool: the live task list the agent keeps while working on a multi-step job.
 //!
 //! State machine: `pending -> in_progress -> completed | abandoned`; any open task may instead be
-//! `blocked` with a reason. Whenever a task is pending, exactly one task is `in_progress`: closing
-//! the active task starts the earliest pending one, so the list always says what the agent is doing
+//! `blocked` with a reason. Whenever a pending step is ready, exactly one task is `in_progress`: closing
+//! the active task starts the earliest ready one, so the list always says what the agent is doing
 //! now and the common step ("done, next") is a single call. Tasks may carry a phase label that
 //! groups them in the rendered list. The list is session state; `snapshot`/`restore` persist it.
 //! Resolved work does not pile up: every mutation prunes closed tasks beyond a short recent tail.
@@ -77,6 +77,9 @@ pub struct Task {
     pub status: Status,
     #[serde(default)]
     pub kind: Kind,
+    /// Current 1-based numbers. Omitted means legacy sequencing, not declared independence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// Why a blocked task is blocked or why a task was abandoned.
@@ -127,6 +130,16 @@ impl LateFinding {
 }
 
 impl Task {
+    fn ready(&self, tasks: &[Task]) -> bool {
+        self.status == Status::Pending
+            && self.kind == Kind::Step
+            && self
+                .depends_on
+                .iter()
+                .flatten()
+                .all(|n| tasks[n - 1].status == Status::Completed)
+    }
+
     pub(in crate::agent) fn belongs_to_instruction(&self, entry: Option<&str>) -> bool {
         self.instruction_entry.as_deref() == entry
     }
@@ -169,13 +182,60 @@ fn clean_text(raw: &str, limit: usize, what: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err(format!("{what} must not be empty"));
     }
-    if text.chars().count() > limit {
+    let length = text.chars().count();
+    if length > limit {
         return Err(format!(
-            "{what} is {} chars; the limit is {limit}. Shorten it",
-            text.chars().count()
+            "{what} is {length} chars; the limit is {limit}. Shorten it"
         ));
     }
     Ok(text)
+}
+
+// Validate before pruning: even a closed row about to disappear must not hide an
+// invalid dependency. Peel roots iteratively so untrusted snapshots cannot recurse.
+fn check_dependencies(tasks: &[Task]) -> Result<(), String> {
+    let mut children = vec![Vec::new(); tasks.len()];
+    let mut remaining = vec![0; tasks.len()];
+    let mut roots = Vec::new();
+    for (i, task) in tasks.iter().enumerate() {
+        for &n in task.depends_on.iter().flatten() {
+            if n == 0
+                || n > tasks.len()
+                || tasks[n - 1].kind != Kind::Step
+                || children[n - 1].last() == Some(&i)
+            {
+                return Err(format!(
+                    "task {}: depends_on must name distinct execution steps; invalid reference {n}",
+                    i + 1
+                ));
+            }
+            if matches!(task.status, Status::InProgress | Status::Completed)
+                && tasks[n - 1].status != Status::Completed
+            {
+                return Err(format!(
+                    "task {} requires task {n} to be completed first",
+                    i + 1
+                ));
+            }
+            children[n - 1].push(i);
+            remaining[i] += 1;
+        }
+        if remaining[i] == 0 {
+            roots.push(i);
+        }
+    }
+    while let Some(root) = roots.pop() {
+        for &child in &children[root] {
+            remaining[child] -= 1;
+            if remaining[child] == 0 {
+                roots.push(child);
+            }
+        }
+    }
+    if remaining.iter().any(|&n| n != 0) {
+        return Err("depends_on cycle: a step cannot depend on itself, even indirectly".into());
+    }
+    Ok(())
 }
 
 fn check_tasks(tasks: &[Task]) -> Result<(), String> {
@@ -222,7 +282,14 @@ fn check_tasks(tasks: &[Task]) -> Result<(), String> {
 
 const OPS_HINT: &str = "Use one call such as {\"op\":\"set\",\"tasks\":[{\"content\":\"...\"}]}, {\"op\":\"done\"}, or {\"op\":\"view\"}.";
 const TOP_KEYS: &[&str] = &["op", "tasks", "index", "reason", "finding", "evidence"];
-const ITEM_KEYS: &[&str] = &["content", "status", "phase", "investigation", "kind"];
+const ITEM_KEYS: &[&str] = &[
+    "content",
+    "status",
+    "phase",
+    "investigation",
+    "kind",
+    "depends_on",
+];
 
 /// Parse `tasks` for `set`/`append`. A task without `phase` inherits the phase of the task before it
 /// (`inherited` for the first), so a phase is named once at the head of its group.
@@ -238,7 +305,7 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
             .and_then(|obj| obj.keys().find(|key| !ITEM_KEYS.contains(&key.as_str())))
         {
             return Err(format!(
-                "task {n}: unknown key {key:?}. Allowed keys: content, status, phase, investigation, kind. Example: {{\"content\":\"...\"}}"
+                "task {n}: unknown key {key:?}. Allowed keys: content, status, phase, investigation, kind, depends_on. Example: {{\"content\":\"...\"}}"
             ));
         }
         let raw = item
@@ -266,7 +333,15 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
             Some(value) => serde_json::from_value(value.clone())
                 .map_err(|_| format!("task {n}: kind must be step or follow_up"))?,
         };
+        let depends_on = item
+            .get("depends_on")
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|_| format!("task {n}: depends_on must be an array of step numbers"))
+            })
+            .transpose()?;
         tasks.push(Task {
+            depends_on,
             content,
             id: None,
             status,
@@ -285,6 +360,38 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
 
 /// The 0-based slot `index` names, or the active task when `index` is absent and `active` allows it.
 fn target(args: &Value, tasks: &[Task], op: &str, active: bool) -> Result<usize, String> {
+    if let Some(needle) = args
+        .get("match")
+        .or_else(|| args.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lower = needle.to_ascii_lowercase();
+        let matches: Vec<usize> = tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.content.to_ascii_lowercase().contains(&lower))
+            .map(|(i, _)| i)
+            .collect();
+        if matches.len() == 1 {
+            return Ok(matches[0]);
+        }
+        let open_matches: Vec<usize> = matches
+            .iter()
+            .copied()
+            .filter(|&i| tasks[i].status.is_open())
+            .collect();
+        if open_matches.len() == 1 {
+            return Ok(open_matches[0]);
+        }
+        if matches.is_empty() {
+            return Err(format!("no task matches {needle:?}"));
+        }
+        return Err(format!(
+            "multiple tasks match {needle:?}; specify a more specific substring or 1-based \"index\""
+        ));
+    }
     match args.get("index") {
         None | Some(Value::Null) if active => {
             if let Some(slot) = tasks.iter().position(|t| t.status == Status::InProgress) {
@@ -378,6 +485,29 @@ impl TodoList {
         self.tasks.iter().any(|t| t.status.is_open())
     }
 
+    /// Work declared safe to do alongside the active task, in displayed order.
+    pub fn runnable_steps(&self) -> Vec<String> {
+        self.runnable_labels(|_| true)
+    }
+
+    pub(in crate::agent) fn runnable_steps_for_instruction(
+        &self,
+        entry: Option<&str>,
+    ) -> Vec<String> {
+        self.runnable_labels(|task| task.belongs_to_instruction(entry))
+    }
+
+    fn runnable_labels(&self, include: impl Fn(&Task) -> bool) -> Vec<String> {
+        self.tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, task)| {
+                include(task) && task.depends_on.is_some() && task.ready(&self.tasks)
+            })
+            .map(|(i, task)| task.label(i + 1))
+            .collect()
+    }
+
     /// Only execution steps can block a completion claim. Follow-ups are retained separately.
     pub fn blocked_steps(&self) -> impl Iterator<Item = &Task> {
         self.tasks
@@ -420,11 +550,11 @@ impl TodoList {
                 out.push(format!("{}:", current.unwrap_or("Other")));
             }
             let indent = if phased { "  " } else { "" };
-            out.push(format!(
-                "{indent}{} {}",
-                task.status.marker(),
-                task.label(i + 1)
-            ));
+            let mut label = task.label(i + 1);
+            if let Some(deps) = &task.depends_on {
+                label.push_str(&format!(" (depends_on: {deps:?})"));
+            }
+            out.push(format!("{indent}{} {label}", task.status.marker()));
             if let Some(finding) = &task.finding {
                 out.push(format!(
                     "{indent}  Finding: {finding} [{}]",
@@ -463,7 +593,10 @@ impl TodoList {
             .iter()
             .position(|t| t.status == Status::InProgress)?;
         let (closed, total) = self.progress();
-        let next = self
+        let next = if self.tasks.iter().any(|t| t.depends_on.is_some()) {
+            "Close with plan action=update and op=done when finished.".to_owned()
+        } else {
+            self
             .tasks
             .iter()
             .enumerate()
@@ -479,7 +612,8 @@ impl TodoList {
             .unwrap_or_else(|| {
                 "This is the last open step; close it with plan action=update and op=done before finishing. A final reply never closes execution steps."
                     .to_owned()
-            });
+            })
+        };
         let mut focus = format!(
             "[Task focus from dial, not the user] Current step ({closed}/{total} done): {}. {next}",
             self.tasks[slot].label(slot + 1)
@@ -566,6 +700,7 @@ impl TodoList {
                 late.validate()?;
             }
         }
+        check_dependencies(&tasks)?;
         prune_closed(&mut tasks);
         check_tasks(&tasks)?;
         self.tasks = tasks;
@@ -706,7 +841,7 @@ impl TodoList {
             let text = if self.tasks.is_empty() {
                 "No tasks.".to_string()
             } else {
-                self.summary()
+                self.summary(entry)
             };
             return ToolOutput {
                 execution: Default::default(),
@@ -716,12 +851,14 @@ impl TodoList {
             };
         }
         let mut next = self.tasks.clone();
-        let event = match Self::apply(&mut next, op, &args, entry) {
+        let event = match Self::apply(&mut next, op, &args, entry)
+            .and_then(|event| check_dependencies(&next).map(|()| event))
+        {
             Ok(event) => event,
             Err(error) => {
                 let mut output = fail(format!(
                     "{error}\nNo tasks were changed. Current plan:\n{}\nUse op=done to close the active step, or op=record_finding to append to a completed step.",
-                    self.summary()
+                    self.summary(entry)
                 ));
                 output.data = Some(
                     serde_json::json!({"tasks": self.snapshot(), "completion": self.completion_hint()}),
@@ -759,7 +896,7 @@ impl TodoList {
             text.push_str(&format!(" Started {}.", self.tasks[slot].label(slot + 1)));
         }
         text.push('\n');
-        text.push_str(&self.summary());
+        text.push_str(&self.summary(entry));
         ToolOutput {
             execution: Default::default(),
             data: Some(
@@ -793,7 +930,22 @@ impl TodoList {
                 replacement.iter_mut().for_each(scope);
                 // A replan replaces ordinary unfinished work, not observations or the steps
                 // created to act on them. Keep their order and instruction scope.
-                tasks.retain(|task| task.status == Status::Completed || task.id.is_some());
+                retain_steps(tasks, |task| {
+                    task.status == Status::Completed || task.id.is_some()
+                });
+                // On set, references are local to the supplied plan, not its retained prefix.
+                for n in replacement
+                    .iter_mut()
+                    .filter_map(|t| t.depends_on.as_mut())
+                    .flatten()
+                {
+                    if *n == 0 {
+                        return Err("depends_on numbers start at 1".into());
+                    }
+                    *n = n
+                        .checked_add(tasks.len())
+                        .ok_or("invalid depends_on number")?;
+                }
                 tasks.extend(replacement);
                 Ok(format!(
                     "Planned {} task(s), including retained steps.",
@@ -871,12 +1023,12 @@ impl TodoList {
             }
             "start" => {
                 let slot = match args.get("index") {
-                    None | Some(Value::Null) => tasks
-                        .iter()
-                        .position(|t| t.status == Status::Pending && t.kind == Kind::Step)
-                        .ok_or_else(|| {
-                            "no pending task to start; give op \"start\" an \"index\"".to_string()
-                        })?,
+                    None | Some(Value::Null) => {
+                        tasks.iter().position(|t| t.ready(tasks)).ok_or_else(|| {
+                            "no ready pending task to start; give op \"start\" an \"index\""
+                                .to_string()
+                        })?
+                    }
                     _ => target(args, tasks, op, false)?,
                 };
                 if !tasks[slot].late_findings.is_empty() {
@@ -967,7 +1119,7 @@ impl TodoList {
         }
     }
 
-    fn summary(&self) -> String {
+    fn summary(&self, entry: Option<&str>) -> String {
         let (closed, total) = self.progress();
         let blocked = self
             .tasks
@@ -979,20 +1131,62 @@ impl TodoList {
         } else {
             String::new()
         };
-        format!("{closed}/{total} done{blocked}\n{}", self.render())
+        let mut summary = format!("{closed}/{total} done{blocked}\n{}", self.render());
+        let runnable = self.runnable_steps_for_instruction(entry);
+        if !runnable.is_empty() {
+            summary.push_str(&format!("\nRunnable alongside: {}", runnable.join("; ")));
+        }
+        summary
     }
 }
 
-/// Keep the list pointing at current work: with nothing in progress, start the earliest pending task.
+/// Keep the list pointing at current work: with nothing in progress, start the earliest ready step.
 fn advance(tasks: &mut [Task]) -> Option<usize> {
     if tasks.iter().any(|t| t.status == Status::InProgress) {
         return None;
     }
-    let slot = tasks
-        .iter()
-        .position(|t| t.status == Status::Pending && t.kind == Kind::Step)?;
+    let slot = tasks.iter().position(|t| t.ready(tasks))?;
     tasks[slot].status = Status::InProgress;
     Some(slot)
+}
+
+/// Keep unmet prerequisites of retained records (including abandoned steps that can
+/// be reopened). Only completed dependencies can be forgotten when numbers shift.
+fn retain_steps(tasks: &mut Vec<Task>, keep: impl FnMut(&Task) -> bool) -> Vec<String> {
+    let mut retained: Vec<_> = tasks.iter().map(keep).collect();
+    let mut pending: Vec<_> = (0..tasks.len()).filter(|&i| retained[i]).collect();
+    while let Some(i) = pending.pop() {
+        for &n in tasks[i].depends_on.iter().flatten() {
+            if !retained[n - 1] && tasks[n - 1].status != Status::Completed {
+                retained[n - 1] = true;
+                pending.push(n - 1);
+            }
+        }
+    }
+    let mut archived = Vec::new();
+    let mut numbers = Vec::with_capacity(tasks.len());
+    let mut count = 0;
+    tasks.retain(|task| {
+        let keep = retained[numbers.len()];
+        if keep {
+            count += 1;
+        } else {
+            archived.push(task.content.clone());
+        }
+        numbers.push(keep.then_some(count));
+        keep
+    });
+    for deps in tasks.iter_mut().filter_map(|task| task.depends_on.as_mut()) {
+        deps.retain_mut(|n| {
+            if let Some(number) = numbers[*n - 1] {
+                *n = number;
+                true
+            } else {
+                false
+            }
+        });
+    }
+    archived
 }
 
 /// Drop the oldest closed tasks once more than [`KEEP_CLOSED`] are listed, so resolved work makes
@@ -1004,17 +1198,14 @@ fn prune_closed(tasks: &mut Vec<Task>) -> Vec<String> {
         return Vec::new();
     }
     let mut drop = closed - KEEP_CLOSED;
-    let mut archived = Vec::with_capacity(drop);
-    tasks.retain(|t| {
+    retain_steps(tasks, |t| {
         if t.status.is_open() || drop == 0 {
             true
         } else {
             drop -= 1;
-            archived.push(t.content.clone());
             false
         }
-    });
-    archived
+    })
 }
 
 /// The `todo` ops that read or write the durable working state (formerly the `working_state`
@@ -1080,16 +1271,18 @@ pub fn schema() -> Value {
                             "properties": {
                                 "content": {"type": "string"},
                                 "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "abandoned"]},
-                                "kind": {"type":"string", "enum":["step","follow_up"], "description":"Execution step (default) or optional follow-up. Follow-ups never block completion or start automatically. Required deliverables belong in state, not planning text."},
+                                "kind": {"type":"string", "enum":["step","follow_up"], "description":"Default step. Follow-ups never auto-start or block delivery. Put deliverables in state."},
+                                "depends_on": {"type":"array","items":{"type":"integer","minimum":1},"description":"Prerequisite step numbers (1-based; local on create/set, global on append). [] independent; omit for sequential."},
                                 "phase": {"type": "string"},
                                 "investigation": {"type": "boolean", "description": "Legacy label; same lifecycle."}
                             }
                         }
                     },
-                    "index": {"type": "integer", "minimum": 1, "description": "1-based task number. start defaults to the first pending task; done/drop/block to the in-progress or only open task."},
+                    "index": {"type": "integer", "minimum": 1, "description": "1-based. Default: first ready for start; active or only open for done/drop/block."},
+                    "match": {"type": "string", "description": "Case-insensitive task substring instead of index."},
                     "reason": {"type": "string", "maxLength": MAX_REASON_CHARS, "description": "block (required) and drop: why, with evidence."},
                     "finding": {"type": "string", "maxLength": MAX_FINDING_CHARS, "description": "Optional answer, ruled-out hypotheses or remaining uncertainty."},
-                    "evidence": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 4, "description": "Optional file:line, check or artifact references (240 chars each), or an earlier call that already did the step; observations, not proof."},
+                    "evidence": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 4, "description": "Optional file:line, check, artifact or earlier call (240 chars each); not proof."},
                     "expected_revision": {"type": "integer", "minimum": 0},
                     "state": {"type": "object", "description": STATE_DESCRIPTION}
                 }

@@ -56,7 +56,7 @@ fn retained_deletion_replays_before_and_after_independent_checks() {
     let retained = layout.checkpoints_dir().join("repair-evidence");
     fs::create_dir_all(&retained).unwrap();
     let content = "obsolete";
-    let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+    let digest = dial_core::sha256_hex(content.as_bytes());
     let reference = retained.join(&digest);
     fs::write(&reference, content).unwrap();
     fs::write(project.path().join("keep.txt"), "keep").unwrap();

@@ -123,6 +123,28 @@ impl Snapshot {
     }
 }
 
+/// One observation of shared dependencies. Never retained across a check execution.
+#[derive(Default)]
+pub(super) struct Sweep {
+    pub(super) runtime: Option<Option<PythonRuntime>>,
+    declared: Vec<(VerificationInputs, Snapshot)>,
+}
+
+impl Sweep {
+    pub(super) fn declared(
+        &mut self,
+        workspace: &Workspace,
+        inputs: &VerificationInputs,
+    ) -> Option<Snapshot> {
+        if let Some((_, prior)) = self.declared.iter().find(|(key, _)| key == inputs) {
+            return Some(prior.clone());
+        }
+        let snapshot = capture(workspace, inputs)?;
+        self.declared.push((inputs.clone(), snapshot.clone()));
+        Some(snapshot)
+    }
+}
+
 struct Capture<'a> {
     workspace: &'a Workspace,
     digest: Sha256,

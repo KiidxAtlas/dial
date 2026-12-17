@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::outcome::completion::{Decision, ReplyChannel};
 
 #[test]
 fn active_follow_up_stays_in_completion_evidence_without_becoming_a_requirement() {
@@ -451,34 +452,43 @@ fn pipefail_check_credit_uses_the_observed_exit_without_promoting_masked_zeroes(
     }
 }
 
-#[test]
-fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
-    use crate::agent::outcome::completion::Decision;
-    let root = tempfile::tempdir().unwrap();
+fn decide(agent: &mut Agent<'_>) -> Decision {
+    agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
+}
+
+fn evidence_config() -> Config {
     let mut config = Config::default();
     config.verification.completion_evidence = true;
-    let mut agent = hermetic_agent(&config, root.path());
+    config
+}
+
+fn write_after_missing_helper(agent: &mut Agent<'_>, command: &str, contents: &str) {
     agent.hermetic = false;
     let call = ToolCall {
         id: "helper".into(),
         name: "bash".into(),
         malformed_arguments: false,
-        arguments: json!({"command":"cat > /tmp/test_output.py <<'PY'\nprint('examples')\nPY\npython3 /tmp/test_output.py"}),
+        arguments: json!({"command":command}),
     };
     agent.note_verification(
         &call,
         &ToolOutput::err("command not found").with_process(completed_process(127)),
         &mut NullUi,
     );
-    std::fs::write(root.path().join("result.txt"), "wrong").unwrap();
+    std::fs::write(agent.workspace.root().join("result.txt"), contents).unwrap();
     agent.step_checks.mutations += 1;
-    let decide = |agent: &mut Agent<'_>| {
-        agent.completion_decision(
-            TurnOutcome::Completed,
-            crate::agent::outcome::completion::ReplyChannel::Explicit,
-            &mut NullUi,
-        )
-    };
+}
+
+#[test]
+fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
+    let root = tempfile::tempdir().unwrap();
+    let config = evidence_config();
+    let mut agent = hermetic_agent(&config, root.path());
+    write_after_missing_helper(
+        &mut agent,
+        "cat > /tmp/test_output.py <<'PY'\nprint('examples')\nPY\npython3 /tmp/test_output.py",
+        "wrong",
+    );
     assert!(
         matches!(decide(&mut agent), Decision::Continue(_)),
         "write alone was accepted"
@@ -501,24 +511,27 @@ fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
     ));
 }
 
-#[test]
-fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
-    let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.verification.completion_evidence = true;
-    let mut agent = hermetic_agent(&config, root.path());
+fn standalone_output(agent: &mut Agent<'_>, state: &Path) -> PathBuf {
     agent.hermetic = false;
     agent.step_checks.validation_launch_gap = true;
     agent.step_checks.mutations = 1;
-    let state = tempfile::tempdir().unwrap();
-    let checkpoints = Arc::new(
-        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
-    );
+    let checkpoints =
+        Arc::new(Checkpoints::new(state.join("session"), agent.workspace.root().into()).unwrap());
     agent.step_checks.turn = Some(checkpoints.begin_turn("standalone").unwrap());
     let output = agent.workspace.root().join("out.csv");
     checkpoints.before_write(&output).unwrap();
     std::fs::write(&output, "a,b").unwrap();
     agent.checkpoints = Some(checkpoints);
+    output
+}
+
+#[test]
+fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
+    let root = tempfile::tempdir().unwrap();
+    let config = evidence_config();
+    let mut agent = hermetic_agent(&config, root.path());
+    let state = tempfile::tempdir().unwrap();
+    let output = standalone_output(&mut agent, state.path());
     std::fs::write(root.path().join("reference.txt"), "ok").unwrap();
     let observe = |agent: &mut Agent<'_>, path: &str, passed| {
         let digest = crate::tools::exec::eval::check_source_digest(&agent.workspace, path).unwrap();
@@ -567,8 +580,7 @@ fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
 #[test]
 fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.verification.completion_evidence = true;
+    let config = evidence_config();
     let off = Config::default();
     assert!(!off.verification.completion_evidence, "off by default");
     let mut agent = hermetic_agent(&config, root.path());
@@ -689,21 +701,10 @@ fn assertions_that_fail_on_mismatch_name_whole_paths() {
 #[test]
 fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.verification.completion_evidence = true;
+    let config = evidence_config();
     let mut agent = hermetic_agent(&config, root.path());
-    agent.hermetic = false;
-    agent.step_checks.validation_launch_gap = true;
-    agent.step_checks.mutations = 1;
     let state = tempfile::tempdir().unwrap();
-    let checkpoints = Arc::new(
-        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
-    );
-    agent.step_checks.turn = Some(checkpoints.begin_turn("standalone").unwrap());
-    let output = agent.workspace.root().join("out.csv");
-    checkpoints.before_write(&output).unwrap();
-    std::fs::write(&output, "a,b").unwrap();
-    agent.checkpoints = Some(checkpoints);
+    let output = standalone_output(&mut agent, state.path());
     assert!(agent.artifact_check_reminder().is_some());
     let code = "const rows = (await dial.readText('out.csv')).split(',');\nif (rows.length !== 2) throw new Error('rows');";
     let mut done = ToolOutput::structured(json!({"backend":"quickjs"}))
@@ -739,40 +740,26 @@ fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
         .execution
         .eval_reads
         .insert("out.csv".into(), "0".repeat(64));
-    assert_eq!(
-        agent.step_checks.eval_checks.observe_implicit(
-            &agent.workspace,
-            &json!({"code":code}),
-            &stale,
-            false,
-            &paths
-        ),
-        0
-    );
-    // A cell that raised did not establish anything.
     let mut raised = done.clone();
     raised.is_error = true;
     let args = json!({"code": code});
-    assert_eq!(
-        agent.step_checks.eval_checks.observe_implicit(
-            &agent.workspace,
-            &args,
-            &raised,
-            false,
-            &paths
-        ),
-        0
-    );
-    assert_eq!(
-        agent.step_checks.eval_checks.observe_implicit(
-            &agent.workspace,
-            &args,
-            &done,
-            false,
-            &paths
-        ),
-        1
-    );
+    for (case, result, expected) in [
+        ("stale digest", &stale, 0),
+        ("cell raised", &raised, 0),
+        ("current successful cell", &done, 1),
+    ] {
+        assert_eq!(
+            agent.step_checks.eval_checks.observe_implicit(
+                &agent.workspace,
+                &args,
+                result,
+                false,
+                &paths
+            ),
+            expected,
+            "{case}"
+        );
+    }
     // This is a valid generic artifact check, not a Node.js check.
     assert!(agent.artifact_check_reminder().is_none());
     let mut control = agent.session.control_state();
@@ -796,32 +783,10 @@ fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
 
 #[test]
 fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
-    use crate::agent::outcome::completion::Decision;
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.verification.completion_evidence = true;
+    let config = evidence_config();
     let mut agent = hermetic_agent(&config, root.path());
-    agent.hermetic = false;
-    let call = ToolCall {
-        id: "helper".into(),
-        name: "bash".into(),
-        malformed_arguments: false,
-        arguments: json!({"command":"python3 test_regex.py"}),
-    };
-    agent.note_verification(
-        &call,
-        &ToolOutput::err("command not found").with_process(completed_process(127)),
-        &mut NullUi,
-    );
-    std::fs::write(root.path().join("result.txt"), "value").unwrap();
-    agent.step_checks.mutations += 1;
-    let decide = |agent: &mut Agent<'_>| {
-        agent.completion_decision(
-            TurnOutcome::Completed,
-            crate::agent::outcome::completion::ReplyChannel::Explicit,
-            &mut NullUi,
-        )
-    };
+    write_after_missing_helper(&mut agent, "python3 test_regex.py", "value");
     // Examined before the final edit: stale, so the gap stays incomplete after the reminder.
     agent.step_checks.output_examined = Some(agent.step_checks.revision());
     agent.step_checks.mutations += 1;
@@ -873,6 +838,47 @@ fn missing_optional_programs_and_printed_status_are_not_validation_obligations()
         &call,
         &ToolOutput::err("partial").with_process(incomplete)
     ));
+}
+
+#[test]
+fn adaptive_artifact_repair_uses_current_failure_until_superseded() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent;
+    with_default_agent("", |agent| {
+        assert!(agent.adaptive_artifact_checks());
+        agent.plan_mode = true;
+        assert!(!agent.adaptive_artifact_checks());
+        agent.plan_mode = false;
+        let call = ToolCall {
+            id: "case".into(),
+            name: "bash".into(),
+            malformed_arguments: false,
+            arguments: json!({"command":"pytest test_output.py"}),
+        };
+        let failure = ToolOutput::err("AssertionError: input A expected B actual C")
+            .with_process(completed_process(1));
+        agent.step_checks.mutations += 1;
+        agent.note_verification(&call, &failure, &mut NullUi);
+        let note = agent.local_repair_note(None).unwrap();
+        let text = note["content"].as_str().unwrap();
+        assert!(text.contains("expected B actual C") && text.contains("first mismatch"));
+        agent.step_checks.mutations += 1;
+        let note = agent.local_repair_note(None).unwrap();
+        assert!(
+            note["content"]
+                .as_str()
+                .unwrap()
+                .contains("predates an edit")
+        );
+        let pass = ToolOutput::ok("passed".into()).with_process(completed_process(0));
+        agent.note_verification(&call, &pass, &mut NullUi);
+        assert!(agent.local_repair_note(None).is_none());
+    });
+    for config in [
+        "[verification]\nenabled=false",
+        "[assistance.local]\nenabled=false",
+    ] {
+        with_default_agent(config, |agent| assert!(!agent.adaptive_artifact_checks()));
+    }
 }
 
 #[test]
@@ -1260,10 +1266,24 @@ fn completion_reports_stale_checks_and_missing_latest_visual_evidence_independen
     assert_eq!(evidence["checks"]["passing_behavioral_checks"], 0);
 }
 
+fn assert_automatic_check_denied(agent: &mut Agent<'_>, name: &str) {
+    use crate::agent::verify::verification::{CheckStatus, FocusedCheck, classify};
+    let check = FocusedCheck {
+        name: name.into(),
+        command: "touch must-not-exist".into(),
+        timeout_secs: 5,
+    };
+    let output = agent.run_focused_check(&check, &mut NullUi);
+    assert_eq!(
+        classify(&check, &output, false),
+        CheckStatus::PermissionDenied
+    );
+    assert!(!agent.workspace.root().join("must-not-exist").exists());
+}
+
 #[test]
 fn hermetic_automatic_check_honors_denial_without_starting_a_process() {
     use crate::agent::safety::approval::{Effect, PermissionRule};
-    use crate::agent::verify::verification::{CheckStatus, FocusedCheck, classify};
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = hermetic_agent(&config, root.path());
@@ -1274,58 +1294,42 @@ fn hermetic_automatic_check_honors_denial_without_starting_a_process() {
         paths: vec![],
     });
     agent.always.last().unwrap().validate().unwrap();
-    let check = FocusedCheck {
-        name: "denied".into(),
-        command: "touch must-not-exist".into(),
-        timeout_secs: 5,
-    };
-    let output = agent.run_focused_check(&check, &mut crate::agent::ui::surface::NullUi);
-    assert_eq!(
-        classify(&check, &output, false),
-        CheckStatus::PermissionDenied
-    );
-    assert!(!root.path().join("must-not-exist").exists());
+    assert_automatic_check_denied(&mut agent, "denied");
 }
 
 #[test]
 fn plan_mode_refuses_automatic_check_even_with_auto_approval() {
-    use crate::agent::verify::verification::{CheckStatus, FocusedCheck, classify};
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = hermetic_agent(&config, root.path());
     agent.plan_mode = true;
-    let check = FocusedCheck {
-        name: "plan-only".into(),
-        command: "touch must-not-exist".into(),
-        timeout_secs: 5,
-    };
-    let output = agent.run_focused_check(&check, &mut crate::agent::ui::surface::NullUi);
-    assert_eq!(
-        classify(&check, &output, false),
-        CheckStatus::PermissionDenied
-    );
-    assert!(!root.path().join("must-not-exist").exists());
+    assert_automatic_check_denied(&mut agent, "plan-only");
 }
 
-#[test]
-fn declared_requirement_selects_its_check_and_only_current_observed_runs_cover_it() {
-    use crate::config::types::{VerificationCommand, VerificationRequirement};
-    let root = tempfile::tempdir().unwrap();
+fn requirement_config(
+    requirement: &str,
+    check: crate::config::types::VerificationCommand,
+) -> Config {
     let mut config = Config::default();
-    config.verification.commands.push(VerificationCommand {
-        name: "contract".into(),
-        command: "python3 -m unittest boundaries".into(),
-        file_extensions: vec!["never_matches".into()],
-        timeout_secs: 30,
-    });
     config.verification.requirements.insert(
-        "negative-input".into(),
-        VerificationRequirement {
-            checks: vec!["contract".into()],
+        requirement.into(),
+        crate::config::types::VerificationRequirement {
+            checks: vec![check.name.clone()],
             visual: false,
             ..Default::default()
         },
     );
+    config.verification.commands.push(check);
+    config
+}
+
+#[test]
+fn declared_requirement_selects_its_check_and_only_current_observed_runs_cover_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut check = command("contract", "python3 -m unittest boundaries");
+    check.file_extensions = vec!["never_matches".into()];
+    check.timeout_secs = 30;
+    let config = requirement_config("negative-input", check);
     let mut agent = hermetic_agent(&config, root.path());
     let selected = agent.focused_checks(0);
     assert!(selected.iter().any(|check| check.name == "contract"));
@@ -1366,26 +1370,9 @@ fn declared_requirement_selects_its_check_and_only_current_observed_runs_cover_i
 #[test]
 fn strict_completion_requires_observed_current_evidence_and_respects_no_auto_mode() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
+    let mut config = requirement_config("boundary", command("contract", "never-auto-launch"));
     config.verification.strict_requirements = true;
     config.verification.automatic_checks = false;
-    config
-        .verification
-        .commands
-        .push(crate::config::types::VerificationCommand {
-            name: "contract".into(),
-            command: "never-auto-launch".into(),
-            file_extensions: vec![],
-            timeout_secs: 5,
-        });
-    config.verification.requirements.insert(
-        "boundary".into(),
-        crate::config::types::VerificationRequirement {
-            checks: vec!["contract".into()],
-            visual: false,
-            ..Default::default()
-        },
-    );
     let mut agent = hermetic_agent(&config, root.path());
     assert!(
         agent
@@ -1417,26 +1404,11 @@ fn strict_completion_requires_observed_current_evidence_and_respects_no_auto_mod
 #[test]
 fn strict_automatic_completion_runs_required_checks_once_and_refuses_permission_denial() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
+    let mut check = command("contract", "printf checked");
+    check.file_extensions = vec!["unused".into()];
+    let mut config = requirement_config("boundary", check);
     config.verification.strict_requirements = true;
     config.verification.automatic_checks = true;
-    config
-        .verification
-        .commands
-        .push(crate::config::types::VerificationCommand {
-            name: "contract".into(),
-            command: "printf checked".into(),
-            file_extensions: vec!["unused".into()],
-            timeout_secs: 5,
-        });
-    config.verification.requirements.insert(
-        "boundary".into(),
-        crate::config::types::VerificationRequirement {
-            checks: vec!["contract".into()],
-            visual: false,
-            ..Default::default()
-        },
-    );
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     assert!(agent.validate_completion(&mut NullUi).is_ok());
@@ -1463,29 +1435,12 @@ fn strict_automatic_completion_runs_required_checks_once_and_refuses_permission_
 #[test]
 fn requirement_mapped_baseline_failure_stays_actionable_without_behavioral_credit() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    let command = "echo 'assertion failed boundary'; exit 1";
-    config
-        .verification
-        .commands
-        .push(crate::config::types::VerificationCommand {
-            name: "boundary-check".into(),
-            command: command.into(),
-            file_extensions: vec![],
-            timeout_secs: 5,
-        });
-    config.verification.requirements.insert(
-        "boundary".into(),
-        crate::config::types::VerificationRequirement {
-            checks: vec!["boundary-check".into()],
-            visual: false,
-            ..Default::default()
-        },
-    );
+    let script = "echo 'assertion failed boundary'; exit 1";
+    let config = requirement_config("boundary", command("boundary-check", script));
     let mut agent = hermetic_agent(&config, root.path());
     let check = crate::agent::verify::verification::FocusedCheck {
         name: "boundary-check".into(),
-        command: command.into(),
+        command: script.into(),
         timeout_secs: 5,
     };
     agent.run_checks(std::slice::from_ref(&check), &mut NullUi);
@@ -1649,6 +1604,14 @@ fn external_changes_and_disappearance_invalidate_passes_without_local_counter_ch
         assert_eq!(agent.step_checks.evidence.passing_behavioral(revision), 0);
         // Restoring bytes must not revive invalidated evidence without execution.
         std::fs::write(root.path().join("input"), "before").unwrap();
+        let before =
+            agent.efficiency_metrics.backend_operations.borrow()["check_input_capture"].calls;
+        agent.refresh_check_inputs();
+        assert_eq!(
+            agent.efficiency_metrics.backend_operations.borrow()["check_input_capture"].calls,
+            before,
+            "stale evidence needs execution, not another input scan"
+        );
         assert!(!agent.reuse_check(&check));
     }
 }
@@ -2598,7 +2561,6 @@ fn focused_python_checks_avoid_an_interpreter_hidden_by_the_shell_sandbox() {
 
 #[test]
 fn closing_a_reminded_task_still_runs_its_unobserved_check() {
-    use crate::agent::outcome::completion::{Decision, ReplyChannel};
     use crate::agent::verify::verification::CheckStatus;
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
@@ -2609,9 +2571,6 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.set_approval(crate::config::types::Approval::Auto);
-    let decide = |agent: &mut Agent<'_>| {
-        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
-    };
     assert!(
         !agent
             .todo
@@ -2630,18 +2589,20 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
     assert!(matches!(decision, Decision::Accept(TurnOutcome::Completed)));
 }
 
-#[test]
-fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
-    use crate::agent::outcome::completion::{Decision, ReplyChannel};
-    use crate::agent::verify::verification::CheckStatus;
-    let root = tempfile::tempdir().unwrap();
+fn manual_check_pair(first: &str, second: &str) -> Config {
     let mut config = Config::default();
     config.verification.enabled = true;
     config.verification.automatic_checks = false;
-    config.verification.commands = vec![
-        command("first", "echo first"),
-        command("second", "echo second"),
-    ];
+    config.verification.commands =
+        vec![command(first, "echo first"), command(second, "echo second")];
+    config
+}
+
+#[test]
+fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let config = manual_check_pair("first", "second");
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.step_checks.mutations += 1;
@@ -2656,9 +2617,6 @@ fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
         "outstanding_checks": ["first", "second"],
     });
     agent.session.set_control_state(control).unwrap();
-    let decide = |agent: &mut Agent<'_>| {
-        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
-    };
     let before_retry = agent.session.control_state();
     let mut exhausted = before_retry.clone();
     exhausted["completion_gate"]["nudges"] = json!(8);
@@ -2679,16 +2637,9 @@ fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
 
 #[test]
 fn current_check_blocker_does_not_repeat_a_resolved_failure() {
-    use crate::agent::outcome::completion::{Decision, ReplyChannel};
     use crate::agent::verify::verification::CheckStatus;
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.verification.enabled = true;
-    config.verification.automatic_checks = false;
-    config.verification.commands = vec![
-        command("resolved fixture", "echo first"),
-        command("outstanding fixture", "echo second"),
-    ];
+    let config = manual_check_pair("resolved fixture", "outstanding fixture");
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.step_checks.mutations += 1;
@@ -2701,9 +2652,7 @@ fn current_check_blocker_does_not_repeat_a_resolved_failure() {
         "reason": "resolved fixture failed: outdated diagnostic",
     });
     agent.session.set_control_state(control).unwrap();
-    let decision =
-        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi);
-    let Decision::Incomplete(reason) = decision else {
+    let Decision::Incomplete(reason) = decide(&mut agent) else {
         panic!("the outstanding check must block completion");
     };
     assert!(reason.contains("outstanding fixture"), "{reason}");
@@ -2714,13 +2663,7 @@ fn current_check_blocker_does_not_repeat_a_resolved_failure() {
 fn one_current_pass_does_not_discharge_other_stale_or_unobserved_checks() {
     use crate::agent::verify::verification::CheckStatus;
     let root = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.verification.enabled = true;
-    config.verification.automatic_checks = false;
-    config.verification.commands = vec![
-        command("first", "echo first"),
-        command("second", "echo second"),
-    ];
+    let config = manual_check_pair("first", "second");
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     observe_at(&mut agent, "echo second", CheckStatus::Passed);

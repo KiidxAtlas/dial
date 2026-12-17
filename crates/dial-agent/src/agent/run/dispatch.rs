@@ -2376,6 +2376,8 @@ impl<'a> Agent<'a> {
                     );
                     if !loaded && !can_load {
                         entry["next"] = "not offered; loading is unavailable under the current mode or tool allowlist".into();
+                    } else if !loaded && agent.advertise_direct_calls() {
+                        entry["next"] = "call now by exact name; no load needed".into();
                     }
                     entry
                 };
@@ -2591,6 +2593,29 @@ impl<'a> Agent<'a> {
                     Ok(owners) => owners,
                     Err(error) => return denied(&error),
                 };
+                // Fuzzy-resolve unambiguous near-miss tool names (e.g. browser_evaluate -> browser_eval)
+                // against the available catalog before failing with "unavailable tool".
+                let catalog_names = self.catalog();
+                for name in &mut requested {
+                    if !catalog_names.contains(name) {
+                        let lower = name.to_ascii_lowercase();
+                        let candidates: Vec<&String> = catalog_names
+                            .iter()
+                            .filter(|cat| {
+                                let cat_l = cat.to_ascii_lowercase();
+                                let shorter = lower.len().min(cat_l.len());
+                                shorter >= 6
+                                    && (lower.starts_with(&cat_l)
+                                        || cat_l.starts_with(&lower)
+                                        || lower.ends_with(&cat_l)
+                                        || cat_l.ends_with(&lower))
+                            })
+                            .collect();
+                        if candidates.len() == 1 {
+                            *name = candidates[0].clone();
+                        }
+                    }
+                }
                 requested.sort();
                 requested.dedup();
                 unload.sort();
@@ -3375,7 +3400,7 @@ impl<'a> Agent<'a> {
         if !self.interrupt.load(Ordering::Relaxed) {
             if !jobs.is_empty() {
                 self.background_notices.push(format!(
-                    "[Background work is still running]\n{}\nDo independent work first. Use `jobs` action=wait for early failures or a progress check. For the final receipt use `until_exit: true` with a timeout; check exit and output before claiming success.",
+                    "[Background work is still running]\n{}\nExits arrive automatically. Do independent work first without changing running inputs. When blocked use `jobs` action=wait; check exit and output before claiming success.",
                     jobs.join("\n")
                 ));
             }

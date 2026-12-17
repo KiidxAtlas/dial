@@ -274,7 +274,14 @@ impl RecoveryCheckpoint {
         if !success {
             return;
         }
-        if task_resolved {
+        let process_state_changed = call.name == "bg"
+            && matches!(
+                call.arguments
+                    .get("action")
+                    .and_then(serde_json::Value::as_str),
+                Some("start" | "kill" | "input" | "close_stdin")
+            );
+        if task_resolved || process_state_changed {
             self.withheld.clear();
             self.cached_observations.clear();
             self.source_versions.clear();

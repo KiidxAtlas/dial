@@ -8,7 +8,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in crate::agent) const TOOL_NAMES: [&str; 2] = ["checkpoint", "rewind"];
@@ -271,18 +270,15 @@ impl Agent<'_> {
 
     fn exploration_policy_signature(&self) -> Result<String> {
         let control = self.session.control_state();
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&json!([
-                self.compaction_configuration_signature()?,
-                self.plan_mode,
-                self.approval(),
-                self.always,
-                self.catalog(),
-                control["portable_rules"],
-                control["provider_identity"]
-            ]))?)
-        ))
+        Ok(dial_core::sha256_hex(serde_json::to_vec(&json!([
+            self.compaction_configuration_signature()?,
+            self.plan_mode,
+            self.approval(),
+            self.always,
+            self.catalog(),
+            control["portable_rules"],
+            control["provider_identity"]
+        ]))?))
     }
 
     pub(in crate::agent) fn invalidate_exploration(
@@ -421,17 +417,14 @@ impl Agent<'_> {
                     "rewind result has not been durably paired"
                 );
                 let siblings = terminal_siblings(&self.session.messages(), &call_id)?;
-                let digest = format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(&json!([
-                        owner,
-                        checkpoint.entry_id,
-                        source_leaf,
-                        report,
-                        siblings,
-                        policy
-                    ]))?)
-                );
+                let digest = dial_core::sha256_hex(serde_json::to_vec(&json!([
+                    owner,
+                    checkpoint.entry_id,
+                    source_leaf,
+                    report,
+                    siblings,
+                    policy
+                ]))?);
                 let report_message = report_message(&report, &checkpoint, &source_leaf, &digest);
                 state["exploration"] = json!({"completed":{"report":report,"checkpointEntryId":checkpoint.entry_id,"explorationLeaf":source_leaf,
                     "startedAt":checkpoint.started_at,"rewoundAt":Session::exploration_timestamp(),"digest":digest}});

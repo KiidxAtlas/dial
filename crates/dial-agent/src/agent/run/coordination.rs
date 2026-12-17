@@ -27,6 +27,20 @@ pub(in crate::agent) struct State {
     history: History,
     /// Earliest time the next suspended wait may look at the inbox again.
     mail_probe: Option<Instant>,
+    /// Worker claims last added to this session's published scopes; `None` republishes.
+    published_claims: Option<Vec<String>>,
+}
+
+/// This session's claims plus its live workers' claims, as published to the peer registry.
+fn with_claims(scopes: &[String], claims: &[String]) -> Vec<String> {
+    let mut all = scopes.to_vec();
+    all.extend(
+        claims
+            .iter()
+            .filter(|claim| !scopes.contains(claim))
+            .cloned(),
+    );
+    all
 }
 
 /// Letters kept in [`State::history`]; older ones are forgotten.
@@ -401,6 +415,7 @@ impl Agent<'_> {
     pub(in crate::agent) fn coordination_phase(&mut self, phase: &str, task: Option<&str>) {
         self.initialize_coordination();
         self.advertise_model();
+        let claims = self.live_tasks.team().claimed_scopes();
         let state = &mut self.peer_state;
         state.phase = phase.to_owned();
         if let Some(task) = task {
@@ -409,10 +424,17 @@ impl Agent<'_> {
         if phase == "idle" {
             state.scopes.clear();
         }
-        if let Some(participant) = &state.participant
-            && let Err(error) = participant.publish(&state.summary, &state.phase, &state.scopes)
-        {
-            state.error = Some(format!("Session coordination update failed: {error:#}"));
+        if let Some(participant) = &state.participant {
+            match participant.publish(
+                &state.summary,
+                &state.phase,
+                &with_claims(&state.scopes, &claims),
+            ) {
+                Ok(()) => state.published_claims = Some(claims),
+                Err(error) => {
+                    state.error = Some(format!("Session coordination update failed: {error:#}"))
+                }
+            }
         }
     }
 
@@ -615,6 +637,8 @@ impl Agent<'_> {
                 participant.publish(&summary, &state.phase, &scopes)?;
                 state.summary = summary;
                 state.scopes = scopes;
+                // Workers' claims are added back to the published scopes at the next poll.
+                state.published_claims = None;
                 let overlaps: Vec<_> = peers
                     .iter()
                     .filter(|peer| {
@@ -635,12 +659,30 @@ impl Agent<'_> {
     /// nothing is placed into the stable system prefix or used as user steering.
     pub(in crate::agent) fn poll_coordination(&mut self, ui: &mut dyn Ui) -> Vec<Value> {
         self.initialize_coordination();
+        let team = self.live_tasks.team().clone();
+        let claims = team.claimed_scopes();
         let state = &mut self.peer_state;
         let result = (|| -> Result<Vec<String>> {
             let Some(participant) = &state.participant else {
                 return Ok(Vec::new());
             };
+            if state.published_claims.as_ref() != Some(&claims) {
+                participant.publish(
+                    &state.summary,
+                    &state.phase,
+                    &with_claims(&state.scopes, &claims),
+                )?;
+                state.published_claims = Some(claims);
+            }
             let peers = participant.peers()?;
+            // Workers see the same roster and claims through the team board, and reach peers by
+            // asking this session to relay.
+            team.set_peers(
+                peers
+                    .iter()
+                    .map(|peer| json!({"id": peer.id, "phase": peer.phase, "summary": peer.summary, "scopes": peer.scopes}))
+                    .collect(),
+            );
             let mut notes = Vec::new();
             if peers.len() != state.peer_count {
                 if peers.is_empty() {

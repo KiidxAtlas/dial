@@ -3,8 +3,9 @@ use serde_json::{Value, json};
 
 pub use crate::runtime::Phase as TurnOutcome;
 
-// Progress can earn another nudge, but cannot turn repeated finish attempts into an unbounded loop.
-const MAX_COMPLETION_NUDGES: u64 = 8;
+// One Stop Checkpoint nudge plus at most one earned retry when measurable progress was made;
+// beyond that, exit with Incomplete instead of grinding turns.
+const MAX_COMPLETION_NUDGES: u64 = 2;
 
 pub struct Finish {
     pub outcome: TurnOutcome,
@@ -33,18 +34,6 @@ impl Finish {
             .filter(|s| !s.is_empty() && s.len() <= 8192)
             .ok_or("finish requires a nonempty summary of at most 8192 bytes")?
             .to_owned();
-        let question = if matches!(outcome, TurnOutcome::Completed | TurnOutcome::Answered) {
-            None
-        } else {
-            Some(
-                args["reason"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && s.len() <= 8192)
-                    .ok_or("blocked/needs_input requires reason: the concrete missing prerequisite or question for the user")?
-                    .to_owned(),
-            )
-        };
         let options = if outcome == TurnOutcome::NeedsInput {
             match args.get("options").filter(|value| !value.is_null()) {
                 None => Vec::new(),
@@ -71,6 +60,24 @@ impl Finish {
                 return Err("options are only valid with outcome=needs_input".into());
             }
             Vec::new()
+        };
+        let question = if matches!(outcome, TurnOutcome::Completed | TurnOutcome::Answered) {
+            None
+        } else {
+            let explicit = args["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 8192)
+                .map(str::to_owned);
+            match explicit {
+                Some(reason) => Some(reason),
+                None if outcome == TurnOutcome::NeedsInput && !options.is_empty() => {
+                    Some(summary.clone())
+                }
+                None => {
+                    return Err("blocked/needs_input requires reason: the concrete missing prerequisite or question for the user".into());
+                }
+            }
         };
         let text = if let Some(reason) = &question {
             let label = if outcome == TurnOutcome::Blocked {
@@ -382,7 +389,7 @@ impl crate::agent::Agent<'_> {
         // Spend each heuristic only if we can include it in this round. New evidence (for
         // example a self-confirming check after the first nudge) can expose a different gap.
         let advice = if delivery && !stopped {
-            self.completion_advice()
+            self.completion_advice(prompt)
         } else {
             Vec::new()
         };
@@ -425,8 +432,19 @@ impl crate::agent::Agent<'_> {
 
     /// Optional quality/effect checks that already warranted a retry. Collect them together;
     /// keep their existing per-turn / per-revision caps when a later check exposes new evidence.
-    fn completion_advice(&mut self) -> Vec<String> {
+    fn completion_advice(&mut self, prompt: &str) -> Vec<String> {
         let mut reasons = Vec::new();
+        if !self.step_checks.request_review_noted
+            && self.step_checks.effect_epoch() != 0
+            && let Some(reason) = crate::agent::verify::requirements::request_review(
+                &self.workspace,
+                prompt,
+                self.modes.launch.unattended,
+            )
+        {
+            self.step_checks.request_review_noted = true;
+            reasons.push(reason);
+        }
         if self.modes.launch.unattended
             && let Some(command) = self.step_checks.stopped_shell_job.take()
         {

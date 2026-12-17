@@ -292,6 +292,22 @@ fn has_extension(path: &str, known: &[&str]) -> bool {
         .is_some_and(|extension| known.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
+/// Planning hint only: the output may not exist yet. Never execute a request token.
+pub(super) fn names_data_output(line: &str) -> bool {
+    let mut words = line
+        .split_whitespace()
+        .take(MAX_WORDS)
+        .map(|word| word.trim_matches(TRIM).trim_end_matches('.'));
+    words.any(|word| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "write" | "save" | "create" | "output" | "generate" | "export"
+        )
+    }) && words.any(|word| {
+        has_extension(word, INPUT_EXTENSIONS) || has_extension(word, &["ics", "regex", "regexp"])
+    })
+}
+
 /// Advisory only: a named data file written on its own, not source or scratch files.
 pub(in crate::agent) fn standalone_data_write(
     workspace: &Workspace,
@@ -546,7 +562,7 @@ fn readiness_satisfied(output: &ToolOutput) -> bool {
 }
 
 fn clip(command: &str) -> String {
-    command.chars().take(MAX_COMMAND_CHARS).collect()
+    dial_core::text::take_chars(command, MAX_COMMAND_CHARS).to_owned()
 }
 
 /// Confined metadata stamp for regular files above `Workspace::file_identity`'s 16 MiB content

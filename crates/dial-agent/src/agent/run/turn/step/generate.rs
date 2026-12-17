@@ -22,7 +22,7 @@ impl Agent<'_> {
             step,
             prep_started,
             mut request,
-            selection,
+            mut selection,
             request_control,
             local_control,
             request_overhead,
@@ -60,6 +60,7 @@ impl Agent<'_> {
                 profile.capabilities.parallel_tool_calls = Some(false);
             }
             let pending = turn.pending_thinking.is_some();
+            let mut automatic_effort = selection.reasoning_effort.is_some();
             self.resolve_turn_effort(turn, profile.as_ref());
             if pending
                 && turn.pending_thinking.is_none()
@@ -85,6 +86,7 @@ impl Agent<'_> {
                     crate::adaptive::experimental_output_effort(&self.auth_config, profile, signal)
                 {
                     profile.reasoning_effort = Some(effort);
+                    automatic_effort = true;
                 }
             }
             if let (Some(effort), Some(profile)) = (turn.turn_effort, profile.as_mut())
@@ -92,6 +94,49 @@ impl Agent<'_> {
                     crate::judgment::clamp_effort(effort, &profile.capabilities.reasoning_efforts)
             {
                 profile.reasoning_effort = Some(clamped);
+                automatic_effort = true;
+            }
+            // Adjust only this request, never the saved profile or the turn's chosen effort.
+            if automatic_effort
+                && !repairing
+                && !Self::thinking_pinned(backend.model_profile())
+                && self.external_thinking_instruction().is_none()
+                && !self.preserved_thinking_route()
+                && backend.allows_inference_restart()
+                && let Some(profile) = profile.as_mut()
+            {
+                let review = turn
+                    .review_restart_evidence
+                    .as_ref()
+                    .filter(|_| carried(&request.messages));
+                let progress = if turn.turn_effort.is_none()
+                    && !turn.recovering_output
+                    && turn.reasoning_budget.is_none()
+                    && !turn.final_step
+                {
+                    self.request_phase
+                        .progress_effort(self.config, profile, review.is_some())
+                } else {
+                    None
+                };
+                let adjustment = progress.or_else(|| {
+                    let (nudge, _, _) = review?;
+                    crate::adaptive::reduce_review_effort(
+                        profile,
+                        matches!(nudge, ReasoningNudge::ReviewRetry),
+                    )
+                    .map(|effort| {
+                        (
+                            effort,
+                            "reduced automatic effort after reasoning interruption",
+                        )
+                    })
+                });
+                if let Some((effort, source)) = adjustment {
+                    profile.reasoning_effort = Some(effort);
+                    selection.reasoning_effort = Some(effort);
+                    selection.reasoning_source = source.into();
+                }
             }
             // Applied last: external thinking keeps provider reasoning off whatever else chose an effort.
             if self.external_thinking_instruction().is_some()
@@ -215,17 +260,18 @@ impl Agent<'_> {
             .monitor(&turn.rule_root, &turn.rule_state, "main");
         use crate::agent::run::public_tools;
         let offer = crate::llm::tool_offer::callable(&request.tools).into_owned();
-        let mut rewritten = self.provider_request_with(&request, ui)?;
+        let request_temperature = request.temperature;
+        let request_max_tokens = request.max_tokens;
+        let request_seed = request.seed;
+        let mut provider_request = self.provider_request_with(&request, ui)?.unwrap_or(request);
         // Validate/project native contracts and run provider hooks first. The wire facade is
         // derived afterwards from a trusted, request-scoped native offer, never hook metadata.
         if !self.hermetic {
-            let wire = rewritten.get_or_insert_with(|| request.clone());
-            public_tools::project_request(self, wire, &offer);
+            public_tools::project_request(self, &mut provider_request, &offer);
         }
-        let provider_request = rewritten.as_ref().unwrap_or(&request);
         let prefix = self.request_prefix.observe(
             &self.auth_config.selection().display_name(),
-            provider_request,
+            &provider_request,
         );
         self.record(step, "request_prefix", serde_json::to_value(&prefix)?)?;
         self.efficiency_metrics.prefix(&prefix);
@@ -249,6 +295,7 @@ impl Agent<'_> {
         });
         // Experimental: admitted reads start while the reply still streams (`run/streaming_dispatch.rs`).
         let mut streamed = (!self.hermetic
+            && !self.turn_no_tools
             // Scoped owners are checked against the completed, normalized reply before dispatch.
             && !self.has_scoped_selection()
             && !single_call
@@ -268,7 +315,10 @@ impl Agent<'_> {
                     },
                 )
                 // Coverage visible when the request was sent; settled reads cannot change it.
-                .with_reuse(engine.reusable_reads(|id| self.holds_full_result(id)))
+                .with_reuse({
+                    let full_ids = self.full_result_ids();
+                    engine.reusable_reads(|id| full_ids.contains(id))
+                })
                 .with_wire_tools(provider_request.tools.clone())
             });
         // With a configured fallback still untried, failures it accepts come back after a brief
@@ -277,7 +327,7 @@ impl Agent<'_> {
             (!self.hermetic && self.fallback_ready())
                 .then_some(self.effective_config().retry.fallback_on),
         );
-        self.route.note_attempt(backend, provider_request);
+        self.route.note_attempt(backend, &provider_request);
         // `agy` executes its own tools, so do not delegate automatic approval in turns
         // where Dial's sandbox, permission rules or tool hooks would constrain execution.
         let agy_auto_eligible = !self.hermetic
@@ -338,7 +388,7 @@ impl Agent<'_> {
                 chat_with_ui(
                     backend,
                     turn.adapter.as_deref(),
-                    provider_request,
+                    &provider_request,
                     ChatOptions {
                         timeout,
                         render_text: false,
@@ -359,7 +409,7 @@ impl Agent<'_> {
             chat_with_ui_streaming(
                 backend,
                 turn.adapter.as_deref(),
-                provider_request,
+                &provider_request,
                 ChatOptions {
                     timeout,
                     render_text: self.external_thinking_instruction().is_none() && !repairing,
@@ -473,7 +523,7 @@ impl Agent<'_> {
             && let Some(trace) = review.advisor_trace()
         {
             use super::advisor::{self, TIMEOUT_SECS};
-            let request = advisor::request(turn.user_goal, trace, provider_request);
+            let request = advisor::request(turn.user_goal, trace, &provider_request);
             // Optional recovery must not turn a refused request hook into a failed turn.
             if let Ok(rewritten) = self.provider_request_with(&request, ui) {
                 let mut advice = rewritten.unwrap_or(request);
@@ -545,12 +595,10 @@ impl Agent<'_> {
         // deep-copying it each iteration. Recovery and training still see the exact bytes sent.
         // Retain the effective request, including hook-rewritten sampling parameters, only
         // when paid warming is enabled. Recovery may subsequently consume its messages.
-        let warm_request = (!carried_review && self.cache_warm.is_some())
-            .then(|| rewritten.as_ref().unwrap_or(&request).clone());
-        let (context_before, request_tools) = match rewritten {
-            Some(rewritten) => (rewritten.messages, rewritten.tools),
-            None => (std::mem::take(&mut request.messages), request.tools.clone()),
-        };
+        let warm_request =
+            (!carried_review && self.cache_warm.is_some()).then(|| provider_request.clone());
+        let context_before = provider_request.messages;
+        let request_tools = provider_request.tools;
         // Receipts still outstanding after the stream ends: wait to their deadline, then commit.
         match self.settle_live_steering(ui, &mut live_steering) {
             Ok(true) => steered_during_generation = true,
@@ -643,9 +691,9 @@ impl Agent<'_> {
                 request_tools,
                 offer,
                 profile: selection.profile,
-                temperature: request.temperature,
-                max_tokens: request.max_tokens,
-                seed: request.seed,
+                temperature: request_temperature,
+                max_tokens: request_max_tokens,
+                seed: request_seed,
                 warm_request,
                 repeat_streak,
                 streamed,

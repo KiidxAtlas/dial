@@ -149,25 +149,65 @@ fn replanning_keeps_an_open_linked_step_after_its_parent_is_pruned() {
 }
 
 #[test]
+fn pruning_and_replanning_cannot_satisfy_an_abandoned_linked_prerequisite() {
+    let mut list = TodoList::new();
+    set(
+        &mut list,
+        json!([
+            {"content":"Inspect","status":"completed"},
+            {"content":"Quote","status":"abandoned"}
+        ]),
+    );
+    let out = list.call(
+        &json!({"op":"record_finding","index":1,"finding":"Need quote",
+        "evidence":["pickup.py:4"],"tasks":[{"content":"Update pickup","depends_on":[2]}]}),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    let out = set(
+        &mut list,
+        json!([
+            {"content":"A","status":"completed"},
+            {"content":"B","status":"completed"},
+            {"content":"C","status":"completed"},
+            {"content":"Review"}
+        ]),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(list.tasks()[0].content, "Quote");
+    assert_eq!(list.tasks()[1].depends_on, Some(vec![1]));
+    assert_eq!(list.tasks()[1].status, Status::Pending);
+    assert!(list.runnable_steps().is_empty());
+    assert!(!list.call(&json!({"op":"done","index":1})).is_error);
+    assert_eq!(list.runnable_steps(), ["1. Update pickup"]);
+}
+
+#[test]
 fn todo_history_without_record_finding_still_projects() {
     use crate::tools::surface::contracts::{identities, project_history};
     let registry = crate::tools::integrations::ext::Registry::new();
     let current = schema();
     let mut old = current.clone();
+    old["function"]["parameters"]["properties"]["tasks"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("depends_on");
+    let before_dependencies = old.clone();
     old["function"]["parameters"]["properties"]["op"]["enum"]
         .as_array_mut()
         .unwrap()
         .retain(|op| op != "record_finding");
-    let identity = identities(&[old], &registry)["todo"].clone();
-    let history = vec![
-        json!({"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"todo","arguments":"{\"op\":\"view\"}"}}],"dial_tool_contracts":{"c":identity}}),
-        json!({"role":"tool","tool_call_id":"c","content":"No tasks."}),
-    ];
-    assert!(
-        project_history(&history, &[current], &registry)
-            .unwrap()
-            .is_none()
-    );
+    for old in [before_dependencies, old] {
+        let identity = identities(&[old], &registry)["todo"].clone();
+        let history = vec![
+            json!({"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"todo","arguments":"{\"op\":\"view\"}"}}],"dial_tool_contracts":{"c":identity}}),
+            json!({"role":"tool","tool_call_id":"c","content":"No tasks."}),
+        ];
+        assert!(
+            project_history(&history, std::slice::from_ref(&current), &registry)
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 #[test]
@@ -937,6 +977,10 @@ fn sessions_recorded_before_state_ops_resume_against_the_real_schema() {
     let properties = before["function"]["parameters"]["properties"]
         .as_object_mut()
         .unwrap();
+    properties["tasks"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("depends_on");
     properties.remove("state");
     properties.remove("expected_revision");
     properties["op"]["enum"]
@@ -957,4 +1001,105 @@ fn sessions_recorded_before_state_ops_resume_against_the_real_schema() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn dependencies_gate_transitions_and_offer_only_declared_ready_work() {
+    let mut list = TodoList::new();
+    let plan = set(
+        &mut list,
+        json!([
+            {"content":"report","depends_on":[2,3]},
+            {"content":"build","depends_on":[]},
+            {"content":"read","depends_on":[]},
+            {"content":"legacy"},
+            {"content":"optional","kind":"follow_up","depends_on":[]}
+        ]),
+    );
+    assert!(!plan.is_error, "{}", plan.text);
+    assert_eq!(list.tasks()[1].status, Status::InProgress);
+    assert_eq!(list.runnable_steps(), ["3. read"]);
+    assert!(plan.text.contains("Runnable alongside: 3. read"));
+    let before = list.clone();
+    for op in ["start", "done"] {
+        assert!(list.call(&json!({"op":op,"index":1})).is_error);
+        assert_eq!(list, before);
+    }
+    assert!(!list.call(&json!({"op":"start"})).is_error);
+    assert_eq!(list.tasks()[2].status, Status::InProgress);
+    assert!(!list.call(&json!({"op":"block","reason":"access"})).is_error);
+    assert!(!list.call(&json!({"op":"done"})).is_error);
+    assert_eq!(list.tasks()[3].status, Status::InProgress);
+    assert!(list.runnable_steps().is_empty());
+    assert!(!list.call(&json!({"op":"done","index":3})).is_error);
+    assert_eq!(list.runnable_steps(), ["1. report"]);
+    assert!(!list.call(&json!({"op":"done"})).is_error);
+    assert_eq!(list.tasks()[0].status, Status::InProgress);
+    assert!(list.call(&json!({"op":"drop","index":2})).is_error);
+}
+
+#[test]
+fn invalid_dependencies_fail_atomically_on_input_and_restore() {
+    let mut list = TodoList::new();
+    set(&mut list, json!([{"content":"keep"}]));
+    let before = list.clone();
+    for (label, deps, status) in [
+        ("zero", json!([0]), "pending"),
+        ("overflow", json!([u64::MAX]), "pending"),
+        ("self", json!([1]), "pending"),
+        ("cycle", json!([2]), "pending"),
+        ("duplicate", json!([3, 3]), "pending"),
+        ("optional", json!([4]), "pending"),
+        ("active", json!([3]), "in_progress"),
+        ("closed", json!([3]), "completed"),
+    ] {
+        let tasks = json!([
+            {"content":"A","status":status,"depends_on":deps},
+            {"content":"B","status":"pending","depends_on":[1]},
+            {"content":"C","status":"pending"},
+            {"content":"D","status":"pending","kind":"follow_up"}
+        ]);
+        assert!(set(&mut list, tasks.clone()).is_error, "{label}");
+        assert!(list.restore(&tasks).is_err(), "{label}");
+        assert_eq!(list, before, "{label}");
+    }
+}
+
+#[test]
+fn dependencies_track_renumbering_replan_and_instruction_scope() {
+    let mut list = TodoList::new();
+    let out = set(
+        &mut list,
+        json!([
+            {"content":"old","status":"completed"},
+            {"content":"discard"},
+            {"content":"second","status":"completed"},
+            {"content":"third","status":"completed"},
+            {"content":"fourth","status":"completed"},
+            {"content":"ready","depends_on":[1,3]}
+        ]),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(list.tasks()[4].depends_on, Some(vec![2]));
+    assert_eq!(list.runnable_steps(), ["5. ready"]);
+    let append = list.call_for_instruction(
+        &json!({"op":"append","tasks":[{"content":"new","depends_on":[2]}]}),
+        Some("next"),
+    );
+    assert_eq!(
+        list.runnable_steps_for_instruction(Some("next")),
+        ["6. new"]
+    );
+    assert!(append.text.ends_with("Runnable alongside: 6. new"));
+    let mut resumed = TodoList::new();
+    resumed.restore(&list.snapshot()).unwrap();
+    resumed.restore_instruction_scope(&list.instruction_scope());
+    assert_eq!(resumed, list);
+    let out = set(
+        &mut resumed,
+        json!([{"content":"check","depends_on":[2]},{"content":"fix"}]),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(resumed.tasks()[3].depends_on, Some(vec![5]));
+    assert_eq!(resumed.tasks()[4].status, Status::InProgress);
 }

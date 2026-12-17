@@ -89,11 +89,21 @@ fn grouped_session_preserves_owner_only_fields_and_search_cannot_select_another_
 }
 
 #[test]
-fn grouped_session_byte_budget_refusal_points_to_same_action() {
+fn grouped_session_byte_budget_is_independent_of_result_limit() {
     let mut schemas = vec![search_schema(), session_search_tool::schema_owned()];
     project(&mut schemas);
-    let args = json!({"action":"session","query":"current-d5fe9ed4-rerun","max_bytes":1024});
-    let mut request = call(args.clone());
+    let args = json!({"action":"session","query":"compiler invariant","max_bytes":1024});
+    let mut valid = call(args.clone());
+    decode(&mut valid, &schemas).unwrap();
+    assert_eq!(valid.name, "session_search");
+    assert_eq!(
+        valid.arguments,
+        json!({"query":args["query"],"max_bytes":1024})
+    );
+
+    let mut invalid = args.clone();
+    invalid["max_bytes"] = json!(0);
+    let mut request = call(invalid.clone());
     let error = decode(&mut request, &schemas).unwrap_err();
     assert!(error.contains("Omit `max_bytes`"), "{error}");
     assert!(
@@ -101,7 +111,7 @@ fn grouped_session_byte_budget_refusal_points_to_same_action() {
         "{error}"
     );
     assert_eq!(request.name, "memory");
-    assert_eq!(request.arguments, args);
+    assert_eq!(request.arguments, invalid);
 
     let mut corrected = call(json!({"action":"session","query":args["query"],"limit":3}));
     decode(&mut corrected, &schemas).unwrap();

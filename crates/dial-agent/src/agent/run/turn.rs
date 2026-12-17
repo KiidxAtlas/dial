@@ -91,13 +91,12 @@ pub(in crate::agent) struct TurnState<'a> {
     overflow_retries: u32,
     /// At most one archive restoration per turn, even if compaction runs again.
     restored_rejected_responses_state: bool,
-    compaction_failed: bool,
+    compaction_retry: crate::agent::run::engine::CompactionRetry,
     /// A compaction ran since the last reply. If the next request is still over the compaction
     /// threshold, compacting again cannot help, so it is treated as a failed compaction.
     compacted_without_reply: bool,
-    /// After a failed blocking compaction, retry only once the request has grown by a real
-    /// amount (or would overflow): retrying every tool step re-ran the whole method chain.
-    compaction_retry_floor: Option<u64>,
+    /// Previous hop's provider-reported `cached_prompt_tokens`, for per-hop cache-drop telemetry.
+    last_cache_read_tokens: Option<u64>,
     /// The user was told once that a configured cost cap cannot trip on an unpriced model.
     unpriced_cap_noted: bool,
     /// Warn-threshold crossing for this turn's spend; a turn starts with its ledger at zero.
@@ -106,6 +105,7 @@ pub(in crate::agent) struct TurnState<'a> {
     wrap_up_noted: bool,
     /// The model was told once before compaction that most of the active context budget is used.
     context_pressure_noted: bool,
+    background_compacting: bool,
     /// `--max-time` marks already announced to the model (see `begin::time_left_notice`).
     time_marks: u8,
     /// The current step is the round's last: it must answer, not start tools.
@@ -198,19 +198,9 @@ impl TurnState<'_> {
 
     /// A compaction made room: retry the request and allow compaction again later this turn.
     fn compaction_succeeded(&mut self) {
-        self.compaction_failed = false;
-        self.compaction_retry_floor = None;
+        self.compaction_retry.reset();
         self.compacted_without_reply = true;
         self.context_pressure_noted = false;
-    }
-
-    /// Blocking compaction could not make room for a request of `request_context` tokens; it is
-    /// retried only once the request has grown by a real amount.
-    fn compaction_failed_at(&mut self, request_context: u64) {
-        self.compaction_failed = true;
-        self.compaction_retry_floor = Some(
-            request_context.saturating_add(crate::config::compaction::SPECULATION_LEAD_MIN_TOKENS),
-        );
     }
 }
 
@@ -451,12 +441,15 @@ impl Agent<'_> {
             overflow_retries: 0,
             restored_rejected_responses_state: false,
             compacted_without_reply: false,
-            compaction_failed: false,
-            compaction_retry_floor: self.compaction_retry_carry,
+            last_cache_read_tokens: None,
+            compaction_retry: crate::agent::run::engine::CompactionRetry::with_floor(
+                self.compaction_retry_carry,
+            ),
             unpriced_cap_noted: false,
             turn_cost_warn: cost_warn::Crossing::new(true),
             wrap_up_noted: false,
             context_pressure_noted: false,
+            background_compacting: false,
             time_marks: 0,
             final_step: false,
             max_tokens,

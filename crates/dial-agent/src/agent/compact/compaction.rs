@@ -73,6 +73,25 @@ impl std::fmt::Display for NothingToCompact {
 }
 impl std::error::Error for NothingToCompact {}
 
+/// The immutable request (system prompt, tool definitions, transient context), retained state and
+/// the next response reserve exceed the window before any history is kept. Summarizing history
+/// cannot help; callers may shrink the fixed context (lean instructions and tools) instead.
+#[derive(Debug)]
+pub struct FixedContextOverflow {
+    pub fixed_tokens: u64,
+    pub budget: u64,
+}
+impl std::fmt::Display for FixedContextOverflow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "immutable system/tool/transient context ({} tokens), retained state and next response reserve cannot fit (prompt budget {} tokens); history compaction cannot fix this",
+            self.fixed_tokens, self.budget
+        )
+    }
+}
+impl std::error::Error for FixedContextOverflow {}
+
 /// History exists, but no method could make the next request smaller (or a method was skipped
 /// because it could not). Callers treat this like [`NothingToCompact`]: history is unchanged.
 #[derive(Debug)]
@@ -247,7 +266,6 @@ pub fn snapshot_signature(
     identity: CompactionIdentity<'_>,
     policy: &CompactionConfig,
 ) -> Result<String> {
-    use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&json!([
         identity.provider,
         identity.model,
@@ -257,7 +275,7 @@ pub fn snapshot_signature(
         request.tools,
         request.max_tokens
     ]))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(dial_core::sha256_hex(bytes))
 }
 
 fn interrupted(interrupt: &AtomicBool) -> Result<()> {
@@ -365,14 +383,21 @@ pub fn request_tokens_with_policy(
 }
 
 /// Token estimate and reusable wire parts of one request, from one pass over its messages.
-/// `tokens` equals `request_tokens_with_policy` for the same request.
+/// `tokens` equals `request_tokens_with_policy` for the same request, and `fixed_tokens`
+/// equals `request_tokens_with_policy(&replacement_request(request, &[]), ...)`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RequestAccounting {
     pub tokens: u64,
+    /// Tokens of non-history messages (system, developer, transient) plus tool schemas.
+    pub fixed_tokens: u64,
     /// Wire parts of each message, index-aligned with `request.messages`.
     pub messages: Vec<WireParts>,
     /// Serialized JSON bytes of each tool schema, index-aligned with `request.tools`.
     pub tool_bytes: Vec<usize>,
+}
+
+fn is_fixed_message(message: &Value) -> bool {
+    matches!(message["role"].as_str(), Some("system" | "developer")) || !is_history(message)
 }
 
 pub fn request_accounting_with_policy(
@@ -383,16 +408,22 @@ pub fn request_accounting_with_policy(
     let billing = billing_for(policy, identity);
     let mut out = RequestAccounting {
         tokens: 0,
+        fixed_tokens: 0,
         messages: Vec::with_capacity(request.messages.len()),
         tool_bytes: Vec::with_capacity(request.tools.len()),
     };
     for message in &request.messages {
         let (tokens, parts) = message_accounting(message, billing, identity);
         out.tokens = out.tokens.saturating_add(tokens);
+        if is_fixed_message(message) {
+            out.fixed_tokens = out.fixed_tokens.saturating_add(tokens);
+        }
         out.messages.push(parts);
     }
     for tool in &request.tools {
-        out.tokens = out.tokens.saturating_add(schema_tokens(tool, identity));
+        let tokens = schema_tokens(tool, identity);
+        out.tokens = out.tokens.saturating_add(tokens);
+        out.fixed_tokens = out.fixed_tokens.saturating_add(tokens);
         out.tool_bytes.push(json_bytes(tool));
     }
     out
@@ -409,6 +440,9 @@ impl RequestAccounting {
     ) -> u64 {
         let (tokens, parts) = message_accounting(message, billing_for(policy, identity), identity);
         self.tokens = self.tokens.saturating_add(tokens);
+        if is_fixed_message(message) {
+            self.fixed_tokens = self.fixed_tokens.saturating_add(tokens);
+        }
         self.messages.push(parts);
         self.tokens
     }
@@ -583,10 +617,13 @@ pub(in crate::agent) fn compact_history_with_execution(
     {
         return Err(NothingToCompact.into());
     }
-    ensure!(
-        fixed_tokens < budget,
-        "immutable system/tool/transient context, retained state and next response reserve cannot fit; history compaction cannot fix this"
-    );
+    if fixed_tokens >= budget {
+        return Err(FixedContextOverflow {
+            fixed_tokens,
+            budget,
+        }
+        .into());
+    }
     let keep_budget = match options.keep_recent_tokens {
         Some(explicit) => u64::from(explicit),
         None => policy.keep_recent_budget(

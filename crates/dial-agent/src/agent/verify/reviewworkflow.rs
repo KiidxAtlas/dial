@@ -199,8 +199,7 @@ fn pr_snapshot(
     Ok((diff, before))
 }
 fn fingerprint(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    dial_core::sha256_hex(text.as_bytes())
 }
 fn snapshot(root: &Path, target: &str, interrupt: &AtomicBool) -> Result<String> {
     let git = |root: &Path, args: &[&str]| git(root, args, interrupt);
@@ -339,8 +338,7 @@ fn snapshot(root: &Path, target: &str, interrupt: &AtomicBool) -> Result<String>
             let text = match String::from_utf8(bytes) {
                 Ok(text) => text,
                 Err(error) => {
-                    use sha2::{Digest, Sha256};
-                    diff.push_str(&format!("\ndiff --git a/{path} b/{path}\nUntracked binary file; no textual review available. SHA256:{:x}\n", Sha256::digest(error.as_bytes())));
+                    diff.push_str(&format!("\ndiff --git a/{path} b/{path}\nUntracked binary file; no textual review available. SHA256:{}\n", dial_core::sha256_hex(error.as_bytes())));
                     continue;
                 }
             };

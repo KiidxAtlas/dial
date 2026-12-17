@@ -532,6 +532,76 @@ fn gate_snapshot(main_config: Config) -> CompactionSnapshot {
     }
 }
 
+#[test]
+fn slow_summaries_advance_preparation_but_not_the_claim_threshold() {
+    let mut runtime = CompactionRuntime::default();
+    let snapshot = gate_snapshot(Config::default());
+    let action = |runtime: &CompactionRuntime, tokens| {
+        runtime
+            .speculation_action(SpeculationContext {
+                policy: &snapshot.policy,
+                identity: snapshot.context().identity,
+                session_id: &snapshot.session_id,
+                window: snapshot.window,
+                tokens,
+                mid_turn: true,
+                image_input: false,
+                fixed_tokens: 0,
+                parallel_supported: true,
+                native_supported: false,
+            })
+            .unwrap()
+    };
+    let now = Instant::now();
+    runtime.pace.observe(now, 118_000);
+    runtime.pace.observe(now + Duration::from_secs(10), 122_000);
+    assert_eq!(action(&runtime, 122_000), SpeculationAction::None);
+    runtime.record_summary_time(Duration::from_secs(120));
+    assert_eq!(action(&runtime, 121_999), SpeculationAction::None);
+    assert_eq!(
+        action(&runtime, 122_000),
+        SpeculationAction::Start(CompactionMethod::Soft)
+    );
+    runtime.pace.observe(now + Duration::from_secs(11), 145_000);
+    assert_eq!(runtime.pace.lead(170_000), 170_000 / 3);
+    runtime.reset();
+    assert_eq!(runtime.pace.lead(170_000), speculation_lead(170_000));
+}
+
+#[test]
+fn running_summary_survives_crossing_the_planning_window() {
+    let snapshot = gate_snapshot(Config::default());
+    let mut runtime = CompactionRuntime::default();
+    let (_tx, result) = mpsc::channel();
+    runtime.slot = Some(Slot {
+        snapshot: Arc::new(snapshot.clone()),
+        options: CompactionOptions::default(),
+        kind: WorkKind::Speculative,
+        context_tokens_at_start: 150_000,
+        cancel: Arc::new(AtomicBool::new(false)),
+        timed_out: Arc::new(AtomicBool::new(false)),
+        progress: mpsc::channel().1,
+        result,
+        worker: None,
+        armed: None,
+    });
+    let action = runtime
+        .speculation_action(SpeculationContext {
+            policy: &snapshot.policy,
+            identity: snapshot.context().identity,
+            session_id: &snapshot.session_id,
+            window: snapshot.window,
+            tokens: 210_000,
+            mid_turn: true,
+            image_input: false,
+            fixed_tokens: 0,
+            parallel_supported: true,
+            native_supported: false,
+        })
+        .unwrap();
+    assert_eq!(action, SpeculationAction::Defer);
+}
+
 fn request_hook() -> HookConfig {
     HookConfig {
         event: "before_provider_request".into(),

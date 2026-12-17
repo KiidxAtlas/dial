@@ -22,6 +22,17 @@ impl Agent<'_> {
             mut reply,
             mut sent,
         } = received;
+        // A provider can emit calls even when the request carried no schemas.
+        if self.turn_no_tools {
+            return self
+                .stop_turn(
+                    ui,
+                    "The model requested tools, but tools are disabled for this turn.".into(),
+                    sent.step + 1,
+                )
+                .map(crate::agent::run::engine::Tick::Finished)
+                .map(ControlFlow::Break);
+        }
         let mut deferred_calls = std::collections::HashMap::new();
         // Offered calls whose arguments belong to another catalog tool (`bash` with `pty`): the
         // call is still refused by schema validation; its owners load for the next round and the
@@ -34,27 +45,15 @@ impl Agent<'_> {
             // A catalog lookup can fill a schema omission for discovery, not an intentional
             // request restriction. In particular, the projected wire offer may be empty even
             // when the native contract was not (e.g. a provider hook removed every tool).
-            let allow_deferred = !self.plan_mode
+            let allow_deferred = self.direct_deferred_calls()
                 && !sent.single_call
-                && !self.minimal_tools()
                 && !sent.repairing
                 && !reply.text_calls_lifted
                 && sent
                     .request_tools
                     .iter()
-                    .any(|schema| crate::llm::tool_offer::mark_of(schema).callable)
-                && self.config.harness.tools == crate::config::tools::default_tools()
-                && !crate::agent::safety::hooks::wanted(
-                    self.tool_hooks(),
-                    "before_provider_request",
-                );
+                    .any(|schema| crate::llm::tool_offer::mark_of(schema).callable);
             let standalone = reply.tool_calls.len() == 1;
-            let changes_offer = !standalone
-                && reply.tool_calls.iter().any(|raw| {
-                    let mut call = raw.clone();
-                    public_tools::decode_routed(&mut call, &sent.request_tools).is_ok()
-                        && matches!(call.name.as_str(), "tool_load" | "tool_search")
-                });
             for (index, call) in reply.tool_calls.iter_mut().enumerate() {
                 let original = call.clone();
                 let decoded = public_tools::decode_routed(call, &sent.request_tools);
@@ -75,9 +74,48 @@ impl Agent<'_> {
                         .iter()
                         .any(|s| s["function"]["name"] == *canonical)
                 {
-                    // A batch must use the offer it actually received: discovery in one
-                    // sibling cannot authorize another. Legacy aliases may prepare a retry,
-                    // but the alias itself never executes against an omitted schema.
+                    // An eligible tool that is not loaded runs on its first call, alone or in a
+                    // batch, under its own catalog schema. Nothing is added to the offer, and
+                    // eligibility, unloads, schema validation and approval still apply.
+                    // Legacy aliases and other spellings resolve to the catalog name first.
+                    if allow_deferred {
+                        let mut named = original.clone();
+                        if canonical != call.name {
+                            named.name = canonical.to_string();
+                        }
+                        if let Some((mut lowered, schema)) = public_tools::resolve_deferred_call(
+                            self,
+                            &named,
+                            context.schemas,
+                            &catalog,
+                        ) {
+                            let aliased = named.name != original.name;
+                            let normalized =
+                                schema
+                                    .pointer("/function/parameters")
+                                    .is_some_and(|parameters| {
+                                        crate::agent::run::tool_compat::normalize(
+                                            &lowered.name,
+                                            parameters,
+                                            &mut lowered.arguments,
+                                        )
+                                    });
+                            if aliased {
+                                ui.diagnostic(&format!(
+                                    "Tool compatibility: {} -> {}",
+                                    original.name, lowered.name
+                                ));
+                            }
+                            if aliased || normalized {
+                                turn.repaired_calls.insert(lowered.id.clone());
+                            }
+                            *call = lowered;
+                            deferred_calls.insert(index, schema);
+                            continue;
+                        }
+                    }
+                    // An alias whose target could not run directly prepares a retry; the alias
+                    // itself never executes against an omitted schema.
                     if allow_deferred
                         && standalone
                         && !self.stable_tool_offer()
@@ -91,19 +129,6 @@ impl Agent<'_> {
                     {
                         self.activate_tools(&[canonical.to_string()])?;
                         argument_errors.insert(index, format!("This call was not executed. Retry `{canonical}` with its schema on the next request.").into());
-                        continue;
-                    }
-                    if allow_deferred
-                        && !changes_offer
-                        && let Some((lowered, schema)) = public_tools::resolve_deferred_call(
-                            self,
-                            &original,
-                            context.schemas,
-                            &catalog,
-                        )
-                    {
-                        *call = lowered;
-                        deferred_calls.insert(index, schema);
                         continue;
                     }
                     argument_errors.insert(

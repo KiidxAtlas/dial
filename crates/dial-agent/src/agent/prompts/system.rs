@@ -69,7 +69,7 @@ pub(crate) const CHANGE_RULES: &str = "
 - For substantial edits, check changes and invariants; disclose gaps.
 - Test settled changes, not after each edit: narrowest useful check first. Reuse unchanged passes. Broaden for affected interfaces, risks or gates.";
 pub(crate) const TESTING_DECISIONS: &str = "
-- Check saved results against independently derived expectations, not just structure. Where plausible rules disagree, vary one condition of a valid case for a near miss. Exclude temporary outputs.
+- Check saved results against independently derived expectations, not just structure. Match exact literals and alternatives. Where plausible rules disagree, vary one condition of a valid case for a near miss. Exclude temporary outputs.
 - Use the intended runtime. Mocks and fallbacks don't prove live behavior.";
 pub(crate) const ARTIFACT_CHECK_RULE: &str =
     "add acceptance {name, command} to the `write`; it runs once the write succeeds";
@@ -98,6 +98,7 @@ pub(crate) const READ_BATCH_RULE: &str = "Reuse complete numbered rows. Batch kn
 pub(crate) const FIND_RULE: &str = "When you don't know where code lives, start with `search` action=ranked and describe the behavior. Reuse complete excerpts from its results instead of reading the same lines. For a filename use mode=path; for a glob use action=paths if offered.";
 pub(crate) const SEARCH_SCOPE_RULE: &str = "Use `search` action=text once you know an identifier or exact text, action=structure for code structure, output=files for broad searches.";
 pub(crate) const VERIFY_REPRO_RULE: &str = "Use `verify` for focused tests. For bug fixes, reproduce the failure before editing. For live responses, assert status and fields.";
+pub(crate) const ATTACHED_TEST_RULE: &str = "Attach known test targets as `verify: [...]` on the final source change instead of a separate call. Inspect the result.";
 pub(crate) const SEARCH_SHELL_RULE: &str = "Prefer `search` action=text to shell searches. Use `shell` action=run for builds, tests or pipelines the search tools can't express.";
 pub(crate) const EVAL_SHELL_RULE: &str =
     "Compute data in `eval`; run external programs with `shell` action=run.";

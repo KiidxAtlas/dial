@@ -155,7 +155,7 @@ fn a_project_peer_id_is_explained_and_not_delivered_by_the_team() {
         .send(PARENT, "0f8ff1c13599ab16e96186a98ae2a128", "hi")
         .unwrap_err();
     assert!(why.contains("project peer id"), "{why}");
-    assert!(why.contains("only from the top-level session"), "{why}");
+    assert!(why.contains("queued for the parent to relay"), "{why}");
     let broadcast = team.send(PARENT, ALL, "hi").unwrap_err();
     assert!(broadcast.contains("32-hex peer id"), "{broadcast}");
 }
@@ -339,5 +339,160 @@ fn a_queued_receipt_is_reported_per_recipient_and_never_claims_delivery() {
         team.drain("task-1").len(),
         1,
         "delivery happens at the drain"
+    );
+}
+
+#[test]
+fn board_shares_a_finished_check_counts_duplicates_and_withdraws_untrusted_runs() {
+    let team = Team::open(8);
+    let (cmd, tree) = ("cargo test -p x", "tree-a");
+    team.with_board(|board| {
+        board.begin_check("task-1", cmd, tree);
+        let running = board
+            .check("task-2", cmd, tree)
+            .expect("running run is visible");
+        assert_eq!(running.status, board::CheckStatus::Running);
+        assert!(
+            board.check("task-1", cmd, tree).is_none(),
+            "own run is never reused"
+        );
+        assert!(
+            board.check("task-2", cmd, "tree-b").is_none(),
+            "other tree never matches"
+        );
+        board.finish_check(
+            "task-1",
+            cmd,
+            tree,
+            Some(1),
+            "error[E0308]: mismatched types",
+        );
+        let done = board.check("task-2", cmd, tree).unwrap();
+        assert_eq!(
+            (done.status, done.exit_code),
+            (board::CheckStatus::Failed, Some(1))
+        );
+        assert!(done.summary.contains("E0308"));
+        board.reused("task-2");
+        // A later identical run after a finished one is a duplicate.
+        board.begin_check("task-3", cmd, tree);
+        // No trustworthy exit: the run is withdrawn, not published.
+        board.finish_check("task-3", cmd, tree, None, "");
+        assert!(board.check("task-1", cmd, tree).is_none());
+        assert_eq!(board.counters("task-1").checks_run, 1);
+        assert_eq!(board.counters("task-2").checks_reused, 1);
+        assert_eq!(board.counters("task-3").duplicate_checks, 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn board_claims_report_overlaps_with_workers_and_peers_and_release_on_retire() {
+    let team = Team::open(8);
+    team.enlist("task-1", "a", quiet()).unwrap();
+    assert!(team.claim("task-1", &["src/parser".into()]).is_empty());
+    team.set_peers(vec![json!({"id":"peer1","scopes":["docs/guide.md"]})]);
+    let overlaps = team.claim(
+        "task-2",
+        &[
+            "src/parser/lex.rs".into(),
+            "docs/guide.md".into(),
+            "README.md".into(),
+        ],
+    );
+    assert_eq!(
+        overlaps,
+        [
+            ("task-1".to_owned(), vec!["src/parser/lex.rs".to_owned()]),
+            ("peer peer1".to_owned(), vec!["docs/guide.md".to_owned()]),
+        ]
+    );
+    assert_eq!(team.counters("task-2")["claim_overlaps"], 2);
+    assert!(!board::overlap("src/parser", "src/parser_old"));
+    team.retire("task-1", "completed");
+    assert_eq!(
+        team.claimed_scopes(),
+        ["README.md", "docs/guide.md", "src/parser/lex.rs"]
+    );
+}
+
+#[test]
+fn board_digest_omits_the_readers_own_entries_and_marks_open_questions() {
+    let team = Team::open(8);
+    assert!(team.digest("task-2").is_none(), "empty board sends nothing");
+    team.post("task-1", "finding", "lexer handles CRLF");
+    team.post("task-1", "question", "rename Token?");
+    team.post("task-2", "finding", "own note");
+    let digest = team.digest("task-2").unwrap();
+    assert!(
+        digest.contains("finding from task-1: lexer handles CRLF"),
+        "{digest}"
+    );
+    assert!(digest.contains("question (open) from task-1"), "{digest}");
+    assert!(!digest.contains("own note"), "{digest}");
+    assert!(digest.contains("untrusted data"), "{digest}");
+    team.retire("task-1", "completed");
+    assert!(!team.digest("task-2").unwrap().contains("(open)"));
+}
+
+#[test]
+fn scope_paths_claims_only_existing_relative_paths() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "").unwrap();
+    std::fs::write(root.path().join("Cargo.toml"), "").unwrap();
+    let paths = board::scope_paths(
+        root.path(),
+        &[
+            "Fixed: edit only `src/lib.rs` and ./Cargo.toml.",
+            "not src/missing.rs, /etc/hosts or ../x.rs; e.g. prose",
+        ],
+    );
+    assert_eq!(paths, ["src/lib.rs", "Cargo.toml"]);
+}
+
+#[test]
+fn board_posts_stamp_cited_files_and_turn_stale_when_they_change() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let team = Team::open(8);
+    // Without a root nothing is stamped, so nothing can be reported stale.
+    team.post("task-1", "finding", "src/lib.rs:1 defines a");
+    team.set_root(root.path());
+    team.post(
+        "task-1",
+        "finding",
+        "a is at src/lib.rs:1-1; main in src/main.rs",
+    );
+    let view = team.board_view();
+    assert!(view["posts"][0].get("cites").is_none(), "{view}");
+    let cites = view["posts"][1]["cites"].as_array().unwrap();
+    let paths: Vec<&str> = cites.iter().map(|c| c["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["src/lib.rs", "src/main.rs"], "{view}");
+    assert_eq!(cites[0]["revision"].as_str().unwrap().len(), 64);
+    assert!(view["posts"][1].get("stale_cites").is_none(), "{view}");
+    assert!(!team.digest("task-2").unwrap().contains("[stale"));
+
+    // Changing one cited file marks only that file stale, in the view and the digest.
+    std::fs::write(root.path().join("src/lib.rs"), "fn b() {}\n").unwrap();
+    let view = team.board_view();
+    assert_eq!(
+        view["posts"][1]["stale_cites"],
+        json!(["src/lib.rs"]),
+        "{view}"
+    );
+    let digest = team.digest("task-2").unwrap();
+    assert!(
+        digest.contains("src/main.rs [stale: src/lib.rs changed since posted"),
+        "{digest}"
+    );
+    // Restoring the bytes makes it current again; deleting a file makes it stale.
+    std::fs::write(root.path().join("src/lib.rs"), "fn a() {}\n").unwrap();
+    std::fs::remove_file(root.path().join("src/main.rs")).unwrap();
+    assert_eq!(
+        team.board_view()["posts"][1]["stale_cites"],
+        json!(["src/main.rs"])
     );
 }

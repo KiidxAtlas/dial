@@ -51,6 +51,29 @@ pub(crate) fn experimental_output_effort(
         .then_some(requested)
 }
 
+/// Downshift only controller-selected effort on the disposable request profile.
+/// Never turn reasoning off or substitute an undeclared provider setting.
+pub(crate) fn reduce_review_effort(
+    profile: &mut ModelProfile,
+    follow_up: bool,
+) -> Option<ReasoningEffort> {
+    let current = profile.reasoning_effort?;
+    let target = if follow_up {
+        ReasoningEffort::Minimal
+    } else {
+        ReasoningEffort::Low
+    };
+    let reduced = profile
+        .capabilities
+        .reasoning_efforts
+        .iter()
+        .copied()
+        .filter(|&level| level > ReasoningEffort::None && level < current)
+        .min_by_key(|&level| (level < target, level))?;
+    profile.reasoning_effort = Some(reduced);
+    Some(reduced)
+}
+
 /// Facts a settled tool call carries from the controller: whether it succeeded, whether an
 /// execution transaction committed paths (`Execution::changed_paths`), and whether it was a
 /// recognized check. Tool names never establish a mutation.
@@ -67,6 +90,8 @@ pub struct State {
     pub reason: String,
     mutated: bool,
     resume_phase: Phase,
+    stalled_rounds: u8,
+    execution_ready: bool,
 }
 impl State {
     pub fn begin(kind: Kind, objective: &str) -> Self {
@@ -86,9 +111,86 @@ impl State {
             reason: format!("initial {} task", kind.label()),
             mutated: false,
             resume_phase: phase,
+            stalled_rounds: 0,
+            execution_ready: false,
         }
     }
+    /// Settle once per batch. A successful sibling never masks a failed check.
+    pub(crate) fn finish_round(&mut self, productive: bool, failed: bool) {
+        self.execution_ready = productive && !failed;
+        if failed {
+            self.stalled_rounds = self.stalled_rounds.saturating_add(1);
+        } else if productive {
+            self.stalled_rounds = 0;
+        }
+    }
+
+    /// A request can spend a productive round only once. Neutral bookkeeping
+    /// neither earns execution nor clears unresolved failure pressure.
+    pub(crate) fn progress_effort(
+        &mut self,
+        config: &AppConfig,
+        profile: &ModelProfile,
+        interrupted: bool,
+    ) -> Option<(ReasoningEffort, &'static str)> {
+        let ready = std::mem::take(&mut self.execution_ready);
+        let local = config.local_main_model();
+        if !config.adaptive.enabled
+            || !config.adaptive.reasoning
+            || config.adaptive.phase != Phase::Auto
+            || (local
+                && (!config.local_profile_applies()
+                    || config.assistance.local.thinking
+                        != crate::config::types::LocalThinking::Phase))
+            || !matches!(
+                profile.capabilities.reasoning,
+                ReasoningApi::OpenaiEffort | ReasoningApi::OpenaiResponses
+            )
+        {
+            return None;
+        }
+        let supported = &profile.capabilities.reasoning_efforts;
+        let current = profile.reasoning_effort?;
+        if current == ReasoningEffort::None {
+            return None;
+        }
+        // Only the local phase policy can switch reasoning off. On other effort
+        // routes spend one productive batch on a cheaper, still reasoning request.
+        if !local
+            || profile.capabilities.reasoning != ReasoningApi::OpenaiEffort
+            || !supported.contains(&ReasoningEffort::None)
+        {
+            if !ready || interrupted {
+                return None;
+            }
+            let target = match self.phase {
+                Phase::Investigation => ReasoningEffort::Low,
+                Phase::Editing | Phase::Verification => ReasoningEffort::Minimal,
+                _ => return None,
+            };
+            return (target < current && supported.contains(&target))
+                .then_some((target, "lower effort after a productive tool round"));
+        }
+        if interrupted {
+            return Some((ReasoningEffort::None, "act after interrupted reasoning"));
+        }
+        if self.stalled_rounds >= 2 {
+            return [ReasoningEffort::High, ReasoningEffort::Medium]
+                .into_iter()
+                .find(|effort| *effort > current && supported.contains(effort))
+                .map(|effort| (effort, "reconsider repeated stalled or failed rounds"));
+        }
+        if self.stalled_rounds == 1 && supported.contains(&ReasoningEffort::Low) {
+            return Some((ReasoningEffort::Low, "reason about the observed failure"));
+        }
+        (ready && !matches!(self.phase, Phase::Recovery | Phase::Exploration)).then_some((
+            ReasoningEffort::None,
+            "execute after a productive tool round",
+        ))
+    }
+
     pub fn recover(&mut self, reason: &str) {
+        self.execution_ready = false;
         if self.phase != Phase::Recovery {
             self.resume_phase = self.phase;
         }

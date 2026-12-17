@@ -171,15 +171,19 @@ pub struct AgentMetrics {
     pub waiting: WaitMetrics,
 }
 
-/// Main-agent waiting in this runtime. Each explicit wait is one model request that returned
-/// no new work; a park waits without any model request.
+/// Main-agent waiting in this runtime. An explicit wait is a tool call; a park
+/// waits without any model request.
 #[derive(Default, Debug, serde::Serialize)]
 pub struct WaitMetrics {
-    /// `bg` action=wait calls (each one model request).
+    /// Explicit job and worker waits.
     pub tool_waits: u64,
-    /// Of those, waits that ended on their timeout with the job still running.
+    /// Job waits that ended on their timeout with the job still running.
     pub tool_wait_timeouts: u64,
     pub tool_wait_ms: u64,
+    /// Repeated waits on the same target within a turn, without intervening work.
+    pub repeated_waits: u64,
+    /// Wake reasons for explicit job and worker waits, without user text or identifiers.
+    pub wake_reasons: BTreeMap<&'static str, u64>,
     /// Controller waits for running work with no model requests.
     pub parked_waits: u64,
     pub parked_ms: u64,
@@ -188,6 +192,10 @@ pub struct WaitMetrics {
 /// Per-turn bookkeeping for what `todo done` checks at step boundaries.
 #[derive(Default)]
 struct StepChecks {
+    /// Last explicit wait in an uninterrupted series of waits.
+    last_wait_target: Option<(String, String)>,
+    /// Give each ready set one chance to redirect a wait, never a retry loop.
+    suggested_work: Vec<String>,
     /// Actual non-bookkeeping tool attempts in this user turn, including failed investigations.
     observations: u64,
     /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
@@ -270,6 +278,8 @@ struct StepChecks {
     reference_tool_noted: bool,
     /// The check-never-read-the-named-input deferral already fired this turn.
     unread_input_noted: bool,
+    /// The original request's explicit constraints have already prompted a final review.
+    request_review_noted: bool,
     /// At most one local advisory awaiting a reply; never consulted by verification gates.
     repair_brief: Option<verify::checks::RepairBrief>,
     /// Revision of the latest successful foreground shell check explicitly declared or configured.
@@ -566,6 +576,8 @@ pub struct Agent<'a> {
     pending_type: Option<TypeContext>,
     /// Transient UI state attached by a client (e.g. Dial Desktop) for the active turn only.
     active_client_context: Option<ClientContext>,
+    /// An additional per-turn restriction; never changes launch or persisted permissions.
+    turn_no_tools: bool,
     /// Shared with the interactive client's playback lane only for its current turn.
     spoken_replies: Option<Arc<AtomicBool>>,
     /// Active Identity persona attached by a client (e.g. Dial Desktop) for the active turn only.

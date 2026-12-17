@@ -417,7 +417,7 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         for helper in helpers {
             assert!(!offered.iter().any(|name| name == helper), "{offered:?}");
         }
-        for loadable in ["task", "todo", "bg", "finish", "verify", "find"] {
+        for loadable in ["task", "todo", "bg", "finish", "verify", "find", "glob"] {
             assert!(
                 !offered.iter().any(|name| name == loadable),
                 "{loadable}: {offered:?}"
@@ -427,15 +427,7 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
                 "{loadable}: {discoverable:?}"
             );
         }
-        for core in [
-            "read",
-            "edit",
-            "write",
-            "bash",
-            "grep",
-            "glob",
-            "tool_search",
-        ] {
+        for core in ["read", "edit", "write", "bash", "grep", "tool_search"] {
             assert!(
                 offered.iter().any(|name| name == core),
                 "{core}: {offered:?}"
@@ -470,11 +462,11 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         );
         eprintln!("unattended tool schemas: {before} -> {after} bytes");
         assert!(after < before);
-        // Growth guard; raised from 13,000 for the planning guidance in the `shell` and `read`
-        // descriptions (test cheap candidates first; use `read` for any inspection).
+        // Growth guard for the 6-tool unattended offer (<= 10 KiB).
         assert!(
-            after < 13_100,
-            "expected compact unattended schemas, got {after} bytes"
+            after <= Agent::UNATTENDED_CORE_SCHEMA_BYTES,
+            "expected compact unattended schemas <= {} bytes, got {after} bytes",
+            Agent::UNATTENDED_CORE_SCHEMA_BYTES
         );
         // Unattended system prompt omits interactive-only sections and unrelated notices.
         agent.rebuild_system();

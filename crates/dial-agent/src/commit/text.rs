@@ -7,20 +7,17 @@ pub(crate) fn cp_len(text: &str) -> usize {
 
 /// Longest prefix of `text` that fits in `max_bytes`, cut on a char boundary.
 pub(crate) fn truncate_bytes(text: &str, max_bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(max_bytes.min(text.len()))]
+    dial_core::text::truncate_bytes(text, max_bytes)
 }
 
 /// First `count` code points of `text`.
 pub(crate) fn take_chars(text: &str, count: usize) -> &str {
-    match text.char_indices().nth(count) {
-        Some((index, _)) => &text[..index],
-        None => text,
-    }
+    dial_core::text::take_chars(text, count)
 }
 
 /// Collapse every whitespace run to one space and trim.
 pub(crate) fn collapse_ws(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    dial_core::text::collapse_whitespace(text)
 }
 
 /// First whitespace-delimited word.

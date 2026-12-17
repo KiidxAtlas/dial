@@ -162,7 +162,7 @@ fn parse_job<'c>(
         let solution_space = optional_str(entry, "solution_space")?
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or("needs a non-empty `solution_space`: how open-ended the problem is")?;
+            .unwrap_or("moderate");
         (prompt.to_owned(), solution_space)
     };
     if prompt.len() > MAX_PROMPT {

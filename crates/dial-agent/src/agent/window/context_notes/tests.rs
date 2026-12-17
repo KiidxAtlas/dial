@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 fn plan() -> RolloverPlan {
     RolloverPlan {
@@ -69,7 +70,10 @@ fn plan_digest_keeps_its_serialized_identity() {
     .unwrap();
     assert_eq!(
         plan_digest(&plan, &chat, BUDGET).unwrap(),
-        format!("{:x}", Sha256::digest(legacy))
+        Sha256::digest(legacy)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
     );
 }
 

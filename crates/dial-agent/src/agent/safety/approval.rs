@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs,
-    io::Write,
     path::{Component, Path, PathBuf},
 };
 
@@ -1317,15 +1316,10 @@ pub fn save(path: &Path, rules: &[PermissionRule]) -> Result<()> {
     }
     let parent = path.parent().context("permissions path has no parent")?;
     fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(
-        toml::to_string(&Permissions {
-            rules: rules.to_vec(),
-        })?
-        .as_bytes(),
-    )?;
-    crate::platform::fs::sync_file(file.as_file())?;
-    file.persist(path).map_err(|e| e.error)?;
+    let text = toml::to_string(&Permissions {
+        rules: rules.to_vec(),
+    })?;
+    crate::platform::atomic::write_synced_entry(path, text.as_bytes())?;
     Ok(())
 }
 

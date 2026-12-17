@@ -15,7 +15,11 @@ pub(super) struct Projection {
 // call and result, including provenance and failure status, not just the provider's ID.
 fn identity(call: &Value, result: &Value) -> [u8; 32] {
     let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, &(call, result)).expect("JSON values serialize");
+    serde_json::to_writer(
+        &mut dial_core::runtime::fingerprint::Sha256Writer(&mut hash),
+        &(call, result),
+    )
+    .expect("JSON values serialize");
     hash.finalize().into()
 }
 
@@ -48,6 +52,11 @@ fn eligible(message: &Value, call: &Value) -> bool {
     true
 }
 
+// An exact pointer is useful even on medium results. Keep the higher bar for deltas,
+// which require the model to reconstruct rows from the anchor.
+const MIN_EXACT_BYTES: usize = 512;
+const MIN_DELTA_BYTES: usize = 1024;
+
 // Keep coverage, pagination and edit headers verbatim. Omit only byte-identical
 // runs at the same result positions; a new file tag requires all its fresh rows.
 fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<String> {
@@ -57,7 +66,9 @@ fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<St
     let mut skipped = 0;
     let mut same_header = true;
     for row in text.split_inclusive('\n') {
-        let prior = before.next()?;
+        // A split-inclusive row is never empty. Extra trailing rows therefore pass
+        // through verbatim; the final iterator check still rejects shorter pages.
+        let prior = before.next().unwrap_or_default();
         if row.starts_with('[') || prior.starts_with('[') {
             same_header = row == prior;
         } else if same_header
@@ -153,7 +164,10 @@ pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, en
             retained.clear();
             continue;
         }
-        let Some(text) = message["content"].as_str().filter(|s| s.len() >= 1024) else {
+        let Some(text) = message["content"]
+            .as_str()
+            .filter(|s| s.len() >= MIN_EXACT_BYTES)
+        else {
             retained.remove(call);
             continue;
         };
@@ -168,29 +182,32 @@ pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, en
         }
         let old = prior["content"].as_str().unwrap();
         let artifact = message["dial_evidence"]["artifact"].as_str().unwrap();
-        let replacement = if old == text {
+        let exact = old == text;
+        let replacement = if exact {
             format!(
                 "[Exact repeat of successful observation {first}: identical arguments and output. Full result: {artifact}; retrieve with read. Not a new verification claim.]"
             )
         } else if call[0] == "grep"
+            && old.len().min(text.len()) >= MIN_DELTA_BYTES
             && let Some(delta) = changed_rows(first, old, text, artifact)
         {
             delta
         } else {
             continue;
         };
-        if replacement.len() + 512 <= text.len() {
+        let min_savings = if exact { 256 } else { 512 };
+        if replacement.len() + min_savings <= text.len() {
             memo.duplicates.insert(
                 id.to_owned(),
                 Projection {
                     text: replacement,
-                    delta: old != text,
+                    delta: !exact,
                     identity: identity(call, message),
                     anchor: first.to_owned(),
                     anchor_identity: identity(call, prior),
                 },
             );
-            if old == text {
+            if exact {
                 retained.insert(call, (first, prior));
             } else {
                 retained.remove(call);

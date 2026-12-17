@@ -164,6 +164,60 @@ pub(in crate::agent) enum Tick<R> {
     Finished(R),
 }
 
+/// Like `?` for a fallible tick phase: propagate errors and return an early tick
+/// before borrowing the controller for the next phase.
+macro_rules! advance {
+    ($phase:expr) => {
+        match $phase? {
+            std::ops::ControlFlow::Continue(value) => value,
+            std::ops::ControlFlow::Break(tick) => return Ok(tick),
+        }
+    };
+}
+pub(in crate::agent) use advance;
+
+/// A failed attempt blocks the current history. After a tool result changes it,
+/// wait for meaningful growth unless the request would overflow.
+#[derive(Default)]
+pub(in crate::agent) struct CompactionRetry {
+    blocked: bool,
+    floor: Option<u64>,
+}
+
+impl CompactionRetry {
+    pub fn with_floor(floor: Option<u64>) -> Self {
+        Self {
+            blocked: false,
+            floor,
+        }
+    }
+
+    pub fn ready(&self, tokens: u64, prompt_budget: u64) -> bool {
+        !self.blocked && (tokens > prompt_budget || self.floor.is_none_or(|floor| tokens >= floor))
+    }
+
+    pub fn failed_at(&mut self, tokens: u64) -> u64 {
+        let floor = tokens.saturating_add(crate::config::compaction::SPECULATION_LEAD_MIN_TOKENS);
+        self.blocked = true;
+        self.floor = Some(floor);
+        floor
+    }
+
+    /// A rollover needs a new result, but no additional growth threshold.
+    pub fn after_rollover(&mut self) {
+        self.blocked = true;
+        self.floor = None;
+    }
+
+    pub fn history_changed(&mut self) {
+        self.blocked = false;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Role adapters translate the shared terminal policy into their report type.
 pub(in crate::agent) trait Terminal {
     fn prevent_completion(&mut self, reason: &str);
@@ -529,8 +583,16 @@ impl Engine {
         } else {
             None
         };
+        if !output.execution.changed_paths.is_empty() {
+            // Committed file edits represent forward progress and reset prior failure streaks.
+            self.failures.clear();
+        }
         match classified {
             Some((kind, advice)) => {
+                let verification_code_failure = matches!(
+                    kind,
+                    "verification_code" | "verification_failed_unclassified"
+                );
                 if self.failures.len() >= MAX_FAILURE_STREAKS
                     && !self.failures.contains_key(&(call.name.clone(), kind))
                 {
@@ -546,7 +608,12 @@ impl Engine {
                     streak.count = 0;
                 }
                 streak.obstacle = subject;
-                streak.count += 1;
+                if verification_code_failure {
+                    // Red test runs during normal edit/test iteration do not escalate failure streaks.
+                    streak.count = 1;
+                } else {
+                    streak.count += 1;
+                }
                 let advice = repeated.map_or(advice, |(_, pivot)| pivot);
                 let recovery = crate::agent::behavior::failure_guidance::report(
                     call,

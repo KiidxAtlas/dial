@@ -12,6 +12,73 @@ const SETTLE_POLL: Duration = Duration::from_millis(10);
 pub(in crate::agent) const BACKGROUND_JOB_WAIT: Duration = Duration::from_secs(3);
 
 impl Agent<'_> {
+    pub(in crate::agent) fn record_explicit_wait(
+        &mut self,
+        call: &ToolCall,
+        output: &ToolOutput,
+        seconds: f64,
+    ) {
+        let args = &call.arguments;
+        let target = match call.name.as_str() {
+            "bg" if args["action"] == "wait" => &args["name"],
+            "task" if args["action"] == "wait" => &args["id"],
+            _ => {
+                self.step_checks.last_wait_target = None;
+                return;
+            }
+        };
+        let key = (
+            call.name.clone(),
+            target.as_str().unwrap_or_default().to_owned(),
+        );
+        let waiting = &mut self.metrics.waiting;
+        waiting.tool_waits += 1;
+        waiting.tool_wait_ms += (seconds.max(0.0) * 1000.0).round() as u64;
+        waiting.repeated_waits +=
+            u64::from(Some(&key) == self.step_checks.last_wait_target.as_ref());
+        self.step_checks.last_wait_target = Some(key);
+        // Worker stops are classified by the live-task owner before rendering reports.
+        if call.name == "task" {
+            return;
+        }
+        let reason = if output.is_error {
+            "error"
+        } else if output.text.starts_with("not ready: timed out") {
+            waiting.tool_wait_timeouts += 1;
+            "timeout"
+        } else if output.text.starts_with("wait yielded: plan work ready") {
+            "runnable_plan"
+        } else if output.text.starts_with("wait yielded:") {
+            "background_event"
+        } else if output.text.starts_with("failure line:") {
+            "failure_line"
+        } else if output.text.starts_with("stopped waiting") {
+            "steering"
+        } else {
+            "result"
+        };
+        *waiting.wake_reasons.entry(reason).or_default() += 1;
+    }
+
+    /// Only explicit dependencies establish independence. Never auto-run or approve a step.
+    pub(in crate::agent) fn ready_work_hint(&mut self) -> Option<String> {
+        if self.todo.tasks().is_empty() {
+            return None;
+        }
+        let state = self.session.control_state();
+        let ready = self
+            .todo
+            .runnable_steps_for_instruction(state["current_instruction_entry_id"].as_str());
+        if ready.is_empty() || ready == self.step_checks.suggested_work {
+            return None;
+        }
+        let labels = ready.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+        self.step_checks.suggested_work = ready;
+        Some(format!(
+            "plan work ready: {labels}. Keep running inputs unchanged. Retry the wait if overlap is unsafe"
+        ))
+    }
+
     /// Returns true when a continuation is needed, including user steering, peer mail or a stop
     /// boundary.
     /// Only work blocking completion counts; explicitly backgrounded services can keep running.
@@ -58,6 +125,10 @@ impl Agent<'_> {
             // Listing the jobs refreshes their table, so one may have finished since the pump above.
             self.pump_subagents(ui);
             return Ok(self.background_result_ready());
+        }
+        if let Some(hint) = self.ready_work_hint() {
+            self.background_notices.push(hint);
+            return Ok(true);
         }
         let started = Instant::now();
         let job_bound = (!jobs.is_empty()).then(|| started + self.background_job_wait);
@@ -177,9 +248,9 @@ impl Agent<'_> {
         result.map(|_| true)
     }
 
-    fn background_result_ready(&mut self) -> bool {
+    pub(in crate::agent) fn background_result_ready(&mut self) -> bool {
         !self.background_notices.is_empty()
-            || !self.live_tasks.undelivered().is_empty()
+            || self.live_tasks.has_undelivered()
             || self.side_questions.has_undelivered()
             || self.active_watch_observation_ready()
     }

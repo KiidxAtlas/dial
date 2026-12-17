@@ -306,7 +306,8 @@ impl Agent<'_> {
                         };
                         launch_sources.insert(index + offset, sources);
                     }
-                    let read_reuse = engine.reusable_reads(|id| self.holds_full_result(id));
+                    let full_ids = self.full_result_ids();
+                    let read_reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let outputs =
                         self.dispatch_dependency_wave(backend, &group, ui, Some(&read_reuse));
                     if beside > 0
@@ -362,7 +363,8 @@ impl Agent<'_> {
                     let group_started = Instant::now();
                     let reused_before = streamed.as_ref().map_or(0, |s| s.statistics().1);
                     let mut steering = Vec::new();
-                    let read_reuse = engine.reusable_reads(|id| self.holds_full_result(id));
+                    let full_ids = self.full_result_ids();
+                    let read_reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let outputs = crate::agent::run::dispatch::parallel_round_reads(
                         ParallelToolContext {
                             workspace: &self.workspace,
@@ -481,7 +483,8 @@ impl Agent<'_> {
                         streamed.ran(call, hooked, footprint);
                     }
                     let started = Instant::now();
-                    let reuse = engine.reusable_reads(|id| self.holds_full_result(id));
+                    let full_ids = self.full_result_ids();
+                    let reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let (out, action) =
                         crate::agent::run::public_tools::with_callback_offer(request_tools, || {
                             self.dispatch_from_reusing(
@@ -629,13 +632,8 @@ impl Agent<'_> {
                 executed,
                 reused,
             });
-        if call.name == "bg" && call.arguments["action"] == "wait" && executed {
-            let waiting = &mut self.metrics.waiting;
-            waiting.tool_waits += 1;
-            waiting.tool_wait_ms += (seconds.max(0.0) * 1000.0).round() as u64;
-            if output.text.starts_with("not ready: timed out") {
-                waiting.tool_wait_timeouts += 1;
-            }
+        if executed {
+            self.record_explicit_wait(call, &output, seconds);
         }
         Ok(ExecutedCall {
             call,

@@ -620,6 +620,19 @@ impl Agent<'_> {
                 self.step_checks.output_examined = Some(self.step_checks.revision());
             }
         }
+        if committed && self.adaptive_artifact_checks() {
+            let control = self.session.control_state();
+            if let Some(request) = control["current_instruction"].as_str()
+                && let Some(mismatch) = crate::agent::verify::requirements::request_review(
+                    &self.workspace,
+                    request,
+                    false,
+                )
+            {
+                output.text.push('\n');
+                output.text.push_str(&mismatch);
+            }
+        }
         if committed && let Some(reminder) = self.artifact_check_reminder() {
             output.text.push('\n');
             output.text.push_str(reminder);
@@ -799,6 +812,7 @@ impl Agent<'_> {
                 output.text.push_str(&advice);
             }
         }
+        let full_ids = self.full_result_ids();
         let (duplicate, repeat_advice, recovery_stop) = engine.settle(
             &self.workspace,
             call,
@@ -812,7 +826,7 @@ impl Agent<'_> {
                 contract_failed: contract_failed && !recovery_blocked,
                 tool: self.ext.get(&call.name).map(|tool| tool.as_ref()),
             },
-            |id| self.holds_full_result(id),
+            |id| full_ids.contains(id),
         );
         // An attempt to revisit unchanged evidence counts even if the checkpoint
         // answered it from context instead of executing it.
@@ -995,6 +1009,12 @@ impl Agent<'_> {
         }
         if let Some(advice) = repeat_advice {
             ui.diagnostic(&format!("Recovery checkpoint: `{}` failed; correct its arguments or choose a different concrete action.", call.name));
+            // Deliver loop-breaking advisories as a separate transient harness turn in addition
+            // to the tool output, since models respond far more reliably to a standalone turn.
+            turn.notices.push_advisory(
+                crate::agent::run::guidance::Priority::Repetition,
+                advice.clone(),
+            );
             output.text.push_str("\n\n");
             output.text.push_str(&advice);
         }
@@ -1069,6 +1089,8 @@ impl Agent<'_> {
                 crate::agent::ui::ui_event::EventKind::Recovery,
                 "Repeated edits to one file without a passing check; asking the model to reconsider",
             ));
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Loop, advice.clone());
             output.text.push_str("\n\n");
             output.text.push_str(&advice);
         }
@@ -1084,6 +1106,10 @@ impl Agent<'_> {
                             advice.as_str(),
                         ));
                     }
+                    turn.notices.push_advisory(
+                        crate::agent::run::guidance::Priority::Failure,
+                        advice.clone(),
+                    );
                     output.text.push_str("\n\n");
                     output.text.push_str(&advice);
                 }

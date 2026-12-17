@@ -29,6 +29,9 @@ pub fn error_class(tool: &str, status: ToolStatus, output: &ToolOutput) -> Optio
         });
     }
     match tool {
+        "bash" if data.is_some_and(|data| data["resource_exhausted"] == true) => {
+            return Some("resource_exhausted");
+        }
         "edit" | "ast_edit" => {
             return Some(
                 match data.and_then(|data| data["edit"]["outcome"].as_str()) {
@@ -59,6 +62,8 @@ pub fn error_class(tool: &str, status: ToolStatus, output: &ToolOutput) -> Optio
     if let Some(process) = &output.execution.process {
         return Some(if !process.started {
             "not_started"
+        } else if !process.output_complete {
+            "capture_incomplete"
         } else if process.signal.is_some() {
             "signalled"
         } else if process.exit_code == Some(127) {

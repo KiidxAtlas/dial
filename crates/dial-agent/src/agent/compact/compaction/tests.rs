@@ -481,7 +481,12 @@ fn impossible_retained_context_is_rejected_before_requesting_a_summary() {
             &mut |_, _, _| panic!("{label}: no summary request can recover this context"),
             None,
         );
-        assert!(result.is_err(), "{label}: refuse without replacing history");
+        let error = result.err().expect("refuse without replacing history");
+        assert_eq!(
+            error.is::<FixedContextOverflow>(),
+            label == "fixed carry cannot fit",
+            "{label}: only an immutable overflow is typed as fixed: {error:#}"
+        );
     }
 }
 
@@ -1276,4 +1281,70 @@ fn unbinding_thinking_keeps_every_other_block_byte_identical() {
     );
     let user = json!({"role":"user","content":[{"type":"thinking","thinking":"quoted"}]});
     assert_eq!(unbind_thinking(&user), user);
+}
+
+#[test]
+fn request_accounting_fixed_tokens_matches_replacement_request_across_policies() {
+    let policy = CompactionConfig::default();
+    let base_messages = vec![
+        json!({"role":"system","content":"You are a careful assistant."}),
+        json!({"role":"developer","content":"Follow workspace rules strictly."}),
+        json!({"role":"user","content":"Inspect src/lib.rs"}),
+        json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","function":{"name":"read","arguments":"{\"path\":\"src/lib.rs\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"fn main() {}\n".repeat(40)}),
+        json!({"role":"user","content":"transient guidance note","dial_transient":true}),
+    ];
+    let tools = vec![
+        json!({"type":"function","function":{"name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}),
+        json!({"type":"function","function":{"name":"edit","description":"Edit a file","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}}}}}),
+    ];
+    let appended_guidance =
+        json!({"role":"user","content":"context pressure reminder","dial_transient":true});
+
+    for identity in [
+        CompactionIdentity {
+            provider: "endpoint",
+            model: "wire-estimated-model",
+            agent: None,
+        },
+        CompactionIdentity {
+            provider: "openai",
+            model: "gpt-4o",
+            agent: None,
+        },
+    ] {
+        let mut request = Chat {
+            messages: base_messages.clone(),
+            tools: tools.clone(),
+            temperature: 0.0,
+            max_tokens: 128,
+            seed: None,
+        };
+        let mut accounting = request_accounting_with_policy(&request, &policy, identity);
+        let expected_before =
+            request_tokens_with_policy(&replacement_request(&request, &[]), &policy, identity);
+        assert_eq!(
+            accounting.fixed_tokens, expected_before,
+            "fixed_tokens mismatch before push_message for {}/{}",
+            identity.provider, identity.model
+        );
+        assert_eq!(
+            accounting.tokens,
+            request_tokens_with_policy(&request, &policy, identity)
+        );
+
+        accounting.push_message(&appended_guidance, &policy, identity);
+        request.messages.push(appended_guidance.clone());
+        let expected_after =
+            request_tokens_with_policy(&replacement_request(&request, &[]), &policy, identity);
+        assert_eq!(
+            accounting.fixed_tokens, expected_after,
+            "fixed_tokens mismatch after push_message for {}/{}",
+            identity.provider, identity.model
+        );
+        assert_eq!(
+            accounting.tokens,
+            request_tokens_with_policy(&request, &policy, identity)
+        );
+    }
 }

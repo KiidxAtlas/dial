@@ -96,16 +96,59 @@ latency fields for elapsed durations. This is not a trace of provider internals 
 
 Session behavior measures the current reasoning phase from the first visible reasoning chunk;
 it cannot see hidden reasoning. Reaching the time threshold (30 seconds by default) updates the
-dashboard. A reasoning-only request can restart once per turn with a transient review if the prior
-tool round stalled, or if a tool-enabled request keeps repeating a phrase (including on its first
-request). After the reasoning-time threshold, the detector looks for at least four disjoint matches
+dashboard. Up to three review restarts per turn share a single budget. A reasoning-only request
+can restart with a transient review if the prior tool round stalled, or if a tool-enabled request
+keeps repeating a phrase (including on its first request). After the reasoning-time threshold,
+the detector looks for at least four disjoint matches
 of a ten-word phrase in a recent 2,048-word window, ignoring punctuation and case. After twice the
-threshold (60 seconds by default), disjoint matches of an eight-word phrase also qualify. Higher
-Repeats settings raise the count; zero disables the phrase signal. Elapsed time alone does not count
+threshold (60 seconds by default), disjoint matches of an eight-word phrase also qualify.
+An ongoing eight-word loop qualifies at the first threshold if it reaches twice the match
+count (normally eight), covers at least half the words from first to last match, and the
+stream spans the threshold. Higher Repeats settings raise the count; zero disables the
+phrase signal. Elapsed time alone does not count
 as repetition. Repetition is a heuristic, not a verdict about correctness. A reply already producing
 answer text or tool calls is not interrupted. Signed-thinking
 routes, provider-owned agents, and repair requests remain excluded; user stops and inference limits
 remain in force.
+An eligible tool-enabled request also gets a review when a single span reaches 50,000 visible
+reasoning characters and its first and last chunks are at least twice the reasoning threshold
+apart (normally 60 seconds). Silence after a burst does not count. Zero reasoning seconds
+disables this signal. Reviews encourage batching independent lookups and checking changes
+together where supported, without removing any required checks.
+Transient model notes pair each metric with its evidence once; the UI retains its full scores
+and bars. Automatic escalation and live round reviews require another step after refunds so
+the model can use the advice. Completion review is independent of that check.
+
+On interrupted retries, automatic effort prefers a lower supported level (low, then minimal
+on the focused follow-up). Local phase hints use the server's recovery choice when available.
+Explicit pins remain in force. The next normal request resumes the usual policy.
+
+For an unpinned local `openai-effort` profile that explicitly lists `none` among its
+`reasoning_efforts`, enable `[adaptive]` with `enabled = true`, `reasoning = true` and
+`phase = "auto"`, and set `[assistance.local] thinking = "phase"`. A productive tool
+batch can then turn reasoning off for one routine continuation (not exploration or
+recovery). An interrupted reasoning retry can also use `none`. One stalled or failed
+batch prefers `low`; a second without productive recovery prefers `high`, falling back
+to `medium` if that raises effort. Neutral rounds do not erase failure history. These
+choices change neither the retry limits nor the checks required to finish.
+
+With automatic adaptive reasoning enabled, other OpenAI effort and Responses profiles
+can lower effort for one request after a productive batch without failures. Investigation
+targets `low`, editing and verification `minimal`, only when supported and below the
+current effort. Local models still require phase thinking. This never disables reasoning
+on hosted routes or overrides an explicit effort.
+
+Artifact verification guidance is on by default for local models when local
+assistance and verification are enabled. It does not require adaptive reasoning
+or phase thinking. On the first tool-enabled request, Dial points to likely data output and
+constraint lines and asks the model for one executable consumer check against the
+saved file. These line references are hints, not a complete interpretation of the
+task. After a committed edit Dial checks explicit literal line requirements on
+small named files. A local repair brief distinguishes a current code failure from
+one observed before a subsequent edit. A superseding pass ends that repair advice.
+Model-written checks still use ordinary tool approvals and cannot replace required
+checks. No extra model call is scheduled for planning or grading.
+
 On local, tool-enabled routes, a retry already carrying interruption guidance gets one
 focused follow-up if it is still only reasoning after 15 seconds of visible reasoning (or
 sooner if the chat's reasoning threshold is lower). The follow-up asks for one concrete
@@ -377,9 +420,10 @@ ambient byte budget. Automatic semantic/Hindsight recall also admits facts again
 subject, not arbitrary words from prior assistant discussion; explicit recall remains broad.
 
 With efficiency enabled, foreground and worker requests can replace a new repeat of a successful
-read-only call (at least 1 KiB) with its own artifact pointer. Tool, parsed arguments and output
-must match; reads also need the same stamped path, source digest and range. For same-length grep
-pages, byte-identical numbered rows in the same positions may instead be folded, retaining new
+read-only call (at least 512 bytes) with its own artifact pointer if that saves at least
+256 bytes. Tool, parsed arguments and output must match; reads also need the same stamped
+path, source digest and range. For equal or growing grep pages of at least 1 KiB each,
+byte-identical numbered rows in the same positions may instead be folded, retaining new
 file witnesses, changed rows, coverage and continuation. The original result and sent prefix stay
 unchanged. No execution is skipped, no model request added and no verification credit inferred.
 Errors, ambiguous IDs, partial execution records, mutations, explicit refreshes and artifact reads,
@@ -406,6 +450,8 @@ filled from prompt estimates. Model, purpose, worker and turn attribution remain
 
 Overflow recovery uses a fit-only compaction target: the request only needs to fit the model's context window and output reserve, even when the normal auto-continue threshold would pause the turn. Compaction preserves complete assistant/tool groups while tolerating orphan or duplicated tool-call records in irregular imported history.
 
+When a provider reports a larger prompt than Dial estimated, later projections are calibrated on that count. A request that grows adds the estimated difference; a request that shrinks (after compaction or a lean offer) keeps the measured ratio rather than the whole gap, so only the share of the gap on the fixed context and the kept tail is reserved. Compaction fails as a fixed-context overflow only when the system prompt, tool definitions, transient context, retained state and the response reserve alone exceed the window. In that case, or whenever overflow compaction cannot make room, Dial retries once with lean instructions and tools: discovery-loaded tools are released (explicit loads stay), `tools` discovery stays offered, and a fixed-context overflow plans the retry against the compaction response reserve instead of the model's full output ceiling. If even the lean request cannot fit, the turn stops and recommends a larger-window model or a new session; saying "continue" would resend the same request.
+
 Portable summaries update the previous committed summary with newly summarized history instead of summarizing the summary as transcript. A cut within a user turn gets a distinct turn-prefix summary, while the recent suffix remains verbatim. Every subsequent turn-prefix or branch window explicitly integrates the prior output using the original format.
 
 Update instructions prioritize active requests, approval boundaries, unrelated work, unresolved failures, running tasks, current edit-witness distinctions and verification gaps; resolved incidents retain their supported resolution and retrieval pointer rather than repeated diagnostic transcripts.
@@ -429,7 +475,7 @@ end a turn with a stop report and keep completed work, instead of failing it:
 
 - 24 consecutive steps without a model reply (compaction, fallback or context retries making no
   progress). Context-overflow retries count consecutively, and an overflow that compaction cannot
-  fix stops the turn.
+  fix retries once with lean instructions and tools, then stops the turn.
 - Recoveries of any kind without productive progress (unusable replies, rejected previews,
   regenerations, length stalls and stalled tool rounds) share one ledger and stop after 16
   setbacks. There is no growing corrective prompt or redirect-at-six request. Configured local
@@ -547,6 +593,14 @@ independent evidence (the input, the task's examples or tests, a worked case or 
 the model can finish after addressing that concern. This advice shares the current completion
 round with other known gaps and still applies to a new self-confirming check written after an
 earlier nudge.
+
+After a turn with effects, Dial checks up to 16 explicit `First line:`, `Last line:`,
+`Header:`, `Footer:`, `Required line:` or `Exit:` constraints against small named workspace
+text files (up to 64 KiB each). Use a single token or quoted text per alternative, separated
+by ` or `. A mismatch prompts one review against the original request, even after passing
+tests. Unattended runs also get that review for explicit requirements, constraints, success
+criteria or acceptance criteria headings. This is advice, not a proof of coverage or a hard
+gate: ambiguous file associations and free-form instructions still need independent checks.
 
 In an unattended run with effects, when the request names a function (`function named "ars"`,
 a `` `parse()` `` function, a method called `` `run` ``), Dial asks once for the call a reader of
@@ -1696,8 +1750,9 @@ limits, reasoning budgets, approvals or verification requirements:
   - Thinking (`assistance.local.thinking`, default `model`): leaves thinking to the model, server
     and explicit model profile, without automatic phase switching on main or side requests, or
     disabling thinking during loop-penalty retries. Set `phase` to opt into reasoning on a turn's
-    first request, after failed tool rounds or a successful `todo` update, and off after successful
-    tool rounds or intercepted generations. This opt-in requires a server thinking switch
+    first request and after failed tool rounds or a successful `todo` update. A plan change
+    and failure in the same round count once. Routine continuations and review retries of
+    interrupted reasoning use thinking off without changing the next normal request. This requires a server thinking switch
     (llama.cpp and MLX-LM: `chat_template_kwargs.enable_thinking`; MLX-VLM: top-level
     `enable_thinking`; Ollama: `think`).
     LM Studio documents no request-level switch, so nothing is sent there. An explicit model-profile
@@ -1813,8 +1868,12 @@ limits, reasoning budgets, approvals or verification requirements:
   than their full size, because every step resends the whole history. With `threshold_*` on `auto`,
   the trigger is the planning window minus its reserve (15%, at least 16k): about 223k on a
   1M-token model instead of about 850k, and about 170k on a 200k model. Windows up to 65536
-  tokens retain an additional 20% margin on usable space. Background summaries prepare before
-  the trigger and are held until due; the response-headroom safety check is unchanged. The prefix
+  tokens retain an additional 20% margin on usable space. With async compaction, Dial estimates
+  how many tokens will arrive during a summary using recent request growth and the last successful
+  summary duration (initially 60 seconds). This can advance preparation up to a third of the
+  threshold while preserving the normal minimum lead. Completed summaries are held until due.
+  If the next request cannot fit, Dial waits for a running summary under its existing deadline
+  before falling back to foreground maintenance. The response-headroom check is unchanged. The prefix
   stays byte-stable between compactions, so caching is unaffected; compaction still keeps
   `keep_recent_tokens` of recent history verbatim, a summary of up to 16k tokens, and the
   carried-forward read/modified file lists. Requests sent while a background summary is still

@@ -24,6 +24,7 @@ struct PhraseWindow<const WORDS: usize> {
     occurrences: HashMap<u64, VecDeque<usize>>,
     position: usize,
     since_hit: Option<usize>,
+    dense_hit: Option<usize>,
 }
 
 impl Phrases {
@@ -52,6 +53,12 @@ impl Phrases {
 
     pub(super) fn short_repeated(&self) -> bool {
         self.short.repeated()
+    }
+
+    pub(super) fn dense_short_repeat(&self) -> bool {
+        self.short
+            .dense_hit
+            .is_some_and(|hit| self.short.position - hit < SHORT_WORDS)
     }
 }
 
@@ -103,6 +110,14 @@ impl<const WORDS: usize> PhraseWindow<WORDS> {
             hits.push_back(self.position);
             if hits.len() >= threshold {
                 self.since_hit = Some(0);
+            }
+            // Twice the usual matches, occupying at least half the recent words.
+            let dense = threshold.saturating_mul(2);
+            if WORDS == SHORT_WORDS
+                && hits.len() >= dense
+                && self.position - hits[hits.len() - dense] + WORDS <= 2 * dense * WORDS
+            {
+                self.dense_hit = Some(self.position);
             }
             true
         });

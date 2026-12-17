@@ -57,6 +57,8 @@ fn native_footprints_reject_conflicts_and_unknown_or_aliased_resources() {
     let read = footprint(&workspace, mode, &call("read", "a")).unwrap();
     let write = footprint(&workspace, mode, &call("write", "a")).unwrap();
     assert!(read.conflicts(&write));
+    assert!(write.conflicts(&read));
+    assert!(write.conflicts(&write));
     assert!(!read.conflicts(&read));
     assert!(!write.conflicts(&footprint(&workspace, mode, &call("write", "b")).unwrap()));
     for (name, path) in [

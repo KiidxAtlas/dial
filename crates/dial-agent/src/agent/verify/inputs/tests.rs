@@ -8,6 +8,29 @@ fn declared(paths: &[&str]) -> VerificationInputs {
 }
 
 #[test]
+fn sweep_shares_only_identical_contracts_until_the_next_observation() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("a"), "one").unwrap();
+    let workspace = Workspace::new(root.path()).unwrap();
+    let inputs = declared(&["a"]);
+    let mut sweep = Sweep::default();
+    let original = sweep.declared(&workspace, &inputs).unwrap();
+    fs::write(root.path().join("a"), "two").unwrap();
+    assert_eq!(sweep.declared(&workspace, &inputs), Some(original.clone()));
+    let mut with_env = inputs.clone();
+    with_env.environment.push("PATH".into());
+    assert_ne!(sweep.declared(&workspace, &with_env).unwrap(), original);
+    assert_eq!(
+        sweep.declared(&workspace, &declared(&["a", "missing"])),
+        None
+    );
+    assert_ne!(
+        Sweep::default().declared(&workspace, &inputs).unwrap(),
+        original
+    );
+}
+
+#[test]
 fn content_and_directory_membership_not_unrelated_files_determine_identity() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("src")).unwrap();

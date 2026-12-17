@@ -358,3 +358,208 @@ fn github_watch_dispatch_wakes_on_failure_while_sibling_keeps_running() {
         });
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn plain_wait_yields_to_sibling_completion_without_losing_its_receipt() {
+    with_agent(|agent, _| {
+        agent.workspace = agent.workspace.clone().without_sandbox();
+        for (name, command) in [("slow", "read release"), ("fast", "exit 7")] {
+            let start = agent.dispatch(
+                &mut backend(),
+                &call(json!({"action":"start","name":name,"command":command,"stdin":true})),
+                &mut NullUi,
+            );
+            assert!(!start.is_error, "{start:?}");
+        }
+        let result = agent.dispatch(
+            &mut backend(),
+            &call(json!({"action":"wait","name":"slow","timeout":3})),
+            &mut NullUi,
+        );
+        assert!(result.text.starts_with("wait yielded:"), "{result:?}");
+        assert!(!result.execution.observation.unwrap().satisfied);
+        agent.pump_subagents(&mut NullUi);
+        assert_eq!(
+            agent
+                .background_notices
+                .iter()
+                .filter(|note| note.contains("fast finished") && note.contains('7'))
+                .count(),
+            1,
+            "{:?}",
+            agent.background_notices
+        );
+        let release = agent.dispatch(
+            &mut backend(),
+            &call(json!({"action":"input","name":"slow","text":"go\n"})),
+            &mut NullUi,
+        );
+        assert!(!release.is_error, "{release:?}");
+        let result = agent.dispatch(
+            &mut backend(),
+            &call(json!({"action":"wait","name":"slow","timeout":3,"until_exit":true})),
+            &mut NullUi,
+        );
+        assert!(result.execution.observation.unwrap().satisfied);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn ready_plan_redirects_one_wait_but_never_hides_a_receipt() {
+    with_agent(|agent, _| {
+        agent.workspace = agent.workspace.clone().without_sandbox();
+        let plan = agent.todo.call(&json!({"op":"set","tasks":[
+            {"content":"compile"},
+            {"content":"read docs","depends_on":[]},
+            {"content":"verify","depends_on":[1]}
+        ]}));
+        assert!(!plan.is_error, "{plan:?}");
+        let start = agent.dispatch(
+            &mut backend(),
+            &call(json!({"action":"start","name":"gate","command":"read release","stdin":true})),
+            &mut NullUi,
+        );
+        assert!(!start.is_error, "{start:?}");
+        let wait = call(json!({"action":"wait","name":"gate","timeout":1}));
+        let first = agent.dispatch(&mut backend(), &wait, &mut NullUi);
+        assert!(
+            first.text.contains("2. read docs") && !first.text.contains("3. verify"),
+            "{first:?}"
+        );
+        let second = agent.dispatch(&mut backend(), &wait, &mut NullUi);
+        assert!(
+            second.text.starts_with("not ready: timed out"),
+            "{second:?}"
+        );
+        agent.record_explicit_wait(&wait, &first, 0.005);
+        agent.record_explicit_wait(&wait, &second, 1.0);
+        let metrics = &agent.metrics.waiting;
+        assert_eq!(metrics.tool_wait_ms, 1005);
+        assert_eq!(metrics.tool_waits, 2);
+        assert_eq!(metrics.repeated_waits, 1);
+        assert_eq!(metrics.tool_wait_timeouts, 1);
+        assert_eq!(metrics.wake_reasons["runnable_plan"], 1);
+        assert_eq!(metrics.wake_reasons["timeout"], 1);
+        let release = agent.dispatch(
+            &mut backend(),
+            &call(json!({"action":"input","name":"gate","text":"go\n"})),
+            &mut NullUi,
+        );
+        assert!(!release.is_error, "{release:?}");
+        let result = agent.dispatch(&mut backend(), &wait, &mut NullUi);
+        assert!(result.execution.observation.unwrap().satisfied);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "opt-in local wait timings; no CI speed threshold"]
+fn measure_background_wait_downtime() {
+    use std::time::{Duration, Instant};
+
+    for scenario in ["sibling", "plan", "quiet"] {
+        for sample in 0..5 {
+            let order = if sample % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for cooperative in order {
+                with_agent(|agent, _| {
+                    agent.workspace = agent.workspace.clone().without_sandbox();
+                    if scenario == "plan" {
+                        let plan = agent.todo.call(&json!({"op":"set","tasks":[
+                            {"content":"build"}, {"content":"review","depends_on":[]},
+                            {"content":"verify","depends_on":[1]}
+                        ]}));
+                        assert!(!plan.is_error, "{plan:?}");
+                    }
+                    let mut backend = backend();
+                    let mut dispatch = |args: Value| {
+                        let result = agent.dispatch(&mut backend, &call(args), &mut NullUi);
+                        assert!(!result.is_error, "{result:?}");
+                        result
+                    };
+                    let quiet = scenario == "quiet";
+                    let command = if quiet {
+                        "sleep 4; echo built"
+                    } else {
+                        "sleep 1; echo built"
+                    };
+                    let start = Instant::now();
+                    dispatch(json!({"action":"start","name":"build","command":command}));
+                    if scenario == "sibling" {
+                        dispatch(
+                            json!({"action":"start","name":"fast","command":"sleep 0.15; exit 7"}),
+                        );
+                    }
+                    // Same binary: emulate the old progress window or force target-only blocking.
+                    let exit =
+                        json!({"action":"wait","name":"build","until_exit":true,"timeout":10});
+                    let wait = if cooperative {
+                        json!({"action":"wait","name":"build"})
+                    } else if quiet {
+                        json!({"action":"wait","name":"build","timeout":3})
+                    } else {
+                        exit.clone()
+                    };
+                    let waiting = Instant::now();
+                    let first = dispatch(wait);
+                    let mut blocked = waiting.elapsed();
+                    let first_ms = start.elapsed().as_secs_f64() * 1000.0;
+                    let settled = first.execution.observation.as_ref().unwrap().satisfied;
+                    assert_eq!(
+                        settled,
+                        if quiet { cooperative } else { !cooperative },
+                        "{scenario}: {first:?}"
+                    );
+                    if !settled {
+                        let expected = match scenario {
+                            "quiet" => "not ready: timed out",
+                            "plan" => "wait yielded: plan work ready: 2. review",
+                            _ => "wait yielded: background result",
+                        };
+                        assert!(first.text.starts_with(expected), "{first:?}");
+                    }
+                    if !quiet {
+                        // Fixed independent work budget, excluded from build-wait time.
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    let build = if settled {
+                        first
+                    } else {
+                        let resume = Instant::now();
+                        let result = dispatch(exit);
+                        blocked += resume.elapsed();
+                        result
+                    };
+                    let elapsed = start.elapsed();
+                    assert!(
+                        build.execution.observation.as_ref().unwrap().satisfied
+                            && build.text.contains("built"),
+                        "{build:?}"
+                    );
+                    if scenario == "sibling" {
+                        agent.pump_subagents(&mut NullUi);
+                        assert_eq!(
+                            agent
+                                .background_notices
+                                .iter()
+                                .filter(|note| note.contains("fast finished") && note.contains('7'))
+                                .count(),
+                            1
+                        );
+                    }
+                    eprintln!(
+                        "wait-bench {scenario} sample={sample} cooperative={cooperative} first_ms={first_ms:.2} elapsed_ms={:.2} wait_ms={:.2} waits={}",
+                        elapsed.as_secs_f64() * 1000.0,
+                        blocked.as_secs_f64() * 1000.0,
+                        if settled { 1 } else { 2 }
+                    );
+                });
+            }
+        }
+    }
+}
