@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub(super) fn selection_cache_key(selection: &ModelSelection) -> String {
-    use sha2::{Digest, Sha256};
     let scope = serde_json::json!([
         "dial-model-catalog-v2",
         selection.provider,
@@ -25,7 +24,7 @@ pub(super) fn selection_cache_key(selection: &ModelSelection) -> String {
         selection.api_key_env,
         selection.headers.as_deref().unwrap_or_default()
     ]);
-    format!("{:x}", Sha256::digest(scope.to_string().as_bytes()))
+    dial_core::sha256_hex(scope.to_string().as_bytes())
 }
 pub(super) fn probe_cache_key(probe: &Probe) -> String {
     selection_cache_key(&ModelSelection {
@@ -39,7 +38,7 @@ pub(super) fn probe_cache_key(probe: &Probe) -> String {
 }
 /// Identity of the catalog file's current contents. Writes publish by rename (a new inode on Unix),
 /// so a changed file never matches a cached parse even within one mtime tick.
-fn catalog_stamp(path: &Path) -> Option<(u64, std::time::SystemTime, u64)> {
+pub(super) fn catalog_stamp(path: &Path) -> Option<(u64, std::time::SystemTime, u64)> {
     let metadata = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
     let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
@@ -47,7 +46,7 @@ fn catalog_stamp(path: &Path) -> Option<(u64, std::time::SystemTime, u64)> {
     let inode = 0;
     Some((metadata.len(), metadata.modified().ok()?, inode))
 }
-type CatalogStamp = (std::path::PathBuf, (u64, std::time::SystemTime, u64));
+pub(super) type CatalogStamp = (std::path::PathBuf, (u64, std::time::SystemTime, u64));
 type ParsedCatalog = (CatalogStamp, Arc<BTreeMap<String, Vec<ModelEntry>>>);
 pub(super) static PARSED: std::sync::Mutex<Option<ParsedCatalog>> = std::sync::Mutex::new(None);
 /// The saved catalog, parsed once per file version. Role and backend construction read it on

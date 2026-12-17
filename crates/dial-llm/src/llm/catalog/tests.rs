@@ -32,12 +32,13 @@ fn catalog_resolves_an_enabled_ollama_without_a_url_like_model_setup() {
 
 #[test]
 fn ollama_endpoint_accepts_bare_environment_host_and_preserves_explicit_scheme() {
-    assert_eq!(ollama_host_url("localhost:11434"), "http://localhost:11434");
-    assert_eq!(ollama_host_url("[::1]:11434"), "http://[::1]:11434");
-    assert_eq!(
-        ollama_host_url("https://models.example/v1"),
-        "https://models.example/v1"
-    );
+    for (host, expected) in [
+        ("localhost:11434", "http://localhost:11434"),
+        ("[::1]:11434", "http://[::1]:11434"),
+        ("https://models.example/v1", "https://models.example/v1"),
+    ] {
+        assert_eq!(ollama_host_url(host), expected, "{host}");
+    }
 }
 
 #[test]
@@ -173,29 +174,23 @@ fn contradictory_cache_write_buckets_leave_cost_unknown() {
         .unwrap()
         .list_price
         .unwrap();
-    let mut reply = crate::llm::Reply {
-        prompt_tokens: Some(100),
-        completion_tokens: Some(1),
-        cache_creation_tokens: Some(10),
-        cache_creation_5m_tokens: Some(6),
-        cache_creation_1h_tokens: Some(5),
-        ..Default::default()
-    };
-    assert!(pricing.reply_cost(&reply).is_none());
-    assert!(bundled.reply_cost(&reply, 0).is_none());
-    reply.cache_creation_tokens = Some(u64::MAX);
-    reply.prompt_tokens = Some(u64::MAX);
-    reply.cache_creation_5m_tokens = Some(u64::MAX);
-    reply.cache_creation_1h_tokens = Some(1);
-    assert!(pricing.reply_cost(&reply).is_none());
-    assert!(bundled.reply_cost(&reply, 0).is_none());
-    // Partial buckets are valid: the remaining writes retain the default TTL price.
-    reply.prompt_tokens = Some(100);
-    reply.cache_creation_tokens = Some(10);
-    reply.cache_creation_5m_tokens = Some(6);
-    reply.cache_creation_1h_tokens = Some(3);
-    assert!(pricing.reply_cost(&reply).is_some());
-    assert!(bundled.reply_cost(&reply, 0).is_some());
+    for (prompt, writes, short, long, valid) in [
+        (100, 10, 6, 5, false),
+        (u64::MAX, u64::MAX, u64::MAX, 1, false),
+        (100, 10, 6, 3, true), // Partial buckets retain the default TTL for the remainder.
+    ] {
+        let reply = crate::llm::Reply {
+            prompt_tokens: Some(prompt),
+            completion_tokens: Some(1),
+            cache_creation_tokens: Some(writes),
+            cache_creation_5m_tokens: Some(short),
+            cache_creation_1h_tokens: Some(long),
+            ..Default::default()
+        };
+        for cost in [pricing.reply_cost(&reply), bundled.reply_cost(&reply, 0)] {
+            assert_eq!(cost.is_some(), valid, "{short} + {long} of {writes} writes");
+        }
+    }
 }
 use std::{
     io::{BufRead, BufReader, Write},
@@ -224,22 +219,8 @@ fn picker_capabilities_preserve_declarations_and_unknown_cached_fields() {
 
 #[test]
 fn model_kind_policy_is_shared_and_serialized_snake_case() {
-    assert!(ModelKind::Chat.supports_chat());
-    assert!(ModelKind::Unknown.supports_chat());
-    for kind in [
-        ModelKind::Embedding,
-        ModelKind::Rerank,
-        ModelKind::Image,
-        ModelKind::Audio,
-    ] {
-        assert!(!kind.supports_chat(), "{}", kind.label());
-    }
-    assert_eq!(ModelKind::default(), ModelKind::Unknown);
-    assert_eq!(ModelKind::Embedding.label(), "embedding");
-    assert_eq!(
-        serde_json::to_string(&ModelKind::Rerank).unwrap(),
-        "\"rerank\""
-    );
+    use ModelKind::*;
+    assert_eq!(ModelKind::default(), Unknown);
     let entry = |kind| ModelEntry {
         selection: ModelSelection::default(),
         label: "m".into(),
@@ -250,10 +231,21 @@ fn model_kind_policy_is_shared_and_serialized_snake_case() {
             ..Default::default()
         },
     };
-    assert!(entry(ModelKind::Embedding).is_embedding());
-    assert!(!entry(ModelKind::Embedding).supports_chat());
-    assert!(!entry(ModelKind::Chat).is_embedding());
-    assert!(entry(ModelKind::Unknown).supports_chat());
+    for (kind, label, chat) in [
+        (Unknown, "unknown", true),
+        (Chat, "chat", true),
+        (Embedding, "embedding", false),
+        (Rerank, "rerank", false),
+        (Image, "image", false),
+        (Audio, "audio", false),
+    ] {
+        assert_eq!(kind.label(), label);
+        assert_eq!(serde_json::to_value(kind).unwrap(), label);
+        assert_eq!(kind.supports_chat(), chat, "{label}");
+        let row = entry(kind);
+        assert_eq!(row.supports_chat(), chat, "{label}");
+        assert_eq!(row.is_embedding(), kind == Embedding, "{label}");
+    }
     // Cache rows written before the field existed read back as Unknown.
     let legacy: ModelMetadata = serde_json::from_str(r#"{"vision":true}"#).unwrap();
     assert_eq!(legacy.kind, ModelKind::Unknown);
@@ -261,42 +253,29 @@ fn model_kind_policy_is_shared_and_serialized_snake_case() {
 
 #[test]
 fn declared_kinds_match_only_exact_documented_tokens() {
-    assert_eq!(kind_from_declared("embeddings"), ModelKind::Embedding);
-    assert_eq!(
-        kind_from_declared("feature-extraction"),
-        ModelKind::Embedding
-    );
-    assert_eq!(kind_from_declared("llm"), ModelKind::Chat);
-    assert_eq!(kind_from_declared("text-generation"), ModelKind::Chat);
-    assert_eq!(kind_from_declared("text-to-image"), ModelKind::Image);
-    assert_eq!(kind_from_declared("text-to-speech"), ModelKind::Audio);
-    assert_eq!(kind_from_declared("reranker"), ModelKind::Rerank);
-    // Names and near-misses are never classified by their words.
-    for token in [
-        "Embedding Model",
-        "my-embeddings-llm",
-        "text-embedding-3-small",
-        "",
+    use ModelKind::*;
+    for (token, expected) in [
+        ("embeddings", Embedding),
+        ("feature-extraction", Embedding),
+        ("llm", Chat),
+        ("text-generation", Chat),
+        ("text-to-image", Image),
+        ("text-to-speech", Audio),
+        ("reranker", Rerank),
+        ("Embedding Model", Unknown),
+        ("my-embeddings-llm", Unknown),
+        ("text-embedding-3-small", Unknown),
+        ("", Unknown),
     ] {
-        assert_eq!(kind_from_declared(token), ModelKind::Unknown, "{token}");
+        assert_eq!(kind_from_declared(token), expected, "{token}");
+        for field in ["type", "task", "pipeline_tag"] {
+            let row = serde_json::json!({(field): token});
+            assert_eq!(metadata(&row).kind, expected, "{row}");
+        }
+        // A name alone is never a declaration, even if it is an exact token.
+        let named = serde_json::json!({"id": token});
+        assert_eq!(metadata(&named).kind, Unknown, "{named}");
     }
-    let kind_of = |json: Value| metadata(&json).kind;
-    assert_eq!(
-        kind_of(serde_json::json!({"type": "embeddings"})),
-        ModelKind::Embedding
-    );
-    assert_eq!(
-        kind_of(serde_json::json!({"task": "feature-extraction"})),
-        ModelKind::Embedding
-    );
-    assert_eq!(
-        kind_of(serde_json::json!({"pipeline_tag": "text-generation"})),
-        ModelKind::Chat
-    );
-    assert_eq!(
-        kind_of(serde_json::json!({"id": "text-embedding-3-small"})),
-        ModelKind::Unknown
-    );
 }
 
 #[test]
@@ -768,70 +747,58 @@ fn probes_real_http_models_and_keeps_unknown_context_unknown() {
     assert_eq!(models[0].selection.model, "llama:latest");
     assert!(job.join().unwrap().starts_with("GET /api/tags "));
 }
+fn ollama_listing(model: &str, show: Option<&str>) -> ModelEntry {
+    let tags = serde_json::json!({"models":[{"name":model}]});
+    let mut routes = vec![("/api/tags", tags.to_string())];
+    if let Some(show) = show {
+        routes.push(("/api/show", show.into()));
+    }
+    let (status, mut models) = probe_models(&test_probe(routed(routes), "ollama"));
+    assert_eq!(status.state, "reachable", "{model}");
+    assert_eq!(models.len(), 1, "{model}");
+    models.pop().unwrap()
+}
+
 #[test]
 fn ollama_models_take_their_purpose_from_api_show_capabilities() {
-    let url = routed(vec![
-        (
-            "/api/tags",
-            r#"{"models":[{"name":"embeddinggemma:latest"}]}"#.into(),
-        ),
-        ("/api/show", r#"{"capabilities":["embedding"]}"#.into()),
-    ]);
-    let (status, models) = probe_models(&test_probe(url, "ollama"));
-    assert_eq!(status.state, "reachable");
-    assert!(models[0].is_embedding(), "{:?}", models[0].metadata.kind);
-    assert!(models[0].available);
-    let url = routed(vec![
-        ("/api/tags", r#"{"models":[{"name":"qwen3:4b"}]}"#.into()),
-        (
-            "/api/show",
-            r#"{"capabilities":["completion","embedding","tools","insert"],"model_info":{"qwen3.context_length":32768}}"#.into(),
-        ),
-    ]);
-    let (_, models) = probe_models(&test_probe(url, "ollama"));
-    assert_eq!(models[0].metadata.kind, ModelKind::Chat);
-    assert!(models[0].metadata.declared_operations.chat);
-    assert!(models[0].metadata.declared_operations.embedding);
-    assert_eq!(models[0].metadata.insert, Some(true));
-    assert_eq!(models[0].metadata.declared_context_window, Some(32768));
-    // The `/api/show` list is Ollama's own declaration: listed is supported, absent is not.
-    assert_eq!(
-        (
-            models[0].metadata.tools,
-            models[0].metadata.vision,
-            models[0].metadata.reasoning
-        ),
-        (Some(true), Some(false), Some(false))
+    let embed = ollama_listing(
+        "embeddinggemma:latest",
+        Some(r#"{"capabilities":["embedding"]}"#),
     );
-    let url = routed(vec![
-        ("/api/tags", r#"{"models":[{"name":"gemma3:4b"}]}"#.into()),
-        (
-            "/api/show",
-            r#"{"capabilities":["completion","vision","thinking"]}"#.into(),
+    assert!(embed.is_embedding(), "{:?}", embed.metadata.kind);
+    assert!(embed.available);
+
+    let qwen = ollama_listing(
+        "qwen3:4b",
+        Some(
+            r#"{"capabilities":["completion","embedding","tools","insert"],"model_info":{"qwen3.context_length":32768}}"#,
         ),
-    ]);
-    let (_, models) = probe_models(&test_probe(url, "ollama"));
-    assert_eq!(
-        (
-            models[0].metadata.tools,
-            models[0].metadata.vision,
-            models[0].metadata.reasoning
-        ),
-        (Some(false), Some(true), Some(true))
     );
-    // No /api/show (404): the model is still listed, with an unknown purpose.
-    let url = routed(vec![("/api/tags", r#"{"models":[{"name":"m"}]}"#.into())]);
-    let (_, models) = probe_models(&test_probe(url, "ollama"));
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].metadata.kind, ModelKind::Unknown);
-    assert_eq!(
-        (
-            models[0].metadata.tools,
-            models[0].metadata.vision,
-            models[0].metadata.reasoning
-        ),
-        (None, None, None)
+    assert_eq!(qwen.metadata.kind, ModelKind::Chat);
+    assert!(qwen.metadata.declared_operations.chat);
+    assert!(qwen.metadata.declared_operations.embedding);
+    assert_eq!(qwen.metadata.insert, Some(true));
+    assert_eq!(qwen.metadata.declared_context_window, Some(32768));
+    let gemma = ollama_listing(
+        "gemma3:4b",
+        Some(r#"{"capabilities":["completion","vision","thinking"]}"#),
     );
+    // Missing /api/show (404) leaves the model listed with unknown capabilities.
+    let missing = ollama_listing("m", None);
+    assert_eq!(missing.metadata.kind, ModelKind::Unknown);
+    for (entry, expected) in [
+        (qwen, (Some(true), Some(false), Some(false))),
+        (gemma, (Some(false), Some(true), Some(true))),
+        (missing, (None, None, None)),
+    ] {
+        let info = entry.metadata;
+        assert_eq!(
+            (info.tools, info.vision, info.reasoning),
+            expected,
+            "{}",
+            entry.selection.model
+        );
+    }
 }
 
 #[test]
@@ -841,20 +808,11 @@ fn ollama_legacy_show_uses_architecture_pooling_but_does_not_override_capabiliti
         (r#", "capabilities":["completion"]"#, ModelKind::Chat),
         (r#", "capabilities":[]"#, ModelKind::Unknown),
     ] {
-        let url = routed(vec![
-            (
-                "/api/tags",
-                r#"{"models":[{"name":"custom:latest"}]}"#.into(),
-            ),
-            (
-                "/api/show",
-                format!(
-                    r#"{{"model_info":{{"general.architecture":"bert","bert.pooling_type":1}}{extra}}}"#
-                ),
-            ),
-        ]);
-        let (_, models) = probe_models(&test_probe(url, "ollama"));
-        assert_eq!(models[0].metadata.kind, expected);
+        let show = format!(
+            r#"{{"model_info":{{"general.architecture":"bert","bert.pooling_type":1}}{extra}}}"#
+        );
+        let entry = ollama_listing("custom:latest", Some(&show));
+        assert_eq!(entry.metadata.kind, expected, "{show}");
     }
 }
 
@@ -1662,14 +1620,16 @@ fn hosted_catalog_capabilities_match_what_requests_assume() {
         (None, None, None)
     );
     // Gemini reports `thinking` as a top-level boolean.
-    assert_eq!(
-        metadata(&serde_json::json!({"name":"models/x","thinking":false})).reasoning,
-        Some(false)
-    );
-    assert_eq!(
-        metadata(&serde_json::json!({"name":"models/x","thinking":true})).reasoning,
-        Some(true)
-    );
+    for thinking in [false, true] {
+        let row = serde_json::json!({"name":"models/x", "thinking":thinking});
+        assert_eq!(metadata(&row).reasoning, Some(thinking));
+    }
+}
+
+fn save_legacy_catalog(path: &Path, key: &str, rows: &[ModelEntry]) -> Vec<u8> {
+    let bytes = serde_json::to_vec(&BTreeMap::from([(key, rows)])).unwrap();
+    write_private(path, &bytes).unwrap();
+    bytes
 }
 
 #[test]
@@ -1690,12 +1650,8 @@ fn old_claude_cache_recovers_context_without_network_or_rewriting_saved_metadata
             metadata: Default::default(),
         };
         let path = crate::config::paths::model_catalog_file(home.path());
-        let bytes = serde_json::to_vec(&BTreeMap::from([(
-            super::super::anthropic::BASE_URL,
-            vec![row.clone()],
-        )]))
-        .unwrap();
-        write_private(&path, &bytes).unwrap();
+        let key = super::super::anthropic::BASE_URL;
+        let bytes = save_legacy_catalog(&path, key, std::slice::from_ref(&row));
         assert_eq!(
             model_context_window(home.path(), &selection),
             Some(1_000_000),
@@ -1714,15 +1670,7 @@ fn old_claude_cache_recovers_context_without_network_or_rewriting_saved_metadata
             "{model}: preserve saved cache"
         );
         row.selection.context_window = Some(400_000);
-        write_private(
-            &path,
-            &serde_json::to_vec(&BTreeMap::from([(
-                super::super::anthropic::BASE_URL,
-                vec![row],
-            )]))
-            .unwrap(),
-        )
-        .unwrap();
+        save_legacy_catalog(&path, key, &[row]);
         assert_eq!(
             model_context_window(home.path(), &selection),
             Some(400_000),
@@ -1777,42 +1725,45 @@ fn old_gemini_cache_recovers_documented_image_output_without_rewriting_it() {
             ..Default::default()
         },
     };
-    let rows = vec![
-        row("gemini-3.1-flash-image", &base_url, None),
-        row(
+    let cases = [
+        (
+            "gemini-3.1-flash-image",
+            base_url.as_str(),
+            None,
+            Some(ImageGenerationApi::Gemini),
+        ),
+        (
             "gemini-3-pro-image",
-            &base_url,
+            base_url.as_str(),
+            Some(ImageGenerationApi::Disabled),
             Some(ImageGenerationApi::Disabled),
         ),
-        row("gemini-2.5-flash", &base_url, None),
-        row("gemini-3.1-flash-image", "https://proxy.example/v1", None),
+        ("gemini-2.5-flash", base_url.as_str(), None, None),
+        (
+            "gemini-3.1-flash-image",
+            "https://proxy.example/v1",
+            None,
+            None,
+        ),
     ];
+    let rows: Vec<_> = cases
+        .iter()
+        .map(|&(model, url, saved, _)| row(model, url, saved))
+        .collect();
     let path = crate::config::paths::model_catalog_file(home.path());
-    let bytes = serde_json::to_vec(&BTreeMap::from([("saved", rows.clone())])).unwrap();
-    write_private(&path, &bytes).unwrap();
+    let bytes = save_legacy_catalog(&path, "saved", &rows);
     let saved = cached(home.path());
-    let loaded: Vec<_> = saved.values().flatten().collect();
-    let image = |model: &str, url: &str| {
-        loaded
-            .iter()
+    for (model, url, _, expected) in cases {
+        let entry = saved
+            .values()
+            .flatten()
             .find(|e| e.selection.model == model && e.selection.base_url.as_deref() == Some(url))
-            .unwrap()
-            .metadata
-            .image_generation
-    };
-    assert_eq!(
-        image("gemini-3.1-flash-image", &base_url),
-        Some(ImageGenerationApi::Gemini)
-    );
-    assert_eq!(
-        image("gemini-3-pro-image", &base_url),
-        Some(ImageGenerationApi::Disabled)
-    );
-    assert_eq!(image("gemini-2.5-flash", &base_url), None);
-    assert_eq!(
-        image("gemini-3.1-flash-image", "https://proxy.example/v1"),
-        None
-    );
+            .unwrap_or_else(|| panic!("missing {model} at {url}"));
+        assert_eq!(
+            entry.metadata.image_generation, expected,
+            "{model} at {url}"
+        );
+    }
     assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 #[test]
@@ -2280,19 +2231,7 @@ fn llama_cpp_and_ollama_report_the_context_they_actually_serve() {
             r#"{"default_generation_settings":{"n_ctx":4096}}"#.into(),
         ),
     ]);
-    assert_eq!(loaded_context(&llama, "qwen", None, &[]), Some(4096));
     let ollama = routed(vec![("/api/ps", r#"{"models":[{"name":"qwen2.5:7b","model":"qwen2.5:7b","context_length":4096},{"name":"llama3:latest","model":"llama3:latest","context_length":8192}]}"#.into())]);
-    assert_eq!(loaded_context(&ollama, "qwen2.5:7b", None, &[]), Some(4096));
-    assert_eq!(
-        loaded_context(&ollama, "llama3", None, &[]),
-        Some(8192),
-        ":latest is Ollama's implicit tag"
-    );
-    assert_eq!(
-        loaded_context(&ollama, "mistral", None, &[]),
-        None,
-        "not loaded yet"
-    );
     let cold = routed(vec![
         ("/api/ps", r#"{"models":[]}"#.into()),
         (
@@ -2301,16 +2240,6 @@ fn llama_cpp_and_ollama_report_the_context_they_actually_serve() {
                 .into(),
         ),
     ]);
-    assert_eq!(
-        loaded_context(&cold, "qwen3:8b", None, &[]),
-        Some(40960),
-        "an unloaded Ollama model is bounded by its trained context"
-    );
-    assert_eq!(
-        loaded_context(&routed(vec![]), "anything", None, &[]),
-        None,
-        "a server with none of the native APIs"
-    );
     let osaurus = routed(vec![
         (
             "/v1/models",
@@ -2321,42 +2250,48 @@ fn llama_cpp_and_ollama_report_the_context_they_actually_serve() {
             r#"{"model_info":{"gemma4.context_length":262144}}"#.into(),
         ),
     ]);
-    assert_eq!(
-        loaded_context(&osaurus, "gemma", None, &[]),
-        Some(262144),
-        "an OpenAI-compatible server answering /api/show without /api/ps (Osaurus)"
-    );
+    let unknown = routed(vec![]);
+    for (server, model, expected) in [
+        (&llama, "qwen", Some(4096)),
+        (&ollama, "qwen2.5:7b", Some(4096)),
+        (&ollama, "llama3", Some(8192)), // :latest is implicit.
+        (&ollama, "mistral", None),
+        (&cold, "qwen3:8b", Some(40960)), // Trained limit when not loaded.
+        (&unknown, "anything", None),
+        (&osaurus, "gemma", Some(262144)), // /api/show without /api/ps.
+    ] {
+        assert_eq!(
+            loaded_context(server, model, None, &[]),
+            expected,
+            "{model}"
+        );
+    }
 }
 
 #[test]
 fn image_generation_metadata_is_independent_of_image_input() {
-    use crate::llm::profiles::ImageGenerationApi;
-    assert_eq!(
-        image_generation_api(&serde_json::json!({"input_modalities":["text","image"]})),
-        None
-    );
-    assert_eq!(
-        metadata(&serde_json::json!({"architecture":{"output_modalities":["text","image"]}}))
-            .image_generation,
-        Some(ImageGenerationApi::ChatCompletions)
-    );
-    assert_eq!(
-        image_generation_api(&serde_json::json!({"output_modalities":["text"]})),
-        Some(ImageGenerationApi::Disabled)
-    );
-    assert_eq!(
-        image_generation_api(
-            &serde_json::json!({"experimental_supported_tools":["image_generation"],"output_modalities":["text"]})
+    use crate::llm::profiles::ImageGenerationApi::{ChatCompletions, Disabled, Responses};
+    use serde_json::json;
+    for (row, expected) in [
+        (json!({"input_modalities":["text","image"]}), None),
+        (
+            json!({"architecture":{"output_modalities":["text","image"]}}),
+            Some(ChatCompletions),
         ),
-        Some(ImageGenerationApi::Responses)
-    );
-    // OpenRouter's auto router lists its pool's union of output modalities but has no image endpoint.
-    assert_eq!(
-        image_generation_api(&serde_json::json!({"architecture":{
-            "tokenizer":"Router","output_modalities":["text","image"]
-        }})),
-        None
-    );
+        (json!({"output_modalities":["text"]}), Some(Disabled)),
+        (
+            json!({"experimental_supported_tools":["image_generation"],"output_modalities":["text"]}),
+            Some(Responses),
+        ),
+        // OpenRouter advertises its pool's union but has no image endpoint.
+        (
+            json!({"architecture":{"tokenizer":"Router","output_modalities":["text","image"]}}),
+            None,
+        ),
+    ] {
+        assert_eq!(image_generation_api(&row), expected, "{row}");
+        assert_eq!(metadata(&row).image_generation, expected, "{row}");
+    }
 }
 
 #[test]
@@ -2488,43 +2423,42 @@ fn image_checkpoints_are_available_when_dial_can_run_them() {
 /// no image output, and the row's own value (including `Disabled`) always wins.
 #[test]
 fn direct_image_providers_are_annotated_by_exact_documented_ids() {
-    use crate::llm::profiles::ImageGenerationApi;
-    let openai = test_probe("https://api.openai.com/v1".into(), "openai");
-    let entries = parse_models(
-        &serde_json::json!({"data":[
-            {"id":"gpt-image-1"},
-            {"id":"gpt-image-2.5-flare"},
-            {"id":"gpt-4o"},
-            {"id":"gpt-image-1-custom"},
-            {"id":"gpt-image-2.6-sunburst"}
-        ]}),
-        &openai,
-    )
-    .unwrap();
-    let api = |i: usize| entries[i].metadata.image_generation;
-    assert_eq!(api(0), Some(ImageGenerationApi::Images));
-    assert_eq!(api(4), Some(ImageGenerationApi::Images));
-    assert_eq!(api(1), Some(ImageGenerationApi::Images));
-    assert_eq!(api(2), None);
-    assert_eq!(api(3), None);
-    assert_eq!(entries[0].metadata.kind, ModelKind::Image);
-    assert!(!entries[0].supports_chat());
-    assert!(entries[0].supports_images());
-
-    let xai = test_probe("https://api.x.ai/v1".into(), "xai");
-    let entries = parse_models(
-        &serde_json::json!({"data":[{"id":"grok-imagine-image-2.0"},{"id":"grok-4"}]}),
-        &xai,
-    )
-    .unwrap();
-    assert_eq!(
-        entries[0].metadata.image_generation,
-        Some(ImageGenerationApi::Images)
-    );
-    assert_eq!(entries[1].metadata.image_generation, None);
-    assert_eq!(entries[0].metadata.kind, ModelKind::Image);
-    assert!(!entries[0].supports_chat());
-    assert!(entries[0].supports_images());
+    use crate::llm::profiles::ImageGenerationApi::{Gemini, Images};
+    for (provider, url, cases) in [
+        (
+            "openai",
+            "https://api.openai.com/v1",
+            &[
+                ("gpt-image-1", Some(Images)),
+                ("gpt-image-2.5-flare", Some(Images)),
+                ("gpt-4o", None),
+                ("gpt-image-1-custom", None),
+                ("gpt-image-2.6-sunburst", Some(Images)),
+            ][..],
+        ),
+        (
+            "xai",
+            "https://api.x.ai/v1",
+            &[("grok-imagine-image-2.0", Some(Images)), ("grok-4", None)][..],
+        ),
+    ] {
+        let probe = test_probe(url.into(), provider);
+        let data: Vec<_> = cases
+            .iter()
+            .map(|(id, _)| serde_json::json!({"id":id}))
+            .collect();
+        let entries = parse_models(&serde_json::json!({"data": data}), &probe).unwrap();
+        assert_eq!(entries.len(), cases.len(), "{provider}");
+        for (entry, &(id, expected)) in entries.iter().zip(cases) {
+            assert_eq!(entry.selection.model, id);
+            assert_eq!(entry.metadata.image_generation, expected, "{id}");
+            if expected.is_some() {
+                assert_eq!(entry.metadata.kind, ModelKind::Image, "{id}");
+                assert!(!entry.supports_chat(), "{id}");
+                assert!(entry.supports_images(), "{id}");
+            }
+        }
+    }
 
     // Gemini lists purpose only through generation methods; the native image transport is exact.
     let gemini = test_probe(
@@ -2545,7 +2479,7 @@ fn direct_image_providers_are_annotated_by_exact_documented_ids() {
     for entry in &entries[..3] {
         assert_eq!(
             entry.metadata.image_generation,
-            Some(ImageGenerationApi::Gemini),
+            Some(Gemini),
             "{}",
             entry.selection.model
         );
@@ -2669,20 +2603,19 @@ fn supports_images_lets_explicit_disabled_veto_image_kind() {
         &openai,
     )
     .unwrap();
+    use ImageGenerationApi::{Disabled, Images};
+    assert_eq!(entries.len(), 4);
+    for (entry, (api, images)) in entries.iter().zip([
+        (Some(Disabled), false),
+        (Some(Images), true),
+        (None, true),
+        (None, false),
+    ]) {
+        let id = &entry.selection.model;
+        assert_eq!(entry.metadata.image_generation, api, "{id}");
+        assert_eq!(entry.supports_images(), images, "{id}");
+    }
     assert_eq!(entries[0].metadata.kind, ModelKind::Image);
-    assert_eq!(
-        entries[0].metadata.image_generation,
-        Some(ImageGenerationApi::Disabled)
-    );
-    assert!(!entries[0].supports_images());
-    assert_eq!(
-        entries[1].metadata.image_generation,
-        Some(ImageGenerationApi::Images)
-    );
-    assert!(entries[1].supports_images());
-    assert_eq!(entries[2].metadata.image_generation, None);
-    assert!(entries[2].supports_images());
-    assert!(!entries[3].supports_images());
     assert!(entries[3].supports_chat());
 }
 
@@ -2931,12 +2864,17 @@ fn anthropic_records_carry_documented_request_facts() {
 
 #[test]
 fn local_server_probe_reports_only_listening_endpoints() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let url = format!("http://127.0.0.1:{port}/v1");
-    assert!(accepts_connections(&url, Duration::from_millis(500)));
-    drop(listener);
+    use socket2::{Domain, Socket, Type};
+
+    // Keep the port reserved across both probes so another test cannot inherit it.
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    socket.bind(&address.into()).unwrap();
+    let address = socket.local_addr().unwrap().as_socket().unwrap();
+    let url = format!("http://{address}/v1");
     assert!(!accepts_connections(&url, Duration::from_millis(200)));
+    socket.listen(1).unwrap();
+    assert!(accepts_connections(&url, Duration::from_millis(500)));
     assert!(!accepts_connections(
         "not a url",
         Duration::from_millis(200)
@@ -3083,25 +3021,22 @@ fn unbundled_claude_models_take_thinking_controls_from_the_live_listing() {
 
 #[test]
 fn model_card_front_matter_declares_a_purpose_exactly() {
-    let card = "---\nlibrary_name: transformers\npipeline_tag: feature-extraction\n---\n# Model\n";
-    assert_eq!(model_card_kind_in(card), ModelKind::Embedding);
-    assert_eq!(
-        model_card_kind_in("---\npipeline_tag: \"text-generation\"\n---\n"),
-        ModelKind::Chat
-    );
-    // Only front matter counts, and unfamiliar tags stay unknown.
-    assert_eq!(
-        model_card_kind_in("# Model\npipeline_tag: feature-extraction\n"),
-        ModelKind::Unknown
-    );
-    assert_eq!(
-        model_card_kind_in("---\ntitle: x\n---\npipeline_tag: feature-extraction\n"),
-        ModelKind::Unknown
-    );
-    assert_eq!(
-        model_card_kind_in("---\npipeline_tag: magic\n---\n"),
-        ModelKind::Unknown
-    );
+    use ModelKind::{Chat, Embedding, Unknown};
+    for (card, expected) in [
+        (
+            "---\nlibrary_name: transformers\npipeline_tag: feature-extraction\n---\n# Model\n",
+            Embedding,
+        ),
+        ("---\npipeline_tag: \"text-generation\"\n---\n", Chat),
+        ("# Model\npipeline_tag: feature-extraction\n", Unknown),
+        (
+            "---\ntitle: x\n---\npipeline_tag: feature-extraction\n",
+            Unknown,
+        ),
+        ("---\npipeline_tag: magic\n---\n", Unknown),
+    ] {
+        assert_eq!(model_card_kind_in(card), expected, "{card:?}");
+    }
 }
 
 #[test]
@@ -3122,26 +3057,27 @@ fn reset_provider_credentials_remove_canonical_and_custom_keys_only() {
     );
 }
 
+fn disabled_providers(extra: &[&str]) -> BTreeMap<String, ProviderSpec> {
+    let disabled = ProviderSpec {
+        enabled: false,
+        ..Default::default()
+    };
+    LOCAL_SERVERS
+        .iter()
+        .map(|&(id, ..)| id)
+        .chain(KNOWN.iter().map(|row| row.0))
+        .chain(["chatgpt", "apple"])
+        .chain(extra.iter().copied())
+        .map(|id| (id.to_owned(), disabled.clone()))
+        .collect()
+}
+
 #[test]
 fn reset_provider_stays_unconfigured_despite_saved_selections() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
-    let configured: BTreeMap<_, _> = LOCAL_SERVERS
-        .iter()
-        .map(|&(id, ..)| id)
-        .chain(KNOWN.iter().map(|row| row.0))
-        .chain(["chatgpt", "mlx", "apple"])
-        .map(|id| {
-            (
-                id.to_owned(),
-                ProviderSpec {
-                    enabled: false,
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
+    let configured = disabled_providers(&["mlx"]);
     let selections: Vec<_> = ["docker-model-runner", "mlx-serve"]
         .into_iter()
         .map(|id| ModelSelection {
@@ -3181,21 +3117,7 @@ fn served_mlx_serve_image_model_is_selectable_for_the_image_role() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
-    let mut configured: BTreeMap<_, _> = LOCAL_SERVERS
-        .iter()
-        .map(|&(id, ..)| id)
-        .chain(KNOWN.iter().map(|row| row.0))
-        .chain(["chatgpt", "apple"])
-        .map(|id| {
-            (
-                id.to_owned(),
-                ProviderSpec {
-                    enabled: false,
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
+    let mut configured = disabled_providers(&[]);
     configured.insert(
         "mlx-serve".into(),
         ProviderSpec {

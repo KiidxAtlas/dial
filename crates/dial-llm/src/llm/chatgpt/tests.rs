@@ -2,6 +2,7 @@ use super::*;
 use crate::llm::{catalog::model_context_window, model_config::ModelSelection};
 use ring::signature::KeyPair;
 use serde_json::json;
+use std::io::Write;
 
 #[test]
 fn reset_provider_forgets_chatgpt_account_registrations_tokens_and_model_lists() {

@@ -1,0 +1,455 @@
+use super::*;
+
+#[test]
+fn diagnostic_controls_match_native_wire_and_never_include_prompt_or_tools() {
+    let model = "claude-sonnet-4-6";
+    let mut profile = llm::profiles::ModelProfile::minimal("anthropic", model);
+    profile.capabilities.reasoning = llm::profiles::ReasoningApi::AnthropicBudget;
+    profile.capabilities.reasoning_efforts = vec![llm::profiles::ReasoningEffort::Low];
+    profile.thinking = Some(false);
+    profile.reasoning_effort = Some(llm::profiles::ReasoningEffort::Low);
+    let req = request();
+    let body = anthropic_request_body(model, &req, false, Some(&profile)).unwrap();
+    let controls = anthropic_request_controls(model, &req, Some(&profile)).unwrap();
+    assert_eq!(
+        controls["thinking"],
+        body.get("thinking")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    );
+    assert_eq!(controls["output_config"], json!({"effort":"low"}));
+    assert_eq!(controls["max_tokens"], body["max_tokens"]);
+    assert!(controls.get("messages").is_none());
+    assert!(controls.get("tools").is_none());
+    assert!(controls.get("system").is_none());
+}
+
+#[test]
+fn hosted_fable_gateway_drops_even_pinned_sampling_on_a_bounded_call() {
+    let server = fake::serve(vec![ok("done")]);
+    let model = "anthropic/claude-fable-5.1";
+    let mut profile = llm::profiles::ModelProfile::minimal("openrouter", model);
+    profile.capabilities.top_p = true;
+    profile.temperature = Some(0.7);
+    profile.top_p = Some(0.9);
+    let mut remote = backend(ProviderKind::Endpoint {
+        base_url: server.url.clone(),
+        model: model.to_owned(),
+        api_key: None,
+    })
+    .with_profile(profile);
+    remote.chat(None, &request(), 5, None).unwrap();
+    let body = fake::body(&server.requests()[0]);
+    assert!(
+        body.get("temperature").is_none() && body.get("top_p").is_none(),
+        "{body}"
+    );
+    assert_eq!(body["max_tokens"], 16);
+}
+
+#[test]
+fn request_profile_is_one_shot_and_error_restores_baseline() {
+    use llm::profiles::*;
+    let baseline = ModelProfile {
+        provider: "endpoint".into(),
+        model: "test".into(),
+        capabilities: ModelCapabilities {
+            temperature: true,
+            top_p: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut adaptive = baseline.clone();
+    adaptive.temperature = Some(0.1);
+    adaptive.top_p = Some(0.9);
+    let server = fake::serve(vec![
+        fake::json(400, &json!({"error":"invalid request"})),
+        ok("second"),
+    ]);
+    let mut remote = backend(endpoint(&server.url)).with_profile(baseline);
+    remote.next_request_profile(Some(adaptive));
+    let req = request();
+    assert!(remote.chat(None, &req, 5, None).is_err());
+    remote.chat(None, &req, 5, None).unwrap();
+    let sent = server.requests();
+    assert_eq!(fake::body(&sent[0])["temperature"], 0.1);
+    assert_eq!(fake::body(&sent[0])["top_p"], 0.9);
+    assert_eq!(fake::body(&sent[1])["temperature"], req.temperature);
+    assert!(fake::body(&sent[1]).get("top_p").is_none());
+    assert!(remote.model_profile().unwrap().temperature.is_none());
+}
+
+#[test]
+fn request_controls_rearm_only_one_shot_settings() {
+    let mut remote = backend(endpoint("http://127.0.0.1:9"));
+    let profile = llm::profiles::ModelProfile {
+        temperature: Some(0.17),
+        ..Default::default()
+    };
+    let hints = llm::local_hints::LocalHints {
+        thinking: Some(false),
+        cache_slot: Some(3),
+        ..Default::default()
+    };
+    remote.next_request_profile(Some(profile));
+    remote.next_local_hints(hints.clone());
+    let controls = remote.request_controls();
+    // Dispatch consumes these; failed attempts must be explicitly re-armed by their caller.
+    assert_eq!(remote.next_profile.take().unwrap().temperature, Some(0.17));
+    assert_eq!(remote.next_local_hints.take(), Some(hints.clone()));
+    remote.restore_request_controls(&controls);
+    assert_eq!(remote.next_profile.take().unwrap().temperature, Some(0.17));
+    assert_eq!(remote.next_local_hints.take(), Some(hints));
+    assert!(remote.model_profile().is_none());
+    let empty = remote.request_controls();
+    remote.next_local_hints(llm::local_hints::LocalHints {
+        thinking: Some(true),
+        ..Default::default()
+    });
+    remote.restore_request_controls(&empty);
+    assert!(remote.next_local_hints.is_none());
+}
+
+#[test]
+fn explicit_openai_reasoning_profile_and_cached_usage_reach_wire_and_reply() {
+    use llm::profiles::*;
+    let profile = ModelProfile {
+        provider: "endpoint".into(),
+        model: "gpt-x".into(),
+        capabilities: ModelCapabilities {
+            reasoning: ReasoningApi::OpenaiEffort,
+            reasoning_efforts: vec![ReasoningEffort::High],
+            output_limit: OutputLimit::MaxCompletionTokens,
+            ..Default::default()
+        },
+        reasoning_effort: Some(ReasoningEffort::High),
+        max_tokens: Some(4096),
+        ..Default::default()
+    };
+    let body = format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{"reasoning_content":"reason"},"finish_reason":null}]}),
+        json!({"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}),
+        json!({"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":80},"completion_tokens_details":{"reasoning_tokens":17}}})
+    );
+    let server = fake::serve(vec![Script::Sse(body)]);
+    let mut remote = backend(endpoint(&server.url)).with_profile(profile);
+    let mut req = request();
+    req.max_tokens = 4096;
+    let reply = remote.chat(None, &req, 5, Some(&mut |_| true)).unwrap();
+    assert_eq!(reply.reasoning, "reason");
+    assert_eq!(reply.reasoning_tokens, Some(17));
+    assert_eq!(reply.cached_prompt_tokens, Some(80));
+    let wire = fake::body(&server.requests()[0]);
+    assert_eq!(wire["reasoning_effort"], "high");
+    assert_eq!(wire["max_completion_tokens"], 4096);
+    assert!(wire.get("temperature").is_none() && wire.get("max_tokens").is_none());
+}
+
+#[test]
+fn native_anthropic_explicit_thinking_effort_and_cache_prefix_are_consumed() {
+    use llm::profiles::*;
+    let profile = ModelProfile {
+        provider: "anthropic".into(),
+        model: "claude-test".into(),
+        capabilities: ModelCapabilities {
+            reasoning: ReasoningApi::AnthropicBudget,
+            reasoning_efforts: vec![ReasoningEffort::High],
+            prompt_cache: true,
+            ..Default::default()
+        },
+        thinking: Some(true),
+        thinking_budget: Some(1024),
+        reasoning_effort: Some(ReasoningEffort::High),
+        max_tokens: Some(2048),
+        prompt_cache: Some(true),
+        ..Default::default()
+    };
+    let server = fake::serve(vec![fake::json(
+        200,
+        &json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}),
+    )]);
+    let mut remote = backend(anthropic_endpoint(&server.url)).with_profile(profile);
+    let mut req = request();
+    req.messages
+        .insert(0, json!({"role":"system","content":"stable prefix"}));
+    req.max_tokens = 2048;
+    remote.chat(None, &req, 5, None).unwrap();
+    let wire = fake::body(&server.requests()[0]);
+    assert_eq!(
+        wire["thinking"],
+        json!({"type":"enabled","budget_tokens":1024})
+    );
+    assert_eq!(wire["output_config"]["effort"], "high");
+    assert_eq!(wire["system"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(wire["max_tokens"], 2048);
+    assert!(wire.get("temperature").is_none());
+}
+
+#[test]
+fn profiled_provider_honors_increased_output_budget_on_next_request() {
+    use llm::profiles::*;
+    for anthropic in [false, true] {
+        let response = |length: bool| {
+            if anthropic {
+                fake::json(
+                    200,
+                    &json!({"content":[{"type":"text","text":"done"}],"stop_reason":if length { "max_tokens" } else { "end_turn" }}),
+                )
+            } else {
+                fake::json(
+                    200,
+                    &json!({"choices":[{"finish_reason":if length { "length" } else { "stop" },"message":{"content":"done"}}]}),
+                )
+            }
+        };
+        let server = fake::serve(vec![response(true), response(false)]);
+        let profile = ModelProfile {
+            provider: if anthropic { "anthropic" } else { "endpoint" }.into(),
+            model: if anthropic { "claude-test" } else { "gpt-x" }.into(),
+            max_tokens: Some(16),
+            capabilities: ModelCapabilities {
+                output_limit: if anthropic {
+                    OutputLimit::MaxTokens
+                } else {
+                    OutputLimit::MaxCompletionTokens
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut remote = backend(if anthropic {
+            anthropic_endpoint(&server.url)
+        } else {
+            endpoint(&server.url)
+        })
+        .with_profile(profile);
+        let mut req = request();
+        req.max_tokens = 16;
+        assert_eq!(
+            remote.chat(None, &req, 5, None).unwrap().finish_reason,
+            "length"
+        );
+        req.max_tokens = 64;
+        remote.chat(None, &req, 5, None).unwrap();
+        let sent = server.requests();
+        let field = if anthropic {
+            "max_tokens"
+        } else {
+            "max_completion_tokens"
+        };
+        assert_eq!(fake::body(&sent[0])[field], 16);
+        assert_eq!(fake::body(&sent[1])[field], 64);
+    }
+}
+
+fn effort_profile() -> llm::profiles::ModelProfile {
+    llm::profiles::ModelProfile {
+        provider: "endpoint".into(),
+        model: "gpt-x".into(),
+        reasoning_effort: Some(llm::profiles::ReasoningEffort::High),
+        capabilities: llm::profiles::ModelCapabilities {
+            reasoning: llm::profiles::ReasoningApi::OpenaiEffort,
+            reasoning_efforts: vec![llm::profiles::ReasoningEffort::High],
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_400_rejecting_reasoning_effort_retries_once_without_it_and_is_remembered() {
+    let rejection = fake::json(
+        400,
+        &json!({"error": {"message": "Unsupported parameter: 'reasoning_effort' is not supported with this model."}}),
+    );
+    let server = fake::serve(vec![rejection, ok("one"), ok("two")]);
+    let mut remote =
+        backend(endpoint(&format!("{}/v1", server.url))).with_profile(effort_profile());
+    let (reply, notices) = notices_of(&mut remote);
+    assert_eq!(reply.unwrap().text, "one");
+    assert!(
+        notices.iter().any(|n| n.contains("reasoning parameter")),
+        "{notices:?}"
+    );
+    // A fresh backend for the same endpoint and model omits the parameter up front.
+    let mut again = backend(endpoint(&format!("{}/v1", server.url))).with_profile(effort_profile());
+    assert_eq!(again.chat(None, &request(), 5, None).unwrap().text, "two");
+    let bodies: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|raw| fake::body(raw))
+        .collect();
+    assert_eq!(bodies[0]["reasoning_effort"], "high");
+    assert!(bodies[1].get("reasoning_effort").is_none(), "{}", bodies[1]);
+    assert!(bodies[2].get("reasoning_effort").is_none(), "{}", bodies[2]);
+}
+
+#[test]
+fn unrelated_400s_and_requests_without_reasoning_are_not_retried() {
+    let other = fake::json(
+        400,
+        &json!({"error": {"message": "Unsupported parameter: 'seed'"}}),
+    );
+    let server = fake::serve(vec![other]);
+    let mut remote =
+        backend(endpoint(&format!("{}/v1", server.url))).with_profile(effort_profile());
+    assert!(remote.chat(None, &request(), 5, None).is_err());
+    assert_eq!(server.requests().len(), 1);
+    let rejection = fake::json(
+        400,
+        &json!({"error": {"message": "unsupported parameter reasoning_effort"}}),
+    );
+    let server = fake::serve(vec![rejection]);
+    let mut remote = backend(endpoint(&format!("{}/v1", server.url)));
+    assert!(remote.chat(None, &request(), 5, None).is_err());
+    assert_eq!(server.requests().len(), 1);
+}
+
+fn thinking_off(model: &str) -> llm::profiles::ModelProfile {
+    // The request-only profile `--thinking off` installs for an unprofiled Anthropic model.
+    let mut profile = llm::profiles::ModelProfile::minimal("anthropic", model);
+    profile.thinking = Some(false);
+    profile.capabilities.reasoning = llm::profiles::ReasoningApi::AnthropicBudget;
+    profile
+}
+
+#[test]
+fn thinking_off_follows_each_models_documented_control_and_drops_removed_sampling() {
+    let body = |model: &str, effort: Option<llm::profiles::ReasoningEffort>| {
+        let mut profile = thinking_off(model);
+        if let Some(effort) = effort {
+            profile.capabilities.reasoning_efforts = vec![effort];
+            profile.reasoning_effort = Some(effort);
+        }
+        anthropic_request_body(model, &request(), false, Some(&profile)).unwrap()
+    };
+    use llm::profiles::ReasoningEffort::{Max, Xhigh};
+    // Thinking cannot be disabled: omit it and lower the effort.
+    let opus = body("claude-opus-5-5", None);
+    assert!(opus.get("thinking").is_none(), "{opus}");
+    assert_eq!(opus["output_config"]["effort"], "low");
+    assert!(opus.get("temperature").is_none(), "{opus}");
+    let fable = body("claude-fable-5-1", Some(Max));
+    assert!(fable.get("thinking").is_none());
+    assert_eq!(
+        fable["output_config"]["effort"], "max",
+        "an explicit effort is kept"
+    );
+    // Disabled is refused; between_tools turns thinking off at effort high or below.
+    let sonnet = body("claude-sonnet-5-5", Some(Xhigh));
+    assert_eq!(sonnet["thinking"], json!({"type":"between_tools"}));
+    assert_eq!(sonnet["output_config"]["effort"], "high");
+    // Disabled is accepted only at effort high or below.
+    let opus5 = body("claude-opus-5", Some(Max));
+    assert_eq!(opus5["thinking"], json!({"type":"disabled"}));
+    assert_eq!(opus5["output_config"]["effort"], "high");
+    // Disabled is accepted, but sampling parameters were removed.
+    let opus48 = body("claude-opus-4-8", None);
+    assert_eq!(opus48["thinking"], json!({"type":"disabled"}));
+    assert!(opus48.get("temperature").is_none());
+    // A model whose record documents neither rule keeps today's request.
+    let haiku = body("claude-haiku-4-5", None);
+    assert_eq!(haiku["thinking"], json!({"type":"disabled"}));
+    assert_eq!(haiku["temperature"], 0.0);
+    let unknown = body("claude-test", None);
+    assert_eq!(unknown["thinking"], json!({"type":"disabled"}));
+    assert_eq!(unknown["temperature"], 0.0);
+}
+
+#[test]
+fn explicit_sampling_is_never_sent_where_the_record_says_it_was_removed() {
+    let mut profile = llm::profiles::ModelProfile::minimal("anthropic", "claude-sonnet-5-5");
+    profile.capabilities.top_p = true;
+    profile.temperature = Some(0.3);
+    profile.top_p = Some(0.9);
+    let body =
+        anthropic_request_body("claude-sonnet-5-5", &request(), false, Some(&profile)).unwrap();
+    assert!(
+        body.get("temperature").is_none() && body.get("top_p").is_none(),
+        "{body}"
+    );
+}
+
+#[test]
+fn thinking_summaries_are_requested_only_where_the_record_omits_thinking_text() {
+    for model in ["claude-opus-5-5", "claude-fable-5-2"] {
+        let mut body = anthropic_request_body(model, &request(), false, None).unwrap();
+        request_thinking_summaries(model, &mut body);
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"adaptive","display":"summarized"}),
+            "{model}"
+        );
+    }
+    // Opus 4.6 already summarizes by default; unknown models are left alone.
+    for model in ["claude-opus-4-6", "claude-test"] {
+        let mut body = anthropic_request_body(model, &request(), false, None).unwrap();
+        let before = body.clone();
+        request_thinking_summaries(model, &mut body);
+        assert_eq!(body, before, "{model}");
+    }
+    // between_tools takes no other field.
+    let mut off = anthropic_request_body(
+        "claude-sonnet-5-5",
+        &request(),
+        false,
+        Some(&thinking_off("claude-sonnet-5-5")),
+    )
+    .unwrap();
+    request_thinking_summaries("claude-sonnet-5-5", &mut off);
+    assert_eq!(off["thinking"], json!({"type":"between_tools"}));
+}
+
+#[test]
+fn lower_next_request_effort_drops_one_request_without_mutating_profile() {
+    use llm::profiles::{ModelCapabilities, ModelProfile, ReasoningApi, ReasoningEffort};
+    let mut profile = ModelProfile::minimal("openai", "gpt-5");
+    profile.capabilities = ModelCapabilities {
+        reasoning: ReasoningApi::OpenaiResponses,
+        reasoning_efforts: vec![
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ],
+        ..Default::default()
+    };
+    profile.reasoning_effort = Some(ReasoningEffort::High);
+    let mut remote = backend(anthropic_endpoint("http://127.0.0.1:1/v1"));
+    remote.profile = Some(profile);
+
+    assert!(remote.lower_next_request_effort());
+    assert_eq!(
+        remote
+            .next_profile
+            .as_ref()
+            .and_then(|p| p.reasoning_effort),
+        Some(ReasoningEffort::Minimal)
+    );
+    // Persistent profile remains untouched for subsequent steps.
+    assert_eq!(
+        remote.profile.as_ref().and_then(|p| p.reasoning_effort),
+        Some(ReasoningEffort::High)
+    );
+
+    // Anthropic budget mode clamps thinking_budget to 1024.
+    let mut claude = ModelProfile::minimal("anthropic", "claude-sonnet-4-5");
+    claude.capabilities = ModelCapabilities {
+        reasoning: ReasoningApi::AnthropicBudget,
+        ..Default::default()
+    };
+    claude.thinking_budget = Some(16_000);
+    remote.next_profile = None;
+    remote.profile = Some(claude);
+    assert!(remote.lower_next_request_effort());
+    assert_eq!(
+        remote.next_profile.as_ref().and_then(|p| p.thinking_budget),
+        Some(1_024)
+    );
+    assert_eq!(
+        remote.profile.as_ref().and_then(|p| p.thinking_budget),
+        Some(16_000)
+    );
+}

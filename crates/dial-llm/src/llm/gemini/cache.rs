@@ -4,7 +4,6 @@ use super::super::{self as llm, Endpoint, Interrupted, profiles::GeminiCache};
 use anyhow::{Context, Result, ensure};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     sync::{
         Arc, LazyLock,
@@ -134,17 +133,14 @@ pub(super) fn prepare(
     if bytes.len() > config.max_prefix_bytes {
         return Ok(None);
     }
-    let key = format!(
-        "{:x}",
-        Sha256::digest(
-            [
-                scope.as_bytes(),
-                &bytes,
-                &config.ttl_secs.to_le_bytes(),
-                &config.min_tokens.to_le_bytes()
-            ]
-            .concat()
-        )
+    let key = dial_core::sha256_hex(
+        [
+            scope.as_bytes(),
+            &bytes,
+            &config.ttl_secs.to_le_bytes(),
+            &config.min_tokens.to_le_bytes(),
+        ]
+        .concat(),
     );
     let now = Instant::now();
     {
@@ -300,12 +296,8 @@ fn post(
             Some(Arc::clone(interrupt)),
             &headers(endpoint),
         )?;
-        let status = response.status().as_u16();
-        let delay = llm::retry::server_delay(response.headers());
+        llm::check_http_status(&mut response, endpoint.auth, None)?;
         let bytes = llm::read_bounded(response.body_mut().as_reader(), llm::ERROR_EXCERPT_BYTES)?;
-        if !(200..300).contains(&status) {
-            return Err(llm::http_error(status, &bytes, endpoint.auth, delay));
-        }
         ensure!(
             !bytes.truncated,
             "Gemini cache response exceeded size limit"

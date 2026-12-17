@@ -7,7 +7,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -154,7 +153,7 @@ pub fn attachment(root: &Path, path: &Path) -> Result<Value> {
         "kind": kind.as_str(),
         "mime": mime,
         "bytes": bytes.len(),
-        "sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "sha256": dial_core::sha256_hex(&bytes),
     });
     if let Some(seconds) = mp4_seconds(&bytes) {
         reference["seconds"] = json!(seconds);
@@ -205,7 +204,7 @@ pub fn verified_bytes(reference: &Value) -> Result<Vec<u8>> {
         .context("media reference has no path")?;
     let bytes = read_inside(Path::new(root), Path::new(path))?;
     ensure!(
-        reference["sha256"].as_str() == Some(format!("{:x}", Sha256::digest(&bytes)).as_str()),
+        reference["sha256"].as_str() == Some(dial_core::sha256_hex(&bytes).as_str()),
         "file changed since it was attached; attach it again"
     );
     Ok(bytes)
@@ -230,6 +229,11 @@ pub fn part(reference: &Value) -> Result<Value> {
     })
 }
 
+/// Split the wire representation without imposing a provider's MIME or size policy.
+pub(super) fn base64_data_url(url: &str) -> Option<(&str, &str)> {
+    url.strip_prefix("data:")?.split_once(";base64,")
+}
+
 /// Split a part from [`part`] into its MIME type and base64 data, for wires that send inline blobs.
 pub fn inline_data(block: &Value) -> Result<(String, &str)> {
     match block["type"].as_str() {
@@ -247,10 +251,8 @@ pub fn inline_data(block: &Value) -> Result<(String, &str)> {
             let url = block["video_url"]["url"]
                 .as_str()
                 .context("video part has no URL")?;
-            let (mime, data) = url
-                .strip_prefix("data:")
-                .and_then(|url| url.split_once(";base64,"))
-                .context("only inline base64 video can be sent")?;
+            let (mime, data) =
+                base64_data_url(url).context("only inline base64 video can be sent")?;
             Ok((mime.to_owned(), data))
         }
         _ => bail!("not an audio or video part"),

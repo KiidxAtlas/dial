@@ -1,19 +1,21 @@
 use super::*;
 use crate::llm::fake;
+use std::io::Write;
 
 #[test]
 fn authorization_url_uses_pkce_scopes_and_state() {
     let url = authorization_url(
         "http://localhost:54545/callback",
         "state-123",
-        "verifier-123",
+        "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
     );
     assert!(url.starts_with(AUTHORIZE_URL));
     assert!(url.contains("response_type=code"));
     assert!(url.contains("code=true"));
     assert!(url.contains("state=state-123"));
     assert!(url.contains("code_challenge_method=S256"));
-    assert!(url.contains(&format!("code_challenge={}", challenge("verifier-123"))));
+    // RFC 7636 Appendix B.
+    assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
     assert!(url.contains("user%3Ainference"));
 }
 

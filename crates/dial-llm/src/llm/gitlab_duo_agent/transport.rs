@@ -205,17 +205,11 @@ fn id_text(value: Option<&Value>) -> Option<String> {
 
 /// Read a JSON body or surface the bounded HTTP error.
 fn read_json(mut response: ureq::http::Response<ureq::Body>, token: &str) -> Result<Value> {
-    let status = response.status().as_u16();
-    let delay = crate::llm::retry::server_delay(response.headers());
-    let limit = if (200..300).contains(&status) {
-        crate::llm::MAX_RESPONSE_BYTES
-    } else {
-        crate::llm::ERROR_EXCERPT_BYTES
-    };
-    let bytes = crate::llm::read_bounded(response.body_mut().as_reader(), limit)?;
-    if !(200..300).contains(&status) {
-        return Err(crate::llm::http_error(status, &bytes, Some(token), delay));
-    }
+    crate::llm::check_http_status(&mut response, Some(token), None)?;
+    let bytes = crate::llm::read_bounded(
+        response.body_mut().as_reader(),
+        crate::llm::MAX_RESPONSE_BYTES,
+    )?;
     ensure!(
         !bytes.truncated,
         "GitLab Duo Agent REST response exceeded the configured limit"

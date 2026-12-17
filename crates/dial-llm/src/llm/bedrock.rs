@@ -21,18 +21,6 @@ const MAX_HEADERS: usize = 128 * 1024;
 const MAX_STREAM: usize = 64 * 1024 * 1024;
 const MAX_BLOCKS: u64 = 4096;
 
-fn encode(value: &str) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            write!(out, "%{byte:02X}").expect("string write");
-        }
-    }
-    out
-}
 fn endpoint(route: &Route<'_>) -> Result<(String, String)> {
     super::provider::endpoint_url(route.base_url, route.allow_insecure)?;
     let uri: ureq::http::Uri = route.base_url.parse().context("invalid Bedrock endpoint")?;
@@ -46,7 +34,7 @@ fn endpoint(route: &Route<'_>) -> Result<(String, String)> {
         format!(
             "{}/model/{}/converse-stream",
             route.base_url.trim_end_matches('/'),
-            encode(route.model)
+            crate::url::percent_encode(route.model)
         ),
         region,
     ))
@@ -86,7 +74,7 @@ fn scope(route: &Route<'_>, credentials: Option<&Credentials>) -> String {
         hash.update(part.as_bytes());
         hash.update([0]);
     }
-    format!("{:x}", hash.finalize())
+    dial_core::hex(&hash.finalize())
 }
 fn tool_id(id: &str) -> String {
     if !id.is_empty()
@@ -97,7 +85,7 @@ fn tool_id(id: &str) -> String {
     {
         id.to_owned()
     } else {
-        format!("{:x}", Sha256::digest(id.as_bytes()))
+        dial_core::sha256_hex(id.as_bytes())
     }
 }
 fn content_blocks(content: &Value) -> Result<Vec<Value>> {
@@ -830,13 +818,7 @@ pub(super) fn exchange(
         Some(interrupt.clone()),
         &headers,
     )?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let delay = super::retry::server_delay(response.headers());
-        let body =
-            super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)?;
-        return Err(super::http_error(status, &body, route.auth, delay));
-    }
+    super::check_http_status(&mut response, route.auth, None)?;
     let mut reader = response.body_mut().as_reader();
     let mut consumed = 0;
     let mut state = Accumulator::default();

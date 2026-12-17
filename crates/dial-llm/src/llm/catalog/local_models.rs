@@ -467,33 +467,11 @@ fn scan_hf_cache(
                 }
                 continue;
             }
-            if !mlx && let Some(window) = snapshot(&path) {
-                let detected = crate::llm::local_format::detect(&path).unwrap_or(LocalFormat::Mlx);
-                let is_exl3 = detected == LocalFormat::Exl3;
-                let (source, available) = if is_exl3 {
-                    exl3_listing("Hugging Face cache")
-                } else {
-                    ("Hugging Face cache (MLX)".into(), true)
-                };
-                models.push(ModelEntry {
-                    selection: ModelSelection {
-                        model: path.to_string_lossy().into_owned(),
-                        context_window: window,
-                        ..Default::default()
-                    },
-                    label: label.clone(),
-                    source,
-                    available,
-                    metadata: ModelMetadata {
-                        lora: if is_exl3 {
-                            None
-                        } else {
-                            lora_support(trainable, &path)
-                        },
-                        format: Some(detected),
-                        ..local_model_metadata(&path)
-                    },
-                });
+            if !mlx
+                && let Some(entry) =
+                    checkpoint_entry(&path, &label, trainable, "Hugging Face cache")
+            {
+                models.push(entry);
                 mlx = true;
             }
             for file in crate::llm::local_format::snapshot_ggufs(&path) {
@@ -522,6 +500,42 @@ fn scan_hf_cache(
     }
     models
 }
+
+fn checkpoint_entry(
+    path: &Path,
+    label: &str,
+    trainable: Option<&Path>,
+    origin: &str,
+) -> Option<ModelEntry> {
+    let window = snapshot(path)?;
+    let detected = crate::llm::local_format::detect(path).unwrap_or(LocalFormat::Mlx);
+    let is_exl3 = detected == LocalFormat::Exl3;
+    let (source, available) = if is_exl3 {
+        exl3_listing(origin)
+    } else {
+        (format!("{origin} (MLX)"), true)
+    };
+    Some(ModelEntry {
+        selection: ModelSelection {
+            model: path.to_string_lossy().into_owned(),
+            context_window: window,
+            ..ModelSelection::default()
+        },
+        label: label.to_owned(),
+        source,
+        available,
+        metadata: ModelMetadata {
+            lora: if is_exl3 {
+                None
+            } else {
+                lora_support(trainable, path)
+            },
+            format: Some(detected),
+            ..local_model_metadata(path)
+        },
+    })
+}
+
 /// A single installed quant keeps its short repository label; variants name the exact file.
 fn gguf_entry(origin: &str, repo: &str, relative: Option<&Path>, file: &Path) -> ModelEntry {
     let metadata = local_model_metadata(file);
@@ -709,15 +723,21 @@ pub(super) fn lmstudio_mlx_models_where(
     trainable: Option<&Path>,
     keep: &dyn Fn(&str) -> bool,
 ) -> Vec<ModelEntry> {
-    scan_checkpoint_store(folder, trainable, keep, false, "LM Studio download")
+    scan_store(folder, keep, |models, path, label| {
+        models.extend(checkpoint_entry(
+            path,
+            label,
+            trainable,
+            "LM Studio download",
+        ));
+    })
 }
 
-fn scan_checkpoint_store(
+/// Visit selected publisher/model folders in order, before reading any weights.
+fn scan_store(
     folder: &Path,
-    trainable: Option<&Path>,
     keep: &dyn Fn(&str) -> bool,
-    incomplete_images_only: bool,
-    origin: &str,
+    visit: impl Fn(&mut Vec<ModelEntry>, &Path, &str),
 ) -> Vec<ModelEntry> {
     let sorted = |dir: &Path| -> Vec<fs::DirEntry> {
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -737,45 +757,9 @@ fn scan_checkpoint_store(
                 publisher.file_name().to_string_lossy(),
                 repo.file_name().to_string_lossy()
             );
-            if !keep(&label) {
-                continue;
+            if keep(&label) {
+                visit(&mut models, &repo.path(), &label);
             }
-            let path = repo.path();
-            if incomplete_images_only {
-                if let Some(entry) = incomplete_image_entry(&path, &label, origin) {
-                    models.push(entry);
-                }
-                continue;
-            }
-            let Some(window) = snapshot(&path) else {
-                continue;
-            };
-            let detected = crate::llm::local_format::detect(&path).unwrap_or(LocalFormat::Mlx);
-            let is_exl3 = detected == LocalFormat::Exl3;
-            let (source, available) = if is_exl3 {
-                exl3_listing("LM Studio download")
-            } else {
-                ("LM Studio download (MLX)".into(), true)
-            };
-            models.push(ModelEntry {
-                selection: ModelSelection {
-                    model: path.to_string_lossy().into_owned(),
-                    context_window: window,
-                    ..ModelSelection::default()
-                },
-                label,
-                source,
-                available,
-                metadata: ModelMetadata {
-                    lora: if is_exl3 {
-                        None
-                    } else {
-                        lora_support(trainable, &path)
-                    },
-                    format: Some(detected),
-                    ..local_model_metadata(&path)
-                },
-            });
         }
     }
     models
@@ -789,42 +773,19 @@ pub(super) fn lmstudio_gguf_models_where(
     folder: &Path,
     keep: &dyn Fn(&str) -> bool,
 ) -> Vec<ModelEntry> {
-    let sorted = |dir: &Path| -> Vec<fs::DirEntry> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .map(|it| it.filter_map(Result::ok).take(4096).collect())
-            .unwrap_or_default();
-        entries.sort_by_key(|entry| entry.file_name());
-        entries
-    };
-    let mut models = Vec::new();
-    for publisher in sorted(folder) {
-        for repo in sorted(&publisher.path()) {
-            if models.len() >= MAX_MODELS {
-                return models;
-            }
-            let label = format!(
-                "{}/{}",
-                publisher.file_name().to_string_lossy(),
-                repo.file_name().to_string_lossy()
-            );
-            if !keep(&label) {
-                continue;
-            }
-            let root = repo.path();
-            let files = crate::llm::local_format::snapshot_ggufs(&root);
-            let qualified = files.len() > 1 || (!files.is_empty() && snapshot(&root).is_some());
-            for file in files.into_iter().take(MAX_MODELS - models.len()) {
-                let relative = file.strip_prefix(&root).expect("inside model folder");
-                models.push(gguf_entry(
-                    "LM Studio download",
-                    &label,
-                    qualified.then_some(relative),
-                    &file,
-                ));
-            }
+    scan_store(folder, keep, |models, root, label| {
+        let files = crate::llm::local_format::snapshot_ggufs(root);
+        let qualified = files.len() > 1 || (!files.is_empty() && snapshot(root).is_some());
+        for file in files.into_iter().take(MAX_MODELS - models.len()) {
+            let relative = file.strip_prefix(root).expect("inside model folder");
+            models.push(gguf_entry(
+                "LM Studio download",
+                label,
+                qualified.then_some(relative),
+                &file,
+            ));
         }
-    }
-    models
+    })
 }
 /// Downloaded local models (MLX checkpoints and GGUF files) from the Hugging Face cache and LM
 /// Studio. Makes no network calls and loads no models; `discover` and `dial models recommend` share
@@ -852,9 +813,11 @@ pub fn incomplete_local_image_candidates() -> Vec<ModelEntry> {
                 break;
             }
             entries.extend(
-                scan_checkpoint_store(&path, None, &|_| true, true, origin)
-                    .into_iter()
-                    .take(room),
+                scan_store(&path, &|_| true, |models, root, label| {
+                    models.extend(incomplete_image_entry(root, label, origin));
+                })
+                .into_iter()
+                .take(room),
             );
         }
     }

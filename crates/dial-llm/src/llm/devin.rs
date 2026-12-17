@@ -167,14 +167,7 @@ fn exchange_in(
         Some(Arc::clone(&interrupt)),
         &headers,
     )?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let hints = super::retry::server_delay(response.headers());
-        let bounded =
-            super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)
-                .context("reading Devin response")?;
-        return Err(super::http_error(status, &bounded, route.auth, hints));
-    }
+    super::check_http_status(&mut response, route.auth, Some("reading Devin response"))?;
 
     let mut state = Stream::default();
     let mut frames = Frames::default();
@@ -1249,7 +1242,7 @@ fn summarize_details(details: &Value) -> Option<String> {
 }
 
 fn truncate(text: &str) -> String {
-    text.chars().take(TRAILER_EVIDENCE_CHARS).collect()
+    dial_core::text::take_chars(text, TRAILER_EVIDENCE_CHARS).to_owned()
 }
 
 fn random_uuid() -> String {

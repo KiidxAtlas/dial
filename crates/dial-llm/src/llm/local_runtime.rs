@@ -39,8 +39,7 @@ pub enum LocalEngine {
 
 impl LocalEngine {
     pub fn model_key(model: &str) -> String {
-        use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(model.as_bytes()))
+        dial_core::sha256_hex(model.as_bytes())
     }
 
     /// Stable kebab-case identifier matching serde and RPC wire format.

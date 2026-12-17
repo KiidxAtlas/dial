@@ -183,7 +183,7 @@ fn tool_media_follows_its_tool_results_in_one_user_message() {
     std::fs::write(dir.path().join("clip"), b"RIFF0000WAVEdata").unwrap();
     let reference = json!({
         "root": dir.path(), "path": "clip", "kind": "audio", "mime": "audio/wav", "bytes": 16,
-        "sha256": format!("{:x}", Sha256::digest(b"RIFF0000WAVEdata")),
+        "sha256": dial_core::sha256_hex(b"RIFF0000WAVEdata"),
         "label": "System audio replay audio",
     });
     let messages = vec![
@@ -242,7 +242,7 @@ fn tool_images_and_audio_share_one_generated_user_message() {
     std::fs::write(dir.path().join("clip"), b"RIFF0000WAVEdata").unwrap();
     let audio = json!({
         "root": dir.path(), "path": "clip", "kind": "audio", "mime": "audio/wav", "bytes": 16,
-        "sha256": format!("{:x}", Sha256::digest(b"RIFF0000WAVEdata")), "label": "replay",
+        "sha256": dial_core::sha256_hex(b"RIFF0000WAVEdata"), "label": "replay",
     });
     let req = chat(vec![
         json!({"role":"user","content":"what was that?"}),

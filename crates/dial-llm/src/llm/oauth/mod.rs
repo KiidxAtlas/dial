@@ -293,7 +293,6 @@ pub fn active_listing_identity(user_dir: &Path, id: &str) -> Option<(String, Str
 }
 
 fn listing_identity(grant: &Credentials) -> Option<(String, String)> {
-    use sha2::{Digest, Sha256};
     let project = grant.project_id.as_ref().filter(|id| !id.is_empty())?;
     let account = match grant.account_id.as_ref().filter(|id| !id.is_empty()) {
         Some(id) => id.clone(),
@@ -308,7 +307,7 @@ fn listing_identity(grant: &Credentials) -> Option<(String, String)> {
             if token.is_empty() {
                 return None;
             }
-            format!("grant:{:x}", Sha256::digest(token.as_bytes()))
+            format!("grant:{}", dial_core::sha256_hex(token.as_bytes()))
         }
     };
     Some((account, project.clone()))
@@ -423,7 +422,7 @@ pub fn sign_out_account(user_dir: &Path, id: &str, key: &str) -> Result<String> 
 }
 
 /// One stored account as shown to the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AccountSummary {
     /// Stable key (account id, email, or `account-N`) for [`select_account`] and [`sign_out_account`].
     pub key: String,

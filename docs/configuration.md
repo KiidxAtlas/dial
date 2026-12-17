@@ -683,6 +683,8 @@ snapshots show the inputs unchanged and no shell or extension effect occurred si
 labeled reused (`ran: false`). Missing, unreadable or oversized inputs disable reuse and the check
 runs normally. Keep toolchains and external resources stable, and do not declare checks that depend
 on network, time, randomness or other inputs you cannot list; Dial cannot detect an incomplete list.
+Checks with identical input declarations share one snapshot during a revalidation pass. A new
+pass reads the inputs again; snapshots taken before and after execution are always independent.
 Snapshots are limited to 4,096 entries, 64 MiB total file content and 250 ms per capture; hitting
 any limit falls back to execution. Checks without a supported input snapshot also invalidate reusable evidence.
 The example is illustrative, not a dependency list for every Cargo project: include build scripts,

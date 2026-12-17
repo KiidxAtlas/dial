@@ -3,6 +3,7 @@
 use super::{Chat, PERMISSION_QUESTION};
 use crate::llm::{ProviderTool, ProviderToolResult};
 use anyhow::{Result, ensure};
+pub(super) use dial_core::text::content_text as message_text;
 use serde_json::{Value, json};
 
 /// Bound on a permission question's detail block.
@@ -21,19 +22,6 @@ pub(super) struct PermissionOption {
 pub(super) fn content_text(content: &Value) -> String {
     match content["type"].as_str() {
         Some("text") | None => content["text"].as_str().unwrap_or_default().to_owned(),
-        _ => String::new(),
-    }
-}
-
-/// Plain text of a Dial (OpenAI-shaped) message `content`: a string or an array of parts.
-pub(super) fn message_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
         _ => String::new(),
     }
 }

@@ -34,19 +34,8 @@ pub(super) fn exchange(
         Some(Arc::clone(&interrupt)),
         &[],
     )?;
-    let status = response.status().as_u16();
-    let delay = super::retry::server_delay(response.headers());
-    let bytes = super::read_bounded(
-        response.body_mut().as_reader(),
-        if (200..300).contains(&status) {
-            super::MAX_RESPONSE_BYTES
-        } else {
-            super::ERROR_EXCERPT_BYTES
-        },
-    )?;
-    if !(200..300).contains(&status) {
-        return Err(super::http_error(status, &bytes, Some(token), delay));
-    }
+    super::check_http_status(&mut response, Some(token), None)?;
+    let bytes = super::read_bounded(response.body_mut().as_reader(), super::MAX_RESPONSE_BYTES)?;
     ensure!(
         !bytes.truncated,
         "GitLab Duo direct-access response exceeded the configured limit"

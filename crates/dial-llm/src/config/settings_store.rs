@@ -4,7 +4,7 @@ use super::paths::Layout;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     path::{Path, PathBuf},
     sync::{
         LazyLock, Mutex,
@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::config::session_models::SessionModels;
-use crate::platform::atomic::{check_file, private_dir};
+use crate::platform::atomic::private_dir;
 use crate::platform::fs as platform_fs;
 
 const MAX_HISTORY: usize = 10_000;
@@ -161,20 +161,8 @@ fn open_lock(path: &Path) -> Result<File> {
     let anchor = super::paths::record_lock_anchor(path);
     let path = anchor.as_path();
     private_dir(path.parent().context("storage path has no parent")?)?;
-    let lock_path = path.with_extension(format!(
-        "{}.lock",
-        path.extension().and_then(|s| s.to_str()).unwrap_or("")
-    ));
-    let lock = platform_fs::open_owner_only(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false),
-        &lock_path,
-    )?;
-    check_file(&lock)?;
-    Ok(lock)
+    let lock_path = crate::platform::lock::companion_lock_path(path);
+    crate::platform::lock::open_lock(&lock_path)
 }
 
 pub fn locked(path: &Path) -> Result<File> {
