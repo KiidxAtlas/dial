@@ -160,6 +160,12 @@ class ReleaseReadinessTests(unittest.TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("must declare an independent stable version", problems[0])
 
+    def test_repository_manifests_satisfy_the_version_policy(self):
+        root = Path(__file__).resolve().parent.parent
+        version = policy.tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        problems = [p for p in policy.release_problems(root, f"v{version}") if "CHANGELOG" not in p]
+        self.assertEqual(problems, [])
+
     def test_invalid_manifest_missing_member_and_duplicate_notes_are_refused(self):
         for path, content in [
             ("Cargo.toml", "not toml"),

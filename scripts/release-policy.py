@@ -136,6 +136,11 @@ def release_notes(tag, changelog):
 
 INDEPENDENT_WORKSPACE_MEMBERS = {
     Path("apps/desktop/src-tauri/Cargo.toml"),
+    # Standalone libraries published on their own release line, not the engine's.
+    Path("crates/dial-hashline/Cargo.toml"),
+    Path("crates/dial-json-repair/Cargo.toml"),
+    Path("crates/dial-redact/Cargo.toml"),
+    Path("crates/dial-tool-calls/Cargo.toml"),
 }
 
 
