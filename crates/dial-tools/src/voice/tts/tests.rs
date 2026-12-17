@@ -74,3 +74,42 @@ fn configured_ffplay_exits_after_each_file_clip() {
         ["--volume", "30", "a clip.wav"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn automatic_player_retries_only_when_nothing_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("gone");
+    for (first, expected) in [
+        (missing.as_path(), true),
+        (Path::new("/usr/bin/false"), false),
+    ] {
+        let mut fallback = false;
+        let result = play_with_player(
+            &[],
+            Path::new("clip.wav"),
+            100,
+            &AtomicBool::new(false),
+            |name| {
+                if name == "afplay" {
+                    Some(first.into())
+                } else {
+                    fallback = true;
+                    Some("/usr/bin/true".into())
+                }
+            },
+        );
+        assert_eq!(result.is_ok(), expected);
+        assert_eq!(fallback, expected);
+    }
+    assert!(
+        play_with_player(
+            &[missing.display().to_string()],
+            Path::new("clip.wav"),
+            100,
+            &AtomicBool::new(false),
+            |_| panic!("explicit player must not fall back")
+        )
+        .is_err()
+    );
+}

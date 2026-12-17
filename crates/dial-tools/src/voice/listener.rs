@@ -31,6 +31,7 @@ use std::{
 /// Room echo outlasts the player process by a little; keep gating for this long after it ends.
 const ECHO_TAIL: Duration = Duration::from_millis(250);
 const RESIDUAL_GATE: f32 = 0.012;
+const CAPTURE_STALL: Duration = Duration::from_secs(5);
 /// Keep fragments together until speech is confirmed. Model checks don't
 /// need this acoustic-only padding: they can hold without consuming audio.
 const FRAGMENT_PAUSE_MS: u32 = 1800;
@@ -39,7 +40,9 @@ const FRAGMENT_PAUSE_MS: u32 = 1800;
 /// arrive in order: `Hearing`, then `Heard`, then exactly one `Transcript` for each id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListenEvent {
-    /// The microphone is open. `talk_over` is false when speech over playback cannot be heard
+    /// System capture is unavailable; the session remains active and stoppable.
+    Recovering { attempt: u8 },
+    /// The microphone delivered its first samples. `talk_over` is false when speech over playback cannot be heard
     /// (a Bluetooth headset is the only microphone: it is closed while a reply plays).
     Opened { source: String, talk_over: bool },
     /// The microphone level, about ten times a second.
@@ -243,11 +246,10 @@ impl Pipeline {
         // after a short command. Don't count trailing silence as speaking time.
         let pause = self.endpointer.pause_ms();
         let elapsed_ms = self.samples / (wav::SAMPLE_RATE as usize / 1000);
-        let check_after = if elapsed_ms.saturating_sub(pause as usize) >= 4000 {
-            self.check_pause_ms.max(900)
-        } else {
-            self.check_pause_ms
-        };
+        let check_after = self.endpointer.check_after_ms(
+            self.check_pause_ms,
+            elapsed_ms.saturating_sub(pause as usize),
+        );
         self.hearing
             && self.endpointer.confirmed()
             && !self.endpointer.pending_voice()
@@ -626,6 +628,16 @@ fn uses_default(stt: &SttConfig) -> bool {
         && stt.input_device.trim().is_empty()
 }
 
+/// Only restart system inputs, never relaunch a user-supplied command or
+/// silently re-arm background wake capture. Reset the budget only after
+/// sustained delivery so a flapping device cannot reopen in a tight loop.
+fn recover_input(config: &SttConfig, standby: bool, attempts: u8) -> bool {
+    !standby
+        && attempts < 3
+        && config.capture_command.is_empty()
+        && config.capture != CaptureChoice::Command
+}
+
 // Final and preview workers independently verify the exact audio they decode.
 #[cfg(feature = "voice")]
 fn contains_voice(audio: &[f32]) -> bool {
@@ -665,6 +677,18 @@ struct Draft {
     audio: Vec<f32>,
 }
 
+/// Raise quiet, verified speech toward 10% peak without changing the raw
+/// capture, echo thresholds or level meter. Limit background lift to 4x.
+fn boost_quiet_speech(audio: &mut [f32]) {
+    let peak = audio.iter().map(|s| s.abs()).fold(0.0, f32::max);
+    if peak > 0.0 && peak < 0.1 {
+        let gain = (0.1 / peak).min(4.0);
+        for sample in audio {
+            *sample *= gain;
+        }
+    }
+}
+
 /// A rendezvous channel drops intermediate snapshots while recognition is busy.
 /// Only preview subscribers receive events; final-only listeners can still predecode.
 fn preview_worker(
@@ -672,6 +696,7 @@ fn preview_worker(
     abort: Arc<AtomicBool>,
     events: Option<EventSink>,
     check_voice: bool,
+    clock: Option<Instant>,
 ) -> Option<mpsc::SyncSender<Draft>> {
     if !stream.local() {
         return None;
@@ -680,12 +705,15 @@ fn preview_worker(
     thread::Builder::new()
         .name("dial-speech-preview".into())
         .spawn(move || {
-            for Draft { id, audio } in queue {
+            for Draft { id, mut audio } in queue {
                 if abort.load(Ordering::Acquire) {
                     break;
                 }
-                if check_voice && !contains_voice(&audio) {
-                    continue;
+                if check_voice {
+                    if !contains_voice(&audio) {
+                        continue;
+                    }
+                    boost_quiet_speech(&mut audio);
                 }
                 if let Ok(text) = stream.preview(id, audio, &abort)
                     && let Some(events) = &events
@@ -693,6 +721,12 @@ fn preview_worker(
                     && !looping(&text)
                     && !abort.load(Ordering::Acquire)
                 {
+                    if let Some(start) = clock {
+                        eprintln!(
+                            "voice utterance={id} preview_at_ms={}",
+                            start.elapsed().as_millis()
+                        );
+                    }
                     events(ListenEvent::Preview { id, text });
                 }
             }
@@ -709,7 +743,9 @@ fn run(
     (stop, abort, bare_wake): (&Arc<AtomicBool>, &Arc<AtomicBool>, &AtomicBool),
     recognition: Recognition,
 ) {
-    let (config, pause_for_playback) = input(&env.voice.stt);
+    let (mut config, mut pause_for_playback) = input(&env.voice.stt);
+    let timings = std::env::var_os("DIAL_VOICE_TIMINGS").is_some_and(|value| value == "1");
+    let session_start = Instant::now();
     // Custom PCM feeds may already have their own VAD. Standby uses its keyword model.
     let check_voice = matches!(recognition, Recognition::Preview)
         && config.capture_command.is_empty()
@@ -724,6 +760,7 @@ fn run(
             abort.clone(),
             (!final_only).then(|| events.clone()),
             check_voice,
+            timings.then_some(session_start),
         ),
     };
     let mut last_preview = None;
@@ -745,7 +782,7 @@ fn run(
                 let Candidate {
                     id,
                     revision,
-                    pieces,
+                    mut pieces,
                 } = match queue.recv_timeout(Duration::from_secs(120)) {
                     Ok(job) => job,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -758,11 +795,23 @@ fn run(
                 if abort.load(Ordering::Acquire) {
                     break;
                 }
+                let decode_start = Instant::now();
                 let answer = if check_voice && !pieces.iter().any(|piece| contains_voice(piece)) {
                     Answer::Final(Ok(String::new()))
                 } else {
+                    if check_voice {
+                        for piece in &mut pieces {
+                            boost_quiet_speech(piece);
+                        }
+                    }
                     recognize(&detector, &stream, id, &pieces, &abort, standby)
                 };
+                if timings {
+                    eprintln!(
+                        "voice utterance={id} admission_and_decode_ms={}",
+                        decode_start.elapsed().as_millis()
+                    );
+                }
                 if abort.load(Ordering::Acquire) {
                     break;
                 }
@@ -803,6 +852,12 @@ fn run(
             match step {
                 Step::Hearing(over_playback) => {
                     next_id += 1;
+                    if timings {
+                        eprintln!(
+                            "voice utterance={next_id} hearing_at_ms={}",
+                            session_start.elapsed().as_millis()
+                        );
+                    }
                     *current = Some(next_id);
                     events(ListenEvent::Hearing {
                         id: next_id,
@@ -839,17 +894,38 @@ fn run(
         }
     };
     let mut opened = false;
+    let mut attempts = 0;
+    let mut recovering = false;
     let error = loop {
         if stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
             break None;
+        }
+        if recovering {
+            attempts += 1;
+            events(ListenEvent::Recovering { attempt: attempts });
+            // 300 ms, 900 ms, 2.7 s. Check cancellation during backoff.
+            for _ in 0..10 * 3u32.pow(u32::from(attempts - 1)) {
+                if stop.load(Ordering::Acquire) || abort.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+            (config, pause_for_playback) = input(&env.voice.stt);
+            recovering = false;
+            continue;
         }
         if pause_for_playback && playback.playing() {
             thread::sleep(Duration::from_millis(30));
             continue;
         }
-        let (capture, rx) = match Capture::start(&config, stop) {
+        let follow_default = !standby && uses_default(&env.voice.stt);
+        let (capture, rx) = match Capture::start_live(&config, stop, follow_default) {
             Ok(started) => started,
             Err(_) if stop.load(Ordering::SeqCst) => break None,
+            Err(_) if attempts > 0 && recover_input(&config, standby, attempts) => {
+                recovering = true;
+                continue;
+            }
             Err(error) => break Some(format!("{error:#}")),
         };
         // Provision only for a working system mic, not custom audio feeds.
@@ -860,18 +936,12 @@ fn run(
         {
             preparing = super::keyword::prepare(&env.user_dir, abort);
         }
-        if !opened {
-            events(ListenEvent::Opened {
-                source: capture.source().to_owned(),
-                talk_over: !pause_for_playback && !pipeline.standby,
-            });
-            opened = true;
-        }
         // Playback references and recorder chunks are compared before either endpointing
         // or queuing audio for transcription, independently of the platform's player.
         let mut loudest = 0f32;
         let mut last_audio = None;
-        let mut reported = Instant::now();
+        let started = Instant::now();
+        let mut reported = started;
         let ended = 'capture: loop {
             if stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
                 break None;
@@ -882,7 +952,23 @@ fn run(
                 break Some(None);
             }
             match rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(Ok(mut chunk)) => {
+                Ok(Ok(mut chunk)) if !chunk.samples.is_empty() => {
+                    if !opened {
+                        if timings {
+                            eprintln!(
+                                "voice opened_at_ms={} retry={attempts}",
+                                session_start.elapsed().as_millis()
+                            );
+                        }
+                        events(ListenEvent::Opened {
+                            source: capture.source().to_owned(),
+                            talk_over: !pause_for_playback && !pipeline.standby,
+                        });
+                        opened = true;
+                    }
+                    if started.elapsed() >= Duration::from_secs(60) {
+                        attempts = 0;
+                    }
                     last_audio = Some(Instant::now());
                     loudest = loudest.max(wav::rms(&chunk.samples));
                     deliver(
@@ -891,10 +977,24 @@ fn run(
                     );
                 }
                 Ok(Err(error)) => break Some(Some(format!("microphone capture failed: {error}"))),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Ok(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if last_audio.unwrap_or(started).elapsed() >= CAPTURE_STALL {
+                        if stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
+                            break None;
+                        }
+                        break Some(Some(format!(
+                            "microphone {} delivered no audio samples for {} seconds; check input device and microphone permissions, then restart listening",
+                            capture.source(),
+                            CAPTURE_STALL.as_secs()
+                        )));
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     break Some(Some(format!("microphone {} closed", capture.source())));
                 }
+            }
+            if !opened {
+                continue;
             }
             if let Ok((id, revision, answer)) = results.try_recv() {
                 busy = false;
@@ -905,10 +1005,16 @@ fn run(
                         Err(mpsc::TryRecvError::Disconnected) => {
                             break 'capture Some(Some("microphone closed".into()));
                         }
-                        Ok(Ok(mut chunk)) => deliver(
-                            pipeline.capture(&mut chunk.samples, chunk.at, playback),
-                            &mut current,
-                        ),
+                        Ok(Ok(mut chunk)) => {
+                            if !chunk.samples.is_empty() {
+                                last_audio = Some(Instant::now());
+                                loudest = loudest.max(wav::rms(&chunk.samples));
+                                deliver(
+                                    pipeline.capture(&mut chunk.samples, chunk.at, playback),
+                                    &mut current,
+                                );
+                            }
+                        }
                         Ok(Err(error)) => {
                             break 'capture Some(Some(format!(
                                 "microphone capture failed: {error}"
@@ -938,6 +1044,12 @@ fn run(
                         if let Some(text) = text {
                             pipeline.settle();
                             current = None;
+                            if timings {
+                                eprintln!(
+                                    "voice utterance={id} final_at_ms={}",
+                                    session_start.elapsed().as_millis()
+                                );
+                            }
                             events(ListenEvent::Heard { id });
                             events(ListenEvent::Transcript { id, text });
                         }
@@ -1003,7 +1115,7 @@ fn run(
                     // changes the samples and forces a new decode at admission.
                     // A final-only client cannot use intermediate drafts. Decode once
                     // the candidate has its trailing silence, not every 600 ms.
-                    let trimmed = resident && paused && pipeline.pieces.is_empty();
+                    let trimmed = paused && pipeline.pieces.is_empty();
                     let audio = if trimmed {
                         pipeline
                             .preview_ready(0)
@@ -1034,6 +1146,26 @@ fn run(
             }
             Some(None) => continue,
             Some(Some(error)) => {
+                if recover_input(&config, standby, attempts) {
+                    recovering = true;
+                    if let Some(id) = current.take() {
+                        events(ListenEvent::Heard { id });
+                        events(ListenEvent::Transcript {
+                            id,
+                            text: Ok(String::new()),
+                        });
+                    }
+                    // Never join speech across devices. An old inference result
+                    // cannot match a future id; keep busy until it drains.
+                    checked = None;
+                    last_preview = None;
+                    pipeline = Pipeline::new(&config);
+                    #[cfg(feature = "voice")]
+                    pipeline.endpointer.enable_speech_gate();
+                    pipeline.defer_endpoint();
+                    opened = false;
+                    continue;
+                }
                 // A capture failure must not force a transcript.
                 break Some(error);
             }

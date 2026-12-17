@@ -1,6 +1,6 @@
 //! The live session's voice: one continuous microphone (opened on start, closed only on mute,
 //! stop or the end of the session), the ordered queue of what it heard, and one ordered
-//! playback lane where each read-out is synthesized whole and played as one clip.
+//! playback lane that prepares committed read-outs a phrase ahead of playback.
 //!
 //! Speech heard while a turn runs is handed to that turn as steering (a user message it sees
 //! at its next model request) and answered at once with a short side reply from the
@@ -215,8 +215,23 @@ struct HeardUtterance {
     id: u64,
     wake: Option<WakeOnset>,
     previewed: bool,
+    hearing_started: Option<Instant>,
     /// The detector heard “Hey Dial” open this utterance before it ended.
     addressed: bool,
+}
+
+impl HeardUtterance {
+    fn preview(&mut self, now: Instant) {
+        if !self.previewed
+            && let Some(started) = self.hearing_started
+        {
+            eprintln!(
+                "voice hearing_to_preview_ms={}",
+                now.duration_since(started).as_millis()
+            );
+        }
+        self.previewed = true;
+    }
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -224,6 +239,12 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 const SIDE_REPLY_DEADLINE: Duration = Duration::from_secs(10);
 /// Displayed side replies are clipped to this many characters.
 const SIDE_REPLY_CHARS: usize = 300;
+
+fn timing_start() -> Option<Instant> {
+    std::env::var_os("DIAL_VOICE_TIMINGS")
+        .is_some_and(|value| value == "1")
+        .then(Instant::now)
+}
 
 #[derive(Default)]
 pub(in crate::rpc) struct Control {
@@ -236,6 +257,9 @@ pub(in crate::rpc) struct Control {
     final_committed: AtomicBool,
     /// Why the user's speech stopped this playback.
     talk_over: Mutex<Option<BargeTrigger>>,
+    // Per playback lane, not the last transcript: speech may steer, wait, or be ignored.
+    turn_started: Mutex<Option<Instant>>,
+    interrupted: Mutex<Option<Instant>>,
 }
 
 impl Control {
@@ -303,8 +327,19 @@ pub(in crate::rpc) struct TurnBrief {
     lane: Option<Arc<Lane>>,
     /// Heard speech handed to the turn, with the exact text queued for it.
     steered: Vec<(Utterance, String)>,
+    /// Only the latest uninterrupted side request can still answer. Independent of
+    /// playback cancellation: its deadline must never silence progress or the final.
+    side_cancel: Option<Arc<AtomicBool>>,
     /// Side replies already said during this turn.
     said: Vec<String>,
+}
+
+impl TurnBrief {
+    fn cancel_side(&mut self) {
+        if let Some(cancel) = self.side_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// A turn started in a live session: speech heard from now on steers it.
@@ -328,6 +363,7 @@ pub(in crate::rpc) fn begin_turn(
         model: (!model.requires_compute_lock()).then(|| Arc::new(model.clone())),
         lane: stream.map(|stream| stream.lane.clone()),
         steered: Vec::new(),
+        side_cancel: None,
         said: Vec::new(),
     });
 }
@@ -337,9 +373,10 @@ pub(in crate::rpc) fn begin_turn(
 /// still being written are dropped: the turn has answered.
 pub(in crate::rpc) fn end_turn(live: &Mutex<LiveState>, out: &Sender) {
     let mut state = live_state(live);
-    let Some(turn) = state.turn.take() else {
+    let Some(mut turn) = state.turn.take() else {
         return;
     };
+    turn.cancel_side();
     let mut missed = Vec::new();
     {
         let mut steering = live_state(&turn.steering);
@@ -361,9 +398,17 @@ pub(in crate::rpc) fn end_turn(live: &Mutex<LiveState>, out: &Sender) {
 /// Stop what is being read aloud. The running turn's own playback is interrupted so its final
 /// reply still plays; anything else (a worker update, a reply already final) is stopped.
 fn interrupt_playback(state: &mut LiveState, trigger: Option<BargeTrigger>) {
+    if let Some(turn) = state.turn.as_mut() {
+        turn.cancel_side();
+    }
     let Some(control) = state.speech.clone() else {
         return;
     };
+    if trigger.is_some()
+        && let Some(now) = timing_start()
+    {
+        live_state(&control.interrupted).get_or_insert(now);
+    }
     let turn_lane = state
         .turn
         .as_ref()
@@ -383,6 +428,7 @@ fn interrupt_playback(state: &mut LiveState, trigger: Option<BargeTrigger>) {
 /// Keep only spoken text and a clock, never synthesized audio or the echo reference.
 pub(in crate::rpc) struct Bookmark {
     text: String,
+    phrase: std::ops::Range<usize>,
     started: Instant,
     duration: Option<Duration>,
     elapsed: Option<Duration>,
@@ -390,22 +436,23 @@ pub(in crate::rpc) struct Bookmark {
 
 impl Bookmark {
     fn resume(&self) -> &str {
+        let remaining = &self.text[self.phrase.start..];
         let Some(total) = self.duration else {
-            return &self.text;
+            return remaining;
         };
         let elapsed = self.elapsed.unwrap_or_else(|| self.started.elapsed());
-        let fraction = elapsed.as_secs_f64() / total.as_secs_f64();
-        let position = (fraction * self.text.len() as f64) as usize;
-        let prefix = &self.text[..self.text.floor_char_boundary(position)];
+        let fraction = (elapsed.as_secs_f64() / total.as_secs_f64()).min(1.0);
+        let position = (fraction * self.phrase.len() as f64) as usize;
+        let prefix = &remaining[..remaining.floor_char_boundary(position)];
         prefix
             .match_indices(['.', '!', '?'])
             .rev()
             .find_map(|(i, _)| {
-                let rest = &self.text[i + 1..];
+                let rest = &remaining[i + 1..];
                 (rest.starts_with(char::is_whitespace) && !rest.trim().is_empty())
                     .then(|| rest.trim_start())
             })
-            .unwrap_or(&self.text)
+            .unwrap_or(remaining)
     }
 }
 
@@ -418,7 +465,14 @@ fn control_words(text: &str) -> String {
 }
 
 fn is_stop(words: &str) -> bool {
-    matches!(words, "stop" | "stop talking" | "wait actually")
+    let words = words
+        .strip_prefix("please ")
+        .or_else(|| words.strip_suffix(" please"))
+        .unwrap_or(words);
+    matches!(
+        words,
+        "stop" | "stop talking" | "stop speaking" | "stop reading" | "wait actually"
+    )
 }
 
 fn is_dismiss(words: &str) -> bool {
@@ -437,6 +491,9 @@ fn playback_control(
     match words.as_str() {
         words if is_stop(words) => interrupt_playback(state, None),
         words if is_dismiss(words) => {
+            if let Some(turn) = state.turn.as_mut() {
+                turn.cancel_side();
+            }
             stop_speech(state);
             state.bookmark = None;
         }
@@ -511,24 +568,14 @@ fn steer(
         text: text.to_owned(),
     };
     turn.steered.push((heard, text.to_owned()));
-    let side = turn.model.clone().map(|model| SideReply {
-        live: live.clone(),
-        out: out.clone(),
-        model,
-        turn: turn.id,
-        generation,
-        utterance,
-        heard: text.to_owned(),
-        goal: turn.goal.clone(),
-        step: turn.step.clone(),
-        said: turn.said.clone(),
-    });
     interrupt_playback(state, None);
     out.emit(
         json!({"event":"live_utterance","utterance_id":utterance,"text":text,
         "queued":false,"steered":true}),
     );
-    if let Some(side) = side {
+    if let Some(turn) = state.turn.as_mut()
+        && let Some(side) = SideReply::new(turn, live, out, generation, utterance, text)
+    {
         side.spawn();
     }
     true
@@ -537,6 +584,7 @@ fn steer(
 /// A short spoken answer to speech heard during a turn, from the conversation model, given the
 /// utterance and a compact summary of the turn rather than its whole context.
 struct SideReply {
+    cancel: Arc<AtomicBool>,
     live: Arc<Mutex<LiveState>>,
     out: Sender,
     model: Arc<crate::config::types::Config>,
@@ -550,6 +598,30 @@ struct SideReply {
 }
 
 impl SideReply {
+    fn new(
+        turn: &mut TurnBrief,
+        live: &Arc<Mutex<LiveState>>,
+        out: &Sender,
+        generation: u64,
+        utterance: u64,
+        text: &str,
+    ) -> Option<Self> {
+        let model = turn.model.clone()?;
+        Some(Self {
+            cancel: turn.side_cancel.insert(Arc::default()).clone(),
+            live: live.clone(),
+            out: out.clone(),
+            model,
+            turn: turn.id,
+            generation,
+            utterance,
+            heard: text.to_owned(),
+            goal: turn.goal.clone(),
+            step: turn.step.clone(),
+            said: turn.said.clone(),
+        })
+    }
+
     fn spawn(self) {
         let _ = thread::Builder::new()
             .name("live-side-reply".into())
@@ -557,23 +629,30 @@ impl SideReply {
     }
 
     fn run(self) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let deadline = cancel.clone();
+        if self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let deadline = self.cancel.clone();
         let _ = thread::Builder::new().spawn(move || {
             thread::sleep(SIDE_REPLY_DEADLINE);
             deadline.store(true, Ordering::SeqCst);
         });
         let prompt = side_prompt(&self.goal, self.step.as_deref(), &self.said, &self.heard);
         let reply = crate::agent::modes::btw::SideRequest::private(&self.model, &[], &prompt)
-            .and_then(|request| request.run(cancel.clone(), &mut |_| {}));
+            .and_then(|request| request.run(self.cancel.clone(), &mut |_| {}));
+        self.complete(reply);
+    }
+
+    fn complete(self, reply: Result<String>) {
         let mut state = live_state(&self.live);
-        if state.session_seq != self.generation || cancel.load(Ordering::SeqCst) {
+        if state.session_seq != self.generation || self.cancel.load(Ordering::SeqCst) {
             return;
         }
         // The turn already answered: its reply covers what was said.
         let Some(turn) = state.turn.as_mut().filter(|turn| turn.id == self.turn) else {
             return;
         };
+        turn.side_cancel = None;
         let text = match reply {
             Ok(text) => brief_reply(&text),
             Err(error) => {
@@ -770,6 +849,9 @@ pub(in crate::rpc) fn end_live(state: &mut LiveState, out: &Sender, reason: &str
 
 /// End microphone input without cancelling audio the turn already owns.
 pub(in crate::rpc) fn end_listening(state: &mut LiveState, out: &Sender, reason: &str) {
+    if let Some(turn) = state.turn.as_mut() {
+        turn.cancel_side();
+    }
     state.session_seq += 1;
     state.hearing.clear();
     state
@@ -827,6 +909,14 @@ fn heard(
         None
     };
     match event {
+        ListenEvent::Recovering { attempt } if current => {
+            // Keep ownership so stop/mute can cancel the retry and Opened can restore status.
+            if let Some(wake) = &mut state.wake_word {
+                wake.reset(out);
+            }
+            out.emit(json!({"event":"live_listening","listening":false,
+                "reason":"recovering","attempt":attempt}));
+        }
         ListenEvent::Opened { source, talk_over } if current => {
             out.emit(
                 json!({"event":"live_listening","listening":true,"source":source,
@@ -852,6 +942,7 @@ fn heard(
                         HeardUtterance {
                             id: utterance,
                             previewed: false,
+                            hearing_started: timing_start(),
                             addressed: false,
                             wake: Some(WakeOnset { at: now, revision }),
                         },
@@ -865,6 +956,7 @@ fn heard(
                 HeardUtterance {
                     id: utterance,
                     previewed: false,
+                    hearing_started: timing_start(),
                     addressed: false,
                     wake: None,
                 },
@@ -938,8 +1030,13 @@ fn heard(
             }
         }
         ListenEvent::Preview { id, text } if current && wake_playback.is_none() => {
-            let utterance = live_state(ids).get(&id).map(|heard| heard.id);
-            if utterance == Some(state.utterance_seq) {
+            let mut ids = live_state(ids);
+            if let Some(heard) = ids.get_mut(&id)
+                && heard.id == state.utterance_seq
+            {
+                heard.preview(now);
+                let utterance = heard.id;
+                drop(ids);
                 out.emit(
                     json!({"event":"live_voice_preview","utterance_id":utterance,"text":text}),
                 );
@@ -962,7 +1059,7 @@ fn heard(
                                 .is_some_and(|(deadline, _)| onset.at <= *deadline))
                 })
             {
-                heard.previewed = true;
+                heard.preview(now);
                 let (utterance, addressed) = (heard.id, heard.addressed);
                 drop(ids);
                 // A request spoken with its wake phrase previews without the phrase.
@@ -982,6 +1079,7 @@ fn heard(
                 id: utterance,
                 wake,
                 previewed,
+                hearing_started,
                 addressed,
             }) = live_state(ids).remove(&id)
             else {
@@ -1016,6 +1114,12 @@ fn heard(
             };
             match text {
                 Ok(text) if !text.trim().is_empty() => {
+                    if let Some(started) = hearing_started {
+                        eprintln!(
+                            "voice hearing_to_final_ms={}",
+                            now.duration_since(started).as_millis()
+                        );
+                    }
                     if playback_control(live, &mut state, out, &text) {
                         // Settle the client's pending recognition without creating a chat message.
                         out.emit(json!({"event":"live_utterance","utterance_id":utterance,
@@ -1257,14 +1361,49 @@ fn play(
                 .map(|(n, rate)| Duration::from_secs_f64(n as f64 / f64::from(rate)));
             state.bookmark = Some(Bookmark {
                 text: clip.text.clone(),
+                phrase: clip.phrase.clone(),
                 started,
                 duration,
                 elapsed: None,
             });
         }
+        if clip.created.is_some() {
+            *live_state(&control.interrupted) = None;
+        }
     }
+    // A player invocation is a proxy, not evidence that a speaker produced sound.
+    let call = clip
+        .created
+        .filter(|_| !cancel.load(Ordering::SeqCst))
+        .map(|created| {
+            let now = Instant::now();
+            let turn = live_state(&control.turn_started).take();
+            (created, now, turn)
+        });
     let result = session.play(audio, cancel, Some(&envelope));
+    let returned = Instant::now();
     playback.end();
+    if let Some((created, called, turn)) = call {
+        eprintln!(
+            "voice clip_to_play_call_ms={}",
+            called.duration_since(created).as_millis()
+        );
+        if let Some(turn) = turn {
+            eprintln!(
+                "voice turn_to_first_play_call_ms={}",
+                called.duration_since(turn).as_millis()
+            );
+        }
+        if cancel.load(Ordering::SeqCst)
+            && let Some(interrupted) = *live_state(&control.interrupted)
+            && (called..=returned).contains(&interrupted)
+        {
+            eprintln!(
+                "voice interrupt_to_player_return_ms={}",
+                returned.duration_since(interrupted).as_millis()
+            );
+        }
+    }
     if let Some(mark) = live_state(live)
         .bookmark
         .as_mut()
@@ -1356,21 +1495,26 @@ pub(in crate::rpc) fn read_aloud(
     }
 }
 
-/// One whole read-out: a reply, side reply, progress update or announcement is synthesized
-/// and played as a single clip, never split at sentences.
+/// Deduplicate the whole read-out, then narrow the synthesized range at handoff.
+/// Keep all the text for Continue and Short version, never just the audio in flight.
+#[derive(Clone)]
 struct Clip {
     text: String,
+    phrase: std::ops::Range<usize>,
     // None for a final reply or explicit read-out; otherwise the aside it belongs to
     // (`progress` or `side_reply`), reported as the events' `phase`.
     phase: Option<&'static str>,
     cancel: Arc<AtomicBool>,
+    created: Option<Instant>,
 }
 
 fn clip(text: String, phase: Option<&'static str>, cancel: &Arc<AtomicBool>) -> Clip {
     Clip {
+        phrase: 0..text.len(),
         text,
         phase,
         cancel: cancel.clone(),
+        created: timing_start(),
     }
 }
 
@@ -1510,7 +1654,10 @@ impl Stream {
                 .or_else(|_| crate::voice::live::start(&env, Some(""), Some("")))
                 .ok()?
         };
-        let control = Arc::new(Control::default());
+        let control = Arc::new(Control {
+            turn_started: Mutex::new(timing_start()),
+            ..Control::default()
+        });
         if state.capture.is_some() || (desktop.is_none() && session.is_muted()) {
             control.stop();
         } else {
@@ -1772,10 +1919,34 @@ fn with_prepared<T>(
     thread::scope(|scope| {
         let (send, ready) = mpsc::sync_channel(0);
         scope.spawn(move || {
-            for clip in clips {
-                let audio = session.synthesize(&clip.text, &clip.cancel);
-                if send.send((clip, audio)).is_err() {
-                    break;
+            for mut clip in clips {
+                let phrases = if clip.phase.is_none() {
+                    crate::voice::speakable::speech_phrases(&clip.text)
+                } else {
+                    vec![clip.text.as_str()]
+                };
+                let mut offset = 0;
+                for phrase in phrases {
+                    if offset > 0 && clip.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    clip.phrase = offset..offset + phrase.len();
+                    offset = clip.phrase.end;
+                    let started = timing_start();
+                    let audio = session.synthesize(phrase, &clip.cancel);
+                    let failed = audio.is_err();
+                    if let Some(started) = started
+                        && !failed
+                        && !clip.cancel.load(Ordering::SeqCst)
+                    {
+                        eprintln!("voice synthesis_ms={}", started.elapsed().as_millis());
+                    }
+                    if send.send((clip.clone(), audio)).is_err() {
+                        return;
+                    }
+                    if failed {
+                        break;
+                    }
                 }
             }
         });

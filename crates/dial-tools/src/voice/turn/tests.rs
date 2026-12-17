@@ -11,6 +11,28 @@ fn only_valid_positive_scores_can_complete() {
     }
 }
 
+#[test]
+fn conversational_cues_only_veto_unfinished_endings() {
+    use Decision::{Complete, Hold, Noise};
+    for (text, expected) in [
+        ("Um…", Hold),
+        ("Open this AND.", Hold),
+        ("Not that file, I mean—", Hold),
+        ("I would like you to", Hold),
+        ("I would like you to open it.", Complete),
+        ("Um, open this and close that.", Complete),
+        ("Explain ‘because’.", Complete),
+        ("What do I mean?", Complete),
+        ("Wait, actually.", Complete),
+        ("Continue.", Complete),
+    ] {
+        assert_eq!(conversational_veto(text, Complete), expected, "{text}");
+        for verdict in [Hold, Noise] {
+            assert_eq!(conversational_veto(text, verdict), verdict, "{text}");
+        }
+    }
+}
+
 #[cfg(unix)]
 fn worker(script: &str) -> JsonProcess {
     let mut command = Command::new("/bin/sh");

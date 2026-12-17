@@ -126,6 +126,10 @@ pub(super) struct SpeechGate {
     votes: u8,
 }
 
+const VOTE_WINDOW_MS: u32 = 128;
+// About -60 dBFS. Only trust this floor for onset with positive neural evidence.
+const QUIET_SPEECH_RMS: f32 = 0.001;
+
 #[cfg(feature = "voice")]
 impl SpeechGate {
     pub(super) fn push(&mut self, samples: &[f32]) -> bool {
@@ -141,8 +145,28 @@ impl SpeechGate {
     }
 }
 
+/// Changes only the earliest semantic check, never the model's verdict.
+#[derive(Clone, Copy, Default)]
+enum PauseStyle {
+    Fast,
+    #[default]
+    Natural,
+    Patient,
+}
+
+impl PauseStyle {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "fast" => Self::Fast,
+            "patient" => Self::Patient,
+            _ => Self::Natural,
+        }
+    }
+}
+
 pub struct Endpointer {
     cfg: EndpointerConfig,
+    style: PauseStyle,
     frame_samples: usize,
     /// Partial frame carried to the next push; always shorter than one frame.
     leftover: Vec<f32>,
@@ -156,6 +180,8 @@ pub struct Endpointer {
     voice_run_ms: u32,
     noise_floor: f32,
     silence_ms: u32,
+    /// Longest pause the speaker has already continued through in this turn.
+    internal_pause_ms: u32,
     defer: bool,
     revision: u64,
     /// Frames in the current segment that were above the threshold.
@@ -181,6 +207,7 @@ impl Endpointer {
         let pre_roll_samples = (cfg.sample_rate as u64 * cfg.pre_roll_ms as u64 / 1000) as usize;
         Self {
             cfg,
+            style: PauseStyle::default(),
             frame_samples,
             leftover: Vec::with_capacity(frame_samples),
             in_speech: false,
@@ -198,6 +225,7 @@ impl Endpointer {
             calibration: (cfg.calibrate_ms > 0).then(Vec::new),
             noise_floor: cfg.min_threshold,
             silence_ms: 0,
+            internal_pause_ms: 0,
             defer: false,
             revision: 0,
             segment_ms: 0.0,
@@ -210,6 +238,7 @@ impl Endpointer {
     pub(super) fn live(cfg: EndpointerConfig) -> Self {
         Self {
             live: true,
+            style: PauseStyle::parse(&std::env::var("DIAL_VOICE_STYLE").unwrap_or_default()),
             noise_floor: 0.0,
             ..Self::new(cfg)
         }
@@ -224,7 +253,7 @@ impl Endpointer {
     pub(super) fn enable_speech_gate(&mut self) {
         self.speech_gate = Some(Box::default());
         // Cover the detector's vote window in addition to acoustic pre-roll.
-        self.pre_roll = Ring::new((self.cfg.pre_roll_ms + 128) as usize * 16);
+        self.pre_roll = Ring::new((self.cfg.pre_roll_ms + VOTE_WINDOW_MS) as usize * 16);
     }
 
     pub(super) fn confirmed_speech(&self) -> bool {
@@ -233,6 +262,24 @@ impl Endpointer {
 
     pub(super) fn pause_ms(&self) -> u32 {
         self.silence_ms
+    }
+
+    /// Adapt to observed cadence, never checking before the configured pause.
+    /// A resumed hesitation earns a little extra time, not an unbounded wait
+    /// after a semantic hold. `elapsed_ms` excludes the current pause.
+    pub(super) fn check_after_ms(&self, configured_ms: u32, elapsed_ms: usize) -> u32 {
+        let (short, long, grace, cap) = match self.style {
+            PauseStyle::Fast => (0, 600, 90, 900),
+            PauseStyle::Natural => (0, 900, 180, 1200),
+            PauseStyle::Patient => (900, 1350, 360, 1800),
+        };
+        let sentence_break = if elapsed_ms >= 4000 { long } else { short };
+        let cadence = if self.internal_pause_ms >= 300 {
+            self.internal_pause_ms.saturating_add(grace).min(cap)
+        } else {
+            0
+        };
+        configured_ms.max(sentence_break).max(cadence)
     }
 
     /// In automatic mode a pause proposes a snapshot, never a commit. Keep
@@ -250,7 +297,17 @@ impl Endpointer {
     }
 
     pub(super) fn pending_voice(&self) -> bool {
-        !self.leftover.is_empty() && super::wav::rms(&self.leftover) > 0.004
+        // Don't settle a snapshot over a soft restart while the next analysis
+        // frame is filling. A stationary room or hiss must not block it forever.
+        let minimum = if self.live && self.confirmed {
+            QUIET_SPEECH_RMS
+        } else {
+            0.004
+        };
+        !self.leftover.is_empty()
+            && super::wav::rms(&self.leftover)
+                > minimum.max(self.noise_floor * self.cfg.energy_ratio)
+            && (self.leftover.len() < self.frame_samples / 4 || speech_like(&self.leftover))
     }
 
     pub(super) fn candidate(&self) -> Vec<f32> {
@@ -390,7 +447,9 @@ impl Endpointer {
         let speech_evidence: Option<bool> = None;
         // Neural evidence can rescue a soft onset even when calibration
         // included speech. Without it the adaptive room gate still applies.
-        let minimum = if self.live && (self.confirmed || speech_evidence == Some(true)) {
+        let minimum = if self.live && speech_evidence == Some(true) {
+            self.cfg.min_threshold.min(QUIET_SPEECH_RMS)
+        } else if self.live && self.confirmed {
             self.cfg.min_threshold.min(0.004)
         } else {
             self.cfg.min_threshold
@@ -408,12 +467,18 @@ impl Endpointer {
         }
         // Broadband noise neither counts as speech nor raises the threshold for speech.
         if speech_like && !voiced {
-            self.noise_floor =
-                self.noise_floor * (1.0 - self.cfg.floor_attack) + energy * self.cfg.floor_attack;
+            // Startup speech can pin the room estimate too high. Recover in
+            // a typical pause without learning elevated noise any faster.
+            let weight = if self.live && energy < self.noise_floor {
+                (5.0 * self.cfg.floor_attack).min(1.0)
+            } else {
+                self.cfg.floor_attack
+            };
+            self.noise_floor = self.noise_floor * (1.0 - weight) + energy * weight;
         }
         if !self.in_speech {
             if voiced {
-                self.begin_segment(frame);
+                self.begin_segment(frame, speech_evidence == Some(true));
             } else {
                 self.pre_roll.push(frame);
             }
@@ -437,6 +502,9 @@ impl Endpointer {
         self.segment.extend_from_slice(frame);
         self.segment_ms += self.cfg.frame_ms as f64;
         if voiced {
+            if self.confirmed {
+                self.internal_pause_ms = self.internal_pause_ms.max(self.silence_ms);
+            }
             self.silence_ms = 0;
             self.voiced_ms += self.cfg.frame_ms;
         } else {
@@ -469,35 +537,53 @@ impl Endpointer {
         }
     }
 
-    fn begin_segment(&mut self, onset: &[f32]) {
+    fn begin_segment(&mut self, onset: &[f32], neural_onset: bool) {
         self.in_speech = true;
         self.segment.clear();
         self.pre_roll.copy_into(&mut self.segment);
         self.onset_ms = self.segment.len() as f64 * 1000.0 / self.cfg.sample_rate as f64;
+        // The gate votes over 128 ms. Count the contiguous speech-like lead-in
+        // it just verified, not arbitrary pre-roll or only post-vote samples.
+        // Otherwise even a 210 ms reply can miss a 200 ms speech minimum.
+        let lead_ms = if neural_onset {
+            let frames = self
+                .segment
+                .rchunks_exact(self.frame_samples)
+                .take((VOTE_WINDOW_MS / self.cfg.frame_ms.max(1)) as usize)
+                .take_while(|frame| super::wav::rms(frame) > QUIET_SPEECH_RMS && speech_like(frame))
+                .count();
+            frames as u32 * self.cfg.frame_ms
+        } else {
+            0
+        };
+        self.onset_ms -= f64::from(lead_ms);
         self.segment.extend_from_slice(onset);
         self.pre_roll.reset();
         self.silence_ms = 0;
-        self.voiced_ms = self.cfg.frame_ms;
-        self.voice_run_ms = self.cfg.frame_ms;
+        self.internal_pause_ms = 0;
+        self.voiced_ms = lead_ms + self.cfg.frame_ms;
+        self.voice_run_ms = self.voiced_ms;
         self.segment_ms = self.segment.len() as f64 * 1000.0 / self.cfg.sample_rate as f64;
     }
 
-    /// Measure the floor from the quietest non-broadband frame, capped to preserve loud
-    /// opening speech. If the room contains only broadband noise, rely on the absolute floor.
-    /// Then replay the held frames through the usual detector.
+    /// Use a low percentile so one startup dropout cannot erase the room estimate.
+    /// Cap it to preserve loud opening speech, then replay the held frames.
     fn finish_calibration(&mut self, events: &mut Vec<EndpointerEvent>) {
         let Some(held) = self.calibration.take() else {
             return;
         };
-        let quietest = held
+        let mut levels: Vec<_> = held
             .iter()
             .filter(|frame| speech_like(frame))
             .map(|frame| super::wav::rms(frame))
-            .fold(f32::INFINITY, f32::min);
-        self.noise_floor = if quietest.is_finite() {
-            quietest.min(self.cfg.max_calibrated_floor)
-        } else {
+            .filter(|level| level.is_finite())
+            .collect();
+        self.noise_floor = if levels.is_empty() {
             0.0
+        } else {
+            let low = levels.len() / 5;
+            let (_, floor, _) = levels.select_nth_unstable_by(low, f32::total_cmp);
+            floor.min(self.cfg.max_calibrated_floor)
         };
         for frame in &held {
             self.process_frame(frame, events);

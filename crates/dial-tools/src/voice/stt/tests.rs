@@ -66,6 +66,35 @@ fn mlx_whisper_command_writes_named_txt() {
 }
 
 #[test]
+fn developer_hints_require_explicit_english_opt_in_and_standard_programs() {
+    for (language, enabled, expected) in [
+        ("en", None, false),
+        ("en", Some("0"), false),
+        ("en", Some("private words"), false),
+        ("auto", Some("1"), false),
+        ("de", Some("1"), false),
+        ("en", Some("1"), true),
+        ("EN-us", Some("1"), true),
+    ] {
+        let prompt = developer_hints(language, enabled);
+        for (program, flag) in [
+            ("whisper-cli", "--prompt"),
+            ("mlx_whisper", "--initial-prompt"),
+            ("wrapper", ""),
+            ("custom/whisper-cli", ""),
+        ] {
+            let args =
+                with_prompt(CommandSpec::new(program), Path::new(program), prompt).arg_strings();
+            if expected && !flag.is_empty() {
+                assert_eq!(args, [flag, DEVELOPER_HINTS]);
+            } else {
+                assert!(args.is_empty(), "{language} {enabled:?} {program}");
+            }
+        }
+    }
+}
+
+#[test]
 fn multipart_body_is_well_formed() {
     let body = multipart_body("B", &[("model", "whisper-1")], "u.wav", b"RIFF");
     let text = String::from_utf8(body).unwrap();

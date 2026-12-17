@@ -245,6 +245,8 @@ pub(super) fn synthesize(
         Some((end, _)) => &text[..end],
         None => text,
     };
+    let pronounced = super::speakable::pronunciation(text, limit);
+    let text = pronounced.as_str();
     let backend = resolve_backend(env)?;
     if matches!(backend, TtsBackend::OpenAi)
         && live_piper.is_some()
@@ -287,19 +289,19 @@ pub(super) fn synthesize(
             let mut worker = worker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            ensure!(!cancel.load(Ordering::SeqCst), "speech cancelled");
+            // Only a warm worker gets one fresh attempt. No audio has reached the
+            // player yet, and a failed/cancelled line must never poison the next clip.
+            if let Some(mut warm) = worker.take()
+                && warm.synthesize(text, &audio, cancel).is_ok()
+            {
+                *worker = Some(warm);
+            }
             if worker.is_none() {
-                *worker = Some(Piper::start(&program, env)?);
+                ensure!(!cancel.load(Ordering::SeqCst), "speech cancelled");
+                let mut fresh = Piper::start(&program, env)?;
+                fresh.synthesize(text, &audio, cancel)?;
+                *worker = Some(fresh);
             }
-            let result = worker
-                .as_mut()
-                .expect("started Piper")
-                .synthesize(text, &audio, cancel);
-            if result.is_err() {
-                // The protocol has no per-line abort: a cancelled worker must not be reused.
-                worker.take();
-            }
-            result?;
         }
         (local, _) => {
             let spec = command(&local, env, &audio)?;
@@ -394,12 +396,56 @@ fn play_file(
         .context("playing synthesized speech")?;
         return Ok(());
     }
-    let playback = file_player(configured, audio, env.voice.tts.volume, |name| {
+    play_with_player(configured, audio, env.voice.tts.volume, cancel, |name| {
         process::which(Path::new(name))
-    })?;
-    process::run(&playback, None, cancel, Duration::from_secs(300))
-        .context("playing synthesized speech")?;
-    Ok(())
+    })
+    .context("playing synthesized speech")
+}
+
+fn play_with_player(
+    configured: &[String],
+    audio: &Path,
+    volume: u32,
+    cancel: &AtomicBool,
+    mut resolve: impl FnMut(&str) -> Option<PathBuf>,
+) -> Result<()> {
+    let timeout = Duration::from_secs(300);
+    let mut failed = Vec::new();
+    let mut last_error = None;
+    loop {
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::SeqCst),
+            "speech cancelled"
+        );
+        let playback = file_player(configured, audio, volume, |name| {
+            resolve(name).filter(|program| !failed.contains(program))
+        })
+        .map_err(|error| last_error.take().unwrap_or(error))?;
+        // The runtime returns Err only for a spawn failure. Once started, even
+        // a nonzero exit might have played audio, so never replay that clip.
+        match crate::runtime::process::run(
+            playback.command(),
+            None,
+            timeout,
+            64 * 1024 * 1024,
+            cancel,
+            &mut |_, _| {},
+        ) {
+            Ok(output) => {
+                ensure!(
+                    output.success(),
+                    "{}",
+                    output.failure(&playback.program.display().to_string(), timeout)
+                );
+                return Ok(());
+            }
+            Err(error) if configured.is_empty() => {
+                failed.push(playback.program);
+                last_error = Some(anyhow::Error::msg(error));
+            }
+            Err(error) => return Err(anyhow::Error::msg(error)),
+        }
+    }
 }
 
 fn file_player(

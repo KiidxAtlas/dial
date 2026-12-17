@@ -7,14 +7,17 @@ use std::time::Instant;
 // Includes process startup, player buffering, recorder buffering and room delay.
 const BACK: usize = SAMPLE_RATE as usize * 2;
 const AHEAD: usize = SAMPLE_RATE as usize / 5;
-const STEP: usize = 4;
 const MIN_COHERENCE_SQUARED: f32 = 0.16;
+const LOCK_COHERENCE_SQUARED: f32 = 0.72;
+const FLOOR: f32 = 0.012;
 
 #[derive(Default)]
 pub(super) struct Reference {
     started: Option<Instant>,
     pcm: Vec<f32>,
     resampler: Option<Resampler>,
+    // Expected reference sample at the start of the next contiguous mic frame.
+    next: Option<i64>,
 }
 
 impl Reference {
@@ -30,13 +33,14 @@ impl Reference {
 
     /// Return None before we have a usable reference. Otherwise subtract the best
     /// gain/delay fit, including a nearby reflection, and return the residual gate.
-    pub(super) fn subtract(&self, mic: &mut [f32], at: Instant) -> Option<f32> {
+    pub(super) fn subtract(&mut self, mic: &mut [f32], at: Instant) -> Option<f32> {
         let started = self.started?;
         if self.pcm.is_empty() {
             return None;
         }
-        if mic.is_empty() || rms(mic) < 0.012 {
-            return Some(0.012);
+        let predicted = self.next.take();
+        if mic.is_empty() || rms(mic) < FLOOR {
+            return Some(FLOOR);
         }
         let elapsed = at.saturating_duration_since(started);
         let end = (elapsed.as_secs_f64() * f64::from(SAMPLE_RATE)) as i64;
@@ -44,7 +48,7 @@ impl Reference {
         let first = (center - BACK as i64).max(1 - mic.len() as i64);
         let last = (center + AHEAD as i64).min(self.pcm.len() as i64 - 1);
         if first > last {
-            return Some(0.012);
+            return Some(residual_gate(mic, 0.0));
         }
         let mut window = vec![0.0; (last - first) as usize + mic.len()];
         let start = first.max(0) as usize;
@@ -54,29 +58,71 @@ impl Reference {
 
         let max = (last - first) as usize;
         let mut removed = 0.0_f32;
-        let mut range = 0..=max;
-        for _ in 0..2 {
-            let Some((pos, gain)) = fit(mic, &window, range) else {
-                break;
-            };
+        // Prefer continuity over a coincidental match to the near-end voice in a
+        // different part of the reply. Reacquire on stalls or a changed path.
+        let tracked = predicted
+            .filter(|p| (first..=last).contains(p))
+            .and_then(|p| {
+                let pos = (p - first) as usize;
+                fit(
+                    mic,
+                    &window,
+                    pos.saturating_sub(2)..=(pos + 2).min(max),
+                    1,
+                    LOCK_COHERENCE_SQUARED,
+                )
+            });
+        let mut path = tracked.or_else(|| fit(mic, &window, 0..=max, 24, MIN_COHERENCE_SQUARED));
+        for primary in [true, false] {
+            let Some((pos, gain)) = path else { break };
             let reference = &window[pos..pos + mic.len()];
             removed = removed.max(gain.abs() * rms(reference));
             for (sample, echo) in mic.iter_mut().zip(reference) {
                 *sample -= gain * echo;
             }
-            // Only fit a nearby reflection after the primary path, not an arbitrary
-            // second part of the clip that might happen to resemble the user.
+            if !primary {
+                break;
+            }
+            self.next = Some(first + pos as i64 + mic.len() as i64);
+            // Require stronger evidence for a reflection: during double talk the
+            // residual may already be the user, not another copy of playback.
+            if rms(mic) < FLOOR {
+                break;
+            }
             let reflection = SAMPLE_RATE as usize * 25 / 1000;
-            range = pos.saturating_sub(reflection)..=(pos + reflection).min(max);
+            let range = pos.saturating_sub(reflection)..=(pos + reflection).min(max);
+            path = fit(mic, &window, range, 8, 0.40);
         }
-        Some(0.012_f32.max(removed * 0.10))
+        Some(residual_gate(mic, removed))
     }
+}
+
+fn residual_gate(mic: &[f32], removed: f32) -> f32 {
+    // A low crossing rate alone also admits mains hum and mechanical rumble.
+    // Compare differences over two short, coprime lags to avoid blind spots
+    // at higher harmonics. At 70 Hz the sum of 4 sin²(π * Hz * lag / rate)
+    // for lags 16 and 23 is about 0.58. Don't classify short tails.
+    if mic.len() >= super::FRAME {
+        let power: f32 = mic.iter().map(|s| s * s).sum();
+        let slope = |lag: usize| {
+            mic.iter()
+                .zip(&mic[lag..])
+                .map(|(a, b)| (b - a).powi(2))
+                .sum::<f32>()
+        };
+        if slope(16) + slope(23) < 0.58 * power {
+            return f32::INFINITY;
+        }
+    }
+    FLOOR.max(removed * 0.10)
 }
 
 fn fit(
     mic: &[f32],
     window: &[f32],
     range: std::ops::RangeInclusive<usize>,
+    stride: usize,
+    min_coherence: f32,
 ) -> Option<(usize, f32)> {
     let (first, last) = (*range.start(), *range.end());
     let score = |pos: usize, stride: usize| {
@@ -103,17 +149,18 @@ fn fit(
         };
         (2.0 * gain * dot - gain * gain * power, gain)
     };
+    // Decimate samples, not candidate delays: even a one-sample offset can
+    // decorrelate consonants or broadband playback. Refine at full rate.
     let coarse = range
-        .step_by(STEP)
-        .map(|p| (p, score(p, 8).0))
+        .map(|p| (p, score(p, stride).0))
         .max_by(|a, b| a.1.total_cmp(&b.1))?
         .0;
-    let (pos, removed, gain) = (coarse.saturating_sub(STEP).max(first)..=(coarse + STEP).min(last))
+    let (pos, removed, gain) = (coarse.saturating_sub(4).max(first)..=(coarse + 4).min(last))
         .map(|p| {
             let (removed, gain) = score(p, 1);
             (p, removed, gain)
         })
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     let power: f32 = mic.iter().map(|m| m * m).sum();
-    (removed > power * MIN_COHERENCE_SQUARED).then_some((pos, gain))
+    (removed > power * min_coherence).then_some((pos, gain))
 }

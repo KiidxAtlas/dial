@@ -18,6 +18,121 @@ fn installed() -> VoiceEnv {
     }
 }
 
+// Audio-clock delays, independent of how fast the host processes the replay.
+// Preview readiness does not include the recognizer's decode time.
+#[derive(Default)]
+struct Delays {
+    hearing: Vec<usize>,
+    preview: Vec<usize>,
+    endpoint: Vec<usize>,
+}
+
+impl Delays {
+    fn report(&mut self, mode: &str) {
+        for (stage, times) in [
+            ("hearing", &mut self.hearing),
+            ("preview_ready", &mut self.preview),
+            ("endpoint", &mut self.endpoint),
+        ] {
+            if !times.is_empty() {
+                times.sort_unstable();
+                let percentile = |p: usize| times[(times.len() * p).div_ceil(100) - 1];
+                println!(
+                    "{mode} {stage} n={} p50_ms={} p95_ms={}",
+                    times.len(),
+                    percentile(50),
+                    percentile(95)
+                );
+            }
+        }
+    }
+}
+
+/// Eleven simulated minutes on one capture, with no model, device or sleeps.
+#[test]
+fn continuous_noisy_session() {
+    noisy_turns(200);
+}
+
+/// Accelerated audio time, not wall time. Keep the same detector for the entire run.
+#[test]
+#[ignore = "run via scripts/voice_endurance.py"]
+fn voice_endurance() {
+    let seconds: usize = match std::env::var("DIAL_VOICE_ENDURANCE").as_deref() {
+        Ok("30m") => 1800,
+        Ok("2h") => 7200,
+        Ok("8h") => 28_800,
+        _ => panic!("set DIAL_VOICE_ENDURANCE to 30m, 2h or 8h"),
+    };
+    noisy_turns((seconds * 1000).div_ceil(3300));
+}
+
+fn noisy_turns(turns: usize) {
+    let mut p = pipeline();
+    assert!(run(&mut p, &silence(300), Gate::Open).is_empty());
+    let mut delays = Delays::default();
+    let mut noise = silence(600);
+    for (i, sample) in noise.iter_mut().enumerate() {
+        *sample = if i % 2 == 0 { 0.2 } else { -0.2 };
+    }
+    let quiet = voiced(9600, 0.022);
+    let normal = voiced(9600, 0.2);
+    let tail = silence(2100);
+    let start = Instant::now();
+    for turn in 0..turns {
+        if turn % 100 == 0 && turns > 200 {
+            println!("endurance_pid={} turns={turn}", std::process::id());
+        }
+        assert!(
+            run(&mut p, &noise, Gate::Open).is_empty(),
+            "noise on turn {turn}"
+        );
+        let speech = if turn % 2 == 0 {
+            quiet.as_slice()
+        } else {
+            normal.as_slice()
+        };
+        let mut preview = false;
+        for (i, frame) in speech.chunks(FRAME).enumerate() {
+            let ms = (i + 1) * FRAME / 16;
+            for step in p.push(frame, Gate::Open) {
+                assert!(
+                    matches!(step, Step::Hearing(None)),
+                    "early end on turn {turn}"
+                );
+                delays.hearing.push(ms);
+            }
+            if !preview && p.preview_audio(0).is_some() {
+                preview = true;
+                delays.preview.push(ms);
+            }
+        }
+        assert_eq!(delays.hearing.len(), turn + 1);
+        assert!(preview, "no preview on turn {turn}");
+        for (i, frame) in tail.chunks(FRAME).enumerate() {
+            for step in p.push(frame, Gate::Open) {
+                let Step::Utterance(pieces) = step else {
+                    panic!("unexpected event during silence on turn {turn}");
+                };
+                assert!(
+                    pieces.concat().windows(speech.len()).any(|w| w == speech),
+                    "clipped turn {turn}"
+                );
+                delays.endpoint.push((i + 1) * FRAME / 16);
+            }
+        }
+        assert_eq!(delays.endpoint.len(), turn + 1);
+    }
+    assert!(p.flush().is_empty());
+    println!(
+        "continuous audio_ms={} turns={} elapsed_ms={}",
+        turns * 3300,
+        delays.endpoint.len(),
+        start.elapsed().as_millis()
+    );
+    delays.report("continuous");
+}
+
 /// Matched acoustic-only vs semantic admission, using reference transcripts.
 #[test]
 #[ignore = "requires DIAL_TURN_FIXTURES and provisioned DIAL_HOME"]
@@ -58,10 +173,17 @@ fn local_turn_replay() {
         ));
     }
     let mut failures = Vec::new();
+    let mut delays = [Delays::default(), Delays::default()];
+    let mut correct = [0; 2];
+    let mut noise_triggers = [0; 2];
+    let total = cases.len();
     let prefix = "Before we finish today I need a report describing the changes we made and all the results we got from the last review. Please send it to me tomorrow. ".repeat(2);
     for (name, audio, complete) in cases {
+        let noise = matches!(name, "tone" | "hiss" | "silence");
+        let end = 600 * 16 + audio.len();
         let frames = [silence(600), audio, silence(4000)].concat();
         for semantic in [false, true] {
+            let mode = usize::from(semantic);
             let start = Instant::now();
             let mut p = pipeline();
             if semantic {
@@ -74,9 +196,19 @@ fn local_turn_replay() {
             let mut first_pause = None;
             let mut texts = 0;
             let mut submitted = 0;
-            let mut early = false;
+            let mut hearing = None;
+            let mut preview = None;
+            let mut endpoint = None;
             for (i, frame) in frames.chunks(FRAME).enumerate() {
-                submitted += utterances(&p.push(frame, Gate::Open));
+                let at = ((i + 1) * FRAME).min(frames.len());
+                let steps = p.push(frame, Gate::Open);
+                if steps.iter().any(|s| matches!(s, Step::Hearing(_))) {
+                    hearing.get_or_insert(at);
+                }
+                if preview.is_none() && p.preview_ready(0) {
+                    preview = Some(at);
+                }
+                submitted += utterances(&steps);
                 if semantic && p.ready() && revision != Some(p.endpointer.revision()) {
                     revision = Some(p.endpointer.revision());
                     first_pause.get_or_insert(p.endpointer.pause_ms());
@@ -106,17 +238,38 @@ fn local_turn_replay() {
                         p.settle();
                     }
                 }
-                early |= submitted > 0 && (i + 1) * FRAME < frames.len() - 64000;
+                if submitted > 0 {
+                    endpoint.get_or_insert(at);
+                }
             }
+            let early = endpoint.is_some_and(|at| at < end);
             let passed = !early && submitted == usize::from(complete);
+            correct[mode] += usize::from(passed);
+            if noise {
+                noise_triggers[mode] += usize::from(hearing.is_some());
+            } else {
+                let since_start = |at: usize| at.saturating_sub(600 * 16) / 16;
+                delays[mode].hearing.extend(hearing.map(since_start));
+                delays[mode].preview.extend(preview.map(since_start));
+                if let Some(at) = endpoint.filter(|_| passed) {
+                    delays[mode].endpoint.push((at - end) / 16);
+                }
+            }
             println!(
-                "{name} semantic={semantic} pause_ms={first_pause:?} elapsed_us={} checks={checks} texts={texts} endpoints={submitted} pass={passed}",
+                "{name} semantic={semantic} pause_ms={first_pause:?} elapsed_us={} checks={checks} texts={texts} endpoints={submitted} early={early} pass={passed}",
                 start.elapsed().as_micros()
             );
             if semantic && !passed {
                 failures.push(name);
             }
         }
+    }
+    for (i, mode) in ["acoustic", "semantic"].into_iter().enumerate() {
+        println!(
+            "{mode} admission_correct={}/{total} noise_hearing={}/3",
+            correct[i], noise_triggers[i]
+        );
+        delays[i].report(mode);
     }
     assert!(failures.is_empty(), "model misses: {failures:?}");
 }
@@ -243,6 +396,7 @@ fn local_turn_streams_mlx_before_capture_finishes() {
     }
     drop(stream);
     let (tx, rx) = mpsc::channel();
+    let started = Instant::now();
     let listener = Listener::start_preview(
         &env,
         Arc::default(),
@@ -261,10 +415,12 @@ fn local_turn_streams_mlx_before_capture_finishes() {
     let ListenEvent::Preview { id: 1, text } = recv() else {
         panic!("expected a draft before the last word");
     };
+    let first_draft = started.elapsed();
     assert!(
         text.starts_with("Please open") && !text.contains("window"),
         "{text}"
     );
+    let resumed = Instant::now();
     std::fs::write(ready, []).unwrap();
     assert_eq!(
         recv(),
@@ -272,6 +428,11 @@ fn local_turn_streams_mlx_before_capture_finishes() {
             id: 1,
             text: Ok(expected.into())
         }
+    );
+    println!(
+        "MLX launch_to_draft_ms={} resume_to_final_ms={}",
+        first_draft.as_millis(),
+        resumed.elapsed().as_millis()
     );
     listener.stop();
 }

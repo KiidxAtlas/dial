@@ -97,6 +97,54 @@ fn voiced(len: usize) -> Vec<f32> {
         .collect()
 }
 
+#[test]
+fn off_grid_echo_rejects_hum_but_keeps_quieter_double_talk() {
+    let start = Instant::now();
+    let played = noise(FRAME * 30, 0.65);
+    let speech = voiced(FRAME * 12);
+    let mut reference = Reference::default();
+    reference.start(start);
+    reference.append(&played, wav::SAMPLE_RATE);
+    // Start partway through playback and move the path mid-clip (player stall).
+    // Neither offset aligns to the old four-sample delay grid.
+    for frame in 0..24 {
+        let offset = frame * FRAME + if frame < 12 { 110 } else { 16 };
+        let mut mic: Vec<_> = played[offset..offset + FRAME]
+            .iter()
+            .map(|x| 0.7 * x)
+            .collect();
+        for (i, sample) in mic.iter_mut().enumerate() {
+            let n = frame * FRAME + i;
+            *sample += match frame {
+                0..=1 => 0.0,
+                2..=11 => {
+                    let hz = if frame < 7 { 50.0 } else { 60.0 };
+                    0.06 * (std::f32::consts::TAU * hz * n as f32 / 16_000.0).sin()
+                }
+                _ => 0.25 * speech[n - FRAME * 12],
+            };
+        }
+        let at = start + Duration::from_millis(150 + frame as u64 * 30);
+        let threshold = reference.subtract(&mut mic, at).unwrap();
+        if frame < 12 {
+            assert!(
+                wav::rms(&mic) < threshold,
+                "echo or hum passed on frame {frame}"
+            );
+        } else {
+            assert!(
+                wav::rms(&mic) > threshold,
+                "speech blocked on frame {frame}"
+            );
+            let near = &speech[(frame - 12) * FRAME..];
+            for (sample, user) in mic.iter_mut().zip(near) {
+                *sample -= 0.25 * user;
+            }
+            assert!(wav::rms(&mic) < 0.012, "speech distorted on frame {frame}");
+        }
+    }
+}
+
 fn monitor_chunks(chunks: Vec<Vec<f32>>) -> Option<(Vec<f32>, BargeTrigger)> {
     let (send, rx) = mpsc::channel();
     for chunk in chunks {

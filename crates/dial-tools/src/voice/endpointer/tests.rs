@@ -243,3 +243,91 @@ fn steady_low_frequency_room_noise_is_still_calibrated() {
     assert!(!e.in_speech());
     assert!(e.flush().is_empty());
 }
+
+#[test]
+fn startup_dropout_cannot_turn_steady_room_noise_into_speech() {
+    let mut e = Endpointer::live(EndpointerConfig::default());
+    let mut room = silence(30);
+    room.extend(tone(1200).into_iter().map(|s| s * 0.08));
+    assert!(feed(&mut e, &room, 733).is_empty());
+    assert!(!e.in_speech());
+    e.push(&tone(300));
+    assert!(e.confirmed_speech());
+}
+
+#[test]
+fn short_neural_reply_counts_soft_lead_in_but_not_unrelated_pre_roll() {
+    let lead: Vec<_> = tone(90).into_iter().map(|s| s * 0.01).collect();
+    for (prefix, accepted) in [
+        (lead.clone(), true),
+        (silence(90), false),
+        (hiss(90), false),
+    ] {
+        let mut e = Endpointer::live(EndpointerConfig::default());
+        e.push(&silence(300));
+        e.push(&prefix);
+        assert!(!e.in_speech());
+        // Supply the gate verdict directly; no model or speech fixture needed.
+        e.begin_segment(&tone(30), true);
+        e.push(&tone(90));
+        assert_eq!(e.confirmed_speech(), accepted);
+        let events = e.flush();
+        assert_eq!(events.len(), usize::from(accepted));
+        if let Some(EndpointerEvent::Segment(audio)) = events.first() {
+            assert!(audio.windows(lead.len()).any(|w| w == lead));
+        }
+    }
+}
+
+#[test]
+fn pause_check_learns_hesitations_within_a_turn_only() {
+    let mut e = Endpointer::live(EndpointerConfig::default());
+    e.style = PauseStyle::Natural;
+    e.defer_endpoint();
+    e.push(&tone(600));
+    assert_eq!(e.check_after_ms(540, 600), 540);
+    for (pause, expected) in [(180, 540), (510, 690), (3000, 1200)] {
+        e.push(&silence(pause));
+        e.push(&tone(300));
+        assert_eq!(e.check_after_ms(540, 1800), expected);
+        assert_eq!(e.check_after_ms(1500, 1800), 1500);
+    }
+    assert_eq!(e.finish_at_limit().len(), 1);
+    e.push(&tone(600));
+    assert_eq!(e.check_after_ms(540, 600), 540);
+    assert_eq!(e.check_after_ms(540, 4200), 900);
+}
+
+#[test]
+fn live_styles_adjust_sentence_breaks_and_hesitations_but_keep_the_user_minimum() {
+    for (style, short, long, resumed) in [
+        (" FAST ", 540, 600, 690),
+        ("natural", 540, 900, 780),
+        ("unknown", 540, 900, 780),
+        ("patient", 900, 1350, 960),
+    ] {
+        let mut e = Endpointer::live(EndpointerConfig::default());
+        e.style = PauseStyle::parse(style);
+        e.defer_endpoint();
+        e.push(&tone(600));
+        assert_eq!(e.check_after_ms(540, 600), short, "{style}");
+        assert_eq!(e.check_after_ms(540, 4000), long, "{style}");
+        e.push(&silence(600));
+        e.push(&tone(300));
+        assert_eq!(e.check_after_ms(540, 1500), resumed, "{style}");
+        assert_eq!(e.check_after_ms(2000, 4000), 2000, "{style}");
+    }
+}
+
+#[test]
+fn partial_frame_defers_a_result_for_soft_speech_not_hiss() {
+    let soft: Vec<_> = tone(15).into_iter().map(|s| s * 0.01).collect();
+    for (partial, pending) in [(soft, true), (room(0.02, 15), false), (silence(15), false)] {
+        let mut e = Endpointer::live(EndpointerConfig::default());
+        e.defer_endpoint();
+        e.push(&tone(600));
+        e.push(&silence(1800));
+        e.push(&partial);
+        assert_eq!(e.pending_voice(), pending);
+    }
+}
