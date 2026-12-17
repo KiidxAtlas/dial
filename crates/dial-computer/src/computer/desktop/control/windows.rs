@@ -47,7 +47,7 @@ pub(super) struct EscapeMonitor {
 
 impl EscapeMonitor {
     pub(super) fn start(stop: EmergencyStop) -> CoreResult<Self> {
-        let (ready, receive) = flume::bounded(1);
+        let (ready, receive) = crossbeam_channel::bounded(1);
         let worker = thread::Builder::new()
             .name("desktop-escape".into())
             .spawn(move || {

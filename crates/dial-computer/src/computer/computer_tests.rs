@@ -413,7 +413,7 @@ mod worker {
             .expect("node is required for computer worker tests");
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
-        let (lines, received) = flume::unbounded();
+        let (lines, received) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let _ = lines.send(line);
@@ -495,7 +495,7 @@ mod worker {
                             assert!(
                                 matches!(
                                     received.recv_timeout(Duration::from_millis(30)),
-                                    Err(flume::RecvTimeoutError::Timeout)
+                                    Err(crossbeam_channel::RecvTimeoutError::Timeout)
                                 ),
                                 "worker advanced before cleanup completed"
                             );

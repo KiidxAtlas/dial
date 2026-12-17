@@ -58,6 +58,8 @@ pub(super) enum CaptureTarget {
 pub(super) struct CaptureRequest {
     #[serde(flatten)]
     pub target: CaptureTarget,
+    #[serde(rename = "maxEdge", skip_serializing_if = "Option::is_none")]
+    pub max_edge: Option<u32>,
     /// Quartz compatibility captures have no accompanying fresh geometry.
     #[serde(skip)]
     pub bounds: CGRect,
@@ -65,6 +67,7 @@ pub(super) struct CaptureRequest {
 
 pub(super) struct Captured {
     pub image: RgbaImage,
+    pub native_size: (u32, u32),
     pub bounds: CGRect,
 }
 
@@ -90,6 +93,7 @@ enum Reply {
         index: usize,
         width: u32,
         height: u32,
+        native: (u32, u32),
         #[serde(rename = "byteLength")]
         byte_length: usize,
         bounds: Bounds,
@@ -233,6 +237,7 @@ impl CaptureClient {
                 index,
                 width,
                 height,
+                native,
                 byte_length,
                 bounds,
             } = reply
@@ -249,7 +254,10 @@ impl CaptureClient {
                 });
             };
             let expected_bytes = frame_bytes(width, height)?;
+            frame_bytes(native.0, native.1)?;
             if index != expected_index
+                || width > native.0
+                || height > native.1
                 || byte_length != expected_bytes
                 || ![bounds.x, bounds.y, bounds.width, bounds.height]
                     .iter()
@@ -268,6 +276,7 @@ impl CaptureClient {
             })?;
             captures.push(Captured {
                 image,
+                native_size: native,
                 bounds: CGRect::new(
                     CGPoint::new(bounds.x, bounds.y),
                     CGSize::new(bounds.width, bounds.height),
@@ -408,6 +417,7 @@ pub(super) fn capture(requests: Vec<CaptureRequest>) -> CoreResult<Vec<Captured>
             .map(|request| {
                 control::check()?;
                 legacy_capture(request).map(|image| Captured {
+                    native_size: image.dimensions(),
                     image,
                     bounds: request.bounds,
                 })

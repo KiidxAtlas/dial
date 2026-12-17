@@ -4,8 +4,8 @@
 //! after a modal, app switch, or interruption without redoing verified work,
 //! and ask at the exact blocker rather than handing the whole task back.
 
+use dial_core::runtime::clock::unix_millis as now_epoch_ms;
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -150,13 +150,6 @@ impl TaskRecord {
 #[derive(Debug, Default)]
 pub struct TaskStore {
     tasks: BTreeMap<String, TaskRecord>,
-}
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }
 
 impl TaskStore {

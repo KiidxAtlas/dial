@@ -258,6 +258,8 @@ interface ComputerWindow extends ComputerInputTarget {
 		select(path: string[], options?: ComputerInputOptions): Promise<void>;
 	};
 	readonly act: {
+		/** 1–4 query-based actions under confirmed control; returns through the first non-verified step. */
+		sequence(steps: ComputerSequenceStep[]): Promise<ComputerVerifiedActionResult[]>;
 		/** Verified press with explicit precondition and postcondition; returns verified, not_applied, or unknown. */
 		press(options: Record<string, unknown>): Promise<ComputerVerifiedActionResult>;
 		/** Verified fill with live value read-back; returns verified, not_applied, or unknown. */
@@ -313,6 +315,11 @@ interface ComputerDesktop extends ComputerInputTarget {
 		complete(taskId: string, evidence?: unknown): Promise<ComputerTaskRecord>;
 	};
 }
+
+type ComputerSequenceStep = { elementQuery: Omit<ComputerAxQuery, "limit"> } & (
+	| { action: "fill"; value: string }
+	| { action: "press"; expect: { elementQuery: Omit<ComputerAxQuery, "limit">; elementValueEquals?: string } }
+);
 
 /** Result of a verified desktop action (`press`, `fill`, or `saveExport`). */
 interface ComputerVerifiedActionResult {

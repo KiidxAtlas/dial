@@ -5,9 +5,10 @@
 //! native input, then checks fresh postcondition evidence and returns a typed
 //! [`ActionOutcome`]: `verified`, `not_applied`, or `unknown`.
 
+use dial_core::runtime::clock::unix_millis as now_epoch_ms;
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -95,6 +96,7 @@ impl BoundsCheck {
 #[serde(rename_all = "camelCase")]
 pub struct ActionPrecondition {
     pub window_id: Option<String>,
+    pub expected_pid: Option<u32>,
     pub expected_bounds: Option<BoundsCheck>,
     pub require_focused: Option<bool>,
     pub expected_title_contains: Option<String>,
@@ -313,13 +315,6 @@ pub enum FileCheckOutcome {
     Mismatch(String),
 }
 
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
-}
-
 fn window_evidence(window: &DesktopWindow) -> Value {
     json!({
         "id": window.id,
@@ -380,6 +375,21 @@ fn check_window_precondition(
     let Some(pre) = precondition else {
         return Ok((window, evidence));
     };
+
+    if let Some(pid) = pre.expected_pid
+        && window.pid != Some(pid)
+    {
+        return Err(Box::new(VerifiedActionResult::not_applied(
+            action,
+            StaleReason::AppChanged,
+            format!(
+                "Cannot confirm target window '{}' still belongs to PID {pid}",
+                window.id
+            ),
+            Some(evidence),
+            "Re-resolve the focused window and confirm its owner before continuing.",
+        )));
+    }
 
     if let Some(expected_bounds) = pre.expected_bounds
         && !expected_bounds.matches(&window)

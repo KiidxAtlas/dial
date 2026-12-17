@@ -320,6 +320,28 @@ fn make_session_with_button(
 }
 
 #[test]
+fn verified_action_requires_known_matching_owner_when_pinned() {
+    for pid in [Some(42), Some(43), None] {
+        let mut win = sample_window("w1", 0, 0, true);
+        win.pid = pid;
+        let (session, _) = make_session_with_button(win, vec![]);
+        let pre = ActionPrecondition {
+            expected_pid: Some(42),
+            ..Default::default()
+        };
+        let result = check_window_precondition(&session, "fill", "w1", Some(&pre));
+        if pid == Some(42) {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(
+                result.unwrap_err().stale_reason,
+                Some(StaleReason::AppChanged)
+            );
+        }
+    }
+}
+
+#[test]
 fn verified_press_rejects_moved_dialog_before_sending_input() {
     let win = sample_window("w1", 250, 120, true);
     let btn = node(2, "w1", Some(1), "button", "Export", true);

@@ -11,6 +11,7 @@ import * as path from "node:path";
 import readline from "node:readline";
 import { format } from "node:util";
 import { Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import * as vm from "node:vm";
 import * as nodeModule from "node:module";
 import { createRequire, isBuiltin } from "node:module";
@@ -171,6 +172,8 @@ function createNativeSession() {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
+const runContexts = new AsyncLocalStorage();
+
 async function nativeCall(signal, call) {
 	throwIfAborted(signal);
 	try {
@@ -179,8 +182,20 @@ async function nativeCall(signal, call) {
 		return value;
 	} catch (error) {
 		throwIfAborted(signal);
-		if (error instanceof ToolAbortError) throw error;
+		if (error instanceof ToolAbortError) {
+			// A script catching a native cancellation must not be able to issue
+			// fresh input under the next native generation in this same run.
+			const context = runContexts.getStore();
+			if (context?.signal === signal) context.abort(error);
+			throw error;
+		}
 		throw nativeError(error);
+	}
+}
+
+function requirePointerPoint(method, x, y) {
+	if (!Number.isFinite(x) || !Number.isFinite(y)) {
+		throw new ToolError(`${method}(x, y) needs two finite numbers in the latest full screenshot of this same target. Pass ${method}(point.x, point.y), not ${method}(point); put options after y.`);
 	}
 }
 
@@ -275,7 +290,9 @@ function hintWrongGlobal(error, desktopHandle) {
 		error.message +=
 			"; direct computer run code uses the `desktop` global (for example `await desktop.windows()`). `computer.*` exists only in Eval code.";
 	}
-	if (error?.name === "TypeError" && /\.bounds is not a function$/.test(error.message ?? "")) {
+	if (error?.name === "TypeError" && error.message === "desktop.apps is not a function") {
+		error.message += "; apps is a namespace. Use `await desktop.apps.list()` to list applications or `await desktop.windows()` for visible windows.";
+	} else if (error?.name === "TypeError" && /\.bounds is not a function$/.test(error.message ?? "")) {
 		error.message +=
 			"; a window's `bounds` is a property (`win.bounds` → {x, y, width, height}); only elements have the method `await el.bounds()`.";
 	} else if (error?.name === "TypeError" && /\.screenshot is not a function$/.test(error.message ?? "")) {
@@ -317,7 +334,10 @@ function untilAborted(signal, fn) {
 		const onAbort = () => reject(abortError(signal));
 		signal.addEventListener("abort", onAbort, { once: true });
 		Promise.resolve()
-			.then(fn)
+			.then(() => {
+				throwIfAborted(signal);
+				return fn();
+			})
 			.then(
 				value => {
 					signal.removeEventListener("abort", onAbort);
@@ -331,7 +351,14 @@ function untilAborted(signal, fn) {
 	});
 }
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function sleep(ms, signal) {
+	try {
+		await delay(ms, undefined, { signal });
+	} catch (error) {
+		throwIfAborted(signal);
+		throw error;
+	}
+}
 
 /** Clone-safe output buffering: stream text joins the entries at the next push or on finish. */
 class RunOutput {
@@ -415,7 +442,7 @@ function waitForRun(msOrPredicate, signal, opts) {
 		(async () => {
 			throwIfAborted(signal);
 			if (typeof msOrPredicate === "number") {
-				await untilAborted(signal, () => sleep(msOrPredicate));
+				await sleep(msOrPredicate, signal);
 				throwIfAborted(signal);
 				return undefined;
 			}
@@ -435,7 +462,7 @@ function waitForRun(msOrPredicate, signal, opts) {
 				if (Date.now() + interval > deadline) {
 					throw new ToolError(`wait(predicate) timed out after ${timeout}ms — predicate never returned truthy`);
 				}
-				await untilAborted(signal, () => sleep(interval));
+				await sleep(interval, signal);
 			}
 		})(),
 	);
@@ -1497,13 +1524,48 @@ function elementList(elements) {
 	return elements;
 }
 
+function validateSequenceQuery(query) {
+	strictObject(query, ["role", "title", "value"], "sequence elementQuery");
+	const filters = Object.values(query);
+	if (!filters.length || filters.some(value => typeof value !== "string" || !value.trim())) {
+		throw new ToolError("act.sequence requires non-empty element filters");
+	}
+}
+
+function validateSequence(steps) {
+	if (!Array.isArray(steps) || steps.length < 1 || steps.length > 4) {
+		throw new ToolError("act.sequence requires 1–4 steps");
+	}
+	// Snapshot the plan before awaiting. Refs can point outside this window;
+	// a caller-supplied query limit could hide duplicate matches.
+	const plan = structuredClone(steps);
+	for (const step of plan) {
+		const fill = step?.action === "fill";
+		strictObject(step, ["action", "elementQuery", fill ? "value" : "expect"], "sequence step");
+		validateSequenceQuery(step.elementQuery);
+		if (fill) {
+			if (typeof step.value !== "string") throw new ToolError("sequence fill requires a string value");
+		} else {
+			if (step.action !== "press") throw new ToolError("sequence supports only fill and press");
+			strictObject(step.expect, ["elementQuery", "elementValueEquals"], "sequence press expectation");
+			validateSequenceQuery(step.expect.elementQuery);
+			if (step.expect.elementValueEquals !== undefined && typeof step.expect.elementValueEquals !== "string") {
+				throw new ToolError("sequence elementValueEquals must be a string");
+			}
+		}
+	}
+	return plan;
+}
+
 class Win {
 	#session;
 	#getContext;
+	#snapshot;
 
 	constructor(session, getContext, window) {
 		this.#session = session;
 		this.#getContext = getContext;
+		this.#snapshot = window;
 		this.id = window.id;
 		this.app = window.app;
 		this.title = window.title;
@@ -1530,18 +1592,21 @@ class Win {
 	async click(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "click");
+		requirePointerPoint("click", x, y);
 		await nativeCall(context.signal, () => this.#session.click(this.id, x, y, pointerOptions(options)));
 	}
 
 	async doubleClick(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "doubleClick");
+		requirePointerPoint("doubleClick", x, y);
 		await nativeCall(context.signal, () => this.#session.click(this.id, x, y, pointerOptions({ ...options, count: 2 })));
 	}
 
 	async move(x, y) {
 		const context = this.#getContext();
 		guardRun(context, "move");
+		requirePointerPoint("move", x, y);
 		await nativeCall(context.signal, () => this.#session.moveMouse(this.id, x, y, pointerOptions()));
 	}
 
@@ -1560,6 +1625,7 @@ class Win {
 	async scroll(x, y, options = {}) {
 		const context = this.#getContext();
 		guardRun(context, "scroll");
+		requirePointerPoint("scroll", x, y);
 		await nativeCall(context.signal, () =>
 			this.#session.scroll(this.id, x, y, options.dx ?? 0, options.dy ?? 0, pointerOptions(options)),
 		);
@@ -1588,6 +1654,7 @@ class Win {
 	async holdMouse(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "holdMouse");
+		requirePointerPoint("holdMouse", x, y);
 		validateHold(options);
 		if (options.keys !== undefined) validateKeys(options.keys, "keys");
 		await nativeCall(context.signal, () => this.#session.holdMouse(this.id, x, y, options));
@@ -1632,8 +1699,39 @@ class Win {
 		};
 	}
 
+	async #sequence(steps) {
+		const context = this.#getContext();
+		guardRun(context, "act.sequence");
+		const plan = validateSequence(steps);
+		const target = this.#snapshot;
+		const results = [];
+		for (const { action, ...options } of plan) {
+			const stop = reason => [...results, { action, reason, outcome: "not_applied", inputSent: false }];
+			if (!target.focused || !Number.isInteger(target.pid) || target.pid <= 0) {
+				return stop("Expected a focused window with a known process ID");
+			}
+			const live = await nativeCall(context.signal, () => this.#session.getWindow(target.id));
+			if (!live?.focused || ["id", "app", "pid", "title", "x", "y", "width", "height"].some(key => live[key] !== target[key])) {
+				return stop("Window identity, focus or bounds changed");
+			}
+			const control = await nativeCall(context.signal, () => this.#session.controlState());
+			if (control?.active !== true) return stop("Active task control required");
+			const win = new Win(this.#session, this.#getContext, live);
+			const precondition = {
+				windowId: target.id, expectedPid: target.pid, requireFocused: true,
+				expectedBounds: { ...win.bounds, tolerancePx: 0 },
+				expectedAppContains: target.app, expectedTitleContains: target.title, requireElementEnabled: true,
+			};
+			const result = await win.act[action]({ ...options, precondition });
+			results.push(result);
+			if (result.outcome !== "verified") break;
+		}
+		return results;
+	}
+
 	get act() {
 		return {
+			sequence: steps => this.#sequence(steps),
 			press: async options => {
 				const context = this.#getContext();
 				guardRun(context, "act.press");
@@ -1696,9 +1794,15 @@ class Win {
 		return first;
 	}
 
-	async ref(ref) {
-		const { signal } = this.#getContext();
-		return new El(this.#session, this.#getContext, await nativeCall(signal, () => this.#session.axNode(ref)));
+	ref(ref) {
+		const promise = (async () => {
+			const { signal } = this.#getContext();
+			return new El(this.#session, this.#getContext, await nativeCall(signal, () => this.#session.axNode(ref)));
+		})();
+		for (const method of ["press", "click", "doubleClick", "focus", "setValue", "fill", "type", "select", "reveal", "scroll", "screenshot", "value", "text", "bounds"]) {
+			promise[method] = (...args) => promise.then(el => el[method](...args));
+		}
+		return promise;
 	}
 }
 
@@ -1737,7 +1841,6 @@ class ComputerWorkerCore {
 	#session;
 	#runtime = new ComputerRuntime();
 	#active = null;
-	#runContexts = new AsyncLocalStorage();
 	#closed = false;
 	#desktop = null;
 
@@ -1824,6 +1927,7 @@ class ComputerWorkerCore {
 		const screenshots = [];
 		const runContext = {
 			signal,
+			abort: error => ac.abort(error),
 			readOnly: message.session.readOnly,
 			snapshot: message.session,
 			output,
@@ -1877,7 +1981,7 @@ class ComputerWorkerCore {
 			else signal.addEventListener("abort", onCancel, { once: true });
 			try {
 				returnValue = await Promise.race([
-					this.#runContexts.run(runContext, () => this.#runCode(message, active, output)),
+					runContexts.run(runContext, () => this.#runCode(message, active, output)),
 					cancelRejection,
 				]);
 				completed = true;
@@ -1895,14 +1999,16 @@ class ComputerWorkerCore {
 		} finally {
 			// Successful completion retires outstanding native work but keeps an explicitly acquired grant; errors revoke it.
 			signal.removeEventListener("abort", onNativeCancel);
+			const retire = failure === undefined && !signal.aborted;
+			// Fence pending polls and continuations before the host starts cleanup.
+			runAc.abort(new ToolAbortError("Computer run ended"));
 			// The host dispatches native calls on threads. Await cleanup before
 			// publishing a result, otherwise late retirement can cancel the NEXT run.
 			try {
 				if (nativeCancellation) await nativeCancellation;
-				else if (failure === undefined && !signal.aborted) await this.#session?.retire();
+				else if (retire) await this.#session?.retire();
 				else await this.#session?.cancel("run_failed");
 			} finally {
-				runAc.abort(new ToolAbortError("Computer run ended"));
 				if (this.#active?.id === message.id) this.#active = null;
 			}
 		}
@@ -2005,7 +2111,7 @@ class ComputerWorkerCore {
 	}
 
 	#currentRunContext = () => {
-		const context = this.#runContexts.getStore();
+		const context = runContexts.getStore();
 		if (!context) throw new ToolError("no active computer run");
 		return context;
 	};

@@ -1,14 +1,18 @@
 //! Listen-only physical Escape monitoring for operation and durable task
 //! ownership.
 use std::{
-    cell::Cell,
     ffi::c_void,
     ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicPtr, Ordering},
+    },
     thread::{self, JoinHandle},
 };
 
-use super::EmergencyStop;
+use super::{CancelReason, CancellationSource, EmergencyStop, OperationToken};
 use crate::computer::desktop::error::{CoreResult, DesktopError};
+use parking_lot::Mutex;
 
 pub(crate) const SYNTHETIC_EVENT_TAG: i64 = 0x7069_6465_736b;
 const SOURCE_USER_DATA: u32 = 42;
@@ -65,47 +69,76 @@ unsafe extern "C" {
 
 struct TapContext {
     stop: EmergencyStop,
-    // Set after the tap exists, through the same shared borrow the callback uses,
-    // so the raw pointer registered with Quartz is never invalidated by a unique write.
-    tap: Cell<Ref>,
+    tap: AtomicPtr<c_void>,
+    foreground: Mutex<Option<u64>>,
 }
 
-const fn physical_escape(kind: u32, key: i64, pid: i64, tag: i64) -> bool {
-    kind == KEY_DOWN && key == 53 && pid == 0 && tag != SYNTHETIC_EVENT_TAG
+// Movement, drag and wheel events supplement the button/keyboard events
+// already observed by the Escape tap. Subscribe only during foreground input.
+const MOTION: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 22) | (1 << 27);
+
+impl TapContext {
+    fn new(stop: EmergencyStop) -> Self {
+        Self {
+            stop,
+            tap: AtomicPtr::new(ptr::null_mut()),
+            foreground: Mutex::new(None),
+        }
+    }
+
+    fn input(&self, kind: u32, pid: i64, tag: i64, keycode: impl FnOnce() -> i64) {
+        if pid != 0 || tag == SYNTHETIC_EVENT_TAG {
+            return;
+        }
+        super::USER_ACTIVITY.fetch_add(1, Ordering::AcqRel);
+        if kind == KEY_DOWN && keycode() == 53 {
+            self.stop.cancel();
+        } else {
+            self.interrupt();
+        }
+    }
+
+    fn interrupt(&self) {
+        // Serialize disarming with cancellation, including on a durable grant.
+        let active = self.foreground.lock();
+        if let Some(generation) = *active
+            && let Some(state) = self.stop.0.upgrade()
+        {
+            CancellationSource(state).cancel_generation(Some(generation), CancelReason::UserInput);
+        }
+    }
 }
 
 /// # Safety
-/// Called only by the tap registered in `start`: `user` points to that worker's
+/// Called only on the monitor loop: `user` points to that worker's
 /// live TapContext and any non-null `event` is borrowed until callback return.
 unsafe extern "C" fn observe(_proxy: Ref, kind: u32, event: Ref, user: Ref) -> Ref {
-    // SAFETY: start registers this stack address before running the worker's
-    // run loop. Callbacks execute on that same loop; it is stopped and the tap
-    // invalidated before context leaves scope. No callback retains this borrow.
+    // SAFETY: both sources execute on the same worker loop. Its Arc owns
+    // the context through teardown, including any in-flight callback.
     let context = unsafe { &*(user.cast::<TapContext>()) };
     if kind == u32::MAX || kind == u32::MAX - 1 {
         context.stop.cancel();
         // SAFETY: the event tap remains alive until this callback returns.
         unsafe {
-            CGEventTapEnable(context.tap.get(), true);
+            CGEventTapEnable(context.tap.load(Ordering::Acquire), true);
         }
         return event;
     }
     if !event.is_null() {
         // SAFETY: Quartz lends this non-null CGEvent for the callback duration;
         // each field is a public integer CGEventField selector, read only here.
-        let (key, pid, tag) = unsafe {
+        let (pid, tag) = unsafe {
             (
-                CGEventGetIntegerValueField(event, KEYBOARD_KEYCODE),
                 CGEventGetIntegerValueField(event, SOURCE_UNIX_PID),
                 CGEventGetIntegerValueField(event, SOURCE_USER_DATA),
             )
         };
-        if pid == 0 && tag != SYNTHETIC_EVENT_TAG {
-            super::USER_ACTIVITY.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        }
-        if physical_escape(kind, key, pid, tag) {
-            context.stop.cancel();
-        }
+        // Only the existing emergency Escape check needs a key code. Never
+        // decode or retain keyboard content for takeover detection.
+        context.input(kind, pid, tag, || {
+            // SAFETY: borrowed key-down event, valid until callback return.
+            unsafe { CGEventGetIntegerValueField(event, KEYBOARD_KEYCODE) }
+        });
     }
     event
 }
@@ -121,6 +154,7 @@ unsafe extern "C" fn stop_loop(_: Ref) {
 }
 
 pub(super) struct EscapeMonitor {
+    context: Arc<TapContext>,
     thread: Option<JoinHandle<()>>,
     run_loop: usize,
     stop_source: usize,
@@ -128,16 +162,14 @@ pub(super) struct EscapeMonitor {
 
 impl EscapeMonitor {
     pub(super) fn start(emergency: EmergencyStop) -> CoreResult<Self> {
-        let (ready, receive) = flume::bounded(1);
+        let (ready, receive) = crossbeam_channel::bounded(1);
+        let shared = Arc::new(TapContext::new(emergency));
+        let context = shared.clone();
         let worker = thread::Builder::new()
             .name("desktop-escape".into())
             .spawn(move || {
-                let context = TapContext {
-                    stop: emergency,
-                    tap: Cell::new(ptr::null_mut()),
-                };
                 // SAFETY: listen-only CGEventTapCreate uses the declared C ABI.
-                // `context` stays at this stack address until the source is
+                // `context` owns the registered address until the source is
                 // removed and the tap invalidated on this same worker thread.
                 let tap = unsafe {
                     CGEventTapCreate(
@@ -146,14 +178,14 @@ impl EscapeMonitor {
                         1,
                         (1 << KEY_DOWN) | (1 << 1) | (1 << 3) | (1 << 25) | (1 << 12),
                         observe,
-                        ptr::from_ref(&context).cast_mut().cast(),
+                        Arc::as_ptr(&context).cast_mut().cast(),
                     )
                 };
                 if tap.is_null() {
                     let _ = ready.send(None);
                     return;
                 }
-                context.tap.set(tap);
+                context.tap.store(tap, Ordering::Release);
                 let mut stop_context = SourceContext {
                     version: 0,
                     info: ptr::null_mut(),
@@ -226,10 +258,77 @@ impl EscapeMonitor {
             ));
         };
         Ok(Self {
+            context: shared,
             thread: Some(worker),
             run_loop,
             stop_source,
         })
+    }
+}
+
+/// Borrows the lease monitor: its worker owns callback state until after
+/// this temporary source is removed and invalidated, even during cancellation.
+pub(in super::super) struct Foreground<'a> {
+    monitor: &'a EscapeMonitor,
+    tap: Ref,
+    source: Ref,
+}
+
+impl EscapeMonitor {
+    pub(super) fn foreground(&self, token: &OperationToken) -> CoreResult<Foreground<'_>> {
+        token.check()?;
+        let denied = || {
+            DesktopError::permission_denied(
+                "cannot monitor physical pointer input; foreground action refused",
+            )
+        };
+        // SAFETY: listen-only; both callbacks borrow the same worker-owned
+        // context, and the monitor owns a retain on this live run loop.
+        unsafe {
+            let tap = CGEventTapCreate(
+                1,
+                0,
+                1,
+                MOTION,
+                observe,
+                Arc::as_ptr(&self.context).cast_mut().cast(),
+            );
+            if tap.is_null() {
+                return Err(denied());
+            }
+            let source = CFMachPortCreateRunLoopSource(ptr::null_mut(), tap, 0);
+            if source.is_null() {
+                CFMachPortInvalidate(tap);
+                CFRelease(tap);
+                return Err(denied());
+            }
+            *self.context.foreground.lock() = Some(token.generation);
+            CFRunLoopAddSource(self.run_loop as ConstRef, source, kCFRunLoopDefaultMode);
+            CFRunLoopWakeUp(self.run_loop as ConstRef);
+            Ok(Foreground {
+                monitor: self,
+                tap,
+                source,
+            })
+        }
+    }
+}
+
+impl Drop for Foreground<'_> {
+    fn drop(&mut self) {
+        *self.monitor.context.foreground.lock() = None;
+        // SAFETY: this guard owns both Create-rule references and borrows
+        // the retained run loop. Its worker keeps the callback context live.
+        unsafe {
+            CFRunLoopRemoveSource(
+                self.monitor.run_loop as ConstRef,
+                self.source,
+                kCFRunLoopDefaultMode,
+            );
+            CFMachPortInvalidate(self.tap);
+            CFRelease(self.source);
+            CFRelease(self.tap);
+        }
     }
 }
 

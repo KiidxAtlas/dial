@@ -105,9 +105,17 @@ impl std::error::Error for ComputerError {}
 
 pub fn desktop_error(error: DesktopError) -> ComputerError {
     let is_abort = matches!(error.code, ErrorCode::Cancelled | ErrorCode::Closed);
+    let message = if error.code == ErrorCode::WindowNotFound {
+        format!(
+            "{}. Verify app, title and bounds in a fresh windows() listing before resolving an ID again. Recapture before pointer input; never substitute a sibling or focused window.",
+            error.message
+        )
+    } else {
+        error.message
+    };
     ComputerError {
         name: "Error".into(),
-        message: error.message,
+        message,
         stack: None,
         is_tool_error: false,
         is_abort,

@@ -1,19 +1,12 @@
-use std::{
-    ptr,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use core_graphics::{
-    display::CGDisplay,
-    event::{
-        CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
-        ScrollEventUnit,
-    },
-    event_source::{CGEventSource, CGEventSourceStateID},
-    geometry::CGPoint,
-    sys::{CGEventRef, CGEventSourceRef},
+use objc2_core_foundation::{CFRetained, CGPoint};
+use objc2_core_graphics::{
+    CGAssociateMouseAndMouseCursorPosition, CGError, CGEvent, CGEventField, CGEventFilterMask,
+    CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventSuppressionState, CGEventTapLocation,
+    CGEventType, CGMouseButton, CGScrollEventUnit, CGWarpMouseCursorPosition,
+    kCGEventFilterMaskPermitAllEvents,
 };
-use foreign_types::ForeignType;
 
 use super::{ax, capture::MacCapture, process, skylight};
 use crate::computer::desktop::{
@@ -371,9 +364,11 @@ fn background_guard(
     }
 }
 
-const LOCAL_EVENT_FILTER: u32 = 0x01 | 0x02 | 0x04;
-const SUPPRESSION_INTERVAL: u32 = 0;
-const REMOTE_MOUSE_DRAG: u32 = 1;
+const LOCAL_EVENT_FILTER: CGEventFilterMask = CGEventFilterMask(kCGEventFilterMaskPermitAllEvents);
+const SUPPRESSION_INTERVAL: CGEventSuppressionState =
+    CGEventSuppressionState::EventSuppressionStateSuppressionInterval;
+const REMOTE_MOUSE_DRAG: CGEventSuppressionState =
+    CGEventSuppressionState::EventSuppressionStateRemoteMouseDrag;
 
 /// Background pointer event fields, in `SkyLight`'s raw field numbering.
 const FIELD_MOUSE_EVENT_NUMBER: u32 = 0;
@@ -420,68 +415,39 @@ const PRIMER_GAP: Duration = Duration::from_millis(20);
 /// position before the first wheel.
 const PRIMER_SETTLE: Duration = Duration::from_millis(50);
 
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    #[link_name = "CGEventSourceSetLocalEventsSuppressionInterval"]
-    fn set_local_events_suppression_interval(source: CGEventSourceRef, seconds: f64);
-    #[link_name = "CGEventSourceSetLocalEventsFilterDuringSuppressionState"]
-    fn set_local_events_filter_during_suppression_state(
-        source: CGEventSourceRef,
-        filter: u32,
-        state: u32,
-    );
-    #[link_name = "CGEventCreateKeyboardEvent"]
-    fn create_keyboard_event(source: CGEventSourceRef, keycode: u16, down: bool) -> CGEventRef;
-    #[cfg(test)]
-    #[link_name = "CGEventSourceGetLocalEventsSuppressionInterval"]
-    fn get_local_events_suppression_interval(source: CGEventSourceRef) -> f64;
-    #[cfg(test)]
-    #[link_name = "CGEventSourceGetLocalEventsFilterDuringSuppressionState"]
-    fn get_local_events_filter_during_suppression_state(
-        source: CGEventSourceRef,
-        state: u32,
-    ) -> u32;
-}
-
 #[cfg(test)]
-fn source() -> CoreResult<CGEventSource> {
+fn source() -> CoreResult<CFRetained<CGEventSource>> {
     event_source(CGEventSourceStateID::HIDSystemState)
 }
 
-fn event_source(state: CGEventSourceStateID) -> CoreResult<CGEventSource> {
-    let source = CGEventSource::new(state)
-        .map_err(|()| DesktopError::input_failed("failed to create a Quartz input event source"))?;
-    // SAFETY: `source` is a live CGEventSource and both setters accept these
-    // documented masks/states.
-    unsafe {
-        set_local_events_suppression_interval(source.as_ptr(), 0.0);
-        set_local_events_filter_during_suppression_state(
-            source.as_ptr(),
+fn event_source(state: CGEventSourceStateID) -> CoreResult<CFRetained<CGEventSource>> {
+    let source = CGEventSource::new(state).ok_or_else(|| {
+        DesktopError::input_failed("failed to create a Quartz input event source")
+    })?;
+    CGEventSource::set_local_events_suppression_interval(Some(&source), 0.0);
+    for state in [SUPPRESSION_INTERVAL, REMOTE_MOUSE_DRAG] {
+        CGEventSource::set_local_events_filter_during_suppression_state(
+            Some(&source),
             LOCAL_EVENT_FILTER,
-            SUPPRESSION_INTERVAL,
-        );
-        set_local_events_filter_during_suppression_state(
-            source.as_ptr(),
-            LOCAL_EVENT_FILTER,
-            REMOTE_MOUSE_DRAG,
+            state,
         );
     }
     Ok(source)
 }
 
 fn modifier_flags(modifiers: Modifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
+    let mut flags = CGEventFlags::empty();
     if modifiers.ctrl {
-        flags |= CGEventFlags::CGEventFlagControl;
+        flags |= CGEventFlags::MaskControl;
     }
     if modifiers.alt {
-        flags |= CGEventFlags::CGEventFlagAlternate;
+        flags |= CGEventFlags::MaskAlternate;
     }
     if modifiers.shift {
-        flags |= CGEventFlags::CGEventFlagShift;
+        flags |= CGEventFlags::MaskShift;
     }
     if modifiers.meta {
-        flags |= CGEventFlags::CGEventFlagCommand;
+        flags |= CGEventFlags::MaskCommand;
     }
     flags
 }
@@ -726,17 +692,17 @@ fn background_scroll(
     // the event reaches the process.
     post_hover(route, x, y, click_group_id())?;
     control::wait(Duration::from_millis(12))?;
-    let event = CGEvent::new_scroll_event(
-        source.clone(),
-        ScrollEventUnit::PIXEL,
+    let event = CGEvent::new_scroll_wheel_event2(
+        Some(source),
+        CGScrollEventUnit::Pixel,
         2,
         wheel_y,
         wheel_x,
         0,
     )
-    .map_err(|()| DesktopError::input_failed("failed to create a Quartz scroll event"))?;
-    event.set_flags(CGEventFlags::CGEventFlagNull);
-    event.set_location(CGPoint::new(x, y));
+    .ok_or_else(|| DesktopError::input_failed("failed to create a Quartz scroll event"))?;
+    CGEvent::set_flags(Some(&event), CGEventFlags::empty());
+    CGEvent::set_location(Some(&event), CGPoint::new(x, y));
     skylight::set_fields(
         &event,
         &[
@@ -757,10 +723,10 @@ fn mouse_event(
     event_type: CGEventType,
     location: CGPoint,
     button: CGMouseButton,
-) -> CoreResult<CGEvent> {
-    let event = CGEvent::new_mouse_event(source.clone(), event_type, location, button)
-        .map_err(|()| DesktopError::input_failed("failed to create a Quartz pointer event"))?;
-    event.set_flags(CGEventFlags::CGEventFlagNull);
+) -> CoreResult<CFRetained<CGEvent>> {
+    let event = CGEvent::new_mouse_event(Some(source), event_type, location, button)
+        .ok_or_else(|| DesktopError::input_failed("failed to create a Quartz pointer event"))?;
+    CGEvent::set_flags(Some(&event), CGEventFlags::empty());
     Ok(event)
 }
 
@@ -785,7 +751,7 @@ fn global_type(source: &CGEventSource, text: &str) -> CoreResult<()> {
 }
 
 fn post_takeover_key(pid: libc::pid_t, wid: u32, event: &CGEvent) -> CoreResult<()> {
-    if matches!(event.get_type(), CGEventType::KeyDown) {
+    if matches!(CGEvent::r#type(Some(event)), CGEventType::KeyDown) {
         // Stop rather than typing into a newly user-selected app/window. Key
         // releases must still pass through so held modifiers do not leak.
         skylight::require_front_window(pid, wid)?;
@@ -864,15 +830,19 @@ fn type_text(
                 length += character.encode_utf16(&mut units[length..]).len();
                 characters.next();
             }
-            let press = CGEvent::new_keyboard_event(source.clone(), 0, true).map_err(|()| {
+            let press = CGEvent::new_keyboard_event(Some(source), 0, true).ok_or_else(|| {
                 DesktopError::input_failed("failed to create a Quartz keyboard event")
             })?;
-            let release = CGEvent::new_keyboard_event(source.clone(), 0, false).map_err(|()| {
+            let release = CGEvent::new_keyboard_event(Some(source), 0, false).ok_or_else(|| {
                 DesktopError::input_failed("failed to create a Quartz keyboard event")
             })?;
             for event in [&press, &release] {
-                event.set_string_from_utf16_unchecked(&units[..length]);
-                event.set_flags(CGEventFlags::CGEventFlagNull);
+                // SAFETY: `units` contains `length` initialized UTF-16 units and
+                // remains live through the synchronous setter.
+                unsafe {
+                    CGEvent::keyboard_set_unicode_string(Some(event), length as _, units.as_ptr())
+                };
+                CGEvent::set_flags(Some(event), CGEventFlags::empty());
             }
             let result = post(&press).and_then(|()| control::wait(KEY_GAP));
             let cleanup = control::cleanup(|| post(&release));
@@ -965,16 +935,9 @@ fn physical_key(character: char) -> Option<(u16, bool)> {
 fn post_bare_keys(transitions: &[(u16, bool)]) -> CoreResult<()> {
     let post = |code, down| {
         control::check()?;
-        // SAFETY: A null source is documented as valid for keyboard events.
-        let raw = unsafe { create_keyboard_event(ptr::null_mut(), code, down) };
-        if raw.is_null() {
-            return Err(DesktopError::input_failed(
-                "failed to create a Quartz keyboard event",
-            ));
-        }
-        // SAFETY: `raw` is a non-null create-rule event whose ownership moves
-        // here.
-        let event = unsafe { CGEvent::from_ptr(raw) };
+        let event = CGEvent::new_keyboard_event(None, code, down).ok_or_else(|| {
+            DesktopError::input_failed("failed to create a Quartz keyboard event")
+        })?;
         post_global(&event)
     };
     let mut held = [false; 128];
@@ -1071,9 +1034,9 @@ fn post_key(
     post: &mut impl FnMut(&CGEvent) -> CoreResult<()>,
 ) -> CoreResult<()> {
     let code = key_code(key)?;
-    let event = CGEvent::new_keyboard_event(source.clone(), code, down)
-        .map_err(|()| DesktopError::input_failed("failed to create a Quartz keyboard event"))?;
-    event.set_flags(flags);
+    let event = CGEvent::new_keyboard_event(Some(source), code, down)
+        .ok_or_else(|| DesktopError::input_failed("failed to create a Quartz keyboard event"))?;
+    CGEvent::set_flags(Some(&event), flags);
     post(&event)
 }
 
@@ -1358,18 +1321,33 @@ fn preserving_cursor(
     source: &CGEventSource,
     action: impl FnOnce() -> CoreResult<()>,
 ) -> CoreResult<()> {
-    let prior = CGEvent::new(source.clone())
-        .map_err(|()| DesktopError::input_failed("failed to read the Quartz cursor location"))?
-        .location();
+    let activity = control::user_activity();
+    let prior = CGEvent::new(Some(source))
+        .ok_or_else(|| DesktopError::input_failed("failed to read the Quartz cursor location"))?;
+    let prior = CGEvent::location(Some(&prior));
     let result = action();
     // Attempt both operations even if one fails, and distinguish restoration
     // failure from non-delivery so callers do not blindly repeat the action.
-    let warp = CGDisplay::warp_mouse_cursor_position(prior);
-    let associate = CGDisplay::associate_mouse_and_mouse_cursor_position(true);
+    // A physical takeover owns the new cursor position. Still re-couple
+    // local mouse input, even when the operation was interrupted.
+    let warp = if control::user_activity() == activity {
+        cursor_result(CGWarpMouseCursorPosition(prior))
+    } else {
+        Ok(())
+    };
+    let associate = cursor_result(CGAssociateMouseAndMouseCursorPosition(true));
     let cleanup = warp.and(associate).map_err(|error| {
         DesktopError::input_failed(format!("restoring the user's cursor failed ({error:?})"))
     });
     skylight::after_cleanup(result, cleanup)
+}
+
+fn cursor_result(status: CGError) -> Result<(), CGError> {
+    if status == CGError::Success {
+        Ok(())
+    } else {
+        Err(status)
+    }
 }
 
 /// Moves the real pointer to `point` before HID input there, since `AppKit`
@@ -1377,14 +1355,14 @@ fn preserving_cursor(
 /// rather than the event location.
 fn warp_pointer(point: CGPoint) -> CoreResult<()> {
     control::check()?;
-    CGDisplay::warp_mouse_cursor_position(point).map_err(|error| {
+    cursor_result(CGWarpMouseCursorPosition(point)).map_err(|error| {
         DesktopError::input_failed(format!(
             "moving the cursor to the target failed ({error:?})"
         ))
     })?;
     // Re-couples the mouse-delta stream so the next event hit-tests at the
     // warped point instead of freezing local input.
-    CGDisplay::associate_mouse_and_mouse_cursor_position(true).map_err(|error| {
+    cursor_result(CGAssociateMouseAndMouseCursorPosition(true)).map_err(|error| {
         DesktopError::input_failed(format!("re-coupling the cursor failed ({error:?})"))
     })?;
     control::wait(POINTER_SETTLE)
@@ -1452,7 +1430,7 @@ fn global_pointer(source: &CGEventSource, event: PointerEvent) -> CoreResult<()>
             let (cg_button, down, up, _, number) = button_types(button);
             warp_pointer(point)?;
             let result = with_global_modifiers(source, modifiers, |flags| {
-                if flags != CGEventFlags::CGEventFlagNull {
+                if flags != CGEventFlags::empty() {
                     // Primes cursor tracking with the modifiers down so a modified
                     // press extends the existing selection.
                     post_global_mouse(
@@ -1505,7 +1483,7 @@ fn global_pointer(source: &CGEventSource, event: PointerEvent) -> CoreResult<()>
             point(x, y)?,
             0,
             0,
-            CGEventFlags::CGEventFlagNull,
+            CGEventFlags::empty(),
         ),
         PointerEvent::Drag {
             path,
@@ -1583,17 +1561,17 @@ fn global_scroll(
             control::wait(WHEEL_STEP_GAP)?;
         }
         before_wheel()?;
-        let event = CGEvent::new_scroll_event(
-            source.clone(),
-            ScrollEventUnit::PIXEL,
+        let event = CGEvent::new_scroll_wheel_event2(
+            Some(source),
+            CGScrollEventUnit::Pixel,
             2,
             wheel_y,
             wheel_x,
             0,
         )
-        .map_err(|()| DesktopError::input_failed("failed to create a Quartz scroll event"))?;
-        event.set_flags(CGEventFlags::CGEventFlagNull);
-        event.set_location(point);
+        .ok_or_else(|| DesktopError::input_failed("failed to create a Quartz scroll event"))?;
+        CGEvent::set_flags(Some(&event), CGEventFlags::empty());
+        CGEvent::set_location(Some(&event), point);
         post_global(&event)?;
     }
     Ok(())
@@ -1618,7 +1596,7 @@ fn prime_pointer(source: &CGEventSource, point: CGPoint, side: f64) -> CoreResul
             CGPoint::new(side.mul_add(offset, point.x), point.y),
             0,
             0,
-            CGEventFlags::CGEventFlagNull,
+            CGEventFlags::empty(),
         )?;
     }
     control::wait(PRIMER_SETTLE)?;
@@ -1684,17 +1662,26 @@ fn global_drag(
                 pressed: bool,
                 flags: CGEventFlags|
      -> CoreResult<()> {
-        let event = CGEvent::new_mouse_event(source.clone(), event_type, location, cg_button)
-            .map_err(|()| DesktopError::input_failed("failed to create a Quartz pointer event"))?;
-        event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, i64::from(pressed));
-        event.set_double_value_field(
-            EventField::MOUSE_EVENT_PRESSURE,
+        let event = CGEvent::new_mouse_event(Some(&source), event_type, location, cg_button)
+            .ok_or_else(|| DesktopError::input_failed("failed to create a Quartz pointer event"))?;
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::MouseEventClickState,
+            i64::from(pressed),
+        );
+        CGEvent::set_double_value_field(
+            Some(&event),
+            CGEventField::MouseEventPressure,
             f64::from(u8::from(pressed)),
         );
         if number != 0 {
-            event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
+            CGEvent::set_integer_value_field(
+                Some(&event),
+                CGEventField::MouseEventButtonNumber,
+                number,
+            );
         }
-        event.set_flags(flags);
+        CGEvent::set_flags(Some(&event), flags);
         post_global(&event)
     };
     for &key in keys {
@@ -1731,23 +1718,32 @@ fn post_global_mouse(
     button_number: i64,
     flags: CGEventFlags,
 ) -> CoreResult<()> {
-    let event = CGEvent::new_mouse_event(source.clone(), event_type, location, button)
-        .map_err(|()| DesktopError::input_failed("failed to create a Quartz pointer event"))?;
-    event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, click_state);
+    let event = CGEvent::new_mouse_event(Some(source), event_type, location, button)
+        .ok_or_else(|| DesktopError::input_failed("failed to create a Quartz pointer event"))?;
+    CGEvent::set_integer_value_field(
+        Some(&event),
+        CGEventField::MouseEventClickState,
+        click_state,
+    );
     if button_number != 0 {
-        event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::MouseEventButtonNumber,
+            button_number,
+        );
     }
-    event.set_flags(flags);
+    CGEvent::set_flags(Some(&event), flags);
     post_global(&event)
 }
 
 fn post_global(event: &CGEvent) -> CoreResult<()> {
     control::check()?;
-    event.set_integer_value_field(
-        EventField::EVENT_SOURCE_USER_DATA,
+    CGEvent::set_integer_value_field(
+        Some(event),
+        CGEventField::EventSourceUserData,
         control::SYNTHETIC_EVENT_TAG,
     );
-    event.post(CGEventTapLocation::HID);
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
     Ok(())
 }
 

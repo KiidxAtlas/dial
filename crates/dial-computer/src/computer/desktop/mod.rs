@@ -77,7 +77,7 @@ enum Response {
     Attributes(Vec<(String, String)>),
 }
 
-type Reply = flume::Sender<CoreResult<Response>>;
+type Reply = crossbeam_channel::Sender<CoreResult<Response>>;
 
 struct QueuedRequest {
     request: Request,
@@ -325,6 +325,46 @@ impl Request {
                 | Self::HoldKeys { .. }
                 | Self::HoldMouse { .. }
         )
+    }
+
+    #[cfg(dial_desktop_macos)]
+    fn foreground_input(&self, token: &OperationToken) -> bool {
+        let (target, mode) = match self {
+            Self::MenuSelect {
+                target, takeover, ..
+            }
+            | Self::HoldKeys {
+                target, takeover, ..
+            }
+            | Self::HoldMouse {
+                target, takeover, ..
+            }
+            | Self::MoveMouse {
+                target, takeover, ..
+            }
+            | Self::Scroll {
+                target, takeover, ..
+            }
+            | Self::TypeText {
+                target, takeover, ..
+            }
+            | Self::KeyChord {
+                target, takeover, ..
+            } => (target, delivery_mode(*takeover, token)),
+            Self::Click {
+                target, options, ..
+            }
+            | Self::Drag {
+                target, options, ..
+            } => (target, options.mode(token)),
+            Self::AxClick { options, .. } => {
+                return options.mode(token) == DeliveryMode::Foreground;
+            }
+            Self::RaiseWindow { .. } | Self::AxFocus { .. } => return true,
+            Self::OpenApplication { options, .. } => return options.activate == Some(true),
+            _ => return false,
+        };
+        !matches!(target, Target::Window(_)) || mode == DeliveryMode::Foreground
     }
 
     fn frame_target(&self) -> Option<&Target> {
@@ -635,12 +675,17 @@ impl Worker {
         }
         token.check()?;
         let _scope = token.enter();
-        let _lease = request
+        let lease = request
             .is_mutation()
             .then(|| InputLease::acquire(token))
             .transpose()?;
+        #[cfg(dial_desktop_macos)]
+        let foreground = match &lease {
+            Some(lease) if request.foreground_input(token) => lease.foreground(token)?,
+            _ => None,
+        };
         token.check()?;
-        if request.is_mutation() {
+        if lease.is_some() {
             // From here native input/focus may change, even if it later fails.
             token.mark_mutation_started();
         }
@@ -650,7 +695,11 @@ impl Worker {
         let previous_frame = request
             .frame_target()
             .and_then(|target| self.frames.remove(target.key()));
-        let result = self.process(request, token).and_then(|response| {
+        let result = self.process(request, token);
+        // Finish any in-flight interruption before the final token check.
+        #[cfg(dial_desktop_macos)]
+        drop(foreground);
+        let result = result.and_then(|response| {
             token.check()?;
             Ok(response)
         });
@@ -1128,8 +1177,8 @@ fn create_backend(_: DisplaySelector) -> CoreResult<Box<dyn Backend>> {
 }
 
 struct Lifecycle {
-    tx: Option<flume::Sender<QueuedRequest>>,
-    done: Option<flume::Receiver<()>>,
+    tx: Option<crossbeam_channel::Sender<QueuedRequest>>,
+    done: Option<crossbeam_channel::Receiver<()>>,
     join: Option<JoinHandle<()>>,
     closed: bool,
 }
@@ -1168,8 +1217,8 @@ impl SessionCore {
     #[cfg(test)]
     fn start_with_backend(self: &Arc<Self>, backend: Box<dyn Backend>) {
         let mut lifecycle = self.lifecycle.lock();
-        let (tx, rx) = flume::bounded::<QueuedRequest>(REQUEST_CAPACITY);
-        let (done_tx, done_rx) = flume::bounded(1);
+        let (tx, rx) = crossbeam_channel::bounded::<QueuedRequest>(REQUEST_CAPACITY);
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
         let caps = Arc::clone(&self.capabilities);
         let join = thread::Builder::new()
             .name("dial-desktop-test-session".into())
@@ -1191,7 +1240,7 @@ impl SessionCore {
         lifecycle.join = Some(join);
     }
 
-    fn ensure_started(&self) -> CoreResult<flume::Sender<QueuedRequest>> {
+    fn ensure_started(&self) -> CoreResult<crossbeam_channel::Sender<QueuedRequest>> {
         let mut lifecycle = self.lifecycle.lock();
         if lifecycle.closed {
             return Err(DesktopError::closed());
@@ -1199,8 +1248,8 @@ impl SessionCore {
         if let Some(tx) = &lifecycle.tx {
             return Ok(tx.clone());
         }
-        let (tx, rx) = flume::bounded::<QueuedRequest>(REQUEST_CAPACITY);
-        let (done_tx, done_rx) = flume::bounded(1);
+        let (tx, rx) = crossbeam_channel::bounded::<QueuedRequest>(REQUEST_CAPACITY);
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
         let selector = self.selector.clone();
         let caps = Arc::clone(&self.capabilities);
         #[cfg(dial_desktop_macos)]
@@ -1241,7 +1290,7 @@ impl SessionCore {
         token.check()?;
         // Rendezvous delivery: a timed-out/dropped caller must never commit a
         // capture frame that it did not receive.
-        let (txr, rxr) = flume::bounded(0);
+        let (txr, rxr) = crossbeam_channel::bounded(0);
         let tx = self.ensure_started()?;
         self.in_flight.fetch_add(1, Ordering::AcqRel);
         let response = tx
@@ -1250,10 +1299,10 @@ impl SessionCore {
                 token: token.clone(),
             })
             .map_err(|error| match error {
-                flume::TrySendError::Full(_) => DesktopError::input_busy(
+                crossbeam_channel::TrySendError::Full(_) => DesktopError::input_busy(
                     "native desktop request queue is full; this request was not admitted",
                 ),
-                flume::TrySendError::Disconnected(_) => DesktopError::closed(),
+                crossbeam_channel::TrySendError::Disconnected(_) => DesktopError::closed(),
             })
             .and_then(|()| {
                 let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -1269,8 +1318,8 @@ impl SessionCore {
                     }
                     match rxr.recv_timeout(remaining.min(Duration::from_millis(50))) {
                         Ok(response) => return Ok(response),
-                        Err(flume::RecvTimeoutError::Timeout) => {}
-                        Err(flume::RecvTimeoutError::Disconnected) => {
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                             return Err(DesktopError::closed());
                         }
                     }
@@ -1294,7 +1343,7 @@ impl SessionCore {
             };
             (tx, lifecycle.done.take(), lifecycle.join.take())
         };
-        let (rtx, rrx) = flume::bounded(1);
+        let (rtx, rrx) = crossbeam_channel::bounded(1);
         tx.send_timeout(
             QueuedRequest {
                 request: Request::Close { reply: rtx },
@@ -1303,10 +1352,10 @@ impl SessionCore {
             remaining(),
         )
         .map_err(|error| match error {
-            flume::SendTimeoutError::Timeout(_) => DesktopError::timeout(
+            crossbeam_channel::SendTimeoutError::Timeout(_) => DesktopError::timeout(
                 "native desktop worker did not admit close before the deadline",
             ),
-            flume::SendTimeoutError::Disconnected(_) => DesktopError::closed(),
+            crossbeam_channel::SendTimeoutError::Disconnected(_) => DesktopError::closed(),
         })?;
         let _ = rrx.recv_timeout(remaining()).map_err(|e| {
             DesktopError::timeout(format!("timed out closing native desktop worker: {e}"))
@@ -1339,7 +1388,7 @@ impl Drop for SessionCore {
         self.cancellation.cancel_with(CancelReason::SessionDropped);
         let lifecycle = self.lifecycle.get_mut();
         if let Some(tx) = lifecycle.tx.take() {
-            let (reply, _) = flume::bounded(1);
+            let (reply, _) = crossbeam_channel::bounded(1);
             let _ = tx.try_send(QueuedRequest {
                 request: Request::Close { reply },
                 token: self.cancellation.token(),

@@ -1044,7 +1044,7 @@ impl Owner {
         seed.push(0);
         seed.extend_from_slice(&euid.to_be_bytes());
         Some(Self {
-            domain: xxhash_rust::xxh64::xxh64(&seed, 0),
+            domain: twox_hash::XxHash64::oneshot(0, &seed),
             pid,
             start,
         })

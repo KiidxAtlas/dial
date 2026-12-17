@@ -1,6 +1,6 @@
 use super::*;
 
-static OWNERSHIP_TEST: Mutex<()> = Mutex::new(());
+use super::super::DesktopSession;
 
 /// Real ownership without OS event monitoring: lifecycle regressions must
 /// not depend on an interactive desktop or Accessibility permissions.
@@ -22,7 +22,7 @@ fn remove_test_lock() {
 
 #[test]
 fn computer_task_lease_survives_retirement_but_abort_and_release_revoke_it() {
-    let _serial = OWNERSHIP_TEST.lock();
+    let _serial = DesktopSession::test_input_lock();
     let source = CancellationSource::default();
     grant_for_test(&source);
     source
@@ -71,7 +71,7 @@ fn computer_task_lease_survives_retirement_but_abort_and_release_revoke_it() {
 
 #[test]
 fn computer_emergency_stop_revokes_idle_task_control_after_retirement() {
-    let _serial = OWNERSHIP_TEST.lock();
+    let _serial = DesktopSession::test_input_lock();
     let source = CancellationSource::default();
     grant_for_test(&source);
     let emergency = EmergencyStop(Arc::downgrade(&source.0));
@@ -128,7 +128,7 @@ fn computer_bounded_button_hold_releases_on_success_cancel_and_partial_press() {
 fn computer_cancellation_wakes_a_bounded_hold_without_polling() {
     let source = CancellationSource::default();
     let token = source.token();
-    let (ready, waiting) = flume::bounded(1);
+    let (ready, waiting) = crossbeam_channel::bounded(1);
     let worker = thread::spawn(move || {
         ready.send(()).unwrap();
         token.wait(Duration::from_secs(100))
@@ -182,7 +182,7 @@ fn computer_cleanup_does_not_clear_cancellation() {
 
 #[test]
 fn computer_process_ownership_fails_closed_and_releases() {
-    let _serial = OWNERSHIP_TEST.lock();
+    let _serial = DesktopSession::test_input_lock();
     let first = ProcessLease::acquire().expect("first lease");
     assert!(ProcessLease::acquire().is_err());
     drop(first);
@@ -305,7 +305,7 @@ fn computer_evicted_cancellation_reason_is_unknown() {
 #[test]
 fn menu_delivery_defaults_follow_control_without_overriding_explicit_false() {
     use super::super::{backend::DeliveryMode, delivery_mode};
-    let _serial = OWNERSHIP_TEST.lock();
+    let _serial = DesktopSession::test_input_lock();
     let source = CancellationSource::default();
     assert_eq!(
         delivery_mode(None, &source.token()),
@@ -324,6 +324,25 @@ fn menu_delivery_defaults_follow_control_without_overriding_explicit_false() {
         delivery_mode(Some(false), &source.token()),
         DeliveryMode::Background
     );
+    #[cfg(dial_desktop_macos)]
+    {
+        use super::super::{Request, Target};
+        for (target, takeover, expected) in [
+            (Target::Desktop, Some(false), true),
+            (Target::Display("display:all".into()), None, true),
+            (Target::Window("1".into()), None, true),
+            (Target::Window("1".into()), Some(false), false),
+            (Target::Window("1".into()), Some(true), true),
+        ] {
+            let request = Request::TypeText {
+                target,
+                takeover,
+                text: String::new(),
+                reply: crossbeam_channel::bounded(1).0,
+            };
+            assert_eq!(request.foreground_input(&source.token()), expected);
+        }
+    }
     source.release_control();
     assert_eq!(
         delivery_mode(None, &source.token()),
