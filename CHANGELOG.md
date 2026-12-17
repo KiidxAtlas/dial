@@ -19,6 +19,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.11] - 2026-12-17
 
+- Restored the earlier guidance for computing and checking generated files in one `eval` cell. Tool permissions and runtime checks are unchanged.
 - Unattended data tasks distinguish generated outputs from inputs and ask for an independent value check. Shell recovery recognizes disposable SQLite copies and repeated script failures. Local binary reads give selector guidance, and benchmark traces classify tool failures without saving their text.
 - Eval advertises required cell arguments and points to the callbacks actually available. Grouped tools give clearer correction guidance. Web search skips repeated provider refusals, and Desktop distinguishes invalid calls, unavailable providers and expected command exits from failed checks.
 - Unattended runs no longer retry solely for unchecked effects when completion evidence is off. The unread-input reminder can show a bounded, masked sample of the record layout.

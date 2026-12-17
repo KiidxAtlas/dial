@@ -100,7 +100,8 @@ pub(crate) const SEARCH_SCOPE_RULE: &str = "Use `search` action=text once you kn
 pub(crate) const VERIFY_REPRO_RULE: &str = "Use `verify` for focused tests. For bug fixes, reproduce the failure before editing. For live responses, assert status and fields.";
 pub(crate) const ATTACHED_TEST_RULE: &str = "Attach known test targets as `verify: [...]` on the final source change instead of a separate call. Inspect the result.";
 pub(crate) const SEARCH_SHELL_RULE: &str = "Prefer `search` action=text to shell searches. Use `shell` action=run for builds, tests or pipelines the search tools can't express.";
-pub(crate) const EVAL_SHELL_RULE: &str = "Call dedicated tools directly, not through `eval` just to batch them. Use `eval` for computation (language=py or js), `shell` action=run for programs.";
+pub(crate) const EVAL_SHELL_RULE: &str =
+    "Compute data in `eval`; run external programs with `shell` action=run.";
 pub(crate) const PROJECT_MAP_RULE: &str =
     "Saved project maps locate code; they are not current behavior evidence.";
 pub(crate) const LSP_RULE: &str = "Use `code_intel` action=language_server for definitions and references; otherwise search and disclose ambiguity.";
