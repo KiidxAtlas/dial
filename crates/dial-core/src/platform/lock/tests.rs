@@ -22,7 +22,10 @@ fn companion_lock_path_appends_lock_suffix() {
 #[test]
 fn update_json_document_is_safe_under_concurrent_writers() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = Arc::new(dir.path().join("prefs.json"));
+    // Windows creates owner-only files only inside an already protected directory.
+    let store = dir.path().join("store");
+    crate::platform::atomic::private_dir(&store).expect("private store");
+    let path = Arc::new(store.join("prefs.json"));
     let mut handles = Vec::new();
     for _ in 0..8 {
         let path = Arc::clone(&path);
@@ -47,7 +50,9 @@ fn update_json_document_is_safe_under_concurrent_writers() {
 #[test]
 fn locked_for_honors_pre_set_cancel_flag() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let lock_path = dir.path().join("test.lock");
+    let store = dir.path().join("store");
+    crate::platform::atomic::private_dir(&store).expect("private store");
+    let lock_path = store.join("test.lock");
     let cancel = AtomicBool::new(true);
     let err = locked_for(&lock_path, Some(&cancel), Duration::from_secs(1))
         .expect_err("pre-set cancel should abort lock wait");

@@ -198,10 +198,12 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Like [`write_durable`], but stages the temporary file with owner-only permissions
-/// (`0o600` on Unix, owner DACL on Windows).
+/// (`0o600` on Unix, owner DACL on Windows). The parent is prepared with [`private_dir`]: a
+/// missing directory is created owner-only, which Windows requires before a private file can
+/// be created inside it.
 pub fn write_durable_owner_only(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("path has no parent directory")?;
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    private_dir(dir).with_context(|| format!("preparing {}", dir.display()))?;
     let mut staged = tempfile::Builder::new()
         .make_in(dir, |temp| {
             platform_fs::open_owner_only(OpenOptions::new().write(true).create_new(true), temp)
