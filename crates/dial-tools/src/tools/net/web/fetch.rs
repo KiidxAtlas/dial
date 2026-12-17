@@ -37,6 +37,7 @@ pub struct Response {
     /// The URL that finally answered, after redirects.
     pub url: String,
     pub status: u16,
+    pub retry_after: Option<Duration>,
     /// Media type without parameters, lowercased.
     pub media_type: Option<String>,
     pub charset: Option<String>,
@@ -356,6 +357,15 @@ impl Client {
             };
             let mut response = sent.map_err(describe)?;
             let status = response.status().as_u16();
+            // An unrecognized delay (including a date) still rules out an immediate retry.
+            let retry_after = response.headers().get("retry-after").map(|value| {
+                let seconds = value
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(60);
+                Duration::from_secs(seconds)
+            });
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 let location = response
                     .headers()
@@ -410,6 +420,7 @@ impl Client {
             return Ok(Response {
                 url: current.to_string(),
                 status,
+                retry_after,
                 media_type,
                 charset,
                 body,

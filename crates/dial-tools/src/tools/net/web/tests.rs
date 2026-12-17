@@ -108,6 +108,7 @@ fn fetch_tool() -> WebFetch {
 fn search_tool() -> WebSearch {
     WebSearch {
         client: Arc::new(Client::allowing_loopback()),
+        readiness: Default::default(),
     }
 }
 
@@ -576,6 +577,7 @@ fn search_validates_its_inputs_and_configuration() {
     ] {
         let out = run(&search_tool(), &config, args.clone());
         assert!(out.is_error, "{args}: {}", out.text);
+        assert_eq!(out.data.unwrap()["error_kind"], "invalid_invocation");
     }
     let missing = run(
         &search_tool(),
@@ -587,6 +589,7 @@ fn search_validates_its_inputs_and_configuration() {
         "{}",
         missing.text
     );
+    assert_eq!(missing.data.unwrap()["error_kind"], "provider_unavailable");
 
     // PATH is always set; its value must neither be sent over http nor echoed in the error.
     let mut keyed = search_config("http://example.com/s?q={query}".into());
@@ -966,6 +969,7 @@ fn search_fetch_results_reuses_shipping_guards_and_does_not_scrape_answer_links(
     };
     let tool = WebSearch {
         client: Arc::new(Client::new()),
+        readiness: Default::default(),
     };
     assert!(tool.needs_approval(&json!({"fetch_top": 3})));
     for url in [
@@ -988,4 +992,32 @@ fn search_fetch_results_reuses_shipping_guards_and_does_not_scrape_answer_links(
     let out = tool.fetch_results(&ctx, answer.into(), &[], 3);
     assert!(out.starts_with(answer), "{out}");
     assert!(out.contains("No eligible structured result URLs"), "{out}");
+}
+
+#[test]
+fn search_does_not_resend_rejected_queries_or_rate_limited_requests() {
+    let server = serve(|path, _| {
+        if path.contains("invalid") {
+            Reply::status(422)
+        } else {
+            Reply::status(429)
+        }
+    });
+    let tool = search_tool();
+    for (route, query, status, hits) in [
+        ("a", "invalid", 422, 1),
+        ("a", "invalid", 422, 1),
+        ("a", "changed", 429, 2),
+        ("a", "other", 429, 2),
+        ("b", "other", 429, 3),
+    ] {
+        let cfg = search_config(format!("{}/{route}?q={{query}}", server.base));
+        let out = run(&tool, &cfg, json!({"query": query}));
+        assert!(
+            out.is_error && out.text.contains(&format!("HTTP {status}")),
+            "{}",
+            out.text
+        );
+        assert_eq!(server.hits.load(Ordering::SeqCst), hits, "{route}: {query}");
+    }
 }

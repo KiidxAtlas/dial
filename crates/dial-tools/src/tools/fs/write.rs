@@ -22,6 +22,7 @@ pub(in crate::tools) fn entries(args: &Value) -> Result<Vec<&Value>, String> {
     let allowed: &[&str] = if batch {
         &[
             "files",
+            "action",
             "verify",
             "acceptance",
             "allow_syntax_errors",
@@ -33,6 +34,7 @@ pub(in crate::tools) fn entries(args: &Value) -> Result<Vec<&Value>, String> {
             "content",
             "source",
             "encoding",
+            "action",
             "if_absent",
             "expected_sha256",
             "idempotent",
@@ -53,6 +55,14 @@ pub(in crate::tools) fn entries(args: &Value) -> Result<Vec<&Value>, String> {
             "write contains unknown fields or mixes single-file and batch arguments: {}",
             unexpected.join(", ")
         ));
+    }
+    if present(args, "action") {
+        let action = req_str(args, "action")?;
+        if !matches!(action, "create" | "write" | "overwrite") {
+            return Err(format!(
+                "write action must be create, write or overwrite (got {action})"
+            ));
+        }
     }
     opt_bool(args, "receipt")?;
     let entries = if batch {

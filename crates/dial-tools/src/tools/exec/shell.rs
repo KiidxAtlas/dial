@@ -74,6 +74,23 @@ fn working_directory(
     Ok((cwd, command.to_owned()))
 }
 
+/// Recognize only Dial's own Unix scratch variable in a fresh shell. Keep the script
+/// untouched; a literal '$TMPDIR', a session's reassignment, or a failed resolution
+/// must not redirect preflight away from the original WAL.
+fn wal_scratch_directory(ws: &Workspace, args: &Value, first: &str) -> Option<PathBuf> {
+    let target = first.strip_prefix("cd ")?.trim_start();
+    if cfg!(windows) || args.get("session").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let scratch = ws.resolve(SCRATCH_DIR).ok()?;
+    match target {
+        "\"$TMPDIR\"" | "\"${TMPDIR}\"" => (),
+        "$TMPDIR" if !scratch.to_str()?.contains([' ', '\t', '\n', '*', '?', '[']) => (),
+        _ => return None,
+    }
+    (scratch == ws.root().join(SCRATCH_DIR) && scratch.is_dir()).then_some(scratch)
+}
+
 /// Refuses a `sqlite3` CLI command that would open a database read-write while its `-wal`
 /// holds data SQLite would discard (an invalid header or checksum chain, or an uncommitted
 /// tail). Such an open checkpoints, truncates or deletes the WAL, destroying the only copy of
@@ -87,7 +104,23 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<(Path
     }
     let (cwd, script) = working_directory(ws, args, command).ok()?;
     let segments = super::bash_interceptor::extract_flat_shell_command_segments(&script);
+    // Follow a leading `cd "$TMPDIR" &&` across a simple query chain only. Other
+    // separators can run after a failed cd; other programs can change directory.
+    let mut scratch_chain = segments.first().and_then(|first| {
+        let rest = script.trim_start().strip_prefix(&first.text)?;
+        Some((wal_scratch_directory(ws, args, &first.text)?, rest))
+    });
     for (index, segment) in segments.iter().enumerate() {
+        if index > 0 {
+            scratch_chain = scratch_chain.and_then(|(dir, rest)| {
+                let next = rest.trim_start().strip_prefix("&&")?.trim_start();
+                let program = segment.text.split_ascii_whitespace().next()?;
+                if !matches!(program, "sqlite3" | "echo") && !program.ends_with("/sqlite3") {
+                    return None;
+                }
+                Some((dir, next.strip_prefix(&segment.text)?))
+            });
+        }
         let Some(words) = shlex::split(&segment.text) else {
             continue;
         };
@@ -139,8 +172,15 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<(Path
             if handled_earlier {
                 break;
             }
-            let Some(wal_path) = cwd
-                .join(&wal_name)
+            // SQLite follows the database symlink before selecting its sidecars.
+            let wal_target = scratch_chain
+                .as_ref()
+                .and_then(|(dir, _)| {
+                    let db = ws.resolve_read(dir.join(database).to_str()?).ok()?;
+                    Some(PathBuf::from(format!("{}-wal", db.to_str()?)))
+                })
+                .unwrap_or_else(|| cwd.join(&wal_name));
+            let Some(wal_path) = wal_target
                 .to_str()
                 .and_then(|path| ws.resolve_read(path).ok())
             else {
@@ -1395,6 +1435,7 @@ fn with_bash_interceptor(
         let mut output =
             ToolOutput::err(message).with_effects(crate::runtime::execution::Effects::None);
         output.execution.preflight_input = Some(path);
+        output.data = Some(serde_json::json!({"error_kind": "sqlite_wal_guard"}));
         return Ok(output);
     }
     use crate::tools::exec::bash_interceptor::{self, Verdict};

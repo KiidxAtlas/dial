@@ -125,6 +125,7 @@ impl<'a> Agent<'a> {
         control["current_instruction"] = json!(text);
         control["steering_active"] = json!(true);
         self.session.set_control_state(control)?;
+        self.capture_requested_inputs();
         self.bind_monitor_instruction(&entry_id);
         Ok(())
     }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { recordingPrompt } from './recordingPrompt.ts';
+import { attachmentChip, recordingPrompt } from './recordingPrompt.ts';
 
 const header = 'Attached files (read these workspace copies as needed):';
 const folder = '.dial-attachments-Ab12Cd';
@@ -45,6 +45,25 @@ test('ordinary paths and lookalike text outside a valid staged suffix remain tex
     'Watch clip.mp4', staged(row('clip.mp4')), staged(row('../clip.mp4')),
     staged(row('.dial-attachments-example/1-demo.mp4')), staged(row(`${folder}/2-demo.mp4`)),
     staged(row(path), row('.dial-attachments-Zz99Qq/2-demo.mp4')),
-    `${staged(row(path))}\nWhat do you see?`, staged(row(`${folder}/1-notes.txt`)),
+    `${staged(row(path))}\nWhat do you see?`, `${staged(row(`${folder}/1-notes.txt`))}\nMore text`,
   ]) assert.equal(recordingPrompt(text), undefined, text);
+});
+
+test('replay and document chips preserve caption, paths and preparation evidence without video', () => {
+  const caption = 'Inspect\nthis  ';
+  const sound = `${folder}/1-Screen_replay_sound__last_26s_.wav`;
+  const note = `speech transcript with timestamps: \`${sound}.transcript.txt\``;
+  const block = staged(row(sound, note), row(`${folder}/2-notes.txt`));
+  const result = recordingPrompt(`${caption}\n\n${block}`);
+  assert.equal(result.caption, caption);
+  assert.equal(result.block, block);
+  assert.deepEqual(result.otherFiles.map(attachmentChip), [
+    { label: 'Screen replay sound · 26s', audio: true, status: 'Transcript' },
+    { label: 'notes.txt', audio: false, status: '' },
+  ]);
+  const document = recordingPrompt(staged(row(`${folder}/1-notes.txt`)));
+  assert.equal(document.caption, '');
+  assert.equal(document.otherFiles[0].name, 'notes.txt');
+  assert.deepEqual(attachmentChip({ name: 'my_sound.wav', notes: ['no transcript: unavailable'] }),
+    { label: 'my_sound.wav', audio: true, status: 'No transcript' });
 });

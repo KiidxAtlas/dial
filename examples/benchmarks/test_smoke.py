@@ -35,6 +35,28 @@ class SummaryWindowTests(unittest.TestCase):
                 "BENCH_CASE=goal-compaction phase=finish"}]}, 1)
 
 
+class FirstCallTests(unittest.TestCase):
+    def test_metrics_reject_unobserved_recovery_and_extra_requests(self):
+        from first_call import summarize
+        rows, requests = [], []
+        for case in ("eval", "verify", "language", "mixed", "callback", "runtime"):
+            errors = int(case not in ("eval", "verify"))
+            key = "first-" + case
+            rows.append({"id": key, "passed": True, "metrics": {
+                "tool_errors": errors, "tool_calls": 1 + errors, "elapsed_ms": 9}})
+            requests.extend([{"messages": [{"role": "user", "content": f"BENCH_CASE={key}."}]}] * (2 + errors))
+        def score():
+            return summarize(rows, requests, [101] * len(requests))
+        self.assertEqual(score()["trials"]["first-runtime"]["extra"]["request_bytes"], 101)
+        requests.append(requests[0])
+        with self.assertRaisesRegex(ValueError, "first-eval"):
+            score()
+        requests.pop()
+        rows[-1]["metrics"]["tool_errors"] = 0
+        with self.assertRaisesRegex(ValueError, "first-runtime"):
+            score()
+
+
 class GoalParsingTests(unittest.TestCase):
     def test_goal_forms_and_first_matching_anchor(self):
         for transcript, expected in [

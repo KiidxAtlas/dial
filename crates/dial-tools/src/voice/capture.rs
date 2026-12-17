@@ -39,6 +39,33 @@ impl Captured {
     }
 }
 
+// A stalled listener must not grow a recording indefinitely. Never block an audio
+// callback or silently join speech across dropped audio. Only the owner thread
+// retries delivery of a terminal error, and shutdown can always interrupt it.
+const COMMAND_CHUNKS: usize = 128; // at most 12.8 seconds at 100 ms/read
+const OVERFLOW: &str = "microphone queue overflow: listener fell behind";
+
+fn enqueue(
+    tx: &mpsc::SyncSender<Chunk>,
+    samples: Vec<f32>,
+) -> Result<(), mpsc::TrySendError<Chunk>> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    tx.try_send(Ok(Captured::new(samples)))
+}
+
+fn terminal(tx: &mpsc::SyncSender<Chunk>, stop: &AtomicBool, error: String) {
+    let mut message = Err(error);
+    while !stop.load(Ordering::Acquire) {
+        match tx.try_send(message) {
+            Err(mpsc::TrySendError::Full(pending)) => message = pending,
+            _ => return,
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A running microphone capture. Dropping it stops the capture.
 pub struct Capture {
     stop: Arc<AtomicBool>,
@@ -54,18 +81,34 @@ impl Capture {
         config: &SttConfig,
         cancel: &AtomicBool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
+        Self::start_live(config, cancel, false)
+    }
+
+    /// Only a foreground live listener should follow a changed system default.
+    pub(super) fn start_live(
+        config: &SttConfig,
+        cancel: &AtomicBool,
+        follow_default: bool,
+    ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
+        let native = || {
+            native::start(
+                &config.input_device,
+                cancel,
+                follow_default && config.input_device.trim().is_empty(),
+            )
+        };
         match config.capture {
-            CaptureChoice::Native => native::start(&config.input_device, cancel),
+            CaptureChoice::Native => native(),
             CaptureChoice::Command => Self::start_command(config),
             CaptureChoice::Auto => {
                 if native::AVAILABLE
                     && !config.input_device.trim().is_empty()
                     && config.capture_command.is_empty()
                 {
-                    return native::start(&config.input_device, cancel);
+                    return native();
                 }
                 if config.capture_command.is_empty() && native::AVAILABLE {
-                    match native::start(&config.input_device, cancel) {
+                    match native() {
                         Ok(started) => return Ok(started),
                         Err(native_error) => {
                             return Self::start_command(config).map_err(|command_error| {
@@ -120,7 +163,7 @@ impl Capture {
             let _ = stderr_done_tx.send(());
         });
         let mut stdout = child.stdout.take().expect("piped stdout");
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(COMMAND_CHUNKS);
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(Some(child)));
         let thread_stop = stop.clone();
@@ -150,14 +193,17 @@ impl Capture {
                             None => wav::pcm16le_into(bytes, &mut samples),
                         };
                         carry = rest;
-                        if tx.send(Ok(Captured::new(samples.clone()))).is_err() {
-                            break;
+                        if let Err(error) = enqueue(&tx, samples.clone()) {
+                            if matches!(error, mpsc::TrySendError::Full(_)) {
+                                terminal(&tx, &thread_stop, OVERFLOW.into());
+                            }
+                            return;
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) => {
-                        let _ = tx.send(Err(format!("reading from {name}: {error}")));
-                        break;
+                        terminal(&tx, &thread_stop, format!("reading from {name}: {error}"));
+                        return;
                     }
                 }
             }
@@ -183,9 +229,11 @@ impl Capture {
                 } else {
                     format!(": {tail}")
                 };
-                let _ = tx.send(Err(format!(
-                    "recorder {name} stopped{detail}{hint}{tail_note}"
-                )));
+                terminal(
+                    &tx,
+                    &thread_stop,
+                    format!("recorder {name} stopped{detail}{hint}{tail_note}"),
+                );
             }
         });
         Ok((
@@ -357,7 +405,7 @@ pub fn recorder_candidates_for(os: &str, input_device: &str) -> Vec<CommandSpec>
 
 #[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
 mod native {
-    use super::{Capture, Captured, Chunk};
+    use super::{Capture, Chunk};
     use crate::voice::wav::{self, Resampler, SAMPLE_RATE};
     use anyhow::{Context, Result};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -374,17 +422,24 @@ mod native {
         channels: usize,
         resampler: Resampler,
         mono: Vec<f32>,
-        tx: mpsc::Sender<Chunk>,
+        tx: mpsc::SyncSender<Chunk>,
+        overflow: Arc<AtomicBool>,
     }
 
     impl Converter {
         fn push(&mut self, interleaved: &[f32]) {
+            if self.overflow.load(Ordering::Acquire) {
+                return;
+            }
             self.mono.clear();
             wav::downmix_into(interleaved, self.channels, &mut self.mono);
             let mut out = Vec::with_capacity(self.mono.len());
             self.resampler.process(&self.mono, &mut out);
-            if !out.is_empty() {
-                let _ = self.tx.send(Ok(Captured::new(out)));
+            if matches!(
+                super::enqueue(&self.tx, out),
+                Err(mpsc::TrySendError::Full(_))
+            ) {
+                self.overflow.store(true, Ordering::Release);
             }
         }
     }
@@ -416,32 +471,41 @@ mod native {
     pub fn start(
         device_name: &str,
         cancel: &AtomicBool,
+        follow_default: bool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
         let device_name = device_name.to_owned();
-        let (tx, rx) = mpsc::channel();
+        // Native callbacks are typically much shorter than recorder reads.
+        let (tx, rx) = mpsc::sync_channel(1024);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String>>();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         // cpal streams are not Send on every platform: build, run and drop on one thread.
         let thread = std::thread::spawn(move || {
+            let overflow = Arc::new(AtomicBool::new(false));
+            let (failure, failed) = mpsc::sync_channel(1);
+            let mut watched = None;
             let stream = (|| -> Result<(cpal::Stream, String)> {
                 let host = cpal::default_host();
                 let device = input_device(&host, &device_name)?;
-                let name = device.name().unwrap_or_else(|_| "microphone".into());
+                let name = device.name().ok();
+                if follow_default {
+                    watched = name.clone();
+                }
+                let name = name.unwrap_or_else(|| "microphone".into());
                 let supported = device
                     .default_input_config()
                     .context("reading the microphone's input format")?;
                 let format = supported.sample_format();
                 let config: cpal::StreamConfig = supported.into();
-                let make = |tx: mpsc::Sender<Chunk>| Converter {
+                let make = |tx: mpsc::SyncSender<Chunk>| Converter {
                     channels: config.channels.max(1) as usize,
                     resampler: Resampler::new(config.sample_rate.0, SAMPLE_RATE),
                     mono: Vec::new(),
                     tx,
+                    overflow: overflow.clone(),
                 };
-                let error_tx = tx.clone();
                 let on_error = move |error: cpal::StreamError| {
-                    let _ = error_tx.send(Err(format!("microphone stream failed: {error}")));
+                    let _ = failure.try_send(format!("microphone stream failed: {error}"));
                 };
                 let stream = match format {
                     cpal::SampleFormat::F32 => {
@@ -504,10 +568,34 @@ mod native {
             match stream {
                 Ok((stream, name)) => {
                     let _ = ready_tx.send(Ok(name));
-                    while !thread_stop.load(Ordering::SeqCst) {
+                    let mut checked = std::time::Instant::now();
+                    let error = loop {
+                        if thread_stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if overflow.load(Ordering::Acquire) {
+                            break super::OVERFLOW.into();
+                        }
+                        if let Ok(error) = failed.try_recv() {
+                            break error;
+                        }
+                        if let Some(opened) = &watched
+                            && checked.elapsed() >= Duration::from_secs(3)
+                        {
+                            checked = std::time::Instant::now();
+                            if let Some(current) = cpal::default_host()
+                                .default_input_device()
+                                .and_then(|device| device.name().ok())
+                                && current != *opened
+                            {
+                                break "default microphone changed".into();
+                            }
+                        }
                         std::thread::sleep(Duration::from_millis(20));
-                    }
+                    };
+                    // Stop callbacks before signaling failure, even if the queue is full.
                     drop(stream);
+                    super::terminal(&tx, &thread_stop, error);
                 }
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
@@ -560,6 +648,7 @@ mod native {
     pub fn start(
         _device: &str,
         _cancel: &std::sync::atomic::AtomicBool,
+        _follow_default: bool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
         anyhow::bail!(
             "native microphone capture requires a macOS or Windows build with the `voice` feature; set voice.stt.capture = \"command\" to use a recorder program"

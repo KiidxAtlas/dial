@@ -34,7 +34,7 @@ const REPRO_COMMAND_BYTES: usize = 4000;
 
 /// `predictions` adds the optional `expect` argument (`experimental.check_predictions`).
 pub(in crate::agent) fn schema(predictions: bool) -> Value {
-    let mut schema = json!({"type":"function","function":{"name":NAME,"description":"verify: run tests and project checks; reports Passed/Failed with failure traces. targets: test files or dirs, `file::test`, project checks (`clippy`/`fmt`/`lint`/`typecheck`/`build`/`check`/`test` or `dir:kind`), check names, or `failed` to rerun failures. Omit targets to run the checks needed to finish; passes whose inputs are unchanged may be reused. Passes count toward finishing. repro: register a bug reproduction that fails before the fix and passes after (max 4 per turn, same name replaces); approved like shell and rerun at the end. acceptance: register/run a standalone artifact check command (exits nonzero on failure). plan: true shows check mappings without running anything.","parameters":{"type":"object","properties":{"targets":{"type":"array","maxItems":MAX_VERIFY_TARGETS,"items":{"type":"string"},"description":"Test files/dirs, `file::test`, project checks (`dir:clippy|fmt|lint|typecheck|build|test`), check names or `failed`."},"repro":{"type":"object","properties":{"name":{"type":"string"},"command":{"type":"string","description":"Exits non-zero while the bug is present, zero once fixed."}},"required":["name","command"],"additionalProperties":false}},"additionalProperties":false}}});
+    let mut schema = json!({"type":"function","function":{"name":NAME,"description":"verify: run tests and project checks; reports Passed/Failed with failure traces. targets: test files or dirs, `file::test`, project checks (`clippy`/`fmt`/`lint`/`typecheck`/`build`/`check`/`test` or `dir:kind`), check names, or `failed` to rerun failures. Omit targets to run the checks needed to finish; passes whose inputs are unchanged may be reused. Passes count toward finishing. repro: register a bug reproduction that fails before the fix and passes after (max 4 per turn, same name replaces); approved like shell and rerun at the end. acceptance: register/run a standalone artifact check command (exits nonzero on failure). plan:true alone inspects mappings; no other arguments or execution.","parameters":{"type":"object","properties":{"targets":{"type":"array","maxItems":MAX_VERIFY_TARGETS,"items":{"type":"string"},"description":"Test files/dirs, `file::test`, project checks (`dir:clippy|fmt|lint|typecheck|build|test`), check names or `failed`."},"repro":{"type":"object","properties":{"name":{"type":"string"},"command":{"type":"string","description":"Exits non-zero while the bug is present, zero once fixed."}},"required":["name","command"],"additionalProperties":false}},"additionalProperties":false}}});
     if predictions {
         schema["function"]["parameters"]["properties"]["expect"] =
             crate::tools::surface::contracts::check_prediction_property();
@@ -494,6 +494,10 @@ impl Agent<'_> {
     }
 
     pub(in crate::agent) fn verify_tool(&mut self, args: &Value, ui: &mut dyn Ui) -> ToolOutput {
+        let invalid_plan = |message| ToolOutput {
+            data: Some(json!({"call_form":{"kind":"invalid_arguments","executed":false}})),
+            ..ToolOutput::err(message)
+        };
         if let Some(plan) = args.get("plan") {
             match plan.as_bool() {
                 Some(true) => {
@@ -501,12 +505,14 @@ impl Agent<'_> {
                         .as_object()
                         .is_some_and(|map| map.iter().any(|(k, v)| k != "plan" && !v.is_null()));
                     if has_other_args {
-                        return ToolOutput::err("plan cannot be combined with other arguments");
+                        return invalid_plan(
+                            r#"plan cannot be combined with other arguments. To inspect only, call verify with {"plan":true}. To run checks, omit plan in a separate call."#,
+                        );
                     }
                     return self.verification_plan();
                 }
                 Some(false) => {}
-                None => return ToolOutput::err("plan must be a boolean"),
+                None => return invalid_plan("plan must be a boolean"),
             }
         }
         if args.get("acceptance").is_some_and(|v| !v.is_null()) {

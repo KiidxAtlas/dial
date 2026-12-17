@@ -63,7 +63,7 @@ fn reconcile(tabs: &mut Tabs, paused: bool, checks: &mut Checks) {
     for tab in tabs.iter_mut() {
         let Some(engine) = &tab.engine else { continue };
         if paused {
-            let listening = tab.model.voice.listening;
+            let listening = tab.model.voice.capture_requested();
             for command in tab.model.voice.stop_listening() {
                 checks.push((Check::Voice { listening }, engine.submit(command)));
             }

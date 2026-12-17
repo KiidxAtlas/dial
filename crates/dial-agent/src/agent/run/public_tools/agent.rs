@@ -22,7 +22,7 @@ const fn task(action: &'static str) -> Route {
     route(action, "task", Some(action))
 }
 
-pub(super) const START_DESCRIPTION: &str = "Start live work with role, task, scope, and deliverable, or submit a tasks batch. Returns worker IDs for wait/status.";
+pub(super) const START_DESCRIPTION: &str = "Live: role, task, scope, deliverable (last two only for single start), or tasks[]. Returns IDs for wait/status.";
 
 pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.action) {

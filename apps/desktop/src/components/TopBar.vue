@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import type { OpenSnapshot } from '../types';
-import { openMenu, ui } from "../ui";
+import { layoutName, layouts, switchLayout } from "../workspaceLayout";
+import { openMenu, ui, type MenuItem } from "../ui";
 import { useSessionRename, openSession, sessionItems } from "../sessionActions";
 import { changeMainCompanionChat, conversationFindOpen } from "../commands";
 import { closeType, types } from "../savedTypes";
@@ -48,6 +49,33 @@ function onKey(event: KeyboardEvent) {
     event.stopPropagation();
     ui.renaming = null;
   }
+}
+
+const currentLayout = computed(() => layoutName(ui));
+const previousLayout = ref<ReturnType<typeof switchLayout>>();
+const layoutButton = ref<HTMLButtonElement>();
+function layoutMenu(event: MouseEvent) {
+  const previous = previousLayout.value;
+  const hints = { Chat: "Sidebar", Development: "Tools", Focus: "No panels" };
+  const items: MenuItem[] = Object.values(layouts).map(panels => {
+    const name = layoutName(panels);
+    return {
+      label: name,
+      hint: hints[name],
+      checked: currentLayout.value === name,
+      icon: currentLayout.value === name ? "check" : undefined,
+      run: () => {
+        if (currentLayout.value !== name || ui.inspectorParked) previousLayout.value = switchLayout(ui, panels);
+      },
+    };
+  });
+  if (previous && (previous.sidebarOpen !== ui.sidebarOpen || previous.inspectorOpen !== ui.inspectorOpen)) {
+    items.push({ divider: true }, {
+      label: "Restore previous layout", hint: layoutName(previous),
+      run: () => { previousLayout.value = switchLayout(ui, previous); },
+    });
+  }
+  openMenu(event, items, layoutButton.value, "Workspace layout");
 }
 
 function more(event: MouseEvent) {
@@ -132,6 +160,21 @@ function more(event: MouseEvent) {
     </button>
     <CompanionSwitch :root="snap.workspace.root" />
     <button
+      ref="layoutButton"
+      class="layout-choice icon-btn"
+      aria-haspopup="menu"
+      :aria-expanded="!!ui.menu && ui.menu.anchor === layoutButton"
+      :aria-label="`Workspace layout: ${currentLayout}`"
+      :title="`Workspace layout: ${currentLayout}. Choose Chat, Development or Focus`"
+      @click="layoutMenu"
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="3" />
+        <path d="M8 4v16M16 4v16" />
+      </svg>
+      <span>{{ currentLayout }}</span>
+    </button>
+    <button
       v-if="snap.entries.length && (!type || ui.typeMode === 'chat')"
       class="icon-btn"
       title="Find in conversation or jump to a request (⌘F)"
@@ -185,6 +228,11 @@ function more(event: MouseEvent) {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+}
+@container topbar (max-width: 300px) {
+  .title { overflow: hidden; }
+  .title .title-icon { display: none; }
+  .icon-btn { width: 26px; }
 }
 .working.waiting { flex: none; }
 h1,
@@ -291,6 +339,17 @@ h1 {
   width: 30px;
   height: 30px;
 }
+.layout-choice {
+  grid-auto-flow: column;
+  gap: var(--space-xs);
+  font: 500 var(--text-xs) / 1 var(--font-label);
+}
+.layout-choice span { display: none; }
+@container topbar (min-width: 780px) {
+  .icon-btn.layout-choice { width: auto; padding: 0 var(--space-sm); }
+  .layout-choice span { display: inline; }
+}
+.layout-choice[aria-expanded="true"] { color: var(--accent); background: var(--hover); }
 /* Dial used the browser out of sight: the panel's button turns the theme's accent, with one
    soft pulse as it changes, until the Browser panel is opened. */
 .icon-btn.agent-used {

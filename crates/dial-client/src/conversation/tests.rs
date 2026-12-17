@@ -634,6 +634,22 @@ fn replay_keeps_controller_command_and_check_outcomes() {
 }
 
 #[test]
+fn replay_preserves_typed_invocation_failure_without_parsing_text() {
+    let mut view = Conversation::new();
+    let outcome = json!({"call_form":{"kind":"invalid_arguments","executed":false}});
+    view.load_history(None, &[
+        json!({"role":"assistant","tool_calls":[{"id":"c","function":{"name":"eval","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"c","content":"details","is_error":true,"dial_evidence":{"outcome":outcome}}),
+    ]);
+    let [Entry::Tool(row)] = view.entries() else {
+        panic!("expected a tool row")
+    };
+    let result = row.result.as_ref().unwrap();
+    assert_eq!(result.succeeded(), Some(false));
+    assert_eq!(result.data.as_ref(), Some(&outcome));
+}
+
+#[test]
 fn a_session_switch_forgets_tool_rows_so_call_ids_do_not_reattach() {
     let mut view = Conversation::new();
     feed(

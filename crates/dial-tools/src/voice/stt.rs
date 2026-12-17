@@ -187,6 +187,35 @@ pub fn multipart_body(
     body
 }
 
+// Never derive a prompt from workspace contents, history, or an environment
+// value. Local CLI arguments may be visible to other processes.
+const DEVELOPER_HINTS: &str = "GitHub, Git, Rust, Cargo, Python, TypeScript, JavaScript, JSON, YAML, TOML, SQL, API, CLI, HTTP, WebSocket, Docker, Kubernetes.";
+
+fn developer_hints(language: &str, enabled: Option<&str>) -> Option<&'static str> {
+    (enabled == Some("1")
+        && language_or_auto(language)
+            .split(['-', '_'])
+            .next()?
+            .eq_ignore_ascii_case("en"))
+    .then_some(DEVELOPER_HINTS)
+}
+
+fn local_prompt(language: &str) -> Option<&'static str> {
+    developer_hints(
+        language,
+        std::env::var("DIAL_VOICE_DEVELOPER_HINTS").ok().as_deref(),
+    )
+}
+
+// Keep custom program contracts unchanged, even when hints are enabled.
+fn with_prompt(spec: CommandSpec, configured: &Path, prompt: Option<&str>) -> CommandSpec {
+    match (configured.to_str(), prompt) {
+        (Some("whisper-cli"), Some(text)) => spec.arg("--prompt").arg(text),
+        (Some("mlx_whisper"), Some(text)) => spec.arg("--initial-prompt").arg(text),
+        _ => spec,
+    }
+}
+
 /// Transcribe 16 kHz mono samples. Returns trimmed text (possibly empty for non-speech).
 pub fn transcribe(
     env: &VoiceEnv,
@@ -194,15 +223,31 @@ pub fn transcribe(
     samples: &[f32],
     cancel: &Arc<AtomicBool>,
 ) -> Result<String> {
+    transcribe_with_timeout(
+        env,
+        backend,
+        samples,
+        cancel,
+        Duration::from_secs(env.voice.stt.timeout_secs.clamp(5, 3600)),
+    )
+}
+
+fn transcribe_with_timeout(
+    env: &VoiceEnv,
+    backend: &SttBackend,
+    samples: &[f32],
+    cancel: &Arc<AtomicBool>,
+    timeout: Duration,
+) -> Result<String> {
     let stt = &env.voice.stt;
     let wav_bytes = wav::encode_pcm16(samples, wav::SAMPLE_RATE);
-    let timeout = Duration::from_secs(stt.timeout_secs.clamp(5, 3600));
     let text = match backend {
         SttBackend::WhisperCpp { program, model } => {
             let dir = tempfile::tempdir().context("creating a scratch directory for audio")?;
             let audio = dir.path().join("utterance.wav");
             std::fs::write(&audio, &wav_bytes)?;
             let spec = whisper_cpp_command(program, model, &audio, &stt.language);
+            let spec = with_prompt(spec, &stt.whisper_cpp_program, local_prompt(&stt.language));
             let done = process::run(&spec, None, cancel, timeout)?;
             let text = String::from_utf8_lossy(&done.stdout).into_owned();
             if text.trim().is_empty() && !done.stderr.is_empty() {
@@ -222,6 +267,7 @@ pub fn transcribe(
                 dir.path(),
                 "transcript",
             );
+            let spec = with_prompt(spec, &stt.mlx_whisper_program, local_prompt(&stt.language));
             process::run(&spec, None, cancel, timeout)?;
             std::fs::read_to_string(dir.path().join("transcript.txt"))
                 .context("mlx_whisper did not write a transcript")?

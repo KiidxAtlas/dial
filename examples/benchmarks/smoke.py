@@ -207,6 +207,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if "tools.load" not in names:
                 return call("tools.load", {"names": [tool]})
             return None
+        if case.startswith("first-"):
+            from first_call import reply
+            return reply(case, available, outputs, call, self.text)
         if case in ENGINE_CASE_TOOLS:
             sequence = ENGINE_CASE_TOOLS[case]
             discovery = {"tools.discover", "tools.load"}
@@ -477,9 +480,12 @@ def main():
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--profiles", type=pathlib.Path, help="operator profile-comparison file; copied unchanged, configurations must exist")
     variants.add_argument("--machine-repetitions", type=int, choices=range(1, 11), help="exercise repeated baseline/compact-tool configurations against the local scripted provider")
-    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction", "engine-tools", "reliability-families"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
+    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction", "engine-tools", "reliability-families", "first-call"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
     args = parser.parse_args()
     families = args.suite == "reliability-families"
+    first_call = args.suite == "first-call"
+    if first_call and (args.profiles or args.machine_repetitions):
+        parser.error("first-call requires the single scripted loopback profile")
     if families and not args.machine_repetitions:
         parser.error("reliability-families requires --machine-repetitions")
     if args.report and args.report.exists():
@@ -564,7 +570,7 @@ def main():
             environment = dict(os.environ, DIAL_HOME=str(home))
             for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):
                 environment.pop(name, None)
-            if engine_tools or families:
+            if engine_tools or families or first_call:
                 system_home = root / "system-home"
                 system_home.mkdir(mode=0o700)
                 cargo_home = system_home / ".cargo"
@@ -615,6 +621,9 @@ def main():
             if not server.requests:
                 raise RuntimeError("no provider requests were exercised")
             summary = {"kind": "scripted-harness-regression", "exercised_cases": sum(len(profile["cases"]) for profile in reports), "passed_cases": sum(case["passed"] for profile in reports for case in profile["cases"]), "provider_requests": len(server.requests), "model_quality_evidence": False}
+            if first_call:
+                from first_call import summarize
+                summary["first_call"] = summarize(baseline["cases"], server.requests, server.request_bytes)
             if families:
                 # Record lengths only, never the model-facing workspace state.
                 summary["request_bytes"] = server.request_bytes

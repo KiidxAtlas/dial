@@ -32,6 +32,16 @@ export function recordingPrompt(text: string) {
     const input = `${mode}${transcript ? ' + speech transcript reference' : ''}`;
     return { ...file, input };
   });
-  if (!videos.length) return;
   return { caption, videos, otherFiles: files.filter(file => mediaKind(file.name) !== 'video'), block };
+}
+
+/** The staging step sanitizes the replay name from replay.ts. Keep arbitrary filenames verbatim. */
+export function attachmentChip(file: { name: string; notes: string[] }) {
+  const audio = mediaKind(file.name) === 'audio';
+  const replay = /^Screen_replay_sound__last_(\d+)s_\.wav$/.exec(file.name);
+  const label = replay ? `Screen replay sound · ${replay[1]}s` : file.name;
+  const status = file.notes.some(note => note.startsWith('speech transcript with timestamps:')) ? 'Transcript'
+    : file.notes.some(note => note.startsWith('no transcript:')) ? 'No transcript'
+    : file.notes.includes('no speech found to transcribe') ? 'No speech' : '';
+  return { label, audio, status };
 }

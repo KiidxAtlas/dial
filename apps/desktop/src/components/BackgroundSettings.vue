@@ -2,7 +2,8 @@
 // Artwork behind sessions: built-in or an image of your own, and how it sits behind them.
 import { computed, ref } from "vue";
 import { files, showToast } from "../bridge";
-import { background, CAFE, customUrl, forgetImage, MAX_DIM, PRESETS, useImage } from "../backgrounds";
+import { background, CAFE, customUrl, forgetImage, MAX_BLUR, MAX_DIM, PRESETS, useImage } from "../backgrounds";
+import { appearance } from "../appearance";
 import CafeArtwork from "../features/companion/CafeArtwork.vue";
 import BackgroundThumb from "./BackgroundThumb.vue";
 import Icon from "./Icon.vue";
@@ -99,12 +100,22 @@ const PLACEMENTS = [
       <SRow label="Show behind" description="Every session, or only a new one before the first prompt.">
         <SSegmented v-model="background.placement" :options="PLACEMENTS" label="Show behind" />
       </SRow>
-      <SRow label="Dim behind conversations" description="Darkens the background while messages are on screen.">
+    </template>
+    <template v-if="(background.id !== 'none' && background.placement === 'always') || appearance.companionCafe !== 'off'">
+      <SRow label="Dim behind conversations" description="Fade artwork toward the theme, most strongly behind messages.">
         <label class="slider">
-          <input v-model.number="background.dim" type="range" min="0" :max="MAX_DIM" step="0.05" aria-label="Dim" />
+          <input v-model.number="background.dim" type="range" min="0" :max="MAX_DIM" step="0.01" aria-label="Dim" :aria-valuetext="`${Math.round(background.dim * 100)}%`" />
           <span class="mono">{{ Math.round(background.dim * 100) }}%</span>
         </label>
       </SRow>
+      <SRow label="Background blur" description="Soften details while messages are on screen.">
+        <label class="slider">
+          <input v-model.number="background.blur" type="range" min="0" :max="MAX_BLUR" aria-label="Background blur" :aria-valuetext="`${background.blur} px`" />
+          <span class="mono">{{ background.blur }}px</span>
+        </label>
+      </SRow>
+    </template>
+    <template v-if="background.id !== 'none'">
       <SRow
         label="Motion"
         :description="reduced ? 'Your system asks to reduce motion, so animated artwork holds still anyway.' : 'Animated artwork moves slowly; off holds it still and saves battery.'"
@@ -138,7 +149,7 @@ const PLACEMENTS = [
   color: var(--text-muted);
 }
 .slider input {
-  width: 150px;
+  width: clamp(96px, 24vw, 150px);
   accent-color: var(--accent);
 }
 .slider span {

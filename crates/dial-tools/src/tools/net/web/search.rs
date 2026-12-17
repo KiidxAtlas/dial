@@ -32,6 +32,12 @@ struct Capture {
     url: String,
 }
 
+pub(super) fn bot_check(page: &str) -> bool {
+    page.contains("class=\"anomaly-modal")
+        || page.contains("id=\"challenge-form\"")
+        || page.contains("/anomaly.js?")
+}
+
 /// Parse a DuckDuckGo-style HTML results page. An empty list means the page said there were no
 /// results; a page that is neither results nor a "no results" page is an error.
 pub fn parse_html(page: &str) -> Result<Vec<SearchResult>, String> {
@@ -91,7 +97,7 @@ pub fn parse_html(page: &str) -> Result<Vec<SearchResult>, String> {
     if page.contains("no-results") || page.contains("No results.") {
         return Ok(results);
     }
-    if page.contains("anomaly") {
+    if bot_check(page) {
         return Err("the search backend is asking for a bot check (captcha) and refused the request; try again later or configure web.search_url".into());
     }
     Err("no search results could be found in the response: the backend's page layout may have changed or the request was blocked; configure web.search_url to use a search API".into())

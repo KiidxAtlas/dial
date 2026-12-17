@@ -8,6 +8,7 @@ fn only_owned_unresolved_speech_accepts_a_live_frame() {
     model
         .voice
         .started(Ok(&serde_json::json!({"listening":true})));
+    model.voice.listening_changed(true, None, None);
     model.voice.hearing_utterance(7);
     model.voice.hearing_changed(7, true);
     model.voice.heard_level(0.0, false);

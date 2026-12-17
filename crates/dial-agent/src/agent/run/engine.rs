@@ -601,10 +601,11 @@ impl Engine {
                 let streak = self.failures.entry((call.name.clone(), kind)).or_default();
                 // A successful listing ends a streak, but cannot fix a missing program
                 // or scratch root. Use the original barrier's lifetime, not adjacency.
-                let repeated = obstacle
-                    .filter(|(key, _)| self.barriers.saw_obstacle(key, shell_tree.as_deref()));
                 let subject = obstacle.map(|(key, _)| key);
-                if streak.obstacle != subject || (subject.is_some() && repeated.is_none()) {
+                let prior = subject.as_ref().map_or(0, |key| {
+                    self.barriers.prior_obstacles(key, shell_tree.as_deref())
+                });
+                if streak.obstacle != subject || (subject.is_some() && prior == 0) {
                     streak.count = 0;
                 }
                 streak.obstacle = subject;
@@ -614,7 +615,9 @@ impl Engine {
                 } else {
                     streak.count += 1;
                 }
-                let advice = repeated.map_or(advice, |(_, pivot)| pivot);
+                let advice = obstacle
+                    .filter(|_| prior == 1)
+                    .map_or(advice, |(_, pivot)| pivot);
                 let recovery = crate::agent::behavior::failure_guidance::report(
                     call,
                     output,

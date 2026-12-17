@@ -365,6 +365,45 @@ fn wait_for(dir: &std::path::Path, expected: (usize, usize)) {
     }
 }
 
+#[test]
+fn recovery_keeps_the_same_mic_stoppable_and_only_reopens_while_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let busy = Arc::new(AtomicBool::new(false));
+    assert!(open_mic(&live, &mut live_state(&live), &sender(), &busy).unwrap());
+    wait_for(dir.path(), (1, 1));
+    let mic = live_state(&live).mic.as_ref().unwrap().id;
+    let generation = live_state(&live).session_seq;
+    let ids = Mutex::default();
+    let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
+    let out = sender_with(writer);
+    let send = |event| heard(&live, &out, &busy, mic, generation, &ids, event);
+    let next = || -> Value {
+        let bytes = reader.recv_timeout(Duration::from_secs(1)).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let opened = ListenEvent::Opened {
+        source: "test".into(),
+        talk_over: true,
+    };
+    send(ListenEvent::Recovering { attempt: 1 });
+    let event = next();
+    assert_eq!(event["event"], "live_listening");
+    assert_eq!(event["listening"], false);
+    assert_eq!(event["reason"], "recovering");
+    assert_eq!(event["attempt"], 1);
+    send(opened.clone());
+    assert_eq!(next()["listening"], true);
+    send(ListenEvent::Recovering { attempt: 2 });
+    assert_eq!(next()["attempt"], 2);
+    close_mic(&mut live_state(&live), &out, "muted");
+    assert_eq!(next()["reason"], "muted");
+    send(opened);
+    out.emit(json!({"event":"barrier"}));
+    assert_eq!(next()["event"], "barrier");
+    wait_for(dir.path(), (1, 0));
+}
+
 /// One capture per live session: opening again is a no-op, muting replies keeps it, closing
 /// the microphone closes it, reopening starts it again, and stop ends it.
 #[test]
@@ -414,6 +453,7 @@ fn running_turn(live: &Arc<Mutex<LiveState>>, stream: Option<&Stream>) -> Arc<Mu
         model: None,
         lane: stream.map(|stream| stream.lane.clone()),
         steered: Vec::new(),
+        side_cancel: None,
         said: Vec::new(),
     });
     steering
@@ -449,6 +489,49 @@ fn speech_during_a_turn_steers_it_instead_of_waiting_and_nothing_is_aborted() {
 }
 
 #[test]
+fn interruptions_discard_late_side_replies_without_losing_task_steering() {
+    let dir = tempfile::tempdir().unwrap();
+    for interruption in [
+        "Please stop.",
+        "Stop talking, please!",
+        "Stop speaking",
+        "Stop reading",
+        "Never mind",
+        "Use staging instead",
+    ] {
+        let live = live_session(dir.path(), true);
+        let stream = Stream::start(&live, &sender(), None).unwrap();
+        let steering = running_turn(&live, Some(&stream));
+        let (send, clips) = mpsc::channel();
+        live_state(&stream.lane.queue).sender = Some(send);
+        let request = "Check production";
+        say(&live, true, 1, request);
+        // Hold the model response until after the next utterance, without a provider.
+        let side = {
+            let mut state = live_state(&live);
+            let generation = state.session_seq;
+            let turn = state.turn.as_mut().unwrap();
+            turn.model = Some(Arc::new(Config::default()));
+            let side = SideReply::new(turn, &live, &sender(), generation, 1, request).unwrap();
+            turn.model = None;
+            side
+        };
+        say(&live, true, 2, interruption);
+        assert!(side.cancel.load(Ordering::SeqCst), "{interruption}");
+        side.complete(Ok("Checking production now.".into()));
+        assert!(clips.try_recv().is_err(), "{interruption}");
+        let mut expected = vec![request];
+        if interruption == "Use staging instead" {
+            expected.push(interruption);
+        }
+        assert_eq!(live_state(&steering).spoken, expected, "{interruption}");
+        assert_eq!(stream.audible(), interruption != "Never mind");
+        end_turn(&live, &sender());
+        assert_eq!(queued(&live), expected, "{interruption}");
+    }
+}
+
+#[test]
 fn spoken_controls_only_affect_playback_and_corrections_keep_their_words() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), false);
@@ -458,6 +541,7 @@ fn spoken_controls_only_affect_playback_and_corrections_keep_their_words() {
     live_state(&stream.lane.queue).sender = Some(send);
     live_state(&live).bookmark = Some(Bookmark {
         text: "Build done. Résumé checked. Tests failed.".into(),
+        phrase: 0.."Build done. Résumé checked. Tests failed.".len(),
         started: Instant::now(),
         duration: Some(Duration::from_secs(10)),
         elapsed: Some(Duration::from_secs(5)),
@@ -492,6 +576,9 @@ fn ordinary_requests_are_not_controls_and_standby_still_requires_a_wake_phrase()
     let requests = [
         "Continue",
         "stop the build",
+        "please stop the build",
+        "stop reading the logs",
+        "stop speaking and show me the plan",
         "Never mind the warning",
         "short version of what?",
     ];
@@ -500,9 +587,9 @@ fn ordinary_requests_are_not_controls_and_standby_still_requires_a_wake_phrase()
     }
     let playback = playing(&live);
     live_state(&live).wake_word = Some(WakeWord::default());
-    say(&live, false, 5, "Never mind");
+    say(&live, false, 7, "Never mind");
     assert!(playback.playing());
-    say(&live, false, 6, "Hey Dial, never mind.");
+    say(&live, false, 8, "Hey Dial, never mind.");
     assert!(!playback.playing());
     assert_eq!(queued(&live), requests);
 }
@@ -1326,4 +1413,23 @@ fn only_consecutive_duplicate_lines_are_dropped_and_do_not_use_the_rate_limit() 
         sink.into_iter().map(|clip| clip.text).collect::<Vec<_>>(),
         ["First line.", "Second line.", "First line."]
     );
+}
+
+#[test]
+fn continue_preserves_unsynthesized_tail_but_never_skips_a_phrase() {
+    let opening = "Finished the migration. ";
+    let middle = "Résumé ready. Tests failed. ";
+    let tail = "Try again. See the details.";
+    let mut mark = Bookmark {
+        text: format!("{opening}{middle}{tail}"),
+        phrase: opening.len()..opening.len() + middle.len(),
+        started: Instant::now(),
+        duration: None,
+        elapsed: Some(Duration::from_secs(7)),
+    };
+    assert_eq!(mark.resume(), format!("{middle}{tail}"));
+    mark.duration = Some(Duration::from_secs(10));
+    assert_eq!(mark.resume(), format!("Tests failed. {tail}"));
+    mark.elapsed = Some(Duration::from_secs(90));
+    assert_eq!(mark.resume(), tail);
 }

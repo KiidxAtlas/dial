@@ -9,7 +9,7 @@ import { appRevealRequest, appRunnerApi } from "./appRunner";
 import { listen } from "@tauri-apps/api/event";
 import { browserApi, showToast, snapshot } from "./bridge";
 import { draftFor } from "./drafts";
-import { MIN_WIDTH, clampSidebarWidth, defaultSidebarWidth, maxInspectorWidth, maxSidebarWidth, sidebarFits } from "./layoutRoom";
+import { CONVERSATION_MIN, MIN_WIDTH, clampSidebarWidth, defaultSidebarWidth, maxInspectorWidth, maxSidebarWidth, sidebarFits } from "./layoutRoom";
 import { DraftStore } from "./workspaceDrafts";
 import { workspacePreference } from "./workspacePrefs";
 
@@ -100,11 +100,19 @@ export function isWide(): boolean {
 export const viewport = reactive({ width: typeof window === "undefined" ? 1200 : window.innerWidth });
 if (typeof window !== "undefined") window.addEventListener("resize", () => (viewport.width = window.innerWidth));
 
+// Keep the saved layout when a small window temporarily needs the whole column.
+const compactSidebar = shallowRef(false);
+watch([() => viewport.width < CONVERSATION_MIN, () => ui.sidebarOpen, () => ui.inspectorOpen,
+  () => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], () => {
+  compactSidebar.value = false;
+}, { flush: 'sync' });
+
 /** Whether the sidebar shows: the user's choice, except that it steps aside while the inspector
  *  is open in a window too narrow for both beside the conversation (the choice is kept). A wide
  *  panel needs more room than a list, so the sidebar steps aside for it sooner. */
 export function sidebarShown(): boolean {
-  return ui.sidebarOpen && sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide());
+  return ui.sidebarOpen && (viewport.width >= CONVERSATION_MIN || compactSidebar.value)
+    && sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide());
 }
 
 /** Whether the open inspector floats over the conversation as a drawer (the `max-width: 799px`
@@ -117,6 +125,7 @@ export function inspectorFloats(): boolean {
 export function showSidebar() {
   ui.sidebarOpen = true;
   if (!sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide())) ui.inspectorOpen = false;
+  compactSidebar.value = viewport.width < CONVERSATION_MIN;
 }
 
 export function toggleSidebar() {

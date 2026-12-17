@@ -44,6 +44,15 @@ Kokoro uses the Apache-2.0 [hexgrad Kokoro-82M](https://huggingface.co/hexgrad/K
 - `voice.stt.backend` picks the recognition program: `auto`, `openai`, `whisper-cpp` (whisper-cli), or `mlx-whisper`.
 - `voice.stt.input_device` (**Microphone**) records from a named microphone, matched exactly or by a unique part of the name System Settings → Sound → Input shows; empty uses the system default. An unknown name fails with the list of available microphones.
 - The detector measures background sound during the first 300 ms and uses it to set a speech threshold. Both dictation and live voice ignore broadband noise such as hiss when deciding whether speech has started or ended. Short sounds below `voice.stt.min_speech_ms` are not sent for recognition.
+- Live microphone capture accepts quieter speech when the neural detector confirms it. This does not lower the threshold for talking over playback.
+- For live microphone previews and recognition, Dial boosts speech that passes the neural check by up to 4× toward a 10% peak. This does not change system gain or the input meter.
+- Listening is confirmed by the first nonempty audio packet. Silence counts; no samples for five seconds means the recorder stalled. Keep custom PCM commands streaming during silence. Foreground native capture checks for a changed default microphone name every three seconds when following the system default. A pinned input stays pinned.
+- On stream failure, foreground system capture retries after 0.3, 0.9 and 2.7 seconds, refreshing the route. A minute of stable capture restores the retry budget. Repeat interrupted speech after reconnection; Dial does not stitch audio across devices. Stop or mute cancels recovery. Initial open failures and exhausted retries report an error. Custom commands and wake standby don't auto-retry.
+- Desktop shows the current input label when available. Select it to open Voice settings. Low input is a level hint, not proof of a permission problem. Check the selected device and OS microphone permission if you see the hint while speaking.
+- Settings → Voice shows the active session’s input meter, waiting or reconnecting state, and errors. It does not start another microphone. Long final replies can prepare the next phrase during playback. Adjust `voice.tts.auto_speak_max_chars` for spoken length. Dial can restart a failed warm Piper synthesis worker or try another automatic player if spawning failed; it never retries a clip after playback started.
+- For an explicitly English local recognizer, launch with `DIAL_VOICE_DEVELOPER_HINTS=1` to give managed MLX and the standard `whisper-cli` and `mlx_whisper` commands a small fixed programming vocabulary. This sends no project files or conversation history. Automatic language detection, custom executable paths and remote recognition do not get this prompt.
+- For managed offline MLX, `DIAL_VOICE_GLOSSARY=example` selects `voice/vocabulary/example.txt` under your Dial user directory. Use a profile name of 1–32 ASCII letters, digits, `_` or `-`. Supply up to 32 non-secret terms, one per line (1 KiB total, 48 characters per term, start with an ASCII letter, then letters, digits or `_.+-#`). Invalid profiles are ignored. This is a recognition hint, not automatic command correction. Nothing scans the project. The glossary goes to the local worker over stdin; recognized text still follows your normal chat route.
+- Managed MLX sends only the new samples of a growing draft when its prefix matches, but still decodes the full audio. A failed final decode can restart once within the original time budget. Remote recognizers do not receive speculative audio.
 - For better recognition on Apple Silicon, choose **MLX Whisper** as the recognition program: it uses `whisper-large-v3-turbo` (`voice.stt.mlx_whisper_model`). whisper.cpp uses the model file in `voice.stt.whisper_cpp_model` (setup downloads `ggml-base.en.bin`; point it at a larger ggml model to trade speed for accuracy).
 
 ### Speech key behavior
@@ -85,6 +94,12 @@ On macOS, the Companion panel stays above your work across Spaces and full-scree
 the composer to type without raising the main Dial window, or use **Open Companion chat in Dial**
 to switch to the full chat. Drag the handle to move the panel; its native background follows macOS
 Reduce Transparency.
+
+Use **Collapse** to shrink Companion to a 124 × 40 pill. Drag the dotted handle to move it.
+Click the label or press Enter on **Expand** to return to your draft. **New reply** means
+there’s an unread answer; **Review** means Companion needs your input. Folding doesn’t mute
+the microphone or end sharing. The orange microphone turns listening off and the red Stop
+button ends Live directly from the pill. Companion remembers the folded state when reopened.
 
 The Companion widget’s **Microphone** button controls listening. The **Spoken replies** button
 immediately to its right controls audio for typed replies, spoken replies, and delegation
@@ -346,7 +361,7 @@ approval, cancel a task, or delete queued requests. Recognition and playback sti
 configured voice providers. Wake standby still requires a wake phrase and ignores speech during
 playback; use ordinary continuous listening to talk over a reply.
 
-- **Stop** silences the current read-out. A running task can still speak its final answer.
+- **Stop**, **please stop speaking**, or **stop reading please** silences the current read-out and cancels pending side replies. A running task can still speak its final answer. Spoken output adapts pronunciation of common developer terms without changing chat text.
 - **Wait, actually, use the other file** interrupts playback and sends your full correction
   through normal steering or the turn queue. **Wait, actually** alone just pauses the read-out.
 - **Continue** resumes the last read-out near the interrupted sentence, or from the beginning
@@ -377,9 +392,11 @@ In Desktop chat, Companion, wake requests, terminal toggle and RPC, a pause prop
 not a send. `voice.stt.end_silence_ms` defaults to 540 ms (100–5000 ms). Continuous
 listening allows at least 900 ms after four seconds of speech and internal pauses, to avoid
 splitting longer requests between sentences. These are check times, not response times.
+Set `DIAL_VOICE_STYLE` before launching the engine. `natural` (default) adds 180 ms to the longest resumed pause of at least 300 ms, capped at 1.2 seconds. `fast` uses 90 ms (cap 900 ms) and a 600 ms long-request minimum. `patient` uses 360 ms (cap 1.8 seconds), at least 900 ms for short requests and 1.35 seconds for long ones. No style shortens your configured minimum or overrides a model hold. English continuation cues like “and” after a phrase or “um” can also hold the turn until more speech arrives.
 Native live microphones in voice-enabled builds also check speech onset with streaming
 Earshot votes (four of eight 16 ms frames), retaining audio from before confirmation.
 Custom capture, wake standby and talk-over have separate onset rules.
+Local previews can be reused only for the same utterance and identical audio. A changed ending requires a fresh decode. Previews alone never submit a request.
 Live recognition preloads local workers alongside capture. Wake standby waits until recognition
 is needed. After two minutes without a turn check, Dial releases idle models and loads them again
 on demand. Automatic dictation reuses them within a recording. Cancelled or failed inference never authorizes a send. The next check
@@ -392,6 +409,14 @@ Bare wake addresses open the follow-up window without submitting a request.
 
 <details>
 <summary>Replaying the local detector without a microphone</summary>
+
+Run `cargo test --locked -p dial-tools --lib continuous_noisy_session -- --nocapture` for 200 synthetic turns without a microphone. The percentiles measure simulated audio time to acoustic detection, preview eligibility and acoustic endpoint, **not** recognition or reply latency.
+
+`python3 scripts/voice_endurance.py 8h` accelerates the same replay and samples the test process's CPU time, resident memory, threads and open descriptors or handles. `30m` and `2h` are also available. This does not exercise an audio device or model. See [Voice benchmark](voice-benchmark.md) for offline WAV generation, recognition and scoring.
+
+Use `python3 scripts/voice-budget.py --budget synthesis_ms=500 < timings.log` to check a p95 limit. Missing requested samples fail the check. RPC includes hearing-to-preview and hearing-to-final durations, synthesis, time to the first player call and interruption-to-player-return. Player timings are software proxies, not measured speaker latency. Only capture timing lines; other stderr can contain private diagnostics.
+
+For live diagnostics, start the engine with `DIAL_VOICE_TIMINGS=1`. Standard error shows session-relative microphone open, hearing and admitted final event times, retry status and per-candidate admission/decode duration in milliseconds. These timing lines contain no samples, device names or transcript text. A check can hold or be superseded; its duration is not time to first audible reply.
 
 Set `DIAL_HOME` to the provisioned absolute directory and `DIAL_TURN_FIXTURES` to a test
 directory. Run `cargo test --locked -p dial-tools --lib --features voice local_turn_ -- --ignored --nocapture --test-threads=1`.
@@ -565,7 +590,7 @@ finishes.
 
 These events let a client run a hands-free conversation without polling:
 
-- `live_listening` (`listening`) reports the session microphone opening (`listening: true`, with the capture `source` and whether `talk_over` is possible) or closing (`listening: false` with `reason`: `muted`, `stopped`, `restarted`, or `error` with a `message`).
+- `live_listening` confirms samples (`listening: true`, with capture `source` and `talk_over`). `listening: false` with `reason: recovering` and `attempt` (1–3) is temporary; the listener is still owned and stoppable. Other reasons: `muted`, `stopped`, `restarted`, or `error` with a `message`. A start acknowledgement alone does not confirm working audio.
 - `live_level` (`level`, `speech`) reports the microphone about ten times a second while it is open (or while `live_listen` records). `level` is the loudest RMS since the last report (0 is silence). For the continuous microphone, `speech` indicates recent voiced audio in a confirmed utterance, not the full endpoint wait. For one-shot `live_listen`, it reports whether the endpointer is inside an utterance.
 - `live_hearing` (`utterance_id`, `hearing`) brackets each utterance the session microphone hears. `over_playback: true` marks speech that began over a read-out; with talk-over on, that read-out ends with `live_speech` `cancelled: true, talk_over: true`.
 - `live_utterance` (`utterance_id`, `text`, `queued`) reports what an utterance said. Non-empty text becomes a turn; `queued: true` means it waits for earlier speech or playback. Speech heard while a turn runs steers that turn instead and is marked `steered: true` (see "Speaking while Companion works" below). Empty text was noise. A failed transcription arrives as `live_error` with the `utterance_id` instead.

@@ -5,18 +5,20 @@ import { toggle, ui } from "../ui";
 import { snapshot } from "../bridge";
 import { addToPrompt, showDiff, showFile } from "../workspace";
 import { relativeTo } from "../paths";
-import { namesFile, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
+import { compactCommand, namesFile, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
 import Icon from "./Icon.vue";
 import CodeBlock from "./CodeBlock.vue";
 import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; openKey: string; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
+const props = defineProps<{ tool: ToolEntry; openKey: string; standalone?: boolean; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
 const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
 const target = computed(() => toolTarget(props.tool));
+// Keep the same disclosure for a single call: opening it goes straight to the evidence.
+const compact = computed(() => props.standalone && !open.value && compactCommand(props.tool));
 const openDiff = showDiff;
 function askAboutFailure() {
   const t = props.tool;
@@ -48,19 +50,23 @@ const result = computed(() => {
 </script>
 
 <template>
-  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open }]" :data-tool="tool.key">
+  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="toggle(openKey)">
       <span class="status" :title="interrupted ? 'Interrupted' : outcome?.label ?? tool.state">
         <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
         <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
+        <Icon v-else-if="compact" name="check" :size="12" />
         <span v-else class="dot" />
       </span>
-      <span class="label"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ tool.label }}</template></span>
-      <span v-if="target" class="target mono truncate" :title="target">{{ target }}</span>
+      <span v-if="compact" class="label" :title="target">{{ tool.activity === 'verify' ? 'Ran a check' : 'Ran a command' }}</span>
+      <template v-else>
+        <span class="label"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ tool.label }}</template></span>
+        <span v-if="target" class="target mono truncate" :title="target">{{ target }}</span>
+      </template>
       <span v-if="outcome" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
-    <div v-if="result" class="result">
+    <div v-if="result && !compact" class="result">
       <span class="elbow">⎿</span>
       <span class="truncate">{{ result }}</span>
     </div>
@@ -69,7 +75,7 @@ const result = computed(() => {
     </div>
     <div v-if="open" class="details">
       <div v-if="occurrence?.field === 'target'" class="search-block"><small>target</small><pre><FindText :text="tool.target" :match="occurrence" /></pre></div>
-      <CodeBlock v-else-if="structuredSummary(tool.target) && tool.target !== tool.input?.text" caption="target" :text="tool.target" lang="json" :max-height="200" />
+      <CodeBlock v-else-if="tool.target !== tool.input?.text && (structuredSummary(tool.target) || compactCommand(tool))" caption="target" :text="tool.target" :lang="structuredSummary(tool.target) ? 'json' : ''" :max-height="200" />
       <CodeBlock v-if="tool.progress && structuredSummary(tool.progress)" caption="progress" :text="tool.progress" lang="json" :max-height="200" />
       <div v-if="tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
       <CodeBlock
@@ -108,6 +114,8 @@ const result = computed(() => {
 .tool.failed { --tone: var(--danger); }
 .tool.neutral { --tone: var(--text-faint); }
 .tool.passed { --tone: var(--success); }
+.tool.compact { --tone: var(--text-muted); }
+.compact .label { color: var(--tone); font-size: var(--text-sm); font-weight: 450; }
 .head {
   display: flex;
   align-items: center;
@@ -154,10 +162,10 @@ const result = computed(() => {
   box-shadow: inset 0 0 0 1.5px var(--text-faint);
 }
 .label {
-  flex: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--text-ui);
   font-weight: 560;
-  white-space: nowrap;
 }
 .target {
   flex: 0 1 auto;
@@ -166,14 +174,15 @@ const result = computed(() => {
   color: var(--text-muted);
 }
 .badge {
-  flex: none;
+  flex: 0 0 auto;
+  max-width: 50%;
+  overflow-wrap: anywhere;
   padding: 0 5px;
   border-radius: 999px;
   font-size: var(--text-xs);
   line-height: 16px;
   color: var(--text-muted);
   background: var(--hover);
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .badge.failed {

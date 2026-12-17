@@ -13,6 +13,42 @@ fn anchored(name: &str, source: &str, rows: &str) -> String {
 }
 
 #[test]
+fn fetch_options_do_not_retarget_local_reads_or_override_url_dispatch() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("blob.bin"), [0, 255]).unwrap();
+    #[cfg(unix)]
+    fs::write(dir.path().join("blob.bin:raw"), "decoy").unwrap();
+    let read = |args: &serde_json::Value| {
+        crate::tools::read_tool_streaming(
+            &ws,
+            args,
+            &std::sync::atomic::AtomicBool::new(false),
+            MAX_READ_OUTPUT,
+        )
+    };
+    for args in [
+        json!({"path":"blob.bin", "raw":true}),
+        json!({"path":"blob.bin", "max_chars":10}),
+        json!({"path":"https://example.invalid", "fetch":false, "raw":true}),
+    ] {
+        let out = read(&args);
+        assert!(out.is_error, "{args}: {}", out.text);
+        assert_eq!(
+            out.data.unwrap()["error_kind"],
+            "read_fetch_required",
+            "{args}"
+        );
+    }
+    let bytes = read(&json!({"path":"blob.bin", "format":"base64"}));
+    assert_eq!(bytes.data.unwrap()["content"], "AP8=");
+
+    // Without a controller, URL discovery refuses before making any network request.
+    let url = read(&json!({"path":"https://example.invalid", "raw":true}));
+    assert!(url.is_error);
+    assert!(url.data.is_none());
+}
+
+#[test]
 fn directory_listing_is_by_name_and_does_not_expand_generated_directories() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join(".gitignore"), "/build/\n").unwrap();

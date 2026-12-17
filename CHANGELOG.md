@@ -19,6 +19,16 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.11] - 2026-12-17
 
+- Unattended data tasks distinguish generated outputs from inputs and ask for an independent value check. Shell recovery recognizes disposable SQLite copies and repeated script failures. Local binary reads give selector guidance, and benchmark traces classify tool failures without saving their text.
+- Eval advertises required cell arguments and points to the callbacks actually available. Grouped tools give clearer correction guidance. Web search skips repeated provider refusals, and Desktop distinguishes invalid calls, unavailable providers and expected command exits from failed checks.
+- Unattended runs no longer retry solely for unchecked effects when completion evidence is off. The unread-input reminder can show a bounded, masked sample of the record layout.
+- Companion now minimizes to a tiny draggable pill with unread, work and capture indicators, direct stop controls and a redesigned expanded chat.
+- Desktop adds Chat, Development and Focus layouts, adjustable transcript type and background blur, request bookmarks, collapsible answer sections, compact activity receipts, attachment chips and a live voice dock.
+- Live voice detects quiet speech that previously left Dial showing “Listening” despite a positive speech detection.
+- Live voice boosts quiet, detected microphone speech for recognition and reports stalled audio streams after five seconds without samples.
+- Live voice confirms microphone samples before showing readiness, follows native default input changes, and retries foreground system capture with bounded backoff. Desktop shows input and recovery cues.
+- Voice adds fast, natural and patient pause styles, better echo rejection, offline MLX vocabulary profiles and worker recovery, matching draft reuse, spoken code pronunciation, interruption of stale side replies, timing diagnostics and endurance replay.
+- Windows: owner-only durable writes (Desktop browser endpoint, session previews) create a missing parent directory owner-only instead of failing with "private creation requires a protected parent directory".
 - Harness loop and tool-surface improvements: unattended runs now use an 11 KiB core schema budget (deferring `glob` and `eval` alongside session helpers while keeping them loadable and directly callable); loop-breaking advisories (`RepeatGuard`, `EditChurnGuard`, `StallGuard`) are delivered as separate transient harness turns via `NoticeBus`; repeated identical tool calls at the loop threshold temporarily withhold the looped tool from the next request's schema; `CallCycle` now detects period-4 cycles; committed file edits reset failure streaks and red test runs no longer escalate failure streaks; completion nudges are capped at 2; zero-LLM `Shake` compaction runs first on default routes; per-hop prompt `cache_read_delta` and cache-drop diagnostics are recorded; and non-hashline `edit` adds deterministic multi-tier matching (trailing/trimmed/collapsed whitespace, Unicode-normalized, and stripped `LINE:` prefixes) plus a post-edit current-state hint.
 - Focused `make test-module` runs skip the CLI build for ten more libraries that do not use the embedded shell.
 - Removed the fox from the Moonlit Bamboo background.

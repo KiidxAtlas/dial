@@ -55,6 +55,15 @@ export function toolTarget(tool: ToolEntry): string {
   return tool.changedPaths.join(', ');
 }
 
+/** Keep short commands identifiable. Scripts and argument dumps belong in the receipt,
+ * but never replace a failure, pending outcome or evidence of changed files. */
+export function compactCommand(tool: ToolEntry): boolean {
+  if (tool.activity !== "run" && tool.activity !== "verify") return false;
+  if (tool.state !== "succeeded" || tool.images.length || tool.changedPaths.length) return false;
+  if (tool.outcome && tool.outcome !== "commandSucceeded" && tool.outcome !== "checkPassed") return false;
+  return tool.target.length > 72 || /[\r\n]/.test(tool.target) || structuredSummary(tool.target);
+}
+
 export function liveActivity(tool: ToolEntry): string {
   const phase = tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
   const target = toolTarget(tool).replace(/\s+/g, ' ');
@@ -108,7 +117,9 @@ const duplicate: NoticeEntry = { kind: "notice", lane: null, noticeKind: "voice_
 
 /** Hidden engine bookkeeping and placeholders for merged voice rows. */
 export function bookkeeping(entry: Entry): boolean {
-  return entry.kind === "notice" && entry.lane === null && (entry.noticeKind === duplicate.noticeKind
+  if (entry.kind !== "notice") return false;
+  if (entry.noticeKind === "omni") return incidental(entry) && entry.message === "Omni · Strategy: none";
+  return entry.lane === null && (entry.noticeKind === duplicate.noticeKind
     || (entry.noticeKind === null && !entry.speechQueued && BOOKKEEPING.some((line) => line.test(entry.message))));
 }
 
@@ -248,6 +259,11 @@ export function runActivity(run: ToolRun) {
 type VisibleOutcome = TranscriptOutcome | "rerunPassed" | "rerunSucceeded";
 const OUTCOMES: Record<VisibleOutcome, { label: string; plural: string; tone: "failed" | "passed" | "neutral" }> = {
   toolError: { label: "Tool error", plural: "tool errors", tone: "failed" },
+  invalidInvocation: { label: "Invalid call", plural: "invalid calls", tone: "failed" },
+  unsupportedOperation: { label: "Unsupported operation", plural: "unsupported operations", tone: "failed" },
+  providerUnavailable: { label: "Provider unavailable", plural: "calls with provider unavailable", tone: "neutral" },
+  cancelled: { label: "Cancelled", plural: "cancelled", tone: "neutral" },
+  expectedExit: { label: "Expected exit", plural: "expected exits", tone: "neutral" },
   commandFailed: { label: "Command failed", plural: "commands failed", tone: "failed" },
   checkFailed: { label: "Check failed", plural: "check runs failed", tone: "failed" },
   timedOut: { label: "Timed out", plural: "timed out", tone: "failed" },

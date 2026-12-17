@@ -3,7 +3,7 @@
 // calls ended, and the next steps (review, undo). Opening it shows the turn's own work timeline
 // (where calls sent in one request stay joined) together with the recorded file details.
 import { computed, reactive, ref, useId } from "vue";
-import { turnSummary, type FileChange } from "../toolFolds";
+import { toolTarget, turnSummary, type FileChange } from "../toolFolds";
 import { turnFilesLabel, verificationSummary, type Review } from "../turnReview";
 import type { ChangesetFile, ProofState } from "../types";
 import { changeRows, gitStatusOf, type GitStatusView } from "../workspaceGit";
@@ -167,8 +167,8 @@ function reviewChanges(path?: string) {
           </div>
         </div>
         <div v-if="review.checks.length" class="proof-strip">
-          <button v-for="call in review.checks" :key="call.tool.key" class="evidence" @click="emit('evidence', call.index, call.tool.key)">
-            Show receipt · {{ call.tool.target || call.tool.label }} · {{ call.tool.state }}
+          <button v-for="call in review.checks" :key="call.tool.key" class="evidence" :class="call.tool.state" @click="emit('evidence', call.index, call.tool.key)">
+            Show receipt · <span class="truncate mono">{{ toolTarget(call.tool) || call.tool.label }}</span> · {{ call.tool.state }}
           </button>
         </div>
       </template>
@@ -206,7 +206,9 @@ function reviewChanges(path?: string) {
 .turn-summary {
   --tone: var(--text-faint);
   margin: var(--space-md) 0 var(--space-xs);
-  border-block: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--glass-soft);
   color: var(--text-muted);
   font-size: var(--text-sm);
   transition: border-color var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
@@ -277,6 +279,9 @@ function reviewChanges(path?: string) {
 .group-title { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.03em; }
 .group-count { font-family: var(--font-mono); font-weight: 500; }
 .proof-strip { display: flex; flex-wrap: wrap; gap: 5px; }
+.proof-strip .evidence { min-width: 0; }
+.proof-strip .evidence.failed { color: var(--danger); }
+.proof-pill > * { min-width: 0; overflow-wrap: anywhere; }
 .proof-pill { display: inline-flex; flex-wrap: wrap; max-width: 100%; align-items: center; gap: 5px; padding: 2px 7px; border-radius: var(--radius-sm); border: 1px solid var(--border); font-size: var(--text-xs); font-family: var(--font-mono); }
 .proof-pill.passed { border-color: color-mix(in srgb, var(--success) 45%, transparent); color: var(--success); }
 .proof-pill.regression, .proof-pill.new_failure { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
@@ -291,7 +296,7 @@ function reviewChanges(path?: string) {
 .evidence:hover { background: var(--hover); color: var(--text); }
 .chevron { flex: none; color: var(--text-faint); transition: transform var(--dur-base) var(--ease); }
 .evidence[aria-expanded="true"] .chevron { transform: rotate(90deg); }
-.receipts section { min-width: 0; padding: var(--space-sm) var(--space-md); border-top: 1px solid var(--border); }
+.receipts section { min-width: 0; padding: var(--space-sm) var(--space-md); }
 p { margin: var(--space-xs) 0; }
 .receipts section .btn { max-width: 100%; height: auto; min-height: 28px; margin: var(--space-xs) 0; white-space: normal; }
 .file-record { grid-column: 1 / -1; min-width: 0; padding-inline-start: var(--space-md-lg); }

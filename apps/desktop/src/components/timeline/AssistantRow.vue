@@ -160,13 +160,14 @@ const lastInferenceCacheState = computed(() =>
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
-.answer-mark > span { width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 50%; }
-.message-footer { display: flex; align-items: center; gap: var(--space-md); flex-wrap: wrap; }
+.answer-mark > span { width: 9px; height: 9px; background: var(--accent); border-radius: 3px; transform: rotate(45deg); }
+.message-footer { display: flex; align-items: center; gap: var(--space-xs-sm); flex-wrap: wrap; }
 .message-footer .actions { flex: 1; margin-left: -6px; align-items: center; flex-wrap: wrap; }
-.message-footer .actions.mid .act { height: 22px; }
+.message-footer .actions:not(.shown) { margin-top: 0; }
+.message-footer .actions:not(.shown) .act { height: 21px; }
 .message-body.voiced { position: relative; padding-inline-start: 20px; }
 .voice-marker { position: absolute; inset-inline-start: 0; top: 0.3em; display: flex; color: var(--text-muted); }
-.voice-state { font-size: var(--text-xs); color: var(--text-muted); }
+.voice-state { font-size: var(--text-xs); color: var(--text-muted); padding: 2px 6px; border-radius: var(--radius-sm); background: var(--surface); }
 .voice-state.active { color: var(--accent); }
 .voice-state.warning { color: var(--warning); }
 .earlier-copy summary { cursor: pointer; color: var(--text-muted); }
@@ -209,19 +210,19 @@ const lastInferenceCacheState = computed(() =>
   display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
-  max-width: 220px;
+  max-width: min(100%, 220px);
   padding: 3px 8px;
-  border-radius: 2px;
-  color: var(--text);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
   background: var(--surface);
-  box-shadow: inset 0 0 0 var(--edge) var(--ink);
+  border: 1px solid var(--border);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   animation: rise 300ms var(--ease) both;
 }
 .drew-chip svg { flex: none; color: var(--text-muted); }
-.drew-chip.read { box-shadow: inset 0 0 0 var(--edge) var(--id-accent), 3px 3px 0 color-mix(in srgb, var(--id-accent) 45%, transparent); }
+.drew-chip.read { border-color: color-mix(in srgb, var(--id-accent) 50%, var(--border)); }
 @media (prefers-reduced-motion: reduce) {
   .drew-chip { animation: none; }
 }

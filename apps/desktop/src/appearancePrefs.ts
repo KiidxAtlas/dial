@@ -4,6 +4,7 @@ import { devicePreference } from "./devicePreference.ts";
 
 export { PALETTES, type PaletteInfo };
 export const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5];
+export const TRANSCRIPT_SIZE = { min: 12, max: 24, default: 15 } as const;
 export type Theme = "system" | "light" | "dark";
 
 export interface AppearancePrefs {
@@ -12,6 +13,8 @@ export interface AppearancePrefs {
   palette: string;
   /** Webview zoom; 1 is 100%. */
   zoom: number;
+  /** Message text size in CSS pixels before webview zoom. */
+  transcriptSize: number;
   /** Draw `dial-app` blocks as interactive cards; off shows their JSON. */
   cards: boolean;
   /** Draw `mermaid` blocks as diagrams and charts; off shows their source. */
@@ -19,7 +22,10 @@ export interface AppearancePrefs {
   companionCafe: 'off' | 'still' | 'animated';
 }
 
-const DEFAULTS: AppearancePrefs = { theme: 'system', palette: 'graphite', zoom: 1, cards: true, diagrams: true, companionCafe: 'off' };
+const DEFAULTS: AppearancePrefs = {
+  theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: TRANSCRIPT_SIZE.default,
+  cards: true, diagrams: true, companionCafe: 'off',
+};
 
 function parseAppearance(raw: string | null): AppearancePrefs {
   try {
@@ -29,6 +35,8 @@ function parseAppearance(raw: string | null): AppearancePrefs {
       theme: theme === 'light' || theme === 'dark' ? theme : DEFAULTS.theme,
       palette: PALETTES.some(p => p.id === value?.palette) ? value.palette : DEFAULTS.palette,
       zoom: ZOOM_STEPS.includes(value?.zoom) ? value.zoom : DEFAULTS.zoom,
+      transcriptSize: Number.isInteger(value?.transcriptSize) && value.transcriptSize >= TRANSCRIPT_SIZE.min && value.transcriptSize <= TRANSCRIPT_SIZE.max
+        ? value.transcriptSize : DEFAULTS.transcriptSize,
       cards: typeof value?.cards === 'boolean' ? value.cards : DEFAULTS.cards,
       diagrams: typeof value?.diagrams === 'boolean' ? value.diagrams : DEFAULTS.diagrams,
       companionCafe: value?.companionCafe === 'animated' || value?.companionCafe === 'still' ? value.companionCafe : 'off',

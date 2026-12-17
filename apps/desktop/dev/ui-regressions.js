@@ -740,6 +740,19 @@ export async function toolOutcomeScenarios() {
     assert(document.querySelector('[data-tool="check-2"]').textContent.includes('Passed on rerun'), 'Passing row did not explain the rerun');
     row.querySelector('.head').click();
     await until(() => row.textContent.includes('Example diagnostic output'), 'expanded diagnostics');
+    assert(row.textContent.includes('status: error'), 'Expanded row lost raw failure status');
+    state.patch({ entries: [
+      tool('invalid', 'verify', 'bad arguments', 'invalidInvocation'),
+      tool('unsupported', 'other', 'callback', 'unsupportedOperation'),
+      tool('unavailable', 'webSearch', 'query', 'providerUnavailable'),
+      tool('cancelled', 'run', 'sleep', 'cancelled'),
+      tool('accepted', 'run', 'inspection', 'expectedExit', 'succeeded'),
+    ] });
+    const summary = await until(() => run()?.querySelector('.line')?.textContent.includes('Expected exit') && run().querySelector('.line'), 'classified outcomes');
+    for (const label of ['Invalid call', 'Unsupported operation', 'Provider unavailable', 'Cancelled']) {
+      assert(summary.textContent.includes(label), `Missing ${label} in run summary`);
+    }
+    assert(!/Check (failed|passed)/.test(summary.textContent), 'Non-check outcome counted as verification');
     return ['distinct outcomes and recovered checks stay visible without opening diagnostics'];
   } finally {
     state.patch({ entries });

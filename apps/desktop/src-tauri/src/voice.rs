@@ -31,6 +31,8 @@ pub enum Phase {
     Off,
     /// `live_start` sent.
     Starting,
+    /// Capture requested, but the worker has not confirmed samples yet.
+    Waiting,
     /// The microphone is open and nothing else is happening.
     Listening,
     /// The agent is working on what it heard.
@@ -39,6 +41,14 @@ pub enum Phase {
     Speaking,
     /// The microphone is closed (by the user, or because it failed).
     Paused,
+}
+
+/// A capture worker is requested, but no samples from it are confirmed yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MicPending {
+    Opening,
+    Recovering,
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +74,9 @@ pub struct Voice {
     speech_lanes: usize,
     /// The session microphone is open.
     pub listening: bool,
+    pub mic_pending: Option<MicPending>,
+    pub mic_attempt: Option<u64>,
+    pub source: Option<String>,
     /// This live session accepts only a wake phrase and its request.
     pub wake_word: bool,
     /// Only the physical shortcut may reopen this session's microphone.
@@ -91,6 +104,18 @@ pub struct Voice {
 impl Voice {
     pub fn active(&self) -> bool {
         self.phase != Phase::Off
+    }
+
+    pub fn capture_requested(&self) -> bool {
+        self.listening || self.mic_pending.is_some()
+    }
+
+    pub fn reopening(&mut self) {
+        if self.active() && !self.capture_requested() {
+            self.mic_pending = Some(MicPending::Opening);
+            self.problem = None;
+            self.settle();
+        }
     }
 
     pub fn stopping(&self) -> bool {
@@ -219,6 +244,7 @@ impl Voice {
             Phase::Off if !self.stopping => {
                 *self = Self {
                     phase: Phase::Starting,
+                    mic_pending: Some(MicPending::Opening),
                     wake_word,
                     capture_generation: self.capture_generation.wrapping_add(1),
                     speech_lanes: self.speech_lanes,
@@ -248,16 +274,16 @@ impl Voice {
         if self.phase == Phase::Speaking {
             return Some(Command::LiveSpeak(None));
         }
-        self.microphone(!self.listening)
+        self.microphone(!self.capture_requested())
     }
 
     pub fn microphone(&self, open: bool) -> Option<Command> {
         (matches!(
             self.phase,
-            Phase::Listening | Phase::Paused | Phase::Speaking | Phase::Thinking
+            Phase::Waiting | Phase::Listening | Phase::Paused | Phase::Speaking | Phase::Thinking
         ) && !self.stopping
             && !self.push_to_talk
-            && self.listening != open)
+            && self.capture_requested() != open)
             .then_some(Command::LiveMicrophone(open))
     }
 
@@ -325,13 +351,11 @@ impl Voice {
         match result {
             Ok(session) => {
                 let engine_muted = session["muted"].as_bool().unwrap_or_default();
-                // Starting the worker is not proof that the OS opened the microphone.
-                // For wake capture only live_listening confirms it, in either event order.
-                if !self.wake_word && self.problem.is_none() && !self.listening {
-                    self.listening = session["listening"].as_bool().unwrap_or_default();
-                }
+                // The ACK reports intent, not audio. Only live_listening confirms samples,
+                // and may already have arrived (including failure or recovery).
                 self.muted = self.startup_mute.take().unwrap_or(engine_muted);
-                if session["listening"] != true && !self.listening && self.problem.is_none() {
+                if session["listening"] != true && self.mic_pending == Some(MicPending::Opening) {
+                    self.mic_pending = None;
                     self.problem = Some("Update the Dial engine to talk hands-free".into());
                 }
                 self.phase = Phase::Listening;
@@ -343,11 +367,10 @@ impl Voice {
                 commands
             }
             Err(error) => {
+                self.listening_changed(false, Some("error"), Some(&error));
                 self.wake_word = false;
                 self.push_to_talk = false;
-                self.wake_changed(false);
                 self.phase = Phase::Off;
-                self.problem = Some(hint(&error));
                 Vec::new()
             }
         }
@@ -360,11 +383,15 @@ impl Voice {
         reason: Option<&str>,
         message: Option<&str>,
     ) {
-        if !self.active() || self.phase == Phase::Starting && !listening && reason != Some("error")
-        {
+        // A restart may report the old worker closing before acknowledging this start.
+        if !self.active() || (self.phase == Phase::Starting && reason == Some("restarted")) {
             return;
         }
+        self.mic_pending =
+            (!listening && reason == Some("recovering")).then_some(MicPending::Recovering);
+        self.mic_attempt = None;
         self.listening = listening;
+        self.source = None;
         if listening {
             self.problem = None;
         } else {
@@ -374,9 +401,8 @@ impl Voice {
             self.speech_preview = None;
             self.pending_utterances.clear();
             self.level = 0;
-            if reason == Some("error") {
-                self.problem = Some(hint(message.unwrap_or("the microphone closed")));
-            }
+            self.problem =
+                (reason == Some("error")).then(|| hint(message.unwrap_or("the microphone closed")));
         }
         self.settle();
     }
@@ -504,6 +530,8 @@ impl Voice {
             Phase::Thinking
         } else if self.listening {
             Phase::Listening
+        } else if self.mic_pending.is_some() {
+            Phase::Waiting
         } else {
             Phase::Paused
         };

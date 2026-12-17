@@ -629,6 +629,7 @@ impl Agent<'_> {
                 seconds,
                 is_error: output.is_error,
                 error_text: &output.text,
+                error_class: crate::telemetry::ToolErrorClass::for_trace(&call.name, &output),
                 executed,
                 reused,
             });

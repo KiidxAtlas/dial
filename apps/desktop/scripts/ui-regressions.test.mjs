@@ -217,6 +217,7 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
         await page.evaluate(text => window.__preview.patch({ entriesFrom: 0, entriesTail: [{ kind: 'user', text, images: 0 }] }), transcript);
       } else {
         await page.getByRole('button', { name: 'Collapse', exact: true }).click();
+        await page.getByRole('button', { name: 'Expand', exact: true }).press('Enter');
       }
       await first.press('ArrowDown');
       await menu.getByRole('menuitemradio', { name: 'Companion chat', exact: true, checked: true }).waitFor();
@@ -254,8 +255,9 @@ for (const [surface, path] of [['main', '/dev/ui-preview.html?state=companion'],
         assert.equal(await page.locator('.sidebar').getByText('Project notes', { exact: true }).count(), 0);
       }
 
+      if (surface === 'widget') await page.getByRole('button', { name: 'Collapse', exact: true }).click();
       await page.reload();
-      if (surface === 'widget') await page.getByRole('button', { name: 'Expand', exact: true }).waitFor();
+      if (surface === 'widget') await page.getByRole('button', { name: 'Expand', exact: true }).press('Enter');
       await renamed.press('Enter');
       await menu.getByRole('menuitemradio', { name: 'Trip plans', exact: true, checked: true }).waitFor();
       await menu.getByRole('menuitemradio', { name: 'Companion chat', exact: true, checked: false }).press('Enter');
@@ -3208,23 +3210,43 @@ test(`${browserName}: a folded Companion widget stays folded and the model chip 
 
     await page.getByRole('button', { name: 'Collapse', exact: true }).click();
     await page.reload();
-    await page.setViewportSize({ width: 396, height: 122 });
+    await page.setViewportSize({ width: 124, height: 40 });
     const expand = page.getByRole('button', { name: /^Expand/ });
     await expand.waitFor();
     assert.equal(await page.locator('[aria-label="Companion reply"]').count(), 0, 'the fold survives a reload');
     const draft = page.getByRole('textbox', { name: 'Message Companion' });
+    assert.equal(await draft.count(), 0, 'the pill has no hidden editor');
+    await expand.press('Space');
+    await page.setViewportSize({ width: 420, height: 448 });
     await draft.fill('hello');
     await draft.press('Enter');
+    await page.getByRole('button', { name: 'Collapse', exact: true }).click();
+    await page.setViewportSize({ width: 124, height: 40 });
+    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor();
+    const labelFits = () => page.locator('#pill-state').evaluate(el => el.scrollWidth <= el.clientWidth);
+    assert.ok(await labelFits(), 'working label fits beside Stop');
     await page.getByText('New reply', { exact: true }).waitFor({ timeout: 15000 });
+    assert.ok(await labelFits(), 'new reply label is not truncated');
     assert.equal(await page.getByRole('button', { name: 'Expand · new reply' }).count(), 1);
     assert.equal(await page.locator('[aria-label="Companion reply"]').count(), 0, 'a reply does not unfold it');
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector('.widget').scrollHeight > innerHeight + 1);
     assert.equal(overflow, false, 'the folded widget fits its compact window');
     await page.screenshot({ path: '.tmp/collab/folded-new-reply.png' });
     await page.getByRole('button', { name: /^Expand/ }).click();
-    await page.setViewportSize({ width: 396, height: 448 });
+    await page.setViewportSize({ width: 420, height: 448 });
     await page.locator('[aria-label="Companion reply"]').getByText(/Preview reply to “hello”/).waitFor({ timeout: 15000 });
     await page.screenshot({ path: '.tmp/collab/unfolded-after.png' });
+    await draft.fill('keep this draft');
+    await page.getByRole('button', { name: 'Microphone', exact: true }).click();
+    await page.getByRole('button', { name: 'Microphone', pressed: true }).waitFor();
+    await page.getByRole('button', { name: 'Collapse', exact: true }).press('Enter');
+    await page.setViewportSize({ width: 124, height: 40 });
+    await page.getByRole('button', { name: 'Turn microphone off' }).click();
+    await page.locator('.pill-open').getByText('Draft').waitFor();
+    await expand.press('Enter');
+    await page.setViewportSize({ width: 420, height: 448 });
+    assert.equal(await draft.inputValue(), 'keep this draft');
+    await page.getByRole('button', { name: 'Microphone', pressed: false }).waitFor();
   } finally { await context.close(); }
 });
 
@@ -5621,4 +5643,122 @@ test(`${browserName}: task recipes draft without submitting during a running tur
       assert.equal(await page.getByRole('region', { name: 'Follow-up queue' }).count(), 0);
     } finally { await page.close(); }
   });
+});
+
+test(`${browserName}: microphone readiness and recovery are visible and stoppable without opening another recorder`, async () => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 800 } });
+  try {
+    page.setDefaultTimeout(5000);
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.composer textarea').first().waitFor();
+    await page.evaluate(() => {
+      const api = window.__dialDevInternals;
+      const invoke = api.invoke.bind(api);
+      window.voiceCommands = [];
+      api.invoke = (cmd, args) => {
+        if (cmd.startsWith('voice_')) window.voiceCommands.push(cmd);
+        return invoke(cmd, args);
+      };
+    });
+    const update = fields => page.evaluate(fields => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, ...fields } });
+    }, fields);
+    const panel = page.getByRole('region', { name: 'Voice mode' });
+    await update({ phase: 'starting', listening: false, micPending: 'opening' });
+    await panel.getByText('Waiting for microphone audio…').waitFor();
+    assert.ok(await panel.getByRole('button', { name: 'End voice mode' }).isEnabled());
+    await update({ phase: 'waiting', micPending: 'recovering', micAttempt: 2 });
+    await panel.getByText(/Reconnecting microphone · Attempt 2/).waitFor();
+    assert.ok(await panel.getByRole('button', { name: 'Turn the microphone off' }).isEnabled());
+    await panel.getByRole('button', { name: 'Open voice settings' }).press('Enter');
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByText(/Reconnecting microphone · Attempt 2/).waitFor();
+    const meter = settings.locator('meter[aria-label="Microphone input level"]');
+    assert.equal(await meter.count(), 0);
+    await update({ phase: 'listening', micPending: null, listening: true, source: 'USB mic', level: 45 });
+    await settings.getByText('USB mic', { exact: true }).waitFor();
+    assert.equal(await meter.evaluate(el => el.value), 45);
+    await update({ phase: 'paused', listening: false, problem: 'Microphone permission denied' });
+    await settings.getByText('Microphone permission denied').waitFor();
+    assert.equal(await meter.count(), 0);
+    await settings.getByRole('button', { name: 'End voice mode' }).press('Enter');
+    assert.deepEqual(await page.evaluate(() => window.voiceCommands), ['voice_stop']);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: reading layouts, replay chips, bookmarks and nested answer sections`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1160, height: 850 }, reducedMotion: 'reduce' });
+  try {
+    page.setDefaultTimeout(5000);
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.scroller .row').first().waitFor();
+    await page.evaluate(() => window.__preview.patch({ sessionId: 'layout-example', entriesFrom: 0, entriesTail: [
+      { kind: 'user', images: 0, voice: true, text: 'Hello, hello.' },
+      { kind: 'notice', lane: null, noticeKind: 'omni', message: 'Omni · Strategy: none' },
+      { kind: 'assistant', text: 'Hi there!', reasoning: '', streaming: false },
+      { kind: 'user', images: 1, text: 'Review this.\n\nAttached files (read these workspace copies as needed):\n- `.dial-attachments-96YQUt/1-Screen_replay_sound__last_26s_.wav`\n  - speech transcript with timestamps: `.dial-attachments-96YQUt/1-Screen_replay_sound__last_26s_.wav.transcript.txt`' },
+      { kind: 'assistant', text: 'Review complete.\n\n## Details\n\n### Evidence\n\n' + 'First observation. '.repeat(50) + '\n\n## Next step\n\nCheck your microphone.', reasoning: '', streaming: false },
+    ] }));
+    const view = page.locator('.scroller');
+    const button = name => page.getByRole('button', { name, exact: true });
+    await view.getByText('Screen replay sound · 26s').waitFor();
+    assert.doesNotMatch(await view.innerText(), /dial-attachments|Strategy: none/);
+    assert.equal(await view.locator('.voice-badge').count(), 1);
+    await button('Collapse Details').press('Enter');
+    assert.doesNotMatch(await view.innerText(), /Evidence|First observation/);
+    assert.match(await view.innerText(), /Check your microphone/);
+    await button('Expand Details').press('Enter');
+    await button('Collapse Evidence').press('Space');
+    assert.doesNotMatch(await view.innerText(), /First observation/);
+    const menu = page.getByRole('button', { name: /^Workspace layout:/ });
+    await menu.press('Enter');
+    await page.getByRole('menuitemradio', { name: /^Focus/ }).press('Enter');
+    await page.locator('.reading-focus .scroller').waitFor();
+    await page.waitForFunction(() => {
+      const answer = document.querySelector('.reading-focus .scroller .prose');
+      return answer && getComputedStyle(answer).fontSize === '17px';
+    });
+    await menu.press('Enter');
+    await page.getByRole('menuitem', { name: /^Restore previous layout/ }).press('Enter');
+    assert.equal(await page.locator('.reading-focus').count(), 0);
+    const find = await page.evaluate(() => window.__preview.snap.platform === 'macos' ? 'Meta+f' : 'Control+f');
+    await page.keyboard.press(find);
+    const outline = page.getByLabel('Jump to a request');
+    await outline.selectOption('1');
+    await button('Bookmark selected request').press('Space');
+    await button('Close conversation search').click();
+    await page.keyboard.press(find);
+    assert.equal(await outline.locator('option').last().textContent(), '★ 2. Review this.');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: narrow composer keeps the prompt wide and only announces slow sends`, async () => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 760 }, reducedMotion: 'reduce' });
+  try {
+    page.setDefaultTimeout(5000);
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.waitFor();
+    assert.ok((await prompt.boundingBox()).width > 320);
+    await page.getByRole('button', { name: 'Show sidebar' }).press('Enter');
+    await page.getByRole('button', { name: 'Hide sidebar' }).press('Enter');
+    await page.evaluate(async () => {
+      const { draftFor } = await import('/src/drafts.ts');
+      const draft = draftFor(window.__preview.snap);
+      window.setPending = value => { draft.pending = value ? { text: 'Example', attachments: [] } : null; };
+    });
+    const status = page.locator('.composer .submitting[role=status]');
+    await page.evaluate(() => window.setPending(true));
+    await page.waitForTimeout(100);
+    assert.equal(await status.count(), 0);
+    await page.evaluate(() => window.setPending(false));
+    await page.waitForTimeout(300);
+    assert.equal(await status.count(), 0);
+    await page.evaluate(() => window.setPending(true));
+    await status.waitFor();
+    assert.equal(await status.innerText(), 'Sending…');
+    await page.evaluate(() => window.setPending(false));
+    await status.waitFor({ state: 'detached' });
+  } finally { await page.close(); }
 });

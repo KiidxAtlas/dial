@@ -516,7 +516,16 @@ pub(in crate::agent) fn project_with(
     for (public, schema) in sources {
         let Some(public) = public else {
             if name(schema).is_none_or(|owner| !groups.contains_key(owner)) {
-                tools.push(schema.clone());
+                let mut projected = schema.clone();
+                // Advertise the existing runtime condition only on the wire. The durable
+                // native schema and the controller's language-specific refusal stay intact.
+                if name(schema) == Some("eval") && parameters(schema)["anyOf"].is_null() {
+                    projected["function"]["parameters"]["anyOf"] = json!([
+                        {"required":["language","code"]},
+                        {"required":["action"],"properties":{"action":{"enum":["status","reset","cancel"]}}}
+                    ]);
+                }
+                tools.push(projected);
             }
             continue;
         };
@@ -1075,7 +1084,7 @@ fn decode_inner(
         *problem = crate::runtime::arguments::field_problem(action_params, &arguments);
         let mut message = format!("{public}.{selection}: {error}");
         let hint = match (public, selection) {
-            ("memory", _) => memory::argument_recovery(route, &arguments),
+            ("memory", _) => memory::argument_recovery(route, &arguments, grouped[ROUTES]["history"] == "history"),
             ("agent", "run")
                 if arguments.get("scope").is_some() || arguments.get("deliverable").is_some() =>
             {

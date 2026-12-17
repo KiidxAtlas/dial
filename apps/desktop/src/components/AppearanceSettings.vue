@@ -2,7 +2,7 @@
 import { computed } from "vue";
 // How the app looks on this computer: light, dark or the system's theme, zoom, and the
 // background behind sessions.
-import { appearance, PALETTES, resolvedTheme, zoomBy, ZOOM_STEPS, type Theme } from "../appearance";
+import { appearance, PALETTES, resolvedTheme, TRANSCRIPT_SIZE, zoomBy, ZOOM_STEPS, type Theme } from "../appearance";
 import Icon from "./Icon.vue";
 import BackgroundSettings from "./BackgroundSettings.vue";
 import SSegmented from './settings/SSegmented.vue';
@@ -55,6 +55,9 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
           <Icon name="plus" :size="12" />
         </button>
       </div>
+    </SRow>
+    <SRow label="Transcript text size" :description="`Messages only. Default: ${TRANSCRIPT_SIZE.default} px.`">
+      <SNumber v-model="appearance.transcriptSize" label="Transcript text size" unit="px" integer :min="TRANSCRIPT_SIZE.min" :max="TRANSCRIPT_SIZE.max" />
     </SRow>
   </SGroup>
   <SGroup title="Color theme">

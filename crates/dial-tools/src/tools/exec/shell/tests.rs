@@ -2555,6 +2555,49 @@ fn failure_evidence_wal_guard_is_not_fooled_by_sql_or_listing() {
     );
 }
 
+#[cfg(not(windows))]
+#[test]
+fn wal_guard_inspects_the_scratch_copy_only_after_a_known_cd() {
+    let (dir, ws) = workspace();
+    let wal = wal_database(dir.path());
+    let damaged: Vec<u8> = wal.iter().map(|b| b ^ 0x42).collect();
+    fs::write(dir.path().join("main.db-wal"), &damaged).unwrap();
+    let scratch = ws.root().join(SCRATCH_DIR);
+    fs::create_dir_all(&scratch).unwrap();
+    fs::copy(dir.path().join("main.db"), scratch.join("main.db")).unwrap();
+    fs::write(scratch.join("main.db-wal"), wal).unwrap();
+    let guard = |cmd: &str| sqlite_wal_guard(&ws, &json!({}), cmd).map(|(path, _)| path);
+    for cmd in [
+        r#"cd $TMPDIR && sqlite3 main.db "SELECT * FROM items ORDER BY id;" 2>&1 && echo "---count---" && sqlite3 main.db "SELECT count(*) FROM items;" 2>&1"#,
+        r#"cd "$TMPDIR" && sqlite3 main.db .tables"#,
+    ] {
+        assert_eq!(guard(cmd), None, "{cmd}");
+    }
+    for cmd in [
+        "cd '$TMPDIR' && sqlite3 main.db .tables",
+        "cd $OTHER && sqlite3 main.db .tables",
+        "cd $TMPDIR || sqlite3 main.db .tables",
+        "cd $TMPDIR && cd .. && sqlite3 main.db .tables",
+        "cd $TMPDIR && sqlite3 ../main.db .tables",
+        "TMPDIR=. ; cd $TMPDIR && sqlite3 main.db .tables",
+    ] {
+        assert_eq!(guard(cmd), Some(ws.root().join("main.db-wal")), "{cmd}");
+    }
+    let query = "cd $TMPDIR && sqlite3 main.db .tables";
+    assert!(sqlite_wal_guard(&ws, &json!({"session": "existing"}), query).is_some());
+    #[cfg(unix)]
+    {
+        // SQLite follows a database symlink before choosing its sidecars.
+        fs::remove_file(scratch.join("main.db")).unwrap();
+        std::os::unix::fs::symlink("../main.db", scratch.join("main.db")).unwrap();
+        assert_eq!(guard(query), Some(ws.root().join("main.db-wal")));
+        fs::remove_file(scratch.join("main.db")).unwrap();
+        fs::copy(dir.path().join("main.db"), scratch.join("main.db")).unwrap();
+    }
+    fs::write(scratch.join("main.db-wal"), damaged).unwrap();
+    assert_eq!(guard(query), Some(scratch.join("main.db-wal")));
+}
+
 #[test]
 fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
     let (dir, ws) = workspace();
@@ -2599,6 +2642,7 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         "{}",
         out.text
     );
+    assert_eq!(out.data.unwrap()["error_kind"], "sqlite_wal_guard");
     assert_eq!(
         out.execution.preflight_input.as_deref(),
         Some(ws.root().join("main.db-wal").as_path())

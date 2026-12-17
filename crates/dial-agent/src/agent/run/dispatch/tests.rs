@@ -525,6 +525,10 @@ fn code_cell_batches_run_read_only_entries_together_and_fall_back_to_serial_call
             "{}",
             grouped.text
         );
+        let denied = crate::agent::run::public_tools::with_callback_offer(&[], || {
+            callback(agent, "skill", json!({"action":"load","name":"debugging"}))
+        });
+        assert!(denied.is_error && denied.text.contains("tool.schemas"));
         let unavailable = callback(agent, "plan.finish", json!({}));
         assert!(
             unavailable.is_error && unavailable.text.contains("not offered"),

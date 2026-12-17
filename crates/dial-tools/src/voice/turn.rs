@@ -61,7 +61,8 @@ impl<'a> Detector<'a> {
 
     /// Text can veto an acoustic completion but cannot promote a held turn.
     pub(super) fn confirm(&self, text: &str, abort: &AtomicBool) -> Result<Decision> {
-        self.infer(json!({"text": text}), abort)
+        let verdict = self.infer(json!({"text": text}), abort)?;
+        Ok(conversational_veto(text, verdict))
     }
 
     fn infer(&self, request: Value, abort: &AtomicBool) -> Result<Decision> {
@@ -93,6 +94,29 @@ impl<'a> Detector<'a> {
         let decision = classify(value, text)?;
         *slot = Some(worker);
         Ok(decision)
+    }
+}
+
+/// A recognizer can punctuate a hesitation as a complete sentence. Only veto
+/// explicit continuation cues: a hold waits for new speech, not a timer.
+fn conversational_veto(text: &str, verdict: Decision) -> Decision {
+    if verdict != Decision::Complete {
+        return verdict;
+    }
+    let mut words = text
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '…' | '-' | '—'))
+        .split_whitespace()
+        .rev()
+        .take(2)
+        .map(str::to_ascii_lowercase);
+    let last = words.next();
+    let previous = words.next();
+    match (previous.as_deref(), last.as_deref()) {
+        (_, Some("um" | "uh" | "umm" | "uhh"))
+        | (Some(_), Some("and" | "but" | "because"))
+        | (Some("i"), Some("mean"))
+        | (Some("want" | "like" | "need" | "you"), Some("to")) => Decision::Hold,
+        _ => verdict,
     }
 }
 

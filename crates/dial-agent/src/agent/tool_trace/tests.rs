@@ -173,6 +173,10 @@ fn rejected_calls_are_offered_context_but_never_counted_as_invoked() {
     );
     assert!(trace.invoked.is_empty());
     assert!(trace.invoked_actions.is_empty());
+    assert_eq!(
+        serde_json::to_value(&trace.calls[0]).unwrap()["error_class"],
+        "unknown_tool"
+    );
     assert_eq!(trace.successful_requests, requests as u64);
     assert_eq!(trace.recovery.after_tool_error.requests, 1);
     assert_eq!(trace.recovery.constrained_repair.requests, 0);
@@ -217,6 +221,7 @@ fn observation<'a>(
         seconds: 0.25,
         is_error,
         error_text,
+        error_class: is_error.then_some(crate::telemetry::ToolErrorClass::ToolError),
         executed: true,
         reused: false,
     }

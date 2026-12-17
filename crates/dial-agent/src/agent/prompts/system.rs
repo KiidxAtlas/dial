@@ -49,7 +49,7 @@ pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 - The call limit outranks batching advice and counts bookkeeping calls.";
 
 pub(in crate::agent) const FOCUSED_WORK: &str = "- Answer directly when evidence suffices. Ground project claims in current evidence; label inference. Compare material differences.
-- Understand requirements and input structure first. Ground key contracts and state; sample only as needed. Identify fields from real records, not incidental text.
+- Understand requirements and input structure. Ground key contracts and state; sample only as needed. Identify fields from real records, not incidental text.
 - Choose the best solution for the constraints: balance correctness, robustness, maintainability, performance and scope. Cut wasted work, not quality.
 - Do the requested work and check the result. If asked only for a plan, stop at the plan.";
 pub(crate) const LEAN_WAITING: &str = "
@@ -66,10 +66,10 @@ pub(crate) const TODO_RULE: &str = "
 - For long work, track execution steps with `plan`; pair updates with real calls when batching is allowed.";
 pub(crate) const CHANGE_RULES: &str = "
 - Update owners, callers, contracts and docs together.
-- For substantial edits, check changes and invariants; disclose gaps.
-- Test settled changes, not after each edit: narrowest useful check first. Reuse unchanged passes. Broaden for affected interfaces, risks or gates.";
+- Check substantial edits and invariants; disclose gaps.
+- Test settled changes, not after each edit: narrowest useful check first. Reuse passes on unchanged inputs. Broaden for risks or gates.";
 pub(crate) const TESTING_DECISIONS: &str = "
-- Check saved results against independently derived expectations, not just structure. Match exact literals and alternatives. Where plausible rules disagree, vary one condition of a valid case for a near miss. Exclude temporary outputs.
+- Check independently derived expectations, not just structure: recompute a saved value from the source field. Match literals and alternatives exactly. Where plausible rules disagree, vary one condition of a valid case for a near miss. Exclude temporary outputs.
 - Use the intended runtime. Mocks and fallbacks don't prove live behavior.";
 pub(crate) const ARTIFACT_CHECK_RULE: &str =
     "add acceptance {name, command} to the `write`; it runs once the write succeeds";
@@ -100,8 +100,7 @@ pub(crate) const SEARCH_SCOPE_RULE: &str = "Use `search` action=text once you kn
 pub(crate) const VERIFY_REPRO_RULE: &str = "Use `verify` for focused tests. For bug fixes, reproduce the failure before editing. For live responses, assert status and fields.";
 pub(crate) const ATTACHED_TEST_RULE: &str = "Attach known test targets as `verify: [...]` on the final source change instead of a separate call. Inspect the result.";
 pub(crate) const SEARCH_SHELL_RULE: &str = "Prefer `search` action=text to shell searches. Use `shell` action=run for builds, tests or pipelines the search tools can't express.";
-pub(crate) const EVAL_SHELL_RULE: &str =
-    "Compute data in `eval`; run external programs with `shell` action=run.";
+pub(crate) const EVAL_SHELL_RULE: &str = "Call dedicated tools directly, not through `eval` just to batch them. Use `eval` for computation (language=py or js), `shell` action=run for programs.";
 pub(crate) const PROJECT_MAP_RULE: &str =
     "Saved project maps locate code; they are not current behavior evidence.";
 pub(crate) const LSP_RULE: &str = "Use `code_intel` action=language_server for definitions and references; otherwise search and disclose ambiguity.";

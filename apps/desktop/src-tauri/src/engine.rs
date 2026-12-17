@@ -409,6 +409,7 @@ pub enum Purpose {
     Listen,
     LiveImages,
     LiveMute,
+    LiveMicOpen,
     LiveMicClose,
     LiveStop,
     Speak,
@@ -716,7 +717,7 @@ impl Command {
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
             Self::LiveMicrophone(open) => (
                 if *open {
-                    Purpose::LiveMute
+                    Purpose::LiveMicOpen
                 } else {
                     Purpose::LiveMicClose
                 },

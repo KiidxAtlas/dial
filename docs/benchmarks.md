@@ -1564,12 +1564,14 @@ found a correctness regression, and 2 for invalid inputs.
 (`HARBOR_SITE`, default `benchmarks/harbor-current/` or else the newest
 `benchmarks/harbor-site-*/`), and a Linux arm64 `dial`. `HARBOR_DIAL_BIN` reuses an existing
 Linux aarch64 ELF; otherwise the checkout, including uncommitted changes, is cross-built with the
-repository `Dockerfile`'s `build` stage (`--platform linux/arm64`). The binary's version is read
-in a container and written as the staged site's `revision`, which the adapter checks. A missing
+repository `Dockerfile`'s `build` stage (`--platform linux/arm64`). Before live trials, the suite
+requires `dial __installed-smoke --require-bundled-python` to pass in a network-disabled container
+and records the embedded Python version alongside the binary SHA-256. This applies to reused
+binaries too. The binary revision is written to the staged site for the adapter to check. A missing
 prerequisite marks Harbor `skipped` with the reason in both summaries and on stderr, and fails the
 command. The adapter fixes its own model (Sonnet 4.6 via the existing Claude subscription grant),
 not `MODEL`, and the Harbor binary is built from the checkout, not `DIAL_BIN`; both identities are
-recorded. The Harbor CLI invocation was not exercised in this checkout (no `harbor` installed).
+recorded. The offline runtime check does not authenticate to the provider or run any model trials.
 
 `--dry-run` (`DRY_RUN=1`) still probes the binary identity and the Harbor prerequisites and writes
 the effective profiles plus a summary whose suites are `planned`; it runs no benchmark, build or

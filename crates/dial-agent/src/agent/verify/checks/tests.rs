@@ -2985,3 +2985,132 @@ fn unattended_visual_evidence_requires_the_declared_target_at_the_current_revisi
     agent.step_checks.mutations += 1;
     assert!(agent.unattended_verification_gap().is_some());
 }
+
+#[test]
+fn unread_input_with_zero_checks_samples_only_bounded_visible_text() {
+    let root = tempfile::tempdir().unwrap();
+    let logs = root.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("2025-08-12_app.log"),
+        "2025-08-12 00:00:01 [WARNING] Next attempt will ERROR.\nA,B\n12,34\n[]\n",
+    )
+    .unwrap();
+    let config = Config::default();
+    assert!(!config.verification.completion_evidence);
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    let mut control = agent.session.control_state();
+    control["current_instruction"] = json!(format!(
+        "Analyze all logs in {} and write summary.csv.",
+        agent.workspace.root().join("logs").display()
+    ));
+    agent.session.set_control_state(control).unwrap();
+    agent.capture_requested_inputs();
+    std::fs::write(logs.join(".hidden.log"), "[]").unwrap();
+    agent.step_checks.uncheckpointed_extension_calls = 1;
+    let unread = agent
+        .unread_input_gap()
+        .expect("unread named input should fire even with zero checks");
+    assert!(unread.contains("Sample raw records"), "{unread}");
+    assert!(
+        unread.ends_with("#-#-# #:#:# [word] word word word word.\nword,word\n#,#"),
+        "{unread}"
+    );
+    let file = logs.join("2025-08-12_app.log");
+    std::fs::write(&file, b"binary\0content").unwrap();
+    assert!(!agent.unread_input_gap().unwrap().contains("masked record"));
+    agent.capture_requested_inputs();
+    assert!(!agent.unread_input_gap().unwrap().contains("masked record"));
+    std::fs::write(&file, format!("{}\0", ",".repeat(4096))).unwrap();
+    assert!(!agent.unread_input_gap().unwrap().contains("masked record"));
+    agent.capture_requested_inputs();
+    assert_eq!(
+        agent.unread_input_gap().unwrap().lines().last().unwrap(),
+        ",".repeat(120)
+    );
+    agent.modes.launch.text_only = true;
+    assert!(!agent.unread_input_gap().unwrap().contains("masked record"));
+    agent.modes.launch.text_only = false;
+    // Reading a file inside logs satisfies direct input inspection when no check ran.
+    agent
+        .step_checks
+        .visited_paths
+        .insert("logs/2025-08-12_app.log".to_owned());
+    assert!(agent.unread_input_gap().is_none());
+}
+
+#[test]
+fn unread_input_excludes_shell_outputs_even_without_checkpoints() {
+    for (instruction, input, output) in [
+        (
+            "Count ./logs and write summary.csv.",
+            "logs/day.log",
+            "summary.csv",
+        ),
+        (
+            "Create report.txt from records.db.",
+            "records.db",
+            "report.txt",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let mut agent = hermetic_agent(&config, root.path());
+        agent.hermetic = false;
+        agent.modes.launch.unattended = true;
+        agent.checkpoints = None;
+        std::fs::create_dir_all(root.path().join("logs")).unwrap();
+        std::fs::write(root.path().join(input), "[ERROR] x").unwrap();
+        agent
+            .journal_steering(json!({"role":"user", "content":instruction}), instruction)
+            .unwrap();
+        std::fs::write(root.path().join(output), "generated,123").unwrap();
+        agent.step_checks.uncheckpointed_shell_commands = 1;
+        for checked in [false, true] {
+            if checked {
+                let revision = agent.step_checks.revision();
+                agent
+                    .step_checks
+                    .shell_check_runs
+                    .push(("test -s other".into(), true, revision));
+            }
+            let reason = agent.unread_input_gap().unwrap();
+            assert!(!reason.contains(output), "{reason}");
+            assert!(!reason.contains("word,#"), "{reason}");
+        }
+        agent.step_checks.shell_check_runs.clear();
+        agent.step_checks.visited_paths.insert(input.into());
+        assert!(agent.unread_input_gap().is_none(), "{instruction}");
+    }
+}
+
+#[test]
+fn unread_input_preserves_in_place_transformation_without_sampling_new_content() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("in place").unwrap());
+    let path = agent.workspace.root().join("records.csv");
+    std::fs::write(&path, "a,b\n1,2").unwrap();
+    let instruction = "Normalize records.csv in place.";
+    agent
+        .journal_steering(json!({"role":"user", "content":instruction}), instruction)
+        .unwrap();
+    checkpoints.before_write(&path).unwrap();
+    agent.checkpoints = Some(checkpoints);
+    std::fs::write(&path, "normalized,3").unwrap();
+    agent.step_checks.mutations = 1;
+    let reason = agent.unread_input_gap().unwrap();
+    assert!(
+        reason.contains("records.csv") && !reason.contains("word,#"),
+        "{reason}"
+    );
+}

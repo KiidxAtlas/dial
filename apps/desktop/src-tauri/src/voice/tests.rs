@@ -102,6 +102,25 @@ fn live(model: &mut Model) {
     assert!(follow.is_empty());
     assert_eq!(model.voice.phase, Phase::Listening);
     assert!(model.voice.listening);
+    assert_eq!(model.voice.source.as_deref(), Some("mic"));
+}
+
+#[test]
+fn active_microphone_tracks_reopen_without_exposing_recorder_paths() {
+    let mut model = connected();
+    live(&mut model);
+    for (source, expected) in [("USB mic", Some("USB mic")), ("/opt/bin/record", None)] {
+        event(
+            &mut model,
+            json!({"event":"live_listening","listening":true,"source":source}),
+        );
+        assert_eq!(model.voice.source.as_deref(), expected);
+    }
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":false}),
+    );
+    assert!(model.voice.source.is_none());
 }
 
 #[test]
@@ -144,6 +163,49 @@ fn companion_wake_never_reports_a_failed_mic_as_listening() {
 }
 
 #[test]
+fn microphone_readiness_follows_samples_not_start_or_reopen_receipts() {
+    for before_ack in [false, true] {
+        let mut model = connected();
+        let start = model.start_voice().unwrap().unwrap();
+        let id = requested(&mut model, start, 1);
+        assert!(model.voice.capture_requested());
+        model
+            .voice
+            .listening_changed(false, Some("restarted"), None);
+        if before_ack {
+            model.voice.listening_changed(true, None, None);
+        }
+        respond(&mut model, id, "live_start", Ok(json!({"listening":true})));
+        assert_eq!(model.voice.listening, before_ack);
+        if !before_ack {
+            assert_eq!(model.voice_tap(), Some(Command::LiveMicrophone(false)));
+            model.voice.listening_changed(true, None, None);
+        }
+        assert_eq!(model.voice.phase, Phase::Listening);
+        model.voice.heard_level(0.25, false);
+        event(
+            &mut model,
+            json!({"event":"live_listening","listening":false,"reason":"recovering","attempt":2}),
+        );
+        assert_eq!(model.voice.phase, Phase::Waiting);
+        assert_eq!(model.voice.mic_pending, Some(MicPending::Recovering));
+        assert_eq!(model.voice.mic_attempt, Some(2));
+        assert!(!model.voice.listening);
+        assert_eq!(model.voice.level, 0);
+        assert_eq!(model.voice_tap(), Some(Command::LiveMicrophone(false)));
+        model.voice.listening_changed(false, Some("muted"), None);
+        let id = requested(&mut model, Command::LiveMicrophone(true), 2);
+        respond(&mut model, id, "live_mute", Ok(json!({"listening":true})));
+        assert_eq!(model.voice.mic_pending, Some(MicPending::Opening));
+        assert_eq!(model.voice.mic_attempt, None);
+        assert!(!model.voice.listening);
+        assert_eq!(model.voice.stop_listening(), [Command::LiveStopListening]);
+        model.voice.listening_changed(true, None, None);
+        assert!(!model.voice.capture_requested());
+    }
+}
+
+#[test]
 fn hands_free_start_preserves_a_microphone_failure_before_ack() {
     let mut voice = Voice::default();
     voice.start(None).unwrap();
@@ -160,6 +222,7 @@ fn hands_free_mic_remains_controllable_while_working() {
     let mut voice = Voice::default();
     voice.start(None).unwrap();
     voice.started(Ok(&json!({"listening":true})));
+    voice.listening_changed(true, None, None);
     voice.transcript(1, "check the build");
     assert_eq!(voice.tap(), Some(Command::LiveMicrophone(false)));
     voice.listening_changed(false, None, None);
@@ -547,6 +610,11 @@ fn mute_during_startup_takes_effect_once_the_session_starts() {
     );
     assert_eq!(follow, [Command::LiveMute(true)]);
     assert!(model.voice.muted);
+    assert_eq!(model.voice.mic_pending, Some(MicPending::Opening));
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
     assert_eq!(model.voice.phase, Phase::Listening);
 }
 
@@ -679,6 +747,31 @@ fn voice_images_are_acknowledged_only_by_an_accepted_transcript() {
 }
 
 #[test]
+fn only_live_voice_prompts_are_marked_even_when_history_reuses_the_same_row() {
+    use crate::view::{EntryViews, Workspace};
+
+    let mut model = connected();
+    live(&mut model);
+    let mut views = EntryViews::default();
+    let workspace = Workspace::new("", None);
+    hear(&mut model, 1, "Hello", false);
+    assert!(views.build(&model, &workspace).is_empty());
+    start_turn(&mut model, 1, "Hello");
+    finish_turn(&mut model, 1, "Hi");
+    model.conversation.push_user("Hello", 0);
+    let rows = views.build(&model, &workspace);
+    assert_eq!(json!(rows[0])["voice"], true);
+    assert!(json!(rows.last().unwrap()).get("voice").is_none());
+
+    assert!(model.load_recovery_snapshot(&json!({
+        "session_id":"s1", "seq":2, "busy":false, "pending_approvals":[], "question":null, "todo":[],
+        "messages":[{"role":"user","content":"Hello"}]
+    })));
+    let recovered = views.build(&model, &workspace);
+    assert!(json!(recovered[0]).get("voice").is_none());
+}
+
+#[test]
 fn a_transcript_for_another_session_is_ignored() {
     let mut model = connected();
     live(&mut model);
@@ -778,6 +871,11 @@ fn starting_voice_during_a_turn_preserves_the_turn_and_custom_style() {
         Ok(json!({"live":true,"muted":false,"listening":true})),
     );
     assert!(follow.is_empty(), "{follow:?}");
+    assert!(!model.voice.listening);
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
     assert!(model.voice.listening);
     assert!(model.conversation.turn_running());
 }
@@ -799,6 +897,10 @@ fn desktop_spoken_replies_are_opt_in_and_scoped_to_the_chat() {
         Ok(json!({"muted":true,"listening":true})),
     );
     assert!(follow.is_empty());
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
     assert!(model.voice.muted && model.voice.listening);
     assert_eq!(
         model.set_spoken_replies(true),

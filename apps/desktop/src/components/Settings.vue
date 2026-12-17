@@ -21,6 +21,7 @@ import CompactionTrigger from "./settings/CompactionTrigger.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import UpdatesSettings from "./UpdatesSettings.vue";
 import HealthSettings from "./HealthSettings.vue";
+import VoiceInputHealth from "./VoiceInputHealth.vue";
 import PiperVoiceSetup from "./PiperVoiceSetup.vue";
 import MaintenanceSettings from "./MaintenanceSettings.vue";
 import NotificationSettings from "./NotificationSettings.vue";
@@ -630,6 +631,7 @@ async function restartEngine() {
             <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" :title="scopeHelp" />
           </div>
           <p class="scope-note" :title="scopeHelp">Edits save for {{ scopeDestination }}. Project values override Everywhere.</p>
+          <VoiceInputHealth v-if="current === 'voice' && project" :key="`${project.engineId}:${project.sessionId}`" :voice="project.voice" />
           <div v-if="groups.length > 2" class="jump" aria-label="Sections">
             <button v-for="g in orderedGroups" :key="g.id" @click="jump(g.id)">{{ g.title }}</button>
           </div>

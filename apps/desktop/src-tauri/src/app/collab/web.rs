@@ -4,8 +4,9 @@ use super::{Shared, Update, home_of, session};
 use serde::Serialize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Url, Webview, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent, ipc::Channel, webview::NewWindowResponse,
+    AppHandle, Emitter, LogicalPosition, LogicalRect, LogicalSize, Manager, PhysicalPosition, Url,
+    Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, ipc::Channel,
+    webview::NewWindowResponse,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcut, ShortcutState};
 
@@ -16,9 +17,8 @@ mod ptt;
 pub(in crate::app) const LABEL: &str = "companion-widget";
 const PAGE: &str = "companion.html";
 const LIVE_KEY: &str = "CommandOrControl+Alt+Shift+L";
-const WIDTH: f64 = 396.0;
-const PILL_HEIGHT: f64 = 122.0;
-const REPLY_HEIGHT: f64 = 448.0;
+const PILL: LogicalSize<f64> = LogicalSize::new(124.0, 40.0);
+const REPLY: LogicalSize<f64> = LogicalSize::new(420.0, 448.0);
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +54,7 @@ pub(in crate::app) struct View {
 struct Companion {
     root: Option<String>,
     view: View,
+    placement: Placement,
     updates: Option<Channel<View>>,
     /// The user folded the widget: new replies leave it folded.
     folded: bool,
@@ -244,7 +245,7 @@ pub(in crate::app) fn install(app: &tauri::App) -> tauri::Result<()> {
             .handle()
             .plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
-    build_panel(app, LABEL, PAGE, "Dial Companion", WIDTH, PILL_HEIGHT)
+    build_panel(app, LABEL, PAGE, "Dial Companion", PILL.width, PILL.height)
 }
 
 pub(super) fn build_panel(
@@ -306,13 +307,8 @@ fn place_on_project_display(
         return Ok(());
     };
     let area = monitor.work_area();
-    // GTK applies a hidden window's resize asynchronously. Its current outer size can
-    // still be 1x1 here, so use the requested size of this undecorated window on Linux.
-    let size = if cfg!(target_os = "linux") {
-        LogicalSize::new(WIDTH, widget_height(expanded)).to_physical(monitor.scale_factor())
-    } else {
-        widget.outer_size()?
-    };
+    // Hidden GTK windows can still report 1x1; use the requested size on the target display.
+    let size = widget_size(expanded).to_physical::<u32>(monitor.scale_factor());
     let origin = area.position;
     let dx = area.size.width.saturating_sub(size.width) as i32;
     let dy = area.size.height.saturating_sub(size.height) as i32;
@@ -330,30 +326,89 @@ fn place_on_project_display(
     ))
 }
 
-fn widget_height(expanded: bool) -> f64 {
-    if expanded { REPLY_HEIGHT } else { PILL_HEIGHT }
+fn widget_size(expanded: bool) -> LogicalSize<f64> {
+    if expanded { REPLY } else { PILL }
 }
 
-#[cfg(target_os = "macos")]
-fn resize(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
-    macos::resize(window.app_handle(), WIDTH, widget_height(expanded))
+// The native window survives hide/reopen independently of the project view. Remember
+// where the pill sits within the panel so clamping and dragging are both reversible.
+struct Placement {
+    expanded: bool,
+    offset: LogicalPosition<f64>,
 }
 
-#[cfg(not(target_os = "macos"))]
-fn resize(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
-    let height = widget_height(expanded);
-    if expanded
-        && let (Ok(Some(monitor)), Ok(pos)) = (window.current_monitor(), window.outer_position())
-    {
-        let area = monitor.work_area();
-        let max_y = area.position.y
-            + (f64::from(area.size.height) - height * monitor.scale_factor()).max(0.0) as i32;
-        if pos.y > max_y {
-            let _ = window.set_position(PhysicalPosition::new(pos.x, max_y));
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            expanded: false,
+            offset: LogicalPosition::new(REPLY.width - PILL.width, 0.0),
         }
     }
-    window.set_size(LogicalSize::new(WIDTH, height))
 }
+
+impl Placement {
+    fn reposition(
+        &mut self,
+        pos: LogicalPosition<f64>,
+        area: Option<LogicalRect<f64, f64>>,
+        expanded: bool,
+    ) -> LogicalPosition<f64> {
+        if self.expanded == expanded {
+            return pos;
+        }
+        let sign = if expanded { -1.0 } else { 1.0 };
+        let mut next =
+            LogicalPosition::new(pos.x + sign * self.offset.x, pos.y + sign * self.offset.y);
+        if let Some(area) = area {
+            let size = widget_size(expanded);
+            let origin = area.position;
+            next.x = next
+                .x
+                .clamp(origin.x, origin.x + (area.size.width - size.width).max(0.0));
+            next.y = next.y.clamp(
+                origin.y,
+                origin.y + (area.size.height - size.height).max(0.0),
+            );
+        }
+        if expanded {
+            self.offset.x = (pos.x - next.x).clamp(0.0, REPLY.width - PILL.width);
+            self.offset.y = (pos.y - next.y).clamp(0.0, REPLY.height - PILL.height);
+        }
+        self.expanded = expanded;
+        next
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resize(&mut self, window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
+        macos::resize(window.app_handle(), self, expanded)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn resize(&mut self, window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
+        let monitor = window.current_monitor();
+        let pos = window.outer_position();
+        window.set_size(widget_size(expanded))?;
+        if self.expanded != expanded
+            && let (Ok(Some(monitor)), Ok(pos)) = (monitor, pos)
+        {
+            let scale = monitor.scale_factor();
+            let area = monitor.work_area();
+            let bounds = LogicalRect {
+                position: area.position.to_logical(scale),
+                size: area.size.to_logical(scale),
+            };
+            let next = self.reposition(pos.to_logical(scale), Some(bounds), expanded);
+            // Some compositors don't permit positioning; resizing must still work there.
+            let _ = window.set_position(next.to_physical::<i32>(scale));
+        } else {
+            self.expanded = expanded;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod placement_tests;
 
 pub(super) fn active(app: &AppHandle, root: &str) -> bool {
     app.try_state::<Widget>()
@@ -440,14 +495,21 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
         .map(|chats| chats.catalog().clone());
     drop(inner);
     let state = app.state::<Widget>();
-    let widget = state.lock();
+    let mut widget = state.lock();
     if widget.root.as_deref() == Some(root) {
         return Ok(true);
     }
     let expanded = !prefs.collapsed;
-    resize(&window, expanded).map_err(|err| err.to_string())?;
-    place_on_project_display(app, &window, widget.view.revision == 0, expanded)
+    let first = widget.view.revision == 0;
+    if first {
+        // Ignore the hidden window's arbitrary starting position before first placement.
+        widget.placement.expanded = expanded;
+    }
+    widget
+        .placement
+        .resize(&window, expanded)
         .map_err(|err| err.to_string())?;
+    place_on_project_display(app, &window, first, expanded).map_err(|err| err.to_string())?;
     #[cfg(target_os = "macos")]
     macos::show(app, LABEL).map_err(|err| err.to_string())?;
     #[cfg(not(target_os = "macos"))]
@@ -544,13 +606,15 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
     let generation = widget.view.generation;
     let folded = widget.folded;
     let speech = update.widget_speech.filter(|_| widget.view.speak_replies);
-    let view = &mut widget.view;
+    let Companion {
+        view, placement, ..
+    } = &mut *widget;
     if update.clear {
         view.reply = None;
         view.live = session::Live::default();
         view.notice = None;
         if view.expanded {
-            view.expanded = !resize(&window, false).is_ok();
+            view.expanded = placement.resize(&window, false).is_err();
         }
     }
     let had_prompt = view.live.approval.is_some() || view.live.question.is_some();
@@ -584,7 +648,7 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
         || view.live.approval.is_some()
         || view.live.question.is_some();
     if (needs_answer || (wants_room && !folded)) && !view.expanded {
-        view.expanded = resize(&window, true).is_ok();
+        view.expanded = placement.resize(&window, true).is_ok();
     }
     widget.publish();
     drop(widget);
@@ -1152,7 +1216,10 @@ pub(in crate::app) fn collab_widget_expand(
     widget.owner(generation)?;
     if widget.view.expanded != expanded {
         let window = app.get_webview_window(LABEL).ok_or("No Companion window")?;
-        resize(&window, expanded).map_err(|err| err.to_string())?;
+        widget
+            .placement
+            .resize(&window, expanded)
+            .map_err(|err| err.to_string())?;
         widget.bump();
         widget.view.expanded = expanded;
         widget.publish();

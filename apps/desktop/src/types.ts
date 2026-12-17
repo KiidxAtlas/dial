@@ -58,6 +58,7 @@ export type ToolActivity = "read" | "inspect" | "search" | "write" | "edit" | "r
   | "verify" | "verifyPlan" | "web" | "webSearch" | "image" | "plan" | "workers" | "ask" | "other";
 
 export type TranscriptOutcome = "toolError" | "blocked" | "skipped" | "timedOut" | "aborted"
+  | "invalidInvocation" | "unsupportedOperation" | "providerUnavailable" | "cancelled" | "expectedExit"
   | "commandFailed" | "commandSucceeded" | "checkFailed" | "checkPassed" | "checkReused" | "checkIncomplete";
 
 export interface Block {
@@ -92,7 +93,7 @@ export interface ToolEntry {
 }
 
 export type Entry =
-  | { kind: "user"; text: string; images: number; identityName?: string | null }
+  | { kind: "user"; text: string; images: number; identityName?: string | null; voice?: boolean }
   | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean; speechQueued?: boolean; voiceState?: 'queued' | 'speaking' | 'spoken' | 'unavailable' | 'interrupted' }
   | ToolEntry
   | { kind: "received"; sender: string; text: string; source: "live" | "workerNotice" | "peerNotice" | "journal" }
@@ -470,7 +471,7 @@ export interface TurnChangeset {
 
 export interface TurnFiles { paths: string[]; incomplete: string | null; changeset?: TurnChangeset | null }
 
-export type VoicePhase = "off" | "starting" | "listening" | "thinking" | "speaking" | "paused";
+export type VoicePhase = "off" | "starting" | "waiting" | "listening" | "thinking" | "speaking" | "paused";
 
 /** Hands-free voice mode and the current chat's automatic speech preference. */
 export interface VoiceView {
@@ -485,6 +486,8 @@ export interface VoiceView {
   acceptedImages?: string[];
   /** The microphone level, 0 to 100. */
   level: number;
+  /** Input reported when the microphone opened, not the saved preference. */
+  source?: string | null;
   /** An utterance is being heard. */
   hearing: boolean;
   hearingId?: number | null;
@@ -495,6 +498,8 @@ export interface VoiceView {
   reading: boolean;
   /** The session microphone is open: speech is heard at any time, including during a turn or a reply. */
   listening: boolean;
+  micPending?: "opening" | "recovering" | null;
+  micAttempt?: number | null;
   /** Saved preference, not evidence of an open microphone. */
   wakeEnabled?: boolean;
   /** Local wake-word mode is armed; wakeActive means the follow-up window is open. */

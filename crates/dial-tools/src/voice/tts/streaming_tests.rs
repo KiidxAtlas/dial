@@ -33,6 +33,50 @@ fn piper_process_is_reused_and_frames_each_clip() {
 }
 
 #[test]
+fn dead_warm_piper_restarts_before_playback() {
+    let fixture = tempfile::tempdir().unwrap();
+    let program = fixture.path().join("piper");
+    let model = fixture.path().join("voice.onnx");
+    let wav = crate::voice::wav::encode_pcm16(&[0.25, -0.25], 22050);
+    fs::write(&model, &wav).unwrap();
+    fs::write(
+        model.with_added_extension("json"),
+        r#"{"audio":{"sample_rate":22050},"phoneme_id_map":{}}"#,
+    )
+    .unwrap();
+    // This worker accepts one request, then exits instead of waiting for another.
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+set -eu
+read -r line
+printf '%s\n' "$line" >> "$2.lines"
+cp "$2" "$4/out.wav"
+echo "$4/out.wav"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = VoiceEnv::default();
+    env.voice.tts.backend = TtsBackendChoice::Piper;
+    env.voice.tts.piper_program = program;
+    env.voice.tts.piper_model = Some(model);
+    let worker = std::sync::Mutex::new(None);
+    let cancel = Arc::new(AtomicBool::new(false));
+    for text in ["One.", "Two."] {
+        let audio = synthesize(&env, text, &cancel, Some(&worker)).unwrap();
+        let AudioSource::File { path, .. } = &audio.0 else {
+            panic!("expected Piper WAV")
+        };
+        assert_eq!(fs::read(path).unwrap(), wav);
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("voice.onnx.lines")).unwrap(),
+        "One.\nTwo.\n"
+    );
+}
+
+#[test]
 fn openai_pcm_reaches_player_before_eof_and_a_stalled_stream_can_be_stopped() {
     for abort in [false, true] {
         let fixture = tempfile::tempdir().unwrap();

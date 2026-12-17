@@ -143,3 +143,72 @@ fn command_capture_decodes_pcm_and_reports_end() {
     assert!(error.unwrap().contains("stopped"));
     capture.stop();
 }
+
+#[test]
+fn stalled_capture_reports_overflow_after_buffered_audio_or_stops() {
+    for cancel in [false, true] {
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert!(enqueue(&tx, vec![0.25]).is_ok());
+        assert!(matches!(
+            enqueue(&tx, vec![0.5]),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let owner = thread::spawn(move || terminal(&tx, &worker_stop, OVERFLOW.into()));
+        if cancel {
+            stop.store(true, Ordering::Release);
+            owner.join().unwrap();
+            assert_eq!(rx.recv().unwrap().unwrap().samples, [0.25]);
+        } else {
+            assert_eq!(rx.recv().unwrap().unwrap().samples, [0.25]);
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .err()
+                    .as_deref(),
+                Some(OVERFLOW)
+            );
+            owner.join().unwrap();
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+}
+
+#[test]
+fn repeated_recorder_stop_and_drop_close_the_reader_and_reap_the_child() {
+    // Use the test runner's help output as arbitrary PCM on every platform.
+    let config = SttConfig {
+        capture: CaptureChoice::Command,
+        capture_command: vec![
+            std::env::current_exe().unwrap().display().to_string(),
+            "--help".into(),
+        ],
+        ..SttConfig::default()
+    };
+    for i in 0..8 {
+        let (capture, rx) = Capture::start(&config, &AtomicBool::new(false)).unwrap();
+        let child = capture.child.clone();
+        assert!(
+            !rx.recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+                .samples
+                .is_empty()
+        );
+        if i % 2 == 0 {
+            capture.stop();
+        } else {
+            drop(capture);
+        }
+        assert!(child.lock().unwrap().is_none());
+        rx.try_iter().for_each(drop);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+}

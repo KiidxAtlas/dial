@@ -344,6 +344,52 @@ pub(in crate::agent) fn requested_inputs(
 }
 
 impl Target {
+    /// Pick one visible record file without walking a tree or following directory entries.
+    pub(super) fn sample_path(&self, workspace: &Workspace) -> Option<PathBuf> {
+        let relative = self.absolute.strip_prefix(workspace.root()).ok()?;
+        if relative
+            .iter()
+            .any(|part| part.to_string_lossy().starts_with('.'))
+            || workspace.root().join(&self.requested) != self.absolute
+        {
+            return None;
+        }
+        let eligible = |path: &Path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    !name.starts_with('.')
+                        && has_extension(name, &["csv", "tsv", "jsonl", "ndjson", "log", "txt"])
+                })
+        };
+        if !self.directory {
+            return (eligible(&self.absolute) && self.absolute.is_file())
+                .then(|| self.absolute.clone());
+        }
+        std::fs::read_dir(&self.absolute)
+            .ok()?
+            .take(32)
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
+            .filter(|path| eligible(path))
+            .min()
+    }
+
+    /// Whether any file read recorded in `visited` covers this target (exact file match, or any
+    /// file inside this directory).
+    pub(in crate::agent) fn visited_in(
+        &self,
+        visited: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        if self.directory {
+            let prefix = format!("{}/", self.path);
+            visited.iter().any(|path| path.starts_with(&prefix))
+        } else {
+            visited.contains(&self.path)
+        }
+    }
+
     /// Whether `command`, or a small workspace script it names, mentions this path by its final
     /// component. The match is lexical: it cannot show that the path was actually read, and a
     /// script reached through `cd` or a variable is not followed.

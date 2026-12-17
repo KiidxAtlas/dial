@@ -27,7 +27,7 @@ fn recovered_transcript_exposes_each_turn_identity_to_desktop() {
         .enumerate()
         .filter(|(_, entry)| matches!(entry, Entry::User(_)))
         .map(|(index, entry)| {
-            serde_json::to_value(entry_view(index, entry, &workspace(), None)).unwrap()
+            serde_json::to_value(entry_view(index, entry, &workspace(), &model)).unwrap()
         })
         .map(|row| row.get("identityName").cloned())
         .collect();
@@ -74,6 +74,50 @@ fn transcript_outcomes_require_execution_evidence() {
     };
     assert_eq!(view("search", false, None, None).outcome, Some(ToolError));
     assert_eq!(view("bash", false, None, None).outcome, Some(ToolError));
+    for (name, data, expected) in [
+        (
+            "verify",
+            json!({"call_form":{"kind":"schema","executed":false}}),
+            InvalidInvocation,
+        ),
+        (
+            "memory",
+            json!({"call_form":{"kind":"invalid_arguments","executed":false}}),
+            InvalidInvocation,
+        ),
+        (
+            "eval",
+            json!({"error_kind":"unsupported_operation"}),
+            UnsupportedOperation,
+        ),
+        (
+            "web_search",
+            json!({"error_kind":"provider_unavailable"}),
+            ProviderUnavailable,
+        ),
+        ("web_search", json!({"error_kind":"cancelled"}), Cancelled),
+        (
+            "read",
+            json!({"error_kind":"provider_unavailable"}),
+            ToolError,
+        ),
+        (
+            "eval",
+            json!({"call_form":{"kind":"schema","executed":true}}),
+            ToolError,
+        ),
+    ] {
+        assert_eq!(
+            view(name, false, None, Some(data.clone())).outcome,
+            Some(expected),
+            "{name}"
+        );
+        assert_ne!(
+            view(name, true, None, Some(data)).outcome,
+            Some(expected),
+            "{name}"
+        );
+    }
     let command = |ok, exit| {
         view(
             "bash",
@@ -91,6 +135,37 @@ fn transcript_outcomes_require_execution_evidence() {
         command(true, 1).outcome,
         None,
         "an accepted nonzero exit is not a pass"
+    );
+    let expected = Some(json!({"expected_exit_codes":[1]}));
+    let process = Some(json!({"started":true,"exit_code":1}));
+    let accepted = view("bash", true, process.clone(), expected.clone());
+    assert_eq!(accepted.outcome, Some(ExpectedExit));
+    assert!(accepted.retry_key.is_none());
+    assert_eq!(accepted.facts, ["exit code: 1"]);
+    assert_eq!(
+        view("bash", false, process, expected).outcome,
+        Some(CommandFailed)
+    );
+    let cancelled = view(
+        "bash",
+        false,
+        Some(json!({"started":true,"signal":15,"cancelled":true})),
+        None,
+    );
+    assert_eq!(cancelled.outcome, Some(Cancelled));
+    assert!(cancelled.retry_key.is_none());
+    let check = ToolEntry {
+        name: "shell".into(),
+        arguments: r#"{"command":"cargo test","check":true}"#.into(),
+        result: Some(dial_client::ToolOutcome {
+            process: Some(json!({"started":true,"exit_code":1})),
+            ..outcome(Some(false), &[])
+        }),
+        ..ToolEntry::default()
+    };
+    assert_eq!(
+        ToolView::new(0, &check, &workspace()).outcome,
+        Some(CheckFailed)
     );
 
     let verify = |ok, rows| view("verify", ok, None, Some(json!({"results":rows})));
@@ -534,6 +609,7 @@ fn old_row_updates_do_not_serialize_unchanged_history() {
         text: "An updated prompt".into(),
         images: 0,
         identity_name: None,
+        voice: false,
     });
     next.entries[0] = changed.clone();
     next.entries[50] = changed.clone();

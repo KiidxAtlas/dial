@@ -272,6 +272,7 @@ impl Agent<'_> {
         self.assistance.begin(user_text);
         self.logging = self.store.is_some();
         self.admit_turn_message(message, &prompt, origin, ui)?;
+        self.capture_requested_inputs();
         if !self.hermetic
             && self.modes.launch.unattended
             && matches!(origin, TurnOrigin::User)

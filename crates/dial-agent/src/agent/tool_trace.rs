@@ -1,6 +1,7 @@
 //! Main-agent tool trace: schemas offered on successful replies, calls admitted to dispatch, and a
 //! bounded per-call record. Worker, extension and compaction-internal calls are outside this trace.
 //! Records hold digests and names only: raw argument values and tool output never enter the trace.
+use crate::telemetry::ToolErrorClass;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,9 @@ pub struct ToolCallRecord {
     pub cache: &'static str,
     /// SHA-256 of the error text when `outcome` is `error`. The text itself is never recorded.
     pub error_sha256: Option<String>,
+    /// Closed label derived from typed execution facts, never the text hashed above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<ToolErrorClass>,
 }
 
 /// What the dispatcher observed for one call, passed as one value to keep recording uniform.
@@ -49,6 +53,7 @@ pub struct CallObservation<'a> {
     pub seconds: f64,
     pub is_error: bool,
     pub error_text: &'a str,
+    pub error_class: Option<ToolErrorClass>,
     pub executed: bool,
     pub reused: bool,
 }
@@ -235,6 +240,7 @@ impl ToolTraceCounts {
             executed: observation.executed,
             cache: if observation.reused { "reused" } else { "none" },
             error_sha256,
+            error_class: observation.error_class,
         });
     }
 }

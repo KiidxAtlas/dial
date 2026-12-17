@@ -6385,7 +6385,7 @@
         },
         {
           "type": "object",
-          "description": "Live voice: the session microphone opened (listening=true) or closed (listening=false). Closed reasons: muted (live_mute microphone=false), stopped (live_stop, the engine shutting down, or the capture ending), restarted (another live_start), error (with `message`).",
+          "description": "Live voice: listening=true confirms receipt of audio samples. False reasons: recovering (temporary loss, still stoppable), muted (live_mute microphone=false), stopped (live_stop, engine shutdown or capture ending), restarted (another live_start), error (with `message`).",
           "properties": {
             "event": {"const": "live_listening"},
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
@@ -6394,7 +6394,8 @@
             "listening": {"type": "boolean"},
             "source": {"type": "string", "description": "With listening=true: the capture route, for diagnostics."},
             "talk_over": {"type": "boolean", "description": "With listening=true: speech over playback stops the audio."},
-            "reason": {"enum": ["muted", "stopped", "restarted", "error"]},
+            "reason": {"enum": ["muted", "stopped", "restarted", "recovering", "error"]},
+            "attempt": {"type": "integer", "minimum": 1, "maximum": 3, "description": "Current recovery attempt when reason is recovering."},
             "message": {"type": "string"}
           },
           "required": ["event", "listening"],

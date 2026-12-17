@@ -212,7 +212,9 @@ pub(in crate::agent) fn report(
         Retry::AfterCorrection if recovery.committed_paths > 0 && !committed_failure => {
             format!("Do not replay committed work. {advice}")
         }
-        Retry::AfterCorrection if consecutive > 1 => {
+        Retry::AfterCorrection
+            if consecutive > 1 && (kind != "tool_failure" || advice == policy::TOOL_FAILURE) =>
+        {
             format!("{advice} {}", policy::REPEATED_DIAGNOSTIC)
         }
         Retry::AfterInspection if recovery.effects == Effects::Unknown => {
@@ -479,6 +481,20 @@ fn missing_program(text: &str) -> Option<String> {
     })
 }
 
+/// A substantial shared setup is a reason to suggest a smaller experiment, not evidence
+/// that the cause is unchanged. Never feed this lossy key into command identity.
+fn script_setup(command: &str, exit: i32) -> Option<String> {
+    let (launcher, body) = command.trim_start().split_once('\n')?;
+    if !launcher.contains("<<") || launcher.len() > 256 || body.len() < 1024 {
+        return None;
+    }
+    let setup: String = body.chars().take(512).collect();
+    if setup.lines().filter(|line| !line.trim().is_empty()).count() < 8 {
+        return None;
+    }
+    Some(format!("script:{exit}:{launcher}\n{setup}"))
+}
+
 /// Diagnostic equivalence is advisory only. Scope evidence to the same execution
 /// context and hash subjects rather than retaining additional paths or scripts.
 pub(in crate::agent) fn obstacle(
@@ -500,10 +516,17 @@ pub(in crate::agent) fn obstacle(
                     program,
                     "Same obstacle: changing arguments cannot supply a missing executable. Use an available equivalent for inspection; keep required checks unverified until run.",
                 )
+            } else if let Some(scratch) =
+                crate::tools::exec::shell::scratch_obstacle(root, &output.text)
+            {
+                (
+                    scratch,
+                    "Same obstacle: changing only a scratch filename may not help. Check both operands; for temporary output use \"$TMPDIR\".",
+                )
             } else {
                 (
-                    crate::tools::exec::shell::scratch_obstacle(root, &output.text)?,
-                    "Same obstacle: changing only a scratch filename may not help. Check both operands; for temporary output use \"$TMPDIR\".",
+                    script_setup(args["command"].as_str()?, process.exit_code?)?,
+                    "Similar scripts failed. Isolate the first failing step on one input and check intermediate values before rerunning the full script.",
                 )
             }
         }
@@ -535,6 +558,19 @@ pub(in crate::agent) fn command_shape_hint(call: &ToolCall, output: &ToolOutput)
     let notice = |kind: &str, body: String| recovery_notice(kind, &body);
     // A raised cell is reported with unknown effects, so this check precedes the effects guard.
     if call.name == "eval" {
+        if output.is_error
+            && call.arguments["language"] == "js"
+            && output.data.as_ref().is_some_and(|data| {
+                data["error"].as_str().is_some_and(|error| {
+                    error.contains("SyntaxError: Cannot use import statement outside a module")
+                })
+            })
+        {
+            return Some(notice(
+                "eval_module",
+                "Cells are scripts. For Python imports set language=py; for Node use await import('node:…'), not a static import. Embedded JS supports require('fs') and require('path') only.".into(),
+            ));
+        }
         return (output.is_error && eval_spawn_denied(&output.text))
             .then(|| notice("eval_no_subprocess", policy::EVAL_NO_SUBPROCESS.to_owned()));
     }

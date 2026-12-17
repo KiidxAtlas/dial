@@ -276,6 +276,8 @@ struct StepChecks {
     speed_hint_noted: bool,
     /// The request-names-a-reference-tool deferral already fired this turn.
     reference_tool_noted: bool,
+    /// Named inputs present before dispatch, with an optional pre-existing record to sample.
+    requested_inputs: BTreeMap<String, Option<(PathBuf, std::time::SystemTime, u64)>>,
     /// The check-never-read-the-named-input deferral already fired this turn.
     unread_input_noted: bool,
     /// The original request's explicit constraints have already prompted a final review.

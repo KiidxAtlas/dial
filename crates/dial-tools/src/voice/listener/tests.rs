@@ -79,6 +79,20 @@ fn standby_snapshots_only_active_speech_without_consuming_the_final_audio() {
 }
 
 #[test]
+fn recovery_is_bounded_and_never_restarts_custom_or_background_input() {
+    let mut config = SttConfig::default();
+    for attempts in 0..=4 {
+        assert_eq!(recover_input(&config, false, attempts), attempts < 3);
+        assert!(!recover_input(&config, true, attempts));
+    }
+    config.capture_command.push("custom".into());
+    assert!(!recover_input(&config, false, 0));
+    config.capture_command.clear();
+    config.capture = CaptureChoice::Command;
+    assert!(!recover_input(&config, false, 0));
+}
+
+#[test]
 fn ordinary_preview_is_bounded_and_preserves_final_audio() {
     let mut pipeline = pipeline();
     run(&mut pipeline, &silence(600), Gate::Open);
@@ -182,6 +196,15 @@ fn neural_gate_rejects_silence_and_a_steady_tone() {
     assert!(!contains_voice(&tone));
 }
 
+#[test]
+fn quiet_speech_gain_is_bounded_and_never_attenuates() {
+    for (peak, expected) in [(0.0, 0.0), (0.003, 0.012), (0.05, 0.1), (0.9, 0.9)] {
+        let mut audio = [-peak, 0.0, peak / 2.0];
+        boost_quiet_speech(&mut audio);
+        assert_eq!(audio, [-expected, 0.0, expected / 2.0]);
+    }
+}
+
 #[cfg(feature = "voice")]
 #[test]
 #[ignore = "requires a mono 16 kHz signed little-endian speech fixture"]
@@ -194,6 +217,15 @@ fn neural_gate_accepts_speech() {
         .map(|&bytes| f32::from(i16::from_le_bytes(bytes)) / 32768.0)
         .collect();
     assert!(contains_voice(&audio));
+    // A low-gain microphone can deliver recognizable speech below the room floor.
+    let peak = audio.chunks(FRAME).map(wav::rms).fold(0.0, f32::max);
+    let quiet: Vec<_> = audio.iter().map(|s| s * (0.0039 / peak)).collect();
+    assert!(contains_voice(&quiet));
+    let mut p = pipeline();
+    p.endpointer.enable_speech_gate();
+    run(&mut p, &silence(600), Gate::Open);
+    let steps = run(&mut p, &quiet, Gate::Open);
+    assert!(steps.contains(&Step::Hearing(None)), "{steps:?}");
 }
 
 #[test]
@@ -647,6 +679,64 @@ fn playback_reports_echo_through_its_tail() {
         "decaying"
     );
     assert!(playback.echo(start + ECHO_TAIL)[0].is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn stalled_recorder_closes_with_input_error() {
+    assert_stall("exec sleep 30", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn silent_samples_reset_stall_timer() {
+    let elapsed = assert_stall(
+        "sleep 2; dd if=/dev/zero bs=3200 count=1 2>/dev/null; exec sleep 30",
+        true,
+    );
+    assert!(
+        elapsed >= Duration::from_secs(6),
+        "closed after {elapsed:?}"
+    );
+}
+
+#[cfg(unix)]
+fn assert_stall(command: &str, delivers_audio: bool) -> Duration {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = VoiceEnv {
+        user_dir: dir.path().to_owned(),
+        ..VoiceEnv::default()
+    };
+    env.voice.stt.enabled = true;
+    env.voice.stt.backend = crate::config::voice::SttBackendChoice::WhisperCpp;
+    env.voice.stt.whisper_cpp_program = "/bin/sh".into();
+    env.voice.stt.whisper_cpp_model = Some("/bin/sh".into());
+    env.voice.stt.capture = CaptureChoice::Command;
+    env.voice.stt.capture_command = vec!["/bin/sh".into(), "-c".into(), command.into()];
+    let (send, events) = mpsc::channel();
+    let start = Instant::now();
+    let _listener = Listener::start(
+        &env,
+        Arc::default(),
+        Arc::new(move |event| {
+            if matches!(
+                event,
+                ListenEvent::Opened { .. } | ListenEvent::Closed { .. }
+            ) {
+                let _ = send.send(event);
+            }
+        }),
+    )
+    .unwrap();
+    let next = || events.recv_timeout(Duration::from_secs(10)).unwrap();
+    if delivers_audio {
+        assert!(matches!(next(), ListenEvent::Opened { .. }));
+        assert!(start.elapsed() >= Duration::from_secs(2));
+    }
+    assert!(
+        matches!(next(), ListenEvent::Closed { error: Some(e) } if e.contains("no audio samples"))
+    );
+    start.elapsed()
 }
 
 /// End to end through a recorder program and a transcription program: one microphone, opened

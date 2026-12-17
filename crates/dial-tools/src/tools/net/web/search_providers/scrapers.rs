@@ -45,13 +45,13 @@ pub fn ecosia(query: &Query) -> HttpRequest {
 
 /// Parse a decoded scraper page for `provider`.
 pub fn parse(provider: Provider, page: &str) -> Result<Vec<SearchResult>, String> {
-    let (name, wall, results) = match provider {
-        Provider::Startpage => ("Startpage", startpage_wall(page), parse_startpage(page)),
-        Provider::Mojeek => ("Mojeek", mojeek_wall(page), parse_mojeek(page)),
-        Provider::Ecosia => ("Ecosia", ecosia_wall(page), parse_ecosia(page)),
+    let (name, results) = match provider {
+        Provider::Startpage => ("Startpage", parse_startpage(page)),
+        Provider::Mojeek => ("Mojeek", parse_mojeek(page)),
+        Provider::Ecosia => ("Ecosia", parse_ecosia(page)),
         _ => return Err(format!("{} is not a scraper provider", provider.name())),
     };
-    if let Some(wall) = wall {
+    if let Some(wall) = wall(provider, page) {
         return Err(format!(
             "{name} refused the request with {wall}; try again later or use another search provider"
         ));
@@ -65,6 +65,15 @@ pub fn parse(provider: Provider, page: &str) -> Result<Vec<SearchResult>, String
     Err(format!(
         "no {name} results could be found in the response: the page layout may have changed or the request was blocked"
     ))
+}
+
+pub(super) fn wall(provider: Provider, page: &str) -> Option<&'static str> {
+    match provider {
+        Provider::Startpage => startpage_wall(page),
+        Provider::Mojeek => mojeek_wall(page),
+        Provider::Ecosia => ecosia_wall(page),
+        _ => None,
+    }
 }
 
 fn startpage_wall(page: &str) -> Option<&'static str> {
