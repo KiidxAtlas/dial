@@ -287,9 +287,15 @@ impl Agent<'_> {
         // Hard tool withholding: after repeated identical calls hit the loop threshold, drop the
         // looped tool from the next turn's schema (when alternatives exist and thinking is not
         // prefix-pinned) so the model must switch strategy instead of hammering the same tool.
+        // A streak the retry barrier already refuses keeps its tool: the identical call cannot
+        // run again, and a corrected call of the same tool is the recovery the barrier asks for.
+        // A streak with executed results keeps it too: an identical repeat is answered with the
+        // earlier result and then stopped, so withholding would only hide the corrected call.
         if !self.preserved_thinking_route()
             && let Some(streak) = &repeat_streak
             && streak.count >= crate::agent::safety::stream_guards::TOOL_CALL_LOOP_THRESHOLD
+            && !streak.barred
+            && !streak.answerable()
             && !matches!(streak.tool_name.as_str(), "finish" | "tool_search")
             && request_tools
                 .iter()

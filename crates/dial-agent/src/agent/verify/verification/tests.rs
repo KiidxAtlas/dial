@@ -66,15 +66,16 @@ fn routes_and_deduplicates_supported_languages_in_stable_order() {
 
     let checks = plan(&root.0, Path::new("/usr/bin/python3"), &changed);
 
+    // Cheap script parses run before crate compilation.
     assert_eq!(checks.len(), 2);
-    assert_eq!(checks[0].name, "cargo check");
+    assert_eq!(checks[0].name, "python AST: scripts/check.py");
+    assert!(checks[0].command.contains("'scripts/check.py'"));
+    assert_eq!(checks[0].timeout_secs, 0);
+    assert_eq!(checks[1].name, "cargo check");
     assert_eq!(
-        checks[0].command,
+        checks[1].command,
         "cargo check --offline --all-targets --quiet"
     );
-    assert_eq!(checks[0].timeout_secs, 0);
-    assert_eq!(checks[1].name, "python AST: scripts/check.py");
-    assert!(checks[1].command.contains("'scripts/check.py'"));
     assert_eq!(checks[1].timeout_secs, 0);
 }
 

@@ -42,6 +42,9 @@ pub(in crate::agent) struct RepeatedToolCall {
     pub tool_name: String,
     pub count: usize,
     pub result_id: Option<String>,
+    /// The streak's newest lead call was refused by the failed-operation retry barrier, so the
+    /// identical call can no longer run and only a corrected call of the same tool can progress.
+    pub barred: bool,
     /// Identity of the streak's call set. A reply whose calls produce the same key repeats it.
     key: String,
     /// One entry per call of the streak's newest turn, each paired with the newest result in the
@@ -93,10 +96,14 @@ fn unexecuted_message(message: &serde_json::Value) -> bool {
 /// Legacy-only: recognizes the leads of records written before `dial_result_origin`.
 fn unexecuted_reference_prose(text: &str) -> bool {
     text.starts_with(crate::agent::prompts::recovery::DUPLICATE_RESULT_LEAD)
-        || text
-            .strip_prefix("invalid tool call: ")
-            .unwrap_or(text)
-            .starts_with(crate::agent::run::engine::RETRY_BARRIER_LEAD)
+        || retry_barrier_prose(text)
+}
+
+/// A result the failed-operation retry barrier wrote instead of running the call.
+fn retry_barrier_prose(text: &str) -> bool {
+    text.strip_prefix("invalid tool call: ")
+        .unwrap_or(text)
+        .starts_with(crate::agent::run::engine::RETRY_BARRIER_LEAD)
 }
 
 /// The newest executed result ID for this call in the streak. `turns` is newest first.
@@ -274,13 +281,28 @@ impl RepeatedToolCall {
             .iter()
             .find(|call| !exempt.contains(&call.name.as_str()))
             .unwrap_or(&earlier[0]);
+        let barred = turns[0]
+            .iter()
+            .find(|(_, name, args)| {
+                *name == lead.name && identity_arguments(name, args) == lead.arguments
+            })
+            .and_then(|(id, _, _)| result_message(messages, id))
+            .and_then(|message| message["content"].as_str())
+            .is_some_and(retry_barrier_prose);
         Some(Self {
             tool_name: lead.name.clone(),
             count,
             result_id: lead.id.clone(),
+            barred,
             key: streak_key.unwrap_or_default(),
             earlier,
         })
+    }
+
+    /// Every call of the streak's newest turn has an executed result to reference, so an identical
+    /// repeat past the loop threshold is answered by [`Self::short_circuit`] instead of running.
+    pub(in crate::agent) fn answerable(&self) -> bool {
+        self.earlier.iter().all(|call| call.id.is_some())
     }
 
     /// When the reply's calls repeat this streak exactly (same call set, every call well formed),

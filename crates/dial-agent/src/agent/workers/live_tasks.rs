@@ -2514,7 +2514,14 @@ impl LiveTasks {
                     .status(id)
                     .map(|status| (status, Some(WaitStop::Stalled)));
             }
-            if self.has_undelivered() || event_ready() {
+            // A finished result from a worker outside this wait is other work to collect; the
+            // waited workers' own results arrive with this wait's reply once they all settle.
+            let other_result = id.is_some_and(|id| {
+                self.completed
+                    .iter()
+                    .any(|report| report["id"].as_str() != Some(id))
+            });
+            if other_result || event_ready() {
                 return self
                     .status(id)
                     .map(|status| (status, Some(WaitStop::Event)));

@@ -588,11 +588,15 @@ mod worker {
             json!({"name": "ToolAbortError", "isAbort": true, "isToolError": false,
                 "message": "desktop operation cancelled: run aborted; native mutation not started for this operation"})
         };
+        // Catching the cancellation cannot keep the run going: the whole run
+        // reports the abort, still without claiming partial input.
         let result = run_worker(
             "try { await desktop.windows(); } catch (e) { return e.message; }",
             cancelled,
         );
-        let message = result["payload"]["returnValue"].as_str().unwrap();
+        assert_ne!(result["ok"], true, "{result}");
+        assert_eq!(result["error"]["isAbort"], true, "{result}");
+        let message = result["error"]["message"].as_str().unwrap();
         assert!(message.contains("cancelled"), "{message}");
         assert!(!message.contains("partial"), "{message}");
     }
