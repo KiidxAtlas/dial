@@ -17,6 +17,9 @@ engine are released separately; the engine's notes are in its own
 - The model picker can favorite models, and the Context popup shows a single Model context control.
 - Desktop shows background compaction alongside the current activity instead of an idle model wait.
 - Choose **Moonlit Bamboo** in **Settings → Appearance → Background**.
+- Choose a **Chat**, **Development** or **Focus** layout, adjust transcript type size and background blur, bookmark requests, collapse answer sections, and see compact activity receipts and attachment chips.
+- Companion minimizes to a small draggable pill with unread, work and capture indicators and direct stop controls; the expanded chat is redesigned.
+- Live voice has a voice dock, shows microphone input health and recovery cues, and no longer stays on “Listening” when quiet speech was detected.
 
 ## [0.4.10] - 2026-12-13
 
