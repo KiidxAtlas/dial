@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-17
+
 - Harness loop and tool-surface improvements: unattended runs now use an 11 KiB core schema budget (deferring `glob` and `eval` alongside session helpers while keeping them loadable and directly callable); loop-breaking advisories (`RepeatGuard`, `EditChurnGuard`, `StallGuard`) are delivered as separate transient harness turns via `NoticeBus`; repeated identical tool calls at the loop threshold temporarily withhold the looped tool from the next request's schema; `CallCycle` now detects period-4 cycles; committed file edits reset failure streaks and red test runs no longer escalate failure streaks; completion nudges are capped at 2; zero-LLM `Shake` compaction runs first on default routes; per-hop prompt `cache_read_delta` and cache-drop diagnostics are recorded; and non-hashline `edit` adds deterministic multi-tier matching (trailing/trimmed/collapsed whitespace, Unicode-normalized, and stripped `LINE:` prefixes) plus a post-edit current-state hint.
 - Focused `make test-module` runs skip the CLI build for ten more libraries that do not use the embedded shell.
 - Removed the fox from the Moonlit Bamboo background.
@@ -3825,7 +3827,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.10...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.11...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3892,3 +3894,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.8]: https://github.com/KiidxAtlas/dial/tree/v0.4.8
 [0.4.9]: https://github.com/KiidxAtlas/dial/tree/v0.4.9
 [0.4.10]: https://github.com/KiidxAtlas/dial/tree/v0.4.10
+[0.4.11]: https://github.com/KiidxAtlas/dial/tree/v0.4.11

@@ -8,6 +8,16 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-17
+
+- **Live** in the main chat and Companion: share a picker preview or an App guest, choose Guide, Act or Collaborate, and stop sharing from either place. Suggested targets are pointed out without moving the mouse.
+- Long chats load in pages, and one search covers titles and messages. Blank startup chats are no longer saved, and abandoned blank chats move to Recently Deleted.
+- Turn diffs and matching checkpoint previews open directly, with Git comparison beside the diff. Changes keeps filenames visible and supports keyboard navigation.
+- Voice mode shows live drafts, separates microphone and playback controls, and keeps microphone errors visible.
+- The model picker can favorite models, and the Context popup shows a single Model context control.
+- Desktop shows background compaction alongside the current activity instead of an idle model wait.
+- Choose **Moonlit Bamboo** in **Settings → Appearance → Background**.
+
 ## [0.4.10] - 2026-12-13
 
 - Companion distinguishes an unknown worker status from a stall, checks background work and child agents, and drops outdated stall alerts.
@@ -391,7 +401,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.10...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.11...main
+[0.4.11]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.11
 [0.4.10]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.10
 [0.4.9]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.9
 [0.4.8]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.8
