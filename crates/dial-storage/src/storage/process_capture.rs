@@ -232,16 +232,7 @@ impl Capture {
 }
 
 fn lock_file(path: &Path) -> Result<File> {
-    let file = platform_fs::open_owner_only(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false),
-        path,
-    )?;
-    atomic::check_file(&file)?;
-    Ok(file)
+    dial_core::platform::lock::open_lock(path)
 }
 
 use std::io::{Read, Write};

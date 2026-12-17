@@ -24,6 +24,29 @@ fn workspace(text: &str) -> (tempfile::TempDir, Workspace, PathBuf, Arc<Observed
     (dir, ws, path, observed)
 }
 
+#[test]
+fn only_streaming_preview_accepts_an_unfinished_patch_and_neither_writes() {
+    use crate::tools::{preview_edit, preview_edit_streaming};
+
+    let (_dir, ws, path, observed) = workspace("before\n");
+    let read = execute(&ws, "read", &json!({"path":"a.txt"}), 20);
+    assert!(!read.is_error, "{}", read.text);
+    let input = "*** Begin Patch\n*** Update File: a.txt\n@@\n-before\n+after\n";
+    let partial = json!({"input": input});
+    assert!(preview_edit(&ws, &partial).is_error);
+    let streamed = preview_edit_streaming(&ws, &partial);
+    assert!(!streamed.is_error, "{}", streamed.text);
+
+    let complete = json!({"input": format!("{input}*** End Patch\n")});
+    let strict = preview_edit(&ws, &complete);
+    assert!(!strict.is_error, "{}", strict.text);
+    let streamed = preview_edit_streaming(&ws, &complete);
+    assert!(!streamed.is_error, "{}", streamed.text);
+    assert_eq!(streamed.text, strict.text);
+    assert_eq!(fs::read_to_string(path).unwrap(), "before\n");
+    assert!(observed.0.lock().unwrap().is_empty());
+}
+
 fn replace(ws: &Workspace, old: &str, new: &str) -> ToolOutput {
     execute(
         ws,
@@ -690,5 +713,32 @@ fn accepted_argument_names_are_exactly_the_fields_each_method_admits() {
         for name in mode_argument_names(mode) {
             assert!(accepted.contains(name), "{name} missing for {mode:?}");
         }
+    }
+}
+
+#[test]
+fn deterministic_fuzzy_tiers_match_whitespace_and_line_number_prefixes() {
+    use super::super::edit_native::fuzzy::{FindMatchOptions, find_match};
+
+    let content = "fn main() {\n    let   value = 1;\n    println!(\"{value}\");\n}\n";
+    let opts = FindMatchOptions {
+        allow_fuzzy: true,
+        ..FindMatchOptions::default()
+    };
+    let cases = [
+        ("trailing whitespace", "    let   value = 1;   "),
+        ("indentation flexible", "let   value = 1;"),
+        ("collapsed internal whitespace", "let value = 1;"),
+        (
+            "stripped line-number prefixes",
+            "2:    let   value = 1;\n3:    println!(\"{value}\");",
+        ),
+    ];
+    for (label, target) in cases {
+        let outcome = find_match(content, target, &opts);
+        let hit = outcome
+            .matched
+            .unwrap_or_else(|| panic!("{label} should match"));
+        assert_eq!(hit.start_line, 2, "{label}: unexpected line");
     }
 }

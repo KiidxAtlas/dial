@@ -18,6 +18,29 @@ function harness({realTimers = false} = {}) {
   context.fakeRequest = {postDataBuffer(){return null;},url(){return 'https://example.com/flood';},method(){return 'GET';},headers(){return {};} };
   return {run(code){return vm.runInContext(code,context);},dispatch(request){onLine(JSON.stringify(request));return vm.runInContext('queue',context);},timers,frames,stdout};
 }
+test('idle pause is cancelled on activity and wakes managed tabs before dispatch', async () => {
+  const h = harness();
+  h.run(`const states = []; context = {}; const siteModule = {ACTIONS:new Set()};
+    settleRequests = async () => ({settled:true});
+    const cdp = {async send(method) { states.push(method); }};
+    tabs.set(1,{page:{url:()=>states.at(-1) || 'awake'},cdp});
+    tabs.set(2,{page:{url:()=>''},cdp,recording:true});`);
+  await h.dispatch({id:1,action:'tabs'});
+  assert.equal(h.timers.size,0);
+  h.run('pauseOnIdle=true');
+  await h.dispatch({id:2,action:'tabs'});
+  const [first] = h.timers;
+  assert.ok(first);
+  await h.dispatch({id:3,action:'tabs'});
+  assert.ok(!h.timers.has(first));
+  const [pause] = h.timers;
+  h.timers.delete(pause);
+  pause();
+  await h.run('tabs.get(1).pause');
+  assert.equal(h.run('states.join()'),'Debugger.enable,Debugger.pause');
+  await h.dispatch({id:4,action:'tabs'});
+  assert.equal(h.frames.at(-1).result.tabs[0].url,'Debugger.disable');
+});
 test('a Chromium spawn failure identifies its binary but does not expose Playwright launch logs',async () => {
   const h=harness();
   h.run(`process.env.DIAL_CHROMIUM = '/fake/chromium'; chromium.launch = async () => { throw Error('not a valid Win32 application\\nCall log: private-arguments'); }`);

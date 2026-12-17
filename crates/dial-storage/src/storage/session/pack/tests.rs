@@ -48,7 +48,6 @@ fn session_with_artifact(e: &Env) -> (Session, String) {
 }
 
 fn evidence_chain(store: &ArtifactStore) -> (String, Vec<String>) {
-    use sha2::{Digest, Sha256};
     let mut parents = Vec::new();
     let mut dependencies = Vec::new();
     for bytes in [b"parent bytes".as_slice(), b"child bytes".as_slice()] {
@@ -56,7 +55,7 @@ fn evidence_chain(store: &ArtifactStore) -> (String, Vec<String>) {
             "source":"file:///not-fetched", "location":{"kind":"whole"},
             "method":"read", "producer":"pack-test", "kind":"observation",
             "summary":"retained", "representation":{"media_type":"text/plain",
-            "sha256":format!("{:x}", Sha256::digest(bytes))}, "limitations":[],
+            "sha256":dial_core::sha256_hex(bytes)}, "limitations":[],
             "context":{"parents":parents}
         }))
         .unwrap();

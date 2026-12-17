@@ -40,6 +40,7 @@ impl Tool for Audio {
                 "path":{"type":"string"},"start_ms":{"type":"integer","minimum":0},"end_ms":{"type":"integer","minimum":1},
                 "retain_source":{"type":"boolean"},"parents":{"type":"array","items":{"type":"string"},"maxItems":63},
                 "window_ms":{"type":"integer","minimum":100,"maximum":10000},
+                "language":{"type":"string","description":"Optional language hint (e.g. 'en') for transcription."},
                 "silence_dbfs":{"type":"number","minimum":-120,"maximum":0},
                 "clip_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1},
                 "transient_db":{"type":"number","minimum":0,"maximum":120}
@@ -68,7 +69,11 @@ impl Tool for Audio {
 }
 
 pub(crate) fn execute(ctx: &ToolContext, args: &Value, cancel: &AtomicBool) -> ToolOutput {
-    serde_json::from_value(args.clone())
+    let mut args = args.clone();
+    if let Some(obj) = args.as_object_mut() {
+        obj.remove("language");
+    }
+    serde_json::from_value(args)
         .map_err(anyhow::Error::from)
         .and_then(|a| run(ctx, a, cancel))
         .unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")))

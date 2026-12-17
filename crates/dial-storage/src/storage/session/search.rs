@@ -1,6 +1,7 @@
 //! Full-text search across sessions: the derived FTS5 index, its incremental sync and query parsing.
 
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// Tool outputs larger than this are not searchable (their names and the model's replies are).
 const MAX_INDEXED_TOOL_BODY: usize = 2048;
@@ -40,7 +41,7 @@ fn open_index(layout: &Layout) -> Result<Connection> {
     platform_fs::set_owner_only_file(&_file)?;
     let conn = Connection::open(&db).with_context(|| format!("opening {}", db.display()))?;
     conn.busy_timeout(Duration::from_secs(10))?;
-    crate::storage::sqlite::migrate(&conn, &[
+    let migrations = [
         "CREATE TABLE IF NOT EXISTS indexed(session_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
          CREATE VIRTUAL TABLE IF NOT EXISTS msgs USING fts5(text, session_id UNINDEXED, role UNINDEXED, ts UNINDEXED, tokenize='porter unicode61');
          ALTER TABLE indexed ADD COLUMN identity TEXT NOT NULL DEFAULT '';",
@@ -48,8 +49,11 @@ fn open_index(layout: &Layout) -> Result<Connection> {
         "DROP TABLE msgs;
          DELETE FROM indexed;
          CREATE VIRTUAL TABLE msgs USING fts5(text, session_id UNINDEXED, role UNINDEXED, ts UNINDEXED, entry_id UNINDEXED, tokenize='porter unicode61');",
-    ])
-    .context("creating the session search index (SQLite without FTS5?)")?;
+    ];
+    crate::storage::sqlite::check_version(&conn, migrations.len())?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    crate::storage::sqlite::migrate(&conn, &migrations)
+        .context("creating the session search index (SQLite without FTS5?)")?;
     Ok(conn)
 }
 
@@ -82,14 +86,61 @@ fn index_text(message: &Value) -> Option<(&str, String)> {
     (!text.is_empty()).then(|| (role, text.chars().take(MAX_INDEXED_TEXT).collect()))
 }
 
+/// Verifies that an already-indexed session file still has a supported schema header and an
+/// unchanged full-file SHA-256 digest without acquiring a SQLite write transaction.
+fn is_indexed_unchanged(
+    path: &Path,
+    expected_bytes: u64,
+    expected_identity: &str,
+    expected_digest: &str,
+) -> Result<bool> {
+    let mut file = platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), path)?;
+    let len = file.metadata()?.len();
+    if len != expected_bytes {
+        return Ok(false);
+    }
+    let identity = platform_fs::identity(&file)?;
+    if format!("{}:{}", identity.device, identity.inode) != expected_identity {
+        return Ok(false);
+    }
+    let header = journal::first_schema_header(BufReader::new((&mut file).take(len)))?;
+    if header
+        .as_ref()
+        .map(migrate::header_version)
+        .transpose()
+        .is_err()
+    {
+        return Ok(false);
+    }
+    file.rewind()?;
+    let mut prefix = (&mut file).take(len);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut read = 0u64;
+    loop {
+        let n = prefix.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        read += n as u64;
+    }
+    Ok(read == len && dial_core::hex(&hash.finalize()) == expected_digest)
+}
+
 fn sync_index(conn: &mut Connection, dir: &Path) -> Result<()> {
     let files = session_files(dir)?;
-    let known: HashMap<String, (u64, String)> = {
-        let mut stmt = conn.prepare("SELECT session_id, bytes, identity FROM indexed")?;
+    let known: HashMap<String, (u64, String, String)> = {
+        let mut stmt =
+            conn.prepare("SELECT session_id, bytes, identity, prefix_digest FROM indexed")?;
         stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                (r.get::<_, i64>(1)? as u64, r.get::<_, String>(2)?),
+                (
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ),
             ))
         })?
         .collect::<rusqlite::Result<_>>()?
@@ -105,17 +156,31 @@ fn sync_index(conn: &mut Connection, dir: &Path) -> Result<()> {
             continue;
         };
         present.insert(sid.clone());
-        let Ok(_) = fs::metadata(&path) else {
+        let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
         // Metadata alone cannot distinguish an in-place rewrite, even at the same length.
-        // Validate the indexed prefix on every search; parsing remains incremental for appends.
+        // Validate the schema header and indexed prefix digest before skipping a write transaction;
+        // parsing remains incremental for appends.
+        if let Some((old_bytes, old_identity, old_digest)) = known.get(&sid)
+            && meta.len() == *old_bytes
+            && is_indexed_unchanged(&path, *old_bytes, old_identity, old_digest)?
+        {
+            continue;
+        }
         index_session(conn, &sid, &path)?;
     }
-    for gone in known.keys().filter(|k| !present.contains(*k)) {
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM msgs WHERE session_id = ?1", [gone])?;
-        tx.execute("DELETE FROM indexed WHERE session_id = ?1", [gone])?;
+    let mut gone = known.keys().filter(|k| !present.contains(*k)).peekable();
+    if gone.peek().is_some() {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut del_msgs = tx.prepare("DELETE FROM msgs WHERE session_id = ?1")?;
+        let mut del_indexed = tx.prepare("DELETE FROM indexed WHERE session_id = ?1")?;
+        for sid in gone {
+            del_msgs.execute([sid])?;
+            del_indexed.execute([sid])?;
+        }
+        drop(del_msgs);
+        drop(del_indexed);
         tx.commit()?;
     }
     Ok(())
@@ -170,7 +235,7 @@ fn index_session(conn: &mut Connection, sid: &str, path: &Path) -> Result<()> {
             hash.update(&buffer[..n]);
             read += n as u64;
         }
-        unchanged = read == offset && *digest == format!("{:x}", hash.clone().finalize());
+        unchanged = read == offset && *digest == dial_core::hex(&hash.clone().finalize());
     }
     if unchanged && offset == len {
         return Ok(());
@@ -180,7 +245,7 @@ fn index_session(conn: &mut Connection, sid: &str, path: &Path) -> Result<()> {
         offset = 0;
         hash = Sha256::new();
     }
-    let mut digest = format!("{:x}", hash.clone().finalize());
+    let mut committed_hash = hash.clone();
     if len > offset {
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = IndexReader {
@@ -188,12 +253,15 @@ fn index_session(conn: &mut Connection, sid: &str, path: &Path) -> Result<()> {
             hash,
         };
         let mut buf = Vec::new();
+        let mut insert_msg = tx.prepare(
+            "INSERT INTO msgs(text, session_id, role, ts, entry_id) VALUES(?1, ?2, ?3, ?4, ?5)",
+        )?;
         while let Some(line) = read_bounded_line(&mut reader, &mut buf)? {
             if !line.terminated {
                 break;
             }
             offset += line.consumed as u64;
-            digest = format!("{:x}", reader.hash.clone().finalize());
+            committed_hash = reader.hash.clone();
             if line.oversized {
                 continue;
             }
@@ -210,18 +278,16 @@ fn index_session(conn: &mut Connection, sid: &str, path: &Path) -> Result<()> {
                 continue;
             };
             let ts = v.get("ts").and_then(Value::as_str).unwrap_or("");
-            tx.execute(
-                "INSERT INTO msgs(text, session_id, role, ts, entry_id) VALUES(?1, ?2, ?3, ?4, ?5)",
-                params![
-                    text,
-                    sid,
-                    role,
-                    ts,
-                    v.get("id").and_then(Value::as_str).unwrap_or("")
-                ],
-            )?;
+            insert_msg.execute(params![
+                text,
+                sid,
+                role,
+                ts,
+                v.get("id").and_then(Value::as_str).unwrap_or("")
+            ])?;
         }
     }
+    let digest = dial_core::hex(&committed_hash.finalize());
     tx.execute(
         "INSERT OR REPLACE INTO indexed(session_id, bytes, identity, prefix_digest) VALUES(?1, ?2, ?3, ?4)",
         params![sid, offset as i64, identity, digest],

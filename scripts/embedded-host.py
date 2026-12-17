@@ -69,7 +69,7 @@ def executable_from_messages(stdout):
             continue
         target = message.get("target") or {}
         if target.get("name") == "dial" and "bin" in target.get("kind", []) and message.get("executable"):
-            found.add(os.path.abspath(message["executable"]))
+            found.add(os.path.realpath(message["executable"]))
     if len(found) != 1:
         raise SystemExit(f"embedded host: expected one dial executable in Cargo's artifacts, found {sorted(found)}")
     return found.pop()
@@ -138,6 +138,12 @@ def main(argv):
     args = parser.parse_args(options)
     if not command:
         raise SystemExit("embedded host: no command after `--`")
+    # macOS sandbox rules and peer identity checks use physical executable paths.
+    # Launch Cargo's test binaries through those paths too (/tmp aliases /private/tmp).
+    if sys.platform == "darwin":
+        for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"):
+            if os.environ.get(key):
+                os.environ[key] = os.path.realpath(os.environ[key])
     host = prepare(args.cargo, args.profile, args.no_default_features, args.features, args.dry_run)
     if args.dry_run:
         return 0

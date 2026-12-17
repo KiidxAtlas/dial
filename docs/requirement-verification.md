@@ -80,6 +80,14 @@ the plan never invents commands or writes operator configuration. Run a discover
 with `verify {"targets": ["input-boundaries"]}`, or use ordinary focused verification after edits.
 `plan: true` cannot be combined with execution arguments; omitted or false preserves normal runs.
 
+Use the exact current check name when possible. A `cargo check: crates/example` label also
+selects that package's manifest check after the automatic selection changes, provided the
+manifest still exists inside the workspace. This does not replace a broader workspace gate.
+For mixed edits, built-in Python syntax checks precede Cargo compilation. Reproductions and
+registered helpers run before ordinary checks so their effects do not stale later results.
+If a helper name is ambiguous, include `acceptance: ` or `repro: ` explicitly. Helper names
+belong to the current turn; a missing registration cannot be recovered from its label alone.
+
 ## Declare checks and requirements
 
 ```toml
@@ -182,6 +190,13 @@ process outcome and retained log reference, and still blocks successful completi
 diagnostics, changed helper commands and failures after a passing run are reported in full again.
 Explicit registration also reports the full diagnostic. Short notices do not reuse failed checks
 or imply that unchanged diagnostics establish unchanged inputs.
+
+An identical command cannot be registered as two different acceptance helpers. Rerun the
+existing helper by name. A timeout is not evidence of a code defect. Inspect partial effects
+and active jobs before retrying. For a cold build, an approved managed job can prepare the
+build cache, but does not replace the original check. Rerun that check by name, not with
+`failed` (which selects only code failures). For Cargo, use one positional test filter per
+invocation or a shared module filter, and check which tests actually ran.
 
 ## Requested run targets
 

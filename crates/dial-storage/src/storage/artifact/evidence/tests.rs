@@ -8,7 +8,7 @@ fn evidence(bytes: &[u8]) -> Evidence {
         "source":"file:///authorized/source", "location":{"kind":"whole"},
         "method":"read", "producer":"storage-test", "kind":"observation",
         "summary":"Retained bytes", "representation":{
-            "media_type":"application/octet-stream", "sha256":format!("{:x}", Sha256::digest(bytes))
+            "media_type":"application/octet-stream", "sha256":dial_core::sha256_hex(bytes)
         }, "limitations":[]
     }))
     .unwrap()
@@ -165,7 +165,7 @@ fn source_snapshot_requires_matching_retained_bytes() {
     let snapshot = store.retain_exact_bytes(source).unwrap();
     let mut value = serde_json::to_value(evidence(b"preview")).unwrap();
     value["context"] = json!({"snapshot":{
-        "sha256":format!("{:x}", Sha256::digest(source)), "bytes":source.len(),
+        "sha256":dial_core::sha256_hex(source), "bytes":source.len(),
         "captured_at_unix_ms":1, "artifact":snapshot
     }});
     let valid: Evidence = serde_json::from_value(value.clone()).unwrap();
@@ -187,7 +187,7 @@ fn evidence_reads_refuse_symlink_blobs() {
     let (dir, store) = store();
     let target = dir.path().join("target");
     std::fs::write(&target, b"{}").unwrap();
-    let uri = format!("artifact://{:x}", Sha256::digest(b"{}"));
+    let uri = format!("artifact://{}", dial_core::sha256_hex(b"{}"));
     std::os::unix::fs::symlink(target, store.path(&uri).unwrap()).unwrap();
     assert!(store.evidence_record(&uri).is_err());
 }

@@ -45,7 +45,7 @@ impl RunSubmission {
         normalized.sort_all_objects();
         Ok(Self {
             key: submission_key(id)?,
-            digest: format!("{:x}", Sha256::digest(serde_json::to_vec(&normalized)?)),
+            digest: dial_core::sha256_hex(serde_json::to_vec(&normalized)?),
         })
     }
 }
@@ -398,5 +398,5 @@ fn submission_key(id: &str) -> Result<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
         "submission_id must contain 1–128 ASCII letters, digits, underscores or hyphens"
     );
-    Ok(format!("{:x}", Sha256::digest(id.as_bytes())))
+    Ok(dial_core::sha256_hex(id.as_bytes()))
 }

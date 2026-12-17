@@ -186,9 +186,9 @@ For example, when a consumer expects a list of strings, call that consumer on th
 and compare the returned list. Counting matches also passes for a list of tuples of the same
 length. A substitute runtime tests only the behavior the runtimes share.
 
-Dial asks the agent to choose Python (`language=py`) first when available, even if the shell lacks Python. Use JavaScript (`language=js`) for JavaScript-specific work or when Python is unavailable. Check behavior in the intended runtime rather than simulating it in the other language. Omitting `language` still runs JavaScript for compatibility.
+Every `eval` code cell must specify `language=py` for Python or `language=js` for JavaScript. Prefer Python when available unless the task needs JavaScript. Dial rejects missing languages and obvious opening syntax mismatches (including `for n in [3,4]:` sent to JavaScript) before execution. It never retries code in a different runtime. Without a language, `status` and `reset` target JavaScript and `cancel` targets both runtimes.
 
-The `eval` tool runs persistent cells in two languages selected by `language`: `js` (the default) and `py`. Each language keeps its own namespace between successful cells. Recorded `kernel` calls from earlier sessions replay as `eval` Python cells. Interrupting a running Python cell first sends SIGINT; an interrupt that does not unwind within five seconds escalates to terminating the kernel. Failed transport, cancellation and timeout paths discard the namespace. Effects already performed remain; loss of the final cell result is recorded as uncertain. Python interpreters may be selected from the project virtual environment (`.venv`/`VIRTUAL_ENV`) or conda environment when configured/approved, but execution remains subject to the mandatory process-creation fence. The cell deadline pauses while a tool callback requested by the cell is running, so callback time is not charged to the cell.
+Each language keeps its own namespace between successful cells. Recorded `kernel` calls from earlier sessions replay as `eval` Python cells. Interrupting a running Python cell first sends SIGINT; an interrupt that does not unwind within five seconds escalates to terminating the kernel. Failed transport, cancellation and timeout paths discard the namespace. Effects already performed remain; loss of the final cell result is recorded as uncertain. Python interpreters may be selected from the project virtual environment (`.venv`/`VIRTUAL_ENV`) or conda environment when configured/approved, but execution remains subject to the mandatory process-creation fence. The cell deadline pauses while a tool callback requested by the cell is running, so callback time is not charged to the cell.
 
 Prefer standard libraries and installed project packages to reimplementing complex operations.
 In Python, `import importlib.util; importlib.util.find_spec('pkg')` checks whether the kernel
@@ -314,7 +314,12 @@ instead of failing with a redeclaration error; nested scopes, strings and commen
 Under Node, assigning to a name that a builtin module also uses (`fs`, `path`, …) replaces the
 lazily loaded module for that namespace. A Python cell whose interpreter cannot be resolved or
 started says when JavaScript eval is available instead. Runtime and syntax failures are
-reported as cell errors without discarding an otherwise healthy namespace. Node 26 uses the public
+reported as cell errors without discarding an otherwise healthy namespace. Named exceptions include a
+short `diagnostic` alongside `error` (the bounded traceback), with `python_version` or `node_version`
+when applicable. Python names are local to the Python namespace; check definitions there before
+reusing them. On Python before 3.10, slice `list(path.parents)` instead of `path.parents` directly.
+For a failed callback, inspect `tool_error.callback` and the receipt when present. Earlier effects
+can persist; inspect state before retrying writes. Node 26 uses the public
 REPL error hook, while earlier supported releases use the legacy REPL error path. Strings crossing the
 JSON transport are normalized to well-formed Unicode, including truncated output and nested values.
 
@@ -368,7 +373,11 @@ For application discovery, use `{"action":"call","chain":[{"method":"apps.list",
 "textfield" })`) before calling `click()`, `focus()`, `setValue()` or another element helper. Calling an
 element helper on the array fails with that instruction and sends nothing. A window's `bounds` is a
 property, while elements have `await el.bounds()`; calling `win.bounds()` explains the difference.
-Pointer coordinates must come from a fresh full screenshot of the same window.
+Use `await desktop.apps.list()` in scripts, not `desktop.apps()`. Pass two numeric coordinates to
+`win.click(point.x, point.y)` from a fresh full screenshot of that same window. If the target disappears,
+refresh `windows()`, verify the app, title and bounds, and capture again; never substitute the focused window.
+A native abort ends the script even if caught. If physical input interrupts foreground control, stop and
+wait for the user to resume. Do not automatically retry or reacquire control. Check for partial effects first.
 
 On stock Linux Wayland builds, request `(await desktop.display('all')).screenshot()` to open the desktop's Screenshot portal. Review its sharing prompt; the compositor may save the captured image. This fallback requires a running XDG desktop portal with a Screenshot backend. It cannot isolate a named window or monitor, and its image has no monitor geometry for coordinate input or zoom. Dial refuses narrower requests rather than capturing more than requested. Use accessibility actions, an Xorg session, or build with `--features wayland-pipewire` for the geometry-aware ScreenCast backend.
 
@@ -379,6 +388,8 @@ before the error may already have acted. Approval, read-only enforcement and ret
 ## Browser
 
 Browser sessions support headless launch (the default), optional CDP attachment to an existing browser, and isolated persistent storage state per profile. Browser actions include snapshots, ARIA snapshots, accessibility audits, tracing, and action recording. Linux launches use Bubblewrap containment. Loopback WebSocket connections are permitted for local development servers (including HMR) without disabling the outbound network guard. Orphaned tabs from prior processes are reaped rather than accumulating.
+
+After five seconds without a browser action, Dial pauses page scripts in managed headless tabs and resumes them before the next action. Use a browser wait action for work that needs page scripts to keep running. Visible browsers, attached browsers and video recordings are excluded from this pause. After ten minutes of inactivity Dial saves any configured storage profile and retires its driver without waiting for another request. Attached operator browsers stay open.
 
 Linux confinement does not expose X11 or Wayland display sockets. Use the default `browser.headless = true` for a managed browser, or explicitly attach to a visible operator browser via the relay or a loopback CDP endpoint. During initial setup, Dial lets the package manager and Chromium downloader attempt their own connections instead of requiring direct access to a public host. The Chromium downloader honors conventional HTTP(S)/ALL/NO proxy variables and `NODE_EXTRA_CA_CERTS`; those settings are not passed to the running browser driver.
 

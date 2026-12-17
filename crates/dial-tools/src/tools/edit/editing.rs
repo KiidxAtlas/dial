@@ -1208,12 +1208,13 @@ fn sloppy_plan(
     Ok(changes)
 }
 pub(crate) fn prepare(ws: &Workspace, args: &Value) -> Result<PreparedEdit, PrepareError> {
-    prepare_with_preview(ws, args, None)
+    prepare_with_preview(ws, args, None, false)
 }
 pub(crate) fn prepare_with_preview(
     ws: &Workspace,
     args: &Value,
     preview_no_change: Option<&std::cell::Cell<bool>>,
+    streaming: bool,
 ) -> Result<PreparedEdit, PrepareError> {
     ws.edit_settings.validate()?;
     let effective = validate_effective_shape(ws.edit_mode, args)?;
@@ -1222,11 +1223,13 @@ pub(crate) fn prepare_with_preview(
         EditMode::Patch => entries_plan(ws, patch_entries(args)?, true)
             .map(PreparedEdit::Changes)
             .map_err(Into::into),
-        EditMode::ApplyPatch => {
-            entries_plan(ws, apply_entries(req_str(args, "input")?, false)?, false)
-                .map(PreparedEdit::Changes)
-                .map_err(Into::into)
-        }
+        EditMode::ApplyPatch => entries_plan(
+            ws,
+            apply_entries(req_str(args, "input")?, streaming)?,
+            false,
+        )
+        .map(PreparedEdit::Changes)
+        .map_err(Into::into),
         EditMode::Sloppy => sloppy_plan(
             ws,
             sloppy_sections(req_str(args, "input")?)?,
@@ -1236,23 +1239,6 @@ pub(crate) fn prepare_with_preview(
         .map_err(Into::into),
         EditMode::Hashline => Err("hashline preparation uses its snapshot engine".into()),
     }
-}
-/// Preview of a partially streamed edit: an incomplete apply_patch envelope is
-/// accepted instead of failing the preview.
-pub(crate) fn prepare_streaming_preview(
-    ws: &Workspace,
-    args: &Value,
-    preview_no_change: Option<&std::cell::Cell<bool>>,
-) -> Result<PreparedEdit, PrepareError> {
-    let effective = effective_mode(ws.edit_mode, args);
-    if effective != EditMode::ApplyPatch {
-        return prepare_with_preview(ws, args, preview_no_change);
-    }
-    ws.edit_settings.validate()?;
-    validate_shape(EditMode::ApplyPatch, args)?;
-    entries_plan(ws, apply_entries(req_str(args, "input")?, true)?, false)
-        .map(PreparedEdit::Changes)
-        .map_err(Into::into)
 }
 /// Authorizes the paths an edit is about to touch.
 type PathAuthorizer<'a> = &'a dyn Fn(&[PathBuf]) -> Result<(), String>;
@@ -1635,7 +1621,21 @@ fn finish_impl(
                 .unwrap_or_else(|| super::diff::line_counts(logical_before, logical_after));
             line_counts.push(super::diff::line_count_entry(&change.path, counts));
         }
-        report.push(format!("{header}{summary}{}",if change.authored_whole && !repaired {String::new()}else if kind_changed{"\nCarrier extension changed; raw bytes were retained. Read the destination before further edits.".into()}else{diff}));
+        let current_hint = if commit && change.after.is_some() && !kind_changed {
+            "\nFile state is current in your context; no need to read it back."
+        } else {
+            ""
+        };
+        report.push(format!(
+            "{header}{summary}{}{current_hint}",
+            if change.authored_whole && !repaired {
+                String::new()
+            } else if kind_changed {
+                "\nCarrier extension changed; raw bytes were retained. Read the destination before further edits.".into()
+            } else {
+                diff
+            }
+        ));
     }
     if commit && !changes.is_empty() {
         let paths = if let Some((policies, _)) = write {

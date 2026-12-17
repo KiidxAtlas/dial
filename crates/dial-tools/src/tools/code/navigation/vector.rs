@@ -182,7 +182,7 @@ fn collect(ws: &Workspace, start: &std::path::Path) -> (Vec<Window>, usize, bool
             return true;
         }
         let rel = ws.rel(path);
-        let file_sha256 = format!("{:x}", Sha256::digest(&data));
+        let file_sha256 = dial_core::sha256_hex(&data);
         let lines: Vec<&str> = text.lines().collect();
         for (first, last) in windows(text) {
             let body = lines[first - 1..last].join("\n");

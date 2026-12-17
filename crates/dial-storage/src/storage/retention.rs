@@ -143,7 +143,9 @@ impl Store {
             Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(10))?;
         super::sqlite::check_version(&conn, 1)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        )?;
         super::sqlite::migrate(
             &conn,
             &["

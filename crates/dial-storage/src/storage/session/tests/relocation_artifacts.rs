@@ -1,6 +1,5 @@
 use super::*;
 use crate::storage::artifact::{ArtifactStore, uris};
-use sha2::{Digest, Sha256};
 
 fn target(e: &Env, project: &Path) -> Layout {
     Layout::with_user_dir(project, e._home.path().join("dial")).unwrap()
@@ -14,7 +13,7 @@ fn feedback(store: &Path, uri: &str, text: &str) {
         "start":null,"end":null,"note":text,"created_at_unix_ms":1,"origin":"human_cli"}))
     .unwrap();
     crate::platform::atomic::write_private(
-        &dir.join(format!("{:x}.json", Sha256::digest(&bytes))),
+        &dir.join(format!("{}.json", dial_core::sha256_hex(&bytes))),
         &bytes,
     )
     .unwrap();
@@ -31,7 +30,7 @@ fn manifest_only_reference_relocates_parent_chain_and_missing_child_refuses_move
             "source":"file:///not-fetched", "location":{"kind":"whole"},
             "method":"read", "producer":"move-test", "kind":"observation",
             "summary":"retained", "representation":{"media_type":"text/plain",
-            "sha256":format!("{:x}", Sha256::digest(bytes))}, "limitations":[],
+            "sha256":dial_core::sha256_hex(bytes)}, "limitations":[],
             "context":{"parents":parents}
         }))
         .unwrap();

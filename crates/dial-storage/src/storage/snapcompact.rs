@@ -606,14 +606,7 @@ fn body(all: &[Layer], recs: &[Rec<'_>], item: &Item) -> Body {
 }
 
 fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    dial_core::text::truncate_bytes(text, max).to_owned()
 }
 
 fn optional_integer(object: &Map<String, Value>, key: &str) -> Result<Option<usize>> {
@@ -812,10 +805,7 @@ pub fn view(messages: &[Value], args: &Value) -> Result<ToolOutput> {
         };
         let reserve = 192 + body.reference.len() + body.digest.len() + suffix.len();
         let room = body_budget.saturating_sub(text.len() + reserve);
-        let mut end = body.text.len().min(start.saturating_add(room));
-        while end > start && !body.text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = body.text.floor_char_boundary(start.saturating_add(room));
         if end == start && start < body.text.len() {
             next = Some((position, start));
             break;

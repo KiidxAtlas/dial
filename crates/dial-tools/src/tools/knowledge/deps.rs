@@ -72,6 +72,7 @@ impl Tool for DepSource {
                 "query": {"type": "string", "description": "literal text to find in the package source"},
                 "project_root": {"type": "string", "description": "Cargo only: directory containing Cargo.lock, relative to the workspace or absolute under an approved root; defaults to the workspace root"},
                 "path": {"type": "string", "description": "package-relative file or directory; files accept :N-M"},
+                "budget": {"type": "integer", "minimum": 1024, "maximum": 49152, "description": "Optional character budget cap for the reply."},
             }),
             &["name"],
         )
@@ -1093,10 +1094,7 @@ fn text_of(path: &Path, limit: u64) -> Option<String> {
 }
 
 fn clip(line: &str) -> &str {
-    match line.char_indices().nth(MAX_LINE_CHARS) {
-        Some((end, _)) => &line[..end],
-        None => line,
-    }
+    dial_core::text::take_chars(line, MAX_LINE_CHARS)
 }
 
 fn excerpt(

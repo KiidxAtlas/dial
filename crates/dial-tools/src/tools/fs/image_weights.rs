@@ -10,7 +10,6 @@ use std::sync::{
 use anyhow::{Context, Result, bail, ensure};
 use safetensors::{Dtype, SafeTensors};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::config::types::Config;
 use crate::tools::integrations::ext::{Tool, ToolContext, ToolEvent};
@@ -161,7 +160,7 @@ fn read_snapshot(
     Ok(bytes)
 }
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    dial_core::sha256_hex(bytes)
 }
 
 fn execute(ctx: &ToolContext, args: &Value, cancel: &AtomicBool) -> Result<ToolOutput> {

@@ -2,7 +2,6 @@
 use crate::runtime::evidence::SourceSnapshot;
 use crate::tools::Workspace;
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     time::{SystemTime, UNIX_EPOCH},
@@ -102,7 +101,7 @@ fn admitted(
 
 pub(crate) fn snapshot(bytes: &[u8]) -> Result<SourceSnapshot> {
     Ok(SourceSnapshot {
-        sha256: format!("{:x}", Sha256::digest(bytes)),
+        sha256: dial_core::sha256_hex(bytes),
         bytes: bytes.len() as u64,
         captured_at_unix_ms: now_ms()?,
         artifact: None,

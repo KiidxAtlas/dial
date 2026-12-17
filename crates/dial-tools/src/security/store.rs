@@ -4,7 +4,6 @@
 //! lock plus an advisory file lock serialize index updates.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -76,32 +75,8 @@ pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .context("security store path has no parent directory")?;
     ensure_private_dir(parent)?;
-    let temp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-        contracts::sha256_hex(&rand::random::<[u8; 16]>())[..16].to_owned()
-    ));
-    let result = (|| -> Result<()> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temp)
-            .with_context(|| format!("creating {}", temp.display()))?;
-        file.write_all(bytes)?;
-        crate::platform::fs::sync_file(&file)?;
-        drop(file);
-        fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    crate::platform::atomic::write_synced_entry(path, bytes)
+        .with_context(|| format!("replacing {}", path.display()))
 }
 
 fn is_valid_id(id: &str, prefix: &str) -> bool {

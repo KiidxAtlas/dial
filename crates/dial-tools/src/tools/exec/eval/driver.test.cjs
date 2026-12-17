@@ -91,7 +91,10 @@ for (const python of [false, true]) {
     // The refused plain write is never followed by a read; the explicit one forwards the digest.
     assert.deepEqual(calls.map(call => call.name), ['write', 'write']);
     assert.deepEqual(calls[1].arguments, {path:'x', content:'new', expected_sha256:digest});
-    assert.match(frames.find(frame => frame.id === 1).result.error, /do not read files implicitly/);
+    const denied = frames.find(frame => frame.id === 1).result;
+    assert.match(denied.error, /do not read files implicitly/);
+    assert.equal(denied.tool_error.callback, 'write');
+    assert.equal(denied.tool_error.text, refusal);
   });
 
   test(`explicit overwrite digests are validated before any write (${python ? 'Python' : 'Node'})`, () => {
@@ -211,9 +214,13 @@ for (const python of [false, true]) {
 
   if (python) test('Python names the dial. form of a bare portable helper', () => {
     const install = fs.readFileSync(path.join(__dirname, 'portable.py'), 'utf8');
-    const frames = run([cell(0, install), cell(1, "readText('x')"), cell(2, 'undefined_name')], true);
+    const frames = run([cell(0, install), cell(1, "readText('x')"), cell(2, 'undefined_name'),
+      cell(3, `exec(compile('readText', 'dependency.py', 'exec'))`)], true);
     const results = frames.filter(frame => frame.result).map(frame => frame.result);
     assert.match(results[1].error, /use dial\.readText\(\.\.\.\)/);
+    assert.match(results[2].diagnostic, /NameError: name 'undefined_name'.*Python namespace/);
+    assert.doesNotMatch(results[3].diagnostic, /Python namespace/);
+    assert.doesNotMatch(results[3].error, /use dial\.readText/);
     assert.doesNotMatch(results[2].error, /\[dial\]/);
   });
 
@@ -308,6 +315,8 @@ test('real REPL starts, keeps lexical declarations/await, reports errors and rec
   assert.match(output[2].result.error, /sync failure/);
   assert.match(output[3].result.error, /await failure/);
   assert.match(output[4].result.error, /SyntaxError/);
+  assert.match(output[4].result.diagnostic, /^SyntaxError:/);
+  assert.equal(output[4].result.node_version, process.versions.node);
   assert.equal(output[5].result.value, '42');
   assert.equal(output[6].result.value, 'true');
 });
@@ -365,6 +374,19 @@ test('tool.batch is a promise-compatible array: sync indexing, await, then and c
   const results = Object.fromEntries(output.filter(frame => frame.result).map(frame => [frame.id, frame.result]));
   assert.match(results[1].value, /\[ 1, 'function', 'ok' \]/);
   assert.match(results[2].value, /'batch denied'/);
+});
+
+test('Python diagnoses pre-3.10 Path.parents slicing, not similar type errors', () => {
+  const results = run([cell(1, 'from pathlib import Path; p = Path("a/b"); p.parents[:1]'),
+    cell(2, 'slice(1) < 0'), cell(3, 'list(p.parents)[:1]')], true).map(frame => frame.result);
+  assert.match(results[1].python_version, /^3\.\d+\.\d+$/);
+  if (Number(results[1].python_version.split('.')[1]) < 10) {
+    assert.match(results[0].error, /TypeError:[\s\S]*list\(path\.parents\)/);
+  } else {
+    assert.equal(results[0].error, null);
+  }
+  assert.doesNotMatch(results[1].error, /Path\.parents/);
+  assert.equal(results[2].error, null);
 });
 
 test('Python tracebacks keep user frames and drop the kernel harness frames', () => {

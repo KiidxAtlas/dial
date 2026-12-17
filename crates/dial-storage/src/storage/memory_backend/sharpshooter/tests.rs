@@ -43,10 +43,7 @@ fn recall_matches_query_words_not_only_the_exact_phrase() {
     let layout = layout(dir.path());
     let mut driver = open(&layout, &SharpshooterConfig::default()).unwrap();
     // Seed a decision file through a second connection to the driver's own store.
-    let key = format!(
-        "{:x}",
-        Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-    );
+    let key = dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes());
     PrivateDirectory::open(&layout, "sharpshooter")
         .unwrap()
         .child(&key)
@@ -77,10 +74,7 @@ fn pending_deltas_remain_due_after_a_partial_consolidation() {
     let dir = tempfile::tempdir().unwrap();
     let layout = layout(dir.path());
     let mut driver = open(&layout, &SharpshooterConfig::default()).unwrap();
-    let key = format!(
-        "{:x}",
-        Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-    );
+    let key = dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes());
     let db = PrivateDirectory::open(&layout, "sharpshooter")
         .unwrap()
         .child(&key)

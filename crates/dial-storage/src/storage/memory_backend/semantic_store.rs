@@ -6,7 +6,6 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     collections::{BTreeSet, BinaryHeap, HashMap},
@@ -50,7 +49,7 @@ pub struct Store {
 }
 
 pub fn content_hash(content: &str) -> String {
-    format!("{:x}", Sha256::digest(content.as_bytes()))
+    dial_core::sha256_hex(content.as_bytes())
 }
 
 /// Lowercased Unicode word tokens of at least two characters, deduplicated and bounded.
@@ -89,6 +88,7 @@ pub fn fuse(lists: &[Vec<i64>]) -> Vec<i64> {
     ranked.into_iter().map(|(id, _)| id).collect()
 }
 
+#[cfg(test)]
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let (mut dot, mut norm_a, mut norm_b) = (0.0f32, 0.0f32, 0.0f32);
     for (x, y) in a.iter().zip(b) {
@@ -206,6 +206,7 @@ fn encode(vector: &[f32]) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(test)]
 fn decode(bytes: &[u8], dimensions: usize) -> Result<Vec<f32>> {
     ensure!(
         dimensions.checked_mul(4) == Some(bytes.len()),
@@ -217,6 +218,32 @@ fn decode(bytes: &[u8], dimensions: usize) -> Result<Vec<f32>> {
         .iter()
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect())
+}
+
+/// Zero-allocation cosine similarity directly over a borrowed little-endian `f32` embedding blob.
+/// Returns `Ok(None)` when the stored vector is valid but has a different dimension than `query`.
+fn cosine_bytes(query: &[f32], bytes: &[u8], dimensions: i64) -> Result<Option<f32>> {
+    let dims = usize::try_from(dimensions)
+        .ok()
+        .filter(|d| d.checked_mul(4) == Some(bytes.len()))
+        .context("corrupt embedding row: stored bytes do not match its dimensions")?;
+    if dims != query.len() {
+        return Ok(None);
+    }
+    let (mut dot, mut norm_a, mut norm_b) = (0.0f32, 0.0f32, 0.0f32);
+    for (&x, chunk) in query.iter().zip(bytes.as_chunks::<4>().0) {
+        let y = f32::from_le_bytes(*chunk);
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+    let denominator = norm_a.sqrt() * norm_b.sqrt();
+    let score = if denominator == 0.0 || !denominator.is_finite() {
+        0.0
+    } else {
+        dot / denominator
+    };
+    Ok(Some(score))
 }
 
 fn fact_by_id(conn: &Connection, id: i64) -> Result<Option<Fact>> {
@@ -314,7 +341,7 @@ impl Store {
     pub fn new(conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(10))?;
         crate::storage::sqlite::check_version(&conn, 1)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")?;
         // FTS5 otherwise retains deleted terms in older index segments.
         crate::storage::sqlite::migrate(&conn, &[
             "
@@ -655,18 +682,10 @@ impl Store {
         let mut heap = BinaryHeap::with_capacity(limit.min(row_cap));
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
-            let bytes = row.get_ref(1)?;
+            let bytes = row.get_ref(1)?.as_blob()?;
             let dimensions = row.get::<_, i64>(2)?;
-            let vector = decode(bytes.as_blob()?, dimensions as usize)?;
-            if vector.len() == query.len() {
-                keep_nearest(
-                    &mut heap,
-                    VectorMatch {
-                        id,
-                        score: cosine(query, &vector),
-                    },
-                    limit,
-                );
+            if let Some(score) = cosine_bytes(query, bytes, dimensions)? {
+                keep_nearest(&mut heap, VectorMatch { id, score }, limit);
             }
         }
         Ok(heap
@@ -791,30 +810,35 @@ impl Store {
             }
         }
 
+        const FETCH_CHUNK: usize = 256;
         let ids: Vec<i64> = shortlist.into_iter().map(|(_, Reverse(id))| id).collect();
         let mut heap = BinaryHeap::with_capacity(limit.min(ids.len()));
-        let mut fetch = self.conn.prepare(
-            "SELECT e.vector, e.dimensions FROM facts f
-             JOIN embeddings e ON e.content_hash=f.content_hash AND e.model=?1
-             WHERE f.id=?2 AND f.forgotten=0",
-        )?;
-        for id in ids {
-            if let Some((bytes, dimensions)) = fetch
-                .query_row(params![model, id], |row| {
-                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
-                })
-                .optional()?
-            {
-                let vector = decode(&bytes, dimensions as usize)?;
-                if vector.len() == query.len() {
-                    keep_nearest(
-                        &mut heap,
-                        VectorMatch {
-                            id,
-                            score: cosine(query, &vector),
-                        },
-                        limit,
-                    );
+        for chunk in ids.chunks(FETCH_CHUNK) {
+            let mut sql = String::from(
+                "SELECT f.id, e.vector, e.dimensions FROM facts f
+                 JOIN embeddings e ON e.content_hash=f.content_hash AND e.model=?
+                 WHERE f.forgotten=0 AND f.id IN (",
+            );
+            for i in 0..chunk.len() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+            }
+            sql.push(')');
+            let mut query_params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + chunk.len());
+            query_params.push(&model);
+            for id in chunk {
+                query_params.push(id);
+            }
+            let mut fetch = self.conn.prepare_cached(&sql)?;
+            let mut rows = fetch.query(query_params.as_slice())?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let bytes = row.get_ref(1)?.as_blob()?;
+                let dimensions: i64 = row.get(2)?;
+                if let Some(score) = cosine_bytes(query, bytes, dimensions)? {
+                    keep_nearest(&mut heap, VectorMatch { id, score }, limit);
                 }
             }
         }

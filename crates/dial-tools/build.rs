@@ -6,7 +6,7 @@
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -87,8 +87,24 @@ fn payload(dir: &Path, filename: &str, out_dir: &Path) -> Result<String, String>
     let gz_path = if filename == "python.tar.gz" {
         let mut raw = flate2::read::GzDecoder::new(gz.as_slice()).take(size + 1);
         let mut digest = Sha256::new();
-        let n = io::copy(&mut raw, &mut digest).map_err(|e| format!("decoding {filename}: {e}"))?;
-        if n != size || format!("{:x}", digest.finalize()) != *sha256 {
+        let mut buf = [0; 64 * 1024];
+        let mut n = 0;
+        loop {
+            let read = raw
+                .read(&mut buf)
+                .map_err(|e| format!("decoding {filename}: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buf[..read]);
+            n += read as u64;
+        }
+        let actual: String = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if n != size || actual != *sha256 {
             return Err(format!("{filename} raw digest or length mismatch"));
         }
         // Include the bytes actually verified, not an input that could change before rustc reads it.

@@ -190,6 +190,13 @@ pub(super) fn parse_emulate(args: &Value) -> Result<Value, String> {
     if let Some(scheme) = present(args, "color_scheme") {
         out.insert("color_scheme".into(), json!(parse_color_scheme(scheme)?));
     }
+    if let Some(motion) = present(args, "reduced_motion") {
+        let motion = motion
+            .as_str()
+            .filter(|v| matches!(*v, "reduce" | "no-preference"))
+            .ok_or("reduced_motion must be \"reduce\" or \"no-preference\"")?;
+        out.insert("reduced_motion".into(), json!(motion));
+    }
     if let Some(offline) = present(args, "offline") {
         let offline = offline.as_bool().ok_or("offline must be a boolean")?;
         out.insert("offline".into(), json!(offline));
@@ -200,7 +207,7 @@ pub(super) fn parse_emulate(args: &Value) -> Result<Value, String> {
     }
     if out.is_empty() {
         return Err(
-            "emulate requires at least one of device, viewport, user_agent, geolocation, offline, color_scheme, timezone or locale"
+            "emulate requires at least one of device, viewport, user_agent, geolocation, offline, color_scheme, reduced_motion, timezone or locale"
                 .into(),
         );
     }

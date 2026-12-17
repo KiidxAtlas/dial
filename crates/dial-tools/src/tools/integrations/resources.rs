@@ -82,7 +82,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
         scheme: Scheme::System,
         prefix: "sys://",
         provenance: Provenance::Host,
-        accepts_line_arguments: false,
+        accepts_line_arguments: true,
         requires_network: false,
     },
 ];
@@ -130,6 +130,7 @@ pub enum ArtifactView {
     Tail { count: u64 },
     Info,
     Annotations,
+    Image,
     Bytes { offset: u64, count: u64 },
 }
 
@@ -155,6 +156,7 @@ pub fn artifact_target(input: &str) -> Result<(String, ArtifactView), String> {
         },
         Some("info") => ArtifactView::Info,
         Some("annotations") => ArtifactView::Annotations,
+        Some("img") => ArtifactView::Image,
         Some(selector) if selector.starts_with('-') => {
             let count = number(&selector[1..])?;
             if count == 0 {

@@ -18,7 +18,6 @@ use crate::llm::provider::endpoint_url;
 use crate::storage::memory::screen;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::{
@@ -306,10 +305,10 @@ impl Embedder for HttpEmbedder {
             }
         }
         format!(
-            "{}\n{}\n{:x}",
+            "{}\n{}\n{}",
             self.url,
             self.model,
-            Sha256::digest(material.as_bytes())
+            dial_core::sha256_hex(material.as_bytes())
         )
     }
 
@@ -886,10 +885,7 @@ pub fn open(
     role: EmbeddingRole,
     retain_role: Option<&'static str>,
 ) -> Result<Box<dyn Driver>> {
-    let key = format!(
-        "{:x}",
-        Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-    );
+    let key = dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes());
     let directory = PrivateDirectory::open(layout, "semantic")?.child(&key)?;
     let store = Store::new(directory.database_wal("memory.sqlite3")?)?;
     let user =
@@ -1251,11 +1247,7 @@ fn source_label(source: Option<&str>, context: Option<&str>) -> String {
         Some(context) => format!("{base} ({context})"),
         None => base.to_owned(),
     };
-    let mut end = label.len().min(MAX_SOURCE_BYTES);
-    while !label.is_char_boundary(end) {
-        end -= 1;
-    }
-    label.truncate(end);
+    label.truncate(label.floor_char_boundary(MAX_SOURCE_BYTES));
     label
 }
 

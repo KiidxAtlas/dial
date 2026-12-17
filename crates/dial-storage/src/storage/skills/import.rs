@@ -2,7 +2,6 @@
 use super::*;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const MANIFEST: &str = ".dial-import.json";
@@ -42,7 +41,7 @@ struct Origin {
 fn hashes(files: &Files) -> BTreeMap<PathBuf, String> {
     files
         .iter()
-        .map(|(p, bytes)| (p.clone(), format!("{:x}", Sha256::digest(bytes))))
+        .map(|(p, bytes)| (p.clone(), dial_core::sha256_hex(bytes)))
         .collect()
 }
 

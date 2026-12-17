@@ -724,6 +724,28 @@ fn missing_checkpoint_storage_blocks_restore_and_review() {
 }
 
 #[test]
+fn review_limit_counts_formatted_bytes_and_refuses_incomplete_diffs() {
+    let fx = Fixture::new();
+    let cp = fx.open();
+    fx.write("a.txt", "original\n");
+    let turn = cp.begin_turn("edit").unwrap();
+    modify(&cp, &fx, "a.txt", "🌱\n");
+    cp.begin_turn("flush").unwrap();
+    let sample = cp.review_file(turn, "a.txt").unwrap().0;
+    let padding = "x".repeat(24 * 1024 - sample.len());
+    fx.write("a.txt", &format!("{padding}🌱\n"));
+    let (diff, token) = cp.review_file(turn, "a.txt").unwrap();
+    assert_eq!(diff, sample.replace('🌱', &format!("{padding}🌱")));
+    assert!(!token.is_empty());
+    fx.write("a.txt", &format!("{padding}x🌱\n"));
+    let error = cp.review_file(turn, "a.txt").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "diff exceeds interactive review limit; inspect and restore manually"
+    );
+}
+
+#[test]
 fn unreadable_later_checkpoint_blocks_selective_restore() {
     let fx = Fixture::new();
     let cp = fx.open();

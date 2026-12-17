@@ -3,7 +3,6 @@ use crate::tools::integrations::ext::Registry;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,9 +106,10 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "acceptance_checks",
             "contract",
             "inputs",
+            "after",
         ],
     ),
-    ("message", &["output", "progress"]),
+    ("message", &["output", "progress", "kind"]),
     ("find", &["related", "sources"]),
     ("lsp", &["payload", "direction"]),
     (
@@ -1181,6 +1181,25 @@ fn controller_compatible(
         }
     }
     if old.name == "todo" {
+        // Nested item additions cannot use ADDITIVE_PROPERTIES (top-level only).
+        if let Some(items) = before.pointer_mut("/function/parameters/properties/tasks/items")
+            && let Some(deps) = items
+                .get_mut("properties")
+                .and_then(Value::as_object_mut)
+                .and_then(|fields| fields.remove("depends_on"))
+        {
+            if parameter_shape(&deps)
+                != json!({"type":"array","items":{"type":"integer","minimum":1}})
+                || items["required"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|field| field == "depends_on"))
+            {
+                return false;
+            }
+            if identities(std::slice::from_ref(&before), registry).get(&old.name) == Some(old) {
+                return true;
+            }
+        }
         // Strip this release's extra op before considering the older todo contracts below.
         if let Some(ops) = before
             .pointer_mut("/function/parameters/properties/op/enum")
@@ -1810,7 +1829,7 @@ pub fn identities(schemas: &[Value], registry: &Registry) -> BTreeMap<String, Id
 fn shape_sha256(schema: &Value) -> String {
     let mut shape = json!({"parameters":parameter_shape(&schema["function"]["parameters"]), "strict":schema["function"]["strict"]});
     sort_object_keys(&mut shape);
-    format!("{:x}", Sha256::digest(shape.to_string().as_bytes()))
+    dial_core::sha256_hex(shape.to_string().as_bytes())
 }
 
 /// `task.model_profile` enumerates the configured profile names, which change with settings and

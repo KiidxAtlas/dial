@@ -25,12 +25,15 @@ impl Focus {
         let fields = value
             .as_object()
             .ok_or("output needs an object with exactly one of head, tail or pattern")?;
-        for field in ["check", "background", "pty", "trace"] {
+        for field in ["pty", "trace"] {
             if opt_bool(args, field)? {
                 return Err(format!(
                     "output is for foreground inspection, not {field}=true"
                 ));
             }
+        }
+        if opt_bool(args, "background")? {
+            return Ok(None);
         }
         let select = ["head", "tail", "pattern"]
             .into_iter()
@@ -56,9 +59,9 @@ impl Focus {
                 .map_or(Ok(default), |value| {
                     value
                         .as_u64()
-                        .filter(|n| (min..=max).contains(n))
-                        .map(|n| n as usize)
-                        .ok_or_else(|| format!("output.{key} needs an integer in {min}..={max}"))
+                        .filter(|n| *n >= min)
+                        .map(|n| n.min(max) as usize)
+                        .ok_or_else(|| format!("output.{key} needs an integer >= {min}"))
                 })
         };
         Ok(Some(match *mode {

@@ -209,14 +209,8 @@ fn skill_body(text: &str) -> (&str, bool) {
     let body = split_frontmatter(text)
         .map_or(text, |(_, body)| body)
         .trim();
-    if body.len() <= MAX_BODY_BYTES {
-        return (body, false);
-    }
-    let mut end = MAX_BODY_BYTES;
-    while !body.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&body[..end], true)
+    let prefix = dial_core::text::truncate_bytes(body, MAX_BODY_BYTES);
+    (prefix, prefix.len() < body.len())
 }
 
 fn valid_name(name: &str) -> bool {

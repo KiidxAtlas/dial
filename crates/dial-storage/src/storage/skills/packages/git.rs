@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -106,14 +106,13 @@ pub(super) fn resolve_local(url: &str, base: &Path) -> String {
 }
 
 fn run_git(args: &[&str], cwd: &Path, cancel: &AtomicBool) -> Result<String> {
-    let mut command = Command::new("git");
-    command
+    let mut builder = dial_core::platform::git::GitCommand::in_dir(cwd);
+    builder
         .args(args)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let mut command = builder.into_command();
     // Its own process group, so a timeout or cancel also stops transport helpers
     // (`git-remote-https`, `ssh`) that would otherwise keep the output pipes open.
     let mut child = crate::platform::process::spawn_group(&mut command).map_err(|error| {

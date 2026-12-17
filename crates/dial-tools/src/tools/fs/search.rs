@@ -89,11 +89,29 @@ fn count_multiline(matcher: &Regex, bytes: &[u8]) -> usize {
     count
 }
 
+/// Whether whole-buffer `matcher.is_match(bytes)` is a sound fast-reject for line-by-line
+/// matching: when it returns `false`, no `trim_eol(line)` can match.
+fn can_whole_buffer_reject(matcher: &Regex, bytes: &[u8]) -> bool {
+    let pattern = matcher.as_str();
+    if pattern.contains(r"\A")
+        || pattern.contains(r"\z")
+        || (pattern.contains("(?") && pattern.contains('-'))
+    {
+        return false;
+    }
+    // `trim_eol` strips `\r` before `\n` (and trailing `\r`); without `\r` in the buffer,
+    // `multi_line(true)` `$` matches the exact same line endings as `trim_eol`.
+    !pattern.contains('$') || !bytes.contains(&b'\r')
+}
+
 /// Matching lines of a file (or non-overlapping multiline matches), as a summary page counts them.
 fn match_count(matcher: &Regex, multiline: bool, invert: bool, bytes: &[u8]) -> usize {
     if multiline {
         count_multiline(matcher, bytes)
     } else {
+        if !invert && can_whole_buffer_reject(matcher, bytes) && !matcher.is_match(bytes) {
+            return 0;
+        }
         bytes
             .split_inclusive(|&b| b == b'\n')
             .filter(|raw| matcher.is_match(trim_eol(raw)) != invert)
@@ -106,6 +124,9 @@ fn any_match(matcher: &Regex, multiline: bool, invert: bool, bytes: &[u8]) -> bo
     if multiline {
         matcher.is_match(bytes)
     } else {
+        if !invert && can_whole_buffer_reject(matcher, bytes) && !matcher.is_match(bytes) {
+            return false;
+        }
         bytes
             .split_inclusive(|&b| b == b'\n')
             .any(|raw| matcher.is_match(trim_eol(raw)) != invert)
@@ -125,13 +146,14 @@ enum Stat {
 /// Confinement and type checks repeated immediately before opening a file.
 fn stat_file(ws: &Workspace, path: &Path) -> Stat {
     if path.to_str().is_none()
-        || ws.resolve_read(&ws.rel(path)).is_err()
-        || fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+        || ws.root_containing(path).is_none()
+        || ws.is_protected_canonical(path)
     {
         return Stat::Unreadable;
     }
-    match fs::metadata(path) {
+    match fs::symlink_metadata(path) {
         Err(_) => Stat::Unreadable,
+        Ok(meta) if meta.file_type().is_symlink() => Stat::Unreadable,
         Ok(meta) if !meta.is_file() => Stat::NotFile,
         Ok(meta) => Stat::File {
             partial: meta.len() > MAX_GREP_FILE,
@@ -178,13 +200,14 @@ struct Probed {
     source: Vec<u8>,
 }
 
-fn probe(
+fn probe_with_buf(
     ws: &Workspace,
     path: &Path,
     matcher: &Regex,
     multiline: bool,
     invert: bool,
     mode: OutputMode,
+    scratch: &mut Vec<u8>,
 ) -> Probed {
     let stat = stat_file(ws, path);
     if !matches!(stat, Stat::File { .. }) {
@@ -195,13 +218,12 @@ fn probe(
             source: Vec::new(),
         };
     }
-    let mut data = Vec::new();
-    let read = read_file(path, &mut data);
+    let read = read_file(path, scratch);
     let found = matches!(read, Read::Text(_)).then(|| {
         if mode == OutputMode::Lines {
-            usize::from(any_match(matcher, multiline, invert, &data))
+            usize::from(any_match(matcher, multiline, invert, scratch))
         } else {
-            match_count(matcher, multiline, invert, &data)
+            match_count(matcher, multiline, invert, scratch)
         }
     });
     Probed {
@@ -209,16 +231,29 @@ fn probe(
         read: Some(read),
         found,
         source: if mode == OutputMode::Lines && found == Some(1) {
-            data
+            std::mem::take(scratch)
         } else {
             Vec::new()
         },
     }
 }
 
+#[cfg(test)]
+fn probe(
+    ws: &Workspace,
+    path: &Path,
+    matcher: &Regex,
+    multiline: bool,
+    invert: bool,
+    mode: OutputMode,
+) -> Probed {
+    probe_with_buf(ws, path, matcher, multiline, invert, mode, &mut Vec::new())
+}
+
 type ProbeMap<'a> = super::workers::OrderedMap<'a, PathBuf, Probed>;
 
-/// Share lanes (and each lane's regex cache) between all microbatches and roots in this grep.
+/// Share lanes (and each lane's regex cache and scratch buffer) between all microbatches and
+/// roots in this grep.
 fn with_prober<R>(
     ws: &Workspace,
     workers: usize,
@@ -231,9 +266,12 @@ fn with_prober<R>(
     if workers <= 1 {
         return run(None);
     }
+    let mut scratch = Vec::new();
     super::workers::with_workers(
         workers.min(PREFETCH_FILES),
-        move |path: PathBuf| probe(ws, &path, &matcher, multiline, invert, mode),
+        move |path: PathBuf| {
+            probe_with_buf(ws, &path, &matcher, multiline, invert, mode, &mut scratch)
+        },
         |prepare| run(Some(prepare)),
     )
 }
@@ -273,7 +311,23 @@ fn resolve_scopes(ws: &Workspace, args: &Value, glob: Option<&Glob>) -> Result<S
         .filter(|anchor| !anchor.starts_with(ws.root()))
         .and_then(Path::to_str)
         .unwrap_or(".");
-    let input = opt_str(args, "path")?.unwrap_or(default);
+    let joined_array: Option<String> = match args.get("path") {
+        Some(Value::Array(items)) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| "path array entries must be strings".to_string())?;
+                parts.push(s);
+            }
+            Some(parts.join(";"))
+        }
+        _ => None,
+    };
+    let input = match joined_array.as_deref() {
+        Some(joined) => joined,
+        None => opt_str(args, "path")?.unwrap_or(default),
+    };
     resolve_scope_input(ws, input, true)
 }
 
@@ -282,7 +336,7 @@ fn resolve_scope_input(
     input: &str,
     allow_multiple: bool,
 ) -> Result<Scopes, String> {
-    // A pair of absolute roots joined by ';' need not itself resolve under either root.
+    // A pair of absolute roots joined by ';' (or ',') need not itself resolve under either root.
     // A readable literal still wins, and every split scope must pass resolution below.
     let inputs = if input.contains(';') && !ws.resolve_read(input).is_ok_and(|p| p.exists()) {
         if !allow_multiple {
@@ -292,6 +346,14 @@ fn resolve_scope_input(
             );
         }
         input.split(';').map(str::trim).collect()
+    } else if input.contains(',') && !ws.resolve_read(input).is_ok_and(|p| p.exists()) {
+        if !allow_multiple {
+            return Err(
+                "path mode accepts one scope per call; set path to a single file or directory"
+                    .into(),
+            );
+        }
+        input.split(',').map(str::trim).collect()
     } else {
         vec![input]
     };
@@ -1744,6 +1806,12 @@ impl GrepState {
         consumed: usize,
         rows: &mut Vec<CompleteRow>,
     ) {
+        if !self.invert
+            && can_whole_buffer_reject(&self.matcher, bytes)
+            && !self.matcher.is_match(bytes)
+        {
+            return;
+        }
         let mut before: VecDeque<(usize, &[u8])> = VecDeque::with_capacity(self.context);
         let mut last_printed = None;
         let mut after_left = 0;

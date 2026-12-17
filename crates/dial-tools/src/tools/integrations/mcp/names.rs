@@ -73,7 +73,7 @@ pub(super) fn identity_digest(server: &str, tool: &str) -> String {
 }
 
 fn truncate(text: &str, max: usize) -> String {
-    text.chars().take(max).collect() // the input is ASCII after sanitising, so chars are bytes
+    dial_core::text::take_chars(text, max).to_owned()
 }
 
 #[cfg(test)]

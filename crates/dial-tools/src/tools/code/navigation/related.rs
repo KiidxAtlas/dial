@@ -7,7 +7,6 @@
 use super::{MAX_FILE, Workspace, declarations};
 use crate::tools::fs::walk::Walk;
 use ast_grep_core::{AstGrep, Language};
-use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
 const MAX_FILES: usize = 3000;
@@ -73,6 +72,7 @@ struct Plan {
     name: Option<String>,
     types: Vec<String>,
     contracts: Vec<String>,
+    contract_patterns: Vec<(String, String)>,
     contract_refs: Vec<Row>,
     refs: Vec<Row>,
     config: Vec<Row>,
@@ -99,7 +99,7 @@ fn read_source(ws: &Workspace, path: &Path) -> Option<(String, String)> {
     if data.len() as u64 > MAX_FILE || data.contains(&0) {
         return None;
     }
-    let sha256 = format!("{:x}", Sha256::digest(&data));
+    let sha256 = dial_core::sha256_hex(&data);
     Some((String::from_utf8(data).ok()?, sha256))
 }
 
@@ -113,12 +113,7 @@ fn find_word(line: &str, word: &str) -> Option<usize> {
     })
 }
 fn clip(line: &str) -> String {
-    let line = line.trim();
-    let mut out: String = line.chars().take(160).collect();
-    if out.len() < line.len() {
-        out.push('…');
-    }
-    out
+    dial_core::text::truncate_chars(line.trim(), 160)
 }
 /// Declared name from a declaration's first line, using keywords common to the supported languages.
 fn declared_name(line: &str) -> Option<String> {
@@ -357,6 +352,11 @@ pub(super) fn render(ws: &Workspace, scope: &Path, targets: &[Target], max_bytes
         };
         let lines: Vec<&str> = text.lines().collect();
         plan.contracts = contract_names(&abs, &text, target.start, target.end);
+        plan.contract_patterns = plan
+            .contracts
+            .iter()
+            .map(|name| (format!("\"{name}\""), format!("'{name}'")))
+            .collect();
         let decls = declarations(&abs, &text);
         let mut chain: Vec<_> = decls
             .iter()
@@ -417,7 +417,7 @@ pub(super) fn render(ws: &Workspace, scope: &Path, targets: &[Target], max_bytes
                 }
                 // Keep one contract reference per directory so a dense group of local
                 // callers cannot crowd out config, persistence, dispatch or history.
-                if !plan.contracts.is_empty()
+                if !plan.contract_patterns.is_empty()
                     && (is_config || super::SupportLang::from_path(path).is_some())
                     && plan.contract_refs.len() < 40
                     && plan
@@ -430,13 +430,16 @@ pub(super) fn render(ws: &Workspace, scope: &Path, targets: &[Target], max_bytes
                         .contract_refs
                         .iter()
                         .any(|row| Path::new(&row.path).parent() == Path::new(&rel).parent())
+                    && plan
+                        .contract_patterns
+                        .iter()
+                        .any(|(dq, sq)| text.contains(dq.as_str()) || text.contains(sq.as_str()))
                 {
                     let all = lines.get_or_insert_with(|| text.lines().collect());
                     if let Some((index, _)) = all.iter().enumerate().find(|(index, line)| {
                         !(rel == target.path && target.start <= index + 1 && *index < target.end)
-                            && plan.contracts.iter().any(|name| {
-                                line.contains(&format!("\"{name}\""))
-                                    || line.contains(&format!("'{name}'"))
+                            && plan.contract_patterns.iter().any(|(dq, sq)| {
+                                line.contains(dq.as_str()) || line.contains(sq.as_str())
                             })
                     }) {
                         let spans = decls.get_or_insert_with(|| declarations(path, &text));

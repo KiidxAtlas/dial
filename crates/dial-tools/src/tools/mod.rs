@@ -1533,23 +1533,33 @@ impl Workspace {
 
     fn file_version(&self, input: &Path) -> Option<(PathBuf, [u8; 32], bool)> {
         use sha2::{Digest, Sha256};
+        let (path, data) = self.bounded_file(input, 16 * 1024 * 1024)?;
+        Some((
+            path,
+            Sha256::digest(&data).into(),
+            data.starts_with(b"SQLite format 3\0"),
+        ))
+    }
+
+    /// Read a complete small workspace file for local verification, without granting a read witness.
+    pub fn verification_text(&self, input: &Path) -> Option<String> {
+        let (_, data) = self.bounded_file(input, 64 * 1024)?;
+        String::from_utf8(data)
+            .ok()
+            .filter(|text| !text.contains('\0'))
+    }
+
+    fn bounded_file(&self, input: &Path, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
         use std::io::Read;
-        const LIMIT: u64 = 16 * 1024 * 1024;
         let path = self.resolve_read(input.to_str()?).ok()?;
         let file = edit::edit_transaction::open_read(self, &path).ok()?;
         let metadata = file.metadata().ok()?;
-        if !metadata.is_file() || metadata.len() > LIMIT {
+        if !metadata.is_file() || metadata.len() > limit {
             return None;
         }
         let mut data = Vec::new();
-        file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
-        (data.len() as u64 <= LIMIT).then(|| {
-            (
-                path,
-                Sha256::digest(&data).into(),
-                data.starts_with(b"SQLite format 3\0"),
-            )
-        })
+        file.take(limit + 1).read_to_end(&mut data).ok()?;
+        (data.len() as u64 <= limit).then_some((path, data))
     }
 
     pub fn rel(&self, path: &Path) -> String {
@@ -1655,7 +1665,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "literal": {"type": "boolean", "description": "Treat pattern as literal text (default false)."},
                 "word": {"type": "boolean", "description": "Match whole words only (`\\b`)."},
                 "invert": {"type": "boolean", "description": "Match lines NOT matching pattern (`-v`; incompatible with multiline)."},
-                "path": {"type": "string", "description": "File, directory or `;`-separated scopes, `artifact://<hash>`, or `ssh://host/path`."},
+                "path": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}], "description": "File, directory, array of scopes, `;`-separated scopes, `artifact://<hash>`, or `ssh://host/path`."},
                 "glob": {"type": "string", "description": "Filter by glob; supports `;`-separated patterns and `!pattern` exclusions (e.g. `*.rs;!**/tests/**`)."},
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
                 "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default: 2 when at most 8 lines match, otherwise 0; max 10)."},
@@ -1682,12 +1692,12 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "check": {"type":"boolean", "description":"Record foreground acceptance; preserve failures and assert expected results."},
                 "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Limit passing check credit to these files."},
                 "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these foreground raw exits (default [0]; not with check/background/pty/trace)."},
-                "output": {"type":"object", "description":"Select exactly one of head, tail or pattern from retained log (exit 0, foreground only; not with check/background/pty/trace).", "additionalProperties":false, "properties":{
-                    "head":{"type":"integer","minimum":1,"maximum":200,"description":"First N lines."},
-                    "tail":{"type":"integer","minimum":1,"maximum":200,"description":"Last N lines."},
+                "output": {"type":"object", "description":"Select exactly one of head, tail or pattern from retained log (foreground only; ignored for background=true; not with pty/trace).", "additionalProperties":false, "properties":{
+                    "head":{"type":"integer","minimum":1,"description":"First N lines (clamped to 200)."},
+                    "tail":{"type":"integer","minimum":1,"description":"Last N lines (clamped to 200)."},
                     "pattern":{"type":"string","minLength":1,"maxLength":512,"description":"Rust regex matched against individual lines."},
-                    "context":{"type":"integer","minimum":0,"maximum":10,"description":"Lines on either side of a pattern match (default 0)."},
-                    "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum pattern matches (default 40)."}
+                    "context":{"type":"integer","minimum":0,"description":"Lines on either side of a pattern match (default 0, clamped to 10)."},
+                    "limit":{"type":"integer","minimum":1,"description":"Maximum pattern matches (default 40, clamped to 100)."}
                 }},
                 "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
                 "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
@@ -1777,7 +1787,13 @@ fn read_streaming(
         return ToolOutput::err("tool arguments must be a JSON object");
     }
     exec::execution::run(cancel, || {
-        if args.get("fetch").and_then(Value::as_bool) == Some(true) {
+        let is_http_path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(net::web::is_url);
+        if args.get("fetch").and_then(Value::as_bool) == Some(true)
+            || (is_http_path && args.get("fetch").and_then(Value::as_bool) != Some(false))
+        {
             return match context {
                 Some(context) => net::web::fetch_read(context, args, cancel),
                 None => ToolOutput::err(
@@ -1811,39 +1827,15 @@ fn read_streaming(
 
 /// Preview uses the same complete payload preparation but never repairs or writes.
 pub fn preview_edit(ws: &Workspace, args: &Value) -> ToolOutput {
-    let effective = match edit::editing::validate_effective_shape(ws.edit_mode, args) {
-        Ok(mode) => mode,
-        Err(error) => return ToolOutput::err(error),
-    };
-    let mut preview = ws.clone();
-    preview.native_edits = Arc::new(edit::edit_native::store::EditStore::default());
-    preview.edits = Arc::new(Mutex::new(ws.store().clone()));
-    let no_change = std::cell::Cell::new(false);
-    let execution = edit::editing::Execution {
-        preview_no_change: Some(&no_change),
-        ..Default::default()
-    };
-    let result = if effective == EditMode::Hashline {
-        edit::hashline::input_arg(args)
-            .and_then(|input| edit::hashline::edit_with(&preview, input, false, &execution))
-    } else {
-        edit::editing::prepare_with_preview(&preview, args, Some(&no_change))
-            .and_then(|prepared| {
-                edit::editing::finish_prepared(&preview, prepared, false, &execution)
-            })
-            .map(|output| output.text)
-            .map_err(|error| error.to_string())
-    };
-    let mut output = match result {
-        Ok(text) => ToolOutput::ok(text),
-        Err(error) => ToolOutput::err(error),
-    };
-    output.data = Some(json!({"edit_preview":{"no_change":no_change.get()}}));
-    output
+    preview_edit_inner(ws, args, false)
 }
-/// Preview of a partially streamed edit: an incomplete apply_patch envelope is
-/// accepted instead of failing the preview.
+
+/// Streaming preview accepts an incomplete apply_patch envelope.
 pub fn preview_edit_streaming(ws: &Workspace, args: &Value) -> ToolOutput {
+    preview_edit_inner(ws, args, true)
+}
+
+fn preview_edit_inner(ws: &Workspace, args: &Value, streaming: bool) -> ToolOutput {
     let effective = match edit::editing::validate_effective_shape(ws.edit_mode, args) {
         Ok(mode) => mode,
         Err(error) => return ToolOutput::err(error),
@@ -1860,7 +1852,7 @@ pub fn preview_edit_streaming(ws: &Workspace, args: &Value) -> ToolOutput {
         edit::hashline::input_arg(args)
             .and_then(|input| edit::hashline::edit_with(&preview, input, false, &execution))
     } else {
-        edit::editing::prepare_streaming_preview(&preview, args, Some(&no_change))
+        edit::editing::prepare_with_preview(&preview, args, Some(&no_change), streaming)
             .and_then(|prepared| {
                 edit::editing::finish_prepared(&preview, prepared, false, &execution)
             })

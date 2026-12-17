@@ -83,7 +83,7 @@ fn normalize_optional_signature(raw: &str) -> Result<String> {
 }
 
 fn short_id(prefix: &str, material: &str) -> String {
-    let hex = format!("{:x}", Sha256::digest(material.as_bytes()));
+    let hex = dial_core::sha256_hex(material.as_bytes());
     format!("{prefix}-{}", &hex[..12])
 }
 

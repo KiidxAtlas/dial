@@ -607,11 +607,7 @@ pub fn evaluate(
 }
 
 fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let end = text.floor_char_boundary(max);
-    format!("{}…", &text[..end])
+    dial_core::text::truncate_bytes_with(text, max, "…")
 }
 
 /// Stop rules for `/autoresearch auto`: an iteration cap, and a patience budget of consecutive

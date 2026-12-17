@@ -6,7 +6,6 @@ use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str, opt_u64, present, r
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -172,7 +171,7 @@ struct Ready {
 
 impl Ready {
     fn pin(&self) -> String {
-        format!("{:x}", Sha256::digest(self.token.as_bytes()))[..32].to_owned()
+        dial_core::sha256_hex(self.token.as_bytes())[..32].to_owned()
     }
 }
 
@@ -283,7 +282,7 @@ fn registry(ws: &Workspace) -> Result<PathBuf> {
 }
 
 fn project_registry(jobs: &Path, root: &Path) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+    let hash = dial_core::sha256_hex(root.as_os_str().as_encoded_bytes());
     jobs.join(&hash[..24])
 }
 
@@ -750,6 +749,9 @@ fn start_with_owner(
         None => ws.root.clone(),
     };
     ensure!(cwd.is_dir(), "cwd is not a directory");
+    if let Some(refusal) = crate::tools::exec::cargo_target::preflight(ws, command) {
+        return Ok(refusal);
+    }
     if let Some(refusal) = crate::tools::exec::git_guard::guard(ws, command, &cwd) {
         return Ok(refusal);
     }

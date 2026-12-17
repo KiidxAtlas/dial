@@ -6,7 +6,7 @@ fn evidence(store: &ArtifactStore, bytes: &[u8], parents: Vec<String>) -> String
         "source":"file:///never-fetched", "location":{"kind":"whole"},
         "method":"read", "producer":"reference-test", "kind":"observation",
         "summary":"retained", "representation":{"media_type":"text/plain",
-        "sha256":format!("{:x}", Sha256::digest(bytes))}, "limitations":[],
+        "sha256":dial_core::sha256_hex(bytes)}, "limitations":[],
         "context":{"parents":parents}
     }))
     .unwrap();
@@ -151,7 +151,7 @@ fn byte_limit_bounds_recognized_manifest_bodies() {
 }
 
 fn ordinary_blob(store: &ArtifactStore, bytes: &[u8]) -> String {
-    let uri = format!("artifact://{:x}", Sha256::digest(bytes));
+    let uri = format!("artifact://{}", dial_core::sha256_hex(bytes));
     fs::write(store.blob_path(&uri).unwrap(), bytes).unwrap();
     uri
 }

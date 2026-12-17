@@ -58,7 +58,7 @@ impl ArtifactStore {
             staged.write_all(&buffer[..n])?;
         }
         ensure!(
-            format!("{:x}", hash.finalize()) == id,
+            dial_core::hex(&hash.finalize()) == id,
             "referenced artifact {uri} has corrupt content"
         );
         crate::platform::fs::sync_file(staged.as_file())?;
@@ -127,7 +127,7 @@ impl ArtifactStore {
             ensure!(
                 bytes.len() <= 20 * 1024
                     && path.file_stem().and_then(|stem| stem.to_str())
-                        == Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
+                        == Some(dial_core::sha256_hex(&bytes).as_str())
                     && note.schema_version == 1
                     && note.sha256 == id
                     && note.artifact == format!("artifact://{id}")

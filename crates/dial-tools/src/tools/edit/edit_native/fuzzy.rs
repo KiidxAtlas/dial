@@ -794,14 +794,24 @@ fn best_fuzzy_match(
     result
 }
 
-/// Locate `target` in `content`: exact first, then fuzzy when allowed.
-/// Excluded ranges are invisible to both passes.
+/// Locate `target` in `content`: exact first, then deterministic normalized tiers, then fuzzy
+/// Levenshtein search when allowed. Excluded ranges are invisible to all passes.
 pub fn find_match(content: &str, target: &str, options: &FindMatchOptions<'_>) -> MatchOutcome {
     if target.is_empty() {
         return MatchOutcome::default();
     }
     if let Some(exact) = find_exact_match_outcome(content, target, options.excluded_ranges) {
         return exact;
+    }
+    if options.allow_fuzzy
+        && let Some(tiered) =
+            find_deterministic_tier_match(content, target, options.excluded_ranges)
+    {
+        return MatchOutcome {
+            matched: Some(tiered.clone()),
+            closest: Some(tiered),
+            ..MatchOutcome::default()
+        };
     }
     let threshold = options.threshold.unwrap_or(DEFAULT_FUZZY_THRESHOLD);
     let result = best_fuzzy_match(content, target, threshold, options.excluded_ranges);
@@ -835,6 +845,169 @@ pub fn find_match(content: &str, target: &str, options: &FindMatchOptions<'_>) -
         occurrence_lines: Some(result.above_threshold_lines),
         ..MatchOutcome::default()
     }
+}
+
+/// Deterministic multi-tier fallback before Levenshtein fuzzy search:
+/// 1. Trailing-whitespace trimmed exact
+/// 2. Leading+trailing whitespace trimmed (indentation-flexible exact)
+/// 3. Internal ASCII whitespace collapsed
+/// 4. Unicode/fuzzy-normalized line exact
+/// 5. Stripped accidental `LINE:` / `LINE|` prefixes copied from `read` output
+///
+/// Each tier succeeds only when it finds a unique non-excluded match.
+fn find_deterministic_tier_match(
+    content: &str,
+    target: &str,
+    excluded_ranges: &[ExcludedRange],
+) -> Option<FuzzyMatch> {
+    let target_lines: Vec<&str> = target.split('\n').collect();
+    if target_lines.is_empty() || target_lines.iter().all(|line| js_trim(line).is_empty()) {
+        return None;
+    }
+    let content_spans = line_byte_spans(content);
+    if content_spans.len() < target_lines.len() {
+        return None;
+    }
+
+    if let Some(hit) = find_unique_line_tier(
+        content,
+        &content_spans,
+        &target_lines,
+        excluded_ranges,
+        |line| js_trim_end(line).to_owned(),
+    ) {
+        return Some(hit);
+    }
+    if let Some(hit) = find_unique_line_tier(
+        content,
+        &content_spans,
+        &target_lines,
+        excluded_ranges,
+        |line| js_trim(line).to_owned(),
+    ) {
+        return Some(hit);
+    }
+    if let Some(hit) = find_unique_line_tier(
+        content,
+        &content_spans,
+        &target_lines,
+        excluded_ranges,
+        collapse_ascii_whitespace,
+    ) {
+        return Some(hit);
+    }
+    if let Some(hit) = find_unique_line_tier(
+        content,
+        &content_spans,
+        &target_lines,
+        excluded_ranges,
+        |line| normalize_for_fuzzy(js_trim(line)),
+    ) {
+        return Some(hit);
+    }
+    if let Some(stripped) = strip_line_number_prefixes(&target_lines) {
+        let stripped_refs: Vec<&str> = stripped.iter().map(String::as_str).collect();
+        if let Some(hit) = find_unique_line_tier(
+            content,
+            &content_spans,
+            &stripped_refs,
+            excluded_ranges,
+            |line| js_trim(line).to_owned(),
+        ) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn line_byte_spans(content: &str) -> Vec<(usize, usize, &str)> {
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for part in content.split('\n') {
+        let end = start + part.len();
+        spans.push((start, end, part));
+        start = end.saturating_add(1);
+    }
+    spans
+}
+
+fn collapse_ascii_whitespace(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_ws = false;
+    for ch in js_trim(line).chars() {
+        if ch.is_ascii_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(ch);
+            in_ws = false;
+        }
+    }
+    out
+}
+
+/// If every non-empty line starts with `<digits>:` or `<digits>|` (accidental copy from `read`
+/// output), strip that prefix and return the cleaned lines.
+fn strip_line_number_prefixes(lines: &[&str]) -> Option<Vec<String>> {
+    let mut stripped_any = false;
+    let mut out = Vec::with_capacity(lines.len());
+    for &line in lines {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let rest = &trimmed[digits..];
+        let body = rest.strip_prefix(':').or_else(|| rest.strip_prefix('|'))?;
+        stripped_any = true;
+        out.push(body.to_owned());
+    }
+    stripped_any.then_some(out)
+}
+
+fn find_unique_line_tier(
+    content: &str,
+    content_spans: &[(usize, usize, &str)],
+    target_lines: &[&str],
+    excluded_ranges: &[ExcludedRange],
+    normalize: fn(&str) -> String,
+) -> Option<FuzzyMatch> {
+    let normalized_target: Vec<String> = target_lines.iter().map(|line| normalize(line)).collect();
+    let window = normalized_target.len();
+    let mut found: Option<FuzzyMatch> = None;
+    for start_idx in 0..=content_spans.len().saturating_sub(window) {
+        let byte_start = content_spans[start_idx].0;
+        let byte_end = content_spans[start_idx + window - 1].1;
+        if excluded_ranges
+            .iter()
+            .any(|range| byte_start < range.end_index && byte_end > range.start_index)
+        {
+            continue;
+        }
+        let matched = (0..window).all(|offset| {
+            normalize(content_spans[start_idx + offset].2) == normalized_target[offset]
+        });
+        if !matched {
+            continue;
+        }
+        if found.is_some() {
+            // Ambiguous under this tier: let stricter/subsequent tiers decide.
+            return None;
+        }
+        found = Some(FuzzyMatch {
+            actual_text: content[byte_start..byte_end].to_owned(),
+            start_index: byte_start,
+            start_line: (start_idx + 1) as u32,
+            confidence: 0.99,
+        });
+    }
+    found
 }
 
 fn matches_at<T>(

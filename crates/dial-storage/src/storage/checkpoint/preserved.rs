@@ -1,6 +1,5 @@
 //! Initial-input receipts are separate from write checkpoints and ordinary undo coverage.
 use super::*;
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +50,7 @@ impl Checkpoints {
         let record = PreservedInput {
             path: rel,
             bytes: bytes.len() as u64,
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: dial_core::sha256_hex(bytes),
             artifact: artifacts.retain_exact_bytes(bytes)?,
         };
         records.push(record.clone());

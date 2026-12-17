@@ -43,7 +43,7 @@ var dial = (() => {
     } catch (error) {
       const msg = String(error?.message || '');
       if (WITNESS_REFUSAL.test(msg)) {
-        throw new Error(`${msg}\n[dial] Helpers do not read files implicitly. Read ${path} with dial.read (or tool.read) first; to overwrite that revision, pass {expectedSha256} with its sha256.`);
+        error.message = `${msg}\n[dial] Helpers do not read files implicitly. Read ${path} with dial.read (or tool.read) first; to overwrite that revision, pass {expectedSha256} with its sha256.`;
       }
       throw error;
     }

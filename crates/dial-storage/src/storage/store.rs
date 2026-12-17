@@ -5,7 +5,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -317,7 +316,7 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(10))?;
         super::sqlite::check_version(&conn, 2)?;
         conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
         )?;
         super::sqlite::migrate(&conn, &["CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS versions(
@@ -828,7 +827,7 @@ impl Store {
             // Optional learning capture must not abort the coding turn. Never train on truncated context.
             return Ok(false);
         }
-        let digest = format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
+        let digest = dial_core::sha256_hex(text.as_bytes());
         let changed = self.conn.execute("INSERT OR IGNORE INTO tool_recoveries(trajectory,version,digest,payload) VALUES(?1,?2,?3,?4)",
             params![trajectory, version, digest, text])?;
         Ok(changed == 1)
@@ -894,7 +893,7 @@ impl Store {
             text.len() <= 256 * 1024,
             "executable repair exceeds 256 KiB"
         );
-        let digest = format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
+        let digest = dial_core::sha256_hex(text.as_bytes());
         let trajectory_version: i64 = self.conn.query_row(
             "SELECT version FROM trajectories WHERE id=?1",
             [trajectory],

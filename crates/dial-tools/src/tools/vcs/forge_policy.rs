@@ -4,6 +4,11 @@
 //! tool declares its own `may_modify_workspace`, since only checkout ops touch the worktree.
 
 use serde_json::Value;
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use crate::tools::integrations::ext::Concurrency;
 use crate::tools::surface::resources::Access;
@@ -47,4 +52,49 @@ impl OpPolicy {
 /// The `op` argument when it is a string.
 pub(super) fn op_of(args: &Value) -> Option<&str> {
     args["op"].as_str()
+}
+
+/// Completed invocation of a forge CLI (`gh`, `glab`, `tea`).
+pub(super) struct ForgeCliRun {
+    pub(super) success: bool,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
+}
+
+/// Run a forge CLI directly (no shell) in `root` with non-interactive environment defaults,
+/// bounded by `timeout`, `max_capture`, and `cancel`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_cli(
+    program: &OsStr,
+    tool_label: &str,
+    root: &Path,
+    args: &[String],
+    extra_env: &[(&str, &str)],
+    timeout: Duration,
+    max_capture: usize,
+    cancel: &AtomicBool,
+) -> Result<ForgeCliRun, String> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "true")
+        .env("GIT_EDITOR", "true")
+        .env("NO_COLOR", "1")
+        .env("LC_MESSAGES", "C");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let output =
+        crate::runtime::process::run(command, None, timeout, max_capture, cancel, &mut |_, _| {})?;
+    if output.cancelled || output.timed_out || output.io_error.is_some() {
+        let label = format!("{tool_label} {}", args.join(" "));
+        return Err(output.failure(&label, timeout));
+    }
+    Ok(ForgeCliRun {
+        success: output.success(),
+        stdout: output.stdout_text(),
+        stderr: output.text(crate::runtime::process::Stream::Stderr),
+    })
 }

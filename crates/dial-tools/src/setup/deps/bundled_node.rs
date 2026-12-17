@@ -165,7 +165,7 @@ fn hash_stream(reader: impl Read, sink: &mut impl Write, limit: u64) -> io::Resu
         sink.write_all(&buf[..read])?;
         total += read as u64;
     }
-    Ok((total, format!("{:x}", hasher.finalize())))
+    Ok((total, dial_core::hex(&hasher.finalize())))
 }
 
 #[cfg(test)]

@@ -21,6 +21,39 @@ function send(value) {
 const callbacks = new Map();
 let callbackId = 0, browser, context, nextTab = 1, operationId = 0, operationDeadline = null, pendingBytes = 0, activeHttp = 0;
 let attached = false, tracing = false, wsEndpoints = [];
+// Pause animation and script timers between requests, without discarding the DOM.
+// Never change the lifecycle of operator windows or intentional video recordings.
+let pauseOnIdle = false, idleTimer;
+function schedulePause() {
+  if (!pauseOnIdle || !tabs.size) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    for (const tab of tabs.values()) {
+      if (!tab.cdp || tab.recording || tab.pause) continue;
+      // Page.setWebLifecycleState can silently leave a visible headless page
+      // running. Pause at the next script instead, preserving pending frames.
+      tab.pause = tab.cdp.send('Debugger.enable', {maxScriptsCacheSize:0})
+        .then(() => tab.cdp.send('Debugger.pause'))
+        .catch(error => {
+          if (!tab.page.isClosed()) record(tab, 'console', {type:'idle-pause-error', text:clip(error.message)});
+        });
+    }
+  }, 5000);
+}
+async function resumeTabs() {
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
+  const pending = [];
+  for (const tab of tabs.values()) {
+    if (!tab.pause) continue;
+    pending.push(tab.pause.then(() => tab.cdp.send('Debugger.disable')).then(() => {
+      tab.pause = null;
+    }).catch(error => {
+      if (!tab.page.isClosed()) throw error;
+    }));
+  }
+  await Promise.all(pending);
+}
 let contextQuarantined = false;
 const socketBridges = new Set();
 function closeSocket(socket, reason) {
@@ -317,6 +350,7 @@ async function initialize(request) {
     // Attached browsers already own pages; register them so tabs/tab-less actions see them.
     for (const page of context.pages()) { try { register(page); } catch (_) {} }
     context.on('page', page => { try { register(page); } catch (_) {} });
+    pauseOnIdle = !attached && request.headless !== false && !request.record_video;
     return { initialized:true, engine:'chromium', version:browser.version(), attached };
   } catch (error) {
     // A failed setup must not leave a half-initialized browser that later calls report as ready.
@@ -651,7 +685,13 @@ async function run(request) {
       if (!article) throw new Error('readable found no article content on this page');
       return {tab:request.tab,frame:tab.frames.get(scope),url:clip(scope.url()),...article};
     }
-    case 'press': await scope.locator(required(request,'selector')).press(required(request,'key')); break;
+    case 'press':
+      if (request.selector) {
+        await scope.locator(request.selector).press(required(request,'key'));
+      } else {
+        await page.keyboard.press(required(request,'key'));
+      }
+      break;
     case 'select': {
       const values=request.values ?? required(request,'text');
       if (Array.isArray(values) && (values.length>32 || values.some(value=>typeof value!=='string'))) throw new Error('select values must contain at most 32 strings');
@@ -669,6 +709,7 @@ async function run(request) {
     case 'requests': {
       let list = tab.requestLog;
       if (request.resource_type) list = list.filter(record => record.resource_type === request.resource_type);
+      if (request.method) list = list.filter(record => (record.method || '').toUpperCase() === request.method.toUpperCase());
       if (request.filter) list = list.filter(record => record.url.includes(request.filter));
       return {tab:request.tab, records: list.slice(-(request.limit ?? 50)).reverse().map(publicRecord)};
     }
@@ -818,6 +859,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     const cursors = new Map([...tabs].map(([id,tab])=>[id,tab.seq]));
     try {
       validateObserve(request);
+      await resumeTabs();
       const result = await run(request);
       if (request.action !== 'initialize') {
         const navigation = ['open','navigate','reload','back','forward'].includes(request.action);
@@ -845,6 +887,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       operationId = 0;
       operationDeadline = null;
       cancelPending('approved browser operation finished');
+      clearTimeout(idleTimer);
+      schedulePause();
     }
   });
 });

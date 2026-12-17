@@ -28,6 +28,21 @@ pub use preserved::PreservedInput;
 /// Files larger than this are not recorded (they are listed in the warnings instead).
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Stop formatting as soon as interactive review would refuse the diff. Never hand
+/// out a restore token alongside a partial review.
+#[derive(Default)]
+struct ReviewDiff(String);
+
+impl std::fmt::Write for ReviewDiff {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if text.len() > 24 * 1024 - self.0.len() {
+            return Err(std::fmt::Error);
+        }
+        self.0.push_str(text);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointInfo {
     pub turn: u64,
@@ -459,7 +474,7 @@ impl Checkpoints {
             before_hash,
             after_hash,
         ))?;
-        let token = format!("{:x}", Sha256::digest(identity));
+        let token = dial_core::sha256_hex(identity);
         let before_text =
             std::str::from_utf8(&before).context("binary file requires manual review")?;
         let after_text =
@@ -469,17 +484,20 @@ impl Checkpoints {
         }
         // Myers diff is O((N+M)·D); a dense rewrite of a multi-megabyte file could take minutes.
         // Past the deadline `similar` returns a coarser but still correct diff.
-        let diff = similar::TextDiff::configure()
+        use std::fmt::Write;
+        let changes = similar::TextDiff::configure()
             .timeout(DIFF_TIMEOUT)
-            .diff_lines(before_text, after_text)
-            .unified_diff()
-            .header("checkpoint", path)
-            .to_string();
-        ensure!(
-            diff.len() <= 24 * 1024,
-            "diff exceeds interactive review limit; inspect and restore manually"
-        );
-        Ok((Some(diff), token, unchanged))
+            .diff_lines(before_text, after_text);
+        let mut diff = ReviewDiff::default();
+        write!(
+            diff,
+            "{}",
+            changes.unified_diff().header("checkpoint", path)
+        )
+        .map_err(|_| {
+            anyhow::anyhow!("diff exceeds interactive review limit; inspect and restore manually")
+        })?;
+        Ok((Some(diff.0), token, unchanged))
     }
 
     /// Compare-before-restore; other checkpoint files and later unrelated work are untouched.
@@ -498,7 +516,6 @@ impl Checkpoints {
         turn: u64,
     ) -> Result<Vec<crate::storage::repair_evidence::FileChange>> {
         use crate::storage::repair_evidence::FileChange;
-        use sha2::{Digest, Sha256};
         let inner = self.lock();
         let manifest = inner
             .current
@@ -520,7 +537,7 @@ impl Checkpoints {
             let before_path = base.join("files").join(index.to_string());
             let (before_sha256, before_ref) = if entry.existed {
                 let bytes = fs::read(&before_path)?;
-                let digest = format!("{:x}", Sha256::digest(&bytes));
+                let digest = dial_core::sha256_hex(&bytes);
                 let saved = snapshots.join(&digest);
                 if !saved.exists() {
                     atomic_write(&saved, &bytes, 0o600)?;
@@ -542,7 +559,7 @@ impl Checkpoints {
                         bytes.len() as u64 <= MAX_FILE_BYTES,
                         "repair snapshot grew beyond file limit"
                     );
-                    let digest = format!("{:x}", Sha256::digest(&bytes));
+                    let digest = dial_core::sha256_hex(&bytes);
                     let saved = snapshots.join(&digest);
                     if !saved.exists() {
                         atomic_write(&saved, &bytes, 0o600)?;

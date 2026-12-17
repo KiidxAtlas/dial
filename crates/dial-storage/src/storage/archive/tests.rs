@@ -370,6 +370,35 @@ fn a_final_record_ending_exactly_at_the_window_boundary_is_observed() {
 }
 
 #[test]
+fn failure_history_separates_recovery_outcomes_without_trusting_prose() {
+    let lines = [
+        serde_json::json!({"dial_execution_status":"blocked"}),
+        serde_json::json!({"dial_execution_status":"aborted"}),
+        serde_json::json!({"dial_execution_status":"error","dial_evidence":{"error_class":"check_failed"}}),
+        serde_json::json!({"dial_execution_status":"timeout","dial_effects":"unknown"}),
+        serde_json::json!({"dial_result_origin":{"kind":"retry_barrier"}}),
+        serde_json::json!({}),
+    ].map(|mut message| {
+        message["role"] = "tool".into();
+        message["is_error"] = true.into();
+        message["content"] = "disk full, check_failed".into();
+        serde_json::json!({"type":"message", "message":message}).to_string()
+    }).join("\n");
+    let (rows, total) = scan_failures(lines.as_bytes(), 10).unwrap();
+    assert_eq!(total, 6);
+    let text = failure_lines(&rows, total).join("\n");
+    for class in [
+        "blocked",
+        "aborted",
+        "check_failed",
+        "effects_unknown",
+        "retry_barrier",
+    ] {
+        assert_eq!(text.matches(&format!("[{class}]")).count(), 1, "{text}");
+    }
+}
+
+#[test]
 fn session_failures_pair_errors_with_their_calls_and_strip_notices() {
     let call = |id: &str, name: &str, args: &str| {
         serde_json::json!({"type":"message","ts":"2026-01-02T03:04:10.000Z","message":{"role":"assistant","content":"",

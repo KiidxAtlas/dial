@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::gh_common::{GH_TIMEOUT, gh, gh_json, strings, valid_repo};
+use super::gh_common::{GH_TIMEOUT, gh, gh_json, push_line, strings, valid_repo};
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -208,12 +208,6 @@ fn append_repo_flag(args: &mut Vec<String>, repo: Option<&str>, pr_ref: &str) {
     {
         args.push("--repo".to_owned());
         args.push(repo.to_owned());
-    }
-}
-
-fn push_line(lines: &mut Vec<String>, label: &str, value: Option<String>) {
-    if let Some(value) = value.filter(|value| !value.is_empty()) {
-        lines.push(format!("{label}: {value}"));
     }
 }
 

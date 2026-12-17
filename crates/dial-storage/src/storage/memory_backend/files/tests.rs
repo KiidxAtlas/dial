@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn recursive_cleanup_snapshots_names_and_does_not_follow_symlinks() {
     let project = tempfile::tempdir().unwrap();
@@ -27,6 +28,7 @@ fn recursive_cleanup_snapshots_names_and_does_not_follow_symlinks() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn child_directory_operations_refuse_links_and_stay_bound_to_the_open_parent() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -63,4 +65,68 @@ fn child_directory_operations_refuse_links_and_stay_bound_to_the_open_parent() {
         "new child remains owner-only"
     );
     assert!(!outside.path().join("bound").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_private_files_keep_owner_only_acl_and_handle_relative_replacement() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().join("dial")).unwrap();
+    let directory = PrivateDirectory::open(&layout, "test").unwrap();
+
+    directory.write("state", b"before").unwrap();
+    directory.write("state", b"after").unwrap();
+    assert_eq!(directory.read_head("state", 32).unwrap().0, b"after");
+    assert!(platform_fs::is_owner_only(&directory.handle).unwrap());
+    assert!(
+        platform_fs::is_owner_only(&File::open(directory.path.join("state")).unwrap()).unwrap()
+    );
+
+    let nested = directory.child("nested").unwrap();
+    nested.write("item", b"private").unwrap();
+    directory.remove_tree("nested").unwrap();
+    assert!(!directory.path.join("nested").exists());
+}
+
+#[test]
+fn database_modes_preserve_durability_and_read_only_access() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().join("dial")).unwrap();
+    assert!(
+        PrivateDirectory::existing(&layout, "test")
+            .unwrap()
+            .is_none()
+    );
+    let directory = PrivateDirectory::open(&layout, "test").unwrap();
+    for (name, journal, synchronous) in [("default.db", "delete", 2), ("wal.db", "wal", 1)] {
+        assert!(directory.database_readonly(name).unwrap().is_none());
+        assert!(!directory.path().join(name).exists());
+        let writer = if journal == "wal" {
+            directory.database_wal(name).unwrap()
+        } else {
+            directory.database(name).unwrap()
+        };
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, journal);
+        for (pragma, expected) in [
+            ("synchronous", synchronous),
+            ("busy_timeout", 10000),
+            ("foreign_keys", 1),
+        ] {
+            let value: i32 = writer
+                .pragma_query_value(None, pragma, |row| row.get(0))
+                .unwrap();
+            assert_eq!(value, expected, "{journal} {pragma}");
+        }
+        let reader = directory.database_readonly(name).unwrap().unwrap();
+        assert!(reader.is_readonly(rusqlite::MAIN_DB).unwrap());
+        let timeout: i32 = reader
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 100);
+    }
 }

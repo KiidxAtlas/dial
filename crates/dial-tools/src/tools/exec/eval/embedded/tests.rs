@@ -219,6 +219,7 @@ fn console_output_is_captured() {
 #[test]
 fn thrown_error_is_reported_with_name_and_message() {
     let result = cell("throw new TypeError('x')");
+    assert_eq!(result["diagnostic"], "TypeError: x");
     assert!(
         result["error"]
             .as_str()

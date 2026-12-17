@@ -185,11 +185,7 @@ fn endpoint(args: &str) -> Option<String> {
 
 fn shorten(text: &str) -> String {
     let text = crate::storage::redact::redact_text(text);
-    if text.chars().count() > COMMAND_CHARS {
-        format!("{}…", text.chars().take(COMMAND_CHARS).collect::<String>())
-    } else {
-        text.into_owned()
-    }
+    dial_core::text::truncate_chars(&text, COMMAND_CHARS)
 }
 
 impl Summary {

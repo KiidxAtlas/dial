@@ -32,7 +32,6 @@ impl SessionTrainingExample {
         record: Value,
         session_tools: &serde_json::Map<String, Value>,
     ) -> Result<Self> {
-        use sha2::{Digest, Sha256};
         let mut example: Self = serde_json::from_value(record)?;
         if example.version == 1 {
             return Ok(example);
@@ -57,8 +56,7 @@ impl SessionTrainingExample {
         };
         for (key, tools) in &sets {
             ensure!(
-                tools.is_array()
-                    && *key == format!("{:x}", Sha256::digest(tools.to_string().as_bytes())),
+                tools.is_array() && *key == dial_core::sha256_hex(tools.to_string().as_bytes()),
                 "retained tool schema identity does not match its contents"
             );
         }

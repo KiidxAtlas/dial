@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 #[test]
 fn missing_artifacts_are_explicit_in_both_paging_modes() {
     let dir = tempfile::tempdir().unwrap();
@@ -136,7 +137,11 @@ fn capped_spool_keeps_head_marker_and_tail_and_hashes_stored_bytes() {
         ),
         "{text}"
     );
-    assert_eq!(uri, format!("artifact://{:x}", Sha256::digest(&stored)));
+    let expected: String = Sha256::digest(&stored)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(uri, format!("artifact://{expected}"));
 }
 
 #[test]

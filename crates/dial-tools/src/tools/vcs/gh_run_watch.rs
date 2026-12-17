@@ -14,7 +14,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::gh_common::{
-    GH_TIMEOUT, default_gh_host, gh, gh_json, split_repo_ref, strings, valid_repo,
+    GH_TIMEOUT, default_gh_host, gh, gh_json, push_line, split_repo_ref, strings, valid_repo,
 };
 use super::github_webhook;
 use crate::tools::{ToolOutput, Workspace, opt_str};
@@ -824,13 +824,6 @@ fn job_duration_seconds(job: &Job, observed_ms: i64) -> Option<i64> {
 // ---------------------------------------------------------------------------------------------
 // Text rendering (pushLine / formatShortSha)
 // ---------------------------------------------------------------------------------------------
-
-/// Skips absent and empty values.
-fn push_line(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
-    if let Some(value) = value.filter(|value| !value.is_empty()) {
-        lines.push(format!("{label}: {value}"));
-    }
-}
 
 /// First 12 characters of a commit SHA.
 fn short_sha(sha: &str) -> &str {

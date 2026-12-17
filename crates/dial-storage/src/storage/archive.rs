@@ -7,6 +7,7 @@
 //! in the user directory, outside every workspace. Each view returns plain records and a compact
 //! text rendering for the transcript and the `archive` tool.
 use anyhow::{Context, Result, bail, ensure};
+use dial_core::text::message_text as content_text;
 use rusqlite::{Connection, params, params_from_iter, types::Value as SqlValue};
 use serde::Serialize;
 use serde_json::Value;
@@ -640,18 +641,6 @@ fn unix_secs(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn content_text(message: &Value) -> String {
-    match message.get("content") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
 /// Parse the complete JSON lines of `bytes`. `drop_head`/`drop_tail` discard a leading/trailing
 /// fragment cut by a scan window.
 fn lines(bytes: &[u8], drop_head: bool, drop_tail: bool) -> Vec<Value> {
@@ -701,6 +690,35 @@ fn failure_text(text: &str) -> String {
         .collect();
     let text = kept.join("\n");
     clip(&one_line(&super::redact::redact_text(&text)), FAILURE_TEXT)
+}
+
+// Only surface bounded controller metadata. Older journals have no class;
+// never infer it from a tool's diagnostic or from the command it echoed.
+fn tool_failure_text(message: &Value) -> String {
+    let mut text = failure_text(&content_text(message));
+    let class = message["dial_evidence"]["error_class"]
+        .as_str()
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 32
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        });
+    for label in [
+        class.filter(|name| *name != "effects_unknown" || message["dial_effects"] != "unknown"),
+        (message["dial_effects"] == "unknown").then_some("effects_unknown"),
+        message["dial_execution_status"]
+            .as_str()
+            .filter(|s| matches!(*s, "blocked" | "timeout" | "skipped" | "aborted")),
+        message["dial_result_origin"]["kind"]
+            .as_str()
+            .filter(|s| matches!(*s, "retry_barrier" | "duplicate")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        text.insert_str(0, &format!("[{label}] "));
+    }
+    text
 }
 
 /// Whether a transcript line can hold a failure or the tool call a failure refers to; lets the
@@ -776,7 +794,7 @@ fn scan_failures_with_arguments(
                             kind: "tool",
                             name,
                             arguments,
-                            text: failure_text(&content_text(message)),
+                            text: tool_failure_text(message),
                         });
                     }
                 }
@@ -1677,14 +1695,11 @@ fn shorten_path(path: &str) -> String {
 }
 
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    dial_core::text::collapse_whitespace(text)
 }
 
 fn clip(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_owned(),
-    }
+    dial_core::text::truncate_chars(text, max)
 }
 
 /// `~/x` and relative paths resolve like a shell would; the archive matches canonical roots.

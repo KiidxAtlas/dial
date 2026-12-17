@@ -828,6 +828,7 @@ impl Session {
             additional_dirs: Vec::new(),
             recovery: Vec::new(),
             live_run: None,
+            deferred: false,
             uncertain_run_sync: false,
             run_history_untrusted: false,
             io: SessionIoMetrics::default(),

@@ -1,6 +1,17 @@
 use super::test_support::FakeGh;
 use super::*;
 
+#[test]
+fn rendering_skips_only_missing_and_empty_fields() {
+    let mut lines = Vec::new();
+    push_line(&mut lines, "Missing", None::<&str>);
+    push_line(&mut lines, "Empty", Some(String::new()));
+    push_line(&mut lines, "Results", Some(0));
+    push_line(&mut lines, "Fork", Some(false));
+    push_line(&mut lines, "Body", Some(normalize_text(" a\r\nb\rc\td ")));
+    assert_eq!(lines, ["Results: 0", "Fork: false", "Body: a\nb\nc    d"]);
+}
+
 fn args(words: &[&str]) -> Vec<String> {
     strings(words)
 }

@@ -46,7 +46,7 @@ impl ArtifactStore {
         spool.write_all(bytes)?;
         let uri = spool.finish()?;
         ensure!(
-            uri == format!("artifact://{:x}", Sha256::digest(bytes)),
+            uri == format!("artifact://{}", dial_core::sha256_hex(bytes)),
             "exact artifact digest mismatch"
         );
         // A create-only spool may encounter an existing blob. Verify it rather than trusting its name.
@@ -58,7 +58,7 @@ impl ArtifactStore {
     pub fn retain_evidence(&self, evidence: &Evidence, bytes: &[u8]) -> Result<String> {
         evidence.validate()?;
         ensure!(
-            format!("{:x}", Sha256::digest(bytes)) == evidence.representation.sha256,
+            dial_core::sha256_hex(bytes) == evidence.representation.sha256,
             "evidence representation digest mismatch"
         );
         for parent in &evidence.context.parents {
@@ -134,7 +134,7 @@ impl ArtifactStore {
     pub(super) fn verify_evidence_hash(uri: &str, bytes: &[u8]) -> Result<()> {
         let id = artifact_id(uri).map_err(anyhow::Error::msg)?;
         ensure!(
-            format!("{:x}", Sha256::digest(bytes)) == id,
+            dial_core::sha256_hex(bytes) == id,
             "artifact content hash mismatch"
         );
         Ok(())
@@ -164,7 +164,7 @@ impl ArtifactStore {
         }
         ensure!(total == bytes, "source snapshot byte length mismatch");
         ensure!(
-            format!("{:x}", hash.finalize()) == digest,
+            dial_core::hex(&hash.finalize()) == digest,
             "source snapshot content hash mismatch"
         );
         Ok(())

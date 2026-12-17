@@ -4,13 +4,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde_json::Value;
-
-use crate::runtime::process::Stream;
 
 pub(super) const GLAB_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_CAPTURE: usize = 64 * 1024 * 1024;
@@ -145,35 +142,20 @@ fn host_of(value: &str) -> Option<String> {
 /// with GitLab-specific guidance or glab's own message. stdout is returned untrimmed.
 pub(super) fn glab_in(root: &Path, args: &[String], cancel: &AtomicBool) -> Result<String, String> {
     let program = program()?;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(root)
-        .env("GLAB_NO_PROMPT", "1")
-        .env("GLAB_CHECK_UPDATE", "false")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "true")
-        .env("GIT_EDITOR", "true")
-        .env("NO_COLOR", "1")
-        .env("LC_MESSAGES", "C");
-    let output = crate::runtime::process::run(
-        command,
-        None,
+    let run = super::super::forge_policy::run_cli(
+        program.as_os_str(),
+        "glab",
+        root,
+        args,
+        &[("GLAB_NO_PROMPT", "1"), ("GLAB_CHECK_UPDATE", "false")],
         GLAB_TIMEOUT,
         MAX_CAPTURE,
         cancel,
-        &mut |_, _| {},
     )?;
-    let label = format!("glab {}", args.join(" "));
-    if output.cancelled || output.timed_out || output.io_error.is_some() {
-        return Err(output.failure(&label, GLAB_TIMEOUT));
+    if run.success {
+        return Ok(run.stdout);
     }
-    let stdout = output.stdout_text();
-    if output.success() {
-        return Ok(stdout);
-    }
-    let stderr = output.text(Stream::Stderr);
-    Err(format_failure(args, &stdout, &stderr))
+    Err(format_failure(args, &run.stdout, &run.stderr))
 }
 
 /// Run `glab` and parse stdout as JSON. Fails on non-zero exit, empty output or invalid JSON.

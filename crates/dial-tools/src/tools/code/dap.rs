@@ -1,4 +1,5 @@
 //! Approved, event-aware DAP sessions. Launch is a two-phase configuration handshake.
+use super::framing::{self, DAP_MAX_FRAME as MAX_FRAME, Protocol};
 use crate::config::tools::dap::catalogue;
 
 use crate::config::tools::dap::DapAdapterConfig;
@@ -30,8 +31,6 @@ mod breakpoints;
 mod memory;
 mod select;
 
-const MAX_FRAME: usize = 8 * 1024 * 1024;
-const MAX_HEADER: usize = 8 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024;
 const MAX_EVENTS: usize = 256;
 const EVENT_BYTES: usize = 256 * 1024;
@@ -1175,7 +1174,7 @@ impl Wire {
                 Err(std::sync::TryLockError::WouldBlock) => thread::sleep(POLL),
             }
         };
-        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        let header = framing::header(body.len());
         for bytes in [header.as_bytes(), body.as_bytes()] {
             let mut offset = 0;
             while offset < bytes.len() {
@@ -2479,71 +2478,11 @@ fn route_message(wire: &Wire, value: Value) -> DapResult<()> {
 }
 
 fn read_frame(reader: &mut impl BufRead) -> Result<Option<Value>, String> {
-    let mut length = None;
-    let mut total = 0usize;
-    let mut line = Vec::new();
-    loop {
-        let mut byte = [0u8; 1];
-        let read = reader
-            .read(&mut byte)
-            .map_err(|error| format!("reading DAP header: {error}"))?;
-        if read == 0 {
-            if total == 0 {
-                return Ok(None);
-            }
-            return Err("truncated DAP header".into());
-        }
-        total += 1;
-        if total > MAX_HEADER {
-            return Err("DAP header exceeds limit".into());
-        }
-        if byte[0] == b'\n' {
-            if line == b"\r" {
-                break;
-            }
-            let text = std::str::from_utf8(&line)
-                .map_err(|_| "DAP header is not UTF-8")?
-                .trim();
-            if let Some((key, value)) = text.split_once(':')
-                && key.eq_ignore_ascii_case("content-length")
-            {
-                if length.is_some() {
-                    return Err("duplicate DAP Content-Length".into());
-                }
-                length = Some(
-                    value
-                        .trim()
-                        .parse::<usize>()
-                        .map_err(|_| "invalid DAP Content-Length")?,
-                );
-            }
-            line.clear();
-        } else {
-            line.push(byte[0]);
-        }
-    }
-    let length = length.ok_or("DAP frame has no Content-Length")?;
-    if length > MAX_FRAME {
-        return Err("DAP frame exceeds limit".into());
-    }
-    let mut body = vec![0; length];
-    reader
-        .read_exact(&mut body)
-        .map_err(|error| format!("reading DAP body: {error}"))?;
-    serde_json::from_slice(&body)
-        .map(Some)
-        .map_err(|error| format!("invalid DAP JSON: {error}"))
+    framing::read_message(reader, Protocol::Dap).map_err(|e| e.to_string())
 }
 
 fn bounded(text: &str) -> String {
-    if text.len() <= MAX_OUTPUT {
-        return text.to_owned();
-    }
-    let mut end = MAX_OUTPUT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… [DAP output truncated]", &text[..end])
+    dial_core::text::truncate_bytes_with(text, MAX_OUTPUT, "… [DAP output truncated]")
 }
 
 #[cfg(test)]

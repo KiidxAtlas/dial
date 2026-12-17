@@ -438,8 +438,7 @@ fn remote_detail(value: &Value) -> String {
 }
 
 fn clip(text: &str) -> String {
-    let clipped: String = text.chars().take(MAX_ERROR_CHARS).collect();
-    redact_text(&clipped).into_owned()
+    redact_text(dial_core::text::take_chars(text, MAX_ERROR_CHARS)).into_owned()
 }
 
 #[cfg(test)]

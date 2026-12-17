@@ -88,8 +88,56 @@ pub fn run_host(script_path: &Path) -> i32 {
     run_host_with_state(script_path, None)
 }
 
+/// Watch the direct parent (the separate owner for durable jobs). Checking
+/// reparenting avoids signalling a recycled PID or relying on a live controller.
+#[cfg(all(unix, feature = "embedded-shell"))]
+fn watch_owner() -> io::Result<std::sync::mpsc::Sender<()>> {
+    use crate::platform::process::{is_group_leader, kill_group};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    // SAFETY: getppid takes no pointers and only reads the current parent ID.
+    let parent = || unsafe { libc::getppid() };
+    let owner = parent();
+    // launchd may already have adopted us before main. On Linux PID 1 may
+    // instead be a legitimate sandbox init or a containerized controller.
+    if cfg!(target_os = "macos") && owner == 1 {
+        return Err(io::Error::other("embedded shell owner already exited"));
+    }
+    let (guard, done) = mpsc::channel();
+    // A busy shell or a blocking builtin must not starve the monitor.
+    std::thread::Builder::new()
+        .name("dial-shell-owner".into())
+        .spawn(move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                done.recv_timeout(Duration::from_secs(1))
+            {
+                if parent() != owner {
+                    let pid = std::process::id();
+                    if is_group_leader(pid) {
+                        let _ = kill_group(pid);
+                    }
+                    std::process::exit(125);
+                }
+            }
+        })?;
+    Ok(guard)
+}
+
 #[cfg(feature = "embedded-shell")]
 pub fn run_host_with_state(script_path: &Path, state_path: Option<&Path>) -> i32 {
+    let managed = script_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(SCRIPT_PREFIX));
+    #[cfg(unix)]
+    let _owner = match managed.then(watch_owner).transpose() {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("dial: watching embedded shell owner: {error}");
+            return 125;
+        }
+    };
     let seed = match state_path.map(state::read).transpose() {
         Ok(seed) => seed,
         Err(error) => {
@@ -102,11 +150,7 @@ pub fn run_host_with_state(script_path: &Path, state_path: Option<&Path>) -> i32
 
     let script = fs::read_to_string(script_path);
     // The script file is single-use and only ever ours; remove it whatever happened.
-    if script_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with(SCRIPT_PREFIX))
-    {
+    if managed {
         let _ = fs::remove_file(script_path);
     }
     let script = match script {
@@ -120,6 +164,8 @@ pub fn run_host_with_state(script_path: &Path, state_path: Option<&Path>) -> i32
         }
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        // Match the in-process shell instead of creating one worker per CPU per command.
+        .worker_threads(2)
         .enable_all()
         .build()
     {

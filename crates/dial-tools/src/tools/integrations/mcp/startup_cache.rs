@@ -1,6 +1,5 @@
 //! Best-effort startup metadata for tool-only stdio servers. Never authorizes a call.
 use super::{McpServerConfig, RemoteTool};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,7 +25,7 @@ pub(super) fn path(
     let key = serde_json::to_vec(&(name, server, root, cwd, std::env::var_os("PATH"))).ok()?;
     Some(
         user.join("cache/mcp-startup-v1")
-            .join(format!("{:x}.json", Sha256::digest(key))),
+            .join(format!("{}.json", dial_core::sha256_hex(key))),
     )
 }
 

@@ -87,7 +87,10 @@
     if (Object.hasOwn(reply, 'error')) throw new ToolError(String(reply.error));
     const result = reply.result;
     if (!result || typeof result !== 'object' || typeof result.is_error !== 'boolean') throw new ToolError('malformed controller tool result');
-    if (result.is_error) throw new ToolError(result.text || 'tool call denied or failed', result);
+    if (result.is_error) {
+      result.callback = fields.name ?? kind;
+      throw new ToolError(result.text || 'tool call denied or failed', result);
+    }
     return result;
   }
 
@@ -298,13 +301,15 @@
     if (stack.startsWith(header)) return stack;
     return stack ? `${header}\n${stack}` : header;
   }
-  function evaluationHint(error) {
+  function evaluationHint(error, result) {
     const message = String(error?.message ?? '');
-    const missing = error?.name === 'ReferenceError' && /^(\w+) is not defined$/.exec(message);
+    const name = error?.name;
+    if (typeof name === 'string') result.diagnostic = `${name}: ${message}`.slice(0, 240).split(/\r?\n/, 1)[0];
+    const missing = name === 'ReferenceError' && /^(\w+) is not defined$/.exec(message);
     if (missing && Object.hasOwn(WITHHELD_GLOBALS, missing[1])) {
       return `\n[dial] \`${missing[1]}\` is not a global in the embedded engine; Node modules are unavailable. Use ${WITHHELD_GLOBALS[missing[1]]} instead (for files, await tool.read({path,format:'text'}) or dial.readText(path) when portable helpers are enabled).`;
     }
-    if (error?.name === 'SyntaxError' && /^(Identifier '[^']+' has already been declared|redeclaration of '[^']+')$/.test(message)) {
+    if (name === 'SyntaxError' && /^(Identifier '[^']+' has already been declared|redeclaration of '[^']+')$/.test(message)) {
       return '\n[dial] Top-level declarations persist across cells in this namespace; reuse the existing binding, assign to it, or pick a new name.';
     }
     return '';
@@ -398,7 +403,7 @@
         result.value = inspect(outcome.value, 4).slice(0, LIMIT);
       }
     } catch (error) {
-      result.error = (errorText(error) + evaluationHint(error)).slice(-LIMIT);
+      result.error = (errorText(error) + evaluationHint(error, result)).slice(-LIMIT);
       if (error?.result !== undefined) result.tool_error = error.result;
     } finally {
       operation.active = false;
@@ -554,7 +559,7 @@
         call('write', args);
       } catch (error) {
         if (/has no current source\/read witness|were not displayed in full/i.test(String(error?.message ?? ''))) {
-          throw new Error(`${error.message}\n[dial] writeFileSync does not read files implicitly. Read ${path} with fs.readFileSync or dial.read first; to overwrite that revision, pass {expectedSha256} with its sha256.`);
+          error.message = `${error.message}\n[dial] writeFileSync does not read files implicitly. Read ${path} with fs.readFileSync or dial.read first; to overwrite that revision, pass {expectedSha256} with its sha256.`;
         }
         throw error;
       }

@@ -21,7 +21,6 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -456,10 +455,12 @@ fn string_list(value: &Value) -> String {
 }
 
 fn clip_summary(text: &str, limit: usize) -> (String, bool) {
-    if text.chars().count() <= limit {
-        return (text.to_owned(), false);
+    let prefix = dial_core::text::take_chars(text, limit);
+    if prefix.len() < text.len() {
+        (format!("{prefix}…"), true)
+    } else {
+        (text.to_owned(), false)
     }
-    (text.chars().take(limit).collect::<String>() + "…", true)
 }
 
 /// Outline rows (`line: text`) whose text shares a task term, at most `limit`.
@@ -747,7 +748,7 @@ fn source_with_budget(
     if read.is_err() || bytes.len() as u64 > limit || bytes.contains(&0) {
         return None;
     }
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = dial_core::sha256_hex(&bytes);
     Some((String::from_utf8(bytes).ok()?, digest))
 }
 
@@ -1492,7 +1493,10 @@ impl Codebase {
         if paths.is_empty() {
             return Ok(false);
         }
-        let topic = format!("investigation-{:x}", Sha256::digest(question.as_bytes()));
+        let topic = format!(
+            "investigation-{}",
+            dial_core::sha256_hex(question.as_bytes())
+        );
         let previous: Option<(String, i64, String)> = self
             .conn
             .lock()

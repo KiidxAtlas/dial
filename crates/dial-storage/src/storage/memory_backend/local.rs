@@ -9,7 +9,6 @@ use crate::storage::session::Session;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 /// Busy writers are not evidence of lease loss; a zero-row update is.
 fn renew_lease(
@@ -100,10 +99,7 @@ struct Local {
     db: Connection,
 }
 pub fn open(layout: &Layout, config: &LocalConfig) -> Result<Box<dyn Driver>> {
-    let key = format!(
-        "{:x}",
-        Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-    );
+    let key = dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes());
     let directory = PrivateDirectory::open(layout, "local")?.child(&key)?;
     let db = directory.database("rollouts.sqlite3")?;
     crate::storage::sqlite::migrate(&db, &["CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,session TEXT NOT NULL,branch TEXT NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,processed_digest TEXT,raw TEXT,summary TEXT,slug TEXT,lease TEXT,lease_until INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0);
@@ -119,6 +115,36 @@ pub fn open(layout: &Layout, config: &LocalConfig) -> Result<Box<dyn Driver>> {
         db,
     }))
 }
+struct PreparedThread {
+    id: String,
+    branch: String,
+    updated: i64,
+    payload: String,
+    digest: String,
+    path: String,
+    size: i64,
+}
+
+fn prepare_payload(messages: &[Value]) -> Result<(String, String)> {
+    let items: Vec<Value> = messages
+        .iter()
+        .filter(|message| {
+            matches!(
+                message["role"].as_str(),
+                Some("user" | "assistant" | "tool" | "system" | "developer")
+            )
+        })
+        .map(super::redact_value)
+        .collect();
+    let payload = serde_json::to_string(&items)?;
+    ensure!(
+        payload.len() <= 16 * 1024 * 1024,
+        "rollout exceeds private memory input bound"
+    );
+    let digest = dial_core::sha256_hex(payload.as_bytes());
+    Ok((payload, digest))
+}
+
 impl Local {
     fn consolidation_rows(&self) -> Result<Vec<(String, String, String)>> {
         Ok(self.db.prepare("SELECT id,raw,summary FROM threads WHERE raw!='' AND summary!='' AND processed_digest=digest ORDER BY updated DESC LIMIT ?1")?
@@ -126,22 +152,7 @@ impl Local {
             .collect::<rusqlite::Result<_>>()?)
     }
     fn upsert(&self, session: &str, branch: &str, updated: i64, messages: &[Value]) -> Result<()> {
-        let items: Vec<Value> = messages
-            .iter()
-            .filter(|message| {
-                matches!(
-                    message["role"].as_str(),
-                    Some("user" | "assistant" | "tool" | "system" | "developer")
-                )
-            })
-            .map(super::redact_value)
-            .collect();
-        let payload = serde_json::to_string(&items)?;
-        ensure!(
-            payload.len() <= 16 * 1024 * 1024,
-            "rollout exceeds private memory input bound"
-        );
-        let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
+        let (payload, digest) = prepare_payload(messages)?;
         // One row per session: the live observation and the later scan of the same session's
         // file update the same thread, so a session is extracted once, not once per id scheme.
         let id = session;
@@ -149,7 +160,41 @@ impl Local {
             ON CONFLICT(id) DO UPDATE SET updated=CASE WHEN digest!=excluded.digest THEN excluded.updated ELSE updated END,payload=excluded.payload,digest=excluded.digest", params![id,session,branch,updated,payload,digest])?;
         Ok(())
     }
-    fn collect(&self, op: &Operation) -> Result<()> {
+    fn flush_collected(&mut self, batch: &mut Vec<PreparedThread>) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut upsert_thread = tx.prepare(
+            "INSERT INTO threads(id,session,branch,updated,payload,digest) VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(id) DO UPDATE SET updated=CASE WHEN digest!=excluded.digest THEN excluded.updated ELSE updated END,payload=excluded.payload,digest=excluded.digest",
+        )?;
+        let mut upsert_scanned = tx.prepare(
+            "INSERT INTO scanned_sessions(path,size,mtime) VALUES(?1,?2,?3)
+             ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime",
+        )?;
+        for entry in batch.drain(..) {
+            upsert_thread.execute(params![
+                entry.id,
+                entry.id,
+                entry.branch,
+                entry.updated,
+                entry.payload,
+                entry.digest,
+            ])?;
+            upsert_scanned.execute(params![entry.path, entry.size, entry.updated])?;
+        }
+        drop(upsert_thread);
+        drop(upsert_scanned);
+        tx.commit()?;
+        Ok(())
+    }
+    fn collect(&mut self, op: &Operation) -> Result<()> {
+        const COLLECT_FLUSH_BYTES: usize = 4 * 1024 * 1024;
+        let mut batch = Vec::new();
+        let mut buffered_bytes = 0usize;
         for info in Session::list_newest(&self.layout, self.config.thread_scan_limit)? {
             op.check()?;
             if info.id == op.authority.session_id {
@@ -174,18 +219,25 @@ impl Local {
             let Ok(session) = Session::read(&info.path) else {
                 continue;
             };
-            if self
-                .upsert(
-                    session.id(),
-                    session.branch_leaf().unwrap_or("root"),
-                    updated,
-                    &session.archived_messages(),
-                )
-                .is_ok()
-            {
-                self.db.execute("INSERT INTO scanned_sessions(path,size,mtime) VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime", params![path.as_ref(), size, updated])?;
+            let Ok((payload, digest)) = prepare_payload(&session.archived_messages()) else {
+                continue;
+            };
+            buffered_bytes += payload.len();
+            batch.push(PreparedThread {
+                id: session.id().to_owned(),
+                branch: session.branch_leaf().unwrap_or("root").to_owned(),
+                updated,
+                payload,
+                digest,
+                path: path.into_owned(),
+                size,
+            });
+            if buffered_bytes >= COLLECT_FLUSH_BYTES {
+                self.flush_collected(&mut batch)?;
+                buffered_bytes = 0;
             }
         }
+        self.flush_collected(&mut batch)?;
         Ok(())
     }
     fn extract(
@@ -309,7 +361,7 @@ impl Local {
     ) -> Result<bool> {
         op.check()?;
         let rows = self.consolidation_rows()?;
-        let watermark = format!("{:x}", Sha256::digest(serde_json::to_vec(&rows)?));
+        let watermark = dial_core::sha256_hex(serde_json::to_vec(&rows)?);
         let token = format!("{:016x}", rand::random::<u64>());
         let tx = self
             .db
@@ -538,7 +590,7 @@ impl Driver for Local {
         if rows.is_empty() {
             return Ok(false);
         }
-        let watermark = format!("{:x}", Sha256::digest(serde_json::to_vec(&rows)?));
+        let watermark = dial_core::sha256_hex(serde_json::to_vec(&rows)?);
         Ok(self.db.query_row("SELECT watermark!=?1 AND lease_until<=?2 AND retry_at<=?2 FROM consolidation WHERE id=1",
             params![watermark, at], |row| row.get(0))?)
     }

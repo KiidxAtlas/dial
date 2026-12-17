@@ -197,7 +197,6 @@ fn lexical_prefilter_keeps_literal_only_and_multiline_phrase_matches() {
 
 #[test]
 fn related_reference_quota_stops_unusable_syntax_work() {
-    use sha2::{Digest, Sha256};
     let (dir, ws) = crate::tools::testkit::workspace();
     let source = "pub fn reconnect_network(_session: Session) {}\n";
     fs::write(dir.path().join("network.rs"), source).unwrap();
@@ -213,7 +212,7 @@ fn related_reference_quota_stops_unusable_syntax_work() {
         path: "network.rs".into(),
         start: 1,
         end: 1,
-        sha256: format!("{:x}", Sha256::digest(source)),
+        sha256: dial_core::sha256_hex(source),
     }];
     let (out, work) = capture_work(|| related::render(&ws, ws.root(), &targets, 6 * 1024).text);
     assert!(out.contains("call-site caller_00.rs"), "{out}");

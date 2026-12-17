@@ -187,7 +187,7 @@ impl Monitor {
                     .into(),
             );
         }
-        let save = opt_bool(args, "save")?;
+        let save = opt_bool(args, "save")? || opt_bool(args, "persist")?;
         if save && (job.is_some() || pid.is_some() || github.is_some()) {
             return Err("save applies only to path, run and after_secs watches".into());
         }
@@ -380,7 +380,9 @@ impl Monitor {
                 let count = watches.len();
                 watches.retain(|watch| watch.name != name);
                 if count == watches.len() {
-                    return Err(format!("no monitor named {name:?}"));
+                    return Ok(format!(
+                        "Monitor {name:?} is already stopped or not present. No process was stopped."
+                    ));
                 }
                 Ok(format!("Monitor {name:?} stopped. No process was stopped."))
             }
@@ -654,7 +656,7 @@ impl Watch {
 }
 
 fn clip(text: &str, cap: usize) -> String {
-    text[..text.floor_char_boundary(cap)].to_owned()
+    dial_core::text::truncate_bytes(text, cap).to_owned()
 }
 
 impl Tool for Monitor {
@@ -672,6 +674,7 @@ impl Tool for Monitor {
                 "head_sha": {"type":"string", "description":"start: exact 40-character commit SHA for github_repo"},
                 "pid": {"type":"integer", "minimum":2, "description":"start: your own process; reports its exit only"},
                 "save": {"type":"boolean", "description":"start: also save it for this project"},
+                "persist": {"type":"boolean", "description":"start: alias for save"},
                 "name": {"type":"string", "description":"Watch name (1-32 letters, digits, - _ .); start: optional, defaults to the job, run or log file name, pid-N or `timer` (made unique); stop, restore, forget: required"},
                 "job": {"type":"string", "description":"start: Dial-owned bg job; choose one watch source"},
                 "run": {"type":"string", "description":"start: live `dial run --name` wrapper in this project"},

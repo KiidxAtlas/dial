@@ -602,7 +602,7 @@ impl ArtifactSpool {
         self.close_tail()?;
         self.file.flush()?;
         crate::platform::fs::sync_file(&self.file)?;
-        let id = format!("{:x}", self.hash.clone().finalize());
+        let id = dial_core::hex(&self.hash.clone().finalize());
         let destination = self.root.join(&id);
         // hard_link is create-only: existing content-addressed blobs are never rewritten.
         match fs::hard_link(&self.path, &destination) {

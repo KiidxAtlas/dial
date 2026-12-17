@@ -1,22 +1,13 @@
-use crate::config::paths::Layout;
+use super::{PrivateDirectory, missing};
+use crate::{config::paths::Layout, platform::fs as platform_fs};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
 use std::{
     fs::File,
-    io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
-use crate::platform::fs as platform_fs;
-
-#[derive(Clone)]
-pub struct PrivateDirectory {
-    path: PathBuf,
-    handle: Arc<File>,
-}
-
-fn component_name(value: &str) -> Result<PathBuf> {
+pub(super) fn component_name(value: &str) -> Result<PathBuf> {
     ensure!(
         !value.is_empty()
             && value != "."
@@ -27,12 +18,6 @@ fn component_name(value: &str) -> Result<PathBuf> {
         "invalid private memory file name"
     );
     Ok(PathBuf::from(value))
-}
-
-fn missing(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn already_exists(error: &anyhow::Error) -> bool {
@@ -114,9 +99,7 @@ fn open_directory_path(path: &Path, create: bool) -> Result<File> {
 }
 
 impl PrivateDirectory {
-    fn open_mode(layout: &Layout, id: &str, create: bool) -> Result<Self> {
-        let id = component_name(id)?;
-        layout.ensure_project_outside_storage()?;
+    pub(super) fn open_base(layout: &Layout, create: bool) -> Result<Self> {
         let base = Self {
             path: layout.user_dir.clone(),
             handle: Arc::new(open_directory_path(&layout.user_dir, create)?),
@@ -126,31 +109,7 @@ impl PrivateDirectory {
             !layout.project_root.starts_with(&resolved),
             "workspace resolves inside private memory directory"
         );
-        let backends = if create {
-            base.child("memory-backends")?
-        } else {
-            base.existing_child("memory-backends")?
-        };
-        let child_name = id
-            .to_str()
-            .context("private memory directory name is not UTF-8")?;
-        if create {
-            backends.child(child_name)
-        } else {
-            backends.existing_child(child_name)
-        }
-    }
-
-    pub fn open(layout: &Layout, id: &str) -> Result<Self> {
-        Self::open_mode(layout, id, true)
-    }
-
-    pub fn existing(layout: &Layout, id: &str) -> Result<Option<Self>> {
-        match Self::open_mode(layout, id, false) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if missing(&error) => Ok(None),
-            Err(error) => Err(error),
-        }
+        Ok(base)
     }
 
     pub fn child(&self, child_name: &str) -> Result<Self> {
@@ -191,10 +150,6 @@ impl PrivateDirectory {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     fn file(&self, name: &str, write: bool, create_new: bool) -> Result<File> {
         let relative = component_name(name)?;
         let file = if create_new {
@@ -221,7 +176,7 @@ impl PrivateDirectory {
         Ok(file)
     }
 
-    fn checked_database_path(&self, name: &str, file: &File) -> Result<PathBuf> {
+    pub(super) fn checked_database_path(&self, name: &str, file: &File) -> Result<PathBuf> {
         let path = self.path.join(name);
         let identity = platform_fs::identity(file)?;
         ensure!(
@@ -231,91 +186,27 @@ impl PrivateDirectory {
         Ok(path)
     }
 
-    pub fn database(&self, name: &str) -> Result<Connection> {
-        self.database_with_journal(name, "DELETE")
-    }
-
-    /// Opens a database that stays in WAL mode; see the Unix implementation.
-    pub fn database_wal(&self, name: &str) -> Result<Connection> {
-        self.database_with_journal(name, "WAL")
-    }
-
-    fn database_with_journal(&self, name: &str, journal: &str) -> Result<Connection> {
-        let file = match self.file(name, true, false) {
-            Ok(file) => file,
-            Err(error) if missing(&error) => match self.file(name, true, true) {
-                Ok(file) => file,
-                Err(error) if already_exists(&error) => self.file(name, true, false)?,
-                Err(error) => return Err(error),
+    pub(super) fn database_file(&self, name: &str) -> Result<File> {
+        match self.file(name, true, false) {
+            Err(error) if missing(&error) => match self.create_new_file(name) {
+                Err(error) if already_exists(&error) => self.file(name, true, false),
+                result => result,
             },
-            Err(error) => return Err(error),
-        };
-        let path = self.checked_database_path(name, &file)?;
-        let identity = platform_fs::identity(&file)?;
-        let connection = Connection::open(&path).context("open private backend database")?;
-        ensure!(
-            platform_fs::path_identity(&path)? == identity,
-            "memory database path changed"
-        );
-        connection.busy_timeout(std::time::Duration::from_secs(10))?;
-        crate::storage::sqlite::check_version(&connection, 1)?;
-        connection.execute_batch(&format!(
-            "PRAGMA foreign_keys=ON;PRAGMA journal_mode={journal};PRAGMA synchronous=FULL;"
-        ))?;
-        Ok(connection)
-    }
-
-    pub fn database_readonly(&self, name: &str) -> Result<Option<Connection>> {
-        let file = match self.file(name, false, false) {
-            Ok(file) => file,
-            Err(error) if missing(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let path = self.checked_database_path(name, &file)?;
-        let identity = platform_fs::identity(&file)?;
-        let connection = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        ensure!(
-            platform_fs::path_identity(&path)? == identity,
-            "memory database path changed"
-        );
-        connection.busy_timeout(std::time::Duration::from_millis(100))?;
-        crate::storage::sqlite::check_version(&connection, 1)?;
-        Ok(Some(connection))
-    }
-
-    pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let name = component_name(name)?;
-        let temporary = PathBuf::from(format!(".memory-{:016x}.tmp", rand::random::<u64>()));
-        let file = self.file(
-            temporary.to_str().context("temporary name is not UTF-8")?,
-            true,
-            true,
-        )?;
-        // The handle moves into the closure so it is closed before cleanup: Windows cannot delete
-        // an open file.
-        let result = (|file: std::fs::File| -> Result<()> {
-            let mut file = file;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            platform_fs::replace_beneath(&self.handle, &temporary, &name)?;
-            self.handle.sync_all()?;
-            Ok(())
-        })(file);
-        if result.is_err() {
-            let _ = platform_fs::remove_beneath(&self.handle, &temporary);
+            result => result,
         }
-        result
     }
 
-    pub fn remove(&self, name: &str) -> Result<()> {
-        match platform_fs::remove_beneath(&self.handle, &component_name(name)?) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+    pub(super) fn read_file(&self, name: &str) -> Result<File> {
+        self.file(name, false, false)
+    }
+
+    pub(super) fn create_new_file(&self, name: &str) -> Result<File> {
+        self.file(name, true, true)
+    }
+
+    pub(super) fn rename(&self, from: &str, to: &str) -> Result<()> {
+        platform_fs::replace_beneath(&self.handle, &component_name(from)?, &component_name(to)?)?;
+        Ok(())
     }
 
     pub fn remove_tree(&self, name: &str) -> Result<()> {
@@ -354,18 +245,4 @@ impl PrivateDirectory {
         platform_fs::remove_dir_beneath(parent, name)?;
         Ok(())
     }
-
-    pub fn read_head(&self, name: &str, max: usize) -> Result<(Vec<u8>, bool)> {
-        let file = self.file(name, false, false)?;
-        let mut bytes = Vec::new();
-        file.take(max as u64 + 1).read_to_end(&mut bytes)?;
-        let truncated = bytes.len() > max;
-        if truncated {
-            bytes.truncate(max);
-        }
-        Ok((bytes, truncated))
-    }
 }
-#[cfg(test)]
-#[path = "files_windows/tests.rs"]
-mod tests;

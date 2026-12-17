@@ -2,6 +2,7 @@
 
 pub mod dap;
 pub mod diagnostics;
+mod framing;
 pub mod ida;
 pub mod lsp;
 pub mod navigation;

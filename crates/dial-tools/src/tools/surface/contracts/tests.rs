@@ -121,6 +121,19 @@ fn pure_revision_projection_is_idempotent_and_never_rewrites_or_executes_history
     assert_eq!(history, original);
 }
 #[test]
+fn contract_digest_is_stable_across_key_order_but_tracks_parameter_types() {
+    let digest = shape_sha256(&schema("string"));
+    let mut reordered = schema("string");
+    reordered["function"]["parameters"] = json!({
+        "properties": {"value": {"type": "string"}}, "type": "object"
+    });
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(digest, shape_sha256(&reordered));
+    assert_ne!(digest, shape_sha256(&schema("integer")));
+}
+
+#[test]
 fn schema_annotations_do_not_erase_property_names_or_literal_values() {
     let schema = json!({
         "description":"help",

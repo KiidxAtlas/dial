@@ -1,10 +1,6 @@
 //! Mutually exclusive, session-owned memory backends. Provenance remains a separate lexical backend.
 
 mod ambient;
-#[cfg(unix)]
-pub mod files;
-#[cfg(windows)]
-#[path = "files_windows.rs"]
 pub mod files;
 pub use ambient::is_term as ambient_term;
 mod hindsight;
@@ -29,6 +25,7 @@ use crate::config::paths::Layout;
 use crate::config::types::MemoryConfig;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
+pub use dial_core::text::message_text as visible_text;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -497,7 +494,7 @@ fn fact_key(item: &Value) -> String {
             .as_str()
             .or_else(|| item["text"].as_str())
             .unwrap_or("");
-        format!("content:{:x}", Sha256::digest(content.as_bytes()))
+        format!("content:{}", dial_core::sha256_hex(content.as_bytes()))
     } else {
         format!("{}|{}|{}", item["bank"], item["id"], item["revision"])
     }
@@ -521,10 +518,7 @@ fn bank_scope(layout: &Layout, config: &MemoryConfig) -> BankScope {
                     .encode(layout.project_root.as_os_str().as_encoded_bytes())
             )
         });
-    let suffix = format!(
-        "{:x}",
-        Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-    );
+    let suffix = dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes());
     let project_bank = format!("{bank}-{suffix}");
     match scoping {
         _ if config.backend == MemoryBackendId::Semantic => BankScope {
@@ -1655,17 +1649,7 @@ pub fn clean(raw: &str, max: usize) -> Result<String> {
 pub fn redact(raw: &str) -> String {
     super::memory::redact_spans(raw)
 }
-pub fn visible_text(message: &Value) -> String {
-    match &message["content"] {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
+
 struct AutomaticRecallQuery<'a> {
     subject: std::borrow::Cow<'a, str>,
     contextual: Option<String>,
@@ -1827,15 +1811,9 @@ pub(crate) fn bounded_text(text: &str, max_bytes: usize) -> Result<String> {
         "actual model input capacity too small for bounded evidence"
     );
     let available = max_bytes - marker.len();
-    let mut front = available * 3 / 5;
-    while !text.is_char_boundary(front) {
-        front -= 1;
-    }
-    let mut back = text.len() - available * 2 / 5;
-    while !text.is_char_boundary(back) {
-        back += 1;
-    }
-    Ok(format!("{}{marker}{}", &text[..front], &text[back..]))
+    let head = dial_core::text::truncate_bytes(text, available * 3 / 5);
+    let tail = dial_core::text::tail_bytes(text, available * 2 / 5);
+    Ok(format!("{head}{marker}{tail}"))
 }
 pub(crate) fn serialized_input_bytes(input: &str) -> Result<usize> {
     Ok(serde_json::to_string(input)?.len())

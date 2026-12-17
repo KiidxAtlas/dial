@@ -217,3 +217,84 @@ fn maintenance_lease_refuses_new_session_exports_until_released() {
     #[cfg(unix)]
     drop(inherited);
 }
+
+#[test]
+fn budget_keeps_newest_fit_and_skips_current_recent_unmarked_and_locked_targets() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let now = SystemTime::now();
+    let sessions = [
+        "current", "active", "busy", "new", "old", "unknown", "recent",
+    ];
+    for (index, session) in sessions.iter().enumerate() {
+        let dir = dir_for(root, session);
+        std::fs::create_dir_all(dir.join("debug/deps")).unwrap();
+        File::create(dir.join("debug/.cargo-lock")).unwrap();
+        std::fs::write(dir.join("debug/deps/lib"), b"1234").unwrap();
+        if *session != "unknown" {
+            let marker = File::create(dir.join(USED_MARKER)).unwrap();
+            if *session != "recent" {
+                marker
+                    .set_modified(now - ADOPT_AFTER - Duration::from_secs(10 + index as u64))
+                    .unwrap();
+            }
+        } else {
+            std::fs::write(dir.join("notes"), b"keep").unwrap();
+        }
+    }
+    let _lease = session_lease(root, "active").unwrap();
+    let _locks = cargo_build_locks(&dir_for(root, "busy")).unwrap();
+    let prune = |bytes| prune_idle(root, "current", STALE_AFTER, ADOPT_AFTER, Some(bytes));
+    assert!(prune(8).is_empty());
+    assert_eq!(prune(7), [dir_for(root, "old")]);
+    assert_eq!(prune(0), [dir_for(root, "new")]);
+    for session in ["current", "active", "busy", "unknown", "recent"] {
+        assert!(dir_for(root, session).join("debug/deps/lib").is_file());
+    }
+}
+
+#[test]
+fn idle_budget_preserves_reserve_and_configured_ceiling() {
+    const MIB: u64 = 1024 * 1024;
+    for (available, expected) in [
+        (None, 8),
+        (Some(0), 0),
+        (Some(BUILD_RESERVE), 0),
+        (Some(BUILD_RESERVE + 12 * MIB), 3),
+        (Some(u64::MAX), 8),
+    ] {
+        assert_eq!(
+            idle_budget(Some(8), available),
+            Some(expected * MIB),
+            "{available:?}"
+        );
+    }
+    assert_eq!(idle_budget(None, Some(0)), None);
+    assert_eq!(idle_budget(Some(u64::MAX), Some(0)), None);
+}
+
+#[test]
+fn low_disk_refuses_managed_builds_but_not_recovery_or_overrides() {
+    for command in [
+        "cargo build",
+        "cargo +stable test --workspace",
+        "cargo check -p dial-tools",
+    ] {
+        let refusal = check_build_space(command, || Some(BUILD_RESERVE - 1)).unwrap();
+        assert!(refusal.is_error, "{command}");
+        assert_eq!(refusal.data.unwrap()["resource_exhausted"], true);
+        assert!(check_build_space(command, || Some(BUILD_RESERVE)).is_none());
+        assert!(check_build_space(command, || None).is_none());
+    }
+    for command in [
+        "cargo clean",
+        "cargo fmt",
+        "cargo test --help",
+        "cargo check --target-dir elsewhere",
+        "cargo build --target-dir=other",
+        "CARGO_TARGET_DIR=other cargo build",
+        "echo cargo build",
+    ] {
+        assert!(check_build_space(command, || panic!("unnecessary probe for {command}")).is_none());
+    }
+}

@@ -9,6 +9,7 @@
 use super::redact::redact_text;
 use super::subagent::Worker;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use dial_core::text::message_text as content_text;
 use serde_json::Value;
 
 fn escape(text: &str) -> String {
@@ -16,18 +17,6 @@ fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-fn content_text(message: &Value) -> String {
-    match message.get("content") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 /// A fence longer than any backtick run inside `text`.

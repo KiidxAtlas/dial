@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct CallSignals {
     steer: Arc<AtomicBool>,
     wait: Arc<AtomicBool>,
+    /// Present only for controller-managed, interruptible session waits.
+    yield_reason: Option<Arc<std::sync::OnceLock<String>>>,
 }
 
 impl CallSignals {
@@ -27,6 +29,22 @@ impl CallSignals {
         Self::default()
     }
 
+    pub fn cooperative_wait() -> Self {
+        Self {
+            yield_reason: Some(Arc::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Resume the controller without signalling cancellation or user steering.
+    pub fn yield_wait(&self, reason: &str) {
+        if let Some(slot) = &self.yield_reason
+            && slot.get().is_none()
+            && slot.set(reason.to_owned()).is_ok()
+        {
+            crate::tools::exec::background::notify_cancel();
+        }
+    }
     /// Ask running work to step aside. Idempotent.
     pub fn request_steering(&self) {
         self.steer.store(true, Ordering::Release);
@@ -97,6 +115,27 @@ pub fn wait_interrupted() -> bool {
             .borrow()
             .as_ref()
             .is_some_and(CallSignals::wait_interrupted)
+    })
+}
+
+pub(super) fn cooperative_wait() -> bool {
+    CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.yield_reason.is_some())
+    })
+}
+
+pub(super) fn wait_yield_reason() -> Option<String> {
+    CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()?
+            .yield_reason
+            .as_ref()?
+            .get()
+            .cloned()
     })
 }
 

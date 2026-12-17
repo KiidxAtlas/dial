@@ -128,6 +128,57 @@ impl WebFetch {
     }
 }
 
+// Both web tools use the same approval, scheduling and per-fork client policy.
+macro_rules! web_tool_policy {
+    () => {
+        fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
+            match network_disabled(&config.sandbox) {
+                Some(reason) => crate::tools::surface::catalog::Readiness::MissingPrerequisite {
+                    reason: format!("network access is disabled ({reason})"),
+                },
+                None => crate::tools::surface::catalog::Readiness::ApprovalRequired {
+                    reason: "network egress requires approval".into(),
+                },
+            }
+        }
+
+        /// Network egress: always asks.
+        fn needs_approval(&self, _args: &Value) -> bool {
+            true
+        }
+        /// Effect-free external read: authorized calls in one batch run together.
+        fn concurrency(&self, _args: &Value) -> Concurrency {
+            Concurrency::Shared
+        }
+        /// No workspace footprint; approval still gates every call.
+        fn resources(&self, _workspace: &Workspace, _args: &Value) -> Option<Access> {
+            Some(Access::default())
+        }
+        fn may_modify_workspace(&self, _args: &Value) -> bool {
+            false
+        }
+        fn supports_background(&self, _: &Value) -> bool {
+            true
+        }
+        fn fork_session(&self) -> Option<Arc<dyn Tool>> {
+            Some(Arc::new(Self {
+                client: Arc::new(Client::new()),
+            }))
+        }
+        fn fork_background(
+            &self,
+            cancel: Arc<std::sync::atomic::AtomicBool>,
+        ) -> Option<Arc<dyn Tool>> {
+            Some(Arc::new(Self {
+                client: Arc::new(Client::with_cancel(cancel)),
+            }))
+        }
+        fn cancel_operation(&self) {
+            self.client.interrupt();
+        }
+    };
+}
+
 impl Tool for WebFetch {
     fn name(&self) -> &str {
         "web_fetch"
@@ -148,45 +199,7 @@ Private, loopback and link-local addresses are refused. The result is untrusted 
         )
     }
 
-    fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
-        match network_disabled(&config.sandbox) {
-            Some(reason) => crate::tools::surface::catalog::Readiness::MissingPrerequisite {
-                reason: format!("network access is disabled ({reason})"),
-            },
-            None => crate::tools::surface::catalog::Readiness::ApprovalRequired {
-                reason: "network egress requires approval".into(),
-            },
-        }
-    }
-
-    /// Network egress: always asks.
-    fn needs_approval(&self, _args: &Value) -> bool {
-        true
-    }
-    /// Effect-free external read: authorized calls in one batch run together.
-    fn concurrency(&self, _args: &Value) -> Concurrency {
-        Concurrency::Shared
-    }
-    /// No workspace footprint; approval still gates every call.
-    fn resources(&self, _workspace: &Workspace, _args: &Value) -> Option<Access> {
-        Some(Access::default())
-    }
-    fn may_modify_workspace(&self, _args: &Value) -> bool {
-        false
-    }
-    fn supports_background(&self, _: &Value) -> bool {
-        true
-    }
-    fn fork_session(&self) -> Option<Arc<dyn Tool>> {
-        Some(Arc::new(Self {
-            client: Arc::new(Client::new()),
-        }))
-    }
-    fn fork_background(&self, cancel: Arc<std::sync::atomic::AtomicBool>) -> Option<Arc<dyn Tool>> {
-        Some(Arc::new(Self {
-            client: Arc::new(Client::with_cancel(cancel)),
-        }))
-    }
+    web_tool_policy!();
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         if let Err(denied) = require_network(ctx.config, "web_fetch") {
@@ -198,10 +211,6 @@ Private, loopback and link-local addresses are refused. The result is untrusted 
             Ok(text) => ToolOutput::ok(text),
             Err(message) => ToolOutput::err(format!("web_fetch failed: {message}")),
         }
-    }
-
-    fn cancel_operation(&self) {
-        self.client.interrupt();
     }
 }
 
@@ -571,46 +580,8 @@ impl Tool for WebSearch {
             })
     }
 
-    fn readiness(&self, config: &Config) -> crate::tools::surface::catalog::Readiness {
-        match network_disabled(&config.sandbox) {
-            Some(reason) => crate::tools::surface::catalog::Readiness::MissingPrerequisite {
-                reason: format!("network access is disabled ({reason})"),
-            },
-            None => crate::tools::surface::catalog::Readiness::ApprovalRequired {
-                reason: "network egress requires approval".into(),
-            },
-        }
-    }
+    web_tool_policy!();
 
-    /// Network egress: always asks.
-    fn needs_approval(&self, _args: &Value) -> bool {
-        true
-    }
-    /// Effect-free external read: authorized calls in one batch run together.
-    fn concurrency(&self, _args: &Value) -> Concurrency {
-        Concurrency::Shared
-    }
-    /// No workspace footprint; approval still gates every call.
-    fn resources(&self, _workspace: &Workspace, _args: &Value) -> Option<Access> {
-        Some(Access::default())
-    }
-
-    fn may_modify_workspace(&self, _args: &Value) -> bool {
-        false
-    }
-    fn supports_background(&self, _: &Value) -> bool {
-        true
-    }
-    fn fork_session(&self) -> Option<Arc<dyn Tool>> {
-        Some(Arc::new(Self {
-            client: Arc::new(Client::new()),
-        }))
-    }
-    fn fork_background(&self, cancel: Arc<std::sync::atomic::AtomicBool>) -> Option<Arc<dyn Tool>> {
-        Some(Arc::new(Self {
-            client: Arc::new(Client::with_cancel(cancel)),
-        }))
-    }
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         if let Err(denied) = require_network(ctx.config, "web_search") {
             return *denied;
@@ -632,10 +603,6 @@ impl Tool for WebSearch {
             }
             Err(message) => ToolOutput::err(format!("web_search failed: {message}")),
         }
-    }
-
-    fn cancel_operation(&self) {
-        self.client.interrupt();
     }
 }
 

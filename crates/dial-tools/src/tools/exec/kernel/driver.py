@@ -159,6 +159,7 @@ def callback(kind, **fields):
     if not isinstance(result, dict) or not isinstance(result.get("is_error"), bool):
         raise ToolError("malformed controller tool result")
     if result["is_error"]:
+        result["callback"] = fields.get("name", kind)
         raise ToolError(result.get("text", "tool call denied or failed"), result)
     return result
 
@@ -280,16 +281,21 @@ class ToolProxy:
 tool = ToolProxy()
 
 
-def helper_hint(error):
+def helper_hint(error, result):
     """Suggest local next steps only for recognized interpreter diagnostics."""
+    origin = error.__traceback__
+    while origin and origin.tb_next:
+        origin = origin.tb_next
+    if (sys.version_info < (3, 10) and type(error) is TypeError and origin
+            and origin.tb_frame.f_globals is getattr(sys.modules.get("pathlib"), "__dict__", None)
+            and origin.tb_frame.f_code.co_name == "__getitem__"
+            and str(error) == "'<' not supported between instances of 'slice' and 'int'"):
+        return "\n[dial] Path.parents slicing requires Python 3.10+. Slice list(path.parents) instead."
     if type(error) is TypeError and str(error).endswith((
         "can't be used in 'await' expression", "can't be awaited"
     )):
         # The synchronous helper may already have committed. Match only an actual awaited
         # dial call at the failing user line, not arbitrary await errors or source comments.
-        origin = error.__traceback__
-        while origin and origin.tb_next:
-            origin = origin.tb_next
         if origin and origin.tb_frame.f_code.co_filename == "<dial-kernel>":
             for root in (tree, tail):
                 if root is None:
@@ -303,22 +309,24 @@ def helper_hint(error):
     if type(error) is ModuleNotFoundError and type(error.name) is str and error.name.isidentifier():
         # Use existing frame metadata only. A missing transitive import is not evidence
         # that the requested package is absent.
-        origin = error.__traceback__
-        while origin and origin.tb_next:
-            origin = origin.tb_next
         if (origin and origin.tb_frame.f_code.co_filename == "<dial-kernel>"
                 and str(error) == f"No module named '{error.name}'"):
             return ("\n[dial] Import failed in this kernel. Check the import name and active "
                     "environment (sys.executable, sys.path); the distribution name may differ. "
                     "Probe top-level names with importlib.util.find_spec after importing importlib.util. "
                     "Earlier cell effects may persist.")
-    if not isinstance(error, NameError):
+    if (type(error) is not NameError or not origin or origin.tb_frame.f_globals is not namespace
+            or origin.tb_frame.f_code.co_filename != "<dial-kernel>"):
         return ""
-    match = re.search(r"name '([A-Za-z_][A-Za-z0-9_]*)' is not defined", str(error))
+    match = re.fullmatch(r"name '([A-Za-z_][A-Za-z0-9_]*)' is not defined", str(error))
+    if not match or getattr(error, "name", match.group(1)) != match.group(1):
+        return ""
     helpers = namespace.get("dial")
-    if not match or helpers is None or not hasattr(helpers, match.group(1)):
-        return ""
-    return "\n[dial] Portable helpers are methods of `dial`, not globals: use dial.%s(...)." % match.group(1)
+    if (type(helpers) is namespace.get("_Dial")
+            and callable(inspect.getattr_static(helpers, match.group(1), None))):
+        return "\n[dial] Portable helpers are methods of `dial`, not globals: use dial.%s(...)." % match.group(1)
+    result["diagnostic"] += " — Check spelling and definitions in this Python namespace; earlier effects may remain."
+    return ""
 
 
 _HARNESS_FILE = (lambda: None).__code__.co_filename
@@ -326,7 +334,8 @@ _HARNESS_FILE = (lambda: None).__code__.co_filename
 
 def user_traceback(error):
     """Formats a cell traceback without the driver's own frames or the asyncio frames that precede user code."""
-    pending = [traceback.TracebackException(type(error), error, error.__traceback__)]
+    root = traceback.TracebackException(type(error), error, error.__traceback__)
+    pending = [root]
     seen = set()
     while pending:
         item = pending.pop()
@@ -340,7 +349,7 @@ def user_traceback(error):
         )
         pending.extend(link for link in (item.__cause__, item.__context__) if link is not None)
         pending.extend(getattr(item, "exceptions", None) or [])
-    return "".join(item.format())
+    return root
 
 
 def execute(tree, mode):
@@ -380,8 +389,11 @@ while True:
                     namespace["_"] = value
                     result["value"] = repr(value)[:LIMIT]
     except BaseException as error:
-        result["error"] = user_traceback(error)[-LIMIT:]
-        hint = helper_hint(error)
+        trace = user_traceback(error)
+        result["error"] = "".join(trace.format())[-LIMIT:]
+        result["python_version"] = ".".join(map(str, sys.version_info[:3]))
+        result["diagnostic"] = f"{type(error).__name__}: {trace}"[:240].partition("\n")[0]
+        hint = helper_hint(error, result)
         if hint:
             result["error"] += hint
         if getattr(error, "result", None) is not None:

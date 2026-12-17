@@ -354,3 +354,29 @@ fn distant_lsh_hot_bucket_collisions_do_not_drop_true_semantic_match() {
     let found = store.nearest_with_threshold("m", &query, 3, 10).unwrap();
     assert_eq!(found.first().copied(), Some(needle.id));
 }
+
+#[test]
+fn simhash_batched_fetch_handles_multiple_chunks_and_exact_ranking() {
+    let query = [1.0f32, 0.2, -0.3, 0.8, 0.5, -0.4, 0.7, -0.1];
+    let mut store = store();
+    let needle = match store.retain("chunked needle", "test", 1).unwrap() {
+        Saved::Created(fact) => fact,
+        _ => unreachable!(),
+    };
+    let mut batch = vec![("chunked needle".to_owned(), query.to_vec())];
+    // Insert > 300 facts so `nearest_simhash` with exact_threshold=300 shortlists >= 300 candidates,
+    // spanning more than one 256-id SQL IN(...) fetch chunk.
+    for i in 0..320 {
+        let content = format!("chunked fact {i}");
+        store.retain(&content, "test", i + 2).unwrap();
+        let angle = (i as f32 + 1.0) * 0.01;
+        let v = vec![1.0 - angle, 0.2 + angle, -0.3, 0.8, 0.5, -0.4, 0.7, -0.1];
+        batch.push((content, v));
+    }
+    store.store_vectors("m", &batch).unwrap();
+
+    let found = store.nearest_with_threshold("m", &query, 5, 300).unwrap();
+    assert_eq!(found.len(), 5);
+    assert_eq!(found[0], needle.id);
+    assert_eq!(found, reference(&store, "m", &query, 5));
+}

@@ -13,7 +13,6 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -358,7 +357,7 @@ pub fn prompt_similarity_line(config: &Config, prompt: &str, path: &Path) -> Opt
             Arc::new(AtomicBool::new(false)),
         )?;
         if let Ok(index) = Index::open(&config.state_dir.join("image_embeddings.sqlite3")) {
-            let sha = format!("{:x}", Sha256::digest(&bytes));
+            let sha = dial_core::sha256_hex(&bytes);
             let _ = index.put(&sha, &embedding::model_key(config), &vectors[1]);
         }
         Ok(embedding::similarity(&vectors[0], &vectors[1]))
@@ -416,7 +415,7 @@ fn rank(
             ranked.skipped += 1;
             continue;
         };
-        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let sha = dial_core::sha256_hex(&bytes);
         if exclude == Some(sha.as_str()) {
             continue;
         }
@@ -505,7 +504,7 @@ fn read_image(ws: &Workspace, input: &str) -> Result<Image, String> {
     let bytes = std::fs::read(&path).map_err(|error| format!("{input}: {error}"))?;
     crate::llm::images::dimensions(&bytes)
         .map_err(|error| format!("{input} is not a readable image: {error}"))?;
-    let sha = format!("{:x}", Sha256::digest(&bytes));
+    let sha = dial_core::sha256_hex(&bytes);
     Ok(Image { path, sha, bytes })
 }
 

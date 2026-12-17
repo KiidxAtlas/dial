@@ -5,7 +5,7 @@
 use super::{MAX_CONTENT, bounded, text};
 use std::{
     collections::HashSet,
-    io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Component, Path},
 };
 
@@ -109,8 +109,7 @@ fn tar_compression(name: &str) -> &'static str {
     }
 }
 
-/// Wraps `source` in the named decoder. Every decoder is streaming except xz, whose pure-Rust
-/// decoder writes into memory; that output is capped at the same expansion limit.
+/// Stream into the caller's content or archive expansion limit.
 fn decoder<'a, R: Read + 'a>(compression: &str, source: R) -> Result<Box<dyn Read + 'a>, String> {
     Ok(match compression {
         "none" => Box::new(source),
@@ -120,7 +119,12 @@ fn decoder<'a, R: Read + 'a>(compression: &str, source: R) -> Result<Box<dyn Rea
             ruzstd::decoding::StreamingDecoder::new(source)
                 .map_err(|e| format!("invalid zstd stream: {e}"))?,
         ),
-        "xz" => Box::new(Cursor::new(xz(source)?)),
+        // Bound the decoder dictionary independently of the decoded byte count.
+        "xz" => Box::new(lzma_rust2::XzReader::new_mem_limit(
+            BufReader::new(source),
+            true,
+            (MAX_DECODED / 1024) as u32,
+        )),
         other => return Err(format!("unsupported compression {other:?}")),
     })
 }
@@ -147,38 +151,6 @@ pub(super) fn decompressed(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, S
     match sniff_compression(bytes) {
         "none" => Ok(std::borrow::Cow::Borrowed(bytes)),
         format => Ok(std::borrow::Cow::Owned(bounded(decoder(format, bytes)?)?)),
-    }
-}
-
-fn xz(source: impl Read) -> Result<Vec<u8>, String> {
-    let mut out = Capped::default();
-    let result = lzma_rs::xz_decompress(&mut BufReader::new(source), &mut out);
-    if out.exceeded {
-        return Err(EXPANSION_MESSAGE.into());
-    }
-    result.map_err(|e| format!("invalid xz stream: {e}"))?;
-    Ok(out.bytes)
-}
-
-/// In-memory sink that refuses to grow past the expansion limit.
-#[derive(Default)]
-struct Capped {
-    bytes: Vec<u8>,
-    exceeded: bool,
-}
-
-impl Write for Capped {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.bytes.len() as u64 + buf.len() as u64 > MAX_DECODED {
-            self.exceeded = true;
-            return Err(io::Error::other(EXPANSION_MESSAGE));
-        }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

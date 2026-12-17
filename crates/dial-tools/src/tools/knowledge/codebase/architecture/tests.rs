@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 #[test]
 fn json_object_strips_fences_and_prose() {
     assert_eq!(json_object("```json\n{\"a\":1}\n```"), "{\"a\":1}");
@@ -562,10 +563,10 @@ fn behavior_check_provenance_does_not_load_dependency_outlines() {
     let before = recorded();
     assert_eq!(
         before["source_fingerprint"],
-        format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&full.files).unwrap())
-        )
+        Sha256::digest(serde_json::to_vec(&full.files).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
     );
     assert_eq!(before["complete"], true);
     fs::write(project.path().join("routing.rs"), "pub fn changed() {}\n").unwrap();

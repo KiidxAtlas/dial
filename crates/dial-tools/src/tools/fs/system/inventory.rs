@@ -309,7 +309,7 @@ fn memory(deadline: Instant) -> (Option<u64>, Option<u64>) {
 }
 
 #[cfg(unix)]
-fn disk_free(path: &Path) -> Option<u64> {
+pub(crate) fn disk_free(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `statvfs` reads a NUL-terminated path and fills the zero-initialized struct.
@@ -319,12 +319,34 @@ fn disk_free(path: &Path) -> Option<u64> {
             return None;
         }
         #[allow(clippy::unnecessary_cast)]
-        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+        (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)
     }
 }
 
-#[cfg(not(unix))]
-fn disk_free(_: &Path) -> Option<u64> {
+#[cfg(windows)]
+pub(crate) fn disk_free(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut path: Vec<_> = path.as_os_str().encode_wide().collect();
+    if path.contains(&0) {
+        return None;
+    }
+    path.push(0);
+    let mut available = 0;
+    // SAFETY: the directory is NUL-terminated; only the caller-available output is requested.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn disk_free(_: &Path) -> Option<u64> {
     None
 }
 

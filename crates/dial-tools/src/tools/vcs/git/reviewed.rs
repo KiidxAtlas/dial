@@ -177,13 +177,26 @@ impl IndexVersion {
     /// Acquire Git's own exclusive lock before validation, not an application-local mutex.
     /// Never hold this lock while waiting for interactive input or model generation.
     pub fn lock(&self, cancel: &AtomicBool) -> Result<LockedIndex<'_>, String> {
-        check_checkout(&self.root)?;
+        // Only retry exclusive creation, never replay the mutation. The snapshot is
+        // still revalidated under the acquired lock below.
         let path = self.root.join(".git/index.lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| format!("Could not acquire Git index.lock: {error}"))?;
+        let mut delays = [10, 20, 40, 80, 100].into_iter();
+        let file = loop {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Git index lock acquisition cancelled".into());
+            }
+            check_checkout(&self.root)?;
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => break file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let Some(ms) = delays.next() else {
+                        return Err("Git index.lock is busy; check other writers and refresh the staged diff before retrying; do not delete the lock.".into());
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                Err(error) => return Err(format!("Could not acquire Git index.lock: {error}")),
+            }
+        };
         let locked = LockedIndex {
             version: self,
             path,

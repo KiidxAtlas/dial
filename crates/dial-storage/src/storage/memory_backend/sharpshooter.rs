@@ -9,7 +9,6 @@ use crate::platform::fs as platform_fs;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 const FILES: [&str; 3] = ["architecture.md", "product.md", "style.md"];
 /// Envelopes one background pass extracts; `/memory enqueue` drains up to `ENQUEUE_EXTRACT_MAX`.
@@ -32,10 +31,7 @@ struct Sharpshooter {
     db: Connection,
 }
 pub fn open(layout: &Layout, config: &SharpshooterConfig) -> Result<Box<dyn Driver>> {
-    let key = format!(
-        "{:x}",
-        Sha256::digest(layout.project_root.as_os_str().as_encoded_bytes())
-    );
+    let key = dial_core::sha256_hex(layout.project_root.as_os_str().as_encoded_bytes());
     let directory = PrivateDirectory::open(layout, "sharpshooter")?.child(&key)?;
     let db = directory.database("decisions.sqlite3")?;
     crate::storage::sqlite::migrate(&db, &["CREATE TABLE IF NOT EXISTS envelopes(id TEXT PRIMARY KEY,session TEXT NOT NULL,branch TEXT NOT NULL,revision TEXT NOT NULL,prompt TEXT NOT NULL,previous_human TEXT,assistant_context TEXT,created INTEGER NOT NULL,processed INTEGER NOT NULL DEFAULT 0,lease TEXT,lease_until INTEGER NOT NULL DEFAULT 0);
@@ -427,15 +423,12 @@ impl Driver for Sharpshooter {
                 .iter()
                 .rfind(|message| message["role"] == "assistant")
                 .map(|message| context(&visible_text(message), 800));
-            let id = format!(
-                "{:x}",
-                Sha256::digest(
-                    format!(
-                        "{}:{}:{ordinal}:{prompt}",
-                        op.authority.session_id, op.authority.branch_id
-                    )
-                    .as_bytes()
+            let id = dial_core::sha256_hex(
+                format!(
+                    "{}:{}:{ordinal}:{prompt}",
+                    op.authority.session_id, op.authority.branch_id
                 )
+                .as_bytes(),
             );
             op.check()?;
             self.db.execute("INSERT OR IGNORE INTO envelopes(id,session,branch,revision,prompt,previous_human,assistant_context,created)VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,op.authority.session_id,op.authority.branch_id,op.authority.revision,prompt,previous,assistant,now()])?;

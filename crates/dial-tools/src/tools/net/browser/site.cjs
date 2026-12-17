@@ -95,9 +95,17 @@ async function applyTabEmulation(tab, emulation) {
     await tab.cdp.send('Emulation.setLocaleOverride', { locale: emulation.locale });
     applied.push('locale');
   }
-  if (emulation.color_scheme !== undefined) {
-    await page.emulateMedia({ colorScheme: emulation.color_scheme });
-    applied.push('color_scheme');
+  if (emulation.color_scheme !== undefined || emulation.reduced_motion !== undefined) {
+    const media = {};
+    if (emulation.color_scheme !== undefined) {
+      media.colorScheme = emulation.color_scheme;
+      applied.push('color_scheme');
+    }
+    if (emulation.reduced_motion !== undefined) {
+      media.reducedMotion = emulation.reduced_motion;
+      applied.push('reduced_motion');
+    }
+    await page.emulateMedia(media);
   }
   return applied;
 }

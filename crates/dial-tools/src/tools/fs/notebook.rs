@@ -6,7 +6,6 @@ use crate::tools::{
     present,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -59,7 +58,7 @@ fn identity(file: &File) -> Result<crate::platform::FileIdentity, String> {
     crate::platform::fs::identity(file).map_err(|e| e.to_string())
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    dial_core::sha256_hex(bytes)
 }
 fn string<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     match a.get(k) {

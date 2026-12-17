@@ -36,7 +36,6 @@ mod transcript;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
@@ -214,6 +213,8 @@ pub struct Session {
     recovery: Vec<JournalDiagnostic>,
     /// Only freshly admitted runs may settle or survive an in-turn branch transition.
     live_run: Option<String>,
+    /// Resume placeholder, unlike a permanently in-memory session.
+    deferred: bool,
     /// Do not project an applied terminal append whose durability could not be confirmed.
     uncertain_run_sync: bool,
     /// A damaged or unsupported journal may have lost a claim; taking diagnostics does not clear it.

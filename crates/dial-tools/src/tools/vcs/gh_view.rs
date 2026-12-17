@@ -128,13 +128,6 @@ fn format_repo_view(data: &Value, repo: Option<&str>, branch: Option<&str>) -> S
     lines.join("\n").trim().to_owned()
 }
 
-/// Skips absent and empty values; booleans and numbers are rendered.
-fn push_line(lines: &mut Vec<String>, label: &str, value: Option<String>) {
-    if let Some(value) = value.filter(|value| !value.is_empty()) {
-        lines.push(format!("{label}: {value}"));
-    }
-}
-
 /// Scalar JSON value rendered as text; `null`, arrays, and objects are absent.
 fn scalar(value: &Value) -> Option<String> {
     match value {
@@ -284,16 +277,6 @@ fn normalize_optional(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
-}
-
-/// Normalizes text: unify line endings, expand tabs, trim.
-fn normalize_text(value: &str) -> String {
-    value
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\t', "    ")
-        .trim()
-        .to_owned()
 }
 
 #[cfg(test)]
