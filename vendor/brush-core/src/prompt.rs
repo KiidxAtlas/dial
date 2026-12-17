@@ -49,11 +49,12 @@ pub(crate) async fn expand_prompt(
     Ok(formatted_prompt)
 }
 
-#[cached::proc_macro::cached(size = 64, result = true)]
 fn parse_prompt(
     spec: String,
 ) -> Result<Vec<brush_parser::prompt::PromptPiece>, brush_parser::WordParseError> {
-    brush_parser::prompt::parse(spec.as_str())
+    use brush_parser::parse_cache::{ParseCache, get_or_parse};
+    static CACHE: ParseCache<String, Vec<brush_parser::prompt::PromptPiece>> = ParseCache::new();
+    get_or_parse(&CACHE, spec, |spec| brush_parser::prompt::parse(spec))
 }
 
 fn format_prompt_piece(

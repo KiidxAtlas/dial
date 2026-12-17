@@ -4,11 +4,11 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use crate::error;
-use cached::Cached;
+use lru::LruCache;
 
 thread_local! {
-    static REGEX_CACHE: RefCell<cached::SizedCache<(String, bool, bool), fancy_regex::Regex>> =
-        RefCell::new(cached::SizedCache::with_size(64));
+    static REGEX_CACHE: RefCell<LruCache<(String, bool, bool), fancy_regex::Regex>> =
+        RefCell::new(LruCache::new(brush_parser::parse_cache::CAPACITY));
 }
 
 /// Represents a piece of a regular expression.
@@ -103,7 +103,7 @@ pub(crate) fn compile_regex(
     // Move regex_str into the key to avoid cloning on cache-hit path.
     let key = (regex_str, case_insensitive, multiline);
 
-    let cached_regex = REGEX_CACHE.with(|cache| cache.borrow_mut().cache_get(&key).cloned());
+    let cached_regex = REGEX_CACHE.with(|cache| cache.borrow_mut().get(&key).cloned());
     if let Some(re) = cached_regex {
         return Ok(re);
     }
@@ -129,11 +129,11 @@ pub(crate) fn compile_regex(
         Err(e) => return Err(error::ErrorKind::InvalidRegexError(e, regex_str.to_string()).into()),
     };
 
-    // Release borrow on key.0 before moving key into cache_set.
+    // Release borrow on key.0 before moving key into the cache.
     drop(regex_str);
 
     REGEX_CACHE.with(|cache| {
-        cache.borrow_mut().cache_set(key, re.clone());
+        cache.borrow_mut().put(key, re.clone());
     });
 
     Ok(re)

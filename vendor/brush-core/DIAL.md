@@ -45,3 +45,7 @@ Local changes (drop this copy once upstream ships equivalent behaviour):
   `NAME: CMD: command not found` (`NAME` is `$0`, `bash` for Dial's shells), instead of
   `error: command not found: CMD`. Tools that recognise Bash's diagnostic (Dial's verification
   classifier, missing-command hints) then treat both shells alike.
+- `src/prompt.rs` and `src/shell/parsing.rs` use the matching `brush-parser` patch's
+  success-only parse cache instead of `cached` macros. `Cargo.toml` restores the sibling
+  path from `Cargo.toml.orig`. `src/regex.rs` uses `lru` directly and keeps its separate
+  64-entry cache per thread. See `../brush-parser/DIAL.md` for removal requirements.
