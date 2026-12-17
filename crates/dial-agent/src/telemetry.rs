@@ -9,7 +9,7 @@
 mod error_class;
 mod facts;
 use crate::config::telemetry::TelemetryConfig;
-pub use error_class::error_class;
+pub use error_class::{ToolErrorClass, error_class};
 pub use facts::ExecutionFacts;
 
 use crate::config::types::Config;

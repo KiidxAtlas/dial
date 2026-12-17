@@ -1637,7 +1637,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                     "format": {"type":"string","enum":["text","base64"],"description":"Lossless local data, at most 1 MiB, in data.content; text output is a receipt. No selectors."},
                     "retain": {"type":"boolean","description":"With format: preserve exact source bytes as an artifact before recovery operations."},
                     "fetch": {"type":"boolean","description":"For a single http(s) path: use configured page/markdown discovery and reader fallback (former web_fetch); no selectors/formats."},
-                    "raw": {"type":"boolean","description":"With fetch: return decoded body without HTML/JSON conversion."},
+                    "raw": {"type":"boolean","description":"Web fetch only: unconverted body. Local text: `:raw`."},
                     "max_chars": {"type":"integer","minimum":1,"maximum":100000,"description":"With fetch: character cap (default 20000)."},
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
                     "fresh": {"type":"boolean","description":"Resend rows already visible."},
@@ -1824,9 +1824,16 @@ fn read_streaming(
         if args.get("raw").is_some_and(|v| !v.is_null())
             || args.get("max_chars").is_some_and(|v| !v.is_null())
         {
-            return ToolOutput::err(
-                "raw and max_chars require fetch=true; ordinary reads use :raw and limit",
+            // Never append a selector here: a literal filename ending in `:raw` can
+            // resolve to a different file than the one authorized by the controller.
+            let mut output = ToolOutput::err(
+                "raw and max_chars are web fetch options only. Omit both for ordinary reads. \
+                 For local files, use the plain path to auto-detect the format, `path:bytes=0+512` \
+                 for hex, or format=base64 with a literal path for exact bytes in data.content \
+                 (1 MiB max). For text only, use `path:raw` for unnumbered lines and limit for line count.",
             );
+            output.data = Some(json!({"error_kind":"read_fetch_required"}));
+            return output;
         }
         if args.get("format").is_some_and(|v| !v.is_null()) {
             return fs::data_io::read(ws, args).unwrap_or_else(ToolOutput::err);

@@ -287,6 +287,10 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             assert_eq!(policy.matches(grounding).count(), 1, "{policy}");
             assert!(policy.contains("sample only as needed"), "{policy}");
             assert!(policy.contains("Identify fields from real records"));
+            let source_check = policy
+                .find("recompute a saved value from the source field")
+                .unwrap();
+            assert!(policy.find("Identify fields from real records").unwrap() < source_check);
             assert_eq!(
                 policy.matches("independently derived expectations").count(),
                 1

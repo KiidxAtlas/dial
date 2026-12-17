@@ -32,6 +32,7 @@ fn record(ordinal: u64, tool: &str, digest: &str) -> ToolCallRecord {
         executed: true,
         cache: "miss".into(),
         error_sha256: None,
+        error_class: None,
     }
 }
 

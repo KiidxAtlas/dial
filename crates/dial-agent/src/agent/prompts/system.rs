@@ -38,7 +38,7 @@ pub(crate) const TOOL_POLICY_PREFIX: &str = "
 pub(crate) const ASK_AMBIGUITY_RULE: &str = "
 - Ask one question only when investigation leaves an ambiguity that materially changes correctness, scope or authorization.";
 pub(crate) const TOOL_POLICY_SUFFIX: &str = "
-- Read before editing; use `edit` for local changes. Sample unknown inputs first. When practical, compute, write and validate in one run.";
+- Read before editing; use `edit` for local changes. When practical, compute, write and validate in one run.";
 pub(crate) const LEAN_BATCHING: &str = "
 - Batch independent probes: send all calls with known arguments in one response. Wait for results that decide the next call; `&&`-chain dependent commands. Finish last.";
 pub(crate) const LEAN_ONE_CALL: &str = "
@@ -49,7 +49,7 @@ pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 - The call limit outranks batching advice and counts bookkeeping calls.";
 
 pub(in crate::agent) const FOCUSED_WORK: &str = "- Answer directly when evidence suffices. Ground project claims in current evidence; label inference. Compare material differences.
-- Understand requirements and input structure first. Ground key contracts and state; sample only as needed. Identify fields from real records, not incidental text.
+- Understand requirements and input structure. Ground key contracts and state; sample only as needed. Identify fields from real records, not incidental text.
 - Choose the best solution for the constraints: balance correctness, robustness, maintainability, performance and scope. Cut wasted work, not quality.
 - Do the requested work and check the result. If asked only for a plan, stop at the plan.";
 pub(crate) const LEAN_WAITING: &str = "
@@ -66,10 +66,10 @@ pub(crate) const TODO_RULE: &str = "
 - For long work, track execution steps with `plan`; pair updates with real calls when batching is allowed.";
 pub(crate) const CHANGE_RULES: &str = "
 - Update owners, callers, contracts and docs together.
-- For substantial edits, check changes and invariants; disclose gaps.
-- Test settled changes, not after each edit: narrowest useful check first. Reuse unchanged passes. Broaden for affected interfaces, risks or gates.";
+- Check substantial edits and invariants; disclose gaps.
+- Test settled changes, not after each edit: narrowest useful check first. Reuse passes on unchanged inputs. Broaden for risks or gates.";
 pub(crate) const TESTING_DECISIONS: &str = "
-- Check saved results against independently derived expectations, not just structure. Match exact literals and alternatives. Where plausible rules disagree, vary one condition of a valid case for a near miss. Exclude temporary outputs.
+- Check independently derived expectations, not just structure: recompute a saved value from the source field. Match literals and alternatives exactly. Where plausible rules disagree, vary one condition of a valid case for a near miss. Exclude temporary outputs.
 - Use the intended runtime. Mocks and fallbacks don't prove live behavior.";
 pub(crate) const ARTIFACT_CHECK_RULE: &str =
     "add acceptance {name, command} to the `write`; it runs once the write succeeds";

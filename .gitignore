@@ -54,6 +54,9 @@ node_modules/
 benchmarks/
 !/examples/benchmarks/
 /examples/benchmarks/**
+!/examples/benchmarks/bench_suite.py
+!/examples/benchmarks/bench_targets.py
+!/examples/benchmarks/test_bench_suite.py
 !/examples/benchmarks/cross-agent-codegraff.toml
 !/examples/benchmarks/engine-tools.toml
 !/examples/benchmarks/engine-tools-fixture/

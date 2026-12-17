@@ -41,6 +41,22 @@ fn only_errored_calls_get_a_class() {
 }
 
 #[test]
+fn error_class_uses_only_known_tool_kind_pairs() {
+    for (tool, kind, expected) in [
+        ("read", "read_fetch_required", "read_fetch_required"),
+        ("bash", "sqlite_wal_guard", "sqlite_wal_guard"),
+        ("read", "sqlite_wal_guard", "tool_error"),
+        ("bash", "unexpected-secret", "tool_error"),
+    ] {
+        let output = failed(Some(json!({"error_kind":kind})));
+        assert_eq!(
+            error_class(tool, ToolStatus::Error, &output),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn edits_are_classed_by_their_typed_outcome() {
     let class = |data| error_class("edit", ToolStatus::Error, &failed(data));
     assert_eq!(

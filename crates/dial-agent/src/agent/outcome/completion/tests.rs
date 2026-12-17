@@ -589,6 +589,9 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
                 "current_instruction": "Count each severity in ./logs and write summary.csv."
             }))
             .unwrap();
+        agent.modes.launch.unattended = true;
+        agent.capture_requested_inputs();
+        agent.modes.launch.unattended = false;
         agent.step_checks.uncheckpointed_shell_commands = 2;
         let revision = agent.step_checks.revision();
         agent.step_checks.shell_check_passed = Some(revision);

@@ -2592,6 +2592,33 @@ fn failure_evidence_missing_program_is_advisory_and_scoped() {
 }
 
 #[test]
+fn failure_evidence_script_variants_get_one_pivot_without_blocking_corrections() {
+    let mut edits = Edits::new();
+    let setup = (0..48)
+        .map(|i| format!("field_{i} = decode(data, {i})\n"))
+        .collect::<String>();
+    for (source, index, code, pivot) in [
+        ("records", 0, 1, false),
+        ("other", 1, 1, false),
+        ("records", 2, 2, false),
+        ("records", 3, 1, true),
+        ("records", 4, 1, false),
+    ] {
+        let command = format!(
+            "python3 - <<'PY'\nfrom {source} import data, decode\n{setup}print(field_{index})\nPY"
+        );
+        let call = edits.call("bash", serde_json::json!({"command": command}));
+        assert!(!barred(&mut edits, &call));
+        let (text, _) = edits.settle(&call, vec![], process_error("decode failed", code));
+        assert!(text.starts_with("decode failed"));
+        assert_eq!(text.contains("Similar scripts failed"), pivot, "{text}");
+        if pivot {
+            assert!(!text.contains(crate::agent::prompts::recovery::REPEATED_DIAGNOSTIC));
+        }
+    }
+}
+
+#[test]
 fn failure_evidence_wal_preflight_expires_after_repair_without_git() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::new(dir.path()).unwrap();

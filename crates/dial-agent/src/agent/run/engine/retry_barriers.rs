@@ -67,10 +67,15 @@ impl RetryBarriers {
         self.entries.is_empty()
     }
 
-    pub(super) fn saw_obstacle(&self, key: &[u8; 32], tree: Option<&str>) -> bool {
-        self.entries.values().any(|entry| {
-            entry.obstacle.as_ref() == Some(key) && entry.shell_tree.as_deref() == tree
-        })
+    /// Distinguish first failure, first repeat (pivot once), and later repeats.
+    pub(super) fn prior_obstacles(&self, key: &[u8; 32], tree: Option<&str>) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| {
+                entry.obstacle.as_ref() == Some(key) && entry.shell_tree.as_deref() == tree
+            })
+            .take(2)
+            .count()
     }
 
     /// Record or update a failed normalized call and its release dependencies.

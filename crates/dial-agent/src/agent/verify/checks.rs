@@ -2871,10 +2871,26 @@ impl<'a> Agent<'a> {
         (!unrun.is_empty()).then(|| reference_tool_reason(&unrun))
     }
 
-    /// Once per turn in an unattended run with effects, when the request names an existing input
-    /// (a directory or data file this turn's edits did not touch) that neither a passing shell
-    /// check on the delivered state nor a direct file read covered: such a run can only restate
-    /// its own unverified assumptions about that input.
+    /// Resolve before tools can create the requested deliverables, including via opaque shell
+    /// commands. Pin the sample path too: an output can appear inside an input directory.
+    pub(in crate::agent) fn capture_requested_inputs(&mut self) {
+        if !self.modes.launch.unattended || self.hermetic || self.plan_mode {
+            return;
+        }
+        let control = self.session.control_state();
+        let instruction = control["current_instruction"].as_str().unwrap_or_default();
+        self.step_checks.requested_inputs =
+            super::targets::requested_inputs(&self.workspace, instruction, &[])
+                .into_iter()
+                .map(|input| {
+                    let sample = self.allowed_input_sample(&input);
+                    (input.path, sample)
+                })
+                .collect();
+    }
+
+    /// Once per unattended turn with effects, ask for inspection of pre-existing inputs.
+    /// Without a check, even a file edited in place may still need inspection.
     pub(in crate::agent) fn unread_input_gap(&self) -> Option<String> {
         if !self.modes.launch.unattended
             || self.hermetic
@@ -2916,9 +2932,11 @@ impl<'a> Agent<'a> {
             .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
             .unwrap_or_default();
         let no_checks = checks.is_empty();
+        let excluded = if no_checks { &[][..] } else { &changed[..] };
         let unread: Vec<_> =
-            super::targets::requested_inputs(&self.workspace, instruction, &changed)
+            super::targets::requested_inputs(&self.workspace, instruction, excluded)
                 .into_iter()
+                .filter(|input| self.step_checks.requested_inputs.contains_key(&input.path))
                 .filter(|input| {
                     if no_checks {
                         !input.visited_in(&self.step_checks.visited_paths)
@@ -2930,7 +2948,7 @@ impl<'a> Agent<'a> {
                 })
                 .collect();
         let first = unread.first()?;
-        let sample = self.input_layout(first);
+        let sample = self.input_layout(first, &changed);
         let names: Vec<_> = unread.into_iter().map(|input| input.requested).collect();
         let mut reason = if no_checks {
             unread_input_without_check_reason(&names)
@@ -2944,7 +2962,10 @@ impl<'a> Agent<'a> {
         Some(reason)
     }
 
-    fn input_layout(&self, input: &super::targets::Target) -> Option<String> {
+    fn allowed_input_sample(
+        &self,
+        input: &super::targets::Target,
+    ) -> Option<(PathBuf, std::time::SystemTime, u64)> {
         use crate::agent::safety::approval;
         let root = self.workspace.root();
         let allowed = |path: &std::path::Path| {
@@ -2964,7 +2985,23 @@ impl<'a> Agent<'a> {
         if !allowed(&path) {
             return None;
         }
-        let text = self.workspace.verification_prefix(&path)?;
+        // Opaque commands can replace a record without leaving a checkpoint.
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        Some((path, metadata.modified().ok()?, metadata.len()))
+    }
+
+    fn input_layout(&self, input: &super::targets::Target, changed: &[String]) -> Option<String> {
+        let sample = self
+            .step_checks
+            .requested_inputs
+            .get(&input.path)?
+            .as_ref()?;
+        if changed.contains(&self.workspace.rel(&sample.0))
+            || self.allowed_input_sample(input)? != *sample
+        {
+            return None;
+        }
+        let text = self.workspace.verification_prefix(&sample.0)?;
         // Completion reasons also reach UI notices. Never echo arbitrary words or control codes.
         static FIELD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r#"[^ ,.:;|/\[\](){}"=\t-]+"#).expect("valid field pattern")

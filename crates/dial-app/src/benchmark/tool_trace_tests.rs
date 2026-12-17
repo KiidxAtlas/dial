@@ -45,6 +45,7 @@ fn trace_round_trips_with_per_tool_counts() {
             executed: true,
             cache: "none".into(),
             error_sha256: None,
+            error_class: None,
         }]),
         calls_omitted: 2,
         recovery: Some(Default::default()),
@@ -134,12 +135,18 @@ fn per_call_records_parse_only_when_the_whole_list_is_well_formed() {
     assert_eq!(parsed.calls.as_ref().map(Vec::len), Some(1));
     assert_eq!(parsed.calls_omitted, 4);
     assert_eq!(parsed.calls.unwrap()[0].error_sha256.as_deref(), Some("e"));
+    let mut typed = record.clone();
+    typed["error_class"] = json!("read_fetch_required");
+    let parsed = ToolTrace::from_snapshot(&with_calls(json!([typed.clone()])), true).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap()["calls"][0], typed);
+    typed["error_class"] = json!("unexpected-secret");
 
     let legacy = json!({"successful_requests": 1, "offered": {}, "invoked": {}});
     let legacy = ToolTrace::from_snapshot(&legacy, true).unwrap();
     assert_eq!((legacy.calls, legacy.calls_omitted), (None, 0));
 
     let malformed = [
+        with_calls(json!([typed])),
         with_calls(json!("not a list")),
         with_calls(json!([{"ordinal": 1}])),
         with_calls(json!([record.clone(), {"ordinal": "2"}])),

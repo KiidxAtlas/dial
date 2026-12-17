@@ -316,6 +316,9 @@ pub struct ToolCallRecord {
     pub cache: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_sha256: Option<String>,
+    /// Closed diagnostic vocabulary; older children report only the digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<dial_agent::telemetry::ToolErrorClass>,
 }
 
 impl ToolTrace {

@@ -204,7 +204,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         rules.push_str(TODO_RULE);
     }
     rules.push_str(if compact {
-        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first. Broaden for affected interfaces, risks or gates."
+        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first. Broaden for risks or gates."
     } else {
         CHANGE_RULES
     });

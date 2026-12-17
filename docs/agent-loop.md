@@ -623,8 +623,8 @@ truth (`primer3's oligotm tool should be considered the ground truth`) and no pa
 that tool, completion is deferred once: the model is asked to run the tool itself on its final
 result with the request's options, in a check:true that fails outside the request's limits, since
 a value computed another way can differ from the tool's.
-In an unattended run with effects, when the request names an existing input (a directory, or a
-data file such as `.csv`, `.json`, `.log` or `.txt`, that this turn's edits did not touch) and no
+In an unattended run with effects, when the request names an existing input (a directory or a
+data file such as `.csv`, `.json`, `.log` or `.txt`) and no
 passing `check:true` command on the delivered state mentions it, completion is deferred once: the
 model is asked to open a few raw records, say which field or position carries each requested
 value, recompute at least one delivered value from the input by reading only that field, and
@@ -636,6 +636,10 @@ of the named input (or a file under it) also avoids the reminder. Effects alone 
 this reminder. When possible it shows the layout of up to three lines from one workspace data
 file, masking words and numbers. This preview is not verification evidence. It reads at most
 4 KiB and looks at most 32 entries into a named directory, without descending into subdirectories.
+New deliverables are not source inputs. A transformation can still refer to an existing input
+in place; its replacement is not a sample of the original. The preview never reads outside the
+workspace. For transformations the built-in guidance asks for field identification before
+computation and an independent recomputation of a saved value, not just a format check.
 In an unattended run, when a `bash` command wrote to a service or repository through its client
 (`git push`, `curl`/`wget` sending data or a write method, or a database client running
 `INSERT`, `UPDATE`, `DELETE` or `DROP TABLE`, or `redis-cli` running a write such as `SET`), completion is
