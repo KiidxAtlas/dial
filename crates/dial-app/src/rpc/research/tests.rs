@@ -67,7 +67,11 @@ fn inspection_does_not_initialize_learning_and_cancelled_admission_does_not_writ
     assert!(!config.state_dir.exists());
     let error = action(
         &config,
-        &json!({"action":"evaluate","candidate":1,"confirm":true}),
+        request(
+            &config,
+            &json!({"action":"evaluate","candidate":1,"confirm":true}),
+        )
+        .unwrap(),
         Arc::new(AtomicBool::new(true)),
         &mut |_| panic!("cancelled work ran"),
     )
@@ -91,7 +95,11 @@ fn steering_admission_keeps_owner_gate_and_never_trusts_client_verdict() {
     assert!(
         action(
             &config,
-            &json!({"action":"promote_steering","name":"candidate","confirm":true}),
+            request(
+                &config,
+                &json!({"action":"promote_steering","name":"candidate","confirm":true})
+            )
+            .unwrap(),
             Arc::new(AtomicBool::new(false)),
             &mut |_| {}
         )
@@ -157,7 +165,11 @@ fn cancelled_held_out_evaluation_leaves_candidate_pending_and_active_unchanged()
     let cancel = Arc::new(AtomicBool::new(false));
     let error = action(
         &config,
-        &json!({"action":"evaluate","candidate":candidate.id,"confirm":true}),
+        request(
+            &config,
+            &json!({"action":"evaluate","candidate":candidate.id,"confirm":true}),
+        )
+        .unwrap(),
         cancel.clone(),
         &mut |_| cancel.store(true, Ordering::SeqCst),
     )

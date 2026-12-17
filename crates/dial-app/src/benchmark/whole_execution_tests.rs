@@ -26,6 +26,7 @@ fn worker(running: u64, tool_starts: Option<u64>, elapsed_ms: Option<u64>) -> Wo
         tool_starts,
         model_steps: Some(4),
         elapsed_ms,
+        collaboration: None,
     }
 }
 
@@ -197,6 +198,7 @@ fn zero_workers_is_a_known_zero_only_when_the_snapshot_exists() {
             tool_starts: Some(0),
             model_steps: Some(0),
             elapsed_ms: Some(0),
+            collaboration: None,
         }),
         runtime_usage: Some(ledger(3, 0)),
         ..Default::default()
@@ -223,6 +225,7 @@ fn worker_totals_require_the_ledger_to_agree_with_the_snapshot() {
         tool_starts,
         model_steps: Some(if workers == 0 { 0 } else { 3 }),
         elapsed_ms: Some(0),
+        collaboration: None,
     };
     let cases = [
         (

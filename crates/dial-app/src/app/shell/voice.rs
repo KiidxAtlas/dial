@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 impl Shell {
-    /// Start listening or finish the current recording. A tap starts silence-ended capture by
+    /// Start listening or finish the current recording. A tap starts semantic capture by
     /// default; hold-to-talk is an explicit setting, not an assumption about the user's gesture.
     pub(in crate::app) fn voice_press(&mut self, app: &App) {
         // Once stopped, keep the worker until it delivers its transcript; another press must not

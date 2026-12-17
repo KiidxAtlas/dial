@@ -35,6 +35,7 @@ mod images;
 mod integrations;
 mod jobs;
 mod knowledge;
+mod live_screen_change;
 mod live_snapshot;
 mod maintenance;
 mod models;
@@ -171,6 +172,24 @@ fn task_status_id(params: &Value) -> Result<Option<&str>> {
     }
 }
 
+fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
+    coded(ErrorCode::InvalidParams, error)
+}
+
+/// Decode directly from the frame. Methods with redacted errors keep their own mapping.
+fn decode_params<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T> {
+    T::deserialize(params).map_err(invalid)
+}
+
+/// Only for methods where omitted or null params mean an empty object.
+fn decode_params_or_empty<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T> {
+    if params.is_null() {
+        decode_params(&json!({}))
+    } else {
+        decode_params(params)
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TranscriptPage {
@@ -247,6 +266,14 @@ fn task_activity_params(params: &Value) -> Result<()> {
     }
 }
 
+fn task_board_params(params: &Value) -> Result<()> {
+    if params.is_null() {
+        Ok(())
+    } else {
+        check_keys(params, &[], "task_board")
+    }
+}
+
 fn task_activity_reply(workers: Value, tasks: &crate::agent::LiveTaskControl) -> Value {
     json!({"workers":workers,"activity":tasks.activity()})
 }
@@ -284,6 +311,8 @@ fn live_task_status(
             let result = tasks.transcript_page(&p.id, p.node.as_deref(), p.offset);
             with_archived_transcript(result, archive, &p, &tasks)
         })
+    } else if method == "task_board" {
+        task_board_params(params).map(|()| tasks.board())
     } else if method == "task_activity" {
         task_activity_params(params).and_then(|()| {
             let workers = with_worker_archive(
@@ -664,10 +693,14 @@ impl Admin {
                 drop(config);
                 if inventory {
                     cfg = self.saved_config()?;
-                } else if (purpose.is_none() || purpose == Some(models::Purpose::Decision))
-                    && provider.is_none_or(|p| p == "mlx")
-                {
-                    cfg.local_model_engines = self.saved_config()?.local_model_engines;
+                } else if purpose.is_none() || purpose == Some(models::Purpose::Decision) {
+                    let saved = self.saved_config()?;
+                    if purpose.is_none() {
+                        cfg.model_favorites = saved.model_favorites;
+                    }
+                    if provider.is_none_or(|p| p == "mlx") {
+                        cfg.local_model_engines = saved.local_model_engines;
+                    }
                 }
                 let (checked, discovered) = if let Some(ticket) = ticket {
                     let (checked, rows) = models::refresh_and_check(
@@ -980,6 +1013,8 @@ struct LiveState {
     /// Our own playback, the session microphone's echo reference.
     playback: Arc<crate::voice::live::Playback>,
     utterance_seq: u64,
+    /// Ordinary speech awaiting a final transcript, including recognition in flight.
+    hearing: std::collections::HashSet<u64>,
     /// Heard speech in order, sent one turn at a time.
     utterances: std::collections::VecDeque<voice_stream::Utterance>,
     listen_params: Value,
@@ -995,6 +1030,29 @@ struct LiveState {
 struct LiveImage {
     id: String,
     path: String,
+    #[serde(default, deserialize_with = "live_image_utterance")]
+    utterance_id: Option<u64>,
+}
+
+// Missing means a regular draft image. Reject explicit null rather than broadening its scope.
+fn live_image_utterance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let id: std::num::NonZeroU64 = serde::Deserialize::deserialize(deserializer)?;
+    Ok(Some(id.get()))
+}
+
+const MAX_LIVE_IMAGES: usize = 10;
+
+impl LiveState {
+    fn images_for_utterance(&self, utterance_id: Option<u64>) -> Vec<LiveImage> {
+        self.pending_images
+            .iter()
+            .filter(|image| image.utterance_id.is_none() || image.utterance_id == utterance_id)
+            .take(MAX_LIVE_IMAGES)
+            .cloned()
+            .collect()
+    }
 }
 
 fn stage_live_images(state: &mut LiveState, params: &Value) -> Result<Value> {
@@ -1006,7 +1064,7 @@ fn stage_live_images(state: &mut LiveState, params: &Value) -> Result<Value> {
             )
         })?;
     let mut ids = std::collections::HashSet::new();
-    if images.len() > 10
+    if images.len() > MAX_LIVE_IMAGES
         || images.iter().any(|image| {
             image.id.is_empty()
                 || image.id.len() > 128
@@ -1019,11 +1077,48 @@ fn stage_live_images(state: &mut LiveState, params: &Value) -> Result<Value> {
             "expected at most 10 voice images with unique ids and nonempty paths",
         ));
     }
-    state.pending_images = images
-        .into_iter()
-        .filter(|image| !state.accepted_image_ids.contains(&image.id))
-        .collect();
-    Ok(json!({"staged":state.pending_images.len()}))
+    // A camera update must not replace a manual draft or another queued utterance.
+    let mut scopes: std::collections::HashSet<_> =
+        images.iter().map(|image| image.utterance_id).collect();
+    if images.is_empty() {
+        scopes.insert(None);
+    }
+    if state
+        .pending_images
+        .iter()
+        .any(|image| !scopes.contains(&image.utterance_id) && ids.contains(&image.id))
+    {
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            "voice image id already staged",
+        ));
+    }
+    state
+        .pending_images
+        .retain(|image| !scopes.contains(&image.utterance_id));
+    state.pending_images.extend(
+        images
+            .into_iter()
+            .filter(|image| !state.accepted_image_ids.contains(&image.id)),
+    );
+    // Manual images first. Untranscribed or late frames may never be accepted;
+    // evict whole oldest utterances to bound their storage independently of drafts.
+    state.pending_images.sort_by_key(|image| image.utterance_id);
+    let draft = state
+        .pending_images
+        .partition_point(|image| image.utterance_id.is_none());
+    while state.pending_images.len() > draft + MAX_LIVE_IMAGES {
+        let oldest = state.pending_images[draft].utterance_id;
+        state
+            .pending_images
+            .retain(|image| image.utterance_id != oldest);
+    }
+    let staged = state
+        .pending_images
+        .iter()
+        .filter(|image| scopes.contains(&image.utterance_id))
+        .count();
+    Ok(json!({"staged":staged}))
 }
 
 fn live_state<T>(live: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1456,6 +1551,8 @@ fn run_control(
                 fields.remove("_collaboration");
                 fields.remove("_utterance");
                 fields.remove("_heard");
+                fields.remove("_voice_session");
+                fields.remove("_voice_revision");
             }
             let id = request.get("id").cloned().unwrap_or(Value::Null);
             match request["method"].as_str().unwrap_or("") {
@@ -1845,7 +1942,7 @@ fn run_control(
                 "auth_accounts" => {
                     let result = (|| -> Result<Value> {
                         auth::ensure_v2(&out)?;
-                        auth::accounts(&auth_dir, &request["params"])
+                        auth::accounts(&auth_state, &auth_dir, &request["params"])
                     })();
                     out.result(&id, result);
                 }
@@ -2074,6 +2171,23 @@ fn run_control(
                         Ok(info)
                     })();
                     out.result(&id, result);
+                }
+                "live_screen_change" if !acp => {
+                    let (admin, reply, answer_id, params) = (
+                        admin.clone(),
+                        out.clone(),
+                        id.clone(),
+                        request["params"].clone(),
+                    );
+                    if let Err(error) = read_jobs.spawn(
+                        read_jobs::ReadLane::ScreenChange,
+                        move |cancel| {
+                            live_screen_change::compare(&admin.saved_config()?, &params, cancel)
+                        },
+                        move |result| reply.result(&answer_id, result),
+                    ) {
+                        out.result(&id, Err(error));
+                    }
                 }
                 "live_images" if !acp => {
                     let result = stage_live_images(&mut live_state(&live), &request["params"]);
@@ -2715,7 +2829,8 @@ fn run_control(
                         });
                     if !claimed {
                         if let Some(
-                            method @ ("task_status" | "task_transcript" | "task_activity"),
+                            method @ ("task_status" | "task_transcript" | "task_activity"
+                            | "task_board"),
                         ) = request["method"].as_str().filter(|_| !acp)
                         {
                             if let Err(error) = live_task_status(

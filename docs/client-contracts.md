@@ -232,6 +232,12 @@ with the `RequestId` that `send` returned, so only that response settles the tur
 does not correlate and is kept for compatibility), and every received
 message (`apply`), then draw `entries()` (user, assistant with reasoning, tool cards with their
 results, notices) next to `pending_approvals()`, `question()` and `todo()`.
+
+Saved history uses `dial_protocol::transcript::classify_session_message` across the Rust client,
+terminal and ACP. Drafted turns display the original input. Provider thinking blocks supply reasoning
+only when direct reasoning is blank. Worker results use their recorded detail and error flag.
+`ToolOutcome::succeeded()` returns `None` when no structured outcome was recorded.
+
 `needs_reload()` reports an event-sequence gap. `load_history` refreshes transcript rows but cannot
 recover pending approvals, questions or todo, and therefore does not clear that flag. Request
 `recovery_snapshot` once the actor and its workers are idle, process all messages preceding its

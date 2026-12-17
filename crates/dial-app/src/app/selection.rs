@@ -303,13 +303,9 @@ pub(super) fn reasoning_changes(config: &Config, args: &str) -> Result<(Vec<Chan
     };
     profile.validate()?;
     let name = active_profile_name(config).unwrap_or_else(|| {
-        use sha2::{Digest, Sha256};
         format!(
             "reasoning_{}",
-            &format!(
-                "{:x}",
-                Sha256::digest(format!("{}/{}", profile.provider, profile.model))
-            )[..16]
+            &dial_core::sha256_hex(format!("{}/{}", profile.provider, profile.model))[..16]
         )
     });
     Ok((
@@ -467,10 +463,9 @@ pub(super) fn model_settings_profile(
                 .map(|(name, _)| name.clone())
         });
     let key = existing.unwrap_or_else(|| {
-        use sha2::{Digest, Sha256};
         format!(
-            "model_{:.16x}",
-            Sha256::digest(format!("{}/{}", selection.provider, selection.model))
+            "model_{:.16}",
+            dial_core::sha256_hex(format!("{}/{}", selection.provider, selection.model))
         )
     });
     (key, profile)

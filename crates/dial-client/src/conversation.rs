@@ -146,6 +146,7 @@ impl Event {
             tool_outcome(
                 &self.body,
                 self.body["text"].as_str().unwrap_or_default().to_owned(),
+                dial_protocol::transcript::ToolFacts::from_event(&self.body),
             )
         })
     }
@@ -1130,53 +1131,48 @@ impl Conversation {
 
     /// One persisted chat message (OpenAI-style `role`, `content`, `tool_calls`, `tool_call_id`).
     fn push_message(&mut self, message: &Value) {
-        match message["role"].as_str() {
-            Some("user") => {
-                let (text, images) = content_text(&message["content"]);
-                match harness_kind(message, &text) {
-                    None => {
-                        self.entries.push(Entry::User(UserEntry {
-                            text,
-                            images,
-                            identity_name: message["dial_identity_name"]
-                                .as_str()
-                                .map(str::to_owned),
-                        }));
-                        if let Some(summary) = message["dial_omni"].as_str() {
-                            self.entries.push(Entry::Notice(NoticeEntry {
-                                message: format!("Omni · {summary}"),
-                                kind: Some("omni".into()),
-                                lane: Some("divider".into()),
-                                speech_queued: false,
-                            }));
-                        }
-                    }
-                    Some(Harness::Hidden) => {}
-                    Some(Harness::Compaction) => self.entries.push(Entry::Notice(NoticeEntry {
-                        message: "Earlier conversation was compacted".into(),
-                        kind: Some("compaction".into()),
+        use dial_protocol::transcript::{HarnessLane, ReplayItem, classify_session_message};
+        match classify_session_message(message) {
+            ReplayItem::User { text, images } => {
+                self.entries.push(Entry::User(UserEntry {
+                    text,
+                    images,
+                    identity_name: message["dial_identity_name"].as_str().map(str::to_owned),
+                }));
+                if let Some(summary) = message["dial_omni"].as_str() {
+                    self.entries.push(Entry::Notice(NoticeEntry {
+                        message: format!("Omni · {summary}"),
+                        kind: Some("omni".into()),
                         lane: Some("divider".into()),
                         speech_queued: false,
-                    })),
-                    Some(Harness::Notice(kind)) => {
-                        let text = strip_notice_tags(&text);
-                        if !text.is_empty() {
-                            self.entries.push(Entry::Notice(NoticeEntry {
-                                message: text,
-                                kind: Some(kind.into()),
-                                lane: Some("context".into()),
-                                speech_queued: false,
-                            }));
-                        }
-                    }
+                    }));
                 }
             }
-            Some("assistant") => {
-                let (text, _) = content_text(&message["content"]);
-                let reasoning = message["reasoning_content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
+            ReplayItem::Harness {
+                lane: HarnessLane::Hidden,
+                ..
+            }
+            | ReplayItem::Other => {}
+            ReplayItem::Harness {
+                lane: HarnessLane::Compaction,
+                ..
+            } => self.entries.push(Entry::Notice(NoticeEntry {
+                message: "Earlier conversation was compacted".into(),
+                kind: Some("compaction".into()),
+                lane: Some("divider".into()),
+                speech_queued: false,
+            })),
+            ReplayItem::Harness { lane, text } => {
+                if !text.is_empty() {
+                    self.entries.push(Entry::Notice(NoticeEntry {
+                        message: text,
+                        kind: lane.notice_kind().map(str::to_owned),
+                        lane: Some("context".into()),
+                        speech_queued: false,
+                    }));
+                }
+            }
+            ReplayItem::Assistant { text, reasoning } => {
                 // Tools a provider's own harness ran (agy) came before its answer, as one batch.
                 if let Some(tools) = message["dial_provider_tools"].as_array() {
                     self.end_batch();
@@ -1210,37 +1206,26 @@ impl Conversation {
                     });
                 }
             }
-            Some("tool") => {
-                let (text, _) = content_text(&message["content"]);
+            ReplayItem::Tool { text, outcome } => {
                 let index = self.tool_row(message["tool_call_id"].as_str().unwrap_or_default());
-                self.settle_tool(index, tool_outcome(message, text));
+                self.settle_tool(index, tool_outcome(message, text, outcome));
             }
-            _ => {}
         }
     }
 }
 
 /// Preserve structured outcomes when available; legacy persisted content alone cannot prove
 /// that a tool succeeded. Never infer success or failure from human-readable output text.
-fn tool_outcome(body: &Value, text: String) -> ToolOutcome {
-    let status = body["status"]
-        .as_str()
-        .or_else(|| body["dial_execution_status"].as_str())
-        .map(str::to_owned);
-    let explicit_error = body["is_error"].as_bool();
-    let status_error = match status.as_deref() {
-        Some("ok") => Some(false),
-        Some("error" | "blocked" | "skipped" | "timeout" | "aborted") => Some(true),
-        _ => None,
-    };
-    let outcome_known = explicit_error.is_some() || status_error.is_some();
+fn tool_outcome(
+    body: &Value,
+    text: String,
+    facts: dial_protocol::transcript::ToolFacts<'_>,
+) -> ToolOutcome {
     ToolOutcome {
         text,
-        outcome_known,
-        is_error: explicit_error.unwrap_or(false)
-            || status_error.unwrap_or(false)
-            || !outcome_known,
-        status,
+        outcome_known: facts.is_error.is_some(),
+        is_error: facts.is_error.unwrap_or(true),
+        status: facts.status.map(str::to_owned),
         effects: body["effects"]
             .as_str()
             .or_else(|| body["dial_execution"]["effects"].as_str())
@@ -1262,116 +1247,15 @@ fn tool_outcome(body: &Value, text: String) -> ToolOutcome {
     }
 }
 
-/// Text of a string or content-part array, and the number of image parts.
-fn content_text(content: &Value) -> (String, usize) {
-    match content {
-        Value::String(text) => (text.clone(), 0),
-        Value::Array(parts) => {
-            let mut text = String::new();
-            let mut images = 0;
-            for part in parts {
-                match part["type"].as_str() {
-                    Some("text") => text.push_str(part["text"].as_str().unwrap_or_default()),
-                    Some("image_url" | "image") => images += 1,
-                    _ => {}
-                }
-            }
-            (text, images)
-        }
-        _ => (String::new(), 0),
-    }
-}
-
-/// How a user-role record the harness wrote (summaries, carried context, reminders, worker
-/// results) is shown. Such records are never the user's words.
-enum Harness {
-    Hidden,
-    Compaction,
-    Notice(&'static str),
-}
-
-/// Marker keys of harness-written user-role records, with how each is shown. Mirrors the
-/// terminal transcript's replay classification.
-const HARNESS_MARKERS: &[(&str, Option<&str>)] = &[
-    ("dial_compaction_summary", Some("compaction")),
-    ("dial_compaction_notes", Some("compaction")),
-    ("dial_compaction_files", Some("compaction")),
-    ("dial_compaction_critical", Some("compaction")),
-    ("dial_snapcompact", Some("compaction")),
-    ("dial_branch_summary", Some("compaction")),
-    ("dial_context_rollover", Some("compaction")),
-    ("dial_continuation", Some("continue")),
-    ("dial_generated_user", Some("continue")),
-    ("dial_exploration_reminder", Some("investigation")),
-    ("dial_worker_result", Some("subagent")),
-    ("dial_side_result", Some("subagent")),
-    ("dial_reminder", Some("recovery")),
-    ("dial_companion_notice", None),
-    ("dial_transient", None),
-    ("dial_portable_rules", None),
-    ("dial_context_notes", None),
-];
-
-/// Harness corrections sent as unmarked user messages; their opening words are controller-owned.
-const HARNESS_PREFIXES: &[&str] = &[
-    "<dial-notice",
-    "Your tool call was unreadable:",
-    "That looked like a tool call written as plain text",
-];
-
-/// The legacy unmarked compaction frame (`Session::compaction_message`).
-const COMPACTION_FRAME: &str =
-    "<summary>\nSummary of the earlier conversation (older messages were compacted away):\n";
-
-fn harness_kind(message: &Value, text: &str) -> Option<Harness> {
-    let marked = HARNESS_MARKERS.iter().find(|(key, _)| {
-        message
-            .get(*key)
-            .is_some_and(|value| !value.is_null() && *value != false)
-    });
-    if let Some((_, kind)) = marked {
-        return Some(match kind {
-            None => Harness::Hidden,
-            Some("compaction") => Harness::Compaction,
-            Some(kind) => Harness::Notice(kind),
-        });
-    }
-    if message["dial_structured_text"] == true {
-        return None; // Explicitly admitted human text, even if it quotes a harness frame.
-    }
-    if text.starts_with(COMPACTION_FRAME) {
-        return Some(Harness::Compaction);
-    }
-    let trimmed = text.trim_start();
-    HARNESS_PREFIXES
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
-        .then_some(Harness::Notice("recovery"))
-}
-
 /// Whether a persisted user-role record was written by the harness rather than typed by the
 /// user. [`Conversation`] never shows such a record as an [`Entry::User`] row.
 pub fn is_harness_message(message: &Value) -> bool {
+    use dial_protocol::transcript::{ReplayItem, classify_session_message};
     message["role"] == "user"
-        && harness_kind(message, &content_text(&message["content"]).0).is_some()
-}
-
-/// `text` without the `<dial-notice …>` envelope tags.
-fn strip_notice_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let next_tag = |s: &str| {
-        [s.find("<dial-notice"), s.find("</dial-notice")]
-            .into_iter()
-            .flatten()
-            .min()
-    };
-    while let Some(at) = next_tag(rest) {
-        out.push_str(&rest[..at]);
-        rest = rest[at..].split_once('>').map_or("", |(_, after)| after);
-    }
-    out.push_str(rest);
-    out.trim().to_owned()
+        && matches!(
+            classify_session_message(message),
+            ReplayItem::Harness { .. }
+        )
 }
 
 fn strings(value: &Value) -> Vec<String> {

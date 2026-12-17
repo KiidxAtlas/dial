@@ -4,7 +4,6 @@ use crate::config::settings_store;
 use crate::storage::artifact::ArtifactStore;
 use anyhow::{Result, ensure};
 use clap::Args;
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Args)]
 pub struct AnnotateArgs {
@@ -94,7 +93,7 @@ pub fn run(layout: &Layout, args: &AnnotateArgs) -> Result<()> {
         origin: "human_cli".into(),
     };
     let bytes = serde_json::to_vec(&annotation)?;
-    let key = format!("{:x}", Sha256::digest(&bytes));
+    let key = dial_core::sha256_hex(&bytes);
     crate::platform::atomic::private_dir(&root)?;
     // Content-addressed records avoid overwriting simultaneous annotations. GC scans their
     // artifact references through the existing state-file traversal, preserving target blobs.

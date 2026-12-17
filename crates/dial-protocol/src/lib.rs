@@ -13,6 +13,7 @@ pub mod errors;
 pub mod events;
 pub mod host_tools;
 pub mod methods;
+pub mod transcript;
 pub mod version;
 
 #[cfg(test)]

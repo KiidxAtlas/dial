@@ -2,6 +2,7 @@ use super::*;
 use crate::ui::overlay::settings::testkit::{
     Rig, ch, ctrl, key, released, remapped_keys, render, screen, status_preview,
 };
+use crossterm::event::KeyCode;
 
 const MLX: &[&str] = &["size", "steps", "seed", "strength", "loras", "cond_weights"];
 const OPENAI: &[&str] = &["size", "quality", "background", "moderation"];

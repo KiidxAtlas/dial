@@ -686,15 +686,7 @@ impl Shell {
                                 .unwrap_or_default()
                                 .to_string_lossy(),
                         );
-                providers.set_chatgpt_accounts(
-                    crate::llm::chatgpt::accounts(&app.layout.user_dir).unwrap_or_default(),
-                );
-                providers.set_anthropic_signed_in(crate::llm::anthropic_oauth::signed_in(
-                    &app.layout.user_dir,
-                ));
-                providers.set_oauth_accounts(crate::llm::oauth::accounts_by_provider(
-                    &app.layout.user_dir,
-                ));
+                providers.refresh_accounts(&app.layout.user_dir);
                 providers.set_chatgpt_pending(
                     self.auth_job
                         .as_ref()

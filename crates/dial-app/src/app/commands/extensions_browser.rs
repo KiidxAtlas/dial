@@ -812,36 +812,8 @@ fn install_mcp(
         Ok(server) => server,
         Err(error) => return Ok(failed(format!("{error:#}"))),
     };
-    if server.url.is_none() && !catalog::on_path(&server.program.to_string_lossy()) {
-        let program_name = server.program.to_string_lossy();
-        if let Some(recipe_id) = crate::setup::deps::runtime_recipe_for(&program_name) {
-            say(
-                progress,
-                format!(
-                    "`{program_name}` is not on PATH; installing Dial's managed `{recipe_id}` runtime…"
-                ),
-            );
-            let env = crate::setup::deps::Env::current(&config.user_dir);
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            if let Err(error) =
-                crate::setup::deps::run::install(recipe_id, &env, &cancel, &mut |line| {
-                    if !line.trim().is_empty() {
-                        say(progress, line);
-                    }
-                })
-            {
-                return Ok(failed(format!(
-                    "{} is not on PATH and automatic `{recipe_id}` setup failed: {error:#}",
-                    server.program.display()
-                )));
-            }
-        }
-        if !catalog::on_path(&program_name) {
-            return Ok(failed(format!(
-                "{} is not on PATH. Install it, then try again.",
-                server.program.display()
-            )));
-        }
+    if let Err(message) = ensure_mcp_runtime(config, &server, progress) {
+        return Ok(failed(message));
     }
     say(
         progress,
@@ -855,7 +827,54 @@ fn install_mcp(
         progress,
         "starting the server to check it (first run downloads packages)",
     );
-    match catalog::check(config, &local, &server) {
+    check_and_save_mcp(config, &local, &server, progress, None)
+}
+
+fn ensure_mcp_runtime(
+    config: &Config,
+    server: &McpServerConfig,
+    progress: &SharedProgress,
+) -> Result<(), String> {
+    use crate::setup::deps;
+
+    if server.url.is_some() {
+        return Ok(());
+    }
+    let program = server.program.to_string_lossy();
+    if catalog::on_path(&program) {
+        return Ok(());
+    }
+    if let Some(recipe_id) = deps::runtime_recipe_for(&program) {
+        say(
+            progress,
+            format!("`{program}` is not on PATH; installing Dial's managed `{recipe_id}` runtime…"),
+        );
+        let env = deps::Env::current(&config.user_dir);
+        deps::run::install(recipe_id, &env, &AtomicBool::new(false), &mut |line| {
+            if !line.trim().is_empty() {
+                say(progress, line);
+            }
+        })
+        .map_err(|error| {
+            format!("{program} is not on PATH and automatic `{recipe_id}` setup failed: {error:#}")
+        })?;
+    }
+    if !catalog::on_path(&program) {
+        return Err(format!(
+            "{program} is not on PATH. Install it, then try again."
+        ));
+    }
+    Ok(())
+}
+
+fn check_and_save_mcp(
+    config: &Config,
+    local: &str,
+    server: &McpServerConfig,
+    progress: &SharedProgress,
+    imported: Option<String>,
+) -> Result<Outcome> {
+    match catalog::check(config, local, server) {
         Ok(count) => {
             say(
                 progress,
@@ -863,11 +882,18 @@ fn install_mcp(
             );
             Ok(Outcome {
                 ok: true,
-                message: format!("`{local}` connected with {count} tool(s)"),
-                changes: vec![smithery::config_change(&local, &server)?],
+                message: imported
+                    .unwrap_or_else(|| format!("`{local}` connected with {count} tool(s)")),
+                changes: vec![smithery::config_change(local, server)?],
             })
         }
-        Err(CheckFailure::SignIn(_)) => sign_in_saved(&local, &server, progress),
+        Err(CheckFailure::SignIn(_)) => {
+            let mut outcome = sign_in_saved(local, server, progress)?;
+            if let Some(message) = imported {
+                outcome.message = format!("{message}. {}", outcome.message);
+            }
+            Ok(outcome)
+        }
         Err(why) => Ok(failed(format!("health check failed, nothing saved: {why}"))),
     }
 }
@@ -923,7 +949,7 @@ fn test_mcp(config: &Config, id: &str, progress: &SharedProgress) -> Result<Outc
         .cloned()
         .ok_or_else(|| anyhow!("`{id}` is not configured"))?;
     say(progress, format!("testing `{id}`"));
-    Ok(match health_check(config, id, &server)? {
+    Ok(match catalog::check(config, id, &server) {
         Ok(count) => Outcome {
             ok: true,
             message: format!("`{id}` connected with {count} tool(s)"),
@@ -940,15 +966,6 @@ fn test_mcp(config: &Config, id: &str, progress: &SharedProgress) -> Result<Outc
             changes: Vec::new(),
         },
     })
-}
-
-/// Connect to one server. `Ok(Ok(n))` when it lists `n > 0` tools; `Ok(Err(why))` otherwise.
-fn health_check(
-    config: &Config,
-    name: &str,
-    server: &McpServerConfig,
-) -> Result<std::result::Result<usize, CheckFailure>> {
-    Ok(catalog::check(config, name, server))
 }
 
 fn smithery_install(
@@ -1023,7 +1040,7 @@ fn smithery_deploy(
     let local = smithery::unique_name(&smithery::to_config_name(name), |taken| {
         config.mcp.contains_key(taken)
     });
-    match health_check(config, &local, &server)? {
+    match catalog::check(config, &local, &server) {
         Ok(count) => Ok(Outcome {
             ok: true,
             message: format!("Connected, {count} tools. Saved as `{local}`."),
@@ -1256,37 +1273,10 @@ fn import_mcp(
     if let Err(error) = crate::config::tools::mcp::validate_server(id, &server) {
         return Ok(failed(format!("{error:#}")));
     }
+    let message = format!("Imported `{id}` from {}", found.provider);
     if server.enabled {
-        if server.url.is_none() && !catalog::on_path(&server.program.to_string_lossy()) {
-            let program_name = server.program.to_string_lossy();
-            if let Some(recipe_id) = crate::setup::deps::runtime_recipe_for(&program_name) {
-                say(
-                    progress,
-                    format!(
-                        "`{program_name}` is not on PATH; installing Dial's managed `{recipe_id}` runtime…"
-                    ),
-                );
-                let env = crate::setup::deps::Env::current(&config.user_dir);
-                let cancel = std::sync::atomic::AtomicBool::new(false);
-                if let Err(error) =
-                    crate::setup::deps::run::install(recipe_id, &env, &cancel, &mut |line| {
-                        if !line.trim().is_empty() {
-                            say(progress, line);
-                        }
-                    })
-                {
-                    return Ok(failed(format!(
-                        "{} is not on PATH and automatic `{recipe_id}` setup failed: {error:#}",
-                        server.program.display()
-                    )));
-                }
-            }
-            if !catalog::on_path(&program_name) {
-                return Ok(failed(format!(
-                    "{} is not on PATH. Install it, then try again.",
-                    server.program.display()
-                )));
-            }
+        if let Err(message) = ensure_mcp_runtime(config, &server, progress) {
+            return Ok(failed(message));
         }
         say(
             progress,
@@ -1297,31 +1287,11 @@ fn import_mcp(
             ),
         );
         say(progress, "starting the server to check it");
-        match catalog::check(config, id, &server) {
-            Ok(count) => say(
-                progress,
-                format!("health check passed with {count} tool(s)"),
-            ),
-            Err(CheckFailure::SignIn(_)) => {
-                say(progress, "the server asks for an OAuth sign-in");
-                return Ok(Outcome {
-                    ok: true,
-                    message: format!(
-                        "Imported `{id}` from {}. {}",
-                        found.provider,
-                        sign_in_message(id)
-                    ),
-                    changes: vec![smithery::config_change(id, &server)?],
-                });
-            }
-            Err(why) => {
-                return Ok(failed(format!("health check failed, nothing saved: {why}")));
-            }
-        }
+        return check_and_save_mcp(config, id, &server, progress, Some(message));
     }
     Ok(Outcome {
         ok: true,
-        message: format!("Imported `{id}` from {}", found.provider),
+        message,
         changes: vec![smithery::config_change(id, &server)?],
     })
 }

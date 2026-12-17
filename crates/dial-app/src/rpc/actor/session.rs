@@ -263,8 +263,7 @@ impl ActorRuntime<'_> {
             occurrence: usize,
             matches: usize,
         }
-        let args: Request = serde_json::from_value(params.clone())
-            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+        let args: Request = crate::rpc::decode_params(params)?;
         let session = self.agent.session();
         if args.workspace_root.is_empty()
             || args.session_id.is_empty()

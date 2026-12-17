@@ -299,21 +299,25 @@ impl Composer {
         menu.scroll = chrome::keep_in_view(menu.selected, menu.scroll, rows, menu.matches.len());
     }
 
-    /// Priority-ordered, indivisible hints; disabled or shadowed bindings are not advertised.
-    pub(super) fn hint_items(&self, ctx: &ComposerCtx) -> Vec<Hint> {
-        if !ctx.ui.hints {
-            return Vec::new();
+    pub(super) fn queue_submit_label(&self) -> &'static str {
+        if self.busy {
+            "stop or keep"
+        } else {
+            "send oldest"
         }
+    }
+
+    /// Share effective shortcuts between the draft hints and queue strip.
+    pub(super) fn hint_key(&self, ctx: &ComposerCtx, action: Action) -> String {
         let keys = ctx.keys;
         let enhanced = self.keyboard_enhanced();
-        let label = |action: Action| {
-            keys.chords(action)
-                .iter()
-                .find(|chord| {
-                    let key = KeyEvent::new(chord.code, chord.mods);
-                    // A chord the terminal cannot report is never advertised (Shift+Enter
-                    // without the kitty keyboard protocol arrives as plain Enter).
-                    (enhanced || !chord.needs_enhancement())
+        keys.chords(action)
+            .iter()
+            .find(|chord| {
+                let key = KeyEvent::new(chord.code, chord.mods);
+                // A chord the terminal cannot report is never advertised (Shift+Enter
+                // without the kitty keyboard protocol arrives as plain Enter).
+                (enhanced || !chord.needs_enhancement())
                     // State-specific actions must not advertise a shadowed shortcut.
                         && !(self.search.is_none()
                             && ((self.editing_queue.is_some()
@@ -325,10 +329,18 @@ impl Composer {
                                 || (action == Action::Interrupt
                                     && keys.matches(Action::Dismiss, &key)
                                     && (self.menu_open() || self.ghost().is_some()))))
-                })
-                .map(|chord| chord.display())
-                .unwrap_or_default()
-        };
+            })
+            .map(|chord| chord.display())
+            .unwrap_or_default()
+    }
+
+    /// Priority-ordered, indivisible hints; disabled or shadowed bindings are not advertised.
+    pub(super) fn hint_items(&self, ctx: &ComposerCtx) -> Vec<Hint> {
+        if !ctx.ui.hints {
+            return Vec::new();
+        }
+        let keys = ctx.keys;
+        let label = |action| self.hint_key(ctx, action);
         let hint = |action: Action, what: &str| {
             let key = label(action);
             (!key.is_empty()).then(|| Hint {
@@ -461,9 +473,11 @@ impl Composer {
             } else if self.busy {
                 let enter = self.busy_enter();
                 match enter {
-                    BusyEnter::StopChoice => pieces.push(hint(Action::Submit, "stop or keep")),
+                    BusyEnter::StopChoice => {
+                        pieces.push(hint(Action::Submit, self.queue_submit_label()))
+                    }
                     BusyEnter::Nothing => {
-                        let submit = keys.label(Action::Submit);
+                        let submit = label(Action::Submit);
                         if !submit.is_empty() {
                             pieces.push(plain(format!(
                                 "with a draft: {submit} {}",
@@ -498,12 +512,19 @@ impl Composer {
                 }
             } else {
                 pieces.extend([
-                    hint(Action::Submit, "send"),
+                    hint(
+                        Action::Submit,
+                        if self.queued.is_empty() {
+                            "send"
+                        } else {
+                            self.queue_submit_label()
+                        },
+                    ),
                     keyed("/", "commands"),
+                    hint(Action::HistorySearch, "history"),
                     hint(Action::CommandPalette, "actions"),
                     hint(Action::ModelSelect, "model"),
                     hint(Action::Settings, "settings"),
-                    hint(Action::HistorySearch, "history"),
                 ]);
             }
         }

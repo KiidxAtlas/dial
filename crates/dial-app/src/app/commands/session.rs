@@ -7,7 +7,7 @@ use crate::storage::session::{Session, SessionMeta, pack};
 use crate::storage::session_pins;
 use crate::ui::text::one_line;
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use dial_core::text::message_text;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -494,19 +494,6 @@ pub(crate) fn finish_relocation(
             "dial: session moved to {}, but source journal cleanup failed: {error:#}",
             target.project_root.display()
         );
-    }
-}
-
-/// Text of a session message: plain string content or joined `text` parts.
-fn message_text(message: &Value) -> String {
-    match &message["content"] {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
     }
 }
 

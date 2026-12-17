@@ -4,7 +4,7 @@
 //! worktrees, and foreign transcripts for this project with their import. Hooks and SSH hosts
 //! are edited through `set_setting`/`reset_setting` (`hooks`, `ssh_hosts.<name>`), which already
 //! own validation and locked publication.
-use super::coded;
+use super::{coded, invalid};
 use crate::cli::session_import::{self, Candidate, Source};
 use crate::config::Config;
 use crate::config::paths::Layout;
@@ -14,10 +14,6 @@ use dial_protocol::ErrorCode;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-
-fn invalid(message: impl Into<String>) -> anyhow::Error {
-    coded(ErrorCode::InvalidParams, message.into())
-}
 
 fn object(params: &Value, method: &str) -> Result<()> {
     if params.is_null() || params.is_object() {

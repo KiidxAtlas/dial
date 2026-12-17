@@ -316,9 +316,35 @@ impl Ui for RpcUi {
     fn event(&mut self, event: &crate::agent::ui::ui_event::UiEvent) {
         self.out.emit(typed_notice(event));
     }
+    fn compacting(&mut self, active: bool) {
+        self.out.emit(
+            dial_protocol::events::RpcEvent::ModelProgress {
+                progress: Some(None),
+                compacting: Some(active),
+                background_compacting: None,
+            }
+            .to_value(),
+        );
+    }
+    fn background_compacting(&mut self, active: bool) {
+        self.out.emit(
+            dial_protocol::events::RpcEvent::ModelProgress {
+                progress: None,
+                compacting: None,
+                background_compacting: Some(active),
+            }
+            .to_value(),
+        );
+    }
     fn model_progress(&mut self, progress: &crate::llm::ModelProgress) {
-        self.out
-            .emit(json!({"event":"model_progress","progress":progress}));
+        self.out.emit(
+            dial_protocol::events::RpcEvent::ModelProgress {
+                progress: Some(Some(json!(progress))),
+                compacting: None,
+                background_compacting: None,
+            }
+            .to_value(),
+        );
     }
     fn request_phase(&mut self, phase: crate::agent::RequestPhase) {
         use crate::agent::RequestPhase;
@@ -334,27 +360,54 @@ impl Ui for RpcUi {
                 | RequestPhase::Retrying
                 | RequestPhase::Cancelling
         ) {
-            self.out
-                .emit(json!({"event":"model_progress","progress":null}));
+            self.out.emit(
+                dial_protocol::events::RpcEvent::ModelProgress {
+                    progress: Some(None),
+                    compacting: None,
+                    background_compacting: None,
+                }
+                .to_value(),
+            );
         }
     }
     fn context_usage(&mut self, tokens: u64, estimated: bool) {
         self.out
-            .emit(json!({"event":"context_usage","tokens":tokens,"estimated":estimated}));
+            .emit(dial_protocol::events::RpcEvent::ContextUsage { tokens, estimated }.to_value());
     }
     fn usage(&mut self, prompt: Option<u64>, output: Option<u64>, seconds: f64) {
-        self.out.emit(json!({"event":"usage","prompt_tokens":prompt,"output_tokens":output,"seconds":seconds}));
+        self.out.emit(
+            dial_protocol::events::RpcEvent::Usage {
+                prompt_tokens: prompt,
+                output_tokens: output,
+                seconds,
+            }
+            .to_value(),
+        );
     }
     fn efficiency(&mut self, report: &Value) {
-        self.out.emit(json!({"event":"efficiency","report":report}));
+        self.out.emit(
+            dial_protocol::events::RpcEvent::Efficiency {
+                report: report.clone(),
+            }
+            .to_value(),
+        );
     }
     fn session_review(&mut self, session_id: &str, report: &Value) {
-        self.out
-            .emit(json!({"event":"session_review","session_id":session_id,"report":report}));
+        self.out.emit(
+            dial_protocol::events::RpcEvent::SessionReview {
+                session_id: session_id.to_owned(),
+                report: report.clone(),
+            }
+            .to_value(),
+        );
     }
     fn check_passed_with_delivery(&mut self, open_count: &dyn Fn() -> usize) {
-        self.out
-            .emit(json!({"event":"check_passed","open_declared_deliverables":open_count()}));
+        self.out.emit(
+            dial_protocol::events::RpcEvent::CheckPassed {
+                open_declared_deliverables: open_count(),
+            }
+            .to_value(),
+        );
     }
     fn tool_timing(&mut self, call_id: &str, name: &str, seconds: f64) {
         self.out

@@ -6,7 +6,7 @@ use crate::ui::editor::Editor;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::text;
 use crate::ui::theme::{Sym, Theme, Tok};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     style::{Modifier, Style},
@@ -385,75 +385,79 @@ pub(crate) fn form_footer(
     hint_line(theme, &segments, width)
 }
 
-/// The reply `form_key` gives a key that a settings form's shared layer routed.
-#[derive(Debug, PartialEq)]
-pub(crate) enum FormKey {
-    /// Not a shared key: the form's own bindings handle it.
-    Ignored,
-    /// The open value editor took the key; `true` when its text changed.
-    Typed(bool),
-    /// Confirm in the open value editor: save this text.
-    Commit(String),
-    /// Cancel closed the open value editor.
-    Discarded,
-    /// Cancel with no editor open: leave the form.
+/// Actions left to the panel after shared editing and navigation.
+pub(super) enum FormAction {
+    None,
     Close,
-    /// The cursor moved (list keys, Home or End).
-    Moved,
-    /// Confirm on a row with no editor open: the form decides what that row does.
+    Commit(String),
     Confirm,
-    /// A key release: forms act on presses only, so the release is consumed and does nothing.
-    Released,
+    Step(i64),
+    Reset,
+    Other(KeyCode),
 }
 
-/// Routes one key for a settings form's rows and its open value editor, through the user's keymap:
-/// cancel discards the editor or closes the form, confirm commits the editor or activates the row,
-/// and list movement moves `cursor` through `len` rows, a page at a time for `page`. Everything else
-/// is the form's own.
-pub(crate) fn form_key(
-    editor: &mut Option<Editor>,
-    key: &KeyEvent,
-    keys: &Keymap,
-    cursor: &mut usize,
-    len: usize,
-    page: usize,
-) -> FormKey {
-    if !pressed(key) {
-        return FormKey::Released;
-    }
-    if keys.matches(Action::SelectCancel, key) {
-        return if editor.take().is_some() {
-            FormKey::Discarded
-        } else {
-            FormKey::Close
+/// Borrow the live panel state so navigation and notices stay in sync with its rows.
+pub(super) struct FormInput<'a> {
+    pub editor: &'a mut Option<Editor>,
+    pub cursor: &'a mut usize,
+    pub len: usize,
+    pub page: usize,
+    pub message: &'a mut Option<(String, bool)>,
+    pub scope: &'a mut Scope,
+}
+
+impl FormInput<'_> {
+    pub fn route(self, event: &Event, keys: &Keymap) -> FormAction {
+        let key = match event {
+            Event::Paste(text) => {
+                if let Some(open) = self.editor {
+                    open.insert(text);
+                }
+                return FormAction::None;
+            }
+            Event::Key(key) if pressed(key) => key,
+            _ => return FormAction::None,
         };
-    }
-    if let Some(open) = editor {
-        if keys.matches(Action::SelectConfirm, key) {
-            return FormKey::Commit(open.text.clone());
+        if keys.matches(Action::SelectCancel, key) {
+            *self.message = None;
+            return if self.editor.take().is_some() {
+                FormAction::None
+            } else {
+                FormAction::Close
+            };
         }
-        return FormKey::Typed(open.key_with(*key, keys));
-    }
-    if len == 0 {
-        return FormKey::Ignored;
-    }
-    if let Some(next) = list_move(keys, key, *cursor, len, page, Edge::Stop) {
-        *cursor = next;
-        return FormKey::Moved;
-    }
-    if keys.matches(Action::SelectConfirm, key) {
-        return FormKey::Confirm;
-    }
-    match key.code {
-        KeyCode::Home => {
-            *cursor = 0;
-            FormKey::Moved
+        if let Some(open) = self.editor {
+            if keys.matches(Action::SelectConfirm, key) {
+                return FormAction::Commit(open.text.clone());
+            }
+            if open.key_with(*key, keys) {
+                *self.message = None;
+            }
+            return FormAction::None;
         }
-        KeyCode::End => {
-            *cursor = len - 1;
-            FormKey::Moved
+        if self.len == 0 {
+            return FormAction::None;
         }
-        _ => FormKey::Ignored,
+        if let Some(next) = list_move(keys, key, *self.cursor, self.len, self.page, Edge::Stop) {
+            *self.cursor = next;
+        } else if keys.matches(Action::SelectConfirm, key) {
+            return FormAction::Confirm;
+        } else {
+            match key.code {
+                KeyCode::Home => *self.cursor = 0,
+                KeyCode::End => *self.cursor = self.len - 1,
+                KeyCode::Left => return FormAction::Step(-1),
+                KeyCode::Right => return FormAction::Step(1),
+                _ if is_reset_key(key) => return FormAction::Reset,
+                _ if is_scope_key(key) => {
+                    *self.message = Some((scope_switched(self.scope), false));
+                    return FormAction::None;
+                }
+                code => return FormAction::Other(code),
+            }
+        }
+        *self.message = None;
+        FormAction::None
     }
 }
 
@@ -479,13 +483,6 @@ pub(crate) fn form_status(
         )],
         width,
     ))
-}
-
-/// Pasted text goes into the open value editor, if one is open.
-pub(crate) fn form_paste(editor: &mut Option<Editor>, pasted: &str) {
-    if let Some(open) = editor {
-        open.insert(pasted);
-    }
 }
 
 /// The message for a reset on a row that already uses its default.

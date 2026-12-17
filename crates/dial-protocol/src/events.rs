@@ -52,6 +52,7 @@ pub const EVENTS: &[&str] = &[
     "live_playback",
     "live_listening",
     "live_wake",
+    "live_voice_preview",
     "live_wake_preview",
     "live_hearing",
     "live_utterance",
@@ -71,3 +72,54 @@ pub const EVENTS: &[&str] = &[
     "research_progress",
     "fatal",
 ];
+
+/// Shared turn status snapshot mirrored across engine, terminal UI, RPC, and Desktop.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TurnStatus {
+    #[serde(default)]
+    pub compacting: bool,
+    #[serde(default)]
+    pub background_compacting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<serde_json::Value>,
+}
+
+/// Typed plain-RPC event payloads replacing ad-hoc `json!({"event": ...})` construction.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum RpcEvent {
+    ModelProgress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<Option<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compacting: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background_compacting: Option<bool>,
+    },
+    ContextUsage {
+        tokens: u64,
+        estimated: bool,
+    },
+    Usage {
+        prompt_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        seconds: f64,
+    },
+    Efficiency {
+        report: serde_json::Value,
+    },
+    SessionReview {
+        session_id: String,
+        report: serde_json::Value,
+    },
+    CheckPassed {
+        open_declared_deliverables: usize,
+    },
+}
+
+impl RpcEvent {
+    /// Serialize this typed event into its JSON wire object.
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::to_value(self).expect("RpcEvent serialization cannot fail")
+    }
+}

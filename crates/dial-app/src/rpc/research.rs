@@ -1,5 +1,5 @@
 //! Learning inspection and evaluation-gated admission, shared with the CLI owners.
-use super::coded;
+use super::{coded, decode_params};
 use crate::agent::Runtime;
 use crate::config::types::Config;
 use crate::learn::{auto, compute, improve};
@@ -37,7 +37,7 @@ struct LearningStatus {
 }
 
 fn learning_request(params: &Value) -> Result<LearningStatus> {
-    serde_json::from_value(params.clone()).map_err(|error| coded(ErrorCode::InvalidParams, error))
+    decode_params(params)
 }
 
 pub(super) fn learning_stop(
@@ -49,8 +49,7 @@ pub(super) fn learning_stop(
     struct Request {
         state_id: String,
     }
-    let Request { state_id } = serde_json::from_value(params.clone())
-        .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+    let Request { state_id } = decode_params(params)?;
     if state_id.is_empty() || !state_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(coded(
             ErrorCode::InvalidParams,
@@ -192,9 +191,12 @@ enum Change {
     },
 }
 
-fn request(config: &Config, params: &Value) -> Result<Change> {
-    let change: Change = serde_json::from_value(params.clone())
-        .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+#[derive(Debug)]
+pub(super) struct ValidatedChange(Change);
+
+/// Refuse malformed or unconfirmed requests before the actor unloads resident models.
+pub(super) fn request(config: &Config, params: &Value) -> Result<ValidatedChange> {
+    let change: Change = decode_params(params)?;
     match &change {
         Change::Evaluate { candidate, confirm } => {
             if *candidate <= 0 || !confirm {
@@ -223,12 +225,7 @@ fn request(config: &Config, params: &Value) -> Result<Change> {
             }
         }
     }
-    Ok(change)
-}
-
-/// Refuse malformed or unconfirmed requests before the actor unloads resident models.
-pub(super) fn validate(config: &Config, params: &Value) -> Result<()> {
-    request(config, params).map(|_| ())
+    Ok(ValidatedChange(change))
 }
 
 /// Run on the actor with its foreground compute lease released and resident models unloaded.
@@ -236,11 +233,10 @@ pub(super) fn validate(config: &Config, params: &Value) -> Result<()> {
 /// interrupt flag; cancellation never writes a persistent operator stop or a rejection verdict.
 pub(super) fn action(
     config: &Config,
-    params: &Value,
+    ValidatedChange(change): ValidatedChange,
     cancel: Arc<AtomicBool>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Value> {
-    let change = request(config, params)?;
     compute::with_cancellation(cancel.clone(), || match change {
         Change::PromoteSteering { name, replace, .. } => {
             let mut result = crate::steering::promote(config, &name, replace)?;

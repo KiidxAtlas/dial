@@ -1,7 +1,7 @@
 //! Session permission rules through the owner `/permissions` uses: list, add and remove rules with
 //! the same validation, command-prefix normalisation and `--persist` store as the terminal.
 //! Indexes are zero-based positions in the list that `list_permission_rules` returns.
-use super::coded;
+use super::{coded, decode_params_or_empty as request, invalid};
 use crate::agent::Agent;
 use crate::agent::safety::approval::{Effect, PermissionRule, bash_prefix};
 use anyhow::Result;
@@ -10,19 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_TOOL_BYTES: usize = 128;
-
-fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
-    coded(ErrorCode::InvalidParams, error)
-}
-
-fn request<T: for<'de> Deserialize<'de>>(params: &Value) -> Result<T> {
-    serde_json::from_value(if params.is_null() {
-        json!({})
-    } else {
-        params.clone()
-    })
-    .map_err(invalid)
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

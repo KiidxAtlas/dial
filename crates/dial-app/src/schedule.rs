@@ -496,10 +496,7 @@ impl Store {
             .filter(|entry| entry.is_unattended_readonly())
             .collect();
         let snapshot = (self.dir.as_os_str().as_encoded_bytes(), &eligible);
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&snapshot)?)
-        ))
+        Ok(dial_core::sha256_hex(serde_json::to_vec(&snapshot)?))
     }
 
     fn verify_readonly(&self, receipt: &str) -> Result<Vec<Entry>> {

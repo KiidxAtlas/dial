@@ -57,6 +57,31 @@ fn normal_actor_failure_emits_fatal_without_duplicate_request_reply() {
     );
 }
 
+/// Capture typed events through the same UI and wire serializer used by the actor.
+pub(in crate::rpc) fn typed_ui_events() -> Vec<Value> {
+    let (writer, reader) = crate::output::StdoutWriter::memory_only(8192);
+    with_runtime(
+        |_| {},
+        |runtime| {
+            let ui = &mut runtime.ui;
+            ui.out.writer = writer;
+            ui.compacting(true);
+            ui.background_compacting(false);
+            ui.context_usage(12, true);
+            ui.usage(Some(10), None, 0.5);
+            ui.efficiency(&json!({}));
+            ui.session_review("fixture", &json!({}));
+            ui.check_passed_with_delivery(&|| 2);
+        },
+    );
+    (0..7)
+        .map(|_| {
+            let frame = reader.recv_timeout(std::time::Duration::ZERO).unwrap();
+            serde_json::from_slice(&frame).unwrap()
+        })
+        .collect()
+}
+
 pub(super) fn with_runtime(
     configure: impl FnOnce(&mut Config),
     f: impl FnOnce(&mut ActorRuntime<'_>),
@@ -1278,7 +1303,7 @@ fn retry_after_interruption_keeps_work_and_allows_the_next_send() {
     retry_after_tool_result("interrupted");
 }
 
-fn retry_after_tool_result(outcome: &str) {
+fn two_replies(first: &str) -> crate::llm::fake::Fake {
     use crate::llm::fake;
     let reply = |text: &str| {
         fake::Script::Sse(format!(
@@ -1287,14 +1312,52 @@ fn retry_after_tool_result(outcome: &str) {
         ))
     };
     // The loopback endpoint is also probed for /props after the first reply.
-    let server = fake::serve(vec![
-        reply("Recovered."),
+    fake::serve(vec![
+        reply(first),
         fake::json(
             200,
             &json!({"total_slots":1,"default_generation_settings":{"n_ctx":131072}}),
         ),
         reply("Next."),
-    ]);
+    ])
+}
+
+#[test]
+fn no_tools_applies_only_to_the_requested_send() {
+    use crate::llm::fake;
+    let server = two_replies("Guidance.");
+    with_runtime_at(
+        &format!("{}/v1", server.url),
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            for (params, expected) in [
+                (json!({"text":"Explain", "no_tools":true}), "Guidance."),
+                (json!({"text":"Next question"}), "Next."),
+            ] {
+                let reply = runtime
+                    .handle_request(&json!({"method":"send","params":params}))
+                    .unwrap();
+                assert_eq!(reply["text"], expected);
+            }
+        },
+    );
+    let offers: Vec<_> = server
+        .requests()
+        .iter()
+        .filter(|r| fake::request_line(r).starts_with("POST "))
+        .map(|r| {
+            fake::body(r)["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
+        })
+        .collect();
+    assert_eq!(offers, [false, true]);
+}
+
+fn retry_after_tool_result(outcome: &str) {
+    use crate::llm::fake;
+    let server = two_replies("Recovered.");
     with_runtime_at(
         &format!("{}/v1", server.url),
         |_| {},
@@ -1378,6 +1441,30 @@ fn restart_model_refuses_external_endpoints() {
                 error.to_string().contains("external endpoints"),
                 "{error:#}"
             );
+        },
+    );
+}
+
+#[test]
+fn no_tools_requires_an_interactive_native_send() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            for (method, params) in [
+                ("send", json!({"text":"look","no_tools":"true"})),
+                (
+                    "send",
+                    json!({"text":"look","no_tools":true,"companion_notice":true}),
+                ),
+                ("retry", json!({"no_tools":true})),
+            ] {
+                let error = runtime
+                    .handle_request(&json!({"method":method,"params":params}))
+                    .unwrap_err();
+                assert_eq!(code(&error), ErrorCode::InvalidParams, "{params}");
+            }
+            assert_eq!(runtime.agent.session().message_count(), 0);
         },
     );
 }

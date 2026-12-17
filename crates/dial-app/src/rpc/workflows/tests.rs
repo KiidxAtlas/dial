@@ -1,5 +1,9 @@
 use super::*;
 
+fn mode_settings(config: &crate::config::Config, params: &Value) -> Result<Option<ModeSettings>> {
+    super::mode_settings(config, &parse(params)?)
+}
+
 #[test]
 fn strict_requests_refuse_ignored_fields_and_invalid_values() {
     for request in [

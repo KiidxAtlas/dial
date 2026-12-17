@@ -7,84 +7,14 @@
 use anyhow::{Context, Result, bail, ensure};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
-use dial::config::paths::{Layout, subscription_auth_dir};
-use dial::llm::{anthropic_oauth, chatgpt, oauth};
+use dial::config::paths::Layout;
+use dial::llm::{
+    auth_service::{Provider, ProviderRow, list_providers, resolve_target},
+    oauth,
+};
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Target {
-    Anthropic,
-    OpenAi,
-    OAuth(&'static str),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProviderRow {
-    pub(crate) provider: &'static str,
-    pub(crate) name: &'static str,
-    pub(crate) signed_in: bool,
-    pub(crate) identity: Option<String>,
-    pub(crate) needs_terminal: bool,
-}
-
-/// Resolve a user-supplied provider name or common alias to its sign-in owner.
-pub(crate) fn resolve_target(raw: &str) -> Result<Target> {
-    let trimmed = raw.trim();
-    match trimmed {
-        "anthropic" | "claude" => Ok(Target::Anthropic),
-        "openai" | "chatgpt" | "codex" | "openai-codex" => Ok(Target::OpenAi),
-        other => {
-            if let Some(flow) = oauth::flow(other) {
-                Ok(Target::OAuth(flow.id))
-            } else {
-                let mut known = vec!["anthropic", "openai"];
-                known.extend(oauth::flows().map(|flow| flow.id));
-                bail!(
-                    "unknown sign-in provider {other:?}; known providers: {}",
-                    known.join(", ")
-                )
-            }
-        }
-    }
-}
-
-/// Collect every sign-in provider and its current status without touching the network.
-pub(crate) fn list_providers(user_dir: &Path) -> Vec<ProviderRow> {
-    let sub_dir = subscription_auth_dir(user_dir).ok();
-    let anthropic_signed_in = sub_dir
-        .as_ref()
-        .is_some_and(|dir| anthropic_oauth::signed_in(dir));
-    let openai_signed_in = sub_dir
-        .as_ref()
-        .is_some_and(|dir| chatgpt::resolve_account(dir, None).is_ok());
-    let mut rows = vec![
-        ProviderRow {
-            provider: "anthropic",
-            name: "Claude subscription",
-            signed_in: anthropic_signed_in,
-            identity: None,
-            needs_terminal: false,
-        },
-        ProviderRow {
-            provider: "openai",
-            name: "ChatGPT subscription",
-            signed_in: openai_signed_in,
-            identity: None,
-            needs_terminal: false,
-        },
-    ];
-    rows.extend(oauth::flows().map(|flow| ProviderRow {
-        provider: flow.id,
-        name: flow.name,
-        signed_in: oauth::signed_in(user_dir, flow.id),
-        identity: oauth::identity(user_dir, flow.id),
-        needs_terminal: flow.needs_terminal,
-    }));
-    rows
-}
 
 pub(crate) fn render_providers(rows: &[ProviderRow]) -> String {
     let width = rows.iter().map(|r| r.provider.len()).max().unwrap_or(0);
@@ -140,30 +70,17 @@ pub(crate) fn run(layout: &Layout, provider: Option<&str>, json: bool) -> Result
         return Ok(());
     };
     ensure!(!json, "--json is only supported when listing providers");
-    let target = resolve_target(provider)?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let ui = TerminalInteraction {
-        cancel: Arc::clone(&cancel),
-    };
-    let message = match target {
-        Target::Anthropic => {
-            let dir = subscription_auth_dir(user_dir)?;
-            let login = oauth::Login { ui: &ui, cancel };
-            anthropic_oauth::login(&dir, &login)?
-        }
-        Target::OpenAi => login_chatgpt(&subscription_auth_dir(user_dir)?, None)?,
-        Target::OAuth(id) => oauth::login(user_dir, id, &ui, cancel)?,
-    };
-    println!("{message}");
+    let provider = resolve_target(provider)?.bind(user_dir)?;
+    println!("{}", sign_in(&provider, None)?);
     Ok(())
 }
 
-pub(crate) fn login_chatgpt(dir: &Path, account: Option<&str>) -> Result<String> {
+pub(crate) fn sign_in(provider: &Provider, account: Option<&str>) -> Result<String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let ui = TerminalInteraction {
         cancel: Arc::clone(&cancel),
     };
-    chatgpt::login(dir, account, &oauth::Login { ui: &ui, cancel })
+    provider.login(account, oauth::Login { ui: &ui, cancel })
 }
 
 struct TerminalInteraction {

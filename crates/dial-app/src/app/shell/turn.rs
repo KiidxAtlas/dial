@@ -279,6 +279,7 @@ impl Shell {
         self.save_history(app);
         self.status.activity.clear();
         self.status.model_progress = None;
+        self.status.background_compacting = false;
         self.status.model_silence_secs = 0;
         self.status.background_wait = None;
         self.status.provider_retry = None;

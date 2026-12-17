@@ -206,26 +206,61 @@ pub(super) struct OverlayOutcome {
     pub(super) next: Option<String>,
 }
 
-pub(super) enum ActiveOverlay {
-    Activity(Box<activity::ActivityOverlay>),
-    Palette(PaletteOverlay),
-    Compute(ComputeOverlay),
-    Improve(Box<crate::ui::overlay::improve::ImproveOverlay>),
-    Extensions(Box<crate::ui::overlay::extensions::ExtensionsOverlay>),
-    Stats(Box<crate::ui::overlay::stats::StatsOverlay>),
-    Settings(Box<SettingsOverlay>),
-    ModelSettings(Box<crate::ui::overlay::model_settings::ModelSettingsOverlay>),
-    BackupModels(Box<backup::BackupOverlay>),
-    HistorySearch(Box<crate::ui::overlay::history_search::HistorySearchOverlay>),
-    ImageSettings(Box<crate::ui::overlay::image_settings::ImageSettingsOverlay>),
-    Models(Box<ModelOverlay>),
-    Providers(ProviderOverlay),
-    Shortcuts(ShortcutOverlay),
-    Git(Box<crate::ui::overlay::git::GitOverlay>),
-    Subagents(Box<crate::ui::subagent_hub::SubagentHub>),
-    SubagentViewer(Box<crate::ui::overlay::subagent_viewer::SubagentViewer>),
-    Jobs(Box<crate::ui::overlay::jobs::JobsOverlay>),
-    Peers(Box<crate::ui::overlay::peers::PeersOverlay>),
+// Keep the variant, title and input method together. Panels have different concrete
+// types and storage, but all draw alike. The worker viewer also needs the event time.
+macro_rules! active_overlays {
+    ($($variant:ident($ty:ty) => $title:tt, $method:ident $(($extra:expr))?;)*) => {
+        pub(super) enum ActiveOverlay {
+            $($variant($ty),)*
+        }
+
+        impl ActiveOverlay {
+            pub(super) fn title(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(panel) => active_overlays!(@title panel, $title),)*
+                }
+            }
+
+            pub(super) fn draw(&mut self, frame: &mut ratatui::Frame, ctx: &DrawCtx) {
+                match self {
+                    $(Self::$variant(panel) => panel.draw(frame, ctx),)*
+                }
+            }
+
+            fn dispatch(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
+                match self {
+                    $(Self::$variant(panel) => panel.$method(event, keys $(, $extra)?),)*
+                }
+            }
+        }
+    };
+    (@title $panel:ident, dynamic) => { $panel.title() };
+    (@title $panel:ident, $title:literal) => {{
+        let _ = $panel;
+        $title
+    }};
+}
+
+active_overlays! {
+    Activity(Box<activity::ActivityOverlay>) => "Activity", handle;
+    Palette(PaletteOverlay) => "Commands", handle;
+    Compute(ComputeOverlay) => "Compute & background work", handle;
+    Improve(Box<crate::ui::overlay::improve::ImproveOverlay>) => "Improve", handle;
+    Extensions(Box<crate::ui::overlay::extensions::ExtensionsOverlay>) => "Extensions", handle;
+    Stats(Box<crate::ui::overlay::stats::StatsOverlay>) => dynamic, handle;
+    Settings(Box<SettingsOverlay>) => "Settings", handle;
+    ModelSettings(Box<crate::ui::overlay::model_settings::ModelSettingsOverlay>) => "Model settings", event;
+    BackupModels(Box<backup::BackupOverlay>) => "Backup models", handle;
+    HistorySearch(Box<crate::ui::overlay::history_search::HistorySearchOverlay>) => "Search history", handle;
+    ImageSettings(Box<crate::ui::overlay::image_settings::ImageSettingsOverlay>) => "Image settings", event;
+    Models(Box<ModelOverlay>) => "Models", handle;
+    Providers(ProviderOverlay) => "Providers", handle;
+    Shortcuts(ShortcutOverlay) => "Keyboard shortcuts", handle;
+    Git(Box<crate::ui::overlay::git::GitOverlay>) => "Git", handle;
+    Subagents(Box<crate::ui::subagent_hub::SubagentHub>) => "Workers", handle;
+    SubagentViewer(Box<crate::ui::overlay::subagent_viewer::SubagentViewer>) => "Worker", handle(Instant::now());
+    Jobs(Box<crate::ui::overlay::jobs::JobsOverlay>) => "Background processes", handle;
+    Peers(Box<crate::ui::overlay::peers::PeersOverlay>) => "Project peers", handle;
 }
 
 impl ActiveOverlay {
@@ -243,58 +278,10 @@ impl ActiveOverlay {
             && !action.starts_with("open:activity:")
     }
 
-    /// The panel's name for the terminal title, matching the name its border shows.
-    pub(super) fn title(&self) -> &'static str {
-        match self {
-            Self::Activity(_) => "Activity",
-            Self::Palette(_) => "Commands",
-            Self::Compute(_) => "Compute & background work",
-            Self::Improve(_) => "Improve",
-            Self::Extensions(_) => "Extensions",
-            Self::Stats(panel) => panel.title(),
-            Self::Settings(_) => "Settings",
-            Self::ModelSettings(_) => "Model settings",
-            Self::BackupModels(_) => "Backup models",
-            Self::HistorySearch(_) => "Search history",
-            Self::ImageSettings(_) => "Image settings",
-            Self::Models(_) => "Models",
-            Self::Providers(_) => "Providers",
-            Self::Shortcuts(_) => "Keyboard shortcuts",
-            Self::Git(_) => "Git",
-            Self::Subagents(_) => "Workers",
-            Self::SubagentViewer(_) => "Worker",
-            Self::Jobs(_) => "Background processes",
-            Self::Peers(_) => "Project peers",
-        }
-    }
     pub(super) fn content_mut(&mut self) -> &mut Self {
         match self {
             Self::Activity(activity) => activity.panel.content_mut(),
             _ => self,
-        }
-    }
-
-    pub(super) fn draw(&mut self, frame: &mut ratatui::Frame, ctx: &DrawCtx) {
-        match self {
-            Self::Activity(o) => o.draw(frame, ctx),
-            Self::Palette(o) => o.draw(frame, ctx),
-            Self::Settings(o) => o.draw(frame, ctx),
-            Self::ModelSettings(o) => o.draw(frame, ctx),
-            Self::BackupModels(o) => o.draw(frame, ctx),
-            Self::HistorySearch(o) => o.draw(frame, ctx),
-            Self::ImageSettings(o) => o.draw(frame, ctx),
-            Self::Compute(o) => o.draw(frame, ctx),
-            Self::Improve(o) => o.draw(frame, ctx),
-            Self::Extensions(o) => o.draw(frame, ctx),
-            Self::Stats(o) => o.draw(frame, ctx),
-            Self::Models(o) => o.draw(frame, ctx),
-            Self::Providers(o) => o.draw(frame, ctx),
-            Self::Shortcuts(o) => o.draw(frame, ctx),
-            Self::Git(o) => o.draw(frame, ctx),
-            Self::Subagents(o) => o.draw(frame, ctx),
-            Self::SubagentViewer(o) => o.draw(frame, ctx),
-            Self::Jobs(o) => o.draw(frame, ctx),
-            Self::Peers(o) => o.draw(frame, ctx),
         }
     }
 
@@ -307,35 +294,15 @@ impl ActiveOverlay {
     }
 
     pub(super) fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if let Self::Activity(activity) = self {
-            return activity.handle(event, keys);
-        }
         if let Event::Mouse(mouse) = event
-            && !matches!(self, Self::Git(_) | Self::SubagentViewer(_))
+            && !matches!(
+                self,
+                Self::Activity(_) | Self::Git(_) | Self::SubagentViewer(_)
+            )
         {
             return self.mouse(*mouse, keys);
         }
-        match self {
-            Self::Activity(o) => o.handle(event, keys),
-            Self::Palette(o) => o.handle(event, keys),
-            Self::Settings(o) => o.handle(event, keys),
-            Self::ModelSettings(o) => o.event(event, keys),
-            Self::BackupModels(o) => o.handle(event, keys),
-            Self::HistorySearch(o) => o.handle(event, keys),
-            Self::ImageSettings(o) => o.event(event, keys),
-            Self::Compute(o) => o.handle(event, keys),
-            Self::Improve(o) => o.handle(event, keys),
-            Self::Extensions(o) => o.handle(event, keys),
-            Self::Stats(o) => o.handle(event, keys),
-            Self::Models(o) => o.handle(event, keys),
-            Self::Providers(o) => o.handle(event, keys),
-            Self::Shortcuts(o) => o.handle(event, keys),
-            Self::Subagents(o) => o.handle(event, keys),
-            Self::Git(o) => o.handle(event, keys),
-            Self::SubagentViewer(o) => o.handle(event, keys, std::time::Instant::now()),
-            Self::Jobs(o) => o.handle(event, keys),
-            Self::Peers(o) => o.handle(event, keys),
-        }
+        self.dispatch(event, keys)
     }
 
     /// Mouse input for panels without their own mouse handling (git has one). A left click selects

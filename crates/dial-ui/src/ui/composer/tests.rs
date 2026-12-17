@@ -48,18 +48,15 @@ fn composer_and_history_search_honor_rebound_editor_keys() {
     env.keys.rebind(Action::EditorWordLeft, &["F7"]).unwrap();
     let mut c = Composer::new(Vec::new(), 100);
     c.set_draft("one two");
-    c.handle_key(
-        KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL),
-        &env.ctx(),
-    );
+    key(&mut c, &env, KeyCode::Left, KeyModifiers::CONTROL);
     assert_eq!(
         c.editor.cursor,
         "one two".len(),
         "old word binding is disabled"
     );
-    c.handle_key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE), &env.ctx());
+    press(&mut c, &env, KeyCode::F(7));
     assert_eq!(c.editor.cursor, 4);
-    c.handle_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE), &env.ctx());
+    press(&mut c, &env, KeyCode::F(6));
     assert_eq!(c.draft(), "onetwo");
     c.search = Some(Search {
         query: Editor::default(),
@@ -68,7 +65,7 @@ fn composer_and_history_search_honor_rebound_editor_keys() {
         scroll: 0,
     });
     c.handle_paste("cafe\u{301}");
-    c.handle_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE), &env.ctx());
+    press(&mut c, &env, KeyCode::F(6));
     assert_eq!(c.search.as_ref().unwrap().query.text, "caf");
 }
 
@@ -145,13 +142,11 @@ fn empty_draft_during_queue_edit_does_not_retarget_another_selection() {
 
 #[test]
 fn cancelling_a_queued_edit_restores_the_original_item_in_place() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
-    for (text, follow_up) in [("first", false), ("second", true), ("third", false)] {
-        c.set_draft(text);
-        c.submit_queued(follow_up);
-    }
+    let (env, mut c) = busy_session();
+    queue_messages(
+        &mut c,
+        &[("first", false), ("second", true), ("third", false)],
+    );
     let original = c.queued_messages();
     // Edit the middle item, change it, then cancel: content, order and routing are unchanged.
     assert!(c.edit_queued(1));
@@ -185,12 +180,11 @@ fn cancelling_a_queued_edit_restores_the_original_item_in_place() {
 fn external_content_replacement_keeps_the_queued_edit_transaction() {
     let env = Env::new();
     for replacement in ["middle", "middle edited"] {
-        let mut c = composer();
-        c.set_busy(true);
-        for (text, route) in [("first", false), ("middle", true), ("last", false)] {
-            c.set_draft(text);
-            c.submit_queued(route);
-        }
+        let mut c = busy_composer();
+        queue_messages(
+            &mut c,
+            &[("first", false), ("middle", true), ("last", false)],
+        );
         assert!(c.edit_queued(1));
         c.replace_draft_content(replacement);
         assert_eq!(
@@ -223,12 +217,8 @@ fn unchanged_queue_edits_move_across_wrapped_rows_before_stepping() {
         "第一行第二行第三行第四行第五行",
         "first line\nabcdefghijklmnopqrstuvwxyz",
     ] {
-        let mut c = composer();
-        c.set_busy(true);
-        c.set_draft("older queue");
-        c.submit_queued(true);
-        c.set_draft(text);
-        c.submit_queued(true);
+        let mut c = busy_composer();
+        queue_messages(&mut c, &[("older queue", true), (text, true)]);
         c.view(18, &env.ctx());
         press(&mut c, &env, KeyCode::Up);
         let end = c.editor.cursor;
@@ -481,6 +471,17 @@ fn lines(rows: &Rows) -> Vec<String> {
         .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect())
         .collect()
 }
+#[track_caller]
+fn assert_rows_fit(rows: &Rows, width: u16) {
+    for (index, row) in rows.iter().enumerate() {
+        assert!(
+            text::line_width(row) <= width as usize,
+            "row {index}, width {width}: {:?}",
+            lines(rows)
+        );
+    }
+}
+
 fn screen(c: &Composer, env: &Env, width: u16) -> Vec<String> {
     lines(&c.view(width, &env.ctx()).rows)
 }
@@ -528,6 +529,42 @@ fn subagents_hub_on_left_needs_empty_draft() {
         c.edit_key(left, &ctx),
         ComposerEvent::Action(Action::SubagentsHub)
     ));
+}
+
+fn queue_messages(c: &mut Composer, messages: &[(&str, bool)]) {
+    for &(text, follow_up) in messages {
+        c.set_draft(text);
+        c.submit_queued(follow_up);
+    }
+}
+
+fn open_choice(env: &Env, draft: &str) -> Composer {
+    let mut c = busy_composer();
+    c.set_draft(draft);
+    press(&mut c, env, KeyCode::Enter);
+    c
+}
+
+fn busy_composer() -> Composer {
+    let mut c = composer();
+    c.set_busy(true);
+    c
+}
+
+fn session() -> (Env, Composer) {
+    (Env::new(), composer())
+}
+
+fn busy_session() -> (Env, Composer) {
+    (Env::new(), busy_composer())
+}
+
+fn empty_session() -> (Env, Composer) {
+    (Env::new(), Composer::new(vec![], 10))
+}
+
+fn command_session() -> (Env, Composer) {
+    (Env::new(), with_commands())
 }
 
 fn composer() -> Composer {
@@ -596,8 +633,7 @@ fn with_commands() -> Composer {
 
 #[test]
 fn every_row_fits_the_width_and_the_box_has_its_structure_at_all_sizes() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_commands(commands());
     c.set_draft("界e\u{301}👩‍💻 some fairly long text that must wrap around the narrow box several times\nsecond line");
     for width in [1u16, 2, 7, 8, 9, 20, 60, 120] {
@@ -656,8 +692,7 @@ fn every_row_fits_the_width_and_the_box_has_its_structure_at_all_sizes() {
 
 #[test]
 fn cursor_follows_text_cells_including_wide_and_wrapped_text() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     assert_eq!(
         c.view(30, &env.ctx()).cursor,
         (1, 2),
@@ -697,8 +732,7 @@ fn cursor_follows_text_cells_including_wide_and_wrapped_text() {
 
 #[test]
 fn long_drafts_scroll_to_keep_the_cursor_visible() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_draft(
         &(0..30)
             .map(|n| format!("line {n}"))
@@ -788,8 +822,7 @@ fn the_composer_border_has_no_background() {
 
 #[test]
 fn border_color_follows_state_and_the_session_accent_is_stable() {
-    let mut env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (mut env, mut c) = empty_session();
     let border = |c: &Composer, env: &Env| c.view(60, &env.ctx()).rows[1].spans[0].style.fg;
     assert_eq!(border(&c, &env), env.theme.fg(Tok::Border).fg);
     c.set_busy(true);
@@ -826,8 +859,7 @@ fn border_color_follows_state_and_the_session_accent_is_stable() {
 
 #[test]
 fn shell_mode_starts_with_bang_and_colors_the_marker() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     assert_eq!(c.mode(), InputMode::Normal);
     typed(&mut c, &env, "!ls -la");
     assert_eq!(c.mode(), InputMode::Shell);
@@ -851,8 +883,7 @@ fn shell_mode_starts_with_bang_and_colors_the_marker() {
 
 #[test]
 fn primary_hints_follow_context_and_effective_bindings() {
-    let mut env = Env::new();
-    let mut c = with_commands();
+    let (mut env, mut c) = command_session();
     assert_eq!(&c.hint(&env.ctx())[..2], ["Enter send", "/ commands"]);
     env.keys.rebind(Action::Submit, &["F2"]).unwrap();
     env.keys.rebind(Action::Newline, &["F3"]).unwrap();
@@ -892,8 +923,7 @@ fn primary_hints_follow_context_and_effective_bindings() {
 
 #[test]
 fn busy_and_queue_edit_hints_respect_literal_control_precedence() {
-    let mut env = Env::new();
-    let mut c = with_commands();
+    let (mut env, mut c) = command_session();
     c.set_busy(true);
     c.set_draft("/mo");
     assert_eq!(
@@ -975,19 +1005,14 @@ fn footer_drops_whole_items_at_exact_width_boundaries() {
         env.keys
             .rebind(Action::Interrupt, &["Ctrl+Shift+F12"])
             .unwrap();
-        let mut c = composer();
-        c.set_busy(true);
+        let c = busy_composer();
         let hints = c.hint(&env.ctx());
         let sep = env.theme.dot_sep();
         for shape in [ComposerShape::Box, ComposerShape::Line] {
             env.ui.composer_shape = shape;
             for width in 0..=120u16 {
                 let view = c.view(width, &env.ctx());
-                assert!(
-                    view.rows
-                        .iter()
-                        .all(|r| text::line_width(r) <= width as usize)
-                );
+                assert_rows_fit(&view.rows, width);
                 if width < MIN_BOX_WIDTH as u16 {
                     continue;
                 }
@@ -1037,11 +1062,7 @@ fn unmatched_completion_rows_are_informational_and_width_safe() {
             );
             for width in 0..=80u16 {
                 let view = c.view(width, &env.ctx());
-                assert!(
-                    view.rows
-                        .iter()
-                        .all(|r| text::line_width(r) <= width as usize)
-                );
+                assert_rows_fit(&view.rows, width);
                 assert!((view.cursor.0 as usize) < view.rows.len());
                 assert!(view.cursor.1 < width.max(1));
                 if ascii {
@@ -1136,8 +1157,7 @@ fn hints_come_from_the_keymap_and_change_with_state() {
 
 #[test]
 fn app_shortcuts_come_from_the_keymap_and_remapping_is_honored() {
-    let mut env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (mut env, mut c) = empty_session();
     let cases = [
         (Action::ModelSelect, KeyCode::Char('m'), KeyModifiers::ALT),
         (Action::ModelRoles, KeyCode::Char('r'), KeyModifiers::ALT),
@@ -1245,8 +1265,7 @@ fn grapheme_editing_and_line_keys_work_through_the_editor() {
 
 #[test]
 fn word_movement_jumps_over_words() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_draft("alpha  beta gamma");
     key(&mut c, &env, KeyCode::Left, KeyModifiers::ALT);
     typed(&mut c, &env, "|");
@@ -1262,75 +1281,59 @@ fn word_movement_jumps_over_words() {
 
 #[test]
 fn key_release_events_are_ignored() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
-    let mut release = event(KeyCode::Char('x'), KeyModifiers::NONE);
-    release.kind = KeyEventKind::Release;
-    assert_eq!(c.handle_key(release, &env.ctx()), ComposerEvent::None);
-    assert_eq!(c.draft(), "");
-    c.set_draft("text");
-    let mut release = event(KeyCode::Enter, KeyModifiers::NONE);
-    release.kind = KeyEventKind::Release;
-    assert_eq!(c.handle_key(release, &env.ctx()), ComposerEvent::None);
-    assert_eq!(c.draft(), "text", "a release of Enter must not submit");
+    let (env, mut c) = empty_session();
+    for (code, draft) in [(KeyCode::Char('x'), ""), (KeyCode::Enter, "text")] {
+        c.set_draft(draft);
+        let mut release = event(code, KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        assert_eq!(
+            c.handle_key(release, &env.ctx()),
+            ComposerEvent::None,
+            "{code:?}"
+        );
+        assert_eq!(c.draft(), draft, "release of {code:?}");
+    }
 }
 
 #[test]
 fn newline_keys_insert_and_enter_submits_without_trimming_or_sending_blanks() {
     let env = Env::new();
-    let mut c = composer();
-    typed(&mut c, &env, "one");
-    key(&mut c, &env, KeyCode::Enter, KeyModifiers::SHIFT);
-    typed(&mut c, &env, "two");
-    key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
-    ctrl(&mut c, &env, 'j');
-    typed(&mut c, &env, "three");
-    assert_eq!(c.draft(), "one\ntwo\n\nthree");
-    assert_eq!(
-        press(&mut c, &env, KeyCode::Enter),
-        ComposerEvent::Submit("one\ntwo\n\nthree".into())
-    );
-    assert_eq!(c.draft(), "");
-    assert_eq!(
-        press(&mut c, &env, KeyCode::Enter),
-        ComposerEvent::None,
-        "an empty draft submits nothing"
-    );
-    typed(&mut c, &env, "   ");
-    assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
-    assert_eq!(c.draft(), "   ", "whitespace is not discarded");
-    assert_eq!(c.history().last().unwrap(), "one\ntwo\n\nthree");
-}
-
-#[test]
-fn shift_enter_and_mapped_line_feed_work_when_enhancement_detection_fails() {
-    let env = Env::new();
-    let mut c = composer();
-    c.keyboard_enhanced = Some(false);
-    typed(&mut c, &env, "one");
-    assert_eq!(
-        c.handle_key(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
-            &env.ctx()
-        ),
-        ComposerEvent::None
-    );
-    typed(&mut c, &env, "two");
-    // A terminal-side Shift+Enter -> 0x0A mapping is decoded as Ctrl+J.
-    ctrl(&mut c, &env, 'j');
-    typed(&mut c, &env, "three");
-    assert_eq!(c.draft(), "one\ntwo\nthree");
-    assert_eq!(
-        press(&mut c, &env, KeyCode::Enter),
-        ComposerEvent::Submit("one\ntwo\nthree".into())
-    );
+    for (enhanced, alt_enter, expected) in [
+        (None, true, "one\ntwo\n\nthree"),
+        (Some(false), false, "one\ntwo\nthree"),
+    ] {
+        let mut c = composer();
+        c.set_keyboard_enhanced(enhanced);
+        typed(&mut c, &env, "one");
+        assert_eq!(
+            key(&mut c, &env, KeyCode::Enter, KeyModifiers::SHIFT),
+            ComposerEvent::None
+        );
+        typed(&mut c, &env, "two");
+        if alt_enter {
+            key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
+        }
+        // A terminal-side Shift+Enter -> 0x0A mapping is decoded as Ctrl+J.
+        ctrl(&mut c, &env, 'j');
+        typed(&mut c, &env, "three");
+        assert_eq!(c.draft(), expected, "enhanced={enhanced:?}");
+        assert_eq!(
+            press(&mut c, &env, KeyCode::Enter),
+            ComposerEvent::Submit(expected.into())
+        );
+        assert_eq!(c.draft(), "");
+        for blank in ["", "   "] {
+            typed(&mut c, &env, blank);
+            assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
+            assert_eq!(c.draft(), blank, "whitespace is not discarded");
+        }
+        assert_eq!(c.history().last().unwrap(), expected);
+    }
 }
 
 #[test]
 fn busy_queue_distinguishes_steering_followups_and_survives_interrupt() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "steer");
     assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
     assert!(c.choice_open(), "Enter asks before routing the draft");
@@ -1357,9 +1360,7 @@ fn busy_queue_distinguishes_steering_followups_and_survives_interrupt() {
 
 #[test]
 fn pending_input_counts_routable_and_explicit_messages_but_not_deferred_follow_ups() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     assert!(!c.has_pending_input());
     typed(&mut c, &env, "later");
     key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
@@ -1384,9 +1385,7 @@ fn pending_input_counts_routable_and_explicit_messages_but_not_deferred_follow_u
 
 #[test]
 fn busy_hints_follow_the_draft_and_queue() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     let submit = env.keys.label(Action::Submit);
     let follow_up = env.keys.label(Action::FollowUp);
     let hints = |c: &Composer| c.hint(&env.ctx());
@@ -1417,18 +1416,49 @@ fn busy_hints_follow_the_draft_and_queue() {
 }
 
 #[test]
+fn queue_preview_tracks_the_input_that_owns_enter_and_up() {
+    let (env, mut c) = busy_session();
+    c.queued.push_back(("later".into(), true));
+    let show = |c: &Composer, width| screen(c, &env, width).join("\n");
+    let narrow = show(&c, 40);
+    assert_eq!(narrow.matches("Enter stop or keep").count(), 1);
+    assert!(!narrow.contains("Up edit"));
+    c.set_draft("new direction");
+    let draft = show(&c, 96);
+    assert!(draft.contains("choose send action") && draft.contains("later"));
+    assert!(!draft.contains("stop or keep") && !draft.contains("edit last"));
+    press(&mut c, &env, KeyCode::Enter);
+    let choosing = show(&c, 96);
+    assert!(choosing.contains("Enter confirm") && !choosing.contains("edit last"));
+    press(&mut c, &env, KeyCode::Esc);
+    c.set_draft("");
+    ctrl(&mut c, &env, 'r');
+    let searching = show(&c, 96);
+    assert!(searching.contains("search") && !searching.contains("stop or keep"));
+    press(&mut c, &env, KeyCode::Esc);
+    assert!(show(&c, 96).contains("edit last"));
+    press(&mut c, &env, KeyCode::Up);
+    assert_eq!(c.draft(), "later");
+    press(&mut c, &env, KeyCode::Esc);
+    c.set_busy(false);
+    assert!(show(&c, 96).contains("Enter send oldest"));
+    assert_eq!(
+        press(&mut c, &env, KeyCode::Enter),
+        ComposerEvent::Submit("later".into())
+    );
+}
+
+#[test]
 fn busy_queue_panel_counts_messages_beyond_its_three_rows() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     for index in 0..3 {
         c.queued.push_back((format!("message {index}"), false));
     }
-    let rows = lines(&c.view(100, &env.ctx()).rows).join("\n");
+    let rows = screen(&c, &env, 100).join("\n");
     assert!(!rows.contains("more queued"), "{rows}");
     c.queued.push_back(("message 3".into(), true));
     c.queued.push_back(("message 4".into(), false));
-    let rows = lines(&c.view(100, &env.ctx()).rows).join("\n");
+    let rows = screen(&c, &env, 100).join("\n");
     assert!(rows.contains("+2 more queued"), "{rows}");
     assert!(
         !rows.contains("message 4"),
@@ -1448,8 +1478,7 @@ fn busy_queue_panel_counts_messages_beyond_its_three_rows() {
 fn empty_enter_asks_before_stopping_and_only_the_explicit_stop_sends_the_oldest() {
     let mut env = Env::new();
     for follow_up in [false, true] {
-        let mut c = composer();
-        c.set_busy(true);
+        let mut c = busy_composer();
         c.set_draft("send now");
         if follow_up {
             key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
@@ -1484,8 +1513,7 @@ fn empty_enter_asks_before_stopping_and_only_the_explicit_stop_sends_the_oldest(
         assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
     }
     env.keys.rebind(Action::Submit, &["F2"]).unwrap();
-    let mut c = composer();
-    c.set_busy(true);
+    let mut c = busy_composer();
     c.set_draft("queued");
     key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
     c.set_draft("   ");
@@ -1511,8 +1539,7 @@ fn busy_slash_commands_bypass_both_message_queues() {
     let env = Env::new();
     for modifiers in [KeyModifiers::NONE, KeyModifiers::ALT] {
         for command in ["/help", "/model example", "  /unknown"] {
-            let mut c = composer();
-            c.set_busy(true);
+            let mut c = busy_composer();
             c.set_draft("existing follow-up");
             key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
             c.set_draft(command);
@@ -1530,8 +1557,7 @@ fn busy_slash_commands_bypass_both_message_queues() {
 
 #[test]
 fn ctrl_c_preserves_busy_draft_and_arms_exit_only_when_idle() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     typed(&mut c, &env, "draft");
     assert_eq!(ctrl(&mut c, &env, 'c'), ComposerEvent::None);
     assert_eq!(c.draft(), "", "Ctrl-C clears a non-empty draft");
@@ -1588,25 +1614,24 @@ fn ctrl_c_preserves_busy_draft_and_arms_exit_only_when_idle() {
 
 #[test]
 fn ctrl_p_browses_history_up_like_ctrl_n_browses_down_when_no_menu_is_open() {
-    let env = Env::new();
-    let mut c = composer();
-    assert_eq!(ctrl(&mut c, &env, 'p'), ComposerEvent::None);
-    assert_eq!(c.draft(), "recent prompt");
-    ctrl(&mut c, &env, 'p');
-    assert_eq!(c.draft(), "older prompt");
-    ctrl(&mut c, &env, 'n');
-    assert_eq!(c.draft(), "recent prompt");
+    let (env, mut c) = session();
+    for (ch, draft) in [
+        ('p', "recent prompt"),
+        ('p', "older prompt"),
+        ('n', "recent prompt"),
+    ] {
+        assert_eq!(ctrl(&mut c, &env, ch), ComposerEvent::None);
+        assert_eq!(c.draft(), draft, "Ctrl+{ch}");
+    }
 }
 
 #[test]
 fn up_steps_through_queued_messages_then_into_history_and_down_comes_back() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
-    for text in ["first", "second", "third"] {
-        c.set_draft(text);
-        c.submit_queued(true);
-    }
+    let (env, mut c) = busy_session();
+    queue_messages(
+        &mut c,
+        &[("first", true), ("second", true), ("third", true)],
+    );
     let original = c.queued_messages();
     // Queuing records history too, so after the oldest queued message history starts at "third".
     for expected in ["third", "second", "first", "third"] {
@@ -1643,22 +1668,17 @@ fn up_steps_through_queued_messages_then_into_history_and_down_comes_back() {
 
 #[test]
 fn the_newline_hint_names_a_chord_the_terminal_can_send() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_draft("draft");
-    c.set_keyboard_enhanced(Some(true));
-    assert!(
-        c.hint(&env.ctx())
-            .contains(&"Shift+Enter newline".to_owned())
-    );
-    c.set_keyboard_enhanced(Some(false));
-    assert!(c.hint(&env.ctx()).contains(&"Ctrl+J newline".to_owned()));
+    for (enhanced, chord) in [(true, "Shift+Enter"), (false, "Ctrl+J")] {
+        c.set_keyboard_enhanced(Some(enhanced));
+        assert!(c.hint(&env.ctx()).contains(&format!("{chord} newline")));
+    }
 }
 
 #[test]
 fn a_clipboard_image_becomes_a_draft_chip_even_while_history_search_is_open() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     typed(&mut c, &env, "look ");
     ctrl(&mut c, &env, 'r');
     assert!(c.search.is_some());
@@ -1678,8 +1698,7 @@ fn a_clipboard_image_becomes_a_draft_chip_even_while_history_search_is_open() {
 
 #[test]
 fn ctrl_d_exits_only_on_an_empty_idle_draft_and_esc_is_inert_when_idle() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     assert_eq!(press(&mut c, &env, KeyCode::Esc), ComposerEvent::None);
     assert_eq!(
         ctrl(&mut c, &env, 'd'),
@@ -1687,7 +1706,7 @@ fn ctrl_d_exits_only_on_an_empty_idle_draft_and_esc_is_inert_when_idle() {
         "the first press only arms exit"
     );
     assert!(
-        lines(&c.view(80, &env.ctx()).rows)
+        screen(&c, &env, 80)
             .last()
             .unwrap()
             .contains("again to exit")
@@ -1721,8 +1740,7 @@ fn ctrl_d_exits_only_on_an_empty_idle_draft_and_esc_is_inert_when_idle() {
 
 #[test]
 fn history_browsing_restores_the_unsent_draft_and_discards_browsed_edits() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_draft("unsent draft");
     press(&mut c, &env, KeyCode::Left);
     press(&mut c, &env, KeyCode::Up);
@@ -1914,8 +1932,7 @@ fn search_cancel_keeps_the_draft_and_ctrl_r_again_selects_the_next_match() {
 
 #[test]
 fn subcommand_menu_lists_filters_and_completes_without_submitting() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![cmd(
         "improve",
         "Self-improvement",
@@ -1941,8 +1958,7 @@ fn subcommand_menu_lists_filters_and_completes_without_submitting() {
 
 #[test]
 fn model_settings_completion_preserves_bare_model_selection() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![cmd("model", "Switch model", CommandKind::Builtin)]);
     c.set_argument_completions(vec!["/model settings".into(), "/model defaults".into()]);
     typed(&mut c, &env, "/model");
@@ -1975,8 +1991,7 @@ fn model_settings_completion_preserves_bare_model_selection() {
 
 #[test]
 fn nested_argument_menus_show_only_the_next_word_and_respect_input_controls() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![cmd("skills", "Skills", CommandKind::Builtin)]);
     c.set_argument_completions(vec![
         "/skills list".into(),
@@ -2068,8 +2083,7 @@ fn enter_runs_selected_commands_and_subcommands() {
 
 #[test]
 fn typing_after_menu_navigation_requires_a_fresh_explicit_selection() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/se");
     press(&mut c, &env, KeyCode::Down);
     typed(&mut c, &env, "t");
@@ -2081,8 +2095,7 @@ fn typing_after_menu_navigation_requires_a_fresh_explicit_selection() {
 
 #[test]
 fn ctrl_c_closes_history_search_during_a_turn_and_the_next_press_stops() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     c.set_busy(true);
     c.set_draft("keep draft");
     ctrl(&mut c, &env, 'r');
@@ -2193,8 +2206,7 @@ fn command_ghosts_prefer_metadata_and_respect_dismissal_cursor_and_busy_state() 
 
 #[test]
 fn ghost_suggestion_is_dim_and_only_changes_the_draft_when_accepted() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     typed(&mut c, &env, "rec");
     let view = c.view(60, &env.ctx());
     let row = &view.rows[1];
@@ -2286,8 +2298,7 @@ fn submitting_learns_words_and_saves_them_for_the_next_session() {
 
 #[test]
 fn right_accepts_the_ghost_enter_sends_only_typed_text_and_esc_hides_it_until_editing() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     typed(&mut c, &env, "old");
     press(&mut c, &env, KeyCode::Right);
     assert_eq!(c.draft(), "older prompt");
@@ -2301,7 +2312,7 @@ fn right_accepts_the_ghost_enter_sends_only_typed_text_and_esc_hides_it_until_ed
     typed(&mut c, &env, "rec");
     assert_eq!(press(&mut c, &env, KeyCode::Esc), ComposerEvent::None);
     assert!(
-        !lines(&c.view(60, &env.ctx()).rows)[1].contains("recent prompt"),
+        !screen(&c, &env, 60)[1].contains("recent prompt"),
         "Esc hides the suggestion"
     );
     assert_eq!(press(&mut c, &env, KeyCode::Tab), ComposerEvent::None);
@@ -2311,7 +2322,7 @@ fn right_accepts_the_ghost_enter_sends_only_typed_text_and_esc_hides_it_until_ed
     }
     typed(&mut c, &env, "rec");
     assert!(
-        lines(&c.view(60, &env.ctx()).rows)[1].contains("recent prompt"),
+        screen(&c, &env, 60)[1].contains("recent prompt"),
         "editing away and back brings it back"
     );
 }
@@ -2341,7 +2352,7 @@ fn ghost_appears_only_at_the_end_of_an_idle_draft_and_prefers_the_newest_entry()
     assert!(c.ghost().is_some());
     c.set_busy(true);
     assert_eq!(c.ghost(), None, "no suggestion while a turn runs");
-    assert!(!lines(&c.view(60, &env.ctx()).rows)[1].contains("clair"));
+    assert!(!screen(&c, &env, 60)[1].contains("clair"));
     assert_eq!(press(&mut c, &env, KeyCode::Tab), ComposerEvent::None);
     assert_eq!(c.draft(), "e\u{301}");
     c.set_busy(false);
@@ -2361,11 +2372,7 @@ fn multiline_ghost_wraps_inside_the_box_and_fits_the_width() {
     typed(&mut c, &env, "start");
     for width in [8u16, 12, 30] {
         let view = c.view(width, &env.ctx());
-        assert!(
-            view.rows
-                .iter()
-                .all(|r| text::line_width(r) <= width as usize)
-        );
+        assert_rows_fit(&view.rows, width);
         assert!((view.cursor.0 as usize) < view.rows.len());
     }
 }
@@ -2374,8 +2381,7 @@ fn multiline_ghost_wraps_inside_the_box_and_fits_the_width() {
 
 #[test]
 fn long_pastes_collapse_and_expand_on_submit_short_pastes_stay_literal() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     let long: String = (1..=25).map(|n| format!("line {n}\n")).collect();
     c.handle_paste("small\npaste");
     assert_eq!(
@@ -2387,7 +2393,7 @@ fn long_pastes_collapse_and_expand_on_submit_short_pastes_stay_literal() {
     typed(&mut c, &env, "before ");
     c.handle_paste(&long);
     assert_eq!(c.draft(), "before [Pasted text #1 +25 lines]");
-    assert!(lines(&c.view(60, &env.ctx()).rows)[1].contains("[Pasted text #1 +25 lines]"));
+    assert!(screen(&c, &env, 60)[1].contains("[Pasted text #1 +25 lines]"));
     typed(&mut c, &env, " after");
     assert_eq!(
         press(&mut c, &env, KeyCode::Enter),
@@ -2421,8 +2427,7 @@ fn long_pastes_collapse_and_expand_on_submit_short_pastes_stay_literal() {
 
 #[test]
 fn backspace_removes_a_placeholder_whole_and_pasted_lookalikes_are_not_expanded() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     let long = "a\n".repeat(30);
     typed(&mut c, &env, "see ");
     c.handle_paste(&long);
@@ -2475,8 +2480,7 @@ fn backspace_removes_a_placeholder_whole_and_pasted_lookalikes_are_not_expanded(
 
 #[test]
 fn paste_never_submits_and_is_sanitized() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.handle_paste("one\r\ntwo\rthree\x1b[31m\x07");
     assert_eq!(c.draft(), "one\ntwo\nthree");
     key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
@@ -2535,8 +2539,7 @@ fn guarded_raw_paste_never_submits_or_steers_an_active_turn() {
 
 #[test]
 fn slash_opens_a_grouped_menu_above_the_box_that_filters_fuzzily_as_you_type() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     assert!(!c.menu_open());
     typed(&mut c, &env, "/");
     assert!(c.menu_open());
@@ -2736,8 +2739,7 @@ fn large_file_lists_rank_in_the_background_and_land_on_poll() {
 
 #[test]
 fn file_completion_fuzzy_matches_and_preserves_surrounding_draft() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_files(vec!["src/storage/session.rs".into(), "src/app.rs".into()]);
     typed(&mut c, &env, "inspect @ssess");
     assert!(c.menu_open());
@@ -2751,8 +2753,7 @@ fn file_completion_fuzzy_matches_and_preserves_surrounding_draft() {
 
 #[test]
 fn file_completion_quotes_paths_with_spaces_so_the_reference_parses_whole() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_files(vec!["docs/My Notes.md".into(), "say \"hi\" now.txt".into()]);
     typed(&mut c, &env, "read @mynotes");
     press(&mut c, &env, KeyCode::Tab);
@@ -2766,8 +2767,7 @@ fn file_completion_quotes_paths_with_spaces_so_the_reference_parses_whole() {
 
 #[test]
 fn file_completion_works_mid_draft_but_cursor_movement_never_opens_it() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_files(vec!["src/storage/session.rs".into(), "src/app.rs".into()]);
     c.set_draft("look at  and fix it");
     for _ in 0.." and fix it".len() {
@@ -2798,8 +2798,7 @@ fn file_completion_works_mid_draft_but_cursor_movement_never_opens_it() {
 
 #[test]
 fn file_menu_matches_paths_only_and_an_exact_path_sends_on_the_first_enter() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_files(vec!["src/app.rs".into(), "notes.md".into()]);
     // "project file" is every file's description; matching it would offer every file.
     typed(&mut c, &env, "thanks @prof");
@@ -2952,8 +2951,7 @@ fn menu_rows_stay_short_and_the_selected_command_shows_usage_and_description() {
 
 #[test]
 fn unavailable_slash_commands_stay_discoverable_and_explain_the_requirement() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_commands(vec![cmd("commit", "Commit changes", CommandKind::Builtin)]);
     c.set_command_context(crate::ui::command_surface::AvailabilityContext {
         git: Some(false),
@@ -2976,8 +2974,7 @@ fn unavailable_slash_commands_stay_discoverable_and_explain_the_requirement() {
 
 #[test]
 fn menu_detail_never_overflows_tiny_widths() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![CommandEntry {
         name: "model".into(),
         description: "Switch the active model to something else entirely".into(),
@@ -2987,20 +2984,13 @@ fn menu_detail_never_overflows_tiny_widths() {
     typed(&mut c, &env, "/mod");
     for width in [8u16, 9, 14, 20] {
         let view = c.view(width, &env.ctx());
-        assert!(
-            view.rows
-                .iter()
-                .all(|r| text::line_width(r) <= width as usize),
-            "width {width}: {:?}",
-            lines(&view.rows)
-        );
+        assert_rows_fit(&view.rows, width);
     }
 }
 
 #[test]
 fn enter_without_navigation_preserves_typed_commands_and_unknown_names() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/sett");
     assert_eq!(
         press(&mut c, &env, KeyCode::Enter),
@@ -3037,8 +3027,7 @@ fn a_pasted_path_is_a_message_not_a_command() {
     assert!(!super::is_slash_command("/tmp/x explain this file"));
     assert!(!super::is_slash_command("plain text"));
 
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/Users/me/settings.md");
     assert!(!c.menu_open(), "a path opens no command menu");
     assert_eq!(
@@ -3057,8 +3046,7 @@ fn a_pasted_path_is_a_message_not_a_command() {
 #[test]
 fn typed_settings_command_with_menu_open_submits_settings_not_a_neighbour() {
     // `/settings` + Enter with the menu open must run `settings`, never another command.
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/settings");
     assert!(c.menu_open());
     assert_eq!(
@@ -3070,8 +3058,7 @@ fn typed_settings_command_with_menu_open_submits_settings_not_a_neighbour() {
 
 #[test]
 fn menu_navigation_wraps_and_tab_or_right_completes_the_selection() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/se");
     press(&mut c, &env, KeyCode::Down);
     press(&mut c, &env, KeyCode::Tab);
@@ -3202,8 +3189,7 @@ fn long_menus_show_autocomplete_items_rows_with_a_scrollbar_and_follow_the_selec
 
 #[test]
 fn short_menus_have_no_scrollbar_or_counter() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![
         cmd("a", "first", CommandKind::Custom),
         cmd("b", "second", CommandKind::Custom),
@@ -3221,8 +3207,7 @@ fn short_menus_have_no_scrollbar_or_counter() {
 
 #[test]
 fn esc_dismisses_the_menu_until_the_text_changes() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/se");
     assert!(c.menu_open());
     assert_eq!(press(&mut c, &env, KeyCode::Esc), ComposerEvent::None);
@@ -3285,8 +3270,7 @@ fn the_menu_applies_only_to_a_single_slash_word_at_the_end_with_commands_registe
 
 #[test]
 fn registered_commands_are_sanitized_and_untrusted_names_rejected() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![
         cmd(
             "review",
@@ -3314,18 +3298,11 @@ fn registered_commands_are_sanitized_and_untrusted_names_rejected() {
 
 #[test]
 fn menu_and_search_rows_never_exceed_any_width() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/");
     for width in 0..=60u16 {
         let view = c.view(width, &env.ctx());
-        for row in &view.rows {
-            assert!(
-                text::line_width(row) <= width as usize,
-                "menu, width {width}: {:?}",
-                lines(&view.rows)
-            );
-        }
+        assert_rows_fit(&view.rows, width);
     }
     c.clear();
     c.push_history("a long history entry 日本語日本語 with wide characters in it".into());
@@ -3333,21 +3310,14 @@ fn menu_and_search_rows_never_exceed_any_width() {
     typed(&mut c, &env, "wide");
     for width in 0..=60u16 {
         let view = c.view(width, &env.ctx());
-        for row in &view.rows {
-            assert!(
-                text::line_width(row) <= width as usize,
-                "search, width {width}: {:?}",
-                lines(&view.rows)
-            );
-        }
+        assert_rows_fit(&view.rows, width);
         assert!(view.rows.is_empty() || (view.cursor.0 as usize) < view.rows.len());
     }
 }
 
 #[test]
 fn untrusted_draft_text_cannot_inject_terminal_sequences() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_draft("safe\x1b]52;c;x\x07\x1b[31mred\u{202e}end");
     for row in screen(&c, &env, 60) {
         assert!(
@@ -3360,8 +3330,7 @@ fn untrusted_draft_text_cannot_inject_terminal_sequences() {
 
 #[test]
 fn spinner_in_the_status_border_animates_while_busy() {
-    let mut env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (mut env, mut c) = empty_session();
     c.set_busy(true);
     env.status.phase = Phase::Working;
     env.status.elapsed_secs = 7.0;
@@ -3375,8 +3344,7 @@ fn spinner_in_the_status_border_animates_while_busy() {
 
 #[test]
 fn recording_hint_says_release_when_held_and_busy_paste_lands_in_draft() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     let rendered = |c: &Composer, env: &Env| -> String {
         c.view(80, &env.ctx())
             .rows
@@ -3456,8 +3424,7 @@ fn voice_leaves_history_search_and_requires_review_of_an_empty_queue_edit() {
 
 #[test]
 fn option_v_character_dispatches_voice_but_paste_stays_literal() {
-    let mut env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (mut env, mut c) = empty_session();
     for busy in [false, true] {
         c.set_busy(busy);
         c.set_draft("keep draft");
@@ -3484,16 +3451,10 @@ fn option_v_character_dispatches_voice_but_paste_stays_literal() {
 
 #[test]
 fn busy_empty_input_explains_steering_without_changing_submission() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     for width in 8..=120 {
         let view = c.view(width, &env.ctx());
-        assert!(
-            view.rows
-                .iter()
-                .all(|row| text::line_width(row) <= width as usize)
-        );
+        assert_rows_fit(&view.rows, width);
         assert!(view.cursor.1 < width);
     }
     let busy = screen(&c, &env, 80).join("\n");
@@ -3515,8 +3476,7 @@ fn queued_messages_keep_the_management_entry_visible_in_ascii_and_remapped_submi
     env.theme = env.theme.with_glyphs(crate::ui::theme::Glyphs::Ascii);
     env.keys.rebind(Action::Submit, &["F2"]).unwrap();
     env.keys.rebind(Action::SelectUp, &["F3"]).unwrap();
-    let mut c = composer();
-    c.set_busy(true);
+    let mut c = busy_composer();
     c.set_draft("a queued request");
     c.submit_queued(true);
     let rows = screen(&c, &env, 60).join("\n");
@@ -3530,9 +3490,7 @@ fn queued_messages_keep_the_management_entry_visible_in_ascii_and_remapped_submi
 
 #[test]
 fn busy_enter_offers_automatic_routing_or_queue_and_waits_for_a_choice() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "change the plan");
     assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
     assert!(c.choice_open());
@@ -3561,9 +3519,7 @@ fn busy_enter_offers_automatic_routing_or_queue_and_waits_for_a_choice() {
 
 #[test]
 fn the_default_choice_routes_automatically_and_explicit_queue_stays_queued() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "first");
     press(&mut c, &env, KeyCode::Enter);
     press(&mut c, &env, KeyCode::Enter);
@@ -3580,14 +3536,11 @@ fn the_default_choice_routes_automatically_and_explicit_queue_stays_queued() {
 
 #[test]
 fn restored_automatic_messages_keep_order_and_do_not_consume_explicit_followups() {
-    let mut c = composer();
-    c.set_busy(true);
-    c.set_draft("first");
-    c.submit_queued(false);
-    c.set_draft("after turn");
-    c.submit_queued(true);
-    c.set_draft("second");
-    c.submit_queued(false);
+    let mut c = busy_composer();
+    queue_messages(
+        &mut c,
+        &[("first", false), ("after turn", true), ("second", false)],
+    );
     let pending = c.take_steering();
     assert_eq!(pending, ["first", "second"]);
     assert_eq!(c.queued_messages(), [("after turn".into(), true)]);
@@ -3601,9 +3554,7 @@ fn restored_automatic_messages_keep_order_and_do_not_consume_explicit_followups(
 
 #[test]
 fn escape_closes_the_chooser_and_keeps_the_draft_pastes_and_history_exactly() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "see ");
     c.handle_paste(&"trace line\n".repeat(30));
     let draft = c.draft();
@@ -3684,8 +3635,7 @@ fn busy_ctrl_c_hint_names_the_press_it_takes() {
         ),
     ];
     for (draft, searching, before, event, after) in cases {
-        let mut c = composer();
-        c.set_busy(true);
+        let mut c = busy_composer();
         c.set_draft(draft);
         if searching {
             ctrl(&mut c, &env, 'r');
@@ -3701,9 +3651,7 @@ fn busy_ctrl_c_hint_names_the_press_it_takes() {
 
 #[test]
 fn an_empty_enter_while_busy_without_queued_work_is_a_no_op() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
     assert!(!c.choice_open());
     assert!(c.queued_messages().is_empty());
@@ -3711,9 +3659,7 @@ fn an_empty_enter_while_busy_without_queued_work_is_a_no_op() {
 
 #[test]
 fn a_stop_choice_whose_queue_drained_while_open_sends_nothing() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     c.set_draft("only");
     c.submit_queued(false);
     press(&mut c, &env, KeyCode::Enter);
@@ -3726,9 +3672,7 @@ fn a_stop_choice_whose_queue_drained_while_open_sends_nothing() {
 
 #[test]
 fn ending_the_turn_closes_an_open_choice_and_keeps_the_draft() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "keep this draft");
     press(&mut c, &env, KeyCode::Enter);
     assert!(c.choice_open());
@@ -3748,9 +3692,7 @@ fn ending_the_turn_closes_an_open_choice_and_keeps_the_draft() {
 
 #[test]
 fn slash_commands_and_the_follow_up_key_never_open_the_chooser() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "/help");
     assert_eq!(
         press(&mut c, &env, KeyCode::Enter),
@@ -3776,9 +3718,7 @@ fn slash_commands_and_the_follow_up_key_never_open_the_chooser() {
 
 #[test]
 fn a_held_enter_while_busy_neither_opens_nor_confirms_a_choice() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "hold");
     press(&mut c, &env, KeyCode::Enter);
     assert!(c.choice_open());
@@ -3799,8 +3739,7 @@ fn chooser_keys_and_hints_follow_remapping() {
     let mut env = Env::new();
     env.keys.rebind(Action::Submit, &["F2"]).unwrap();
     env.keys.rebind(Action::SelectDown, &["F5"]).unwrap();
-    let mut c = composer();
-    c.set_busy(true);
+    let mut c = busy_composer();
     typed(&mut c, &env, "remap");
     assert_eq!(press(&mut c, &env, KeyCode::F(2)), ComposerEvent::None);
     assert!(c.choice_open());
@@ -3822,8 +3761,7 @@ fn chooser_rows_fit_every_width_in_both_glyph_sets_and_the_cursor_stays_on_the_d
             env.theme = env.theme.with_glyphs(crate::ui::theme::Glyphs::Ascii);
         }
         for queue_choice in [false, true] {
-            let mut c = composer();
-            c.set_busy(true);
+            let mut c = busy_composer();
             if queue_choice {
                 c.set_draft("queued");
                 c.submit_queued(false);
@@ -3835,12 +3773,7 @@ fn chooser_rows_fit_every_width_in_both_glyph_sets_and_the_cursor_stays_on_the_d
             assert!(c.choice_open());
             for width in 0..=120u16 {
                 let view = c.view(width, &env.ctx());
-                assert!(
-                    view.rows
-                        .iter()
-                        .all(|row| text::line_width(row) <= width as usize),
-                    "width {width}"
-                );
+                assert_rows_fit(&view.rows, width);
                 if width > 0 {
                     assert!(view.cursor.1 < width, "width {width}");
                 }
@@ -3863,8 +3796,7 @@ fn saving_a_queued_edit_keeps_its_route_and_never_opens_the_chooser() {
     let env = Env::new();
     for original_follow_up in [false, true] {
         for save_with_follow_up_key in [false, true] {
-            let mut c = composer();
-            c.set_busy(true);
+            let mut c = busy_composer();
             c.set_draft("queued item");
             c.submit_queued(original_follow_up);
             assert!(c.edit_queued(0));
@@ -3890,13 +3822,8 @@ fn saving_a_queued_edit_keeps_its_route_and_never_opens_the_chooser() {
 
 #[test]
 fn a_queue_edit_cleared_to_empty_never_opens_the_stop_choice() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
-    c.set_draft("other");
-    c.submit_queued(false);
-    c.set_draft("keep me");
-    c.submit_queued(true);
+    let (env, mut c) = busy_session();
+    queue_messages(&mut c, &[("other", false), ("keep me", true)]);
     assert!(c.edit_queued(1));
     for _ in 0..7 {
         press(&mut c, &env, KeyCode::Backspace);
@@ -3917,8 +3844,7 @@ fn busy_enter_hint_names_only_what_enter_does_to_a_queued_edit() {
     let env = Env::new();
     let submit = env.keys.label(Action::Submit);
     let hints = |c: &Composer| c.hint(&env.ctx());
-    let mut c = composer();
-    c.set_busy(true);
+    let mut c = busy_composer();
     c.set_draft("queued item");
     c.submit_queued(false);
     assert!(c.edit_queued(0));
@@ -3935,9 +3861,7 @@ fn busy_enter_hint_names_only_what_enter_does_to_a_queued_edit() {
 
 #[test]
 fn compact_audit_send_choice_keeps_confirm_and_cancel_visible_before_navigation_hints() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     c.set_draft("a new direction");
     press(&mut c, &env, KeyCode::Enter);
     let shown = screen(&c, &env, 38).join("\n");
@@ -3958,20 +3882,12 @@ fn the_band_send_choice_is_its_own_panel_with_whole_labels_at_every_width() {
         crate::ui::theme::Glyphs::Ascii,
     ] {
         env.theme = Theme::dark().with_glyphs(glyphs);
-        let mut c = composer();
-        c.set_busy(true);
-        c.set_draft("a new direction");
-        press(&mut c, &env, KeyCode::Enter);
+        let c = open_choice(&env, "a new direction");
         assert!(c.choice_open());
         for width in [38u16, 60, 100] {
             let view = c.view(width, &env.ctx());
             let rows = lines(&view.rows);
-            assert!(
-                view.rows
-                    .iter()
-                    .all(|row| text::line_width(row) <= width as usize),
-                "{width}: {rows:?}"
-            );
+            assert_rows_fit(&view.rows, width);
             // Options are never cut: each whole label has its own row.
             for option in DRAFT_CHOICES {
                 assert!(
@@ -4033,8 +3949,7 @@ fn the_launch_input_is_a_rounded_pill_without_status_or_shortcuts() {
 
 #[test]
 fn the_launch_menu_may_be_wider_than_the_launch_input() {
-    let env = Env::new();
-    let mut c = with_commands();
+    let (env, mut c) = command_session();
     typed(&mut c, &env, "/");
     assert!(c.menu_open());
     let (narrow, none) = c.home_view_wide(40, 40, &env.ctx());
@@ -4056,9 +3971,7 @@ fn the_launch_menu_may_be_wider_than_the_launch_input() {
 
 #[test]
 fn the_queue_footer_keeps_its_keys_before_the_management_command_when_narrow() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     c.set_draft("later");
     c.submit_queued(true);
     let submit = env.keys.label(Action::Submit);
@@ -4069,9 +3982,7 @@ fn the_queue_footer_keeps_its_keys_before_the_management_command_when_narrow() {
 
 #[test]
 fn explicit_steer_is_separate_from_the_queue_and_reports_stages() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "use the v2 API");
     press(&mut c, &env, KeyCode::Enter);
     let rows = screen(&c, &env, 100).join("\n");
@@ -4092,6 +4003,11 @@ fn explicit_steer_is_separate_from_the_queue_and_reports_stages() {
     assert!(
         pending.contains("Steer  pending · applies after the current step  “use the v2 API”"),
         "{pending}"
+    );
+    let compact = screen(&c, &env, 40).join("\n");
+    assert!(
+        compact.contains("pending") && compact.contains("use the v2 API"),
+        "{compact}"
     );
     assert_eq!(c.take_explicit_steering(), ["use the v2 API"]);
     assert!(c.take_explicit_steering().is_empty());
@@ -4117,9 +4033,7 @@ fn explicit_steer_is_separate_from_the_queue_and_reports_stages() {
 
 #[test]
 fn steering_transferred_to_a_remote_controller_is_not_resent_after_settlement() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     for text in ["admitted steering", "locally refused steering"] {
         typed(&mut c, &env, text);
         press(&mut c, &env, KeyCode::Enter);
@@ -4140,9 +4054,7 @@ fn steering_transferred_to_a_remote_controller_is_not_resent_after_settlement() 
 
 #[test]
 fn independent_messages_are_taken_separately_and_unread_ones_survive_the_turn() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "write the changelog");
     press(&mut c, &env, KeyCode::Enter);
     press(&mut c, &env, KeyCode::Char('4'));
@@ -4185,35 +4097,24 @@ fn ranking_stops_early_once_superseded() {
 }
 
 #[test]
-fn trimming_history_rebases_the_browsed_entry_and_restores_the_draft() {
-    let mut c = Composer::new((0..10).map(|i| format!("entry {i}")).collect(), 10);
-    c.set_draft("unsent draft");
-    c.browse_history(true);
-    assert_eq!(c.draft(), "entry 9");
-    c.set_history_limit(2);
-    c.browse_history(true);
-    assert_eq!(c.draft(), "entry 8");
-    c.browse_history(false);
-    assert_eq!(c.draft(), "entry 9");
-    c.browse_history(false);
-    assert_eq!(c.draft(), "unsent draft");
-}
-
-#[test]
-fn trimming_away_the_browsed_entry_keeps_navigation_in_bounds() {
-    let mut c = Composer::new((0..10).map(|i| format!("entry {i}")).collect(), 10);
-    c.set_draft("unsent draft");
-    for _ in 0..10 {
-        c.browse_history(true);
+fn trimming_history_restores_the_draft_whether_the_browsed_entry_survives_or_not() {
+    for (steps, selected) in [(1, "entry 9"), (10, "entry 0")] {
+        let mut c = Composer::new((0..10).map(|i| format!("entry {i}")).collect(), 10);
+        c.set_draft("unsent draft");
+        for _ in 0..steps {
+            c.browse_history(true);
+        }
+        assert_eq!(c.draft(), selected);
+        c.set_history_limit(2);
+        for (older, expected) in [
+            (true, "entry 8"),
+            (false, "entry 9"),
+            (false, "unsent draft"),
+        ] {
+            c.browse_history(older);
+            assert_eq!(c.draft(), expected, "trimmed while browsing {selected}");
+        }
     }
-    assert_eq!(c.draft(), "entry 0");
-    c.set_history_limit(2);
-    c.browse_history(true);
-    assert_eq!(c.draft(), "entry 8");
-    c.browse_history(false);
-    assert_eq!(c.draft(), "entry 9");
-    c.browse_history(false);
-    assert_eq!(c.draft(), "unsent draft");
 }
 
 #[test]
@@ -4323,8 +4224,7 @@ fn history_provider_search_finds_matches_older_than_500_prompts() {
 
 #[test]
 fn slow_history_provider_serializes_queries_and_rejects_stale_results() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let release_rx = std::sync::Mutex::new(release_rx);
@@ -4412,8 +4312,7 @@ fn dismissed_history_search_does_not_apply_a_late_provider_response() {
 
 #[test]
 fn extension_argument_completion_keeps_the_command_and_arguments_separate() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_commands(vec![cmd("zz", "Extension command", CommandKind::Custom)]);
     c.set_argument_completions(vec!["/zz words".into()]);
     typed(&mut c, &env, "/zz w");
@@ -4429,8 +4328,7 @@ fn extension_argument_completion_keeps_the_command_and_arguments_separate() {
 
 #[test]
 fn a_pending_jump_is_cancelled_by_composer_keys_and_paste() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_draft("ab");
     c.set_busy(true);
     ctrl(&mut c, &env, ']');
@@ -4456,8 +4354,7 @@ fn a_pending_jump_is_cancelled_by_composer_keys_and_paste() {
 
 #[test]
 fn ctrl_c_while_browsing_history_restores_the_unsent_draft() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.set_draft("unsent draft");
     press(&mut c, &env, KeyCode::Left);
     press(&mut c, &env, KeyCode::Up);
@@ -4492,8 +4389,7 @@ fn ctrl_p_moves_an_open_menu_selection_instead_of_running_the_palette() {
 
 #[test]
 fn worker_command_admission_keeps_the_draft_and_bounds_pending_requests() {
-    let mut c = composer();
-    c.set_busy(true);
+    let mut c = busy_composer();
     c.set_draft("unrelated draft");
     assert!(!c.request_worker("   "));
     assert!(!c.request_worker(&"x".repeat(256 * 1024 + 1)));
@@ -4506,29 +4402,37 @@ fn worker_command_admission_keeps_the_draft_and_bounds_pending_requests() {
     assert_eq!(c.take_explicit_independent(), vec!["separate task"; 16]);
 }
 
+// Drain all immediate routes to detect duplicate delivery; callers check the deferred queue separately.
+#[track_caller]
+fn assert_immediate_routes(c: &mut Composer, route: BusySend, message: &str) {
+    for (lane, messages) in [
+        (BusySend::Auto, c.take_steering()),
+        (BusySend::Redirect, c.take_explicit_steering()),
+        (BusySend::Independent, c.take_explicit_independent()),
+    ] {
+        let expected = if route == lane { vec![message] } else { vec![] };
+        assert_eq!(messages, expected, "picked {route:?}, checking {lane:?}");
+    }
+}
+
 #[test]
 fn chooser_direct_picks_use_digits_and_letters_reach_the_draft() {
     let env = Env::new();
-    for (code, modifiers, worker) in [
-        (KeyCode::Enter, KeyModifiers::CONTROL, false),
-        (KeyCode::Char('2'), KeyModifiers::NONE, false),
-        (KeyCode::Char('4'), KeyModifiers::NONE, true),
+    for (code, modifiers, route) in [
+        (KeyCode::Enter, KeyModifiers::CONTROL, BusySend::Redirect),
+        (KeyCode::Char('2'), KeyModifiers::NONE, BusySend::Redirect),
+        (
+            KeyCode::Char('4'),
+            KeyModifiers::NONE,
+            BusySend::Independent,
+        ),
     ] {
-        let mut c = composer();
-        c.set_busy(true);
-        c.set_draft("message");
-        press(&mut c, &env, KeyCode::Enter);
+        let mut c = open_choice(&env, "message");
         key(&mut c, &env, code, modifiers);
         assert!(!c.choice_open());
         assert!(c.queued_messages().is_empty());
         assert_eq!(c.draft(), "");
-        if worker {
-            assert_eq!(c.take_explicit_independent(), ["message"]);
-            assert!(c.take_explicit_steering().is_empty());
-        } else {
-            assert_eq!(c.take_explicit_steering(), ["message"]);
-            assert!(c.take_explicit_independent().is_empty());
-        }
+        assert_immediate_routes(&mut c, route, "message");
     }
     // Plain letters, Ctrl+W and out-of-range digits close the chooser and edit the draft; nothing is sent.
     for (code, modifiers, draft) in [
@@ -4537,10 +4441,7 @@ fn chooser_direct_picks_use_digits_and_letters_reach_the_draft() {
         (KeyCode::Char('w'), KeyModifiers::CONTROL, ""),
         (KeyCode::Char('9'), KeyModifiers::NONE, "message 9"),
     ] {
-        let mut c = composer();
-        c.set_busy(true);
-        c.set_draft("message ");
-        press(&mut c, &env, KeyCode::Enter);
+        let mut c = open_choice(&env, "message ");
         assert!(c.choice_open());
         key(&mut c, &env, code, modifiers);
         assert!(!c.choice_open());
@@ -4554,7 +4455,12 @@ fn chooser_direct_picks_use_digits_and_letters_reach_the_draft() {
 #[test]
 fn arrow_navigation_selects_each_intent_without_mixing_routes() {
     let env = Env::new();
-    for steps in 0..4 {
+    for (steps, route) in [
+        (0, BusySend::Auto),
+        (1, BusySend::Redirect),
+        (2, BusySend::AfterTurn),
+        (3, BusySend::Independent),
+    ] {
         let mut c = composer();
         let mut history = c.history();
         history.extend(["already queued".to_owned(), "new intent".to_owned()]);
@@ -4571,32 +4477,9 @@ fn arrow_navigation_selects_each_intent_without_mixing_routes() {
         assert!(!c.choice_open());
         assert_eq!(c.draft(), "");
         assert_eq!(c.history(), history);
-        assert_eq!(
-            c.take_steering(),
-            if steps == 0 {
-                vec!["new intent"]
-            } else {
-                vec![]
-            }
-        );
-        assert_eq!(
-            c.take_explicit_steering(),
-            if steps == 1 {
-                vec!["new intent"]
-            } else {
-                vec![]
-            }
-        );
-        assert_eq!(
-            c.take_explicit_independent(),
-            if steps == 3 {
-                vec!["new intent"]
-            } else {
-                vec![]
-            }
-        );
+        assert_immediate_routes(&mut c, route, "new intent");
         let mut expected = vec![("already queued".into(), true)];
-        if steps == 2 {
+        if route == BusySend::AfterTurn {
             expected.push(("new intent".into(), true));
         }
         assert_eq!(c.queued_messages(), expected, "selection {steps}");
@@ -4606,12 +4489,16 @@ fn arrow_navigation_selects_each_intent_without_mixing_routes() {
 #[test]
 fn busy_send_preferences_use_existing_routes_without_learning_from_choices() {
     let env = Env::new();
-    for (preference, hint) in [
-        (BusySend::Choose, "choose send action"),
-        (BusySend::Redirect, "redirect task"),
-        (BusySend::AfterTurn, "send after turn"),
-        (BusySend::Independent, "run independently"),
-        (BusySend::Auto, "route automatically"),
+    for (preference, hint, route) in [
+        (BusySend::Choose, "choose send action", BusySend::Redirect),
+        (BusySend::Redirect, "redirect task", BusySend::Redirect),
+        (BusySend::AfterTurn, "send after turn", BusySend::AfterTurn),
+        (
+            BusySend::Independent,
+            "run independently",
+            BusySend::Independent,
+        ),
+        (BusySend::Auto, "route automatically", BusySend::Auto),
     ] {
         let mut c = composer();
         c.set_busy_send(preference);
@@ -4636,33 +4523,7 @@ fn busy_send_preferences_use_existing_routes_without_learning_from_choices() {
             assert!(!c.choice_open());
         }
         assert_eq!(c.draft(), "");
-        assert_eq!(
-            c.take_explicit_steering(),
-            if matches!(preference, BusySend::Choose | BusySend::Redirect) {
-                vec!["message"]
-            } else {
-                vec![]
-            },
-            "{preference:?}"
-        );
-        assert_eq!(
-            c.take_explicit_independent(),
-            if preference == BusySend::Independent {
-                vec!["message"]
-            } else {
-                vec![]
-            },
-            "{preference:?}"
-        );
-        assert_eq!(
-            c.take_steering(),
-            if preference == BusySend::Auto {
-                vec!["message"]
-            } else {
-                vec![]
-            },
-            "{preference:?}"
-        );
+        assert_immediate_routes(&mut c, route, "message");
         assert_eq!(
             c.take_follow_up(),
             (preference == BusySend::AfterTurn).then(|| "message".to_owned())
@@ -4720,8 +4581,7 @@ fn busy_send_preferences_leave_commands_queue_edits_and_stop_confirmation_unchan
 fn queue_chooser_does_not_offer_or_accept_draft_route_shortcuts() {
     let env = Env::new();
     for shortcut in ['r', 'w'] {
-        let mut c = composer();
-        c.set_busy(true);
+        let mut c = busy_composer();
         c.set_draft("queued");
         key(&mut c, &env, KeyCode::Enter, KeyModifiers::ALT);
         press(&mut c, &env, KeyCode::Enter);
@@ -4756,20 +4616,14 @@ fn session_controls_focus_is_rebindable_and_never_consumes_the_draft() {
         let row = statusline::controls_row(&env.status, &env.keys, &env.theme, width);
         assert!(text::line_width(&row) <= width as usize, "width {width}");
         let view = composer.view(width, &env.ctx());
-        assert!(
-            view.rows
-                .iter()
-                .all(|row| text::line_width(row) <= width as usize),
-            "width {width}"
-        );
+        assert_rows_fit(&view.rows, width);
         assert_eq!(composer.draft(), "keep this draft");
     }
 }
 
 #[test]
 fn deferred_independent_is_enqueued_once_when_the_turn_settles() {
-    let mut c = composer();
-    c.set_busy(true);
+    let mut c = busy_composer();
     assert!(c.request_worker("independent request"));
     assert!(c.request_worker("independent request"));
     assert_eq!(
@@ -4794,8 +4648,7 @@ fn deferred_independent_is_enqueued_once_when_the_turn_settles() {
 
 #[test]
 fn narrow_menu_wraps_the_selected_description_and_keeps_its_height() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     c.set_commands(vec![
         cmd(
             "model",
@@ -4817,9 +4670,7 @@ fn narrow_menu_wraps_the_selected_description_and_keeps_its_height() {
 
 #[test]
 fn the_busy_chooser_reopens_on_the_route_picked_last_and_still_waits_for_enter() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "first");
     press(&mut c, &env, KeyCode::Enter);
     press(&mut c, &env, KeyCode::Char('3'));
@@ -4928,9 +4779,7 @@ fn busy_chooser_names_and_marks_the_route_remembered_this_session() {
 
 #[test]
 fn one_steer_row_advances_its_trail_in_place_and_fades_once_recorded() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "use the v2 API");
     press(&mut c, &env, KeyCode::Enter);
     press(&mut c, &env, KeyCode::Char('2'));
@@ -4961,9 +4810,7 @@ fn one_steer_row_advances_its_trail_in_place_and_fades_once_recorded() {
 
 #[test]
 fn choosing_a_worker_previews_the_message_it_will_get() {
-    let env = Env::new();
-    let mut c = composer();
-    c.set_busy(true);
+    let (env, mut c) = busy_session();
     typed(&mut c, &env, "audit the parser");
     press(&mut c, &env, KeyCode::Enter);
     assert!(!screen(&c, &env, 100).join("\n").contains("worker gets"));
@@ -4982,8 +4829,7 @@ fn thirty_lines() -> String {
 
 #[test]
 fn the_cursor_skips_over_a_chip_and_a_partial_edit_removes_it_whole() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     typed(&mut c, &env, "a ");
     c.handle_paste(&thirty_lines());
     let chip = "[Pasted text #1 +30 lines]";
@@ -5009,8 +4855,7 @@ fn the_cursor_skips_over_a_chip_and_a_partial_edit_removes_it_whole() {
 
 #[test]
 fn typing_inside_a_chip_never_breaks_its_marker() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     c.handle_paste(&thirty_lines());
     let len = c.draft().len();
     // Force the cursor inside, as a stale position could, then type.
@@ -5103,8 +4948,7 @@ fn a_failing_history_provider_does_not_stop_later_searches() {
 
 #[test]
 fn double_left_needs_two_lefts_in_a_row() {
-    let env = Env::new();
-    let mut c = Composer::new(vec![], 10);
+    let (env, mut c) = empty_session();
     assert_eq!(press(&mut c, &env, KeyCode::Left), ComposerEvent::None);
     press(&mut c, &env, KeyCode::Right);
     assert_eq!(
@@ -5146,8 +4990,7 @@ fn a_narrow_composer_still_shows_the_history_search_line() {
 
 #[test]
 fn recalling_a_sent_draft_brings_its_chips_back() {
-    let env = Env::new();
-    let mut c = composer();
+    let (env, mut c) = session();
     typed(&mut c, &env, "see ");
     c.handle_paste(&thirty_lines());
     let draft = c.draft();

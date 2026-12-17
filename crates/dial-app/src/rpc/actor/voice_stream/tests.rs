@@ -141,6 +141,79 @@ fn speech_while_idle_or_busy_is_queued_in_order_and_sent_one_turn_at_a_time() {
 }
 
 #[test]
+fn resumed_speech_defers_dispatch_through_recognition_and_actor_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    say(&live, false, 1, "first");
+    let pending = next_utterance(&live, &out).unwrap();
+    event(
+        &live,
+        true,
+        ListenEvent::Hearing {
+            id: 2,
+            over_playback: None,
+        },
+    );
+    let error = admit_dispatch(&mut live_state(&live), &out, &pending).unwrap_err();
+    assert!(error.is::<Deferred>());
+    assert!(next_utterance(&live, &out).is_none());
+    event(&live, false, ListenEvent::Heard { id: 2 });
+    assert!(next_utterance(&live, &out).is_none());
+    event(
+        &live,
+        false,
+        ListenEvent::Transcript {
+            id: 2,
+            text: Ok("second".into()),
+        },
+    );
+    assert_eq!(queued(&live), ["first", "second"]);
+    let retry = next_utterance(&live, &out).unwrap();
+    assert_eq!(pending["_utterance"], retry["_utterance"]);
+    admit_dispatch(&mut live_state(&live), &out, &retry).unwrap();
+    let stale = next_utterance(&live, &out).unwrap();
+    end_listening(&mut live_state(&live), &out, "restarted");
+    assert!(admit_dispatch(&mut live_state(&live), &out, &stale).is_err());
+    assert!(queued(&live).is_empty());
+}
+
+#[test]
+fn wake_request_waits_for_admission_again_if_speech_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    live_state(&live).wake_word = Some(WakeWord::default());
+    let out = sender();
+    say(&live, false, 1, "Hey Dial, show the log");
+    let pending = next_utterance(&live, &out).unwrap();
+    event(
+        &live,
+        true,
+        ListenEvent::Hearing {
+            id: 2,
+            over_playback: None,
+        },
+    );
+    assert!(
+        admit_dispatch(&mut live_state(&live), &out, &pending)
+            .unwrap_err()
+            .is::<Deferred>()
+    );
+    assert!(next_utterance(&live, &out).is_none());
+    event(
+        &live,
+        false,
+        ListenEvent::Transcript {
+            id: 2,
+            text: Ok(String::new()),
+        },
+    );
+    let retry = next_utterance(&live, &out).unwrap();
+    assert_eq!(retry["_heard"], "show the log");
+    admit_dispatch(&mut live_state(&live), &out, &retry).unwrap();
+}
+
+#[test]
 fn words_said_while_a_reply_or_report_plays_wait_for_it_and_talk_over_stops_only_audio() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), true);
@@ -435,6 +508,30 @@ fn ordinary_requests_are_not_controls_and_standby_still_requires_a_wake_phrase()
 }
 
 #[test]
+fn live_images_follow_session_utterances_not_recorder_ids_or_queue_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    live_state(&live).listen_params = listen_params(&json!({}));
+    say(&live, false, 71, "first question");
+    say(&live, false, 72, "second question");
+    let second = live_state(&live).utterance_seq;
+    crate::rpc::stage_live_images(
+        &mut live_state(&live),
+        &json!({"images":[{"id":"screen","path":"screen.jpg","utterance_id":second}]}),
+    )
+    .unwrap();
+    for (text, expected) in [("first question", 0), ("second question", 1)] {
+        let request = next_utterance(&live, &sender()).unwrap();
+        assert_eq!(request["_heard"], text);
+        assert!(request["params"].get("images").is_none());
+        let frames = live_state(&live).images_for_utterance(request["_utterance"].as_u64());
+        assert_eq!(frames.len(), expected);
+    }
+    end_listening(&mut live_state(&live), &sender(), "stopped");
+    assert!(live_state(&live).pending_images.is_empty());
+}
+
+#[test]
 fn addressed_speech_waits_for_its_own_turn() {
     let dir = tempfile::tempdir().unwrap();
     let live = live_session(dir.path(), true);
@@ -482,6 +579,58 @@ fn standby_only_queues_authorized_speech_and_never_steers_from_background() {
         next_utterance(&live, &out).unwrap()["params"]["identity_context"]["name"],
         "Atlas"
     );
+}
+
+#[test]
+fn standby_hold_only_arms_bare_wakes_and_discards_unrelated_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let wake = WakeWord::default();
+    let discard = wake.bare_wake.clone();
+    live_state(&live).wake_word = Some(wake);
+    let candidate = |id, text: &str| {
+        event(
+            &live,
+            false,
+            ListenEvent::Hearing {
+                id,
+                over_playback: None,
+            },
+        );
+        event(
+            &live,
+            false,
+            ListenEvent::WakeCandidate {
+                id,
+                text: text.into(),
+            },
+        );
+        let done = discard.swap(false, Ordering::SeqCst);
+        assert!(queued(&live).is_empty());
+        done
+    };
+    let finish = |id, text: &str| {
+        event(&live, false, ListenEvent::Heard { id });
+        event(
+            &live,
+            false,
+            ListenEvent::Transcript {
+                id,
+                text: Ok(text.into()),
+            },
+        );
+    };
+    assert!(candidate(1, "background conversation"));
+    finish(1, "");
+    assert!(!live_state(&live).wake_word.as_ref().unwrap().active());
+    assert!(!candidate(2, "Hey Dial, can you"));
+    finish(2, "");
+    assert!(candidate(3, "Hey Dial!"));
+    finish(3, "");
+    assert!(live_state(&live).wake_word.as_ref().unwrap().active());
+    assert!(!candidate(4, "can you"));
+    finish(4, "can you read it?");
+    assert_eq!(queued(&live), ["can you read it?"]);
 }
 
 #[test]

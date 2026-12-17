@@ -23,6 +23,8 @@ pub(in crate::rpc) struct WakeWord {
     revision: u64,
     pending: Option<(Instant, Option<WakeChat>)>,
     active: Arc<AtomicBool>,
+    /// Synchronous response to a standby-only semantic hold. Never authorizes a turn.
+    bare_wake: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
@@ -613,11 +615,7 @@ impl SideReply {
 }
 
 fn clip_chars(text: &str, limit: usize) -> String {
-    let text = text.trim();
-    match text.char_indices().nth(limit) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
+    dial_core::text::truncate_chars(text.trim(), limit)
 }
 
 fn side_prompt(goal: &str, step: Option<&str>, said: &[String], heard: &str) -> String {
@@ -729,16 +727,19 @@ pub(in crate::rpc) fn open_mic(
     let (mic, generation) = (state.mic_seq, state.session_seq);
     let (weak, out, busy) = (Arc::downgrade(live), out.clone(), busy.clone());
     let ids = Mutex::new(HashMap::new());
-    let listener = session.listen(
-        state.playback.clone(),
-        Arc::new(move |event| {
-            if let Some(live) = weak.upgrade() {
-                heard(&live, &out, &busy, mic, generation, &ids, event);
-            }
-        }),
-    )?;
+    let events = Arc::new(move |event| {
+        if let Some(live) = weak.upgrade() {
+            heard(&live, &out, &busy, mic, generation, &ids, event);
+        }
+    });
+    let listener = if crate::rpc::companion_conversation() {
+        session.listen_with_previews(state.playback.clone(), events)?
+    } else {
+        session.listen(state.playback.clone(), events)?
+    };
     if let Some(wake) = &mut state.wake_word {
         wake.active = listener.follow_up_flag();
+        wake.bare_wake = listener.bare_wake_flag();
     }
     state.mic = Some(Mic { listener, id: mic });
     Ok(true)
@@ -748,6 +749,8 @@ pub(in crate::rpc) fn open_mic(
 pub(in crate::rpc) fn close_mic(state: &mut LiveState, out: &Sender, reason: &str) {
     if let Some(wake) = &mut state.wake_word {
         wake.reset(out);
+        // Standby cancels capture and suppresses callbacks after mute.
+        state.hearing.clear();
     }
     if let Some(mic) = state.mic.take() {
         if state.wake_word.is_some() {
@@ -768,6 +771,10 @@ pub(in crate::rpc) fn end_live(state: &mut LiveState, out: &Sender, reason: &str
 /// End microphone input without cancelling audio the turn already owns.
 pub(in crate::rpc) fn end_listening(state: &mut LiveState, out: &Sender, reason: &str) {
     state.session_seq += 1;
+    state.hearing.clear();
+    state
+        .pending_images
+        .retain(|image| image.utterance_id.is_none());
     state.bookmark = None;
     state.turn = None;
     close_mic(state, out, reason);
@@ -838,21 +845,21 @@ fn heard(
                     && over_playback.is_none()
                     && let Some(wake) = &state.wake_word
                 {
+                    let revision = wake.revision;
+                    state.hearing.insert(utterance);
                     live_state(ids).insert(
                         id,
                         HeardUtterance {
                             id: utterance,
                             previewed: false,
                             addressed: false,
-                            wake: Some(WakeOnset {
-                                at: now,
-                                revision: wake.revision,
-                            }),
+                            wake: Some(WakeOnset { at: now, revision }),
                         },
                     );
                 }
                 return;
             }
+            state.hearing.insert(utterance);
             live_state(ids).insert(
                 id,
                 HeardUtterance {
@@ -885,6 +892,32 @@ fn heard(
                 );
             }
         }
+        ListenEvent::WakeCandidate { id, text } if wake_playback.is_some() => {
+            let onset = live_state(ids).get(&id).and_then(|heard| heard.wake);
+            let phrase = wake_word::request(&text, wake_name(&state), &state.wake_chats);
+            let Some(wake) = state.wake_word.as_mut() else {
+                return;
+            };
+            // An incomplete thought can open standby or switch to a named chat,
+            // never submit text. Drop unrelated background audio before the next wake.
+            let discard = match onset {
+                Some(onset) if wake_playback == Some(false) && onset.revision == wake.revision => {
+                    match phrase {
+                        wake_word::Phrase::Addressed(_, "") => {
+                            wake.admit(out, now, onset, &text, phrase);
+                            true
+                        }
+                        wake_word::Phrase::Addressed(..) => false,
+                        _ => wake
+                            .pending
+                            .as_ref()
+                            .is_none_or(|(deadline, _)| onset.at > *deadline),
+                    }
+                }
+                _ => true,
+            };
+            wake.bare_wake.store(discard, Ordering::SeqCst);
+        }
         ListenEvent::WakeHeard { id } if wake_playback == Some(false) => {
             // Show at once that Dial heard its name. The transcript still decides the route.
             let mut ids = live_state(ids);
@@ -901,6 +934,14 @@ fn heard(
                         out.emit(event);
                     },
                     true,
+                );
+            }
+        }
+        ListenEvent::Preview { id, text } if current && wake_playback.is_none() => {
+            let utterance = live_state(ids).get(&id).map(|heard| heard.id);
+            if utterance == Some(state.utterance_seq) {
+                out.emit(
+                    json!({"event":"live_voice_preview","utterance_id":utterance,"text":text}),
                 );
             }
         }
@@ -946,11 +987,14 @@ fn heard(
             else {
                 return;
             };
+            if !state.hearing.remove(&utterance) {
+                return;
+            }
             if previewed && state.wake_word.as_ref().is_some_and(WakeWord::active) {
                 out.emit(json!({"event":"live_wake_preview", "utterance_id":utterance,"text":""}));
             }
             let text = match (wake_playback, wake, text) {
-                (None, _, text) => text,
+                (None, None, text) => text,
                 (Some(false), Some(onset), Ok(text)) => {
                     let phrase = wake_word::request(&text, wake_name(&state), &state.wake_chats);
                     let Some(wake) = state.wake_word.as_mut() else {
@@ -1043,15 +1087,53 @@ fn wake_name(state: &LiveState) -> Option<&str> {
 /// IDs are separate from client RPC ids so no unsolicited response is sent to a client.
 pub(in crate::rpc) fn next_utterance(live: &Mutex<LiveState>, out: &Sender) -> Option<Value> {
     let mut state = live_state(live);
-    if state.session.is_none() || state.speech.as_ref().is_some_and(|c| c.playing()) {
+    if state.session.is_none()
+        || !state.hearing.is_empty()
+        || state.speech.as_ref().is_some_and(|c| c.playing())
+    {
         return None;
     }
     let utterance = state.utterances.pop_front()?;
     emit_queue(&state, out);
     Some(
         json!({"id":format!("utterance:{}", utterance.id), "method":"live_listen",
+        "_voice_session":state.session_seq,"_voice_revision":state.utterance_seq,
         "_utterance":utterance.id,"_heard":utterance.text,"params":state.listen_params}),
     )
+}
+
+/// Internal retry: release the actor's busy slot without reporting a completed turn.
+#[derive(Debug)]
+pub(super) struct Deferred;
+
+impl std::fmt::Display for Deferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("speech resumed before voice dispatch")
+    }
+}
+
+/// The channel, compute lease and Identity resolution can all delay admission. Check again
+/// under the same lock as image consumption. Already finalized turns retain FIFO order.
+pub(super) fn admit_dispatch(state: &mut LiveState, out: &Sender, request: &Value) -> Result<()> {
+    let Some(id) = request["_utterance"].as_u64() else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        request["_voice_session"] == state.session_seq,
+        "voice capture cancelled"
+    );
+    if request["_voice_revision"] != state.utterance_seq || !state.hearing.is_empty() {
+        state.utterances.push_front(Utterance {
+            id,
+            text: request["_heard"]
+                .as_str()
+                .context("missing voice transcript")?
+                .to_owned(),
+        });
+        emit_queue(state, out);
+        return Err(anyhow::Error::msg(Deferred));
+    }
+    Ok(())
 }
 
 /// The `live_listen` options a recording keeps for the turn it becomes.
@@ -1093,6 +1175,7 @@ pub(in crate::rpc) fn end_session_audio(live: &Mutex<LiveState>, out: &Sender) {
         set_spoken_replies(&mut state, false);
     }
     state.turn = None;
+    state.hearing.clear();
     if !state.utterances.is_empty() {
         state.utterances.clear();
         emit_queue(&state, out);

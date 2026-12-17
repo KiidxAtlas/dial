@@ -38,6 +38,7 @@ pub(crate) fn parse(params: &Value) -> Result<Option<ClientContext>, String> {
     let browser = parse_browser(obj.get("browser"))?;
     let ctx = ClientContext {
         voice_mode,
+        voice_instructions: None,
         collab_mode,
         active_panel,
         active_file,

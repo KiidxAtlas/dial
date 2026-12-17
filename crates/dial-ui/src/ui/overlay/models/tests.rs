@@ -1,6 +1,5 @@
 use super::super::settings::testkit::*;
 use super::*;
-use crate::llm::model_config::UiConfig;
 use crossterm::event::KeyModifiers;
 
 fn shifted_function(number: u8) -> Event {
@@ -138,18 +137,60 @@ fn assign(status: &mut RoleStatus, selection: ModelSelection) {
     status.source = RoleSource::Assigned;
 }
 
+fn role_index(name: &str) -> usize {
+    ROLES
+        .iter()
+        .position(|(role, _)| *role == name)
+        .unwrap_or_else(|| panic!("missing role {name}"))
+}
+
+fn with_catalog(catalog: Discovery) -> ModelOverlay {
+    ModelOverlay::new(Some(catalog), roles_with_main(), Scope::Global)
+}
+
+fn available_embedder() -> ModelOverlay {
+    let mut d = discovery();
+    d.models[3].available = true;
+    let mut o = with_catalog(d);
+    o.type_text("nomic-embed");
+    o
+}
+
+fn models_view() -> (Rig, ModelOverlay) {
+    (Rig::new(), overlay())
+}
+
+fn downloads_view() -> (Rig, ModelOverlay) {
+    let (rig, mut o) = models_view();
+    o.show_downloads();
+    (rig, o)
+}
+
 fn overlay() -> ModelOverlay {
-    ModelOverlay::new(Some(discovery()), roles_with_main(), Scope::Global)
+    with_catalog(discovery())
 }
 
 fn draw(o: &mut ModelOverlay, rig: &Rig, w: u16, h: u16) -> String {
+    screen(&draw_buffer(o, rig, w, h))
+}
+
+fn draw_buffer(o: &mut ModelOverlay, rig: &Rig, w: u16, h: u16) -> ratatui::buffer::Buffer {
     let ctx = DrawCtx {
         theme: &rig.theme,
         keys: &rig.keys,
         status: &rig.status,
-        preview_status: &|ui: &UiConfig, w| status_preview(ui, w),
+        preview_status: &status_preview,
     };
-    screen(&render(w, h, |f| o.draw(f, &ctx)))
+    render(w, h, |f| o.draw(f, &ctx))
+}
+
+#[track_caller]
+fn assert_handled(o: &mut ModelOverlay, rig: &Rig, input: Event) {
+    let result = send(o, rig, input);
+    assert!(
+        matches!(result, OverlayEvent::None),
+        "unexpected overlay event: {result:?}"
+    );
 }
 
 fn send(o: &mut ModelOverlay, rig: &Rig, e: Event) -> OverlayEvent {
@@ -163,11 +204,8 @@ fn names(o: &ModelOverlay) -> Vec<String> {
 #[test]
 fn decision_role_can_select_omni_without_chat_weights() {
     let rig = Rig::new();
-    let decision = ROLES
-        .iter()
-        .position(|(role, _)| *role == "decision")
-        .unwrap();
-    let small = ROLES.iter().position(|(role, _)| *role == "small").unwrap();
+    let decision = role_index("decision");
+    let small = role_index("small");
     let mut o = overlay();
     o.show_roles();
     o.cursor = small;
@@ -194,8 +232,7 @@ fn decision_role_can_select_omni_without_chat_weights() {
 
 #[test]
 fn decision_role_offers_chat_models_without_a_checkpoint() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_roles();
     o.cursor = o
         .visible_roles()
@@ -222,8 +259,7 @@ fn decision_role_offers_chat_models_without_a_checkpoint() {
 
 #[test]
 fn discovery_refresh_preserves_role_cursor_and_assignment_target() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_roles();
     send(&mut o, &rig, key(KeyCode::Down));
     o.set_discovery(discovery());
@@ -249,10 +285,7 @@ fn provider_browsing_keeps_role_assignment_and_cancel_destination() {
         assert_eq!(o.target_role.as_deref(), Some("small"));
         send(&mut o, &rig, key(KeyCode::Enter));
         if cancel {
-            assert!(matches!(
-                send(&mut o, &rig, key(KeyCode::Esc)),
-                OverlayEvent::None
-            ));
+            assert_handled(&mut o, &rig, key(KeyCode::Esc));
         } else {
             assert!(matches!(
                 send(&mut o, &rig, key(KeyCode::Enter)),
@@ -268,12 +301,9 @@ fn provider_browsing_keeps_role_assignment_and_cancel_destination() {
 #[test]
 fn embedding_available_model_offers_only_the_embedding_role() {
     let rig = Rig::new();
-    let mut d = discovery();
-    d.models[3].available = true;
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
-    o.type_text("nomic-embed");
+    let mut o = available_embedder();
     assert_eq!(o.rows().len(), 1);
-    assert!(matches!(send(&mut o, &rig, ctrl('a')), OverlayEvent::None));
+    assert_handled(&mut o, &rig, ctrl('a'));
     assert_eq!(o.chooser.as_ref().unwrap().roles, ["embedding"]);
     send(&mut o, &rig, key(KeyCode::Down));
     assert!(matches!(send(&mut o, &rig, key(KeyCode::Enter)),
@@ -284,10 +314,7 @@ fn embedding_available_model_offers_only_the_embedding_role() {
 #[test]
 fn enter_routes_embeddings_to_the_embedding_role_not_main() {
     let rig = Rig::new();
-    let mut d = discovery();
-    d.models[3].available = true;
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
-    o.type_text("nomic-embed");
+    let mut o = available_embedder();
     assert!(
         o.footer(&rig.keys)
             .iter()
@@ -303,12 +330,9 @@ fn embedding_role_picker_offers_unclassified_models_but_not_classified_chat() {
     let mut d = discovery();
     d.models[3].available = true;
     d.models[1].metadata.kind = ModelKind::Chat;
-    let mut o = ModelOverlay::new(Some(d.clone()), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d.clone());
     o.show_roles();
-    o.cursor = ROLES
-        .iter()
-        .position(|(role, _)| *role == "embedding")
-        .unwrap();
+    o.cursor = role_index("embedding");
     send(&mut o, &rig, key(KeyCode::Enter));
     assert_eq!(o.target_role.as_deref(), Some("embedding"));
     let listed = names(&o);
@@ -416,18 +440,14 @@ fn display_prose_does_not_determine_a_models_purpose() {
 
 #[test]
 fn roles_navigation_clears_hidden_search_and_allows_clear() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     assign(&mut o.roles[1], discovery().models[2].selection.clone());
     send(&mut o, &rig, ch('q'));
     send(&mut o, &rig, key(KeyCode::Tab));
     send(&mut o, &rig, key(KeyCode::Up));
     assert_eq!(o.group, Group::Roles);
     assert!(o.search.is_empty());
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     send(&mut o, &rig, key(KeyCode::Down));
     assert!(
         matches!(send(&mut o, &rig, ch('x')), OverlayEvent::ClearRole { role, .. } if role == "small")
@@ -437,11 +457,10 @@ fn roles_navigation_clears_hidden_search_and_allows_clear() {
 
 #[test]
 fn task_role_assignment_and_clear_use_registry_row_and_selected_scope() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.scope = Scope::Project;
     o.show_roles();
-    let index = ROLES.iter().position(|(role, _)| *role == "task").unwrap();
+    let index = role_index("task");
     o.cursor = index;
     send(&mut o, &rig, key(KeyCode::Enter));
     assert_eq!(o.target_role.as_deref(), Some("task"));
@@ -528,8 +547,7 @@ fn turn_drafter_row_follows_the_turn_optimizer_setting() {
 
 #[test]
 fn role_picker_resets_incompatible_filters_and_returns_to_selected_role() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, key(KeyCode::Right));
     send(&mut o, &rig, key(KeyCode::Right));
     assert_eq!(o.kind, KindFilter::Embedding);
@@ -555,8 +573,7 @@ fn role_picker_resets_incompatible_filters_and_returns_to_selected_role() {
 
 #[test]
 fn show_roles_moves_focus_to_list_and_clears_search() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, ch('q'));
     send(&mut o, &rig, key(KeyCode::Tab));
     o.show_roles();
@@ -571,20 +588,16 @@ fn show_roles_moves_focus_to_list_and_clears_search() {
 #[test]
 fn empty_catalog_still_allows_roles() {
     let rig = Rig::new();
-    let mut o = ModelOverlay::new(Some(Discovery::default()), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(Discovery::default());
     send(&mut o, &rig, key(KeyCode::Tab));
     send(&mut o, &rig, key(KeyCode::Up));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     assert_eq!(o.focus, Focus::List);
 }
 
 #[test]
 fn role_chooser_keeps_header_shortcut_from_opening_a_second_modal() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, ctrl('a'));
     send(&mut o, &rig, shifted_function(8));
     assert!(o.chooser.is_some());
@@ -597,8 +610,7 @@ fn role_chooser_keeps_header_shortcut_from_opening_a_second_modal() {
 
 #[test]
 fn header_editing_needs_a_role_and_only_ever_assigns_that_role() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     assert!(matches!(
         send(&mut o, &rig, shifted_function(8)),
         OverlayEvent::None
@@ -613,7 +625,7 @@ fn header_editing_needs_a_role_and_only_ever_assigns_that_role() {
             .is_some_and(|(text, _)| text.contains("Choose a role")),
     );
     o.show_roles();
-    o.cursor = ROLES.iter().position(|(role, _)| *role == "small").unwrap();
+    o.cursor = role_index("small");
     send(&mut o, &rig, key(KeyCode::Enter));
     send(&mut o, &rig, shifted_function(8));
     assert!(o.headers_editor.is_some());
@@ -625,8 +637,7 @@ fn header_editing_needs_a_role_and_only_ever_assigns_that_role() {
 
 #[test]
 fn narrow_panes_do_not_focus_the_hidden_groups_and_the_legend_names_favorites() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let narrow = draw(&mut o, &rig, 50, 24);
     assert!(!narrow.contains("Shift+Tab groups"), "{narrow}");
     send(&mut o, &rig, key(KeyCode::BackTab));
@@ -670,8 +681,7 @@ fn all_models_keeps_main_first_and_pins_favorites_above_other_models() {
 
 #[test]
 fn favorites_toggle_waits_for_save_and_removal_clamps_the_list() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.scope = Scope::Project;
     let selection = o.highlighted().unwrap().selection.clone();
     let event = send(
@@ -707,8 +717,7 @@ fn favorites_toggle_waits_for_save_and_removal_clamps_the_list() {
 
 #[test]
 fn favorites_identity_filters_and_rendering_survive_discovery() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let selection = o.discovery.as_ref().unwrap().models[1].selection.clone();
     let mut other_endpoint = selection.clone();
     other_endpoint.base_url = Some("http://other-endpoint".into());
@@ -1001,16 +1010,12 @@ fn lora_verification_uses_highlighted_local_model_without_assigning_it() {
     verified.metadata.lora = Some(false);
     assert_eq!(lora_cell(&verified, None).0, "unsupported");
     o.discovery.as_mut().unwrap().models[0] = entry("lm-studio", "remote", "loaded", true, None);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::F(6))),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::F(6)));
 }
 
 #[test]
 fn left_column_shows_roles_all_models_and_providers_with_counts_and_state_glyphs() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let shown = draw(&mut o, &rig, 110, 30);
     for needle in [
         "MODELS",
@@ -1094,8 +1099,7 @@ fn right_pane_orders_main_first_then_loaded_then_available_then_unavailable() {
             "gpt-cached"
         ]
     );
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let shown = draw(&mut o, &rig, 120, 30);
     let row = shown
         .lines()
@@ -1149,21 +1153,12 @@ fn detail_lines_name_context_state_and_roles_using_the_model() {
 
 #[test]
 fn typing_filters_fuzzily_and_highlights_matches() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     for e in typed("qw") {
         send(&mut o, &rig, e);
     }
     assert_eq!(names(&o), ["qwen-warm", "qwen-chat"]);
-    let buf = render(120, 30, |f| {
-        let c = DrawCtx {
-            theme: &rig.theme,
-            keys: &rig.keys,
-            status: &rig.status,
-            preview_status: &|u: &UiConfig, w| status_preview(u, w),
-        };
-        o.draw(f, &c)
-    });
+    let buf = draw_buffer(&mut o, &rig, 120, 30);
     let plain = style_of(&buf, "lm-studio/").unwrap();
     let matched = style_of(&buf, "qwen-warm").unwrap();
     assert_ne!(
@@ -1192,8 +1187,7 @@ fn typing_filters_fuzzily_and_highlights_matches() {
 
 #[test]
 fn kind_filter_separates_chat_and_embedding_models() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, key(KeyCode::Right));
     assert_eq!(o.kind, KindFilter::Chat);
     assert_eq!(
@@ -1221,8 +1215,7 @@ fn kind_filter_separates_chat_and_embedding_models() {
 
 #[test]
 fn provider_group_filters_and_groups_are_walked_with_the_keymap() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, key(KeyCode::Tab));
     assert_eq!(o.focus, Focus::Groups);
     send(&mut o, &rig, key(KeyCode::Down));
@@ -1258,8 +1251,7 @@ fn provider_group_filters_and_groups_are_walked_with_the_keymap() {
 
 #[test]
 fn enter_assigns_main_with_the_active_scope_and_ctrl_s_changes_it() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, key(KeyCode::Down));
     match send(&mut o, &rig, key(KeyCode::Enter)) {
         OverlayEvent::AssignModel {
@@ -1285,42 +1277,23 @@ fn enter_assigns_main_with_the_active_scope_and_ctrl_s_changes_it() {
 
 #[test]
 fn unavailable_models_refuse_with_a_visible_reason() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     for _ in 0..3 {
         send(&mut o, &rig, key(KeyCode::Down));
     }
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     let shown = draw(&mut o, &rig, 130, 30);
     assert!(
         shown.contains("Cannot select lm-studio/nomic-embed")
             && shown.contains("provider reports it as unavailable"),
         "{shown}"
     );
-    let style = style_of(
-        &render(130, 30, |f| {
-            let c = DrawCtx {
-                theme: &rig.theme,
-                keys: &rig.keys,
-                status: &rig.status,
-                preview_status: &|u: &UiConfig, w| status_preview(u, w),
-            };
-            o.draw(f, &c)
-        }),
-        "Cannot select",
-    )
-    .unwrap();
+    let style = style_of(&draw_buffer(&mut o, &rig, 130, 30), "Cannot select").unwrap();
     assert_eq!(style.fg, rig.theme.fg(Tok::Error).fg);
     // The message goes away on the next key, and unverified cached rows say so.
     send(&mut o, &rig, key(KeyCode::Down));
     assert!(!draw(&mut o, &rig, 130, 30).contains("Cannot select"));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     assert!(
         o.message
             .as_ref()
@@ -1328,7 +1301,7 @@ fn unavailable_models_refuse_with_a_visible_reason() {
             .0
             .contains("provider is not reachable")
     );
-    assert!(matches!(send(&mut o, &rig, ctrl('a')), OverlayEvent::None));
+    assert_handled(&mut o, &rig, ctrl('a'));
     assert!(
         o.chooser.is_none(),
         "the role chooser refuses unavailable models too"
@@ -1337,8 +1310,7 @@ fn unavailable_models_refuse_with_a_visible_reason() {
 
 #[test]
 fn ctrl_a_opens_the_role_chooser_and_assigns_that_role() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, key(KeyCode::Down));
     send(&mut o, &rig, ctrl('a'));
     let shown = draw(&mut o, &rig, 120, 30);
@@ -1363,10 +1335,7 @@ fn ctrl_a_opens_the_role_chooser_and_assigns_that_role() {
     }
     assert!(o.chooser.is_none());
     send(&mut o, &rig, ctrl('a'));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert!(
         o.chooser.is_none(),
         "Esc cancels the chooser, not the panel"
@@ -1375,8 +1344,7 @@ fn ctrl_a_opens_the_role_chooser_and_assigns_that_role() {
 
 #[test]
 fn roles_view_lists_roles_picks_models_and_clears() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_roles();
     let shown = draw(&mut o, &rig, 120, 30);
     assert!(
@@ -1389,10 +1357,7 @@ fn roles_view_lists_roles_picks_models_and_clears() {
     );
     send(&mut o, &rig, key(KeyCode::Down));
     // Pick a model for `small`.
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     let shown = draw(&mut o, &rig, 130, 30);
     assert!(
         shown.contains("choose the model for role \"small\""),
@@ -1411,10 +1376,7 @@ fn roles_view_lists_roles_picks_models_and_clears() {
     assert_eq!(o.group, Group::Roles, "back on the roles list");
     // Esc while picking returns to the roles list instead of closing.
     send(&mut o, &rig, key(KeyCode::Enter));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert_eq!(o.group, Group::Roles);
     // The controller reports the new assignment.
     let mut roles = roles_with_main();
@@ -1428,17 +1390,11 @@ fn roles_view_lists_roles_picks_models_and_clears() {
         }
         other => panic!("{other:?}"),
     }
-    o.cursor = ROLES.iter().position(|(role, _)| *role == "coach").unwrap();
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Delete)),
-        OverlayEvent::None
-    ));
+    o.cursor = role_index("coach");
+    assert_handled(&mut o, &rig, key(KeyCode::Delete));
     assert!(draw(&mut o, &rig, 120, 30).contains("coach already uses main"));
     o.cursor = 0;
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Delete)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Delete));
     assert!(draw(&mut o, &rig, 130, 30).contains("main model cannot be cleared"));
 }
 
@@ -1515,10 +1471,7 @@ fn empty_states_explain_themselves() {
         send(&mut o, &rig, key(KeyCode::Enter)),
         OverlayEvent::Action(a) if a == "open:providers"
     ));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Down)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Down));
     let mut o = overlay();
     send(&mut o, &rig, key(KeyCode::Right));
     send(&mut o, &rig, key(KeyCode::Right));
@@ -1538,17 +1491,11 @@ fn empty_states_explain_themselves() {
         shown.contains("No embedding models here") && shown.contains("Get models"),
         "{shown}"
     );
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     send(&mut o, &rig, key(KeyCode::Right));
     assert_eq!(o.kind, KindFilter::Other);
     assert!(draw(&mut o, &rig, 120, 30).contains("No models in this view"));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
 }
 
 #[test]
@@ -1570,8 +1517,7 @@ fn remapped_keys_drive_the_selector_and_the_footer() {
 
 #[test]
 fn refresh_keys_ask_for_a_rescan() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::F(5))),
         OverlayEvent::Refresh
@@ -1638,7 +1584,7 @@ fn long_and_hostile_model_names_stay_inside_their_columns() {
         true,
         None,
     ));
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     for w in [40u16, 70, 120] {
         let shown = draw(&mut o, &rig, w, 24);
         assert!(!shown.contains('\u{1b}'));
@@ -1650,8 +1596,7 @@ fn long_and_hostile_model_names_stay_inside_their_columns() {
 
 #[test]
 fn get_models_is_reachable_from_the_groups_column_by_keyboard() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     assert_eq!(o.group, Group::All);
     // Left moves focus to groups; Down walks All -> Favorites -> Memory -> Images -> Get models.
     send(&mut o, &rig, key(KeyCode::Left));
@@ -1667,9 +1612,7 @@ fn get_models_is_reachable_from_the_groups_column_by_keyboard() {
 
 #[test]
 fn get_models_short_panel_shows_recommendations_before_any_input() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     let repo = crate::llm::download::recommended(crate::llm::download::default_family())[0]
         .repo
         .clone();
@@ -1677,10 +1620,7 @@ fn get_models_short_panel_shows_recommendations_before_any_input() {
     assert!(shown.contains(&repo), "{shown}");
     assert!(o.downloads.borrow().idle_now());
     assert!(o.downloads.borrow().query_text().is_empty());
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     assert!(
         o.downloads.borrow().idle_now(),
         "idle fixture must not search on Enter"
@@ -1690,22 +1630,10 @@ fn get_models_short_panel_shows_recommendations_before_any_input() {
 
 #[test]
 fn get_models_selection_style_survives_column_composition() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     let recommendations = crate::llm::download::recommended(crate::llm::download::default_family());
     for selected in 0..2 {
-        let buffer = render(160, 30, |frame| {
-            o.draw(
-                frame,
-                &DrawCtx {
-                    theme: &rig.theme,
-                    keys: &rig.keys,
-                    status: &rig.status,
-                    preview_status: &status_preview,
-                },
-            );
-        });
+        let buffer = draw_buffer(&mut o, &rig, 160, 30);
         let first = style_of(&buffer, &recommendations[selected].repo).unwrap();
         let other = style_of(&buffer, &recommendations[1 - selected].repo).unwrap();
         assert_eq!(first.bg, chrome::selected_style(&rig.theme).bg);
@@ -1719,11 +1647,9 @@ fn get_models_selection_style_survives_column_composition() {
 
 #[test]
 fn typing_in_get_models_edits_its_query_and_never_starts_a_download() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     for c in "qwen".chars() {
-        assert!(matches!(send(&mut o, &rig, ch(c)), OverlayEvent::None));
+        assert_handled(&mut o, &rig, ch(c));
     }
     assert_eq!(o.downloads.borrow().query_text(), "qwen");
     assert!(o.downloads.borrow().idle_now());
@@ -1733,15 +1659,10 @@ fn typing_in_get_models_edits_its_query_and_never_starts_a_download() {
 
 #[test]
 fn enter_on_an_embedding_catalog_row_asks_for_its_setup() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     o.downloads.borrow_mut().show_embedding_for_test();
     // Discovered embedders lead; the fixture's only one is not served, so Enter stays here.
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     send(&mut o, &rig, key(KeyCode::Down));
     match send(&mut o, &rig, key(KeyCode::Enter)) {
         OverlayEvent::SetupDep { id } => {
@@ -1756,9 +1677,7 @@ fn enter_on_an_embedding_catalog_row_asks_for_its_setup() {
 
 #[test]
 fn switching_groups_keeps_a_running_download() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     let (cancel, done) = o.downloads.borrow_mut().fake_download("org/model");
     let status = draw(&mut o, &rig, 80, 24);
     assert!(
@@ -1766,10 +1685,7 @@ fn switching_groups_keeps_a_running_download() {
         "{status}"
     );
     // Left reaches the groups column without cancelling the download.
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Left)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Left));
     assert_eq!(o.focus, Focus::Groups);
     send(&mut o, &rig, key(KeyCode::Up));
     assert_eq!(o.group, Group::Images);
@@ -1831,28 +1747,17 @@ fn hidden_download_completion_is_polled_and_requests_one_catalog_rescan() {
 
 #[test]
 fn model_tabs_use_right_and_tab_while_left_returns_to_groups() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     for code in [KeyCode::Right, KeyCode::Right, KeyCode::Tab] {
         send(&mut o, &rig, key(code));
         assert_eq!(o.focus, Focus::List);
         assert_eq!(o.group, Group::Download);
     }
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Left)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Left));
     assert_eq!(o.focus, Focus::Groups);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Up)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Up));
     assert_eq!(o.group, Group::Images);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Down)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Down));
     assert_eq!(o.group, Group::Download);
     send(&mut o, &rig, key(KeyCode::Enter));
     assert_eq!(o.focus, Focus::List);
@@ -1870,24 +1775,13 @@ fn model_tabs_use_right_and_tab_while_left_returns_to_groups() {
 
 #[test]
 fn get_models_escape_returns_to_groups_then_closes() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    let (rig, mut o) = downloads_view();
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert_eq!(o.focus, Focus::Groups);
     assert_eq!(o.group, Group::Download);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Up)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Up));
     assert_eq!(o.group, Group::Images);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Down)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Down));
     assert_eq!(o.group, Group::Download);
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Esc)),
@@ -1897,28 +1791,18 @@ fn get_models_escape_returns_to_groups_then_closes() {
 
 #[test]
 fn get_models_escape_clears_query_before_returning_to_groups() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     send(&mut o, &rig, ch('q'));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert!(o.downloads.borrow().query_text().is_empty());
     assert_eq!(o.focus, Focus::List);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert_eq!(o.focus, Focus::Groups);
 }
 
 #[test]
 fn get_models_escape_closes_when_groups_are_hidden() {
-    let rig = Rig::new();
-    let mut o = overlay();
-    o.show_downloads();
+    let (rig, mut o) = downloads_view();
     draw(&mut o, &rig, 40, 20);
     assert!(o.narrow);
     assert!(matches!(
@@ -1958,17 +1842,9 @@ fn usage(requests: u64, median: Option<f64>, cost_usd: f64) -> ModelUsage {
     usage
 }
 
-fn ctrl(c: char) -> Event {
-    Event::Key(KeyEvent::new(
-        KeyCode::Char(c),
-        crossterm::event::KeyModifiers::CONTROL,
-    ))
-}
-
 #[test]
 fn f2_cycles_the_show_filter_and_escape_resets_it_before_closing() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     send(&mut o, &rig, shifted_function(2));
     assert_eq!(o.show, ShowFilter::Available);
     let shown = names(&o);
@@ -1985,10 +1861,7 @@ fn f2_cycles_the_show_filter_and_escape_resets_it_before_closing() {
     assert!(names(&o).is_empty());
     assert!(draw(&mut o, &rig, 120, 24).contains("No models match the \"priced\" filter"));
 
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert_eq!(o.show, ShowFilter::Any);
     assert!(matches!(
         send(&mut o, &rig, key(KeyCode::Esc)),
@@ -2032,7 +1905,7 @@ fn f3_sorts_by_price_speed_and_use_with_unknown_values_last() {
     let mut d = discovery();
     d.models[1] = priced(d.models[1].clone(), 3e-6, 15e-6);
     d.models[2] = priced(d.models[2].clone(), 0.15e-6, 0.6e-6);
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.usage.insert("llama3".into(), usage(3, Some(20.0), 0.0));
     o.usage
         .insert("qwen-chat".into(), usage(9, Some(80.0), 0.09));
@@ -2066,7 +1939,7 @@ fn wide_rows_show_price_per_million_and_speed_and_the_numbers_line_shows_use() {
     let rig = Rig::new();
     let mut d = discovery();
     d.models[1] = priced(d.models[1].clone(), 3e-6, 15e-6);
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.usage
         .insert("qwen-chat".into(), usage(4, Some(42.0), 0.04));
     let at = names(&o).iter().position(|n| n == "qwen-chat").unwrap();
@@ -2162,8 +2035,7 @@ fn memory_group_keeps_an_assigned_cloud_memory_model_visible() {
 
 #[test]
 fn memory_group_without_local_models_points_to_get_models() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_memory();
     assert!(names(&o).is_empty());
     let screen = draw(&mut o, &rig, 160, 24);
@@ -2172,8 +2044,7 @@ fn memory_group_without_local_models_points_to_get_models() {
 
 #[test]
 fn ctrl_g_in_the_memory_group_opens_the_memory_shelf_of_get_models() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_memory();
     send(&mut o, &rig, ctrl('g'));
     assert_eq!(o.group, Group::Download);
@@ -2186,13 +2057,9 @@ fn ctrl_g_in_the_memory_group_opens_the_memory_shelf_of_get_models() {
 
 #[test]
 fn picking_the_memory_role_from_roles_lands_in_the_memory_group() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_roles();
-    o.cursor = ROLES
-        .iter()
-        .position(|(role, _)| *role == "memory")
-        .unwrap();
+    o.cursor = role_index("memory");
     send(&mut o, &rig, key(KeyCode::Enter));
     assert_eq!(o.target_role.as_deref(), Some("memory"));
     assert_eq!(o.group, Group::Memory);
@@ -2200,8 +2067,7 @@ fn picking_the_memory_role_from_roles_lands_in_the_memory_group() {
 
 #[test]
 fn detail_lines_label_unknown_values_and_groups_skip_zero_counts() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let shown = draw(&mut o, &rig, 120, 40);
     // Missing metadata stays visible rather than implying unsupported or zero.
     // Responsive facts need not share a physical row with the selected model name.
@@ -2255,7 +2121,7 @@ fn images_group_lists_generators_and_enter_assigns_image_not_main() {
     let rig = Rig::new();
     let mut d = discovery();
     d.models.push(image_entry());
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.group = Group::Images;
     assert_eq!(names(&o), ["local-image"]);
     assert_eq!(o.count_in(&Group::Images), 1);
@@ -2278,7 +2144,7 @@ fn mlx_quantized_image_packs_open_the_offer_of_their_original_weights() {
     image.available = false;
     image.source = "LM Studio download (MLX) · image checkpoint, not runnable: /hub/… is an MLX-quantized image pack (declares mflux quantization); stable-diffusion.cpp cannot read its packed weights".into();
     d.models.push(image);
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.group = Group::Images;
     assert!(matches!(o.confirm(), OverlayEvent::None));
     // Enter moves to Get models, which looks the original up (this view has no download source).
@@ -2296,7 +2162,7 @@ fn unrunnable_local_image_checkpoints_explain_why() {
     image.available = false;
     image.source = "downloaded · image checkpoint, not runnable: /m holds several checkpoint files; select one file as the image model".into();
     d.models.push(image);
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.group = Group::Images;
     assert!(matches!(o.confirm(), OverlayEvent::None));
     assert_eq!(o.group, Group::Images);
@@ -2318,7 +2184,7 @@ fn image_role_picker_and_chooser_share_capability_policy_and_inheritance() {
     }
     let mut d = discovery();
     d.models.push(image);
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.show_roles();
     o.cursor = o
         .visible_roles()
@@ -2352,7 +2218,7 @@ fn chatgpt_plan_models_are_image_role_candidates_unless_disabled() {
 
     let mut d = discovery();
     d.models.push(plan.clone());
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.group = Group::Images;
     assert_eq!(names(&o), ["gpt-plan"]);
     assert!(
@@ -2366,8 +2232,7 @@ fn chatgpt_plan_models_are_image_role_candidates_unless_disabled() {
 
 #[test]
 fn compact_roles_prioritize_assignments_and_keep_the_full_effect_in_details() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.show_roles();
     let shown = draw(&mut o, &rig, 60, 20);
     let row = shown
@@ -2384,8 +2249,7 @@ fn compact_roles_prioritize_assignments_and_keep_the_full_effect_in_details() {
 
 #[test]
 fn selected_tuning_carries_identity_without_reassigning_conversation() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let main = o.role_selection("main").cloned();
     send(&mut o, &rig, key(KeyCode::Down));
     let selected = o.highlighted().unwrap().selection.clone();
@@ -2414,7 +2278,7 @@ fn selected_tuning_carries_identity_without_reassigning_conversation() {
             .contains("this session and this project")
     );
     o.show_roles();
-    o.cursor = ROLES.iter().position(|(role, _)| *role == "small").unwrap();
+    o.cursor = role_index("small");
     assert!(matches!(
         send(&mut o, &rig, shifted_function(7)),
         OverlayEvent::None
@@ -2488,7 +2352,7 @@ fn named_scope_and_role_connection_reasoning_details_stay_visible_without_secret
     let rig = Rig::new();
     let mut o = overlay().with_project_name("example-project");
     o.show_roles();
-    o.cursor = ROLES.iter().position(|(role, _)| *role == "small").unwrap();
+    o.cursor = role_index("small");
     let mut selection = discovery().models[0].selection.clone();
     selection.thinking = Some("high".into());
     selection.headers = Some(vec![crate::llm::model_config::RequestHeader {
@@ -2526,8 +2390,7 @@ fn named_scope_and_role_connection_reasoning_details_stay_visible_without_secret
 
 #[test]
 fn direct_role_picker_reuses_role_filters_and_cancel_destination_without_assignment() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     let main = o.role_selection("main").cloned();
     for (role, group) in [
         ("memory", Group::Memory),
@@ -2542,10 +2405,7 @@ fn direct_role_picker_reuses_role_filters_and_cancel_destination_without_assignm
                 .iter()
                 .all(|(entry, _)| role_picker_accepts(role, entry))
         );
-        assert!(matches!(
-            send(&mut o, &rig, key(KeyCode::Esc)),
-            OverlayEvent::None
-        ));
+        assert_handled(&mut o, &rig, key(KeyCode::Esc));
         assert_eq!(o.group, Group::Roles);
         assert_eq!(o.role_selection("main"), main.as_ref());
     }
@@ -2556,8 +2416,7 @@ fn direct_role_picker_reuses_role_filters_and_cancel_destination_without_assignm
 
 #[test]
 fn download_footer_keeps_its_way_out_last() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.group = Group::Download;
     let hints = o.footer(&rig.keys);
     let last = hints.iter().rev().find(|h| !h.is_empty()).unwrap();
@@ -2587,7 +2446,7 @@ fn model_list_columns_are_labelled_above_their_values() {
     let rig = Rig::new();
     let mut d = discovery();
     d.models[1] = priced(d.models[1].clone(), 3e-6, 15e-6);
-    let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(d);
     o.cursor = names(&o).iter().position(|n| n == "qwen-chat").unwrap();
     let screen = draw(&mut o, &rig, 140, 24);
     let header = screen
@@ -2676,7 +2535,7 @@ fn with_local_model() -> ModelOverlay {
         available: true,
         metadata: Default::default(),
     });
-    ModelOverlay::new(Some(d), roles_with_main(), Scope::Global)
+    with_catalog(d)
 }
 
 fn pending(o: &mut ModelOverlay) {
@@ -2701,7 +2560,7 @@ fn ctrl_d_is_offered_on_downloaded_local_models_in_the_model_lists() {
             .any(|hint| hint == "Ctrl+D delete")
     );
     // The store check runs on Ctrl+D: a path discovery no longer lists is refused with a reason.
-    assert!(matches!(send(&mut o, &rig, ctrl('d')), OverlayEvent::None));
+    assert_handled(&mut o, &rig, ctrl('d'));
     assert!(o.deletion.is_none());
     let (message, ok) = o.message.clone().unwrap();
     assert!(!ok && message.starts_with("Cannot delete:"));
@@ -2735,10 +2594,7 @@ fn a_delete_shows_what_it_removes_and_needs_an_explicit_confirmation() {
     // Other keys leave the question open and are not typed into the search.
     send(&mut o, &rig, key(KeyCode::Char('f')));
     assert!(o.deletion.is_some() && o.search.is_empty());
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert!(o.deletion.is_none());
     assert_eq!(
         o.message.clone().unwrap().0,
@@ -2751,10 +2607,7 @@ fn a_delete_shows_what_it_removes_and_needs_an_explicit_confirmation() {
 
     // Confirming re-checks the stores; a folder that is gone is reported, never claimed deleted.
     pending(&mut o);
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Enter)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Enter));
     assert!(o.deletion.is_none());
     let (message, ok) = o.message.clone().unwrap();
     assert!(!ok && message.starts_with("Did not delete org/local:"));
@@ -2767,7 +2620,7 @@ fn responsive_model_details_keep_consequences_capabilities_and_prices_reachable(
         let mut d = discovery();
         d.models[0] = priced(d.models[0].clone(), 3e-6, 15e-6);
         d.models[0].metadata.tools = Some(false);
-        let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+        let mut o = with_catalog(d);
         let main = o.role_selection("main").cloned();
         let mut seen = String::new();
         for _ in 0..80 {
@@ -2837,7 +2690,7 @@ fn detail_focus_has_a_terminal_safe_key_and_never_navigates_or_assigns_models() 
         }
         let mut d = discovery();
         d.models[0] = priced(d.models[0].clone(), 3e-6, 15e-6);
-        let mut o = ModelOverlay::new(Some(d), roles_with_main(), Scope::Global);
+        let mut o = with_catalog(d);
         draw(&mut o, &rig, w, h);
         // Plain Tab is the terminal-safe route even when all function keys remain global.
         send(&mut o, &rig, key(KeyCode::Tab));
@@ -2880,7 +2733,7 @@ fn detail_focus_has_a_terminal_safe_key_and_never_navigates_or_assigns_models() 
                 .any(|hint| hint.contains("Ctrl+G"))
         );
         for code in [KeyCode::Down, KeyCode::PageDown, KeyCode::End] {
-            assert!(matches!(send(&mut o, &rig, key(code)), OverlayEvent::None));
+            assert_handled(&mut o, &rig, key(code));
             assert_eq!(o.cursor, 0, "detail navigation must retain the model");
         }
         let shown = draw(&mut o, &rig, w, h);
@@ -2888,19 +2741,13 @@ fn detail_focus_has_a_terminal_safe_key_and_never_navigates_or_assigns_models() 
             shown.contains("$15") && shown.contains("no recorded requests"),
             "{shown}"
         );
-        assert!(matches!(
-            send(&mut o, &rig, key(KeyCode::Enter)),
-            OverlayEvent::None
-        ));
+        assert_handled(&mut o, &rig, key(KeyCode::Enter));
         for code in [KeyCode::Up, KeyCode::PageUp, KeyCode::Home] {
             send(&mut o, &rig, key(code));
             assert_eq!(o.cursor, 0);
         }
         assert!(draw(&mut o, &rig, w, h).contains("Enter: Conversation"));
-        assert!(matches!(
-            send(&mut o, &rig, key(KeyCode::Esc)),
-            OverlayEvent::None
-        ));
+        assert_handled(&mut o, &rig, key(KeyCode::Esc));
         send(&mut o, &rig, key(KeyCode::Down));
         assert_eq!(o.cursor, 1, "Escape restores model-list navigation");
         if conflict {
@@ -2942,8 +2789,7 @@ fn mouse_selects_visible_models_without_assigning_and_ignores_help() {
 
 #[test]
 fn mouse_switches_groups_through_the_same_assignment_owner() {
-    let rig = Rig::new();
-    let mut o = overlay();
+    let (rig, mut o) = models_view();
     o.target_role = Some("feedback".into());
     let shown = draw(&mut o, &rig, 100, 35);
     let (x, y) = position(&shown, "Favorites");
@@ -3069,7 +2915,7 @@ fn favorite_route_policy_joins_the_name_only_when_names_collide() {
 #[test]
 fn picking_a_model_with_thinking_levels_asks_for_the_level_first() {
     let rig = Rig::new();
-    let mut o = ModelOverlay::new(Some(discovery()), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(discovery());
     o.show_roles();
     let haiku = ModelSelection::new("anthropic", "claude-haiku-5-5");
     let levels = ModelOverlay::thinking_levels("task", &haiku, None);
@@ -3101,10 +2947,7 @@ fn picking_a_model_with_thinking_levels_asks_for_the_level_first() {
         None,
     );
     assert!(o.thinking.as_ref().unwrap().levels.contains(&"auto"));
-    assert!(matches!(
-        send(&mut o, &rig, key(KeyCode::Esc)),
-        OverlayEvent::None
-    ));
+    assert_handled(&mut o, &rig, key(KeyCode::Esc));
     assert!(o.thinking.is_none());
     // A model without documented levels is assigned straight away.
     let llama = discovery().models[0].selection.clone();
@@ -3148,7 +2991,7 @@ fn a_roles_thinking_level_shows_next_to_its_model_and_t_changes_it() {
 #[test]
 fn presets_are_listed_under_the_roles_and_managed_in_place() {
     let rig = Rig::new();
-    let mut o = ModelOverlay::new(Some(discovery()), roles_with_main(), Scope::Global);
+    let mut o = with_catalog(discovery());
     let mut main = discovery().models[0].selection.clone();
     main.thinking = None;
     let preset = ModelPreset {

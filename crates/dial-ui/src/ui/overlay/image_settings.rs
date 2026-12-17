@@ -9,9 +9,9 @@ use super::{
     DrawCtx, OverlayEvent,
     model_settings::{as_number, number_text},
     widgets::{
-        ALREADY_DEFAULT, FormKey, SettingColumns, editor_spans, field_detail, fit, form_footer,
-        form_key, form_paste, form_status, hint, hint_line, is_reset_key, is_scope_key, panel,
-        scope_name, scope_switched, section_rows, section_rule, setting_value,
+        ALREADY_DEFAULT, FormAction, FormInput, SettingColumns, editor_spans, field_detail, fit,
+        form_footer, form_status, hint, hint_line, panel, scope_name, section_rows, section_rule,
+        setting_value,
     },
 };
 use crate::config::image::{
@@ -25,7 +25,7 @@ use crate::ui::{
     keys::{Action, Keymap},
     theme::{Sym, Tok},
 };
-use crossterm::event::{Event, KeyCode};
+use crossterm::event::Event;
 use ratatui::{
     Frame,
     style::Modifier,
@@ -429,68 +429,39 @@ impl ImageSettingsOverlay {
     }
 
     pub fn event(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if let Event::Paste(pasted) = event {
-            form_paste(&mut self.editor, pasted);
-            return OverlayEvent::None;
-        }
-        let Event::Key(key) = event else {
-            return OverlayEvent::None;
+        let input = FormInput {
+            len: self.fields.len(),
+            page: self.page,
+            editor: &mut self.editor,
+            cursor: &mut self.cursor,
+            message: &mut self.message,
+            scope: &mut self.scope,
         };
-        match form_key(
-            &mut self.editor,
-            key,
-            keys,
-            &mut self.cursor,
-            self.fields.len(),
-            self.page,
-        ) {
-            FormKey::Ignored => {}
-            FormKey::Released => return OverlayEvent::None,
-            FormKey::Typed(changed) => {
-                if changed {
-                    self.message = None;
-                }
-                return OverlayEvent::None;
-            }
-            FormKey::Commit(text) => {
+        match input.route(event, keys) {
+            FormAction::None => OverlayEvent::None,
+            FormAction::Close => OverlayEvent::Close,
+            FormAction::Confirm => self.begin_edit(),
+            FormAction::Step(direction) => self.step(direction),
+            FormAction::Commit(text) => {
                 let text = text.trim().to_owned();
                 // Choice rows take plain typed text; save it as a TOML string unless blank (reset).
                 if matches!(self.fields[self.cursor].kind, Kind::Choice(_)) && !text.is_empty() {
                     return self.apply(&toml::Value::String(text).to_string());
                 }
-                return self.apply(&text);
+                self.apply(&text)
             }
-            FormKey::Discarded | FormKey::Moved => {
-                self.message = None;
-                return OverlayEvent::None;
-            }
-            FormKey::Close => {
-                self.message = None;
-                return OverlayEvent::Close;
-            }
-            FormKey::Confirm => return self.begin_edit(),
-        }
-        if self.fields.is_empty() {
-            return OverlayEvent::None;
-        }
-        match key.code {
-            KeyCode::Left => return self.step(-1),
-            KeyCode::Right => return self.step(1),
-            _ if is_reset_key(key) => {
+            FormAction::Reset => {
                 if self.value(self.fields[self.cursor].path).is_some() {
                     return self.apply("");
                 }
                 self.message = Some((ALREADY_DEFAULT.into(), false));
-                return OverlayEvent::None;
+                OverlayEvent::None
             }
-            _ if is_scope_key(key) => {
-                self.message = Some((scope_switched(&mut self.scope), false));
-                return OverlayEvent::None;
+            FormAction::Other(_) => {
+                self.message = None;
+                OverlayEvent::None
             }
-            _ => {}
         }
-        self.message = None;
-        OverlayEvent::None
     }
 
     pub fn draw(&mut self, frame: &mut Frame, ctx: &DrawCtx) {

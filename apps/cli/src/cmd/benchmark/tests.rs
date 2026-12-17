@@ -34,10 +34,8 @@ fn policy_overrides_are_isolated_recorded_and_hashed() {
     assert_eq!(settings["verification"]["review"]["enabled"], true);
     assert_eq!(settings["verification"]["review"]["min_changed_files"], 2);
     assert_ne!(settings["policy_sha256"], before["policy_sha256"]);
-    let policy_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&shipped_policy(&selected)).unwrap())
-    );
+    let policy_hash =
+        dial_core::sha256_hex(serde_json::to_vec(&shipped_policy(&selected)).unwrap());
     assert_eq!(settings["policy_sha256"], policy_hash);
     assert_eq!(shipped_policy(&base).strict_requirements, Some(false));
     let frozen = freeze_source(root.path()).unwrap();

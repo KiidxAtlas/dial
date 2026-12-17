@@ -7,7 +7,6 @@ use crate::llm::catalog::readiness::{
 };
 use anyhow::Result;
 use dial_protocol::ErrorCode;
-use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -37,7 +36,7 @@ fn preference(config: &Config, selection: &ModelSelection) -> String {
 }
 
 fn hash(value: &Value) -> String {
-    format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
+    dial_core::sha256_hex(value.to_string().as_bytes())
 }
 
 struct Candidate {
@@ -779,8 +778,7 @@ fn verify_with(
     verifiers: &RoleVerifiers,
 ) -> Result<Value> {
     use crate::rpc::coded;
-    let choice: VerifyChoice = serde_json::from_value(params.clone())
-        .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+    let choice: VerifyChoice = crate::rpc::decode_params(params)?;
     if choice.provider.trim().is_empty() || choice.model_id.trim().is_empty() {
         return Err(coded(
             ErrorCode::InvalidParams,

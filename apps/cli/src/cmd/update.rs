@@ -6,7 +6,6 @@ use base64::Engine as _;
 use dial::release::{self, Installation, REPOSITORY, SIGNING_KEY, UpdatePlan};
 use dial_core::units::human_bytes;
 use ring::signature;
-use sha2::{Digest, Sha256};
 use std::process::Command;
 use std::{fs, path::Path, time::Duration};
 
@@ -339,7 +338,7 @@ fn install_release(executable: &Path, version: Option<&str>) -> Result<()> {
     let expected = checksum(std::str::from_utf8(&sums)?, &archive_name)?;
     let archive = fetch(&base, &archive_name)?;
     eprintln!("Verifying and unpacking Dial {tag}...");
-    let actual = format!("{:x}", Sha256::digest(&archive));
+    let actual = dial_core::sha256_hex(&archive);
     ensure!(actual == expected, "release archive checksum mismatch");
 
     let temp = tempfile::tempdir_in(install_dir)
@@ -549,7 +548,7 @@ fn preserve_backup(executable: &Path, backup: &Path, staging: &Path) -> Result<(
 #[cfg(unix)]
 fn digest_file(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(dial_core::sha256_hex(&bytes))
 }
 
 #[cfg(unix)]

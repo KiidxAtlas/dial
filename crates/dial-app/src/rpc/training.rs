@@ -87,8 +87,7 @@ fn resolved_backend(config: &Config) -> &'static str {
 }
 
 pub(super) fn status(layout: &Layout, saved: &Config, params: &Value) -> Result<Value> {
-    let request: Target =
-        serde_json::from_value(params.clone()).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+    let request: Target = super::decode_params(params)?;
     let config = target(layout, saved, &request.model)?;
     let (format, reason) = compatibility(&config);
     let t = &config.training;
@@ -218,8 +217,7 @@ pub(super) fn action(
     source: &Session,
     params: &Value,
 ) -> Result<Value> {
-    let request: Action =
-        serde_json::from_value(params.clone()).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+    let request: Action = super::decode_params(params)?;
     if !request.confirm || (request.action == Operation::Approve) != request.session_id.is_some() {
         return Err(coded(
             ErrorCode::InvalidParams,

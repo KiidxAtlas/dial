@@ -1,5 +1,6 @@
 //! Immutable run contracts and durable case checkpoints. No source or credentials in manifests.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub fn source_digest(root: &Path) -> Result<String> {
     }
     let mut digest = Sha256::new();
     visit(root, root, &mut digest, &mut 0)?;
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(dial_core::hex(&digest.finalize()))
 }
 impl Contract {
     pub fn new(
@@ -132,13 +133,10 @@ impl Contract {
         scrub(&mut configuration);
         Ok(Self {
             schema_version: 1,
-            suite_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(suite)?)),
+            suite_sha256: dial_core::sha256_hex(serde_json::to_vec(suite)?),
             source_sha256: source_digest(isolated_source)?,
             executable_sha256: executable_digest()?,
-            configuration_sha256: format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&configuration)?)
-            ),
+            configuration_sha256: dial_core::sha256_hex(serde_json::to_vec(&configuration)?),
         })
     }
     /// Matched quality comparisons can change executable/model configuration, but not task/source.
@@ -224,7 +222,7 @@ impl Recorder {
                     && result.metrics.token_usage_observed
                     && result.evidence.as_ref().is_some_and(|evidence| {
                         serde_json::to_vec(case).is_ok_and(|bytes| {
-                            evidence.contract_sha256 == format!("{:x}", Sha256::digest(bytes))
+                            evidence.contract_sha256 == dial_core::sha256_hex(bytes)
                         })
                     })
             })

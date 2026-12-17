@@ -5,7 +5,6 @@ use super::{
     Line, Modifier, ReceiptCheck, Rows, Span, Sym, TranscriptCtx, TurnOutcome, TurnStats, text,
 };
 use crate::runtime::presentation::{Presentation, Tone};
-use crate::ui::status::{rate_label, shown_rate};
 use crate::ui::theme::Tok;
 use std::collections::BTreeMap;
 
@@ -362,11 +361,81 @@ pub(super) fn receipt_rows(
     rows
 }
 
+/// Pack whole key/label pairs, keeping their original indexes even in tiny panes.
+pub(super) fn action_rows(
+    stats: &TurnStats,
+    recap: &Recap,
+    width: usize,
+    ctx: &TranscriptCtx,
+) -> Rows {
+    let theme = ctx.theme;
+    let dot = theme.dot_sep();
+    let mut rows = Rows::new();
+    let mut line = Line::default();
+    for (i, action) in actions(stats, recap).iter().enumerate() {
+        let Some(chord) = action_chord(i) else {
+            break;
+        };
+        let key = format!("{} ", chord.display());
+        let pair = text::width(&key) + text::width(action.label);
+        if pair > width {
+            continue;
+        }
+        if !line.spans.is_empty() {
+            if text::line_width(&line) + text::width(&dot) + pair > width {
+                rows.push(std::mem::take(&mut line));
+            } else {
+                line.spans
+                    .push(Span::styled(dot.clone(), theme.fg(Tok::Dim)));
+            }
+        }
+        line.spans.push(Span::styled(
+            key,
+            theme.fg(Tok::Text).add_modifier(Modifier::BOLD),
+        ));
+        line.spans
+            .push(Span::styled(action.label, theme.fg(Tok::Accent)));
+    }
+    if !line.spans.is_empty() {
+        rows.push(line);
+    }
+    // Only spend space on a heading when it costs no extra rows.
+    let heading = "next  ";
+    if let [row] = rows.as_mut_slice()
+        && text::line_width(row) + heading.len() <= width
+    {
+        row.spans
+            .insert(0, Span::styled(heading, theme.fg(Tok::Dim)));
+    }
+    rows
+}
+
+/// Don't put a frame around one lookup count after a routine answer.
+pub(super) fn compact_lookups(stats: &TurnStats, recap: &Recap, ctx: &TranscriptCtx) -> bool {
+    !ctx.tools_expanded
+        && recap.lookups > 0
+        && recap.calls == recap.lookups
+        && recap.failed == 0
+        && recap.check.is_none()
+        && recap.answer_steps < MIN_STEPS
+        && stats.outcome.as_ref().is_some_and(|outcome| {
+            matches!(outcome.status.as_str(), "completed" | "answered")
+                && outcome.changed_files == 0
+                && outcome.open_tasks == 0
+                && outcome.receipt.is_none()
+                && outcome.handoff.is_empty()
+        })
+}
+
 /// The recap card for a turn with tool activity.
 pub(super) fn card(stats: &TurnStats, recap: &Recap, w: u16, ctx: &TranscriptCtx) -> Option<Rows> {
     let w = w as usize;
     let timing = ctx.ui.show_turn_stats;
-    if recap.calls == 0 || w < MIN_W || (!timing && stats.outcome.is_none()) {
+    if recap.calls == 0
+        || w < MIN_W
+        || (!timing && stats.outcome.is_none())
+        || compact_lookups(stats, recap, ctx)
+    {
         return None;
     }
     let theme = ctx.theme;
@@ -532,37 +601,15 @@ pub(super) fn card(stats: &TurnStats, recap: &Recap, w: u16, ctx: &TranscriptCtx
         }
     }
 
-    // Follow-ups use the primary shortcut on this platform.
-    let follow_ups = actions(stats, recap);
+    let follow_ups = action_rows(stats, recap, inner, ctx);
     if !follow_ups.is_empty() {
-        let mut spans = vec![Span::styled("next  ", theme.fg(Tok::Dim))];
-        for (i, action) in follow_ups.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled(dot.clone(), theme.fg(Tok::Dim)));
-            }
-            if let Some(chord) = action_chord(i) {
-                spans.push(Span::styled(
-                    format!("{} ", chord.display()),
-                    theme.fg(Tok::Text).add_modifier(Modifier::BOLD),
-                ));
-            }
-            spans.push(Span::styled(action.label, theme.fg(Tok::Accent)));
-        }
-        card.sections.push((None, vec![Line::from(spans)]));
+        card.sections.push((None, follow_ups));
     }
 
     // Bottom edge: time and tokens.
     if timing {
-        let mut facts = vec![text::duration_label_precise(stats.elapsed_secs)];
-        if let Some(n) = stats.prompt_tokens {
-            facts.push(format!("{} in", text::compact_count(n)));
-        }
-        if let Some(n) = stats.output_tokens {
-            facts.push(format!("{} out", text::compact_count(n)));
-        }
-        if let Some(rate) = shown_rate(stats.tokens_per_second) {
-            facts.push(rate_label(rate, ""));
-        }
+        // Reserve the corners, rules and padding of the frame edge.
+        let facts = super::timing_labels(stats, w.saturating_sub(6), &dot);
         card.foot = vec![Span::styled(facts.join(&dot), theme.fg(Tok::Dim))];
     }
 

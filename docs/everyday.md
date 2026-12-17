@@ -55,6 +55,10 @@ Use `/review uncommitted` for an AI review or `/review files` to inspect checkpo
 yourself. Read failures and stale-check notices before treating work as done. A current check is
 not necessarily a passing check; inspect the expanded report for the recorded results.
 
+In Desktop, expand **Turn results** while a reply is running to read earlier results in
+the same chat. These are recorded outcomes, not fresh checks. Wait for the reply to
+finish before comparing or restoring checkpoint files.
+
 ## Undo
 
 Choose what you want to keep before restoring anything:
