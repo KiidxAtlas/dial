@@ -1407,7 +1407,6 @@ impl<'a> Agent<'a> {
             Some(&self.enabled_tools),
         );
         if self.config.efficiency.enabled
-            && self.modes.launch.unattended
             && !self.hermetic
             && self.edit_mode() == crate::config::types::EditMode::Hashline
         {
@@ -2099,23 +2098,20 @@ fn bare_schemas_for(
                 .into_iter()
                 .flatten()
                 .filter_map(|(key, property)| {
-                    // Bound the compact shell offer while retaining full argument help (`parameter_help`).
-                    if compact_search
-                        && name == "bash"
+                    // Bound the shell offer while retaining full argument help (`parameter_help`).
+                    let strip_compact_only = compact_search
+                        && matches!(key.as_str(), "cwd" | "background" | "trace" | "session");
+                    let strip_efficiency = (compact_search || config.efficiency.enabled)
                         && matches!(
                             key.as_str(),
-                            "cwd"
-                                | "background"
-                                | "trace"
-                                | "session"
-                                | "command"
+                            "command"
                                 | "timeout"
                                 | "idle_timeout"
                                 | "pty"
                                 | "expected_exit_codes"
                                 | "output"
-                        )
-                    {
+                        );
+                    if name == "bash" && (strip_compact_only || strip_efficiency) {
                         return None;
                     }
                     let text = property["description"].as_str()?;

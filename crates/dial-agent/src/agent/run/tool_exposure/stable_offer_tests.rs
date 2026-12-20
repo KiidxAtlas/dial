@@ -841,9 +841,11 @@ fn core_tools_keep_short_parameter_descriptions_and_specialists_stay_bare() {
                 .as_str()
                 .map(str::to_owned)
         };
-        assert_eq!(
-            property(0, "timeout").as_deref(),
-            Some("Seconds before kill (default 300)")
+        assert_eq!(property(0, "timeout"), None);
+        assert!(
+            agent
+                .parameter_help("bash")
+                .is_some_and(|help| help.contains("Seconds before kill (default 300)"))
         );
         assert_eq!(
             property(1, "limit").as_deref(),
@@ -897,7 +899,7 @@ fn stable_offer_surfaces_loadable_tools_without_churning_the_prefix_on_load() {
         assert!(agent.stable_tool_offer());
         let before = agent.system_messages();
         let prompt = serde_json::to_string(&before).unwrap();
-        assert!(prompt.contains("Loadable tools and operations, not in the schema yet"));
+        assert!(prompt.contains("Loadable tools (not in schema)"));
         for specialist in [
             "git.native",
             "code_intel.language_server",
