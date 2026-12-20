@@ -712,11 +712,9 @@ fn fork_worktree_copies_the_conversation_but_only_committed_files() {
             // Isolate this fixture from global conversion drivers (e.g. Git LFS).
             // The real checkout refuses configured drivers, even for plain files.
             let cancel = std::sync::atomic::AtomicBool::new(false);
-            for pair in git::filters_off_args(&root, &cancel)
-                .unwrap()
-                .chunks_exact(2)
-            {
-                let (key, value) = pair[1].split_once('=').unwrap();
+            let args = git::filters_off_args(&root, &cancel).unwrap();
+            for [_, setting] in args.as_chunks::<2>().0 {
+                let (key, value) = setting.split_once('=').unwrap();
                 git::run_checked(&root, &["config", "--local", key, value], true).unwrap();
             }
             #[cfg(unix)]
