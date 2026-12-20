@@ -11,7 +11,11 @@
     "dev": "tauri dev",
     "build": "node packaging/macos-guest/tauri.mjs build",
     "preview:ui": "node scripts/ui-preview.mjs",
+    "audit:ui": "node scripts/ui-audit-inventory.mjs && node scripts/ui-audit-tests.mjs",
+    "audit:visual": "node scripts/ui-preview.mjs --fixtures && node scripts/ui-audit-visual.mjs",
     "test:ui": "node scripts/ui-preview.mjs --fixtures && node scripts/run-tests.mjs ui",
+    "bench:ui": "node scripts/ui-preview.mjs --fixtures && node scripts/workspace-ui.test.mjs --benchmark",
+    "bench:transcript": "node scripts/ui-preview.mjs --fixtures && node scripts/transcript-bench.mjs",
     "test:logic": "node scripts/run-tests.mjs logic"
   },
   "dependencies": {

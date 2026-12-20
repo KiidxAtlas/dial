@@ -17,6 +17,26 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop asks before discarding an unsent Companion widget draft on chat changes or close. Adding a research report to the draft folds the results to leave the reply readable.
+- Narrowing Desktop no longer closes a routine form with the sidebar. Changing projects cancels pending routine deletion; a failed schedule lookup no longer looks like an empty list.
+- Desktop preserves code selections while highlighting loads, ignores command shortcuts during IME composition and withdraws obsolete restore prompts when the review changes.
+- Desktop keeps image viewer controls visible in narrow chats, reports broken previews, and no longer opens a file externally when Enter activates Close.
+- Desktop falls back to source when a flowchart draws fewer connections than expected. If an interactive diagram fails, its explanations remain available by name.
+- Desktop supports keyboard scrolling in wide reply tables, code and Usage & stats tables, preserves horizontal position when unchanged code gains highlighting, and keeps unavailable card sources visible in narrow chats.
+- Desktop stops fading long prompts that already fit and labels interrupted speech separately from a discarded answer.
+- Desktop keeps Stop in view when a question and permission compete in a short window. Replaced confirmations return focus to Cancel, late capture status reads no longer overwrite a confirmed pause, and reconnect countdowns and refusals stay with their outage. Failed turn history reads now offer **Reload results**.
+- Desktop adds command highlights, dockable Files, Browser, Workers and Terminal panels, a searchable worker roster, per-chat layout restoration, editor draft recovery and optional browser tab recovery.
+- Run in Background keeps work in Desktop when closing a window. On macOS and Linux, Persistent shell and the opt-in primary chat host (`DIAL_DESKTOP_SESSION_DAEMON=1`, Detach and Quit) can keep work running independently.
+- Desktop answers can combine declarative cards in a versioned `surface`. New headless workspace scenarios capture screenshots and accessibility snapshots; `npm run bench:ui` in `apps/desktop` reports keyboard responsiveness.
+- Desktop keeps unsaved drafts with renamed folders, checks the exact turn before detaching, and restores plain-text shell history. Workers now emphasizes names and assignments. UI benchmarks also cover session switches, command highlights, worker updates and editor typing.
+- Desktop requires a fresh keypress for each approval. **Send next** sends one paused follow-up; **Resume queue** explicitly restores automatic sending.
+- Desktop keeps selections stable during streaming, distinguishes failed tool attempts from completed changes and keeps historical file links tied to their original comparison. Discarded replies no longer offer Regenerate.
+- Desktop keeps keyboard focus inside menu prompts, preserves paused notification timers on repeats and leaves more room for conversation when notifications stack.
+- Desktop keeps notifications clear of search and confirmation dialogs, contains keyboard navigation in overlays and closes stale menus and palettes when the conversation changes.
+- Desktop gives final answers more prominence than progress notes. File previews expand in place and flag hidden overlaps. Check details distinguish recorded turn results from individual attempts.
+- Narrow Desktop windows use a temporary sidebar, keep Stop beside question and approval controls, and give file paths and Settings controls room to wrap. Git sync and stash actions expand on demand.
+- Transcript cards isolate calculator and checklist state, support keyboard navigation and avoid activating enclosing links during media playback. `npm run bench:transcript` in `apps/desktop` exercises large conversations.
+
 ## [0.4.12] - 2026-12-20
 
 - Reduced fixed request overhead and shell-result bloat by default across CLI and Desktop when efficiency mode is enabled: tightened `read`/`edit` tool descriptions (keeping the hashline example), stripped six redundant/rare `bash` parameter descriptions (`parameter_help` retains full text on error), tightened `Environment` file-handle and loadable-tool prose, elided redundant `[complete output: artifact://...]` trailers on complete exit-0 embedded shell results, and capped successful retained hosted `bash` outputs at 8 KiB with head/tail and `artifact://` recovery links. Added hard fixed-prefix ratchets in `dial-agent` tests.

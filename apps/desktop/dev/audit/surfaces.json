@@ -1,0 +1,63 @@
+{
+  "components": {
+    "1": "QuestionCard",
+    "2": "ConfirmationDialog",
+    "3": "PrivacyIndicator ComputerUseSettings",
+    "4": "RecordedTurns",
+    "5": "timeline/ErrorRow",
+    "6": "timeline/UserRow",
+    "7": "timeline/AssistantRow ReasoningDisclosure",
+    "8": "Markdown MarkdownPart CodeBlock",
+    "9": "ChatApp chat-app/Calculator chat-app/Choice chat-app/Compare chat-app/Demo chat-app/Explore chat-app/Guide chat-app/Screens",
+    "10": "GeneratedImage ImageViewer TranscriptMedia",
+    "11": "ToolRow ActivityOutcome",
+    "12": "ToolRun CommandLens",
+    "13": "TurnSummary FileChips",
+    "14": "WorkingIndicator LiveTimeline PlanCard GoalPill ActivityWatch JobDiscovery",
+    "15": "ReceivedRow",
+    "16": "Timeline SelectionActions FindText",
+    "17": "Composer ContextMeter ModelPicker ApprovalMenu ModesMenu CommandPanel ModelReadiness",
+    "19": "Sidebar RecentlyDeleted SessionBranches SessionReview ProjectTools ProjectUnderstanding",
+    "20": "TopBar",
+    "21": "Toasts ContextMenu Overlay Shortcuts Palette",
+    "22": "Welcome EmptyStarters EmptyState UpdateBanner WhatsNew",
+    "23": "Inspector workspace/AppPane workspace/BoardPins workspace/BoardProject workspace/BoardsPane workspace/BrowserPane workspace/DiffPane workspace/FilesPane workspace/GuestMissing workspace/GuestStart workspace/HostSetup workspace/PtyView workspace/TerminalPane workspace/VmPicker workspace/VmSshLink",
+    "24": "Settings AppearanceSettings AvailableModels BackgroundSettings BackgroundThumb HealthSettings ImageSettings IntegrationsSettings LoraTraining MaintenanceSettings ModelLibrary NotificationSettings ProviderSettings RolesPresets RuntimeUpdates SettingRow SettingValue SettingsTransfer UpdatesSettings settings/CompactionTrigger settings/CompanionWakeSetting settings/IdentitySettings settings/SChips settings/SCombo settings/SContextWindow settings/SDefaultThinking settings/SGroup settings/SNumber settings/SPage settings/SPath settings/SRow settings/SSegmented settings/SSwitch settings/SidebarSectionSetting",
+    "25": "HearingGuidance PiperVoiceSetup VoiceInputHealth VoicePanel VoiceSetupPrompt WakePreview",
+    "26": "RoutinesDialog RoutinesPanel TypeSettings identities/IdentityActions identities/IdentityAgents identities/IdentityDocs identities/IdentityEditor identities/IdentityFiles identities/IdentityLinks identities/IdentityPicker identities/SidebarIdentities types/AppFrame types/BuildProgress types/SidebarTypes types/TypeHistory types/TypePreview types/TypeTools types/TypeView",
+    "27": "Icon Logo Backdrop"
+  },
+  "companion": "CafeArtwork ChatLive CompanionChatControls CompanionMemoryPanel CompanionResearchPanel CompanionResearchResults CompanionSwitch CompanionTabs CompanionWorkPanel GuestClick LivePreview LiveProgressOptions VoiceIsland Widget",
+  "windows": {"20": "index", "25": "companion island"},
+  "dialogs": {
+    "2": "bridge.ts identities.ts components/ProjectTools.vue",
+    "24": "components/LoraTraining.vue components/SettingsTransfer.vue components/UpdatesSettings.vue components/settings/SChips.vue components/settings/SPath.vue"
+  },
+  "native": {
+    "2": "app/window identities/commands",
+    "20": "app",
+    "23": "app_disk app_disk/macos app_runner/host browser",
+    "24": "model_library/atomic model_library/runtime model_library/setup",
+    "25": "app/collab/web"
+  },
+  "sources": {
+    "listen": "voice-island app_runner_import app_runner app_runner_reveal app_runner_host collab-widget-closed snapshot capture-privacy toast attach-session workspace-changed notification-open browser agent-browser identity-preferences-changed identity-delete-request identities-changed type-generation types-changed type-open agent-board scheduler board-job board-serial",
+    "devicePreference": "dial.appearance dial.recentModels dial.boards.preferences dial.vm.preferences dial.sidebar-sections dial.terminal dial.types-model dial.layout dial.workspace",
+    "command": "new collab-open collab-reset voice voice-end rename pin fork export export-html copy edit undo retry compact stop find focus-composer next-session prev-session search-sessions recipe-* model sidebar inspector browser boards files quick-open terminal changes activity workers peers auto-previews theme-* palette-* zoom-in zoom-out zoom-reset settings roles library providers images appearance usage memory skills extensions checks folders schedules permissions ai-commit ai-commit-push ai-review-base ai-review worktrees git-log import-claude import-codex session-tree share-link anonymize shake fresh ssh-hosts hooks relay-status relay-start relay-stop profile security plan-review computer-status computer-on computer-off learn lora-training learn-status understanding understanding-build experience autoresearch learn-candidates workers-list worker-start benchmark-open benchmark-status benchmark-stop health maintenance updates shortcuts project-window folder reconnect reveal-project copy-project-path project-* session-*"
+  },
+  "states": {
+    "Entry": [16, "user assistant tool received notice error"],
+    "ToolActivity": [11, "read inspect search write edit run jobs verify verifyPlan web webSearch image plan workers ask other"],
+    "ToolState": [11, "running succeeded failed unknown"],
+    "TranscriptOutcome": [11, "toolError blocked skipped timedOut aborted invalidInvocation unsupportedOperation providerUnavailable cancelled expectedExit commandFailed commandSucceeded checkFailed checkPassed checkReused checkIncomplete"],
+    "ProofState": [4, "passed regression pre_existing_failure new_failure stale not_run"],
+    "VoicePhase": [25, "off starting waiting listening thinking speaking paused"],
+    "ChatAppKind": [9, "markdown screens guide compare calculator explore surface demo"],
+    "InspectorTab": [23, "plan changes activity workers peers files terminal browser app boards"],
+    "DockPanel": [23, "files browser workers terminal"],
+    "UndoStatus": [2, "complete partial no_change"],
+    "AppRunStatus": [23, "idle starting running stopped failed"],
+    "RuntimeStatus": [22, "Available Current Manual Failed"],
+    "Settings": [24, "overview appearance notifications keyboard updates features companion voice types identities routines schedules boards vm providers library training roles usage model-settings model compaction images skills extensions tools safety checks memory learning integrations health storage transfer advanced experimental"]
+  }
+}
