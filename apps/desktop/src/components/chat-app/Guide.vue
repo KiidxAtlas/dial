@@ -4,20 +4,23 @@ import { computed, reactive, ref, watch, watchEffect } from 'vue';
 import type { ChatApp } from '../../chatApp';
 import Markdown from '../Markdown.vue';
 
-const props = defineProps<{ app: Extract<ChatApp, { kind: 'guide' }>; workspaceRoot: string }>();
+const props = defineProps<{ app: Extract<ChatApp, { kind: 'guide' }>; workspaceRoot: string; cardScope?: string }>();
 const emit = defineEmits<{ meta: [string] }>();
 const index = ref(0);
 const step = computed(() => props.app.steps[index.value]);
 const total = computed(() => props.app.steps.length);
 
-// Ticks are kept per guide on this computer, keyed by the guide's content.
+// Never restore content-only ticks: identical guides can belong to unrelated tasks.
 function hash(text: string) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(36);
 }
-const key = `dial.guide.${hash(JSON.stringify([props.app.title, props.app.steps]))}`;
+const key = props.cardScope && props.workspaceRoot
+  ? `dial.guide.v2.${hash(props.workspaceRoot)}.${hash(props.cardScope)}.${hash(JSON.stringify([props.app.title, props.app.steps]))}`
+  : null;
 function load(): Record<string, boolean> {
+  if (!key) return {};
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? '{}');
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -27,6 +30,7 @@ function load(): Record<string, boolean> {
 }
 const ticked = reactive<Record<string, boolean>>(load());
 watch(ticked, value => {
+  if (!key) return;
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage full or unavailable: ticks last this session. */ }
 });
 const items = computed(() => props.app.steps.reduce((n, s) => n + s.checklist.length, 0));

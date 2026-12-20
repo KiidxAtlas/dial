@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // Options side by side as tabs, each with Markdown (prose, code, tables).
-import { nextTick, ref, useId } from 'vue';
+import { nextTick, ref } from 'vue';
 import type { ChatApp } from '../../chatApp';
 import Markdown from '../Markdown.vue';
 
 const props = defineProps<{ app: Extract<ChatApp, { kind: 'compare' }>; workspaceRoot: string }>();
 const active = ref(0);
-const uid = useId();
+// Each fenced card mounts in its own Vue root, so useId() repeats across cards.
+const uid = crypto.randomUUID();
 
 // Arrow keys move between tabs, as in a native tab list.
 function onKey(event: KeyboardEvent) {

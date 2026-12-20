@@ -20,9 +20,11 @@ watch([onScreen, motionReduced], ([on, reduced]) => {
 });
 const running = computed(() => choice.value === 'run' || (choice.value === null && autoStarted.value));
 // Uncaught errors from the demo's own scripts (a syntax slip in generated code) show inside the
-// frame instead of leaving it blank. Registered first, so it sees every later script; errors
-// from scripts the webview injects (no file name of this page) are left out.
-const REPORT_ERRORS = `<script>addEventListener('error',e=>{if(e.filename!==location.href)return;let p=document.getElementById('dial-demo-errors');`
+// frame instead of leaving it blank. WebKit may redact the script's origin and exception in
+// sandboxed frames. In that case accept only the generic error, never other scripts' details.
+const REPORT_ERRORS = `<script>addEventListener('error',e=>{`
+  + `if(e.filename!==location.href&&!(e.filename===''&&e.message==='Script error.'&&e.error===null))return;`
+  + `let p=document.getElementById('dial-demo-errors');`
   + `if(!p){p=document.createElement('pre');p.id='dial-demo-errors';p.style.cssText='position:fixed;inset:auto 0 0;z-index:2147483647;max-height:50%;overflow:auto;margin:0;padding:6px 8px;background:#fde8e6;color:#8a1c12;font:12px ui-monospace,monospace;white-space:pre-wrap';`
   + `(document.body||document.documentElement).append(p)}p.textContent+=(p.textContent?'\\n':'')+'Demo error: '+(e.message||'script failed')})<\/script>`;
 const page = computed(() => REPORT_ERRORS + props.app.html);
@@ -43,15 +45,19 @@ const srcdoc = computed(() => running.value && !isTauri()
 <template>
   <div ref="root" class="demo">
     <p v-if="!supported">Interactive HTML demos are unavailable in this desktop webview.</p>
-    <p v-else-if="!running">This agent-generated demo runs separately from your chat and project.</p>
+    <p v-else-if="!running && (motionReduced || choice === 'stop')">This agent-generated demo runs separately from your chat and project.</p>
     <button v-if="supported" type="button" class="btn btn-secondary" @click="choice = running ? 'stop' : 'run'">{{ running ? 'Stop demo' : 'Run demo' }}</button>
     <iframe v-if="running && supported" :title="app.title" :src="source" :srcdoc="srcdoc" sandbox="allow-scripts"
       referrerpolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" />
+    <!-- Reserve autoplay space before intersection so starting the frame cannot push earlier cards off screen. -->
+    <div v-else-if="supported && !motionReduced && !choice" class="placeholder" aria-hidden="true" />
   </div>
 </template>
 
 <style scoped>
 .demo { padding: var(--space-sm) var(--space-lg) var(--space-md-lg); }
 p { color: var(--text-muted); font-size: var(--text-sm); }
-iframe { display: block; width: 100%; height: min(360px, 60vh); margin-top: var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-md); background: white; color-scheme: light; }
+iframe, .placeholder { display: block; width: 100%; height: min(360px, 60vh); margin-top: var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-md); }
+iframe { background: white; color-scheme: light; }
+.placeholder { background: var(--hover); }
 </style>
