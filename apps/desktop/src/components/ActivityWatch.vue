@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { activityWatchApi, showToast } from '../bridge';
-import { canAddress, checkPeerReceipt, checkWorkerReceipt, MESSAGE_LIMIT, messageTooLong, resolveRecipient, workerDraftDetail, workerQueued, workerStatus, type WatchPeer, type WatchTarget, type WatchWorker } from '../activityWatch';
+import { canAddress, checkPeerReceipt, checkWorkerReceipt, MESSAGE_LIMIT, messageTooLong, resolveRecipient, workerActivity, workerFilters, workerQueued, workerRoster, type WatchPeer, type WatchTarget, type WatchWorker, type WorkerFilter } from '../activityWatch';
+import { formatElapsed } from '../turnProgress';
 import { paneError } from '../paneErrors';
 import { displayModelName } from '../modelName';
 import { openTaskTerminal } from '../commandRunner';
@@ -17,7 +18,18 @@ const rosterError = ref('');
 const selected = shallowRef<WatchTarget | null>(null), gone = ref(false);
 const current = computed(() => selected.value && !gone.value ? resolveRecipient(selected.value, workers.value, peers.value) : null);
 const detail = computed(() => current.value ?? selected.value);
-const detailWorkerStatus = computed(() => detail.value?.kind === 'worker' ? workerStatus(detail.value.row) : '');
+const activity = computed(() => detail.value?.kind === 'worker' ? workerActivity(detail.value.row) : null);
+const filter = ref<WorkerFilter>('All'), query = ref('');
+const pageSize = 30, limit = ref(pageSize);
+const roster = computed(() => workerRoster(workers.value, filter.value, query.value));
+const search = ref<HTMLInputElement>(), message = ref<HTMLTextAreaElement>();
+function metrics(row: WatchWorker) {
+  return [
+    row.steps != null && `${row.steps} step${row.steps === 1 ? '' : 's'}`,
+    row.tools != null && `${row.tools} tool call${row.tools === 1 ? '' : 's'}`,
+    row.elapsed_ms != null && formatElapsed(row.elapsed_ms / 1000),
+  ].filter(Boolean).join(' · ');
+}
 const workerWorking = (status: string) => status === 'running' && !rosterError.value;
 const draft = ref(''), sending = ref(false), queued = ref(false), sendError = ref('');
 const loading = ref(true), firstLoad = ref(true), backButton = ref<HTMLButtonElement>();
@@ -26,7 +38,9 @@ const canSend = computed(() => !!current.value && canAddress(current.value) && !
 let alive = true, refreshing = false, timer: ReturnType<typeof setTimeout> | undefined;
 let opener: HTMLButtonElement | null = null;
 const unsupported = (reason: string) => reason.startsWith('This Dial engine does not support');
-const label = (target: WatchTarget) => (target.kind === 'worker' ? target.row.name : target.row.summary) || target.row.id;
+const label = (target: WatchTarget) => target.kind === 'worker'
+  ? target.row.name?.trim() || 'Worker'
+  : target.row.summary || 'Peer session';
 
 async function refresh() {
   if (!alive || refreshing || document.hidden) return;
@@ -76,7 +90,16 @@ async function inspect(target: WatchTarget, event: MouseEvent) {
 async function back() {
   if (sending.value) return;
   selected.value = null; resetCompose();
-  await nextTick(); opener?.focus(); opener = null;
+  await nextTick();
+  if (opener?.isConnected && !opener.disabled) opener.focus();
+  else search.value?.focus();
+  opener = null;
+}
+function checkIn() {
+  if (draft.value || sending.value) return;
+  draft.value = 'What progress have you made, and is anything blocking you?';
+  queued.value = false;
+  message.value?.focus();
 }
 async function send() {
   const target = current.value;
@@ -99,17 +122,31 @@ async function send() {
 <template>
   <section class="watch" :aria-label="heading">
     <header>
-      <span class="section-label">{{ heading }}<small v-if="count" class="count">{{ count }}</small></span>
+      <h2 class="section-label">{{ kind === 'worker' ? 'Workers' : heading }}<small v-if="count" class="count"> {{ count }}</small></h2>
       <button class="icon-btn" :aria-label="`Refresh ${group}`" :title="`Refresh ${group}`" :disabled="loading" @click="refresh"><Icon name="refresh" :size="13" /></button>
+      <slot />
     </header>
-    <div v-show="!detail">
+    <div v-show="!detail" class="scroll">
       <p v-if="rosterError" role="status">{{ rosterError }}</p>
       <template v-if="kind === 'worker'">
         <p v-if="!rosterError && !workers.length">{{ firstLoad ? 'Loading workers…' : 'No workers in this session.' }}</p>
-        <button v-for="w in workers" :key="w.id" class="row" :disabled="!!rosterError" @click="inspect({ kind: 'worker', row: w }, $event)">
-          <span class="row-label"><b>{{ w.name || w.id }}</b><small>{{ w.id }}<template v-if="workerDraftDetail(w) || (w.phase && w.phase !== workerStatus(w))"> · {{ workerDraftDetail(w) || w.phase }}</template></small></span>
-          <span class="pill" :class="{ 'working-label': workerWorking(workerStatus(w)) }">{{ workerWorking(workerStatus(w)) ? 'Working…' : workerStatus(w) }}</span><Icon name="chevronRight" :size="12" />
+        <template v-if="workers.length">
+          <input ref="search" v-model="query" type="search" aria-label="Search workers" placeholder="Find a worker, task or result…" @input="limit = pageSize" />
+          <div class="filters" role="group" aria-label="Worker status">
+            <template v-for="option in workerFilters" :key="option">
+              <button v-if="option === 'All' || roster.counts[option] || option === filter" :aria-pressed="option === filter" @click="filter = option; limit = pageSize">{{ option }} {{ roster.counts[option] }}</button>
+            </template>
+          </div>
+          <p v-if="!roster.rows.length" role="status">No matching workers.</p>
+        </template>
+        <button v-for="{ row: w, label: state, group: category, title, subtitle } in roster.rows.slice(0, limit)" :key="w.id" class="row worker" :aria-description="w.id" :disabled="!!rosterError" @click="inspect({ kind: 'worker', row: w }, $event)">
+          <span class="row-label">
+            <b>{{ title }}</b>
+            <small v-if="subtitle">{{ subtitle }}</small>
+          </span>
+          <span class="pill" :data-group="category" :class="{ 'working-label': workerWorking(state) }">{{ workerWorking(state) ? 'Working…' : state }}</span><Icon name="chevronRight" :size="12" />
         </button>
+        <button v-if="roster.rows.length > limit" class="btn btn-secondary" @click="limit += pageSize">Show more workers</button>
       </template>
       <template v-else>
         <template v-if="unsupported(rosterError)">
@@ -123,16 +160,21 @@ async function send() {
         </button>
       </template>
     </div>
-    <div v-if="detail" class="detail">
+    <div v-if="detail" class="detail scroll">
       <button ref="backButton" class="back" :disabled="sending" @click="back"><Icon name="chevronLeft" :size="12" /> All {{ group }}</button>
       <b>{{ label(detail) }}</b><small class="mono">{{ detail.row.id }}</small>
-      <template v-if="detail.kind === 'worker'">
-        <p><span :class="{ 'working-label': current && workerWorking(detailWorkerStatus) }">{{ current && workerWorking(detailWorkerStatus) ? 'Working…' : detailWorkerStatus }}</span><template v-if="detail.row.phase && detail.row.phase !== detailWorkerStatus"> · {{ detail.row.phase }}</template><template v-if="detail.row.role || detail.row.agent"> · {{ detail.row.role || detail.row.agent }}</template><template v-if="detail.row.model"> · {{ displayModelName(detail.row.model) }}</template><template v-if="detail.row.steps != null"> · {{ detail.row.steps }} steps</template></p>
-        <p v-if="workerDraftDetail(detail.row)" role="status">{{ workerDraftDetail(detail.row) }}</p>
-        <div v-if="detail.row.task"><h3>Assignment</h3><p class="block">{{ detail.row.task }}</p></div>
+      <template v-if="detail.kind === 'worker' && activity">
+        <p role="status">
+          <span :data-group="activity.group" :class="{ 'working-label': current && workerWorking(activity.label) }">{{ current && workerWorking(activity.label) ? 'Working…' : activity.label }}</span>
+          <template v-if="activity.hint"> · {{ activity.hint }}</template>
+        </p>
+        <p>{{ [detail.row.role || detail.row.agent, detail.row.model && displayModelName(detail.row.model)].filter(Boolean).join(' · ') }}</p>
+        <p v-if="metrics(detail.row)" class="metrics">{{ metrics(detail.row) }}</p>
+        <small v-if="detail.row.updated_ms">Last update: {{ new Date(detail.row.updated_ms).toLocaleString() }}</small>
+        <div v-if="detail.row.task && detail.row.task.trim() !== label(detail)"><h3>Assignment</h3><p class="block">{{ detail.row.task }}</p></div>
         <details v-if="detail.row.result"><summary>Worker result</summary><p class="block">{{ detail.row.result }}</p></details>
       </template>
-      <template v-else>
+      <template v-else-if="detail.kind === 'peer'">
         <p>{{ [detail.row.phase, detail.row.model && displayModelName(detail.row.model), ...detail.row.scopes].filter(Boolean).join(' · ') }}</p>
         <p v-if="detail.row.overlapping.length">Overlapping files: {{ detail.row.overlapping.join(', ') }}</p>
       </template>
@@ -142,7 +184,8 @@ async function send() {
       <p v-else-if="!canAddress(current)">This {{ detail.kind }} is read only.</p>
       <form v-if="(current && canAddress(current)) || draft" @submit.prevent="send">
         <label for="watch-draft">Message {{ detail.kind === 'worker' ? 'worker' : 'peer session' }}</label>
-        <textarea id="watch-draft" v-model="draft" rows="2" placeholder="Write a message…" :disabled="sending" @input="queued = false; sendError = ''" />
+        <button v-if="current?.kind === 'worker' && canAddress(current) && !draft && !queued && !rosterError" type="button" class="back" @click="checkIn">Draft a check-in</button>
+        <textarea id="watch-draft" ref="message" v-model="draft" rows="2" placeholder="Write a message…" :disabled="sending" @input="queued = false; sendError = ''" />
         <p v-if="tooLong" class="error">Keep the message to {{ MESSAGE_LIMIT }} UTF-8 bytes or fewer.</p>
         <button class="btn btn-secondary" :disabled="!canSend"><Icon name="send" :size="13" />{{ sending ? 'Sending…' : 'Send message' }}</button>
       </form>
@@ -162,9 +205,11 @@ async function send() {
   </section>
 </template>
 <style scoped>
-.watch { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.watch { display: flex; flex-direction: column; min-height: 0; flex: 1; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.scroll { overflow-y: auto; padding: var(--space-xs) 8px; margin: 0 -8px; }
 header, .row, .back { display: flex; align-items: center; gap: var(--space-xs-sm); }
-header { justify-content: space-between; margin-bottom: var(--space-xs-sm); }
+header { padding-top: var(--space-sm); margin-bottom: var(--space-xs); }
+header h2 { margin: 0 auto 0 0; }
 header .icon-btn { width: 24px; height: 24px; }
 .count { margin-left: var(--space-xs-sm); font: inherit; color: var(--text-muted); }
 h3, label, small { color: var(--text-faint); font-size: var(--text-xs); font-weight: 500; }
@@ -174,7 +219,15 @@ p { margin: var(--space-xs) 0; color: var(--text-muted); }
 .row:hover:not(:disabled), .back:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .row-label { flex: 1; min-width: 0; } .row-label b, .row-label small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-label b, .detail > b { color: var(--text); font-weight: 500; } .pill { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
-.working-label { color: var(--text); }
+.filters { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: var(--space-xs-sm) 0; }
+.filters button { padding: var(--space-xs) var(--space-xs-sm); color: var(--text-muted); font-size: var(--text-xs); border-radius: var(--radius-sm); }
+.filters button:hover { background: var(--hover); }
+.filters button[aria-pressed=true] { color: var(--text); background: var(--accent-soft); }
+.worker { border-bottom: 1px solid var(--border); }
+.worker .row-label small { color: var(--text-muted); margin-top: var(--space-xxs); }
+.metrics { font-variant-numeric: tabular-nums; color: var(--text); }
+[data-group=Attention] { color: var(--warning); }
+[data-group=Running] { color: var(--accent); }
 @media (prefers-reduced-motion: no-preference) {
   .working-label { animation: working-pulse 1.6s ease-in-out infinite; }
 }
@@ -183,7 +236,8 @@ p { margin: var(--space-xs) 0; color: var(--text-muted); }
 }
 .back { color: var(--text-muted); font-size: var(--text-xs); border-radius: var(--radius-sm); padding: var(--space-xs); margin-bottom: var(--space-xs-sm); }
 .detail > b, .detail > small { display: block; } .detail form { display: grid; gap: 5px; margin: var(--space-sm-md) 0; }
-textarea { width: 100%; min-width: 0; resize: vertical; min-height: 44px; max-height: 220px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); padding: var(--space-xs-sm) var(--space-sm); font: inherit; }
+textarea, input { width: 100%; min-width: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); padding: var(--space-xs-sm) var(--space-sm); font: inherit; }
+textarea { resize: vertical; min-height: 44px; max-height: 220px; }
 form .btn { justify-self: start; } form .btn, .cli-peers { font-size: var(--text-sm); } .error { color: var(--danger); }
 .block { white-space: pre-wrap; } details { margin: 5px 0; } summary { cursor: pointer; color: var(--text-muted); }
 .detail > div > .block, details .block { max-height: 10rem; overflow: auto; }

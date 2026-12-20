@@ -21,7 +21,7 @@ function openSettings() {
     <header class="head">
       <div class="head-text">
         <h2><Icon name="sun" :size="18" /> Routines</h2>
-        <p>Things Dial does for this project at set times, like a morning briefing.</p>
+        <p>Schedule recurring tasks for this project.</p>
       </div>
       <button type="button" class="icon-btn" aria-label="Routine settings" title="Routine settings" @click="openSettings"><Icon name="gear" :size="14" /></button>
       <button type="button" class="icon-btn" aria-label="Close routines" title="Close" @click="emit('close')"><Icon name="cross" :size="14" /></button>

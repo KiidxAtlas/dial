@@ -12,6 +12,7 @@ export const SIDEBAR_MIN = 180;
 export const SIDEBAR_MAX = 480;
 const SIDEBAR_DEFAULT = 260;
 const SIDEBAR_COMPACT = 208;
+export const SIDEBAR_DOCK_MIN = CONVERSATION_MIN + SIDEBAR_COMPACT;
 const SIDEBAR_RESERVE = 20;
 
 /** Whether the sidebar fits beside an open inspector in a window `width` CSS pixels wide, the

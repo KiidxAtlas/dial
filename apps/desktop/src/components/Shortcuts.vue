@@ -25,7 +25,7 @@ const groups = computed(() => {
 
 /** The first Esc clears a filter; the next is left to the overlay, which closes the sheet. */
 function onKey(event: KeyboardEvent) {
-  if (event.key !== "Escape" || !query.value) return;
+  if (event.isComposing || event.key !== "Escape" || !query.value) return;
   event.preventDefault();
   event.stopPropagation();
   query.value = "";

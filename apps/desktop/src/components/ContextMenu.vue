@@ -87,6 +87,13 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     if (!event.isComposing) submenu.value && !prompt.value ? back() : cancel();
+  } else if (prompt.value && event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const controls = root.value?.querySelectorAll<HTMLElement>('input, button:not(:disabled)');
+    if (!controls?.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const index = Array.from(controls).indexOf(document.activeElement as HTMLElement);
+    controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
   } else if (!prompt.value && event.key === 'Tab') {
     // Let the browser tab on from the trigger, not through the popup at the end of the document.
     cancel();
@@ -104,12 +111,17 @@ function onOutside(event: MouseEvent) {
   if (hasRadioItems.value && anchor?.getAttribute('aria-expanded') === 'true' && anchor.contains(event.target as Node)) return;
   if (root.value && !root.value.contains(event.target as Node)) close();
 }
+let triggerBox: DOMRect | undefined;
 function onScroll(event: Event) {
   const target = event.target;
   const trigger = ui.menu?.trigger;
   // Only scrolling that can move the menu's trigger should dismiss it. An
   // unrelated transcript can auto-scroll continuously during a running turn.
-  if (target === document || (target instanceof Element && target !== root.value && (!trigger || target.contains(trigger)))) close();
+  if (target !== document && (!(target instanceof Element) || target === root.value || (trigger && !target.contains(trigger)))) return;
+  // Focusing a partially visible row can queue a scroll event before the menu opens.
+  const box = trigger?.getBoundingClientRect();
+  if (triggerBox && box && box.x === triggerBox.x && box.y === triggerBox.y) return;
+  close();
 }
 
 function listen(on: boolean) {
@@ -131,6 +143,7 @@ function listen(on: boolean) {
 watch(
   () => ui.menu,
   (menu, before) => {
+    triggerBox = menu?.trigger?.getBoundingClientRect();
     prompt.value = null;
     submenu.value = null;
     value.value = '';
@@ -196,6 +209,7 @@ onBeforeUnmount(() => listen(false));
   min-width: 200px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   max-width: calc(100vw - 16px);
   padding: var(--space-xs);
   border-radius: var(--radius-md);
@@ -212,6 +226,8 @@ onBeforeUnmount(() => listen(false));
   transform: translateY(-3px);
 }
 .menu-title { padding: 7px 10px; font-size: var(--text-xs); color: var(--text-muted); font-weight: 600; }
+.context-menu[role="dialog"] { width: min(380px, calc(100vw - 16px)); }
+.menu-form input { min-width: 0; }
 .menu-form { display: grid; gap: var(--space-md); padding: var(--space-xs) var(--space-sm) var(--space-sm); }
 .menu-form label { display: grid; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
 .menu-form input { padding: var(--space-xs-sm) var(--space-sm); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }

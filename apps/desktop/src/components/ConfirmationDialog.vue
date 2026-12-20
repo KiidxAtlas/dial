@@ -2,16 +2,23 @@
 import { ref, watch } from 'vue';
 import { confirmation } from '../confirmation';
 const dialog = ref<HTMLDialogElement>();
-watch(confirmation, prompt => { if (prompt) dialog.value?.showModal(); else dialog.value?.close(); }, { flush: 'post' });
+const cancel = ref<HTMLButtonElement>();
+watch(confirmation, prompt => {
+  if (!prompt) return dialog.value?.close();
+  // Abort and a new request can share a render. showModal won't refocus an open dialog.
+  if (dialog.value?.open) cancel.value?.focus();
+  else dialog.value?.showModal();
+}, { flush: 'post' });
 </script>
 <template>
   <dialog ref="dialog" aria-labelledby="confirmation-title" aria-describedby="confirmation-message" @cancel.prevent="confirmation?.finish(false)" @keydown.stop>
     <template v-if="confirmation">
       <h2 id="confirmation-title">{{ confirmation.title }}</h2>
       <p id="confirmation-message">{{ confirmation.message }}</p>
-      <footer>
-        <button class="btn btn-secondary" autofocus @click="confirmation.finish(false)">{{ confirmation.cancelLabel }}</button>
-        <button class="btn" :class="confirmation.kind === 'warning' ? 'btn-danger' : 'btn-primary'" @click="confirmation.finish(true)">{{ confirmation.action }}</button>
+      <!-- Bind clicks to the displayed request, including before Vue patches a replacement. -->
+      <footer :key="confirmation.key">
+        <button ref="cancel" class="btn btn-secondary" autofocus :onClick="confirmation.finish.bind(null, false)">{{ confirmation.cancelLabel }}</button>
+        <button class="btn" :class="confirmation.kind === 'warning' ? 'btn-danger' : 'btn-primary'" :onClick="confirmation.finish.bind(null, true)">{{ confirmation.action }}</button>
       </footer>
     </template>
   </dialog>

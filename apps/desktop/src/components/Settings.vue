@@ -80,10 +80,14 @@ function toggleListing(which: Listing) {
 const search = ref<HTMLInputElement | null>(null);
 const body = ref<HTMLElement | null>(null);
 
-/** A page this window can show: old names follow to their new page; without a project every
- *  page opens, and the ones that need a project say so. */
-const allowed = (asked: string): PageId => (pageInfo(resolvePage(asked)) ? resolvePage(asked) : "overview");
-const current = ref<PageId>(allowed(ui.settingsTab));
+// Keep the requested entry while the engine loads: a hub's first available tab can change.
+const requested = ref<string>(ui.settingsTab);
+const current = computed<PageId>(() => {
+  const id = resolvePage(requested.value);
+  const entry = nav.value.flatMap(g => g.pages).find(e => e.id === requested.value || e.id === id);
+  if (entry) return entry.members[0].id;
+  return pageInfo(id) ? id : "overview";
+});
 const info = computed(() => pageInfo(current.value));
 /** The page needs a project and none is open. */
 const needsProject = computed(() => !project.value && !info.value?.noProject);
@@ -164,7 +168,7 @@ const pageLabel = (id: PageId) => pageInfo(id)?.label ?? id;
 
 const pageHits = computed(() => {
   if (!searching.value || changedOnly.value) return [];
-  return nav.value.flatMap((g) => g.pages.flatMap((e) => e.members.map((p) => ({ ...p, category: g.title })))).filter((p) => has(`${p.category} ${p.label} ${p.about} ${p.words ?? ""}`) || (
+  return nav.value.flatMap((g) => g.pages.flatMap((e) => (e.hub ? [e, ...e.members] : e.members).map((p) => ({ ...p, category: g.title })))).filter((p) => has(`${p.category} ${p.label} ${p.about} ${p.words ?? ""}`) || (
     p.id === "compaction" && hasTriggerPicker.value && [percentTrigger.value, tokenTrigger.value].some(s => s && settingMatches(terms.value, s, "Compaction"))
   ));
 });
@@ -216,13 +220,18 @@ watch([current, overlay], () => {
   nextTick(() => sheet.value?.querySelector('.nav .active')?.scrollIntoView({ block: 'nearest' }));
 }, { immediate: true });
 function go(id: string) {
-  // A menu entry opens its first tab that is shown here (a hub has no page of its own).
-  const entry = nav.value.flatMap((g) => g.pages).find((e) => e.id === resolvePage(id) || e.id === id);
-  const target = entry && !entry.members.some((m) => m.id === entry.id) ? entry.members[0].id : id;
-  current.value = allowed(target);
+  const fromPage = body.value?.contains(document.activeElement);
+  requested.value = id;
   query.value = "";
   listing.value = "";
-  nextTick(() => body.value?.scrollTo({ top: 0 }));
+  nextTick(() => {
+    body.value?.scrollTo({ top: 0 });
+    // In-page shortcuts disappear on navigation. Continue from the destination, not the window.
+    if (fromPage && document.activeElement === document.body) {
+      const destination = body.value?.querySelector<HTMLElement>('.subtab.active') ?? sheet.value?.querySelector<HTMLElement>('.nav .active');
+      destination?.focus({ preventScroll: true });
+    }
+  });
 }
 function jump(id: string) {
   const target = body.value?.querySelector(`#${id}`);
@@ -415,30 +424,32 @@ async function restartEngine() {
           </span>
         </div>
 
-        <template v-for="g in nav" :key="g.id">
-          <button class="nav-label" :aria-expanded="!collapsed.has(g.id)" @click="toggleGroup(g.id)">
-            <span class="truncate">{{ g.title }}</span>
-            <Icon :name="collapsed.has(g.id) ? 'chevronRight' : 'chevronDown'" :size="12" />
-          </button>
-          <button
-            v-for="p in g.pages"
-            v-show="!collapsed.has(g.id)"
-            :key="p.id"
-            class="item"
-            :class="{ active: entryOf(current) === p.id && !overlay, off: !project && !p.noProject }"
-            :aria-current="entryOf(current) === p.id && !overlay ? 'page' : undefined"
-            :aria-label="p.shortLabel ? p.label : undefined"
-            :title="!project && !p.noProject ? 'Open a project to change these settings' : p.members.length > 1 ? p.members.map((m) => m.label).join(' · ') : p.about"
-            :aria-description="entryChanged(p) ? `${entryChanged(p)} changed from the default` : undefined"
-            @click="go(p.id)"
-          >
-            <Icon :name="icon(p)" :size="15" />
-            <span class="truncate" :class="{ 'full-name': p.shortLabel }">{{ p.label }}</span>
-            <span v-if="p.shortLabel" class="short-name truncate">{{ p.shortLabel }}</span>
-            <!-- Hidden from the button's name, so "Appearance" stays "Appearance"; described instead. -->
-            <i v-if="entryChanged(p)" class="mark" aria-hidden="true" :title="`${entryChanged(p)} changed from the default`">{{ entryChanged(p) }}</i>
-          </button>
-        </template>
+        <div class="entries">
+          <template v-for="g in nav" :key="g.id">
+            <button class="nav-label" :aria-expanded="!collapsed.has(g.id)" @click="toggleGroup(g.id)">
+              <span class="truncate">{{ g.title }}</span>
+              <Icon :name="collapsed.has(g.id) ? 'chevronRight' : 'chevronDown'" :size="12" />
+            </button>
+            <button
+              v-for="p in g.pages"
+              v-show="!collapsed.has(g.id)"
+              :key="p.id"
+              class="item"
+              :class="{ active: entryOf(current) === p.id && !overlay, off: !project && !p.noProject }"
+              :aria-current="entryOf(current) === p.id && !overlay ? 'page' : undefined"
+              :aria-label="p.shortLabel ? p.label : undefined"
+              :title="!project && !p.noProject ? 'Open a project to change these settings' : p.members.length > 1 ? p.members.map((m) => m.label).join(' · ') : p.about"
+              :aria-description="entryChanged(p) ? `${entryChanged(p)} changed from the default` : undefined"
+              @click="go(p.id)"
+            >
+              <Icon :name="icon(p)" :size="15" />
+              <span class="truncate" :class="{ 'full-name': p.shortLabel }">{{ p.label }}</span>
+              <span v-if="p.shortLabel" class="short-name truncate">{{ p.shortLabel }}</span>
+              <!-- Hidden from the button's name, so "Appearance" stays "Appearance"; described instead. -->
+              <i v-if="entryChanged(p)" class="mark" aria-hidden="true" :title="`${entryChanged(p)} changed from the default`">{{ entryChanged(p) }}</i>
+            </button>
+          </template>
+        </div>
         <p v-if="!project" class="nav-hint">Open a project for engine settings and project tools.</p>
         <span v-else-if="!page" class="nav-hint">{{ snap.connection.state === "preview" ? "Engine settings need the engine" : live ? "Loading engine settings…" : "Engine settings load with the engine" }}</span>
       </nav>
@@ -468,7 +479,7 @@ async function restartEngine() {
             :title="!project && !t.noProject ? 'Open a project to change these settings' : t.about"
             @click="go(t.id)"
           >
-            <Icon :name="icon(t)" :size="13" />{{ t.label }}
+            {{ t.label }}
             <i v-if="changedOn.get(t.id)" class="mark" aria-hidden="true">{{ changedOn.get(t.id) }}</i>
           </button>
         </nav>
@@ -614,9 +625,6 @@ async function restartEngine() {
         </SPage>
         <RolesPresets v-else-if="project && current === 'roles'" :snap="project" />
         <RolesPresets v-else-if="project && current === 'companion'" :snap="project" companion :description="info?.about">
-          <template #before-roles>
-            <SidebarSectionSetting section="companion" name="Companion chat" />
-          </template>
           <SGroup title="Voice and memory">
             <SRow label="Microphone, volume and live voice" description="The microphone, speech volume, barge-in, voice instructions and “Hey Dial” are on the Voice page.">
               <button type="button" class="btn btn-secondary" @click="go('voice')">Voice settings</button>
@@ -625,6 +633,7 @@ async function restartEngine() {
               <button type="button" class="btn btn-secondary" :disabled="!live" @click="emit('openCompanionMemory', project.workspace.root)">Open Companion Memory</button>
             </SRow>
           </SGroup>
+          <SidebarSectionSetting section="companion" name="Companion chat" />
         </RolesPresets>
         <LoraTraining v-else-if="project && current === 'training'" :key="JSON.stringify([project.workspace.root, project.sessionId, project.connection.state])" :snap="project" @library="go('library')" @settings="go('learning')" />
         <ProjectTools v-else-if="project && PROJECT_TABS.some((t) => t.id === current)" :key="`${current}:${project.workspace.root}`" :which="current as ProjectTab" :snap="project" @providers="go('providers')" />
@@ -642,13 +651,13 @@ async function restartEngine() {
             <p class="s-note">Open a project to change Companion’s models or view its memory.</p>
           </template>
           <template v-else-if="current === 'types'">
-            <SidebarSectionSetting section="types" name="Types" />
             <TypeSettings v-if="project" :snap="project" />
             <p v-else class="s-note">Open a project to choose the Types model and where new Types are saved.</p>
+            <SidebarSectionSetting section="types" name="Types" />
           </template>
           <template v-else-if="current === 'identities'">
-            <SidebarSectionSetting section="identities" name="Identities" />
             <IdentitySettings />
+            <SidebarSectionSetting section="identities" name="Identities" />
           </template>
           <template v-else-if="current === 'boards'">
             <SGroup title="On this device">
@@ -700,12 +709,12 @@ async function restartEngine() {
             <p v-else class="s-note">Open a project to view registered virtual machines.</p>
           </template>
           <template v-else-if="current === 'routines'">
-            <SidebarSectionSetting section="routines" name="Routines" />
-            <SGroup v-if="project" title="Routines">
+            <SGroup v-if="project" title="This project">
               <div class="s-row routines-row"><RoutinesPanel :root="project.workspace.root" :live="live" :active="true" /></div>
             </SGroup>
             <p v-else class="s-note">Open a project to see, add and edit its routines.</p>
-            <p class="s-note">Routines are schedules that run at set times. The Schedules tab can also keep them running after Dial quits.</p>
+            <p v-if="project" class="s-note">To keep routines running after Dial quits, <button class="schedule-link" @click="go('schedules')">open Schedules</button>.</p>
+            <SidebarSectionSetting section="routines" name="Routines" />
           </template>
           <HealthSettings v-else-if="current === 'health'" />
           <MaintenanceSettings v-else-if="current === 'storage'" />
@@ -855,7 +864,8 @@ h1 {
   scroll-padding-top: 88px;
   border-right: 1px solid var(--border);
 }
-.nav > * {
+.entries { display: contents; }
+.nav > *, .entries > * {
   flex-shrink: 0;
 }
 /* Search and the changed filters stay in reach while the page list scrolls under them. */
@@ -1022,8 +1032,19 @@ h1 {
   color: var(--text-faint);
 }
 
+/* At phone widths a side-by-side menu leaves less than a control's width for forms. */
+@media (max-width: 540px) {
+  .layout { flex-direction: column; }
+  .nav { min-width: 100%; padding-bottom: var(--space-xs); border-right: none; border-bottom: 1px solid var(--border); }
+  .entries { display: flex; overflow-x: auto; align-items: center; padding-block: var(--space-xs); }
+  .nav-label { margin-top: 0; gap: var(--space-xs); }
+  .nav-hint { padding-block: 0; }
+  .body { min-height: 0; }
+}
+
 /* Page */
 .body {
+  container: settings-body / inline-size;
   flex: 1;
   min-width: 0;
   overflow-y: auto;
@@ -1053,7 +1074,7 @@ h1 {
   gap: var(--space-xs);
   max-width: 760px;
   margin: 0 auto;
-  padding: 22px 40px 0;
+  padding: var(--space-lg) 40px 0;
 }
 .subtabs + :deep(.s-page), .subtabs + .s-page { padding-top: 18px; }
 .subtab {
@@ -1061,16 +1082,21 @@ h1 {
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   background: transparent;
 }
 .subtab:hover { background: var(--hover); color: var(--text); }
-.subtab.active { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 500; }
-.subtab.active :deep(svg) { color: var(--accent); }
+.subtab.active { color: var(--text); background: var(--active); font-weight: 600; box-shadow: inset 0 -2px var(--accent); }
+.schedule-link { color: var(--accent); text-decoration: underline; }
+@container settings-body (max-width: 620px) {
+  .body > :deep(.s-page), .subtabs, .body > .restart-wrap { padding-inline: var(--space-lg); }
+  .body .jump { margin-inline: calc(-1 * var(--space-lg)); padding-inline: var(--space-lg); }
+  .body :deep(.s-head), .body :deep(.s-head-actions) { flex-wrap: wrap; gap: var(--space-sm); max-width: 100%; }
+  .body :deep(.s-head h2) { overflow-wrap: anywhere; }
+}
 .subtab.off { opacity: .6; }
 .subtab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .recent-settings summary { cursor: pointer; font-weight: 600; padding-block: 10px; }

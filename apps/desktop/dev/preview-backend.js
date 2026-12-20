@@ -391,7 +391,8 @@ export async function startPreview() {
       window.__preview.calls.push(cmd);
       if (['scheduler_status', 'scheduler_start', 'scheduler_stop'].includes(cmd)) {
         if (cmd !== 'scheduler_status') routinesRunning = cmd === 'scheduler_start';
-        return { phase: routinesRunning ? 'running' : 'stopped', background: routinesRunning };
+        return { root: args.workspaceRoot, phase: routinesRunning ? 'running' : 'stopped', background: routinesRunning,
+          pid: null, startedAtMs: null, restarts: 0, retryAtMs: null, lastExit: null, message: null, log: [] };
       }
       if (cmd === 'delete_sessions' && args.confirmRemoval) return args.sessionIds.map(id => window.__preview.deleteErrors?.[id] ?? null);
       if (cmd === 'plugin:app|version') return version;

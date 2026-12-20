@@ -4,7 +4,7 @@
 // routines (the project's scheduler) or a single routine on and off, add, edit and remove.
 // The engine owns validation and timing (`add_schedule`, `list_schedules.next_run`); editing,
 // pausing and resuming replace the saved definition in place (`add_schedule {replace:true}`).
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import Icon from "./Icon.vue";
 import SSwitch from "./settings/SSwitch.vue";
@@ -57,26 +57,36 @@ function viewChat(routine: ListedRoutine) {
   void goToSession({ id });
 }
 
+// Scope confirmations and late results to one opening, even on a round trip to the same root.
+let scope: AbortSignal;
 async function load() {
   const root = props.root;
+  const signal = scope;
   if (!props.live) return;
   loading.value = true;
   loadError.value = "";
   try {
     const result = await listRoutines(root);
-    if (root !== props.root) return;
+    if (signal.aborted) return;
     routines.value = result.schedules;
     runner.value = result.runner;
     engineRunning.value = result.engineRunning;
   } catch (e) {
-    if (root === props.root) loadError.value = readable(e);
-  } finally { loading.value = false; }
+    if (!signal.aborted) loadError.value = readable(e);
+  } finally { if (!signal.aborted) loading.value = false; }
 }
 
 let timer: ReturnType<typeof setInterval> | undefined;
-watch(() => [props.active, props.root, props.live] as const, ([active]) => {
-  clearInterval(timer);
-  timer = undefined;
+watch(() => [props.active, props.root, props.live] as const, ([active], _, onCleanup) => {
+  const controller = new AbortController();
+  scope = controller.signal;
+  onCleanup(() => {
+    controller.abort();
+    clearInterval(timer);
+  });
+  runner.value = null;
+  engineRunning.value = loading.value = saving.value = switching.value = false;
+  busyId.value = loadError.value = "";
   routines.value = [];
   if (!active) return;
   now.value = Date.now();
@@ -90,7 +100,6 @@ watch(() => [props.active, props.root, props.live] as const, ([active]) => {
   void load();
   timer = setInterval(() => { now.value = Date.now(); }, 30_000);
 }, { immediate: true });
-onBeforeUnmount(() => clearInterval(timer));
 
 function toggleDay(day: DayKey) {
   const next = days.value.includes(day) ? days.value.filter(d => d !== day) : [...days.value, day];
@@ -130,27 +139,29 @@ function cancelForm() {
   sourceType.value = "";
 }
 
-function consent(root: string) {
+function consent(root: string, signal: AbortSignal) {
   return ask(`Run this project's saved routines in the background while ${root} is open? Due routines may start immediately, with each one's saved tool approvals. Dial stops them when the project closes or the app quits; Settings → Schedules can keep them running after Dial quits.`,
-    { title: "Turn on routines", kind: "warning", okLabel: "Turn on", cancelLabel: "Not now" });
+    { title: "Turn on routines", kind: "warning", okLabel: "Turn on", cancelLabel: "Not now" }, signal);
 }
 /** On runs the project's scheduler now and whenever the project opens; off stops it and stays off. */
 async function setRunning(on: boolean) {
   const root = props.root;
-  if (switching.value || (on && !(await consent(root)))) return;
+  const signal = scope;
+  if (switching.value || (on && !(await consent(root, signal))) || signal.aborted) return;
   switching.value = true;
   try {
     const args = { workspaceRoot: root, background: on };
-    runner.value = on ? await invoke<SchedulerStatus>('scheduler_start', args)
-      : await invoke<SchedulerStatus>('scheduler_stop', args);
-  } catch (e) { showToast(readable(e)); }
-  finally { switching.value = false; }
-  await load();
+    const result = on ? await invoke<SchedulerStatus>('scheduler_start', args) : await invoke<SchedulerStatus>('scheduler_stop', args);
+    if (!signal.aborted) runner.value = result;
+  } catch (e) { if (!signal.aborted) showToast(readable(e)); }
+  finally { if (!signal.aborted) switching.value = false; }
+  if (!signal.aborted) await load();
 }
 
 async function save() {
   if (!canSave.value) return;
   const root = props.root;
+  const signal = scope;
   const entry = editing.value;
   saving.value = true;
   try {
@@ -162,42 +173,46 @@ async function save() {
         : replaceRequest(entry, { prompt: prompt.value.trim(), approve_all: approveAll.value });
       // Same consent summary as a new routine: an edit can change what runs unattended and with which access.
       const saved = await saveSchedule(request, root,
-        summary => ask(summary.replace("Save this schedule", "Save changes to this routine"), { title: "Save routine", kind: "warning", okLabel: "Save changes" }),
+        summary => ask(summary.replace("Save this schedule", "Save changes to this routine"), { title: "Save routine", kind: "warning", okLabel: "Save changes" }, signal),
         () => engineCall("add_schedule", request, root));
-      if (!saved || root !== props.root) return;
+      if (!saved || signal.aborted) return;
       showToast("Routine updated");
     } else {
       const draft = { prompt: prompt.value.trim(), at, ...(chosen.length ? { days: chosen } : {}), ...(approveAll.value ? { approve_all: true } : {}) };
       const saved = await saveSchedule(draft, root,
-        summary => ask(summary, { title: "Save routine", kind: "warning", okLabel: "Save routine" }),
+        summary => ask(summary, { title: "Save routine", kind: "warning", okLabel: "Save routine" }, signal),
         request => engineCall("add_schedule", request, root));
-      if (!saved || root !== props.root) return;
+      if (!saved || signal.aborted) return;
       showToast("Routine saved");
     }
     cancelForm();
     await load();
-    if (!entry && !running.value && runner.value?.background == null && root === props.root) await setRunning(true);
-  } catch (e) { showToast(readable(e)); }
-  finally { saving.value = false; }
+    if (!signal.aborted && !loadError.value && !entry && !running.value && runner.value?.background == null) await setRunning(true);
+  } catch (e) { if (!signal.aborted) showToast(readable(e)); }
+  finally { if (!signal.aborted) saving.value = false; }
 }
 
 /** Switch one routine off or back on; it keeps its definition, history and log. */
 async function setPaused(entry: ScheduleEntry, paused: boolean) {
   const root = props.root;
+  const signal = scope;
   if (busyId.value) return;
   busyId.value = entry.id;
   try {
     await engineCall("add_schedule", replaceRequest(entry, { paused }), root);
-    await load();
-  } catch (e) { showToast(readable(e)); }
-  finally { busyId.value = ""; }
+    if (!signal.aborted) await load();
+  } catch (e) { if (!signal.aborted) showToast(readable(e)); }
+  finally { if (!signal.aborted) busyId.value = ""; }
 }
 
 async function remove(entry: ScheduleEntry) {
   const root = props.root;
-  if (!(await ask(`Remove the routine “${routineTitle(entry.prompt)}”? It stops running; its past results are kept in the run log.`, { title: "Remove routine", kind: "warning", okLabel: "Remove" }))) return;
-  try { await engineCall("remove_schedule", { id: entry.id, confirm: true }, root); await load(); }
-  catch (e) { showToast(readable(e)); }
+  const signal = scope;
+  if (!(await ask(`Remove the routine “${routineTitle(entry.prompt)}” from ${root}? It stops running; its past results are kept in the run log.`, { title: "Remove routine", kind: "warning", okLabel: "Remove" }, signal)) || signal.aborted) return;
+  try {
+    await engineCall("remove_schedule", { id: entry.id, confirm: true }, root);
+    if (!signal.aborted) await load();
+  } catch (e) { if (!signal.aborted) showToast(readable(e)); }
 }
 
 const previewText = computed(() => preview.value.map(d => d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })).join(" · "));
@@ -207,11 +222,13 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
 <template>
   <div class="routines-panel">
     <p v-if="!live" class="note" role="status">Connect to the project to see and change its routines.</p>
-    <p v-else-if="loadError" class="note error" role="alert">{{ loadError }}</p>
+    <div v-else-if="loadError" class="note error" role="alert">
+      {{ loadError }} <button type="button" class="btn btn-secondary" @click="load">Retry</button>
+    </div>
 
     <template v-if="live">
       <!-- Routines on or off: the project's scheduler. -->
-      <div class="status" :class="{ on: running }">
+      <div v-if="!loadError && !loading" class="status" :class="{ on: running }">
         <span class="dot" aria-hidden="true" />
         <span class="status-text" role="status">
           <b>{{ running ? "Routines are on" : "Routines are off" }}</b>
@@ -221,7 +238,7 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
       </div>
 
       <!-- Every saved routine. -->
-      <section v-if="view === 'list'" aria-label="Saved routines" class="list">
+      <section v-if="view === 'list' && !loadError" aria-label="Saved routines" class="list">
         <p v-if="loading && !routines.length" class="note">Loading…</p>
         <p v-else-if="!routines.length" class="empty">No routines yet. Add one to have Dial do something at a set time, like a morning briefing.</p>
         <ul v-else class="cards">
@@ -248,7 +265,7 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
       </section>
 
       <!-- New or edited routine. -->
-      <form v-else class="create" :aria-label="editing ? 'Edit routine' : 'New routine'" @submit.prevent="save">
+      <form v-if="view === 'form'" class="create" :aria-label="editing ? 'Edit routine' : 'New routine'" @submit.prevent="save">
         <p v-if="sourceType" class="note">Suggested by Type <b>{{ sourceType }}</b>. Review the prompt, timing and access before saving. This runs a project prompt, not the Type’s buttons.</p>
         <label class="field">
           <span>What should Dial do?</span>
@@ -308,7 +325,7 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
 <style scoped>
 .routines-panel { display: flex; flex-direction: column; gap: var(--space-md, 12px); }
 .note, .empty { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
-.note.error { color: var(--danger, #d33); }
+.note.error { color: var(--danger, #d33); overflow-wrap: anywhere; }
 .status { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-sm-md, 10px); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warning) 12%, transparent); font-size: var(--text-sm); }
 .status.on { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .status .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }
@@ -317,13 +334,13 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
 .status-text b { color: var(--text); font-weight: 600; }
 .list { display: flex; flex-direction: column; gap: var(--space-sm); }
 .cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-xs-sm, 6px); }
-.card { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-sm-md, 10px); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.card { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-sm-md, 10px); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
 .card.paused .card-main { opacity: .6; }
-.card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.card-title { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-main { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.card-title { color: var(--text); font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card-when { color: var(--accent); font-size: var(--text-sm); }
 .card-meta { display: flex; flex-wrap: wrap; gap: 2px var(--space-sm); color: var(--text-faint); font-size: var(--text-xs); }
-.card-actions { display: flex; align-items: center; gap: var(--space-xs); }
+.card-actions { display: flex; align-items: center; gap: var(--space-xs); margin-inline-start: auto; }
 .card-actions .s-switch { margin-left: var(--space-xs); }
 .add { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-xs); }
 .link { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: var(--radius-sm); color: var(--accent); font-size: var(--text-sm); background: none; }

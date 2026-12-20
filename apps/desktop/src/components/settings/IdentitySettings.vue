@@ -38,7 +38,7 @@ async function scope(item: IdentitySummary, project: string) {
 </script>
 
 <template>
-  <SGroup title="All Identities" description="Every Identity on this computer, including ones shown only in other projects.">
+  <SGroup title="All Identities">
     <button v-if="identities.listError" type="button" class="s-empty retry" @click="refreshIdentities">
       Couldn’t load Identities · Retry
     </button>

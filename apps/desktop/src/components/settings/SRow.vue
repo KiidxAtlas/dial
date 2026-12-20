@@ -62,6 +62,19 @@ const LONG = 150;
 </template>
 
 <style scoped>
+/* Preserve room for both the description and picker labels in a narrow Settings pane. */
+@container settings-body (max-width: 520px) {
+  .s-row:not(.stacked) {
+    flex-wrap: wrap;
+    row-gap: var(--space-sm);
+  }
+  .s-row:not(.stacked) > .s-row-text { flex-basis: 200px; }
+  .s-row:not(.stacked) > .s-control {
+    max-width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
 .s-label {
   flex-wrap: wrap;
   row-gap: var(--space-xs);
@@ -92,6 +105,7 @@ const LONG = 150;
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
+.s-desc { overflow-wrap: anywhere; }
 .s-desc.clamp {
   display: -webkit-box;
   -webkit-line-clamp: 2;

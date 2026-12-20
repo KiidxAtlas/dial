@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
 test('Live chat scopes Guide, shared stop and Collaborate speech frames', async () => {
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null } });
   let browser;
   try {
     await server.listen();

@@ -24,6 +24,7 @@ const pending = new Map<string, ReturnType<typeof newOperation>>();
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useDocumentVisible } from "../documentVisible";
+import { trackReadableOverflow } from '../scrollFade';
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { installPercent } from "../modelDownloadProgress";
@@ -130,6 +131,13 @@ function reloadFailed(e: unknown) {
 }
 
 // ── Usage ──
+const modelUsage = ref<HTMLElement | null>(null);
+const toolUsage = ref<HTMLElement | null>(null);
+for (const region of [modelUsage, toolUsage]) {
+  watch(region, (el, _, cleanup) => {
+    if (el) cleanup(trackReadableOverflow(el));
+  }, { flush: 'post' });
+}
 interface Limit { id: string; label: string; amount: { used_fraction: number; remaining: number; unit: string }; window?: { resets_at_ms?: number | null; label?: string } }
 const providers = computed<{ provider: string; plan?: string; error?: string | null; limits: Limit[] }[]>(() =>
   (data.value?.limits?.providers ?? []).map((p: any) => ({ provider: p.provider, plan: p.plan, error: p.error, limits: p.report?.limits ?? [] })),
@@ -1065,18 +1073,22 @@ onBeforeUnmount(() => {
           <div v-if="daily.length > 1" class="chart" :title="'Requests per day'">
             <div v-for="d in daily" :key="d.day" class="bar" :style="{ height: `${(d.requests / dayMax) * 100}%` }" :title="`${d.day}: ${d.requests} requests`" />
           </div>
-          <table v-if="models.length" class="table">
+          <div v-if="models.length" ref="modelUsage" class="scroll-x usage-table" role="region" aria-label="Model usage">
+          <table class="table">
             <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>Speed</th></tr></thead>
             <tbody>
               <tr v-for="m in models" :key="m.key"><td class="mono">{{ m.label }}</td><td>{{ count(m.requests) }}</td><td>{{ count(m.input) }}</td><td>{{ count(m.output) }}</td><td>{{ Math.round(m.tokens_per_second ?? 0) }} tok/s</td></tr>
             </tbody>
           </table>
-          <table v-if="tools.length" class="table">
+          </div>
+          <div v-if="tools.length" ref="toolUsage" class="scroll-x usage-table" role="region" aria-label="Tool usage">
+          <table class="table">
             <thead><tr><th>Tool</th><th>Calls</th><th title="Commands that exited nonzero or checks that reported a failure">Command/check findings</th><th>Execution failures</th><th>Unclassified errors</th><th title="Calls refused before running: arguments that did not fit, or an unknown tool">Bad arguments</th><th title="Calls Dial repaired (renamed fields, fixed types) before running them">Repaired</th><th>Avg time</th></tr></thead>
             <tbody>
               <tr v-for="t in tools" :key="t.tool"><td class="mono">{{ t.tool }}</td><td>{{ count(t.calls) }}</td><td>{{ count(t.error_breakdown?.command_or_check) }}</td><td>{{ count(t.error_breakdown?.execution_failure) }}</td><td>{{ count(t.error_breakdown?.unclassified) }}</td><td>{{ count(t.error_breakdown?.bad_args) }}</td><td>{{ count(t.repaired) }}</td><td>{{ ((t.avg_ms ?? 0) / 1000).toFixed(1) }}s</td></tr>
             </tbody>
           </table>
+          </div>
         </SGroup>
       </template>
 
@@ -1410,6 +1422,7 @@ onBeforeUnmount(() => {
 .card b { font-size: var(--text-lg); font-weight: 600; }
 .chart { display: flex; align-items: flex-end; gap: var(--space-xxs); height: 64px; margin-bottom: var(--space-md-lg); }
 .chart .bar { flex: 1; min-height: 2px; background: color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 2px 2px 0 0; }
+.usage-table { min-width: 0; overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; margin-bottom: var(--space-md-lg); font-size: var(--text-sm); }
 .table th { text-align: left; font-weight: 500; color: var(--text-faint); padding: var(--space-xs) var(--space-sm) var(--space-xs-sm) 0; border-bottom: 1px solid var(--border); }
 .table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); }

@@ -4,6 +4,7 @@ import { engine, files, folders, hiddenSessions, lastSubmission, showToast, snap
 import { engineCall, engineTooOld, goal, goalAction, readable } from './engineTools';
 import { beginSend, draftFor, draftIndexReady, hasDraft } from './drafts';
 import { draftReady, lastPrompt, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
+import { lastAnswerIndex } from './timelineEntries';
 import type { OpenSnapshot, Session } from "./types";
 import { focusComposer, ui, type MenuItem } from "./ui";
 import { dismissType, isTypeSession, typeIdFor, typeState } from "./savedTypes";
@@ -380,6 +381,7 @@ export function regenerateBlocker(snap: OpenSnapshot): string {
   if (!readyForFollowUp(snap, snap) || !canUndo(snap)) return "Regenerate needs Dial ready to send in this session";
   const entry = lastPrompt(snap);
   if (!entry) return "There is no prompt to send again";
+  if (lastAnswerIndex(snap) < 0) return 'There is no completed answer to regenerate';
   if (entry.images && !lastSubmission.forRow(entry)) return "Its images are no longer available; use Edit to attach them again";
   return "";
 }
@@ -399,7 +401,9 @@ export async function regenerateLast(snap: OpenSnapshot) {
   const content = original ?? { text: entry.text, attachments: [] };
   const previous = lastPrompt({ entries: snap.entries.slice(0, snap.entries.lastIndexOf(entry)) });
   const here = (s: typeof snapshot.value) => sameSessionWorker(s, snap);
-  const stillCurrent = () => readyForFollowUp(snapshot.value, snap) && lastPrompt(snapshot.value) === entry && draftReady(draft);
+  const answer = snap.entries[lastAnswerIndex(snap)];
+  const stillCurrent = () => readyForFollowUp(snapshot.value, snap) && lastPrompt(snapshot.value) === entry &&
+    snapshot.value.entries[lastAnswerIndex(snapshot.value)] === answer && draftReady(draft);
   // A selected file can disappear after its original submission. Discover that before
   // undoing the turn; send_prompt also rechecks in case it changes during confirmation.
   try {

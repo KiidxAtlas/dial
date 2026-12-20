@@ -33,7 +33,19 @@ const props = withDefaults(
 const emit = defineEmits<{ close: [] }>();
 
 function onKey(event: KeyboardEvent) {
-  if (event.key !== "Escape" || event.defaultPrevented) return;
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const panel = event.currentTarget as HTMLElement;
+    const controls = [...panel.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex], [contenteditable=true]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length);
+    const index = controls.indexOf(document.activeElement as HTMLElement);
+    const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0) : index + (event.shiftKey ? -1 : 1);
+    event.preventDefault();
+    const count = controls.length;
+    (count ? controls[(next + count) % count] : panel).focus();
+    return;
+  }
+  if (event.key !== 'Escape') return;
   event.preventDefault();
   event.stopPropagation();
   emit("close");
@@ -46,8 +58,14 @@ watch(() => props.open, (open) => {
   if (open && !opener && document.activeElement instanceof HTMLElement) opener = document.activeElement;
 }, { immediate: true, flush: "sync" });
 
-/** Once the panel is gone, focus that was left nowhere returns to where it was before. This waits
- *  for the fade: until then the panel is still in the page and still holds the focus. */
+// Move focus off outgoing controls immediately, even before the next animation frame.
+function retire(el: Element) {
+  const inside = el.contains(document.activeElement);
+  el.setAttribute('inert', '');
+  if (inside && opener?.isConnected) opener.focus({ preventScroll: true });
+}
+
+// Fall back after the fade when no other action took focus.
 function restoreFocus() {
   if (props.open) return; // Reopened during the fade.
   const lost = !document.activeElement || document.activeElement === document.body;
@@ -66,7 +84,7 @@ const vTakeFocus = {
 
 <template>
   <Teleport to="body" :disabled="!teleport">
-    <Transition name="fade" @after-leave="restoreFocus">
+    <Transition name="fade" @before-leave="retire" @after-leave="restoreFocus">
       <div v-if="open" class="overlay" :class="{ top, media }" @mousedown.self.prevent="emit('close')">
         <div
           v-bind="$attrs"
@@ -104,6 +122,8 @@ const vTakeFocus = {
 }
 .overlay.media {
   z-index: var(--z-viewer);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   padding: 28px;
   background: rgb(0 0 0 / 55%);
   -webkit-backdrop-filter: none;

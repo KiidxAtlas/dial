@@ -15,10 +15,10 @@ const props = defineProps<{ snap: OpenSnapshot }>();
 const enabled = computed(() => canUseTaskRecipes(props.snap));
 /** Where to pick up: the latest few sessions with something in them. */
 const recent = computed(() => props.snap.sessions.filter((s) => recentSession(s, props.snap)).slice(0, 3));
-/** The sidebar already lists recent sessions; the card stands in for it only while it's hidden. */
-const showRecent = computed(() => !ui.sidebarOpen && recent.value.length > 0);
 /** The newest session leads the starters as "Continue …", so the likeliest next step is one click. */
 const resume = computed(() => recent.value.find((s) => !s.selected) ?? null);
+/** The newest chat already has a Continue action. Don't list it twice in Focus. */
+const otherRecent = computed(() => recent.value.filter(s => !s.selected && s.id !== resume.value?.id));
 
 /** What the project looks like, read once per project; `null` until then, so the starters appear
  *  once instead of reordering under the pointer. */
@@ -66,9 +66,9 @@ const rows = computed(() => {
         </template>
       </div>
     </div>
-    <nav v-if="showRecent" class="recent" aria-label="Recent sessions">
-      <span class="recent-label">Pick up where you left off</span>
-      <button v-for="(s, i) in recent" :key="s.id" class="recent-row" :style="{ animationDelay: `${200 + i * 40}ms` }" :title="s.title" @click="goToSession(s)">
+    <nav v-if="!ui.sidebarOpen && otherRecent.length" class="recent" aria-label="Recent sessions">
+      <span class="recent-label">Other recent chats</span>
+      <button v-for="(s, i) in otherRecent" :key="s.id" class="recent-row" :style="{ animationDelay: `${200 + i * 40}ms` }" :title="s.title" @click="goToSession(s)">
         <Icon name="chat" :size="13" />
         <span class="truncate">{{ s.title }}</span>
         <span class="meta">{{ s.meta.split(" · ")[0] }}</span>

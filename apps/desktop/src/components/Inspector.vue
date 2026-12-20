@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, h, nextTick, reactive, ref, watch } from "vue";
 import type { Change, OpenSnapshot, ToolEntry } from "../types";
-import { entryKey, openMenu, runItemKey, toggle, ui, type InspectorTab } from "../ui";
+import { entryKey, openMenu, runItemKey, toggle, ui, type DockPanel, type InspectorTab } from "../ui";
 import { activeReview, addToPrompt, inspectorLimit, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showDiff, showPanel, workspace } from "../workspace";
 import { boardPrefs } from "../panelPreferences";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
@@ -26,6 +26,7 @@ import ActivityWatch from './ActivityWatch.vue';
 import ActivityOutcome from './ActivityOutcome.vue';
 import SessionReview from './SessionReview.vue';
 import ToolRun from "./ToolRun.vue";
+import { keepReviews, reviewsByRun, turnReviews, type Review } from '../turnReview';
 import { conversationEntries, keepRuns, toolFiles, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { codeParts } from "../codeParts";
 
@@ -52,7 +53,6 @@ const auxiliary = [
   { id: "app", label: "App", icon: "monitor" },
   { id: "boards", label: "Boards", icon: "chip" },
 ] as const;
-const watchKind = computed(() => ui.inspectorTab === "workers" ? "worker" : ui.inspectorTab === "peers" ? "peer" : null);
 const modifier = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 const hints: Partial<Record<InspectorTab, string>> = { files: `${modifier}⇧E`, terminal: modifier === "⌘" ? "⌃`" : "Ctrl+`", browser: `${modifier}⇧B` };
 const panelButton = ref<HTMLButtonElement>();
@@ -64,26 +64,43 @@ function panelMenu(event: MouseEvent) {
 /** Heavy panels mount on first visit and stay mounted, so a shell or a page survives tab switches. */
 const visited = reactive(new Set<InspectorTab>());
 watch(
-  () => [ui.inspectorTab, props.open, ui.terminalDocked] as const,
+  () => [ui.inspectorTab, props.open, ui.dockedPanel] as const,
   ([tab, open, docked]) => {
     if (!open) return;
     visited.add(tab);
-    if (docked) visited.add("terminal");
+    if (docked) visited.add(docked);
   },
   { immediate: true },
 );
-const shown = (tab: InspectorTab) => props.open && !ui.settingsOpen && ui.inspectorTab === tab;
+const visiblePanel = (tab: InspectorTab) => ui.inspectorTab === tab || ui.dockedPanel === tab;
+const shown = (tab: InspectorTab) => props.open && !ui.settingsOpen && visiblePanel(tab);
+const liveRoster = computed(() => props.snap.connection.state === 'live' && props.snap.sessionId);
 const documentVisible = useDocumentVisible();
 const changesVisible = computed(() => documentVisible.value && shown("changes"));
-/** A docked terminal shows below every other panel; undocked it is a panel like the rest. */
-const terminalShown = computed(() => ui.inspectorTab === "terminal" || ui.terminalDocked);
-const otherPanel = ref<InspectorTab>("changes");
-watch(() => ui.inspectorTab, (tab) => { if (tab !== "terminal") otherPanel.value = tab; }, { immediate: true });
-/** Docking from the terminal's own panel returns to the panel before it, so both show at once. */
-function toggleDock() {
-  ui.terminalDocked = !ui.terminalDocked;
-  if (!ui.terminalDocked) showPanel("terminal");
-  else if (ui.inspectorTab === "terminal") showPanel(otherPanel.value);
+// Key each pane once. Put the dock last in DOM order so keyboard navigation follows the stack.
+const blocks = computed(() => [...toolTabs, ...rosters]
+  .filter(tab => visited.has(tab.id))
+  .sort((a, b) => Number(a.id === ui.dockedPanel) - Number(b.id === ui.dockedPanel)));
+const previousPanel = ref<InspectorTab>("changes");
+watch(() => ui.inspectorTab, (_, previous) => { previousPanel.value = previous; });
+function toggleDock(tab: DockPanel) {
+  // Moving a panel must not reset file navigation or clear a selected line range.
+  if (ui.dockedPanel === tab) {
+    ui.dockedPanel = null;
+    ui.inspectorTab = tab;
+  } else {
+    ui.inspectorTab = ui.dockedPanel ?? previousPanel.value;
+    ui.dockedPanel = tab;
+  }
+}
+function DockButton({ panel, label }: { panel: DockPanel; label: string }) {
+  const docked = ui.dockedPanel === panel;
+  const action = docked ? 'Undock' : 'Dock';
+  return h('button', {
+    class: 's-link dock-action', 'aria-label': `${action} ${label}`,
+    title: docked ? 'Show as its own panel' : 'Keep below the other panels',
+    onClick: () => toggleDock(panel),
+  }, [h(Icon, { name: docked ? 'expand' : 'panelBottom', size: 14 }), action]);
 }
 
 const done = computed(() => props.snap.plan.filter((t) => t.status === "completed").length);
@@ -94,6 +111,8 @@ const activityLimit = ref(ACTIVITY_PAGE);
 const activity = ref<HTMLElement>();
 const activityPrefix = computed(() => `activity:${props.snap.sessionId ?? 'new'}:`);
 const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversationEntries(props.snap.entries), props.snap.sessionId, props.snap.turnFiles, props.snap.workspace.root)));
+const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previous, turnReviews(props.snap.entries, props.snap.turnRunning, props.snap.turnFiles, props.snap.workspace.root)));
+const runReviews = computed(() => reviewsByRun(runs.value, reviews.value));
 const groups = computed(() => [...runs.value.values()].reverse());
 const visibleGroups = computed(() => groups.value.slice(0, activityLimit.value));
 const stalled = computed(() => props.snap.connection.state === 'failed' || props.snap.connection.state === 'ended');
@@ -105,10 +124,13 @@ const counts = computed(() => {
 });
 const thoughtKey = (index: number) => entryKey(props.snap.sessionId, 'activity-thought', index);
 const reasoningOpen = (index: number) => ui.expanded.has(thoughtKey(index));
+function groupKey(run: Run) {
+  return run.items.length === 1 ? runItemKey(props.snap.sessionId, run.items[0], activityPrefix.value) : activityPrefix.value + run.key;
+}
 function toggleGroup(run: Run, event: MouseEvent) {
-  const open = !ui.expanded.has(activityPrefix.value + run.key);
+  const open = !ui.expanded.has(groupKey(run));
   for (const group of event.altKey ? visibleGroups.value : [run]) {
-    const key = activityPrefix.value + group.key;
+    const key = groupKey(group);
     if (open) ui.expanded.add(key);
     else ui.expanded.delete(key);
   }
@@ -122,7 +144,7 @@ watch(() => ui.activityRequest, async (request) => {
   if (at < 0) return;
   activityLimit.value = Math.max(activityLimit.value, at + 1);
   const run = groups.value[at];
-  ui.expanded.add(activityPrefix.value + run.key);
+  ui.expanded.add(groupKey(run));
   const item = run.items.find(item => item.index === index);
   if (item && (run.items.length === 1 || index !== run.start)) {
     const key = runItemKey(props.snap.sessionId, item, activityPrefix.value);
@@ -148,6 +170,8 @@ const gitBranch = ref<string | null>(null);
 const branchInfo = ref<GitBranchInfo | null>(null);
 const stashes = ref<GitStashEntry[]>([]);
 const syncing = ref(false);
+const gitActionsOpen = ref(false);
+watch(() => props.snap.workspace.root, () => { gitActionsOpen.value = false; });
 /** Files with something staged, across the whole project (a commit takes them all). */
 const staged = computed(() => stagedCount(gitFiles.value.filter(f => !inNestedRepo(f.path, nestedRepos.value))));
 const commitMessage = ref("");
@@ -529,7 +553,8 @@ function resizeByKey(event: KeyboardEvent) {
         :class="{ active: ui.inspectorTab === tab.id }"
         @click="showPanel(tab.id)"
       >
-        {{ tab.label }}
+        <Icon v-if="tab.id === 'plan'" class="plan-icon" name="list" :size="15" />
+        <span :class="{ 'plan-name': tab.id === 'plan' }">{{ tab.label }}</span>
         <span v-if="tab.id === 'changes' && snap.changes.length" class="badge">{{ snap.changes.length }}</span>
       </button>
       <span class="grow" />
@@ -544,7 +569,7 @@ function resizeByKey(event: KeyboardEvent) {
         @click="showPanel(tab.id)"
       >
         <Icon :name="tab.icon" :size="15" />
-        <span v-if="ui.inspectorTab === tab.id" class="name">{{ tab.label }}</span>
+        <span class="name">{{ tab.label }}</span>
       </button>
       <button class="tool" title="More panels" aria-label="More panels" aria-haspopup="menu" :aria-expanded="ui.menu?.anchor === panelButton" ref="panelButton" :class="{ active: auxiliary.some(t => t.id === ui.inspectorTab) }" @click="panelMenu">
         <span v-if="auxiliary.some(t => t.id === ui.inspectorTab)" class="menu-name">{{ auxiliary.find(t => t.id === ui.inspectorTab)?.label }}</span>
@@ -552,9 +577,7 @@ function resizeByKey(event: KeyboardEvent) {
       </button>
     </div>
 
-    <div v-show="['files', 'browser', 'app', 'boards'].includes(ui.inspectorTab)" class="panel">
-      <FilesPane v-if="visited.has('files')" v-show="ui.inspectorTab === 'files'" :snap="snap" :active="documentVisible && shown('files')" />
-      <BrowserPane v-if="visited.has('browser')" v-show="ui.inspectorTab === 'browser'" :active="shown('browser')" />
+    <div v-show="['app', 'boards'].includes(ui.inspectorTab)" class="panel">
       <AppPane v-if="visited.has('app')" v-show="ui.inspectorTab === 'app'" :root="snap.workspace.root" :active="shown('app')" />
       <BoardsPane v-if="visited.has('boards')" v-show="ui.inspectorTab === 'boards'" :key="snap.workspace.root" :root="snap.workspace.root" :active="shown('boards')" />
     </div>
@@ -570,7 +593,7 @@ function resizeByKey(event: KeyboardEvent) {
       />
     </div>
 
-    <div v-if="watchKind || (ui.inspectorTab === 'changes' && !ui.diffPath) || ['plan', 'activity'].includes(ui.inspectorTab)" :key="ui.inspectorTab" class="body">
+    <div v-if="(ui.inspectorTab === 'changes' && !ui.diffPath) || ['plan', 'activity'].includes(ui.inspectorTab)" :key="ui.inspectorTab" class="body">
       <!-- Plan -->
       <template v-if="ui.inspectorTab === 'plan'">
         <div v-if="!snap.plan.length" class="empty">
@@ -620,8 +643,11 @@ function resizeByKey(event: KeyboardEvent) {
               <template v-if="branchInfo.behind">↓{{ branchInfo.behind }}</template>
             </span>
             <button type="button" class="icon-btn" :disabled="gitBusy || syncing" title="Create and switch to a new branch" aria-label="New branch" @click="newBranchMenu"><Icon name="plus" :size="14" /></button>
+            <button class="btn git-toggle" :aria-expanded="gitActionsOpen || syncing" :disabled="syncing" @click="gitActionsOpen = !gitActionsOpen">
+              {{ syncing ? 'Syncing…' : 'Sync & stash' }}<Icon :name="gitActionsOpen || syncing ? 'chevronUp' : 'chevronDown'" :size="12" />
+            </button>
           </div>
-          <div class="git-actions" role="group" aria-label="Sync and stash">
+          <div v-if="gitActionsOpen || syncing" class="git-actions" role="group" aria-label="Sync and stash">
             <button type="button" :disabled="gitBusy || syncing" title="Fetch remote branches and prune deleted refs" @click="syncGit('fetch')">Fetch</button>
             <button type="button" :disabled="gitBusy || syncing" title="Fast-forward pull from upstream" @click="syncGit('pull')">Pull<template v-if="branchInfo?.behind"> {{ branchInfo.behind }}</template></button>
             <button type="button" :disabled="gitBusy || syncing" title="Push current branch to remote" @click="syncGit('push')">Push<template v-if="branchInfo?.ahead"> {{ branchInfo.ahead }}</template></button>
@@ -788,18 +814,6 @@ function resizeByKey(event: KeyboardEvent) {
         </nav>
       </template>
 
-      <template v-else-if="watchKind">
-        <ActivityWatch
-          v-if="shown(ui.inspectorTab) && snap.connection.state === 'live' && snap.sessionId"
-          :key="JSON.stringify([watchKind, snap.workspace.root, snap.sessionId])"
-          :kind="watchKind" :root="snap.workspace.root" :session-id="snap.sessionId"
-        />
-        <div v-else-if="shown(ui.inspectorTab)" class="empty">
-          <strong>{{ watchKind === 'worker' ? 'Session workers' : 'Project peers' }}</strong>
-          <span>Connect to a live session to see {{ watchKind === 'worker' ? 'its workers' : 'other sessions on this project' }}.</span>
-        </div>
-      </template>
-
       <template v-else-if="shown('activity')">
         <div class="head tools-head">
           <span class="section-label">Activity</span>
@@ -816,7 +830,7 @@ function resizeByKey(event: KeyboardEvent) {
         </div>
         <div v-else ref="activity" class="activity">
           <ToolRun v-for="run in visibleGroups" :key="run.key" :run="run" :session="snap.sessionId" :root="snap.workspace.root"
-            :key-prefix="activityPrefix" :open="ui.expanded.has(activityPrefix + run.key)" :match="-1"
+            :key-prefix="activityPrefix" :review="runReviews.get(run.start)" :open="ui.expanded.has(groupKey(run))" :match="-1"
             :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen"
             @toggle="toggleGroup" @toggle-thought="toggle(thoughtKey($event))" />
           <button v-if="groups.length > visibleGroups.length" class="btn btn-secondary more" @click="activityLimit += ACTIVITY_PAGE">
@@ -840,18 +854,34 @@ function resizeByKey(event: KeyboardEvent) {
       </template>
     </div>
 
-    <!-- After the other panels: docked, the terminal sits below whichever of them shows. -->
-    <div v-if="visited.has('terminal')" v-show="terminalShown" class="panel" :class="{ dock: ui.inspectorTab !== 'terminal' }">
-      <KeepAlive>
-        <TerminalPane
-          :key="snap.workspace.root"
-          :snap="snap"
-          :active="open && !ui.settingsOpen && terminalShown"
-          :docked="ui.terminalDocked"
-          @dock="toggleDock"
-        />
-      </KeepAlive>
-    </div>
+    <section v-for="tab in blocks" :key="tab.id" v-show="visiblePanel(tab.id)"
+      class="block" :class="{ dock: ui.dockedPanel === tab.id && ui.inspectorTab !== tab.id }" :aria-label="`${tab.label} panel`">
+      <div v-if="tab.id !== 'terminal' && tab.id !== 'peers' && (tab.id !== 'workers' || !liveRoster)" class="block-head">
+        <span class="section-label">{{ tab.label }}</span>
+        <DockButton :panel="tab.id" :label="tab.label" />
+      </div>
+      <template v-if="tab.id === 'workers' || tab.id === 'peers'">
+        <ActivityWatch
+          v-if="shown(tab.id) && liveRoster"
+          :key="JSON.stringify([tab.id, snap.workspace.root, snap.sessionId])"
+          :kind="tab.id === 'workers' ? 'worker' : 'peer'" :root="snap.workspace.root" :session-id="liveRoster"
+        >
+          <DockButton v-if="tab.id === 'workers'" :panel="tab.id" :label="tab.label" />
+        </ActivityWatch>
+        <div v-else-if="shown(tab.id)" class="body empty">
+          <strong v-if="tab.id === 'peers'">Project peers</strong>
+          <span>Connect to a live session to see {{ tab.id === 'workers' ? 'its workers' : 'other sessions on this project' }}.</span>
+        </div>
+      </template>
+      <div v-else class="panel">
+        <FilesPane v-if="tab.id === 'files'" :snap="snap" :active="documentVisible && shown('files')" />
+        <BrowserPane v-else-if="tab.id === 'browser'" :active="shown('browser')" />
+        <KeepAlive v-else>
+          <TerminalPane :key="snap.workspace.root" :snap="snap" :active="shown('terminal')"
+            :docked="ui.dockedPanel === 'terminal'" @dock="toggleDock('terminal')" />
+        </KeepAlive>
+      </div>
+    </section>
   </aside>
 </template>
 
@@ -897,9 +927,21 @@ function resizeByKey(event: KeyboardEvent) {
 .panel > * {
   height: 100%;
 }
-.panel.dock {
-  flex: 0 0 42%;
-  min-height: 180px;
+.block {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: var(--space-sm);
+}
+.dock-action { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 24px; }
+.block.dock {
+  flex: 0 1 44%;
   margin-top: var(--space-md);
   border-top: 1px solid var(--border);
 }
@@ -944,9 +986,7 @@ function resizeByKey(event: KeyboardEvent) {
   justify-content: center;
   padding: 0 7px;
 }
-.tabs button.tool.active {
-  box-shadow: none;
-}
+.tabs .plan-icon { display: none; }
 /* Dial used the browser while another panel showed: its icon takes the accent until opened. */
 .tabs button.tool.agent-used {
   color: var(--accent);
@@ -969,8 +1009,8 @@ function resizeByKey(event: KeyboardEvent) {
   min-width: 26px;
   padding: 0 var(--space-xs);
 }
-@container (min-width: 320px) {
-  .tabs .tool .name,
+@container (min-width: 360px) {
+  .tabs .tool.active .name,
   .tabs .tool.active .more-icon { display: inline; }
   .tabs:has(.tool.active .more-icon) button.tool {
     min-width: 30px;
@@ -981,8 +1021,15 @@ function resizeByKey(event: KeyboardEvent) {
 .tabs button { min-width: 0; }
 .tabs .menu-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 300px) {
-  .tabs { gap: 0; }
   .tabs > button:not(.tool) { padding: 0 var(--space-xs-sm); gap: var(--space-xs); }
+}
+@container (max-width: 265px) {
+  .tabs .plan-icon { display: inline; }
+  .tabs .plan-name { display: none; }
+  .tabs button.tool { min-width: 26px; padding: 0 var(--space-xs); }
+}
+@container (min-width: 490px) {
+  .tabs .tool .name { display: inline; }
 }
 .badge {
   font-size: var(--text-xs);
@@ -1064,6 +1111,7 @@ function resizeByKey(event: KeyboardEvent) {
   gap: var(--space-sm-md);
   font-size: var(--text-ui);
   line-height: 1.45;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
 }
 .mark {
@@ -1231,6 +1279,7 @@ function resizeByKey(event: KeyboardEvent) {
 .git-bar.top .icon-btn { width: 28px; height: 28px; }
 /* The list's own stage box lines up with the boxes on its rows. */
 .files-head {
+  flex-wrap: wrap;
   justify-content: flex-start;
   gap: var(--space-xs);
   margin-left: -8px;
@@ -1246,8 +1295,11 @@ function resizeByKey(event: KeyboardEvent) {
 .files-head > .section-label:first-child { margin-left: var(--space-sm); }
 .files-head .head-link { flex: none; }
 .files-head .head-link { margin-left: auto; }
+.git-toggle { color: var(--text-muted); }
+.git-toggle[aria-expanded="true"] { background: var(--active); color: var(--text); }
 .git-bar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xs-sm);
   min-width: 0;

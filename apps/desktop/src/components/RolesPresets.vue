@@ -335,7 +335,6 @@ function inUse(p: Preset) {
     <template v-if="live" #actions>
       <button class="btn btn-secondary" :disabled="loading || !!busy" @click="companion ? refreshCompanion() : load(true)">{{ loading ? "Refreshing…" : "Refresh models" }}</button>
     </template>
-    <slot name="before-roles" />
 
     <SGroup v-if="!live"><div class="s-empty">Connect to the Dial engine to change roles.</div></SGroup>
     <SGroup v-else-if="error"><div class="s-empty bad">{{ error }}</div></SGroup>

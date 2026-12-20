@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { dismissToast, holdToast, releaseToast, runToastAction, toasts } from "../bridge";
 import { ui } from '../ui';
+import { confirmation } from '../confirmation';
 import Icon from "./Icon.vue";
 
 /** The colour a message reads as: problems red, confirmations green, the rest neutral. */
@@ -13,34 +14,55 @@ function tone(message: string) {
 
 // Keep errors and time-sensitive actions visible even during a burst of confirmations.
 const expanded = ref(false);
+const held = ref(new Set<number>());
+// Keep menu, search and confirmation controls unobstructed without losing Undo.
+const obscured = computed(() => !!ui.menu || ui.paletteOpen || ui.shortcutsOpen || !!confirmation.value);
+watch([obscured, toasts], ([paused, rows], [wasPaused]) => {
+  if (paused) {
+    held.value.clear();
+    for (const row of rows) holdToast(row.id);
+  } else if (wasPaused) {
+    for (const row of rows) releaseToast(row.id);
+  }
+});
 const compact = computed(() => toasts.value.filter((t, i, all) =>
-  i === all.length - 1 || t.action || tone(t.message) !== 'good'));
+  i === all.length - 1 || (!expanded.value && held.value.has(t.id)) || t.action || tone(t.message) !== 'good'));
 const hidden = computed(() => toasts.value.length - compact.value.length);
 watch(hidden, count => { if (!count) expanded.value = false; });
 const visible = computed(() => expanded.value ? toasts.value : compact.value);
 watch(visible, (next, previous) => {
   // Removing a hovered row doesn't fire mouseleave.
-  for (const row of previous) if (!next.includes(row)) releaseToast(row.id);
+  for (const row of previous) if (!next.includes(row)) {
+    held.value.delete(row.id);
+    if (!obscured.value) releaseToast(row.id);
+  }
 });
 
+function hold(id: number) {
+  held.value.add(id);
+  holdToast(id);
+}
 function resume(event: Event, id: number) {
   const row = event.currentTarget as HTMLElement;
-  if (!row.matches(':hover, :focus-within')) releaseToast(id);
+  if (event instanceof FocusEvent && event.relatedTarget instanceof Node && row.contains(event.relatedTarget)) return;
+  if (row.matches(':hover, :focus-within')) return;
+  held.value.delete(id);
+  if (!obscured.value) releaseToast(id);
 }
 </script>
 
 <template>
-  <div class="toasts" :class="{ 'avoid-panel': ui.inspectorOpen || ui.settingsOpen }" aria-live="polite">
-    <TransitionGroup name="toast">
+  <div v-show="!obscured" class="toasts" :class="{ 'avoid-panel': ui.inspectorOpen || ui.settingsOpen, settings: ui.settingsOpen }" aria-live="polite">
+    <TransitionGroup name="toast" @before-leave="el => el.setAttribute('inert', '')" @leave-cancelled="el => el.removeAttribute('inert')">
       <div
         v-for="t in visible"
         :key="t.id"
         class="toast"
         :class="tone(t.message)"
         :role="tone(t.message) === 'bad' ? 'alert' : 'status'"
-        @mouseenter="holdToast(t.id)"
+        @mouseenter="hold(t.id)"
         @mouseleave="resume($event, t.id)"
-        @focusin="holdToast(t.id)"
+        @focusin="hold(t.id)"
         @focusout="resume($event, t.id)"
       >
         <span class="dot" />
@@ -71,6 +93,8 @@ function resume(event: Event, id: number) {
   z-index: var(--z-toast);
 }
 .toasts.avoid-panel { left: var(--space-lg); right: auto; align-items: flex-start; }
+/* Settings uses the top left for search and section navigation. */
+.toasts.settings { top: auto; bottom: var(--space-lg); }
 .toast {
   --tone: var(--info);
   display: flex;
@@ -104,7 +128,13 @@ function resume(event: Event, id: number) {
   min-width: 0;
   max-height: 16vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
+}
+/* Keep the conversation visible during a burst without hiding recovery actions. */
+.toasts:has(.toast:nth-child(2)) .message { max-height: 3lh; }
+@media (max-height: 600px) {
+  .toasts:has(.toast:nth-child(2)) .message { max-height: 2lh; }
 }
 .action {
   flex: none;
@@ -133,6 +163,7 @@ function resume(event: Event, id: number) {
   background: var(--hover);
   color: var(--text);
 }
+.toast-leave-active { pointer-events: none; }
 .toast-enter-active,
 .toast-leave-active {
   transition:

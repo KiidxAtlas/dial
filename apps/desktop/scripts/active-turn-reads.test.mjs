@@ -9,7 +9,7 @@ const browserType = { chromium, webkit }[browserName];
 assert.ok(browserType, `Unknown UI test browser: ${browserName}`);
 
 test(`${browserName}: active chats expose scoped receipts without enabling checkpoint actions`, async () => {
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null } });
   let browser;
   try {
     await server.listen();
@@ -90,9 +90,12 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
     await results.getByRole('button', { name: 'Restore this file to before the turn…' }).click();
     const confirmation = page.getByRole('dialog', { name: 'Restore checkpointed file' });
     await confirmation.waitFor();
+    const restore = await confirmation.getByRole('button', { name: 'Restore file', exact: true }).elementHandle();
     await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
-    await confirmation.getByRole('button', { name: 'Restore file' }).click();
     await confirmation.waitFor({ state: 'hidden' });
+    // The stale decision is withdrawn. Even a queued click on its old control must be inert.
+    await restore.evaluate(button => button.click());
+    await restore.dispose();
     assert.equal(await selection.inputValue(), 'earlier');
     assert.equal(await page.locator('.recovery').count(), 0);
     assert.equal(await file.isDisabled(), true);

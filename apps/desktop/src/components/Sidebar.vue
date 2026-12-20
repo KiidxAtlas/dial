@@ -11,17 +11,16 @@ import RecentlyDeleted from "./RecentlyDeleted.vue";
 import { engineUpdateAvailable, installEngine, needsEngineInstall, updateEngine, updates } from "../updates";
 import { focusComposer, openMenu, ui } from "../ui";
 import { SIDEBAR_MIN } from "../layoutRoom";
-import { sidebarWidth, sidebarWidthLimit, setSidebarWidth } from "../workspace";
+import { dismissSidebarDrawer, sidebarWidth, sidebarWidthLimit, setSidebarWidth, toggleSidebar } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
 import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, visibleHistory, sessionItems, sessionStatus, startRename } from "../sessionActions";
-import { isTypeSession } from "../savedTypes";
+import { dismissType, isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
-import RoutinesDialog from "./RoutinesDialog.vue";
 import { sidebarTitle, type SidebarView } from '../sidebarView';
 import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
 import { identities } from "../identities";
@@ -48,7 +47,7 @@ const collabActivity = computed(() => {
   return { counts, label: counts.join(' · '), waiting: waiting > 0 };
 });
 const collabLabel = computed(() => [collabTitle.value, collabActivity.value.label].filter(Boolean).join(', '));
-const routinesOpen = ref(false);
+const routinesOpen = defineModel<boolean>('routinesOpen', { required: true });
 const activeRoutines = computed(() => live.value ? activeRoutineCount(props.snap.workspace.root) : null);
 // Refresh when a new chat arrives, not on every streaming snapshot.
 watch(() => live.value ? JSON.stringify([props.snap.workspace.root, ...props.snap.sessions.map(s => s.id)]) : '', key => {
@@ -70,6 +69,7 @@ function toggleSettings(page?: "updates") {
 async function openHit(hit: TranscriptHit) {
   const jump = { ...hit, root: props.snap.workspace.root };
   ui.settingsOpen = false;
+  dismissType();
   ui.transcriptJump = jump;
   const pending = ui.transcriptJump;
   if (hit.session_id !== props.snap.sessionId && await engine.resume(hit.session_id, jump.root) !== "local") {
@@ -273,7 +273,10 @@ function pickFolder(folder: ChatFolder, kind: ReturnType<typeof clickKind>) {
 
 function pick(session: Session, kind: ReturnType<typeof clickKind>) {
   pickRow(session.id, kind);
-  if (kind === 'open') goToSession(session);
+  if (kind === 'open') {
+    dismissSidebarDrawer();
+    goToSession(session);
+  }
 }
 
 const pickedSessions = computed(() => sessions.value.filter(s => ui.picked.has(s.id)));
@@ -516,7 +519,7 @@ function resizeByKey(event: KeyboardEvent) {
   >
     <!-- The window bar: traffic lights on the left, hide on the right. -->
     <div class="brand" data-tauri-drag-region>
-      <button class="collapse" :title="`Hide sidebar (${mod}B)`" aria-label="Hide sidebar" @click="ui.sidebarOpen = false">
+      <button class="collapse" :title="`Hide sidebar (${mod}B)`" aria-label="Hide sidebar" @click="toggleSidebar()">
         <Icon name="panelLeft" :size="16" />
       </button>
     </div>
@@ -559,7 +562,6 @@ function resizeByKey(event: KeyboardEvent) {
       <span v-if="activeRoutines != null" class="routine-count" :class="{ on: activeRoutines > 0 }"
         :aria-label="`${activeRoutines} active ${activeRoutines === 1 ? 'routine' : 'routines'}`">{{ activeRoutines }}</span>
     </button>
-    <RoutinesDialog :open="routinesOpen" :root="snap.workspace.root" :live="live" @close="routinesOpen = false" />
 
     <!-- Chats heads its list like Identities and Types: its actions sit on the heading. -->
     <div class="chats-head" data-unfile-drop>
@@ -1354,7 +1356,11 @@ function resizeByKey(event: KeyboardEvent) {
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--surface) 35%, transparent);
 }
-.collab-row { padding-inline-end: var(--space-xs); }
+.collab-row { padding-inline-end: var(--space-xs); container-type: inline-size; }
+@container (max-width: 205px) {
+  .collab-session .chat-ico { display: none; }
+  .session.collab-session { padding-inline-end: 0; }
+}
 .collab-row:is(:hover, :focus-within) { border-color: var(--border-strong); }
 .routine-count {
   flex: none;
