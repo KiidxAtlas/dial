@@ -26,6 +26,13 @@ export function relativeTo(root: string, path: string): string {
   return full;
 }
 
+/** Conservative filter for restoring selections and linking command output.
+ * This only checks display paths; the backend must still enforce containment. */
+export function isProjectRelativePath(path: string): boolean {
+  return path.length <= 4096 && !/[\\:\x00-\x1f\x7f]/.test(path) &&
+    path.split('/').every(part => part !== '' && part !== '.' && part !== '..');
+}
+
 /** Decode a file citation, not a URL or a fragment. This formats its display path; the backend
  * still resolves it inside the project. A malformed percent escape throws URIError. */
 export function projectFileLink(root: string, href: string) {

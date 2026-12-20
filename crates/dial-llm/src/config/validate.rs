@@ -560,7 +560,7 @@ impl Config {
                 id != "mlx" && id != crate::llm::apple::PROVIDER,
                 "{id} is reserved for a built-in local provider"
             );
-            crate::llm::provider::endpoint_url(&provider.base_url, provider.allow_insecure)?;
+            validate_provider_endpoint(id, provider, &crate::llm::azure::env_var)?;
             use crate::llm::model_config::AuthMethod;
             ensure!(
                 id != "chatgpt" || provider.auth != AuthMethod::ApiKey,
@@ -1202,6 +1202,24 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// A provider's endpoint must be a valid URL. An Azure Responses provider without a base URL is
+/// checked at the endpoint its `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_RESOURCE_NAME` fallback names,
+/// and is refused with those variable names when neither is set.
+pub(super) fn validate_provider_endpoint(
+    id: &str,
+    provider: &crate::llm::model_config::ProviderSpec,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let protocol = provider
+        .protocol
+        .unwrap_or_else(|| crate::llm::model_config::ApiProtocol::builtin(id));
+    let base = match crate::llm::azure::fallback_base_url(protocol, &provider.base_url, env) {
+        Some(resolved) => resolved?,
+        None => provider.base_url.clone(),
+    };
+    crate::llm::provider::endpoint_url(&base, provider.allow_insecure).map(drop)
 }
 
 fn valid_name(name: &str) -> bool {

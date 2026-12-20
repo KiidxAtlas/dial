@@ -188,7 +188,8 @@ impl Bridge<'_> {
     }
 
     /// While a submitted command waits for the turn to unwind, keep reading so a repeated stop
-    /// key still lands; every other event is held, in order, for the idle loop that runs next.
+    /// key (Esc included, once nothing is left to close) still lands; every other event is held,
+    /// in order, for the idle loop that runs next.
     fn hold_input_while_stopping(&mut self) {
         for _ in 0..64 {
             if !poll(Duration::ZERO).unwrap_or(false) {
@@ -196,13 +197,20 @@ impl Bridge<'_> {
             }
             let Ok(event) = read() else { break };
             match &event {
-                Event::Key(key) if crate::app::shell::prompts::stop_key(&self.shell.keys, key) => {
-                    self.stop_from_pump(None);
-                }
+                Event::Key(key) if self.stops_while_stopping(key) => self.stop_from_pump(None),
                 Event::Resize(..) => self.shell.term.on_resize(),
                 _ => self.shell.held.push_back(event),
             }
         }
+    }
+
+    /// Held keys are not applied, so the composer and panels keep the state they had when the
+    /// command was submitted; Esc stops only when that state has nothing for it to close.
+    fn stops_while_stopping(&self, key: &crossterm::event::KeyEvent) -> bool {
+        let shell = &*self.shell;
+        let nothing_to_close =
+            shell.busy_overlay.is_none() && !shell.composer.dismisses_interrupt(key, &shell.keys);
+        crate::app::shell::prompts::turn_stop_key(&shell.keys, key, nothing_to_close)
     }
 
     pub(super) fn set_activity(&mut self, activity: &str) {

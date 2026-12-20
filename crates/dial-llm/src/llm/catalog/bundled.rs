@@ -128,6 +128,35 @@ pub fn provider_endpoint(id: &str) -> Option<(&'static str, Option<&'static str>
     })
 }
 
+/// A built-in provider whose service its operator shut down, kept so saved selections fail with
+/// the reason instead of falling through to another route.
+struct RetiredProvider {
+    id: &'static str,
+    /// The retired API's host; a custom endpoint on it is refused under any provider id.
+    host: &'static str,
+    reason: &'static str,
+}
+
+const RETIRED_PROVIDERS: &[RetiredProvider] = &[RetiredProvider {
+    id: "github-models",
+    host: "models.github.ai",
+    reason: "GitHub Models was retired by GitHub on 2026-07-30 and no longer serves requests (https://docs.github.com/en/github-models); choose another provider with /model",
+}];
+
+/// Why `provider` at `base_url` cannot be used, when it names a retired built-in service: the
+/// retired id with no endpoint of its own or with the retired host, or any id whose endpoint is on
+/// a retired host. A custom endpoint that merely reuses the old id elsewhere is still allowed.
+pub fn retired_provider(provider: &str, base_url: Option<&str>) -> Option<&'static str> {
+    let host = base_url.and_then(crate::llm::host_of);
+    RETIRED_PROVIDERS
+        .iter()
+        .find(|retired| match host.as_deref() {
+            Some(host) => host.eq_ignore_ascii_case(retired.host),
+            None => retired.id == provider,
+        })
+        .map(|retired| retired.reason)
+}
+
 /// How a model exposes reasoning control, as recorded by the upstream catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -705,7 +734,7 @@ fn origin(url: &str) -> Option<(String, String, u16)> {
 }
 
 /// The built-in providers serving `base_url`: exact base matches first, then same-origin ones.
-pub(super) fn providers_for_url(base_url: &str) -> Vec<&'static BuiltinProvider> {
+pub(crate) fn providers_for_url(base_url: &str) -> Vec<&'static BuiltinProvider> {
     let base = base_url.trim_end_matches('/');
     let Some(target) = origin(base) else {
         return Vec::new();

@@ -5,40 +5,82 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Type</title>
 <style>
-:root { color-scheme: light dark; --accent:#618879; --line:color-mix(in srgb, CanvasText 14%, Canvas); --muted:color-mix(in srgb, CanvasText 67%, Canvas); font:15px/1.5 system-ui,sans-serif; accent-color:var(--accent) }
-* { box-sizing:border-box }
-body { margin:auto; max-width:1120px; padding:clamp(16px,4vw,48px); overflow-wrap:anywhere }
-header, nav, footer, .row { display:flex; align-items:center; gap:12px }
-header { justify-content:space-between }
+:root {
+  color-scheme:light dark; --accent:#618879;
+  --line:color-mix(in srgb, CanvasText 16%, Canvas);
+  --muted:color-mix(in srgb, CanvasText 69%, Canvas);
+  --tint:color-mix(in srgb, var(--accent) 12%, Canvas);
+  --ink:color-mix(in srgb, var(--accent) 26%, CanvasText);
+  font:15px/1.55 system-ui,sans-serif; accent-color:var(--accent);
+  color:CanvasText; background:color-mix(in srgb,var(--accent) 4%,Canvas)
+}
+* { box-sizing:border-box; min-width:0 }
+[hidden] { display:none !important }
+body { margin:auto; max-width:1220px; padding:clamp(14px,4vw,48px); overflow-wrap:anywhere }
+header, nav, footer, .row, #views, #filters, #tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+header, nav { justify-content:space-between }
+header h1 { flex:1 }
 h1,h2,p { margin:0 }
 h1 { font-size:clamp(24px,4vw,36px); line-height:1.2; letter-spacing:-.035em }
 h2 { font-size:19px; line-height:1.3 }
 [data-layout=cookbook] :is(h1,h2) { font-family:Georgia,serif; font-size:1.6em }
 [data-layout=cookbook] h1 { font-size:2.3em }
 p,small { color:var(--muted) }
-#description { margin-top:6px }
-nav { margin:24px 0 16px; flex-wrap:wrap }
-nav input { flex:1; min-width:130px }
-button,input,textarea { font:inherit; color:inherit; background:Canvas; border:1px solid var(--line); padding:8px 12px; border-radius:10px; min-width:0 }
-button { cursor:pointer; font-weight:550; white-space:nowrap }
+#description { margin:6px 0 0; max-width:75ch; white-space:pre-wrap }
+nav { margin:24px 0 14px; border-bottom:1px solid var(--line); padding-bottom:10px }
+#views { gap:4px }
+#views button { border-color:transparent; background:none; color:var(--muted); padding:7px 10px }
+#views button:is([aria-pressed=true],:hover) { background:var(--tint); color:var(--ink) }
+#tools { margin-bottom:18px }
+#tools input { flex:1 1 190px }
+#filters { max-width:100%; flex:0 1 auto }
+#filters select { max-width:min(210px,100%); flex:auto }
+button,input,textarea,select { font:inherit; color:inherit; background:Canvas; border:1px solid var(--line); padding:8px 12px; border-radius:10px; max-width:100% }
+button, select { cursor:pointer }
+button { font-weight:550; white-space:normal; overflow-wrap:anywhere }
 button:hover { border-color:currentColor }
+:focus-visible { outline:2px solid CanvasText; outline-offset:2px }
 .primary { background:color-mix(in srgb,var(--accent) 30%,Canvas); border-color:transparent }
-input[type=checkbox] { width:19px; height:19px; flex:none; margin:0; cursor:pointer }
-progress { width:100%; margin-bottom:14px }
-main { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(295px,100%),1fr)); gap:16px }
-article { min-width:0; padding:20px; border:1px solid var(--line); border-radius:18px; background:color-mix(in srgb,var(--accent) 4%,Canvas); display:flex; flex-direction:column; gap:14px }
-article img { display:block; width:100%; max-height:230px; object-fit:cover; border-radius:10px }
-article section { white-space:pre-wrap }
+input[type=checkbox] { width:20px; height:20px; flex:none; margin:0; cursor:pointer }
+progress { width:100%; display:block; height:9px; margin-bottom:16px }
+main { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(305px,100%),1fr)); gap:16px }
+article { padding:clamp(14px,2vw,24px); border:1px solid var(--line); border-radius:18px; background:Canvas; display:flex; flex-direction:column; gap:15px }
+article img { display:block; width:100%; max-height:260px; object-fit:cover; border-radius:10px }
+article section, article li { white-space:pre-wrap }
+.tags { display:flex; flex-wrap:wrap; gap:6px }
+.tag, article button.tag { border-radius:16px; background:var(--tint); padding:3px 10px; font-size:14px; color:var(--ink) }
+article button.tag { text-decoration:underline; text-underline-offset:3px }
+article .document { white-space:normal; line-height:1.75; max-width:74ch }
+.document :is(p,h3,h4,h5,h6) { white-space:pre-wrap; color:inherit; margin:0 0 .65em }
+.document :is(h3,h4,h5,h6) { font-size:1.12em; margin-top:1.2em }
+.document h3 { font-size:1.4em }
+.document pre { white-space:pre-wrap; background:var(--tint); padding:14px; border-radius:10px }
 article small { display:block; font-weight:600; margin-bottom:3px }
 article :is(ul,ol) { padding-left:22px; margin:0 }
 article .ingredient { margin:6px 0; flex-direction:row; align-items:center; gap:9px; cursor:pointer }
 .ingredient:has(:checked) { text-decoration:line-through; color:var(--muted) }
 article footer { margin-top:auto; padding-top:8px }
 article button { padding:5px 11px; font-size:14px }
-[data-layout=tracker] main { grid-template-columns:1fr; gap:9px }
-[data-layout=tracker] article { flex-direction:row; flex-wrap:wrap; align-items:center; padding:14px }
-[data-layout=tracker] .row { flex:1 1 190px }
-[data-layout=tracker] footer { padding:0; margin:0 0 0 auto }
+.row h2 { flex:1 1 140px }
+main:is(.List,.Reader) { grid-template-columns:1fr; gap:10px }
+.List article { flex-direction:row; flex-wrap:wrap; align-items:start; padding:16px }
+.List section { flex:1 1 145px }
+.List :is(.row, .wide) { flex-basis:100% }
+.List img { max-width:220px }
+.List footer { padding:0; margin-left:auto }
+#reader { width:100%; margin-bottom:15px }
+.Reader { max-width:810px; margin:auto; font-size:17px }
+.Reader article { padding:clamp(16px,4vw,48px) }
+.Reader h2 { font-size:1.6em }
+.Reader img { max-height:none; object-fit:contain }
+.Insights strong { font-size:1.6em; color:var(--ink) }
+.Insights { font-variant-numeric:tabular-nums }
+.Insights table { width:100%; text-align:left; border-collapse:collapse }
+.Insights td, .Insights th { padding:6px 0; border-bottom:1px solid var(--line) }
+.Insights :is(td,th):last-child { text-align:right }
+.Insights details { max-height:300px; overflow:auto }
+summary { cursor:pointer; color:var(--ink); font-weight:600 }
+#more { margin:18px auto; display:block }
 .row:has(:checked) h2 { color:var(--muted); text-decoration:line-through }
 #empty { text-align:center; padding:50px 16px; border:1px dashed var(--line); border-radius:18px }
 dialog { width:min(460px,95vw); padding:24px; border:1px solid var(--line); border-radius:18px; color:inherit; background:Canvas }
@@ -52,11 +94,14 @@ dialog footer { margin-top:20px; justify-content:flex-end }
 <body>
 <header><h1></h1><button class="primary" id="add">+ Add</button></header>
 <p id="description"></p>
-<nav><input type="search" aria-label="Search" placeholder="Search…"><p id="count" aria-live="polite"></p></nav>
+<nav aria-label="Workspace"><div id="views"></div><p id="count" aria-live="polite"></p></nav>
 <progress hidden aria-label="Completed"></progress>
+<div id="tools"><input type="search" aria-label="Search" placeholder="Search all fields…"><div id="filters"></div></div>
+<select id="reader" aria-label="Read item" hidden></select>
 <p id="error" role="alert"></p>
 <main></main>
 <p id="empty" hidden></p>
+<button id="more" hidden>Show more</button>
 <dialog aria-labelledby="heading">
   <form><h2 id="heading"></h2><div id="controls"></div><p role="alert"></p>
     <footer><button type="button" id="cancel">Cancel</button><button class="primary" id="submit">Save</button></footer>
@@ -81,6 +126,78 @@ function title(item) {
   const field = dial.type.fields.find(f => f.kind === 'text' && item.fields[f.key]);
   return field ? item.fields[field.key] : null;
 }
+
+const reader = $('#reader');
+const pageSize = 36;
+let view = tracker ? 'List' : 'Cards';
+let limit = pageSize;
+let selected;
+const filters = new Map();
+const references = new Map();
+const backlinks = new Map();
+
+function readItem(item, follow = false) {
+  if (follow) {
+    search.value = '';
+    for (const select of filters.keys()) select.value = '';
+  }
+  selected = item.id;
+  view = 'Reader';
+  render();
+  reader.focus();
+}
+
+// `related` tags can name an item by stable id or unique title. Never guess
+// when two titles match. References are derived, not edits to the other item.
+function indexLinks(items) {
+  references.clear();
+  backlinks.clear();
+  for (const item of items) {
+    const name = title(item);
+    if (name) references.set(name, references.has(name) ? null : item);
+  }
+  for (const item of items) references.set(item.id, item);
+  for (const item of items) {
+    if (!Array.isArray(item.fields.related)) continue;
+    for (const value of item.fields.related) {
+      const target = references.get(value);
+      if (!target || target === item) continue;
+      if (!backlinks.has(target)) backlinks.set(target, new Set());
+      backlinks.get(target).add(item.id);
+    }
+  }
+}
+
+// A small offline Markdown subset. User HTML and unsupported markup stay text.
+function documentBody(block, text) {
+  block.classList.add('document');
+  let code, list;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('```')) {
+      if (code) code = null;
+      else { code = element('pre'); block.append(code); }
+      list = null;
+      continue;
+    }
+    if (code) { code.append(line + '\n'); continue; }
+    const bullet = /^\s*([-*+]|\d+\.)\s+(.+)/.exec(line);
+    const heading = /^(#{1,6})\s+(.+)/.exec(line);
+    if (!bullet) list = null;
+    if (!line) continue;
+    const node = element(bullet ? 'li' : heading ? `h${Math.min(6,heading[1].length + 2)}` : 'p');
+    if (bullet) {
+      const tag = bullet[1].endsWith('.') ? 'ol' : 'ul';
+      if (list?.localName !== tag) { list = element(tag); block.append(list); }
+      list.append(node);
+    } else block.append(node);
+    const body = bullet?.[2] ?? heading?.[2] ?? line;
+    for (const part of body.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+      if (/^\*\*[^*]+\*\*$/.test(part)) node.append(element('strong', part.slice(2,-2)));
+      else if (/^`[^`]+`$/.test(part)) node.append(element('code', part.slice(1,-1)));
+      else node.append(part);
+    }
+  }
+}
 // Ingredient checks belong to this cooking session, not the saved recipe.
 const prepared = new Set();
 function showField(field, value, id) {
@@ -97,7 +214,21 @@ function showField(field, value, id) {
     return block;
   }
   block.append(element('small', field.label));
-  if (layout === 'cookbook' && field.kind === 'list' && Array.isArray(value)) {
+  if (['longtext','markdown','json','steps','list'].includes(field.kind)) block.classList.add('wide');
+  if (field.kind === 'markdown' && typeof value === 'string') {
+    documentBody(block, value);
+  } else if (field.kind === 'tags' && Array.isArray(value)) {
+    const tags = element('div');
+    tags.className = 'tags';
+    for (const line of value) {
+      const target = field.key === 'related' ? references.get(line) : null;
+      const tag = element(target ? 'button' : 'span', target ? title(target) || line : line);
+      tag.className = 'tag';
+      if (target) tag.onclick = () => readItem(target, true);
+      tags.append(tag);
+    }
+    block.append(tags);
+  } else if (layout === 'cookbook' && field.kind === 'list' && Array.isArray(value)) {
     value.forEach((line, index) => {
       const key = JSON.stringify([id, field.key, index, line]);
       const label = element('label');
@@ -125,6 +256,7 @@ function showField(field, value, id) {
 }
 function card(item) {
   const article = element('article');
+  article.dataset.id = item.id;
   const heading = element('div');
   heading.className = 'row';
   const name = title(item);
@@ -143,15 +275,34 @@ function card(item) {
     heading.append(check);
   }
   if (name) heading.append(element('h2', name));
+  if (view !== 'Reader') {
+    const read = element('button', 'Read');
+    read.onclick = () => readItem(item);
+    heading.append(read);
+  }
   article.append(heading);
   let usedTitle = false;
   for (const field of dial.type.fields) {
     const value = item.fields[field.key];
     if (value == null) continue;
     if (!usedTitle && field.kind === 'text' && value === name) { usedTitle = true; continue; }
+    if (view !== 'Reader' && ['markdown','longtext'].includes(field.kind) && value.length > 400) {
+      const excerpt = value.slice(0,240).replace(/[\uD800-\uDBFF]$/, '');
+      const preview = showField(field, excerpt + '…', item.id);
+      const open = element('button', 'Read in full');
+      open.onclick = () => readItem(item);
+      preview.append(' ', open);
+      article.append(preview);
+      continue;
+    }
     const block = showField(field, value, item.id);
     if (images(field.kind)) article.prepend(block);
     else article.append(block);
+  }
+  const rate = conversion(item);
+  if (rate != null) article.append(showField({label:'Conversion rate'}, percent.format(rate), item.id));
+  if (backlinks.has(item)) {
+    article.append(showField({key:'related',label:'Referenced by',kind:'tags'}, [...backlinks.get(item)], item.id));
   }
   const actions = element('footer');
   for (const action of ['Edit','Remove']) {
@@ -159,26 +310,170 @@ function card(item) {
     button.onclick = () => edit(item, action === 'Remove');
     actions.append(button);
   }
-  article.append(actions);
+  if (view === 'List') heading.append(actions);
+  else article.append(actions);
   return article;
 }
+
+const percent = new Intl.NumberFormat(undefined, { style:'percent', maximumFractionDigits:2 });
+const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits:10 });
+function conversion({ fields: { conversions, visits } }) {
+  if (!Number.isFinite(conversions) || !Number.isFinite(visits) || visits <= 0) return null;
+  const value = conversions / visits;
+  return Number.isFinite(value) ? value : null;
+}
+
+function period(raw) {
+  if (!/^\d{4}-\d\d-\d\d(?:[ T](?:[01]\d|2[0-3]):[0-5]\d)?$/.test(raw)) return null;
+  const date = raw.replace(' ', 'T');
+  const instant = new Date(date.length === 10 ? date : date + 'Z');
+  return Number.isFinite(+instant) && instant.toISOString().startsWith(date) ? date.replace('T', ' ') : null;
+}
+
+function historyCard({ label, points, format }) {
+  const article = element('article');
+  points.sort((a,b) => b.date.localeCompare(a.date));
+  const [latest, previous] = points;
+  article.append(element('h2', label), element('strong', format(latest.value)), element('small', latest.date));
+  if (previous) {
+    if (latest.date === previous.date || previous.date === points[2]?.date) {
+      article.append(element('p', 'Multiple readings for one period. See history to compare.'));
+    } else {
+      const delta = latest.value - previous.value;
+      const change = previous.value > 0 && Number.isFinite(delta / previous.value)
+        ? ` (${delta > 0 ? '+' : ''}${percent.format(delta / previous.value)})` : '';
+      article.append(element('p', `From ${format(previous.value)} on ${previous.date}${change}`));
+    }
+  }
+  const details = element('details');
+  const table = element('table');
+  details.append(element('summary', `History · ${points.length}`), table);
+  for (const point of points) {
+    const row = table.insertRow();
+    row.append(element('th', point.date), element('td', format(point.value)));
+  }
+  article.append(details);
+  return article;
+}
+
+function insights(items, done) {
+  const cards = [];
+  if (tracker) {
+    const progress = element('article');
+    progress.append(element('h2','Completion'), element('strong', percent.format(done / items.length)),
+      element('p', `${items.length - done} open · ${done} complete`));
+    cards.push(() => progress);
+  }
+  const { fields } = dial.type;
+  const dateKey = fields.find(f => ['date','datetime'].includes(f.kind))?.key;
+  if (!dateKey) return cards;
+  const metrics = fields.filter(f => ['number','rating'].includes(f.kind));
+  const series = new Map();
+  for (const item of items) {
+    const date = period(item.fields[dateKey]);
+    if (!date) continue;
+    const name = title(item);
+    const unit = typeof item.fields.unit === 'string' ? item.fields.unit : '';
+    const kind = typeof item.fields.kind === 'string' ? item.fields.kind : '';
+    function add(key, label, value, format) {
+      if (!Number.isFinite(value)) return;
+      const id = JSON.stringify([key, name, kind, unit]);
+      if (!series.has(id)) series.set(id, {label:[name,kind,label,unit].filter(Boolean).join(' · '), format, points:[]});
+      series.get(id).points.push({ date, value });
+    }
+    for (const metric of metrics) add(metric.key, metric.label, item.fields[metric.key], number.format);
+    add(null, 'Conversion rate', conversion(item), percent.format);
+  }
+  if (!series.size && metrics.length) cards.push(() => element('p','No dated numeric readings in this selection.'));
+  for (const group of series.values()) cards.push(() => historyCard(group));
+  return cards;
+}
+
+function setupWorkspace({type, items}) {
+  $('#add').disabled = false;
+  indexLinks(items);
+  const views = tracker ? ['List','Cards','Reader'] : ['Cards','List','Reader'];
+  if (tracker || (type.fields.some(f => ['date','datetime'].includes(f.kind)) &&
+      type.fields.some(f => ['number','rating'].includes(f.kind)))) views.push('Insights');
+  if (!views.includes(view)) view = views[0];
+  if ($('#views').children.length !== views.length) {
+    $('#views').replaceChildren(...views.map(name => {
+      const button = element('button', name);
+      button.onclick = () => { view = name; render(); };
+      return button;
+    }));
+  }
+  const active = new Map([...filters.keys()].map(select => [select.name, select.value]));
+  filters.clear();
+  $('#filters').replaceChildren();
+  function facet(key, label, get) {
+    const values = new Set(key === ':done' ? ['Open','Complete'] : items.flatMap(get).filter(Boolean));
+    if (!values.size) return;
+    const select = element('select');
+    select.name = key;
+    select.setAttribute('aria-label', `Filter by ${label}`);
+    select.add(new Option(`${label}: all`, ''));
+    for (const value of [...values].sort()) select.add(new Option(value, value));
+    if (values.has(active.get(key))) select.value = active.get(key);
+    select.onchange = refilter;
+    filters.set(select, get);
+    $('#filters').append(select);
+  }
+  if (tracker) facet(':done','Completion', item => [item.done ? 'Complete' : 'Open']);
+  for (const {key,label,kind} of type.fields) {
+    if ((kind === 'tags' && key !== 'related') || (kind === 'text' && ['kind','status'].includes(key))) {
+      facet(key, label, item => [item.fields[key]].flat());
+    }
+  }
+  render();
+}
+
+function refilter() {
+  limit = pageSize;
+  render();
+}
+
 function render() {
   if (!dial.ready) return;
   const { type, items } = dial;
   document.documentElement.style.setProperty('--accent', type.accent || (layout === 'cookbook' ? '#c67e44' : '#618879'));
-  $('h1').textContent = `${type.icon} ${type.name}`;
+  $('h1').textContent = [type.icon, type.name].filter(Boolean).join(' ');
   $('#description').textContent = type.description;
   const query = search.value.trim().toLowerCase();
-  const visible = query ? items.filter(item => JSON.stringify(Object.values(item.fields)).toLowerCase().includes(query)) : items;
-  const done = items.filter(item => item.done).length;
-  $('#count').textContent = tracker ? `${done} of ${items.length} complete` : `${visible.length} ${layout === 'cookbook' ? 'recipe' : 'item'}${visible.length === 1 ? '' : 's'}`;
+  const visible = items.filter(item => {
+    for (const [select,get] of filters) if (select.value && !get(item).includes(select.value)) return false;
+    return !query || JSON.stringify(Object.values(item.fields)).toLowerCase().includes(query);
+  });
+  const done = visible.filter(item => item.done).length;
+  const noun = layout === 'cookbook' ? 'recipe' : 'item';
+  const count = tracker ? `${done} of ${visible.length} complete` : `${visible.length} ${noun}${visible.length === 1 ? '' : 's'}`;
+  $('#count').textContent = count + (items.length !== visible.length ? ` · ${items.length} total` : '');
   const progress = $('progress');
-  progress.hidden = !tracker || !items.length;
-  progress.max = items.length || 1;
+  progress.hidden = !tracker || !visible.length;
+  progress.max = visible.length || 1;
   progress.value = done;
-  $('main').replaceChildren(...visible.map(card));
+  for (const button of $('#views').children) button.setAttribute('aria-pressed', String(button.textContent === view));
+  reader.hidden = view !== 'Reader' || !visible.length;
+  let rows = visible;
+  if (!reader.hidden) {
+    const current = visible.find(item => item.id === selected) || visible[0];
+    selected = current.id;
+    reader.replaceChildren(...visible.map((item,i) => new Option(`${i+1}. ${title(item) || item.id}`, item.id)));
+    reader.value = current.id;
+    rows = [current];
+  } else if (view === 'Insights' && visible.length) rows = insights(visible, done);
+  const main = $('main');
+  const focusId = document.activeElement.closest('article')?.dataset.id;
+  const focusIndex = focusId && [...document.activeElement.closest('article').querySelectorAll('button,input')].indexOf(document.activeElement);
+  main.className = view;
+  main.replaceChildren(...rows.slice(0,limit).map(row => view === 'Insights' ? row() : card(row)));
+  if (focusId) {
+    const target = [...main.children].find(node => node.dataset.id === focusId);
+    (target?.querySelectorAll('button,input')[focusIndex] || search).focus({preventScroll:true});
+  }
+  $('#more').hidden = rows.length <= limit;
   $('#empty').hidden = visible.length > 0;
-  $('#empty').textContent = query ? 'No matches. Try another search.' : `Choose + Add to save your first ${layout === 'cookbook' ? 'recipe' : 'item'}.`;
+  $('#empty').textContent = items.length ? 'No matches. Try another search or filter.' : `Choose + Add to save your first ${noun}.`;
 }
 
 // Return a reader for each control. Only changed fields are patched on edit.
@@ -191,6 +486,7 @@ function control({ key, kind, label }, value, editing) {
   if (kind === 'rating') { input.min = 0; input.max = 5; }
   if (kind === 'number') input.step = 'any';
   if (lists(kind)) input.placeholder = 'One per line';
+  if (key === 'related' && kind === 'tags') input.placeholder = 'One exact title or item ID per line';
   if (images(kind)) {
     input.accept = 'image/png,image/jpeg,image/webp,image/gif';
     input.multiple = kind === 'images';
@@ -239,7 +535,13 @@ function edit(item, remove = false) {
         const patch = Object.create(null);
         for (const read of readers) await read(patch);
         if (item) await dial.update(item.id, { fields: patch });
-        else { await dial.add(patch); search.value = ''; render(); }
+        else {
+          const added = await dial.add(patch);
+          selected = added?.id;
+          search.value = '';
+          for (const select of filters.keys()) select.value = '';
+          refilter();
+        }
       }
       dialog.close();
     } catch (error) { $('form [role=alert]').textContent = error.message; }
@@ -251,8 +553,10 @@ $('#cancel').onclick = () => dialog.close();
 dialog.oncancel = event => { if (form.inert) event.preventDefault(); };
 $('#add').onclick = () => edit(null);
 $('#add').disabled = !dial.ready;
-search.oninput = render;
-dial.onChange(() => { $('#add').disabled = false; render(); });
+search.oninput = refilter;
+reader.onchange = () => { selected = reader.value; render(); };
+$('#more').onclick = () => { limit += pageSize; render(); };
+dial.onChange(setupWorkspace);
 </script>
 </body>
 </html>

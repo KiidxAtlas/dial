@@ -43,7 +43,6 @@ fn slow_observation_cue_is_advisory_on_both_routes_and_resets_on_progress() {
         research.observe(&read, &evidence, false);
         research.round();
         let cue = research.cue(capped).expect("slow observation advisory");
-        assert!(!research.exhausted(capped));
         research.note_reply(&[cue], Duration::from_secs(90));
         research.observe(&read, &evidence, false);
         research.round();
@@ -109,12 +108,12 @@ fn lookup(id: usize, name: &str, arguments: Value) -> ToolCall {
 }
 
 #[test]
-fn capped_routes_keep_three_productive_rounds_after_the_cue() {
+fn lean_routes_get_one_early_advisory_cue_without_stopping() {
     let mut research = Research::default();
     observations(&mut research, LEAN_CUE_ROUNDS - 1, 25);
     assert!(research.cue(true).is_none());
     observations(&mut research, 1, 25);
-    let cue = research.cue(true).expect("cue at the old checkpoint");
+    let cue = research.cue(true).expect("early advisory cue");
     research.confirm_cue(&[]);
     assert!(
         research.cue(true).is_some(),
@@ -122,11 +121,8 @@ fn capped_routes_keep_three_productive_rounds_after_the_cue() {
     );
     research.confirm_cue(&[cue]);
     assert!(research.cue(true).is_none());
-    observations(&mut research, 2, 25);
-    assert!(!research.exhausted(true));
-    observations(&mut research, 1, 25);
-    assert!(research.exhausted(true));
-    assert!(!research.exhausted(false));
+    observations(&mut research, 10, 25);
+    assert!(research.cue(true).is_none());
 }
 
 #[test]
@@ -232,7 +228,7 @@ fn failed_lookup_rounds_never_trigger_the_cue() {
 }
 
 #[test]
-fn advisory_routes_get_one_late_cue_without_exhausting_the_window() {
+fn advisory_routes_get_one_late_cue_without_retriggering() {
     let mut research = Research::default();
     observations(&mut research, ADVISORY_ROUNDS - 1, 1);
     assert!(research.cue(false).is_none());
@@ -241,5 +237,4 @@ fn advisory_routes_get_one_late_cue_without_exhausting_the_window() {
     research.confirm_cue(&[cue]);
     observations(&mut research, ADVISORY_ROUNDS, 1);
     assert!(research.cue(false).is_none());
-    assert!(!research.exhausted(false));
 }

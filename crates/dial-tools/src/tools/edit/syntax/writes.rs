@@ -356,13 +356,64 @@ fn paired_edit(
 }
 
 #[test]
+fn nonblocking_native_mutations_repair_or_preserve_the_advisory() {
+    for mode in [EditMode::Hashline, EditMode::Replace] {
+        for (proposal, bypass, expected) in [
+            ("v = f(new_name", false, "v = f(new_name)"),
+            ("v = f(new_name", true, "v = f(new_name"),
+            ("v = f(new_name.value", false, "v = f(new_name.value"),
+        ] {
+            for tool in ["edit", "write"] {
+                let root = tempfile::tempdir().unwrap();
+                let ws = Workspace::new(root.path())
+                    .unwrap()
+                    .with_syntax_guard(true)
+                    .with_syntax_block(false)
+                    .with_edit_mode(mode);
+                let path = root.path().join("v.py");
+                let before = "v = f(old)";
+                std::fs::write(&path, format!("{before}\n")).unwrap();
+                let read = execute(&ws, "read", &json!({"path":"v.py"}), 5);
+                let header = read.text.lines().next().unwrap();
+                let mut args = if tool == "write" {
+                    json!({"path":"v.py", "content":format!("{proposal}\n")})
+                } else if mode == EditMode::Hashline {
+                    json!({"input":format!("{header}\nPUT 1.=1:\n+{proposal}")})
+                } else {
+                    json!({"path":"v.py", "old_string":before, "new_string":proposal})
+                };
+                if bypass {
+                    args["allow_syntax_errors"] = json!(true);
+                }
+                let out = execute(&ws, tool, &args, 5);
+                assert!(!out.is_error, "{args}: {}", out.text);
+                let saved = std::fs::read_to_string(path).unwrap();
+                assert_eq!(saved, format!("{expected}\n"), "{args}: {}", out.text);
+                let repaired = out.text.contains("Auto-repair (local)");
+                let advisory = out.text.contains("Syntax advisory");
+                assert_eq!(repaired, expected != proposal, "{}", out.text);
+                assert_eq!(advisory, expected == proposal, "{}", out.text);
+            }
+        }
+    }
+}
+
+#[test]
 fn native_repair_preserves_ordinary_output_and_the_explicit_escape_hatch() {
     let before = "x = f(1)\n";
     let (ordinary, bytes, _) = paired_edit(before, "f(1)", "f(2)", false, false);
     for (new, enabled) in [("f(2)", true), ("f(2", true)] {
         let (out, saved, _) = paired_edit(before, "f(1)", new, false, enabled);
         assert_eq!(bytes, "x = f(2)\n");
-        assert_eq!(out, ordinary);
+        if new == "f(2" {
+            assert!(
+                out.contains("Auto-repair (local)") && out.contains("calc.py:1"),
+                "{out}"
+            );
+            assert!(out.contains("x = f(2)"), "{out}");
+        } else {
+            assert_eq!(out, ordinary);
+        }
         assert_eq!(saved, bytes);
     }
     for enabled in [false, true] {
@@ -410,7 +461,6 @@ fn paired_ordinary_edit_latency() {
 /// Decision experiment, not a promise to keep today's guesses. Returning a refusal
 /// scores an abstention; returning a parseable but non-reference file scores a wrong write.
 #[test]
-#[ignore = "offline promotion experiment; prints outcomes against independent intended edits"]
 fn local_repair_intent_replay() {
     let mut exact = 0;
     let mut wrong = 0;
@@ -462,4 +512,5 @@ fn local_repair_intent_replay() {
         }
     }
     eprintln!("intent replay: {exact} exact, {wrong} wrong, {abstained} abstained");
+    assert_eq!((exact, wrong, abstained), (0, 0, 6));
 }

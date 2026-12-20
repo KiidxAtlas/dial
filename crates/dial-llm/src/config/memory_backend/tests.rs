@@ -96,7 +96,10 @@ fn memory_role_requirement_follows_backend_and_overrides() {
     assert!(requires_memory_role(&memory));
     memory.backend = MemoryBackendId::Semantic;
     assert!(!requires_memory_role(&memory));
+    assert!(
+        !auto_retain_uses_memory_role(&memory),
+        "auto-retain is opt-in"
+    );
+    memory.semantic.auto_retain = true;
     assert!(auto_retain_uses_memory_role(&memory));
-    memory.semantic.auto_retain = false;
-    assert!(!auto_retain_uses_memory_role(&memory));
 }

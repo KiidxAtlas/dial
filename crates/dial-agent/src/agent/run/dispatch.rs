@@ -2810,7 +2810,11 @@ impl<'a> Agent<'a> {
                             "raw session history requires the experimental durable session owner",
                         )
                     }
-                    _ => session::session_search_tool::call(layout, args),
+                    _ => session::session_search_tool::call_in_session(
+                        layout,
+                        args,
+                        Some(self.session.id()),
+                    ),
                 },
             },
             "task" => self.run_task(backend, args, ui),

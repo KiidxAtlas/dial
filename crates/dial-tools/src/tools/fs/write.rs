@@ -328,7 +328,7 @@ pub(in crate::tools) fn output(
     crate::tools::edit::editing::verify_targets(args)?;
     crate::tools::edit::editing::acceptance_check(args)?;
     let execution = crate::tools::edit::editing::Execution {
-        refuse_syntax_errors: crate::tools::edit::editing::syntax_gate(ws, args)?,
+        syntax: crate::tools::edit::editing::syntax_gate(ws, args)?,
         ..*execution
     };
     let (changes, policies) = plan(ws, args)?;

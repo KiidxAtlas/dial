@@ -66,9 +66,18 @@ fn terminal(tx: &mpsc::SyncSender<Chunk>, stop: &AtomicBool, error: String) {
     }
 }
 
+#[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+enum NativeEvent {
+    Stop,
+    Overflow,
+    Failed(String),
+}
+
 /// A running microphone capture. Dropping it stops the capture.
 pub struct Capture {
     stop: Arc<AtomicBool>,
+    #[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+    native_events: Option<mpsc::SyncSender<NativeEvent>>,
     child: Arc<Mutex<Option<Child>>>,
     thread: Option<thread::JoinHandle<()>>,
     source: String,
@@ -239,6 +248,8 @@ impl Capture {
         Ok((
             Capture {
                 stop,
+                #[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+                native_events: None,
                 child,
                 thread: Some(thread),
                 source,
@@ -254,6 +265,10 @@ impl Capture {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        #[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+        if let Some(events) = self.native_events.take() {
+            let _ = events.try_send(NativeEvent::Stop);
+        }
         if let Ok(mut slot) = self.child.lock()
             && let Some(mut child) = slot.take()
         {
@@ -405,7 +420,7 @@ pub fn recorder_candidates_for(os: &str, input_device: &str) -> Vec<CommandSpec>
 
 #[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
 mod native {
-    use super::{Capture, Chunk};
+    use super::{Capture, Chunk, NativeEvent};
     use crate::voice::wav::{self, Resampler, SAMPLE_RATE};
     use anyhow::{Context, Result};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -423,12 +438,12 @@ mod native {
         resampler: Resampler,
         mono: Vec<f32>,
         tx: mpsc::SyncSender<Chunk>,
-        overflow: Arc<AtomicBool>,
+        events: Option<mpsc::SyncSender<NativeEvent>>,
     }
 
     impl Converter {
         fn push(&mut self, interleaved: &[f32]) {
-            if self.overflow.load(Ordering::Acquire) {
+            if self.events.is_none() {
                 return;
             }
             self.mono.clear();
@@ -438,8 +453,9 @@ mod native {
             if matches!(
                 super::enqueue(&self.tx, out),
                 Err(mpsc::TrySendError::Full(_))
-            ) {
-                self.overflow.store(true, Ordering::Release);
+            ) && let Some(events) = self.events.take()
+            {
+                let _ = events.try_send(NativeEvent::Overflow);
             }
         }
     }
@@ -468,6 +484,38 @@ mod native {
         Ok(devices.into_iter().nth(index).expect("index from names").1)
     }
 
+    // Wait for a terminal event, not a 20 ms heartbeat. Only a listener following
+    // the default input needs a timer, to notice device changes without callbacks.
+    pub(super) fn wait_for_event(
+        events: &mpsc::Receiver<NativeEvent>,
+        watched: Option<&str>,
+    ) -> Option<String> {
+        let event = if let Some(opened) = watched {
+            loop {
+                match events.recv_timeout(Duration::from_secs(3)) {
+                    Ok(event) => break event,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(current) = cpal::default_host()
+                            .default_input_device()
+                            .and_then(|device| device.name().ok())
+                            && current != opened
+                        {
+                            return Some("default microphone changed".into());
+                        }
+                    }
+                }
+            }
+        } else {
+            events.recv().ok()?
+        };
+        match event {
+            NativeEvent::Stop => None,
+            NativeEvent::Overflow => Some(super::OVERFLOW.into()),
+            NativeEvent::Failed(error) => Some(error),
+        }
+    }
+
     pub fn start(
         device_name: &str,
         cancel: &AtomicBool,
@@ -479,10 +527,10 @@ mod native {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String>>();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
+        let (events, incoming) = mpsc::sync_channel(1);
+        let failure = events.clone();
         // cpal streams are not Send on every platform: build, run and drop on one thread.
         let thread = std::thread::spawn(move || {
-            let overflow = Arc::new(AtomicBool::new(false));
-            let (failure, failed) = mpsc::sync_channel(1);
             let mut watched = None;
             let stream = (|| -> Result<(cpal::Stream, String)> {
                 let host = cpal::default_host();
@@ -497,15 +545,18 @@ mod native {
                     .context("reading the microphone's input format")?;
                 let format = supported.sample_format();
                 let config: cpal::StreamConfig = supported.into();
+                let overflow = failure.clone();
                 let make = |tx: mpsc::SyncSender<Chunk>| Converter {
                     channels: config.channels.max(1) as usize,
                     resampler: Resampler::new(config.sample_rate.0, SAMPLE_RATE),
                     mono: Vec::new(),
                     tx,
-                    overflow: overflow.clone(),
+                    events: Some(overflow.clone()),
                 };
                 let on_error = move |error: cpal::StreamError| {
-                    let _ = failure.try_send(format!("microphone stream failed: {error}"));
+                    let _ = failure.try_send(NativeEvent::Failed(format!(
+                        "microphone stream failed: {error}"
+                    )));
                 };
                 let stream = match format {
                     cpal::SampleFormat::F32 => {
@@ -568,30 +619,8 @@ mod native {
             match stream {
                 Ok((stream, name)) => {
                     let _ = ready_tx.send(Ok(name));
-                    let mut checked = std::time::Instant::now();
-                    let error = loop {
-                        if thread_stop.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        if overflow.load(Ordering::Acquire) {
-                            break super::OVERFLOW.into();
-                        }
-                        if let Ok(error) = failed.try_recv() {
-                            break error;
-                        }
-                        if let Some(opened) = &watched
-                            && checked.elapsed() >= Duration::from_secs(3)
-                        {
-                            checked = std::time::Instant::now();
-                            if let Some(current) = cpal::default_host()
-                                .default_input_device()
-                                .and_then(|device| device.name().ok())
-                                && current != *opened
-                            {
-                                break "default microphone changed".into();
-                            }
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
+                    let Some(error) = wait_for_event(&incoming, watched.as_deref()) else {
+                        return;
                     };
                     // Stop callbacks before signaling failure, even if the queue is full.
                     drop(stream);
@@ -621,6 +650,7 @@ mod native {
             Ok(source) => source,
             Err(error) => {
                 stop.store(true, Ordering::SeqCst);
+                let _ = events.try_send(NativeEvent::Stop);
                 let _ = thread.join();
                 return Err(error);
             }
@@ -628,6 +658,7 @@ mod native {
         Ok((
             Capture {
                 stop,
+                native_events: Some(events),
                 child: Arc::new(Mutex::new(None)),
                 thread: Some(thread),
                 source,

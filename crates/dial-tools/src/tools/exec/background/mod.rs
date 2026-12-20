@@ -176,7 +176,7 @@ enum WaitFor {
     PtyStartup,
 }
 
-const DESCRIPTION: &str = "bg: run and monitor jobs. Exits arrive automatically. Work first; wait when blocked (yields on job or worker events). Use output for logs, kill to stop.";
+const DESCRIPTION: &str = "Run background jobs. Exits arrive automatically. Continue other work; wait only when blocked (job or worker events). Use output for logs and kill to stop.";
 
 /// Owns every background process; dropping it kills them all (each entry kills its process
 /// group when dropped).

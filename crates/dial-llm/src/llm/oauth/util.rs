@@ -378,6 +378,21 @@ pub fn run_opener(command: &mut Command) -> bool {
     }
 }
 
+/// Variables an SSH server sets for the login session (OpenSSH and its Windows port alike).
+const SSH_SESSION_VARS: [&str; 3] = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+
+/// Whether this process runs in a session reached over SSH, where the user's browser is on
+/// another machine and a loopback redirect on this host can never be reached. `is_set` reports
+/// whether an environment variable is set and nonempty.
+pub fn remote_session(is_set: impl Fn(&str) -> bool) -> bool {
+    SSH_SESSION_VARS.into_iter().any(is_set)
+}
+
+/// [`remote_session`] for the current process environment.
+pub fn remote_session_from_env() -> bool {
+    remote_session(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 /// Bind a nonblocking loopback listener. Provider owners retain their redirect host/port choices.
 pub(crate) fn bind_callback(host: &str, port: u16) -> std::io::Result<TcpListener> {
     let listener = TcpListener::bind((host, port))?;

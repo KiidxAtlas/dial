@@ -195,6 +195,28 @@ fn artifact_source_is_exact_and_hash_checked() {
 }
 
 #[test]
+fn nonblocking_repair_preserves_exact_artifact_overwrites() {
+    let (dir, ws) = workspace();
+    let store =
+        crate::storage::artifact::ArtifactStore::new(&dir.path().join("artifacts")).unwrap();
+    let bytes = b"v = f(2\n";
+    let uri = store.retain_exact_bytes(bytes).unwrap();
+    let hash = uri.strip_prefix("artifact://").unwrap();
+    let ws = ws.with_artifacts(store).with_syntax_guard(true);
+    let path = dir.path().join("v.py");
+    fs::write(&path, "v = f(1)\n").unwrap();
+    assert!(!run(&ws, "read", json!({"path":"v.py"})).is_error);
+    let out = run(
+        &ws,
+        "write",
+        json!({"path":"v.py","source":{"artifact":uri,"sha256":hash}}),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert!(out.text.contains("Syntax advisory"), "{}", out.text);
+}
+
+#[test]
 fn expected_revision_and_mixed_idempotent_batch() {
     let (dir, ws) = workspace();
     let out = run(&ws, "write", json!({"path":"a","content":"abc"}));

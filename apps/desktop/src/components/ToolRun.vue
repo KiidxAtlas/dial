@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { liveActivity, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, type RunItem, type ToolRun } from "../toolFolds";
+import { liveActivity, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, turnSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
-import { runItemKey, ui } from "../ui";
+import { reviewGroups, type Review } from '../turnReview';
+import { relativeTo } from '../paths';
+import { reviewSelection, showDiff } from '../workspace';
+import { runItemKey, toggle, ui } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
 import FindText from "./FindText.vue";
 import Icon from "./Icon.vue";
@@ -15,24 +18,39 @@ import ReasoningDisclosure from './ReasoningDisclosure.vue';
  * arrived among them. A single call or message shows as its own row; several show a summary
  * that updates in place while they run, with the files they changed and the images they made
  * beneath it. Opening the line lists every row. */
-const props = defineProps<{ run: ToolRun; open: boolean; session: string | null; keyPrefix?: string; match: number; occurrence?: TextMatch; stalled?: boolean; previewReasoning: boolean; reasoningOpen: (index: number) => boolean }>();
+const props = defineProps<{ run: ToolRun; review?: Review; root: string; open: boolean; session: string | null; keyPrefix?: string; match: number; occurrence?: TextMatch; stalled?: boolean; previewReasoning: boolean; reasoningOpen: (index: number) => boolean }>();
 const rowKey = (item: RunItem) => runItemKey(props.session, item, props.keyPrefix);
 const emit = defineEmits<{ toggle: [run: ToolRun, event: MouseEvent]; toggleThought: [index: number] }>();
 
+const turn = computed(() => props.review?.tracking?.changeset?.checkpoint_turn ?? null);
+function inspect(path: string) {
+  const review = props.review;
+  const relative = (file: string) => relativeTo(props.root, file);
+  if (!review) return showDiff(relative(path));
+  const paths = reviewGroups(review, turnSummary(review).files).flatMap(group => group.files.map(file => file.path));
+  const target = paths.find(file => relative(file) === relative(path));
+  // A reverted intermediate change can be absent from the settled review. Keep
+  // its checkpoint, but don't displace the selected file in the review list.
+  showDiff(target ?? relative(path), turn.value, target ? reviewSelection(review, paths) : null);
+}
 const raw = computed(() => runActivity(props.run));
 /** The engine went away mid-call: the call will never report back, so stop the spinner. */
 const interrupted = computed(() => !!props.stalled && raw.value.running);
 const activity = computed(() => (interrupted.value ? { ...raw.value, running: false } : raw.value));
+const drafts = computed(() => activity.value.running
+  ? props.run.tools.filter(tool => tool.state === 'running' && tool.editPreview)
+  : []);
 const summary = computed(() => runSummary(props.run));
 const outcomes = computed(() => runOutcomes(props.run));
 const images = computed(() => runImages(props.run));
-/** Changed files, less the images already shown as thumbnails. */
-const files = computed(() =>
-  runFiles(props.run).filter((f) => !images.value.some((img) => img === f.path || img.replace(/\\/g, "/").endsWith(`/${f.path}`))),
-);
+const files = computed(() => runFiles(props.run, props.root));
 /** While calls run, the line names the phase ("Reading…", "Editing…"); once done, what was done, weightiest
  *  first and short enough for one line (the full list is in the tooltip and the open run). */
-const headline = computed(() => (interrupted.value ? `Interrupted · ${runHeadline(props.run)}` : activity.value.running ? liveActivity(activity.value.current) : runHeadline(props.run)));
+const headline = computed(() => {
+  if (interrupted.value) return `Interrupted · ${runHeadline(props.run)}`;
+  if (!activity.value.running) return runHeadline(props.run);
+  return activity.value.current.editPreview ? 'Drafting changes…' : liveActivity(activity.value.current);
+});
 const progress = computed(() => {
   const line = activity.value.running && activity.value.current.progress;
   return line && !structuredSummary(line) ? line : null;
@@ -85,16 +103,21 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 </script>
 
 <template>
-  <ToolRow
-    v-if="only?.entry.kind === 'tool' && !activity.running && !interrupted"
-    :tool="only.entry"
-    :standalone="!keyPrefix"
-    :open-key="rowKey(only)"
-    :rerun="run.reruns.has(only.entry.key)"
-    :occurrence="hit(only)"
-    :data-entry="run.start"
-    :class="{ 'current-match': match === run.start }"
-  />
+  <template v-if="only?.entry.kind === 'tool' && !activity.running && !interrupted">
+    <ToolRow
+      :tool="only.entry"
+      :turn="turn"
+      @inspect="inspect"
+      @toggle="emit('toggle', run, $event)"
+      :standalone="!keyPrefix"
+      :open-key="rowKey(only)"
+      :rerun="run.reruns.has(only.entry.key)"
+      :occurrence="hit(only)"
+      :data-entry="run.start"
+      :class="{ 'current-match': match === run.start }"
+    />
+    <FileChips v-if="files.length" class="previews" :files="files" :turn="turn" :inspect="inspect" :root="root" />
+  </template>
   <ReceivedRow
     v-else-if="only?.entry.kind === 'received'"
     :entry="only.entry"
@@ -136,13 +159,14 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
 
-    <div v-if="!open && (files.length || images.length)" class="previews">
-      <details v-if="files.length > 3 && tone === 'succeeded'" class="file-list">
-        <summary>{{ files.length }} changed files</summary>
-        <FileChips :files="files" />
-      </details>
-      <FileChips v-else-if="files.length" :files="files" />
-      <div v-if="images.length" class="thumbs">
+    <div v-if="drafts.length" class="drafts" role="region" aria-label="Draft changes, not applied" tabindex="0">
+      <small>Draft · not applied</small>
+      <pre v-for="tool in drafts" :key="tool.key" class="mono">{{ tool.editPreview }}</pre>
+    </div>
+
+    <div v-if="files.length || (!open && images.length)" class="previews">
+      <FileChips v-if="files.length" :files="files" :turn="turn" :inspect="inspect" :root="root" />
+      <div v-if="!open && images.length" class="thumbs">
         <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
       </div>
     </div>
@@ -161,7 +185,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
               :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
               :data-entry="item.index"
             >
-              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
               <ReceivedRow
                 v-else-if="item.entry.kind === 'received'"
                 :entry="item.entry"
@@ -298,18 +322,30 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .line:hover .chevron, .line:focus-visible .chevron, .run.open > .line .chevron { opacity: 1; }
 .run.open > .line .chevron { transform: rotate(90deg); }
 
+.drafts {
+  margin: var(--space-xs) 0 var(--space-xs) var(--space-lg);
+  padding: var(--space-xs) var(--space-sm);
+  border-left: 2px solid var(--accent);
+  background: var(--hover);
+  font-size: var(--text-sm);
+  max-height: 10lh;
+  overflow: auto;
+}
+.drafts:focus-visible { outline: 1px solid var(--focus-border); }
+.drafts small { color: var(--text-muted); }
+.drafts pre { margin: var(--space-xs) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .previews {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: var(--space-sm);
   margin: var(--space-xs-sm) 0 var(--space-xxs) var(--space-lg);
   animation: rise var(--dur-slow) var(--ease) both;
 }
 .thumbs { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
-.file-list, .routine { color: var(--text-muted); font-size: var(--text-sm); }
-.file-list summary { cursor: pointer; width: fit-content; }
-.file-list[open] summary { margin-bottom: var(--space-sm); }
 .routine {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
@@ -317,7 +353,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
 }
-.file-list summary:hover, .routine:hover { background: var(--hover); color: var(--text); }
+.routine:hover { background: var(--hover); color: var(--text); }
 .routine[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
 
 .body {

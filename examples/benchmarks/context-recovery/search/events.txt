@@ -1,0 +1,7 @@
+04:00 node=Q4 temp7.high
+04:02 node=A8 temp[7].high
+04:03 node=C1 temp7Xhigh
+04:10 node=Q4 temp[7].low
+04:11 node=A8 temp[7].high
+04:13 node=B2 temp[7].high
+04:15 node=B3 temp[7].higher

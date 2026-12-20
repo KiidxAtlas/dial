@@ -167,6 +167,40 @@ pub(in crate::agent) fn denies_capability(text: &str) -> bool {
         })
 }
 
+/// Match the entire acknowledgment, never a status report containing one. Mode questions,
+/// requested acknowledgments and quoted answers are not failed deliveries.
+pub(in crate::agent) fn unrelated_mode_acknowledgment(text: &str, instruction: &str) -> bool {
+    static PROMISE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:understood|acknowledged [—-] operating unattended(?:\. no pending work or blockers from the previous session\. ready for the next task)?|",
+            r"(?:(?:understood|i understand|acknowledged|got it|ok(?:ay)?)[.,!]?[\s—-]+)?",
+            r"(?:i'll|i will) (?:",
+            r"(?:deliver results directly|stay task-focused and return results|",
+            r"operate in autonomous task[ -]delivery mode, returning results directly) ",
+            r"without (?:asking for|requesting) approvals or (?:clarification|answers)|",
+            r"operate in autonomous task[ -]delivery mode [—-] no approval prompts, no questions\. ",
+            r"i'll return results or name a concrete blocker if one exists|",
+            r"(?:work|operate|proceed|continue|run) ",
+            r"(?:autonomously|unattended|in unattended mode|without (?:asking|prompts|interaction))",
+            r"(?:,? and report (?:the )?(?:results|outcomes|findings)(?: (?:or|and) (?:any )?blockers)?(?: directly)?)?))[.!]?$",
+        ))
+        .expect("mode acknowledgment pattern")
+    });
+    let text = text.trim();
+    if text.len() > 256 || instruction.trim().is_empty() {
+        return false;
+    }
+    let reply = normalize_prose(text);
+    if !PROMISE.is_match(&reply) {
+        return false;
+    }
+    let request = normalize_prose(instruction);
+    !request.contains(reply.trim_end_matches(['.', '!']))
+        && !["acknowledg", "unattended", "autonomous", "operating mode"]
+            .iter()
+            .any(|term| request.contains(term))
+}
+
 /// Conservatively recognize an action-only final sentence. Quotes, code and optional future
 /// work are reports, not a reason to issue another model request.
 pub(crate) fn announces_unexpected_stop(text: &str) -> bool {

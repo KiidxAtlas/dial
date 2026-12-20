@@ -29,7 +29,7 @@ fn request_body_strips_bookkeeping_and_stringifies_tool_arguments() {
     let req = Chat {
         messages: vec![
             json!({"role":"system","content":"be brief"}),
-            json!({"role":"user","content":"hi","dial_transient":true}),
+            json!({"role":"user","content":"hi","dial_transient":true,"dial_mode_notice":true,"dial_provider_content":[{"type":"text","text":"raw"}],"dial_future_marker":1}),
             json!({"role":"assistant","content":"","tool_calls":[
                 {"id":"c1","type":"function","function":{"name":"read","arguments":{"path":"a"}}}
             ]}),
@@ -45,6 +45,9 @@ fn request_body_strips_bookkeeping_and_stringifies_tool_arguments() {
     };
     let body = request_body(&req, None);
     assert!(body["messages"][1].get("dial_transient").is_none());
+    assert!(body["messages"][1].get("dial_mode_notice").is_none());
+    assert!(body["messages"][1].get("dial_provider_content").is_none());
+    assert!(body["messages"][1].get("dial_future_marker").is_none());
     assert_eq!(
         body["messages"][2]["tool_calls"][0]["function"]["arguments"],
         r#"{"path":"a"}"#

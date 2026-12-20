@@ -13,7 +13,7 @@ const rows = computed(() => {
     { label: 'Fields', detail: fields ? (fields.length ? fields.join(', ') : 'Free-form') : 'Choose what to keep', done: !!fields },
     { label: 'Saved', detail: saved ? `${saved} ${saved === 1 ? 'item' : 'items'}` : 'Save what you gave it', done: !!saved },
     { label: 'App', detail: app ? `Written (${app} KB)` : 'Build an app around it', done: !!app },
-    { label: 'Checked', detail: checked ? 'Looked at it' : 'Look at it and polish', done: !!checked },
+    { label: 'Preview', detail: checked ? 'Captured' : 'Waiting for a screenshot', done: !!checked },
   ];
 });
 </script>

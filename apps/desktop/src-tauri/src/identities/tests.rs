@@ -46,6 +46,51 @@ fn create_update_duplicate_and_delete_identity() {
 }
 
 #[test]
+fn export_zip_includes_only_saved_resources_and_preserves_prior_export_on_failure() {
+    let (tmp, store) = test_store();
+    let id = store.create("Reviewer", None, None, None).unwrap().def.id;
+    let dir = tmp.path().join(&id);
+    fs::write(dir.join("agents.md"), "Review carefully").unwrap();
+    let file = store
+        .import_file_bytes(&id, "bytes.bin", &[0, 255], None)
+        .unwrap();
+    fs::write(dir.join("files/orphan"), "omit").unwrap();
+    store.add_doc(&id, "Guide", None, "Contents").unwrap();
+    store
+        .add_link(&id, "https://example.org", None, None)
+        .unwrap();
+    let path = tmp.path().join("export.zip");
+    store.export_zip(&id, &path).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let mut archive = zip::ZipArchive::new(io::Cursor::new(&bytes)).unwrap();
+    assert_eq!(archive.len(), 4);
+    let def: IdentityDef =
+        serde_json::from_reader(archive.by_name("identity.json").unwrap()).unwrap();
+    assert_eq!(def.name, "Reviewer");
+    assert_eq!(def.links[0].url, "https://example.org");
+    assert_eq!(
+        io::read_to_string(archive.by_name("agents.md").unwrap()).unwrap(),
+        "Review carefully"
+    );
+    let doc = format!("docs/{}.md", def.docs[0].id);
+    assert_eq!(
+        io::read_to_string(archive.by_name(&doc).unwrap()).unwrap(),
+        "Contents"
+    );
+    let resource = format!("files/{}", file.stored_name);
+    let mut data = Vec::new();
+    archive
+        .by_name(&resource)
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, [0, 255]);
+    fs::remove_file(dir.join(resource)).unwrap();
+    assert!(store.export_zip(&id, &path).is_err());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 fn address_name_is_independent_of_the_title_and_can_be_cleared() {
     let (_tmp, store) = test_store();
     let id = store

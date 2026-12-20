@@ -321,6 +321,7 @@ fn eval_schema_prefers_explicit_python_and_keeps_javascript_available() {
     let description = schema["function"]["description"].as_str().unwrap();
     assert!(description.contains("Prefer Python 3.8+ (language=py) when available"));
     assert!(description.contains("JavaScript (language=js)"));
+    assert!(description.contains("Reuse variables and results"));
 }
 
 #[test]

@@ -8,15 +8,17 @@ import { installEngine, needsEngineInstall, updateEngine, updates } from "./upda
 import { commandKey, escapeStopsTurn, inTerminal, terminalOwnsKey, typingIn } from "./keysGuard";
 import { focusComposer, ui, type InspectorTab } from "./ui";
 import { copyText, goToSession, openSession, sessionOrder, startRename, stepSession } from "./sessionActions";
-import { followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
+import { compactSidebar, dismissSidebarDrawer, followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
 import { appearance, zoomBy } from "./appearance";
 import { openCollabChat, startNewSession } from "./commands";
 import { background, hasBackground, preset, restoreImage } from "./backgrounds";
 import { stopTurn, syncQueue } from "./queue";
+import { awaitingTurn } from "./submissions";
 import type { OpenSnapshot } from "./types";
 import { layoutName } from "./workspaceLayout";
 import { sidebarView, type SidebarView } from "./sidebarView";
 import Sidebar from "./components/Sidebar.vue";
+import RoutinesDialog from './components/RoutinesDialog.vue';
 import ConfirmationDialog from './components/ConfirmationDialog.vue';
 import TopBar from "./components/TopBar.vue";
 import Timeline from "./components/LiveTimeline.vue";
@@ -38,12 +40,14 @@ import UpdateBanner from "./components/UpdateBanner.vue";
 import { CompanionTabs } from "./features/companion";
 import { startUpdateChecks } from "./updates";
 import TypeView from "./components/types/TypeView.vue";
+import TypePreview from "./components/types/TypePreview.vue";
+import { preview as typePreview } from "./typeHost";
 import Icon from "./components/Icon.vue";
 import { followTypeSession, typeScopedSnapshot } from "./savedTypes";
 const IdentityEditor = defineAsyncComponent(() => import("./components/identities/IdentityEditor.vue"));
 import { closeIdentityEditor, initIdentities, syncSessionIdentity } from "./identities";
 import { startIdentityActions } from "./identityActions";
-import { AUTO_RECONNECT_SECONDS, initialReconnect, nextReconnect } from "./autoReconnect";
+import { AUTO_RECONNECT_SECONDS, initialReconnect, nextReconnect, retryableOutage } from "./autoReconnect";
 import { turnAnnouncement, type TurnView } from "./turnAnnounce";
 const companionTabs = ref<InstanceType<typeof CompanionTabs>>();
 const companionMemoryRoot = ref<string>();
@@ -100,6 +104,9 @@ const snap = computed(() => snapshot.value);
 const opened = computed(() => (snap.value?.workspace ? (snap.value as OpenSnapshot) : null));
 /** The sidebar's parts of it, the same object while a streaming answer changes none of them. */
 const sidebar = computed<SidebarView | null>((previous) => (opened.value ? sidebarView(opened.value, previous) : null));
+// The sidebar unmounts when the window narrows. Keep its open form with the project.
+const routinesOpen = ref(false);
+watch(() => !!opened.value, active => { if (!active) routinesOpen.value = false; });
 /**
  * What the conversation panes show: the open type's own conversation, never another chat's that
  * happens to be on screen until the type has one.
@@ -126,6 +133,10 @@ watch(() => ui.focusSearch, request => {
 const switching = ref(false);
 watch(() => [opened.value?.workspace.root, opened.value?.sessionId] as const, ([root, id], [previousRoot, previousId]) => {
   if (root !== previousRoot || id !== previousId) {
+    // A menu action or search result belongs to the conversation it was opened in.
+    ui.menu = null;
+    ui.paletteOpen = false;
+    ui.filePalette = false;
     ui.diffPath = null;
     ui.diffExpanded = false;
     switching.value = !!previousRoot && !!root && !showingType.value;
@@ -150,7 +161,7 @@ const fresh = computed(() => {
 // to show yet. It comes back on its own once Dial makes a plan or edits a file, unless you opened
 // or closed it yourself in between. A parked panel is still saved as open for the next launch.
 watch(empty, (now) => {
-  if (now && ui.inspectorOpen && !ui.settingsOpen && !ui.terminalDocked &&
+  if (now && ui.inspectorOpen && !ui.settingsOpen && !ui.dockedPanel &&
       (ui.inspectorTab === "plan" || ui.inspectorTab === "changes") &&
       !opened.value?.plan.length && !opened.value?.changes.length) {
     ui.inspectorParked = true;
@@ -220,42 +231,42 @@ let reconnectState = initialReconnect;
 const reconnectIn = ref<number | null>(null);
 const reconnectRefused = ref("");
 let reconnectTimer: ReturnType<typeof setInterval> | undefined;
+// Invalidate an in-flight refusal as well as a pending timer when the outage changes.
+let reconnectGeneration = 0;
 function stopCountdown() {
+  reconnectGeneration++;
+  reconnectRefused.value = "";
   clearInterval(reconnectTimer);
   reconnectTimer = undefined;
   reconnectIn.value = null;
 }
 function startCountdown() {
   stopCountdown();
-  reconnectRefused.value = "";
   reconnectIn.value = AUTO_RECONNECT_SECONDS;
   reconnectTimer = setInterval(async () => {
     if (reconnectIn.value === null) return stopCountdown();
     if (--reconnectIn.value > 0) return;
     stopCountdown();
+    const generation = reconnectGeneration;
     const refused = await engine.reconnectQuietly();
-    if (refused) reconnectRefused.value = refused;
+    if (refused && generation === reconnectGeneration) reconnectRefused.value = refused;
   }, 1000);
 }
 watch(
-  () => [opened.value?.connection, opened.value ? `${opened.value.workspace.root}\n${opened.value.sessionId ?? ""}` : null] as const,
-  ([connection, key]) => {
+  () => [opened.value?.connection, opened.value ? `${opened.value.workspace.root}\n${opened.value.sessionId ?? ""}` : null, opened.value?.engineId] as const,
+  ([connection, key, engineId], [, previousKey, previousEngineId]) => {
     if (!connection) {
       reconnectState = initialReconnect;
       return stopCountdown();
     }
     const next = nextReconnect(reconnectState, key, connection);
     reconnectState = next.state;
-    if (connection.state === "live" || connection.state === "starting") {
-      stopCountdown();
-      reconnectRefused.value = "";
-    }
+    if (key !== previousKey || engineId !== previousEngineId || !retryableOutage(connection)) stopCountdown();
     if (next.start) startCountdown();
   },
 );
 function reconnectNow() {
   stopCountdown();
-  reconnectRefused.value = "";
   void engine.reconnect();
 }
 onBeforeUnmount(stopCountdown);
@@ -335,6 +346,8 @@ function onKey(event: KeyboardEvent) {
   }
   // A modal palette owns navigation; only its own toggle/mode shortcuts belong to the window.
   if (ui.paletteOpen && !(plain && (key === "k" || key === "p"))) return;
+  if (event.target instanceof Element && event.target.closest('[aria-modal="true"]') && !ui.paletteOpen &&
+      !(ui.shortcutsOpen && plain && key === '/')) return;
   if (plain && /^Digit[1-9]$/.test(event.code)) {
     const target = sessionOrder(s)[Number(event.code.slice(5)) - 1];
     if (target) {
@@ -373,10 +386,12 @@ function onKey(event: KeyboardEvent) {
     ui.filePalette = false;
   } else if (plain && key === "p" && !event.defaultPrevented) {
     event.preventDefault();
+    ui.menu = null;
     ui.filePalette = true;
     ui.paletteOpen = true;
   } else if (plain && key === "/") {
     event.preventDefault();
+    ui.menu = null;
     ui.shortcutsOpen = !ui.shortcutsOpen;
   } else if (plain && key === "b") {
     event.preventDefault();
@@ -431,6 +446,9 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === "Escape" && !event.isComposing && ui.identityEditorId) {
     event.preventDefault();
     closeIdentityEditor();
+  } else if (event.key === 'Escape' && compactSidebar.value && !event.isComposing && !event.defaultPrevented && !ui.menu && !ui.shortcutsOpen) {
+    event.preventDefault();
+    dismissSidebarDrawer();
   } else if (event.key === "Escape" && !event.isComposing && inspectorFloats() && !ui.menu && !ui.paletteOpen && !ui.shortcutsOpen) {
     // The narrow-window drawer covers the conversation: Esc puts it away first.
     event.preventDefault();
@@ -441,7 +459,7 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !ui.menu && !ui.paletteOpen && !ui.shortcutsOpen && companionTabs.value?.close()) {
     event.preventDefault();
   } else if (
-    event.key === "Escape" && !event.isComposing && !event.repeat && !event.defaultPrevented && s.turnRunning &&
+    event.key === "Escape" && !event.isComposing && !event.repeat && !event.defaultPrevented && (s.turnRunning || awaitingTurn(s)) &&
     escapeStopsTurn(event.target, !!ui.menu || ui.paletteOpen || ui.shortcutsOpen)
   ) {
     event.preventDefault();
@@ -449,9 +467,22 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
+// Keep keyboard navigation on the temporary rail, without stealing a search request.
+watch(compactSidebar, async open => {
+  const returnFocus = !open && document.activeElement?.closest('.sidebar');
+  await nextTick();
+  if (open !== compactSidebar.value || ui.settingsOpen || ui.menu || ui.paletteOpen || ui.shortcutsOpen) return;
+  if (open && !ui.focusSearch && !document.activeElement?.closest('.sidebar')) {
+    document.querySelector<HTMLElement>('.sidebar .collapse')?.focus({ preventScroll: true });
+  } else if (returnFocus && (document.activeElement === document.body || document.activeElement?.closest('.sidebar'))) {
+    document.querySelector<HTMLElement>('.topbar .show-sidebar')?.focus({ preventScroll: true });
+  }
+});
+
 /** A press on the conversation beside the narrow-window drawer puts the drawer away; the title
  *  bar keeps its own toggle. */
 function dismissDrawer(event: PointerEvent) {
+  dismissSidebarDrawer();
   if (inspectorFloats() && event.target instanceof Element && !event.target.closest(".topbar")) ui.inspectorOpen = false;
 }
 
@@ -509,14 +540,15 @@ onBeforeUnmount(() => {
   <div
     v-if="opened && viewed"
     class="shell"
-    :class="{ mac: opened.platform === 'macos', 'no-sidebar': !sidebarShown(), fullscreen }"
+    :class="{ mac: opened.platform === 'macos', 'no-sidebar': !sidebarShown() || compactSidebar, fullscreen }"
   >
-    <Transition name="drawer">
-      <Sidebar v-if="sidebarShown() && !reviewing && sidebar" :snap="sidebar" :inert="ui.settingsOpen || !!ui.identityEditorId" />
+    <Transition name="drawer" @before-leave="el => el.setAttribute('inert', '')">
+      <Sidebar v-if="sidebarShown() && !reviewing && sidebar" v-model:routines-open="routinesOpen" :class="{ floating: compactSidebar }" :snap="sidebar" :inert="ui.settingsOpen || !!ui.identityEditorId" />
     </Transition>
+    <RoutinesDialog :open="routinesOpen" :root="opened.workspace.root" :live="opened.connection.state === 'live'" @close="routinesOpen = false" />
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
-    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer">
+    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer" @focusin="dismissSidebarDrawer">
       <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed" :paused="readingHistory">
         <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated' && !readingHistory" />
       </Backdrop>
@@ -612,6 +644,7 @@ onBeforeUnmount(() => {
   <div v-else class="boot" data-tauri-drag-region>
     <Logo :size="40" />
   </div>
+  <TypePreview v-if="snap && typePreview" :key="typePreview.key" :request="typePreview" :platform="snap.platform" />
   <Toasts />
   <ConfirmationDialog />
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
@@ -694,10 +727,11 @@ onBeforeUnmount(() => {
 @keyframes switch-chat {
   from { opacity: 0.55; }
 }
-/* A new session: the title and setup card keep their height in a short window; the starters
-   below the prompt box give way and scroll instead. */
+/* Give the title and setup card their natural height before sharing space with the
+   starters. If they still don't fit, scroll them rather than push Send off screen. */
 .transcript.fresh {
-  min-height: auto;
+  flex-basis: auto;
+  overflow: auto;
 }
 .disconnect {
   flex: none;
@@ -810,6 +844,22 @@ onBeforeUnmount(() => {
 .drawer-enter-from, .drawer-leave-to {
   margin-left: calc(-1 * var(--sidebar-width));
   opacity: 0;
+}
+/* Below SIDEBAR_DOCK_MIN, release the column even before the resize handler runs.
+   An explicitly opened floating drawer still has its normal transition. */
+@media (width < 748px) {
+  .shell > .sidebar:not(.floating) { display: none; }
+}
+.shell > .sidebar.floating {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: var(--z-popover);
+  box-shadow: 8px 0 24px rgb(0 0 0 / 14%);
+  transition-property: transform, opacity;
+}
+.floating.drawer-enter-from, .floating.drawer-leave-to {
+  margin-left: 0;
+  transform: translateX(-100%);
 }
 /* Below the docking breakpoint (styles.css) the inspector floats and may
    be a different width from the saved preference. Slide by its own width. */

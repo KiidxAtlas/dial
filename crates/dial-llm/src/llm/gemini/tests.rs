@@ -28,6 +28,50 @@ fn hosted_defaults_leave_neon_output_to_the_provider() {
 }
 
 #[test]
+fn service_tier_is_a_body_field_on_the_gemini_api_but_never_on_vertex() {
+    let chat = Chat {
+        messages: vec![json!({"role":"user","content":"hello"})],
+        tools: vec![],
+        temperature: 0.2,
+        max_tokens: 64,
+        seed: None,
+    };
+    for (provider, url, expected) in [
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models/m:streamGenerateContent?alt=sse",
+            Some("priority"),
+        ),
+        (
+            "google-vertex",
+            "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/google/models/m:streamGenerateContent?alt=sse",
+            None,
+        ),
+        (
+            "google-vertex",
+            "https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/google/models/m:streamGenerateContent?alt=sse",
+            None,
+        ),
+        (
+            "google-vertex",
+            "https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/google/models/m:streamGenerateContent?alt=sse",
+            None,
+        ),
+    ] {
+        let mut profile = ModelProfile::minimal(provider, "gemini-2.5-pro");
+        profile.request_tiers.service_tier = "priority".into();
+        let endpoint = Endpoint {
+            url,
+            auth: None,
+            model: "gemini-2.5-pro",
+            headers: &[],
+        };
+        let body = request(&endpoint, &chat, Some(&profile), "scope").unwrap();
+        assert_eq!(body["serviceTier"].as_str(), expected, "{url}");
+    }
+}
+
+#[test]
 fn accumulator_streams_wrapped_cca_parts_and_retains_signature_and_execution_id() {
     let patience = super::super::Patience::for_stream(30, false);
     let mut accumulator = Accumulator::default();

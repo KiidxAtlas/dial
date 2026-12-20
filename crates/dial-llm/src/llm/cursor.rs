@@ -6,15 +6,17 @@
 //! model's call becomes a `ToolCall`, and the server receives a handoff result so the turn can end.
 //! Cursor-side shell, file, and search tools and hosted approvals are not served.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::Patience;
 use super::connect::{Enc, FLAG_COMPRESSED, FLAG_END_STREAM, Fields, Frames, frame, gunzip};
@@ -73,6 +75,24 @@ const QUERY_SETUP_VM: u32 = 8;
 /// Sends one `AgentClientMessage` (raw protobuf bytes) through the uplink.
 type SendFn<'a> = dyn Fn(Vec<u8>) -> Result<()> + 'a;
 
+/// Base conversation id → rotated wire id. Cursor can pin a bare `resource_exhausted` rejection
+/// to one conversation id; the rotation moves later turns of that conversation to a fresh id.
+static ROTATED_CONVERSATIONS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Rotated ids that have not completed a turn yet; such an id is never rotated again, so real
+/// account exhaustion still surfaces.
+static FRESH_ROTATIONS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+const ROTATION_LIMIT: usize = 256;
+/// Access tokens exchanged from a `CURSOR_API_KEY`, keyed by a hash of key and endpoint.
+static EXCHANGED_KEYS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const API_KEY_EXCHANGE_PATH: &str = "/auth/exchange_user_api_key";
+const EXCHANGED_TOKEN_SKEW: Duration = Duration::from_secs(5 * 60);
+const EXCHANGED_TOKEN_DEFAULT_TTL: Duration = Duration::from_secs(55 * 60);
+const IMAGE_PLACEHOLDER: &str =
+    "[image omitted: Cursor receives images only with the current user message]";
+
 pub(super) fn exchange(
     route: &Route<'_>,
     req: &Chat,
@@ -82,17 +102,191 @@ pub(super) fn exchange(
     _profile: Option<&ModelProfile>,
     on_event: &mut dyn FnMut(&StreamEvent) -> bool,
 ) -> Result<Reply> {
-    let token = route
+    let credential = route
         .auth
         .filter(|token| !token.is_empty())
         .context("Cursor requires sign-in; run /providers and sign in to Cursor")?;
-    let request_id = uuid_v4();
-    let conversation_id = route
+    let token = access_token(route, credential, timeout, &interrupt)?;
+    let base_id = route
         .session_id
         .filter(|id| !id.is_empty())
-        .map(str::to_owned)
+        .map(str::to_owned);
+    let conversation_id = base_id
+        .as_deref()
+        .and_then(|id| locked(&ROTATED_CONVERSATIONS).get(id).cloned())
+        .or_else(|| base_id.clone())
         .unwrap_or_else(uuid_v4);
-    let run = run_request(req, route.model, &conversation_id)?;
+    let mut emitted = false;
+    let first = attempt(
+        route,
+        req,
+        Turn {
+            timeout,
+            token: &token,
+            conversation_id: &conversation_id,
+            emitted: &mut emitted,
+        },
+        &mut *on_text,
+        Arc::clone(&interrupt),
+        &mut *on_event,
+    );
+    let (result, used) = match first {
+        // Nothing reached the caller, so one fresh conversation can still carry this turn.
+        Err(error)
+            if !emitted
+                && is_resource_exhausted(&error)
+                && !locked(&FRESH_ROTATIONS).contains(&conversation_id) =>
+        {
+            let rotated = uuid_v4();
+            if let Some(base) = &base_id {
+                let mut map = locked(&ROTATED_CONVERSATIONS);
+                if map.len() >= ROTATION_LIMIT {
+                    map.clear();
+                }
+                map.insert(base.clone(), rotated.clone());
+                let mut fresh = locked(&FRESH_ROTATIONS);
+                if fresh.len() >= ROTATION_LIMIT {
+                    fresh.clear();
+                }
+                fresh.insert(rotated.clone());
+            }
+            let mut emitted = false;
+            let retried = attempt(
+                route,
+                req,
+                Turn {
+                    timeout,
+                    token: &token,
+                    conversation_id: &rotated,
+                    emitted: &mut emitted,
+                },
+                on_text,
+                interrupt,
+                on_event,
+            );
+            (retried, rotated)
+        }
+        other => (other, conversation_id),
+    };
+    if result.is_ok() {
+        locked(&FRESH_ROTATIONS).remove(&used);
+    }
+    result
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A Connect `resource_exhausted`, whether from the end-of-stream trailer or an error body.
+fn is_resource_exhausted(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Classified>()
+        .is_some_and(|classified| {
+            classified
+                .to_string()
+                .starts_with("Cursor resource_exhausted")
+        })
+}
+
+/// Signed-in and `CURSOR_ACCESS_TOKEN` credentials are access-token JWTs; anything else is a
+/// `CURSOR_API_KEY`, exchanged once for an access token and reused until shortly before expiry.
+fn access_token(
+    route: &Route<'_>,
+    credential: &str,
+    timeout: u64,
+    interrupt: &Arc<AtomicBool>,
+) -> Result<String> {
+    if super::oauth::util::jwt_claims(credential).is_some() {
+        return Ok(credential.to_owned());
+    }
+    let base = route.base_url.trim_end_matches('/');
+    let key = {
+        let mut digest = Sha256::new();
+        digest.update(credential.as_bytes());
+        digest.update([0]);
+        digest.update(base.as_bytes());
+        digest
+            .finalize()
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    if let Some((token, expires)) = locked(&EXCHANGED_KEYS).get(&key)
+        && *expires > Instant::now()
+    {
+        return Ok(token.clone());
+    }
+    let url = format!("{base}{API_KEY_EXCHANGE_PATH}");
+    let mut response = super::send_with_headers(
+        &url,
+        Some(credential),
+        &json!({}),
+        timeout,
+        None,
+        Some(Arc::clone(interrupt)),
+        &[],
+    )
+    .context("exchanging CURSOR_API_KEY for an access token")?;
+    super::check_http_status(&mut response, Some(credential), None)
+        .context("Cursor refused the CURSOR_API_KEY exchange")?;
+    let bytes = super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)
+        .context("reading the Cursor API key exchange")?;
+    ensure!(
+        !bytes.truncated,
+        "Cursor API key exchange response exceeded the limit"
+    );
+    let value: Value = serde_json::from_slice(&bytes.data)
+        .context("Cursor API key exchange returned invalid JSON")?;
+    let token = value["accessToken"]
+        .as_str()
+        .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
+        .context("Cursor API key exchange returned no access token")?
+        .to_owned();
+    let lifetime = super::oauth::util::jwt_claims(&token)
+        .and_then(|claims| claims["exp"].as_u64())
+        .and_then(|exp| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            Duration::from_secs(exp.checked_sub(now)?).checked_sub(EXCHANGED_TOKEN_SKEW)
+        })
+        .unwrap_or(EXCHANGED_TOKEN_DEFAULT_TTL);
+    let mut cache = locked(&EXCHANGED_KEYS);
+    if cache.len() >= ROTATION_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, (token.clone(), Instant::now() + lifetime));
+    Ok(token)
+}
+
+/// One run on one conversation id; `emitted` records whether anything reached the caller.
+struct Turn<'a> {
+    timeout: u64,
+    token: &'a str,
+    conversation_id: &'a str,
+    emitted: &'a mut bool,
+}
+
+fn attempt(
+    route: &Route<'_>,
+    req: &Chat,
+    Turn {
+        timeout,
+        token,
+        conversation_id,
+        emitted,
+    }: Turn<'_>,
+    on_text: OnText<'_, '_>,
+    interrupt: Arc<AtomicBool>,
+    on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+) -> Result<Reply> {
+    let request_id = uuid_v4();
+    let run = run_request(req, route.model, conversation_id)?;
     let tools = tool_definitions(&req.tools)?;
     let base = route.base_url.trim_end_matches('/');
 
@@ -165,7 +359,7 @@ pub(super) fn exchange(
         let bounded =
             super::read_bounded(response.body_mut().as_reader(), super::ERROR_EXCERPT_BYTES)
                 .context("reading Cursor error response")?;
-        return Err(http_failure(status, &bounded, route.auth, hints));
+        return Err(http_failure(status, &bounded, Some(token), hints));
     }
 
     let send = |bytes: Vec<u8>| uplink.send(bytes);
@@ -190,7 +384,7 @@ pub(super) fn exchange(
                 return Err(super::stream::frame_read_error(
                     error,
                     &stream_patience,
-                    route.auth,
+                    Some(token),
                 ));
             }
         };
@@ -217,6 +411,7 @@ pub(super) fn exchange(
                 break 'read;
             }
             for emit in session.feed(&payload)? {
+                *emitted = true;
                 match emit {
                     Emit::Text(text) => {
                         if let Some(callback) = on_text.as_deref_mut()
@@ -432,6 +627,15 @@ fn http_failure(
     super::http_error(status, bounded, auth, hints)
 }
 
+fn is_image_part(part: &Value) -> bool {
+    matches!(
+        part["type"].as_str(),
+        Some("image_url" | "image" | "input_image")
+    )
+}
+
+/// Text of a message. Image parts become a placeholder: Cursor's root prompt messages carry
+/// text only, and only the current user message can attach images (`selectedImages`).
 fn text_of(content: &Value) -> Result<String> {
     match content {
         Value::Null => Ok(String::new()),
@@ -439,23 +643,71 @@ fn text_of(content: &Value) -> Result<String> {
         Value::Array(parts) => {
             let mut text = String::new();
             for part in parts {
-                match part["type"].as_str() {
-                    Some("text") => {
-                        if !text.is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(part["text"].as_str().unwrap_or(""));
-                    }
+                let piece = match part["type"].as_str() {
+                    Some("text") => part["text"].as_str().unwrap_or(""),
+                    _ if is_image_part(part) => IMAGE_PLACEHOLDER,
                     other => bail!(
-                        "Cursor accepts text input only; Dial received a {} part",
+                        "Cursor accepts text and image input only; Dial received a {} part",
                         other.unwrap_or("non-text")
                     ),
+                };
+                if !text.is_empty() {
+                    text.push('\n');
                 }
+                text.push_str(piece);
             }
             Ok(text)
         }
         _ => bail!("Cursor received message content in an unsupported shape"),
     }
+}
+
+/// A history message as a root prompt message, with image parts replaced by a text placeholder.
+fn root_message(message: &Value) -> Value {
+    let mut message = message.clone();
+    if let Some(parts) = message["content"].as_array_mut() {
+        for part in parts.iter_mut().filter(|part| is_image_part(part)) {
+            *part = json!({"type": "text", "text": IMAGE_PLACEHOLDER});
+        }
+    }
+    message
+}
+
+/// The current user message: its text, and its inline images as `SelectedImage`s
+/// (`uuid` = 2, `mime_type` = 7, `data` = 8). An image Dial holds only by URL stays a placeholder.
+fn user_turn(content: &Value) -> Result<(String, Vec<Enc>)> {
+    let Value::Array(parts) = content else {
+        return Ok((text_of(content)?, Vec::new()));
+    };
+    let mut text = String::new();
+    let mut images = Vec::new();
+    for part in parts {
+        let inline = is_image_part(part)
+            .then(|| {
+                part["image_url"]["url"]
+                    .as_str()
+                    .or_else(|| part["image_url"].as_str())
+                    .and_then(super::media::base64_data_url)
+            })
+            .flatten();
+        if let Some((mime, data)) = inline {
+            let bytes = STANDARD
+                .decode(data)
+                .context("Cursor image attachment is not valid base64")?;
+            let mut image = Enc(Vec::new());
+            image.string(2, &uuid_v4());
+            image.string(7, mime);
+            image.bytes(8, &bytes);
+            images.push(image);
+            continue;
+        }
+        let piece = text_of(&Value::Array(vec![part.clone()]))?;
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&piece);
+    }
+    Ok((text, images))
 }
 
 /// Builds the `AgentClientMessage` that starts the turn.
@@ -475,14 +727,21 @@ fn run_request(req: &Chat, model: &str, conversation_id: &str) -> Result<Vec<u8>
         .context("Cursor message has no role")?;
     let (action, root_messages) = match role {
         "user" => {
-            let text = text_of(&last["content"])?;
+            let (text, images) = user_turn(&last["content"])?;
             ensure!(
-                !text.trim().is_empty(),
+                !text.trim().is_empty() || !images.is_empty(),
                 "Cursor needs a non-empty user message"
             );
             let mut user = Enc(Vec::new());
             user.string(1, &text);
             user.string(2, &uuid_v4());
+            if !images.is_empty() {
+                let mut context = Enc(Vec::new());
+                for image in &images {
+                    context.message(1, image);
+                }
+                user.message(3, &context);
+            }
             let mut user_action = Enc(Vec::new());
             user_action.message(1, &user);
             let mut action = Enc(Vec::new());
@@ -500,7 +759,7 @@ fn run_request(req: &Chat, model: &str, conversation_id: &str) -> Result<Vec<u8>
     };
     let mut conversation = Enc(Vec::new());
     for message in root_messages {
-        conversation.bytes(1, &serde_json::to_vec(message)?);
+        conversation.bytes(1, &serde_json::to_vec(&root_message(message))?);
     }
     let mut details = Enc(Vec::new());
     details.string(1, model);

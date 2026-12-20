@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import CommandLens from './CommandLens.vue';
 import { computed } from "vue";
 import type { ToolEntry } from "../types";
-import { toggle, ui } from "../ui";
+import { ui } from "../ui";
 import { snapshot } from "../bridge";
-import { addToPrompt, showDiff, showFile } from "../workspace";
+import { addToPrompt, showFile } from "../workspace";
 import { relativeTo } from "../paths";
 import { compactCommand, namesFile, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
 import Icon from "./Icon.vue";
@@ -12,14 +13,17 @@ import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; openKey: string; standalone?: boolean; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
+const props = defineProps<{ tool: ToolEntry; turn?: number | null; openKey: string; standalone?: boolean; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
-const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
+// A progress message isn't the outcome of a call lost during replay.
+const outcome = computed(() => props.tool.state === 'unknown'
+  ? { label: 'Outcome unknown', tone: 'neutral' }
+  : rowOutcome(props.tool, !!props.rerun));
 const target = computed(() => toolTarget(props.tool));
 // Keep the same disclosure for a single call: opening it goes straight to the evidence.
 const compact = computed(() => props.standalone && !open.value && compactCommand(props.tool));
-const openDiff = showDiff;
+const emit = defineEmits<{ inspect: [path: string]; toggle: [event: MouseEvent] }>();
 function askAboutFailure() {
   const t = props.tool;
   const detail = t.output?.text || t.progress || t.facts.join("\n");
@@ -40,22 +44,22 @@ const file = computed(() => {
 const result = computed(() => {
   const t = props.tool;
   if (interrupted.value) return 'Interrupted';
-  if (t.state === "failed") return null;
+  if (t.state === 'failed' || t.state === 'unknown') return null;
   if (t.progress && !structuredSummary(t.progress)) return t.progress;
   if (t.changedPaths.length === 1) return t.changedPaths[0] === t.target ? null : `Updated ${t.changedPaths[0]}`;
   if (t.changedPaths.length > 1) return `Updated ${t.changedPaths.length} files`;
-  if (t.state === "unknown") return "Outcome unknown";
   return null;
 });
 </script>
 
 <template>
   <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact }]" :data-tool="tool.key">
-    <button class="head" :aria-expanded="open" @click="toggle(openKey)">
-      <span class="status" :title="interrupted ? 'Interrupted' : outcome?.label ?? tool.state">
+    <button class="head" :aria-expanded="open" @click="emit('toggle', $event)">
+      <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="interrupted ? 'Interrupted' : tool.state"
+        :title="interrupted ? 'Interrupted' : outcome?.label ?? tool.state">
         <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
         <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
-        <Icon v-else-if="compact" name="check" :size="12" />
+        <Icon v-else-if="(tool.state === 'succeeded' && tool.outcome === 'commandSucceeded') || compact" name="check" :size="12" />
         <span v-else class="dot" />
       </span>
       <span v-if="compact" class="label" :title="target">{{ tool.activity === 'verify' ? 'Ran a check' : 'Ran a command' }}</span>
@@ -76,7 +80,8 @@ const result = computed(() => {
     <div v-if="open" class="details">
       <div v-if="occurrence?.field === 'target'" class="search-block"><small>target</small><pre><FindText :text="tool.target" :match="occurrence" /></pre></div>
       <CodeBlock v-else-if="tool.target !== tool.input?.text && (structuredSummary(tool.target) || compactCommand(tool))" caption="target" :text="tool.target" :lang="structuredSummary(tool.target) ? 'json' : ''" :max-height="200" />
-      <CodeBlock v-if="tool.progress && structuredSummary(tool.progress)" caption="progress" :text="tool.progress" lang="json" :max-height="200" />
+      <CodeBlock v-if="tool.progress && (structuredSummary(tool.progress) || tool.state === 'unknown')" caption="progress"
+        :text="tool.progress" :lang="structuredSummary(tool.progress) ? 'json' : ''" :max-height="200" />
       <div v-if="tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
       <CodeBlock
         v-else-if="tool.input"
@@ -86,17 +91,18 @@ const result = computed(() => {
         :max-height="200"
       />
       <div v-if="tool.output && occurrence?.field === 'output'" class="search-block"><small>{{ tool.output.caption }}</small><pre><FindText :text="tool.output.text" :match="occurrence" /></pre></div>
-      <CodeBlock
-        v-else-if="tool.output"
-        :caption="tool.output.caption"
-        :text="tool.output.text"
-        :lang="tool.output.caption === 'diff' ? 'diff' : ''"
-        :max-height="280"
-      />
+      <CommandLens v-else-if="tool.output" :key="openKey" :tool="tool">
+        <CodeBlock
+          :caption="tool.output.caption"
+          :text="tool.output.text"
+          :lang="tool.output.caption === 'diff' ? 'diff' : ''"
+          :max-height="280"
+        />
+      </CommandLens>
       <div v-if="tool.state === 'failed' || file || tool.changedPaths.length" class="tool-actions">
         <button v-if="tool.state === 'failed'" class="btn btn-secondary" @click="askAboutFailure">Ask about failure</button>
         <button v-if="file" class="btn btn-secondary" :title="`Open ${file} in the Files panel`" @click="showFile(file)"><Icon name="file" :size="13" /> Open file</button>
-        <button v-for="path in tool.changedPaths" :key="path" class="btn btn-secondary mono" :title="`Show diff: ${path}`" @click="openDiff(path)"><Icon name="diff" :size="13" /> <span class="truncate">{{ path }}</span></button>
+        <button v-for="path in tool.changedPaths" :key="path" class="btn btn-secondary mono" :title="turn != null ? `Review turn changes: ${path}` : `Show diff: ${path}`" @click="emit('inspect', path)"><Icon name="diff" :size="13" /> <span class="truncate">{{ path }}</span></button>
       </div>
       <div v-if="tool.facts.length" class="facts" :class="{ failed: tool.state === 'failed' }">{{ tool.facts.join(" · ") }}</div>
     </div>
@@ -168,7 +174,8 @@ const result = computed(() => {
   font-weight: 560;
 }
 .target {
-  flex: 0 1 auto;
+  /* Give the target only the space left after the label and status. */
+  flex: 1 1 0;
   min-width: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -243,6 +250,7 @@ const result = computed(() => {
   margin: var(--space-sm) 0 var(--space-xs) var(--space-lg);
 }
 .facts {
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   color: var(--text-faint);
 }

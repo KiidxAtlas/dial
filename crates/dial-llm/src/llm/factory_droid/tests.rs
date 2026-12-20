@@ -40,3 +40,54 @@ fn request_ids_are_v4_uuids() {
     assert_eq!(id.len(), 36);
     assert_eq!(&id[14..15], "4");
 }
+#[test]
+fn proxy_requests_send_the_oauth_token_as_a_bearer_credential() {
+    use crate::llm::fake;
+    let server = fake::serve(vec![fake::json(
+        200,
+        &json!({"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}),
+    )]);
+    let reply = exchange(
+        &Route {
+            cwd: None,
+            protocol: ApiProtocol::FactoryDroid,
+            base_url: &server.url,
+            model: "kimi-k3",
+            auth: Some("factory-token"),
+            account_id: None,
+            headers: &[],
+            project_id: None,
+            allow_insecure: true,
+            session_id: Some("session-1"),
+            request_id: Some("request-1"),
+        },
+        &Chat {
+            messages: vec![json!({"role": "user", "content": "hi"})],
+            tools: vec![],
+            temperature: 0.0,
+            max_tokens: 16,
+            seed: None,
+        },
+        5,
+        &mut None,
+        Arc::new(AtomicBool::new(false)),
+        None,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert_eq!(reply.text, "ok");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        fake::request_line(&requests[0]),
+        "POST /api/llm/o/v1/chat/completions HTTP/1.1"
+    );
+    assert_eq!(
+        fake::header(&requests[0], "Authorization").as_deref(),
+        Some("Bearer factory-token")
+    );
+    assert_eq!(
+        fake::header(&requests[0], "x-api-provider").as_deref(),
+        Some("fireworks")
+    );
+}

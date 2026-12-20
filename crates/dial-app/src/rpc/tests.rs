@@ -1033,6 +1033,7 @@ fn list_extensions_reports_configured_and_curated_rows() {
     let listed = extensions::list(&layout, &config, false);
     let mcp = listed["mcp"].as_array().unwrap();
     let mine = mcp.iter().find(|row| row["id"] == "mine").unwrap();
+    assert_eq!(mine["deny_selector"], "mcp__mine__*");
     assert_eq!(
         (mine["origin"].as_str(), mine["state"].as_str()),
         (Some("installed"), Some("disabled"))

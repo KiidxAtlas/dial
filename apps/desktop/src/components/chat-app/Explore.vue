@@ -57,8 +57,10 @@ function togglePlay() {
   playing.value = true;
 }
 
-watch([playing, playIndex], ([running, index], _, cleanup) => {
-  if (!running || !sequence.value) return;
+const root = ref<HTMLElement | null>(null);
+const onScreen = useOnScreen(root, '0px');
+watch([playing, playIndex, onScreen], ([running, index, visible], _, cleanup) => {
+  if (!running || !visible || !sequence.value) return;
   if (lastStep.value) { playing.value = false; return; }
   const timer = setTimeout(() => go(index + 1), 2400);
   cleanup(() => clearTimeout(timer));
@@ -66,8 +68,6 @@ watch([playing, playIndex], ([running, index], _, cleanup) => {
 
 // A walkthrough plays once by itself when it comes on screen, pauses while scrolled away, and
 // leaves everything to the reader from their first click. Reduced motion keeps it still.
-const root = ref<HTMLElement | null>(null);
-const onScreen = useOnScreen(root);
 let touched = false;
 let autoPlaying = false;
 watch([onScreen, rendered, sequence, motionReduced], ([on, ready, steps, reduced]) => {
@@ -113,7 +113,13 @@ function step(by: number) {
 
 <template>
   <div ref="root" class="explore" :class="{ walkthrough: sequence }">
-    <p v-if="failed" class="failed">Diagram preview unavailable.</p>
+    <div v-if="failed" class="fallback">
+      <p class="hint" role="status">Diagram preview unavailable. Choose a part to read its explanation.</p>
+      <div class="parts">
+        <button v-for="(part, id) in app.nodes" :key="id" type="button" :aria-pressed="selected === id"
+          @click="select(id)">{{ part.title ?? id }}</button>
+      </div>
+    </div>
     <div v-else class="canvas">
       <div ref="scroller" class="scroller scroll-x">
         <div ref="stage" class="stage">
@@ -132,7 +138,7 @@ function step(by: number) {
         </div>
       </div>
     </div>
-    <div class="detail" aria-live="polite">
+    <div v-if="!failed || node || app.intro" class="detail" aria-live="polite">
       <Transition name="swap" mode="out-in">
         <div v-if="node" :key="selected!" class="entry">
           <h4><span class="dot" aria-hidden="true">◉</span> {{ node.title ?? label }}</h4>
@@ -198,7 +204,10 @@ h4 { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(-
 .text { color: var(--text-muted); }
 .hint { margin: 0; font-size: var(--text-sm); line-height: 1.4; color: var(--text-faint); }
 .intro .text + .hint { margin-top: var(--space-sm); }
-.failed { margin: var(--space-sm) var(--space-lg); color: var(--text-faint); font-size: var(--text-sm); }
+.fallback { padding: var(--space-sm) var(--space-lg) var(--space-md); }
+.parts { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-sm); }
+.parts button { padding: var(--space-xs) var(--space-sm); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.parts button:is(:hover, [aria-pressed="true"]) { background: var(--hover); color: var(--accent); }
 .ask { margin-top: var(--space-sm-md); padding: var(--space-xs) var(--space-sm-md); border-radius: 999px; font-size: var(--text-sm); color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .ask span { color: var(--accent); }
 .ask:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }

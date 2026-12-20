@@ -240,6 +240,26 @@ class _Dial:
             raise TypeError("check source must be a whole-file dial.read receipt")
         return __dial_check__(name, passed, {"path": source["path"], "sha256": source["sha256"]})
 
+    def cases(self, name, predicate, yes, no, source=...):
+        """Run positive and negative examples as one check, without logging inputs."""
+        if not callable(predicate) or not all(isinstance(xs, (list, tuple)) and xs for xs in (yes, no)):
+            raise TypeError('cases needs a predicate and nonempty yes and no sequences')
+        total = len(yes) + len(no)
+        failures = []
+        count = 0
+        for label, examples, expected in (('yes', tuple(yes), True), ('no', tuple(no), False)):
+            for index, example in enumerate(examples):
+                result = predicate(example)
+                if result is not expected:
+                    count += 1
+                    if len(failures) < 5:
+                        suffix = '' if type(result) is bool else ' not bool'
+                        failures.append(f'{label}[{index}]{suffix}')
+        if count:
+            name = f'{count} failed: {", ".join(failures)}'
+        self.check(name, count == 0, source)
+        return total
+
     def contrast(self, name, path, accepts, near_miss):
         if not isinstance(near_miss, str) or not callable(accepts):
             raise TypeError('contrast needs a predicate and near-miss text')

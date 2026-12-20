@@ -332,7 +332,7 @@ fn plan(
 
 fn edit(ctx: &ToolContext, args: &Value) -> Result<String, String> {
     let ws = ctx.workspace;
-    let refuse_syntax_errors = super::editing::syntax_gate(ws, args)?;
+    let refuse_syntax_errors = super::editing::syntax_gate(ws, args)?.blocks();
     if let Some(token) = opt_str(args, "apply_token")? {
         return apply_staged(ctx, args, token, refuse_syntax_errors);
     }

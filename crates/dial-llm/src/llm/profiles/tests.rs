@@ -44,6 +44,7 @@ fn tool_dialect_requires_a_private_chat_route_and_compatible_profile() {
         "osaurus",
         "koboldcpp",
         "xinference",
+        "muse-inference",
     ] {
         p.provider = provider.into();
         p.validate()
@@ -652,5 +653,132 @@ fn mlx_vlm_explicit_reasoning_and_native_body_controls_beat_template_options_and
             expected_effort.map(|v| json!(v)).as_ref()
         );
         assert_eq!(body["chat_template_kwargs"], json!({"other": 1}));
+    }
+}
+
+#[test]
+fn every_chat_thinking_format_encodes_its_documented_on_and_off_fields() {
+    use serde_json::{Value, json};
+    // Exhaustive, so a new format cannot ship without its wire shape here.
+    fn expected(format: ThinkingFormat) -> (Value, Value) {
+        match format {
+            ThinkingFormat::Openai => (
+                json!({"reasoning_effort": "high"}),
+                json!({"reasoning_effort": "none"}),
+            ),
+            ThinkingFormat::Openrouter => (
+                json!({"reasoning": {"effort": "high"}}),
+                json!({"reasoning": {"enabled": false}}),
+            ),
+            ThinkingFormat::Zai => (
+                json!({"thinking": {"type": "enabled"}}),
+                json!({"thinking": {"type": "disabled"}}),
+            ),
+            ThinkingFormat::ZaiEffort => (
+                json!({"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
+                json!({"thinking": {"type": "disabled"}}),
+            ),
+            ThinkingFormat::Qwen => (
+                json!({"enable_thinking": true}),
+                json!({"enable_thinking": false}),
+            ),
+            ThinkingFormat::QwenEffort => (
+                json!({"enable_thinking": true, "reasoning_effort": "high"}),
+                json!({"enable_thinking": false}),
+            ),
+            ThinkingFormat::QwenChatTemplate => (
+                json!({"chat_template_kwargs": {"enable_thinking": true}}),
+                json!({"chat_template_kwargs": {"enable_thinking": false}}),
+            ),
+            ThinkingFormat::Venice => (
+                json!({"reasoning_effort": "high"}),
+                json!({"venice_parameters": {"disable_thinking": true}}),
+            ),
+            ThinkingFormat::Cline => (
+                json!({"reasoning_effort": "high"}),
+                json!({"reasoning": {"enabled": false}}),
+            ),
+        }
+    }
+    for format in [
+        ThinkingFormat::Openai,
+        ThinkingFormat::Openrouter,
+        ThinkingFormat::Zai,
+        ThinkingFormat::ZaiEffort,
+        ThinkingFormat::Qwen,
+        ThinkingFormat::QwenEffort,
+        ThinkingFormat::QwenChatTemplate,
+        ThinkingFormat::Venice,
+        ThinkingFormat::Cline,
+    ] {
+        let (on, off) = expected(format);
+        for (effort, wire, want) in [
+            (ReasoningEffort::High, "high", on),
+            (ReasoningEffort::None, "none", off),
+        ] {
+            let mut body = serde_json::Map::new();
+            format.encode(&mut body, effort, wire);
+            assert_eq!(Value::Object(body), want, "{format:?} {effort:?}");
+        }
+        assert_eq!(
+            format.disables_natively(),
+            format != ThinkingFormat::Openai,
+            "{format:?}"
+        );
+    }
+    // Nested extension objects keep the fields another control already wrote.
+    for (format, key) in [
+        (ThinkingFormat::QwenChatTemplate, "chat_template_kwargs"),
+        (ThinkingFormat::Venice, "venice_parameters"),
+    ] {
+        let mut body = json!({ key: {"kept": 1} });
+        format.encode(body.as_object_mut().unwrap(), ReasoningEffort::None, "none");
+        assert_eq!(body[key]["kept"], 1, "{format:?}");
+    }
+}
+
+#[test]
+fn thinking_off_needs_a_none_effort_only_on_hosts_without_an_off_switch() {
+    // (provider, model, validates without `none` in the efforts, expected wire)
+    for (provider, model, valid, wire) in [
+        ("openai", "m", false, None),
+        (
+            "openrouter",
+            "m",
+            true,
+            Some(serde_json::json!({"reasoning": {"enabled": false}})),
+        ),
+        (
+            "venice",
+            "m",
+            true,
+            Some(serde_json::json!({"venice_parameters": {"disable_thinking": true}})),
+        ),
+        (
+            "nvidia",
+            "qwen/qwen3-235b-a22b",
+            true,
+            Some(serde_json::json!({"chat_template_kwargs": {"enable_thinking": false}})),
+        ),
+        // Only NVIDIA's recorded Qwen models use the template switch.
+        ("nvidia", "meta/llama-x", false, None),
+    ] {
+        let profile = ModelProfile {
+            provider: provider.into(),
+            model: model.into(),
+            capabilities: ModelCapabilities {
+                reasoning: ReasoningApi::OpenaiEffort,
+                reasoning_efforts: vec![ReasoningEffort::High],
+                ..Default::default()
+            },
+            thinking: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(profile.validate().is_ok(), valid, "{provider}/{model}");
+        if let Some(wire) = wire {
+            let mut body = serde_json::json!({});
+            profile.apply_openai(&mut body);
+            assert_eq!(body, wire, "{provider}/{model}");
+        }
     }
 }

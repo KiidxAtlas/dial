@@ -78,14 +78,26 @@ const CLOSE = ')]}';
 /** `source` with flowchart arrows spaced out. Node text in brackets or quotes and `|edge labels|`
  * are left as written; other diagram types are returned unchanged. */
 export function spaceArrows(source: string): string {
-  if (!/^\s*(flowchart|graph)\b/.test(source)) return source;
-  return source.split('\n').map(line => {
+  return prepareDiagram(source).spaced;
+}
+
+function prepareDiagram(source: string) {
+  let minEdges = 0;
+  if (!/^\s*(flowchart|graph)\b/.test(source)) return { spaced: source, minEdges };
+  const spaced = source.split('\n').map(line => {
+    if (/^\s*%%/.test(line)) return line;
     let out = '';
     let free = '';
     let depth = 0;
     let quote = false;
     let pipe = false;
-    const flush = () => { out += free.replace(TEXT_ARROW, '$1 $2$3 $4 $5 ').replace(ARROW, '$1 $2$3 '); free = ''; };
+    const flush = () => {
+      // Count operators outside labels, not nodes: a single arrow can fan out to several targets.
+      const operators = free.replace(TEXT_ARROW, '$1 --> ');
+      minEdges += operators.match(ARROW)?.length ?? 0;
+      out += free.replace(TEXT_ARROW, '$1 $2$3 $4 $5 ').replace(ARROW, '$1 $2$3 ');
+      free = '';
+    };
     for (const ch of line) {
       if (!depth && !quote && !pipe) {
         if (ch !== '"' && ch !== '|' && !OPEN.includes(ch)) { free += ch; continue; }
@@ -107,15 +119,20 @@ export function spaceArrows(source: string): string {
     flush();
     return out;
   }).join('\n');
+  return { spaced, minEdges };
 }
 
 /** Render `source` in both palettes. Throws when Mermaid cannot parse it. */
 export async function renderDiagram(source: string, alt = diagramName(source)): Promise<RenderedDiagram> {
   const { renderMermaidSVG } = await import('beautiful-mermaid');
-  const spaced = spaceArrows(source);
+  const { spaced, minEdges } = prepareDiagram(source);
   const svgs = { light: '', dark: '' };
   const images = await Promise.all((['light', 'dark'] as const).map(async theme => {
     svgs[theme] = renderMermaidSVG(spaced, { ...THEMES[theme], ...LAYOUT, transparent: true });
+    // The renderer can silently stop at an incomplete connection and return a plausible SVG.
+    if (minEdges && (svgs[theme].match(/<polyline class="edge"/g)?.length ?? 0) < minEdges) {
+      throw new Error('Incomplete flowchart preview');
+    }
     const img = new Image();
     img.src = url(svgs[theme]);
     img.alt = alt;

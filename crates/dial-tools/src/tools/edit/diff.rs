@@ -75,7 +75,7 @@ pub(super) fn preview(before: &str, after: &str) -> String {
 }
 
 /// Lines added and removed between two texts, counted the same way as [`preview`].
-pub(super) fn line_counts(before: &str, after: &str) -> (usize, usize) {
+pub fn line_counts(before: &str, after: &str) -> (usize, usize) {
     if before == after {
         return (0, 0);
     }

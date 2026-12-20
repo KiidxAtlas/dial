@@ -49,6 +49,63 @@ fn lexical_behavior_prefers_terms_distinctive_across_the_scope() {
     assert_eq!(found.data["find"]["shown"][0]["path"], "recovery.rs");
 }
 
+#[test]
+fn lexical_behavior_breaks_coverage_ties_with_terms_on_the_same_line() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    for (path, body) in [
+        ("a.rs", "fn run() {\n restore();\n journal();\n}"),
+        ("z.rs", "fn run() {\n restore_journal();\n}"),
+    ] {
+        fs::write(dir.path().join(path), body).unwrap();
+    }
+    for (query, expected) in [
+        ("restore journal", "z.rs"),
+        ("restore \"journal\"", "a.rs"),
+        ("restore", "a.rs"),
+    ] {
+        let found = find_result(&ws, &json!({"query":query, "limit":1, "related":false})).unwrap();
+        assert_eq!(found.data["find"]["shown"][0]["path"], expected, "{query}");
+    }
+}
+
+#[test]
+fn lexical_behavior_uses_aliases_only_to_break_unconstrained_ties() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    for (path, body) in [
+        ("a.rs", "fn inspect_journal() {}"),
+        ("b.rs", "fn persist_settings() {}"),
+        ("z.rs", "fn persist_journal() {}"),
+    ] {
+        fs::write(dir.path().join(path), body).unwrap();
+    }
+    let paths = |args: Value| {
+        find_result(&ws, &args).unwrap().data["find"]["shown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(json!({"query":"save journal"})), ["z.rs", "a.rs"]);
+    for args in [
+        json!({"query":"journal"}),
+        json!({"query":"save \"journal\""}),
+        json!({"query":"save journal", "keywords":["journal"]}),
+        json!({"query":"journal", "mode":"exact"}),
+    ] {
+        assert_eq!(paths(args.clone()), ["a.rs", "z.rs"], "{args}");
+    }
+    // Equally frequent but different direct matches are not interchangeable.
+    fs::write(dir.path().join("c.rs"), "fn save_config() {}").unwrap();
+    fs::write(dir.path().join("d.rs"), "fn save_buffer() {}").unwrap();
+    assert_eq!(
+        paths(json!({"query":"save journal"})),
+        ["a.rs", "c.rs", "d.rs", "z.rs"]
+    );
+    fs::write(dir.path().join("y.rs"), "fn save_journal() {}").unwrap();
+    assert_eq!(paths(json!({"query":"save journal", "limit":1})), ["y.rs"]);
+}
+
 #[derive(Default)]
 struct RetrievalWork {
     declarations: Vec<PathBuf>,

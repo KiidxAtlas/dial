@@ -298,6 +298,9 @@ impl Agent<'_> {
         {
             backend.adopt_resident_server(server);
         }
+        if !same_model {
+            self.reset_local_route_state();
+        }
         self.modes = modes;
         self.backend = Some(backend);
         self.auth_config = auth;
@@ -308,6 +311,10 @@ impl Agent<'_> {
         // The loaded-size cap belonged to the previous server/model; the next probe re-reads it.
         self.context_cap = None;
         self.memory_ceiling = None;
+        if !same_model {
+            self.sync_edit_mode();
+            self.rebuild_system();
+        }
         Ok(())
     }
 

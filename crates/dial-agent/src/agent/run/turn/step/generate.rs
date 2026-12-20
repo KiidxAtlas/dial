@@ -320,6 +320,16 @@ impl Agent<'_> {
                     engine.reusable_reads(|id| full_ids.contains(id))
                 })
                 .with_wire_tools(provider_request.tools.clone())
+                .with_deferred_tools(
+                    (self.direct_deferred_calls()
+                        && !repairing
+                        && provider_request
+                            .tools
+                            .iter()
+                            .any(|schema| crate::llm::tool_offer::mark_of(schema).callable))
+                    .then(|| public_tools::deferred_read_tools(self, &offer))
+                    .flatten(),
+                )
             });
         // With a configured fallback still untried, failures it accepts come back after a brief
         // retry so the turn fails over instead of waiting out every provider retry first.
@@ -406,6 +416,16 @@ impl Agent<'_> {
             })
         } else {
             let wrap_up_thinking = Arc::clone(&self.wrap_up_thinking);
+            let previews = (!self.plan_mode
+                && !self.turn_no_tools
+                && !self.has_scoped_selection()
+                && self.approval() != Approval::Readonly
+                && turn.names.iter().any(|n| n == "edit"))
+            .then(|| crate::agent::ui::chat::edit_preview::Policy {
+                workspace: self.workspace.clone(),
+                approval: self.approval(),
+                rules: self.always.clone(),
+            });
             chat_with_ui_streaming(
                 backend,
                 turn.adapter.as_deref(),
@@ -451,6 +471,7 @@ impl Agent<'_> {
                     },
                 },
                 crate::agent::ChatMonitors {
+                    previews: previews.as_ref(),
                     review: Some(&mut review),
                     rules: Some(&mut rule_monitor),
                     stream: streamed.as_mut().map(|stream| {
@@ -566,6 +587,7 @@ impl Agent<'_> {
                             },
                         },
                         crate::agent::ChatMonitors {
+                            previews: None,
                             rules: None,
                             stream: None,
                             review: None,

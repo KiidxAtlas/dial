@@ -17,6 +17,9 @@ fn only_a_400_naming_the_reasoning_parameter_is_a_rejection() {
         "Unsupported parameter: 'reasoning_effort' is not supported with this model.",
         "Unrecognized request argument supplied: reasoning.effort",
         "Unsupported parameter(s) for this model: reasoning",
+        "Unknown field: enable_thinking",
+        "venice_parameters.disable_thinking is not allowed",
+        "Unsupported parameter: thinking",
     ] {
         assert!(rejects_reasoning(&http(400, message)), "{message}");
     }

@@ -1728,12 +1728,75 @@ fn ctrl_d_exits_only_on_an_empty_idle_draft_and_esc_is_inert_when_idle() {
         ComposerEvent::None,
         "not even on a second press"
     );
-    assert_eq!(press(&mut c, &env, KeyCode::Esc), ComposerEvent::None);
+    assert_eq!(
+        press(&mut c, &env, KeyCode::Esc),
+        ComposerEvent::Interrupt,
+        "with nothing to close, Esc stops a running turn"
+    );
     assert_eq!(ctrl(&mut c, &env, 'c'), ComposerEvent::Interrupt);
     c.set_busy(false);
     c.set_draft("keep");
     assert_ne!(ctrl(&mut c, &env, 'd'), ComposerEvent::Exit);
     assert_ne!(ctrl(&mut c, &env, 'd'), ComposerEvent::Exit);
+}
+
+/// A layer name, how to open it on a busy composer, and how to tell it is still open.
+type EscLayerCase = (&'static str, fn(&Env) -> Composer, fn(&Composer) -> bool);
+
+#[test]
+fn esc_during_a_turn_closes_the_open_layer_before_it_stops() {
+    let env = Env::new();
+    let cases: [EscLayerCase; 4] = [
+        (
+            "command menu",
+            |env| {
+                let mut c = with_commands();
+                c.set_busy(true);
+                typed(&mut c, env, "/mo");
+                c
+            },
+            |c| c.menu_open(),
+        ),
+        (
+            "history search",
+            |env| {
+                let mut c = busy_composer();
+                ctrl(&mut c, env, 'r');
+                c
+            },
+            |c| c.search.is_some(),
+        ),
+        (
+            "busy chooser",
+            |env| open_choice(env, "change the plan"),
+            |c| c.choice_open(),
+        ),
+        (
+            "queue edit",
+            |_| {
+                let mut c = busy_composer();
+                queue_messages(&mut c, &[("first", false)]);
+                assert!(c.edit_queued(0));
+                c
+            },
+            |c| c.editing_queue.is_some(),
+        ),
+    ];
+    for (label, open, is_open) in cases {
+        let mut c = open(&env);
+        assert!(is_open(&c), "{label}: opened");
+        assert_eq!(
+            press(&mut c, &env, KeyCode::Esc),
+            ComposerEvent::None,
+            "{label}: the first Esc only closes the layer"
+        );
+        assert!(!is_open(&c), "{label}: closed");
+        assert_eq!(
+            press(&mut c, &env, KeyCode::Esc),
+            ComposerEvent::Interrupt,
+            "{label}: with nothing left to close, Esc stops the turn"
+        );
+    }
 }
 
 // ---- history ----------------------------------------------------------------------------
@@ -3231,7 +3294,11 @@ fn esc_dismisses_the_menu_until_the_text_changes() {
         "Esc closes the menu without stopping the turn"
     );
     assert!(!c.menu_open());
-    assert_eq!(press(&mut c, &env, KeyCode::Esc), ComposerEvent::None);
+    assert_eq!(
+        press(&mut c, &env, KeyCode::Esc),
+        ComposerEvent::Interrupt,
+        "with the menu closed, Esc stops the turn"
+    );
     assert_eq!(
         ctrl(&mut c, &env, 'c'),
         ComposerEvent::None,
@@ -3577,7 +3644,12 @@ fn escape_closes_the_chooser_and_keeps_the_draft_pastes_and_history_exactly() {
     assert_eq!(c.editor.cursor, cursor);
     assert_eq!(c.history(), history);
     assert!(c.queued_messages().is_empty());
-    assert_eq!(press(&mut c, &env, KeyCode::Esc), ComposerEvent::None);
+    assert_eq!(
+        press(&mut c, &env, KeyCode::Esc),
+        ComposerEvent::Interrupt,
+        "with the chooser closed, Esc stops the turn and leaves the draft"
+    );
+    assert_eq!(c.draft(), draft);
     assert_eq!(
         ctrl(&mut c, &env, 'c'),
         ComposerEvent::None,

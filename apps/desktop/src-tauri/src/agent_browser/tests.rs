@@ -450,6 +450,8 @@ fn desktop_settings_that_govern_the_agent_are_the_users() {
         "browser.allow_install",
         "memory.hindsight.api_key_env",
         "integrations.github_token",
+        "replay.enabled",
+        "replay.audio",
         "replay.microphone",
         // A table that holds a protected key.
         "browser",
@@ -467,7 +469,7 @@ fn desktop_settings_that_govern_the_agent_are_the_users() {
         "browser.auto_localhost",
         "sandboxed",
         "approvals_ui",
-        "replay.audio",
+        "replay.seconds",
     ] {
         assert!(!desktop::protected(key), "{key:?} is open to the agent");
     }

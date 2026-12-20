@@ -232,6 +232,8 @@ fn schedule_cli_accepts_comma_and_repeated_allow_lists() {
                 prompt,
                 every,
                 watch,
+                at: _,
+                days: _,
                 allow,
                 id,
             },
@@ -244,6 +246,44 @@ fn schedule_cli_accepts_comma_and_repeated_allow_lists() {
     assert_eq!(entry.allow, ["read", "edit", "bash"]);
     assert_eq!(entry.approval, "readonly");
     assert_eq!(entry.prompt, "inspect the project");
+}
+
+#[test]
+fn schedule_cli_accepts_clock_times_and_days() {
+    let cli = Cli::try_parse_from([
+        "dial",
+        "schedule",
+        "add",
+        "--at",
+        "8am,18:30",
+        "--days",
+        "weekdays",
+        "brief me",
+    ])
+    .unwrap();
+    let Some(Command::Schedule {
+        action:
+            ScheduleCommand::Add {
+                prompt,
+                every,
+                watch,
+                at,
+                days,
+                allow,
+                id,
+            },
+    }) = cli.command
+    else {
+        panic!("expected schedule add");
+    };
+    let mut entry = dial::schedule::Entry::new(id, prompt, every.as_deref(), watch, allow, false)
+        .unwrap()
+        .with_times(&at, &days)
+        .unwrap();
+    entry.id = "brief".into();
+    entry.validate().unwrap();
+    assert_eq!(entry.at, ["08:00", "18:30"]);
+    assert_eq!(entry.days, ["mon", "tue", "wed", "thu", "fri"]);
 }
 
 #[test]

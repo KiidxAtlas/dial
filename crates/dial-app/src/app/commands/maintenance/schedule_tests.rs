@@ -20,6 +20,16 @@ fn slash_schedule_normalizes_permissions_and_preserves_quoted_prompt() {
             .prompt,
         "--yes is prompt text"
     );
+    let mut morning = parse_schedule_add("--at 8am --at 18:30 --days weekdays brief me").unwrap();
+    morning.id = "brief".into();
+    morning.validate().unwrap();
+    assert_eq!(morning.at, ["08:00", "18:30"]);
+    assert_eq!(morning.days, ["mon", "tue", "wed", "thu", "fri"]);
+    assert_eq!(morning.prompt, "brief me");
+    // Days alone are not a trigger; the store refuses them when saving.
+    let mut days_only = parse_schedule_add("--days weekdays brief me").unwrap();
+    days_only.id = "brief".into();
+    assert!(days_only.validate().is_err());
 }
 
 #[test]
@@ -29,6 +39,7 @@ fn slash_schedule_rejects_incomplete_or_invalid_arguments() {
         "--every nope review",
         "--allow edit, review",
         "\"unterminated",
+        "--at 8:61 review",
     ] {
         assert!(parse_schedule_add(bad).is_err(), "{bad}");
     }

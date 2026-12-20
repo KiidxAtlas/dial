@@ -23,6 +23,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -220,16 +221,21 @@ def block_text(content):
     return "".join(part.get("text", "") for part in content or [] if isinstance(part, dict))
 
 
+DIAL_NOTICE_RE = re.compile(r"^\s*(?:<dial-notice\b[^>]*>.*?</dial-notice>\s*)+$", re.DOTALL)
+
+
 def is_prompt(message):
     """A user message that carries prompt text rather than tool results starts a new turn."""
     if message.get("role") != "user":
         return False
     content = message.get("content")
     if isinstance(content, str):
-        return True
+        return not DIAL_NOTICE_RE.match(content)
     blocks = content or []
-    return (all(block.get("type") != "tool_result" for block in blocks)
-            and any(block.get("type") == "text" for block in blocks))
+    if any(block.get("type") == "tool_result" for block in blocks):
+        return False
+    texts = [block.get("text", "") for block in blocks if block.get("type") == "text"]
+    return bool(texts) and not DIAL_NOTICE_RE.match("".join(texts))
 
 
 def tool_results(messages):

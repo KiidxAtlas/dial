@@ -31,6 +31,14 @@ pub(crate) fn uses_mlx_vlm(model: &Path) -> bool {
 /// Read local capabilities without importing Python or loading model weights. GGUF models are read
 /// from their header (chat template) and a sibling `mmproj` projector, which `llama-server` loads.
 pub fn local_model_metadata(model: &Path) -> ModelMetadata {
+    if crate::llm::local_format::is_muse_model(model) {
+        return ModelMetadata {
+            kind: ModelKind::Chat,
+            format: Some(LocalFormat::Muse),
+            vision: Some(false),
+            ..Default::default()
+        };
+    }
     if is_image_checkpoint(model) {
         return ModelMetadata {
             kind: ModelKind::Image,
@@ -428,6 +436,22 @@ fn scan_hf_cache(
         if !keep(&label) {
             continue;
         }
+        if label == crate::llm::local_format::MUSE_REPO && !incomplete_images_only {
+            for file in crate::llm::local_format::muse_models(cache) {
+                let variant = file.parent().and_then(Path::file_name).unwrap_or_default();
+                models.push(ModelEntry {
+                    selection: ModelSelection {
+                        model: file.to_string_lossy().into_owned(),
+                        ..Default::default()
+                    },
+                    label: format!("{label} · {}", variant.to_string_lossy()),
+                    source: "Hugging Face cache · Muse Inference".into(),
+                    available: true,
+                    metadata: local_model_metadata(&file),
+                });
+            }
+            continue;
+        }
         let root = repo.path();
         let main = fs::File::open(root.join("refs/main"))
             .ok()
@@ -598,6 +622,7 @@ fn exl3_listing(origin: &str) -> (String, bool) {
 /// Filesystem-only availability check for a resolved route; never interpret the path as a repo id.
 pub(crate) fn local_weights_present(path: &Path) -> bool {
     (path.is_dir() && snapshot(path).is_some())
+        || crate::llm::local_format::is_muse_model(path)
         || crate::llm::local_format::gguf_file(path).is_some()
 }
 
@@ -611,6 +636,9 @@ pub(super) fn resolve_local_model_in(
     studio: Option<&Path>,
 ) -> Result<String> {
     let path = Path::new(model);
+    if crate::llm::local_format::is_muse_model(path) {
+        return Ok(std::path::absolute(path)?.to_string_lossy().into_owned());
+    }
     if path.is_file()
         && let Some(file) = crate::llm::local_format::gguf_file(path)
     {

@@ -571,12 +571,6 @@ impl<'a> ChildTurn<'a> {
                 .map_or(env.config, |route| &route.config),
             !job.spec.mutates || env.plan_mode,
         );
-        if !summary_step && engine.research_exhausted(research_capped) {
-            return Ok(ControlFlow::Break(Tick::Finished(Outcome::incomplete(
-                self.steps,
-                crate::agent::behavior::research::LIMIT_REASON,
-            ))));
-        }
         // Queued owner settings apply here, at a request boundary, to this worker's backend only.
         if let Some(settings) = approver.take_worker_settings() {
             let previous = self.active_settings.as_ref().map(|(settings, _)| settings);
@@ -1103,6 +1097,7 @@ impl<'a> ChildTurn<'a> {
                 },
             },
             crate::agent::ChatMonitors {
+                previews: None,
                 rules: Some(&mut rule_monitor),
                 stream: authorized.as_mut().map(|stream| {
                     stream as &mut dyn crate::agent::run::streaming_dispatch::ToolStream
@@ -2747,6 +2742,12 @@ impl<'a> ChildTurn<'a> {
                     self.steps,
                     format!("{error:#}"),
                 )),
+            ));
+        }
+        if let Some(note) = engine.take_convergence_notice() {
+            self.messages.push(crate::agent::run::guidance::note(
+                crate::agent::run::guidance::Priority::Loop,
+                note,
             ));
         }
         let pending_memory = children.memory_pending.borrow_mut().take();

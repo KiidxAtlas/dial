@@ -10,6 +10,8 @@ export interface RoleModel {
   account_id?: string | null;
   route_id?: string;
   image_api?: unknown;
+  image_selectable?: boolean;
+  role_selectable?: Partial<Record<keyof RoleReadiness, boolean>>;
   image_capability?: "capable" | "candidate" | "incapable";
   image_capability_source?: "verified" | "metadata" | "documented" | "candidate";
   image_checked_at?: number;
@@ -49,12 +51,11 @@ export function matchesImageRoute(row: RoleModel, route?: ImageRoute): boolean {
     : row.current === true;
 }
 
-/** Display label for an image model option, annotating verified vs unverified candidates. */
+/** Legacy listings may have positive verification evidence. */
 export function imageModelLabel(row: RoleModel, fallback?: string): string {
   const base = displayModelName(row.label || fallback || row.model_id);
   if (row.role_readiness !== undefined) return base;
   if (row.image_capability_source === "verified") return `${base} · verified`;
-  if (row.image_capability === "candidate") return `${base} · unverified`;
   return base;
 }
 

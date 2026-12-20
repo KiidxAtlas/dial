@@ -98,6 +98,7 @@ impl TurnState<'_> {
             notices,
             // Turn-wide: steering or a resumed round cannot reopen the reminder budget.
             exploration_reminders: _,
+            mode_ack_retried: _,
             review_stalled_round,
             review_restarts: _,
             review_restart_evidence,
@@ -109,6 +110,8 @@ impl TurnState<'_> {
             stall,
             edit_churn,
             completion_candidate,
+            artifact_decision_due,
+            deferred_receipt,
             capability_search,
             enrichment_epoch,
         } = self;
@@ -126,6 +129,8 @@ impl TurnState<'_> {
             // The rejected or replaced answer's completion attempt and recovery rounds end. A
             // resumed round keeps the advice already delivered and the coach's repair history.
             *completion_candidate = None;
+            *artifact_decision_due = false;
+            *deferred_receipt = None;
             *capability_search = Default::default();
             *pending = None;
             // Shell command identities remain valid until the context or workspace changes.

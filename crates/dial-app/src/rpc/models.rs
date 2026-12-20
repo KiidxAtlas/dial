@@ -108,6 +108,36 @@ fn is_account_scoped_provider(provider: &str) -> bool {
     provider == "chatgpt"
 }
 
+/// Desktop used to save only the model id. Repair that preference in memory, never
+/// promoting a missing local path or an ambiguous name to a remote route.
+pub(super) fn desktop_default(
+    layout: &crate::config::paths::Layout,
+    mut config: Config,
+    overlay: &toml::Table,
+    scan: Option<&ModelScan>,
+) -> Config {
+    let named = !config.model.trim().is_empty();
+    if std::env::var("DIAL_COMPANION_SESSION").as_deref() != Ok("chat")
+        || overlay.contains_key("model")
+        || config.model_profile.is_some()
+        || (named && (config.provider.is_some() || config.endpoint.is_some()))
+    {
+        return config;
+    }
+    if named
+        && (config.model.contains(['/', '\\'])
+            || config.model.to_ascii_lowercase().ends_with(".gguf")
+            || catalog::resolve_local_model(&config.model).is_ok())
+    {
+        return config;
+    }
+    if let Some(next) = inventory::chat_default(layout, &config, scan) {
+        return next;
+    }
+    config.model.clear();
+    config
+}
+
 /// Every model `set_model` accepts offline, sorted by `provider/model`. `current` is the model in
 /// force (the session's `set_model` choice when there is one; it is listed even when the launched
 /// configuration does not name it). `provider` narrows the listing to one provider and also lists
@@ -245,7 +275,15 @@ fn chat_rows(
             non_chat.insert(key(&entry.selection));
             continue;
         }
-        if !entry.available && (discovered.is_some() || source == "local") {
+        // A failed refresh can return the last listing as unavailable. Keep an
+        // explicit chat choice on that route, never a stale account or checkpoint.
+        if !entry.available
+            && (source == "local"
+                || (discovered.is_some()
+                    && (entry.selection.base_url.is_none()
+                        || is_account_scoped_provider(&entry.selection.provider)
+                        || !saved_route_allowed(config, &entry.selection))))
+        {
             continue;
         }
         add(
@@ -678,8 +716,7 @@ pub(super) fn set_role_model_for_scan(
     use crate::config::settings_store::Scope;
     let key = format!("model_roles.{}", choice.role);
     // Replace an existing project role (including an inherited-role marker) at its source.
-    let scope = if (matches!(purpose, Some(Purpose::Embedding | Purpose::Decision))
-        || matches!(choice.role.as_str(), "companion" | "task"))
+    let scope = if (purpose.is_some() || companion_chat)
         && crate::config::settings_store::load_layer(layout, Scope::Project)?
             .get("model_roles")
             .and_then(|roles| roles.get(&choice.role))
@@ -1163,10 +1200,10 @@ pub(super) fn current(config: &Config) -> Value {
         None => (None, None),
     };
     json!({
-        "provider": selection.provider,
+        "provider": if selection.model.is_empty() { "" } else { &selection.provider },
         "model_id": selection.model,
-        "local": config.local_main_model(),
-        "managed_local": config.runs_dial_mlx(),
+        "local": !selection.model.is_empty() && config.local_main_model(),
+        "managed_local": !selection.model.is_empty() && config.runs_dial_mlx(),
         "thinking": {
             "level": level.map(|effort| effort.as_str()),
             "default_level": default_level.map(|effort| effort.as_str()),

@@ -22,6 +22,30 @@ test('conversation blur is bounded without replacing the saved wallpaper or dim 
   }
 });
 
+test('economy suspends background motion and autoplay without overriding reduced motion', async t => {
+  const query = new EventTarget();
+  query.matches = false;
+  const original = globalThis.matchMedia;
+  globalThis.matchMedia = () => query;
+  t.after(() => { if (original) globalThis.matchMedia = original; else delete globalThis.matchMedia; });
+  const server = await previewServer(t);
+  const { appearance } = await server.ssrLoadModule('/src/appearance.ts');
+  const { motionReduced } = await server.ssrLoadModule('/src/autoplay.ts');
+  const { motionAllowed, background } = await server.ssrLoadModule('/src/backgrounds.ts');
+  background.motion = true;
+  assert.equal(motionAllowed(), true);
+  appearance.economy = true;
+  assert.equal(motionReduced.value, true);
+  assert.equal(motionAllowed(), false);
+  query.matches = true;
+  query.dispatchEvent(new Event('change'));
+  appearance.economy = false;
+  assert.equal(motionAllowed(), false);
+  query.matches = false;
+  query.dispatchEvent(new Event('change'));
+  assert.equal(motionAllowed(), true);
+});
+
 // The terminal and board consoles read CSS colors when the effective theme changes.
 test('a system theme change notifies consumers after the root theme changes', async t => {
   const changed = new EventTarget();
@@ -47,7 +71,7 @@ test('a system theme change notifies consumers after the root theme changes', as
   assert.equal(root.dataset.theme, 'light');
   assert.equal(appearance.cards, false);
   assert.equal(storage.has('dial.appearance'), false);
-  assert.deepEqual(JSON.parse(storage.get('dial.appearance.v1')), { theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: 15, cards: false, diagrams: true, companionCafe: 'off' });
+  assert.deepEqual(JSON.parse(storage.get('dial.appearance.v1')), { theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: 15, cards: false, diagrams: true, companionCafe: 'off', economy: false, performanceProfile: 'balanced' });
   assert.equal(root.style['--transcript-size'], '15px');
   appearance.transcriptSize = 19;
   await nextTick();

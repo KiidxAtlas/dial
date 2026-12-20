@@ -1,9 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddress, checkPeerReceipt, checkWorkerReceipt, messageTooLong, resolveRecipient, workerStatus } from './activityWatch.ts';
+import { canAddress, checkPeerReceipt, checkWorkerReceipt, messageTooLong, resolveRecipient, workerRoster, workerStatus } from './activityWatch.ts';
 
 const worker = { id: 'task-2', watchToken: 'original-engine', name: 'Review', status: 'running', started_ms: 10 };
 const session = 'a'.repeat(32), peer = { id: 'b'.repeat(32), summary: 'Review' };
+
+test('worker filters follow reported health and dependencies without treating queued or settled work as live', () => {
+  const rows = [worker,
+    { ...worker, id: 'task-3', health: 'stalled' },
+    { ...worker, id: 'task-4', health: 'slow' },
+    { ...worker, id: 'task-5', health: 'stalled', waiting_for_outputs: true },
+    { ...worker, id: 'task-6', health: 'slow', status: 'done', result: 'Updated docs' },
+    { ...worker, id: 'task-7', status: 'done', collaboration: { stale: ['task-2/plan'] } },
+    { ...worker, id: 'task-8', status: 'failed' },
+  ];
+  const attention = workerRoster(rows, 'Attention', '');
+  assert.deepEqual(attention.counts, { All: 7, Running: 1, Attention: 4, Queued: 1, Finished: 1 });
+  assert.deepEqual(attention.rows.map(r => r.label), ['stalled', 'slow', 'stale', 'failed']);
+  assert.equal(workerRoster(rows, 'Finished', ' DOCS ').rows[0].row.id, 'task-6');
+  assert.equal(workerRoster(rows, 'All', 'task-2/plan').rows[0].row.id, 'task-7');
+  assert.equal(workerRoster(rows, 'Running', 'docs').rows.length, 0);
+});
+
+test('worker rows prioritize the assignment over phase without repeating it for unnamed workers', () => {
+  const task = 'Check keyboard navigation';
+  for (const [name, title, subtitle] of [['Review', 'Review', task], ['', task, 'editing'], [task, task, 'editing']]) {
+    const roster = workerRoster([{ ...worker, name, task, phase: 'editing' }], 'All', worker.id);
+    assert.equal(roster.rows[0].title, title);
+    assert.equal(roster.rows[0].subtitle, subtitle);
+  }
+});
 
 test('refresh follows an exact recipient rather than the row position or display name', () => {
   const selected = { kind: 'worker', row: worker };

@@ -14,6 +14,7 @@ mod llama_server;
 mod local_requests;
 mod local_runtime;
 mod prompt_caching;
+mod reasoning_silence;
 mod request_profiles;
 mod tool_exposure;
 mod transport_retry;

@@ -776,9 +776,14 @@ pub(in crate::rpc) struct Utterance {
 pub(in crate::rpc) struct Mic {
     listener: crate::voice::live::Listener,
     id: u64,
+    held: Option<String>,
 }
 
 impl Mic {
+    pub(in crate::rpc) fn send_held(&self, token: &str) -> bool {
+        self.held.as_deref() == Some(token) && self.listener.send_held(token.to_owned())
+    }
+
     pub(in crate::rpc) fn cancel_and_wait(self) -> bool {
         self.listener.cancel_and_wait()
     }
@@ -811,7 +816,7 @@ pub(in crate::rpc) fn open_mic(
             heard(&live, &out, &busy, mic, generation, &ids, event);
         }
     });
-    let listener = if crate::rpc::companion_conversation() {
+    let listener = if state.reply_surface.speaker_toggle() {
         session.listen_with_previews(state.playback.clone(), events)?
     } else {
         session.listen(state.playback.clone(), events)?
@@ -820,7 +825,11 @@ pub(in crate::rpc) fn open_mic(
         wake.active = listener.follow_up_flag();
         wake.bare_wake = listener.bare_wake_flag();
     }
-    state.mic = Some(Mic { listener, id: mic });
+    state.mic = Some(Mic {
+        listener,
+        id: mic,
+        held: None,
+    });
     Ok(true)
 }
 
@@ -976,6 +985,9 @@ fn heard(
             out.emit(event);
         }
         ListenEvent::Heard { id } => {
+            if current && let Some(mic) = &mut state.mic {
+                mic.held = None;
+            }
             if wake_playback.is_none()
                 && let Some(utterance) = live_state(ids).get(&id)
             {
@@ -1029,7 +1041,20 @@ fn heard(
                 );
             }
         }
-        ListenEvent::Preview { id, text } if current && wake_playback.is_none() => {
+        ListenEvent::Held { id, draft } if current && wake_playback.is_none() => {
+            let utterance = live_state(ids).get(&id).map(|heard| heard.id);
+            if utterance == Some(state.utterance_seq)
+                && let Some(mic) = &mut state.mic
+            {
+                let (token, text) = draft.unzip();
+                mic.held = token;
+                out.emit(
+                    json!({"event":"live_voice_preview", "utterance_id":utterance,
+                    "text":text.unwrap_or_default(), "held_token":mic.held}),
+                );
+            }
+        }
+        ListenEvent::Preview { id, text, token } if current && wake_playback.is_none() => {
             let mut ids = live_state(ids);
             if let Some(heard) = ids.get_mut(&id)
                 && heard.id == state.utterance_seq
@@ -1037,12 +1062,15 @@ fn heard(
                 heard.preview(now);
                 let utterance = heard.id;
                 drop(ids);
+                if let Some(mic) = &mut state.mic {
+                    mic.held.clone_from(&token);
+                }
                 out.emit(
-                    json!({"event":"live_voice_preview","utterance_id":utterance,"text":text}),
+                    json!({"event":"live_voice_preview","utterance_id":utterance,"text":text,"held_token":token}),
                 );
             }
         }
-        ListenEvent::Preview { id, text } if wake_playback == Some(false) => {
+        ListenEvent::Preview { id, text, .. } if wake_playback == Some(false) => {
             // Only the first outstanding utterance can consume the open window.
             // A later recording could be background speech while final STT is busy.
             let mut ids = live_state(ids);

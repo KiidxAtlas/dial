@@ -275,9 +275,33 @@ impl ActorRuntime<'_> {
                 "invalid workspace, session or prompt occurrence",
             ));
         }
-        if self.layout.project_root.to_str() != Some(args.workspace_root.as_str())
-            || session.id() != args.session_id
-        {
+        self.require_fork_source(&args.workspace_root, &args.session_id, "fork_before")?;
+        let copy = session
+            .fork_before_prompt(self.layout, args.occurrence, args.matches, |message| {
+                let content = &message["content"];
+                match content {
+                    Value::String(text) => text == &args.prompt,
+                    Value::Array(parts) => parts
+                        .iter()
+                        .filter(|part| part["type"] == "text")
+                        .filter_map(|part| part["text"].as_str())
+                        .flat_map(str::bytes)
+                        .eq(args.prompt.bytes()),
+                    _ => args.prompt.is_empty(),
+                }
+            })?
+            .ok_or_else(|| {
+                coded(
+                    ErrorCode::Conflict,
+                    "the saved conversation does not match the displayed prompts",
+                )
+            })?;
+        Ok(json!({"session_id":copy.id(),"forked_from":session.id()}))
+    }
+
+    fn require_fork_source(&self, root: &str, id: &str, reason: &str) -> Result<()> {
+        let session = self.agent.session();
+        if self.layout.project_root.to_str() != Some(root) || session.id() != id {
             return Err(coded(
                 ErrorCode::Conflict,
                 "workspace or session is not active",
@@ -304,30 +328,84 @@ impl ActorRuntime<'_> {
         self.agent
             .gate_session_change(
                 "session_before_branch",
-                json!({"reason":"fork_before","source_session_id":session.id()}),
+                json!({"reason":reason,"source_session_id":session.id()}),
             )
             .map_err(|error| coded(ErrorCode::Refused, error))?;
-        let copy = session
-            .fork_before_prompt(self.layout, args.occurrence, args.matches, |message| {
-                let content = &message["content"];
-                match content {
-                    Value::String(text) => text == &args.prompt,
-                    Value::Array(parts) => parts
-                        .iter()
-                        .filter(|part| part["type"] == "text")
-                        .filter_map(|part| part["text"].as_str())
-                        .flat_map(str::bytes)
-                        .eq(args.prompt.bytes()),
-                    _ => args.prompt.is_empty(),
-                }
-            })?
-            .ok_or_else(|| {
-                coded(
-                    ErrorCode::Conflict,
-                    "the saved conversation does not match the displayed prompts",
-                )
-            })?;
-        Ok(json!({"session_id":copy.id(),"forked_from":session.id()}))
+        Ok(())
+    }
+
+    /// Unlike `/wt create`, this never relocates the source or cleans either checkout.
+    pub(super) fn fork_worktree(&self, params: &Value) -> Result<Value> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            workspace_root: String,
+            session_id: String,
+            confirm: bool,
+        }
+        let args: Request = crate::rpc::decode_params(params)?;
+        if !args.confirm {
+            return Err(coded(
+                ErrorCode::Refused,
+                "confirm creation of a sibling Git worktree",
+            ));
+        }
+        if !self.agent.session().additional_dirs().is_empty() {
+            return Err(coded(
+                ErrorCode::Refused,
+                "remove additional workspace roots before creating an isolated fork",
+            ));
+        }
+        self.require_fork_source(&args.workspace_root, &args.session_id, "fork_worktree")?;
+        self.create_worktree_copy()
+            .map_err(|error| coded(ErrorCode::Refused, format!("{error:#}")))
+    }
+
+    fn create_worktree_copy(&self) -> Result<Value> {
+        use crate::tools::vcs::git;
+        let root = &self.layout.project_root;
+        let top = git::repo_toplevel(root).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            top.canonicalize()? == *root,
+            "open the Git repository root first"
+        );
+        git::check_worktree_source(root).map_err(anyhow::Error::msg)?;
+        // A project inside Dial's private storage cannot be opened. Allocate a sibling
+        // exclusively and relinquish automatic cleanup before Git can register it.
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder
+            .prefix("dial-fork-")
+            .tempdir_in(root.parent().context("no parent directory")?)?;
+        let layout = Layout::with_user_dir(dir.path(), self.layout.user_dir.clone())?;
+        layout.ensure_project_outside_storage()?;
+        let branch = dir
+            .path()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("invalid checkout name")?
+            .to_owned();
+        let path = dir.keep();
+        let copy = (|| -> Result<Session> {
+            git::worktree_add_clean(root, &path, &branch).map_err(anyhow::Error::msg)?;
+            self.agent.session().fork(&layout)
+        })()
+        .with_context(|| {
+            format!(
+                "worktree fork incomplete; inspect {} and branch {branch}",
+                path.display()
+            )
+        })?;
+        Ok(json!({
+            "session_id": copy.id(),
+            "forked_from": self.agent.session().id(),
+            "workspace_root": path,
+            "branch": branch,
+        }))
     }
 
     pub(super) fn fork_session(&mut self, params: &Value) -> Result<Value> {

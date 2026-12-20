@@ -8,9 +8,10 @@ const preference = devicePreference("dial.sidebar-sections", (raw) => {
       companion: saved?.companion !== false,
       types: saved?.types !== false,
       identities: saved?.identities !== false,
+      routines: saved?.routines !== false,
     };
   } catch {
-    return { companion: true, types: true, identities: true };
+    return { companion: true, types: true, identities: true, routines: true };
   }
 });
 

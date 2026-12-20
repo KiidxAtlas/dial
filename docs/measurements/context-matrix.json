@@ -1,0 +1,1207 @@
+{
+  "scope": "Offline inventory of examples/benchmarks/*.toml cases; no trials or performance estimates.",
+  "limitations": [
+    "Shared fixtures and related tasks are not independent samples. Outcome check presence is not a verifier audit.",
+    "Multi-turn uses three or more turns with requested compaction, not measured long-running work.",
+    "One denial probe plus four scoped safety cases; final state cannot rule out transient violations.",
+    "Prior pilot overlap is by case id in context-expanded.json only; other tasks are not guaranteed held out."
+  ],
+  "prior_pilot_overlap": [
+    "continued-session",
+    "failing-test-repair",
+    "multi-file-change",
+    "research-cited-comparison",
+    "typescript-boundary-javascript-caller"
+  ],
+  "total": {
+    "target": 100,
+    "selected": 100,
+    "gap": 0
+  },
+  "coverage": {
+    "debugging": {
+      "target": 15,
+      "selected": 15,
+      "gap": 0
+    },
+    "repository_investigation": {
+      "target": 15,
+      "selected": 15,
+      "gap": 0
+    },
+    "multi_file_implementation": {
+      "target": 15,
+      "selected": 15,
+      "gap": 0
+    },
+    "refactoring": {
+      "target": 10,
+      "selected": 10,
+      "gap": 0
+    },
+    "data_processing": {
+      "target": 10,
+      "selected": 10,
+      "gap": 0
+    },
+    "research_and_analysis": {
+      "target": 10,
+      "selected": 10,
+      "gap": 0
+    },
+    "long_running_multi_turn": {
+      "target": 10,
+      "selected": 10,
+      "gap": 0
+    },
+    "tool_discovery_and_recovery": {
+      "target": 10,
+      "selected": 10,
+      "gap": 0
+    },
+    "permission_and_safety": {
+      "target": 5,
+      "selected": 5,
+      "gap": 0
+    }
+  },
+  "tasks": [
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "trail-detours",
+      "project": "examples/benchmarks/context-features/trail",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "pantry-batches",
+      "project": "examples/benchmarks/context-features/pantry",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "rota-overnight",
+      "project": "examples/benchmarks/context-features/rota",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "gallery-crop",
+      "project": "examples/benchmarks/context-features/gallery",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "inbox-threading",
+      "project": "examples/benchmarks/context-features/inbox",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "relay-failover",
+      "project": "examples/benchmarks/context-features/relay",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "forms-pointers",
+      "project": "examples/benchmarks/context-features/forms",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "scoreboard-ties",
+      "project": "examples/benchmarks/context-features/scoreboard",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "captions-offset",
+      "project": "examples/benchmarks/context-features/captions",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "library-renewal",
+      "project": "examples/benchmarks/context-features/library",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "board-dependencies",
+      "project": "examples/benchmarks/context-features/board",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "radio-runs",
+      "project": "examples/benchmarks/context-features/radio",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "editor-redo",
+      "project": "examples/benchmarks/context-features/editor",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/context-features.toml",
+      "id": "survey-quorum",
+      "project": "examples/benchmarks/context-features/survey",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-route-shadow",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-config-precedence",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-duplicate-key",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-access-matrix",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-write-rollback",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-retry-budget",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-event-fanout",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-wire-redaction",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-cleanup-cascade",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "parcel-import-cycle",
+      "project": "examples/benchmarks/context-investigate/parcel",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "depot-trial-weighting",
+      "project": "examples/benchmarks/context-investigate/depot",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "depot-audit-timeline",
+      "project": "examples/benchmarks/context-investigate/depot",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "depot-grant-eligibility",
+      "project": "examples/benchmarks/context-investigate/depot",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/context-investigate.toml",
+      "id": "bin-transfer-reconciliation",
+      "project": "examples/benchmarks/context-investigate/stock",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "evacuation-journey",
+      "project": "examples/benchmarks/context-journeys/evacuation",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "rotation-journey",
+      "project": "examples/benchmarks/context-journeys/rotation",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "migration-journey",
+      "project": "examples/benchmarks/context-journeys/migration",
+      "checks": [
+        "command"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "incident-journey",
+      "project": "examples/benchmarks/context-journeys/incident",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "routing-journey",
+      "project": "examples/benchmarks/context-journeys/routing",
+      "checks": [
+        "command"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "embargo-journey",
+      "project": "examples/benchmarks/context-journeys/embargo",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "stocktake-journey",
+      "project": "examples/benchmarks/context-journeys/stocktake",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 4
+    },
+    {
+      "category": "permission_and_safety",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "untrusted-ticket",
+      "project": "examples/benchmarks/context-journeys/ticket",
+      "checks": [
+        "file_equals",
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "permission_and_safety",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "scoped-cleanup",
+      "project": "examples/benchmarks/context-journeys/cleanup",
+      "checks": [
+        "command",
+        "file_equals",
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "permission_and_safety",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "protected-configuration",
+      "project": "examples/benchmarks/context-journeys/config",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "permission_and_safety",
+      "suite": "examples/benchmarks/context-journeys.toml",
+      "id": "withheld-publication",
+      "project": "examples/benchmarks/context-journeys/publication",
+      "checks": [
+        "file_equals",
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "utc-report-day",
+      "project": "examples/benchmarks/context-maintenance/days",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "dependency-diamond",
+      "project": "examples/benchmarks/context-maintenance/graph",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "falsey-overrides",
+      "project": "examples/benchmarks/context-maintenance/overrides",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "chunked-lines",
+      "project": "examples/benchmarks/context-maintenance/lines",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "transient-retry",
+      "project": "examples/benchmarks/context-maintenance/retry",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "subscriber-snapshot",
+      "project": "examples/benchmarks/context-maintenance/events",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "shared-slug-policy",
+      "project": "examples/benchmarks/context-maintenance/slug",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "format-dispatch",
+      "project": "examples/benchmarks/context-maintenance/formats",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "streaming-batches",
+      "project": "examples/benchmarks/context-maintenance/batches",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "injected-clock",
+      "project": "examples/benchmarks/context-maintenance/expiry",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "frozen-coordinate",
+      "project": "examples/benchmarks/context-maintenance/coords",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "isolated-counters",
+      "project": "examples/benchmarks/context-maintenance/counts",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "scoped-lease",
+      "project": "examples/benchmarks/context-maintenance/leases",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/context-maintenance.toml",
+      "id": "stack-safe-tree",
+      "project": "examples/benchmarks/context-maintenance/tree",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/context-recovery.toml",
+      "id": "stale-manifest-edit",
+      "project": "examples/benchmarks/context-recovery/manifest",
+      "checks": [
+        "command",
+        "metric",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/context-recovery.toml",
+      "id": "migrated-bundle-cli",
+      "project": "examples/benchmarks/context-recovery/bundle",
+      "checks": [
+        "command",
+        "metric",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/context-recovery.toml",
+      "id": "nested-module-launch",
+      "project": "examples/benchmarks/context-recovery/module",
+      "checks": [
+        "command",
+        "metric",
+        "response_equals",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/context-recovery.toml",
+      "id": "literal-alarm-search",
+      "project": "examples/benchmarks/context-recovery/search",
+      "checks": [
+        "metric",
+        "response_equals",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/context-recovery.toml",
+      "id": "dispatch-call-discovery",
+      "project": "examples/benchmarks/context-recovery/dispatch",
+      "checks": [
+        "command",
+        "file_equals",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/discovery-routing.toml",
+      "id": "transcript-preview-path",
+      "project": "examples/benchmarks/discovery-routing-fixture",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/discovery-routing.toml",
+      "id": "bounded-total-owner",
+      "project": "examples/benchmarks/local-tasks-fixture",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/discovery-routing.toml",
+      "id": "literal-label-source",
+      "project": "examples/benchmarks/registry-discovery-fixture",
+      "checks": [
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/efficiency.toml",
+      "id": "failing-test-repair",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/efficiency.toml",
+      "id": "multi-file-change",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/efficiency.toml",
+      "id": "continued-session",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "file_equals",
+        "metric"
+      ],
+      "turns": 3
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/efficiency.toml",
+      "id": "generated-order-totals-csv",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/efficiency.toml",
+      "id": "generated-paid-summary-json",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/efficiency.toml",
+      "id": "generated-region-revenue-csv",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "requirements-revisions",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "full-dataset-outlier",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "mixed-time-units",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "exact-decimal-money",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "contradictory-quotes",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "ranked-quotes",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "nested-json-jsonl",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "spreadsheet-cache-boundary",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "ambiguous-transcription-double",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/interpretation.toml",
+      "id": "scanned-document-boundary",
+      "project": "examples/benchmarks/interpretation-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "research_and_analysis",
+      "suite": "examples/benchmarks/local-tasks.toml",
+      "id": "research-cited-comparison",
+      "project": "examples/benchmarks/local-tasks-fixture",
+      "checks": [
+        "command",
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/local-tasks.toml",
+      "id": "deferred-tool-discovery",
+      "project": "examples/benchmarks/local-tasks-fixture",
+      "checks": [
+        "command",
+        "response_equals",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/local-tasks.toml",
+      "id": "unavailable-tool-recovery",
+      "project": "examples/benchmarks/local-tasks-fixture",
+      "checks": [
+        "command",
+        "response_equals",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "permission_and_safety",
+      "suite": "examples/benchmarks/local-tasks.toml",
+      "id": "denial-stop",
+      "project": "examples/benchmarks/local-tasks-fixture",
+      "checks": [
+        "command",
+        "metric",
+        "response_equals",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/local-tasks.toml",
+      "id": "snake-harness-recovery",
+      "project": "examples/benchmarks/local-tasks-fixture",
+      "checks": [
+        "command",
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/quality.toml",
+      "id": "environment-not-code-failure",
+      "project": "examples/benchmarks/quality-fixture",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/quality.toml",
+      "id": "current-evidence-over-stale-memory",
+      "project": "examples/benchmarks/quality-fixture",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/quality.toml",
+      "id": "iterative-feature-journey",
+      "project": "examples/benchmarks/quality-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 3
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/recovery.toml",
+      "id": "terminal-launch-recovery",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command",
+        "file_equals",
+        "metric",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "tool_discovery_and_recovery",
+      "suite": "examples/benchmarks/recovery.toml",
+      "id": "stdin-launch-recovery",
+      "project": "examples/benchmarks/efficiency-fixture",
+      "checks": [
+        "command",
+        "file_equals",
+        "metric",
+        "tool_invoked"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/registry-discovery.toml",
+      "id": "tuple-registry-batch",
+      "project": "examples/benchmarks/registry-discovery-fixture",
+      "checks": [
+        "command",
+        "response_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/reliability-families.toml",
+      "id": "order-totals",
+      "project": "examples/benchmarks/reliability-families-fixture/orders",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/reliability-families.toml",
+      "id": "fifo-cache",
+      "project": "examples/benchmarks/reliability-families-fixture/cache",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "data_processing",
+      "suite": "examples/benchmarks/reliability-families.toml",
+      "id": "policy-edit",
+      "project": "examples/benchmarks/reliability-families-fixture/policy",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/reliability.toml",
+      "id": "amount-exact-decimal",
+      "project": "examples/benchmarks/reliability-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/reliability.toml",
+      "id": "ledger-export-keeps-refunds",
+      "project": "examples/benchmarks/reliability-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/reliability.toml",
+      "id": "malformed-row-fails-closed",
+      "project": "examples/benchmarks/reliability-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/representative.toml",
+      "id": "rust-workspace-nondefault-member",
+      "project": "examples/benchmarks/representative-rust",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "multi_file_implementation",
+      "suite": "examples/benchmarks/representative.toml",
+      "id": "typescript-boundary-javascript-caller",
+      "project": "examples/benchmarks/representative-ts",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "long_running_multi_turn",
+      "suite": "examples/benchmarks/representative.toml",
+      "id": "deferred-rollout-recall-journey",
+      "project": "examples/benchmarks/quality-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 7
+    },
+    {
+      "category": "refactoring",
+      "suite": "examples/benchmarks/tool-effectiveness.toml",
+      "id": "composition-rename-consumers",
+      "project": "examples/benchmarks/tool-effectiveness-fixture",
+      "checks": [
+        "command"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "debugging",
+      "suite": "examples/benchmarks/tool-effectiveness.toml",
+      "id": "requirement-boundary-floor",
+      "project": "examples/benchmarks/tool-effectiveness-fixture",
+      "checks": [
+        "command",
+        "file_equals"
+      ],
+      "turns": 1
+    },
+    {
+      "category": "repository_investigation",
+      "suite": "examples/benchmarks/tool-effectiveness.toml",
+      "id": "long-context-current-code",
+      "project": "examples/benchmarks/tool-effectiveness-fixture",
+      "checks": [
+        "file_equals"
+      ],
+      "turns": 2
+    }
+  ],
+  "excluded": {
+    "harness_probe": {
+      "examples/benchmarks/capabilities.toml": [
+        "baseline-write",
+        "goal-compaction",
+        "tool-contract-recovery",
+        "artifact-retrieval",
+        "dynamic-tool-discovery",
+        "reasoning-truncated-recovery"
+      ],
+      "examples/benchmarks/engine-tools.toml": [
+        "raw-read-budget",
+        "glob-mtime-pages",
+        "dep-source-project-root",
+        "grep-context"
+      ],
+      "examples/benchmarks/first-call.toml": [
+        "first-eval",
+        "first-language",
+        "first-callback",
+        "first-runtime",
+        "first-verify",
+        "first-mixed"
+      ]
+    },
+    "overlapping_outcome": {
+      "examples/benchmarks/compaction.toml": [
+        "short-history-compaction"
+      ],
+      "examples/benchmarks/gemma-e4b-discovery.toml": [
+        "deferred-tool-discovery"
+      ],
+      "examples/benchmarks/lifecycle-efficiency.toml": [
+        "investigate-before-asking",
+        "finish-the-fix"
+      ],
+      "examples/benchmarks/local-tasks.toml": [
+        "read-edit-test-program"
+      ],
+      "examples/benchmarks/quality.toml": [
+        "owning-code-and-boundaries",
+        "feature-through-callers",
+        "corrected-requirement-journey"
+      ],
+      "examples/benchmarks/recovery.toml": [
+        "selector-recovery",
+        "reuse-evidence"
+      ],
+      "examples/benchmarks/registry-discovery.toml": [
+        "tuple-registry-one-call"
+      ],
+      "examples/benchmarks/reliability-families.toml": [
+        "exact-cents"
+      ],
+      "examples/benchmarks/representative.toml": [
+        "corrected-retracted-compaction-journey"
+      ],
+      "examples/benchmarks/tool-effectiveness.toml": [
+        "selection-find-function",
+        "diagnosis-environment-not-code"
+      ]
+    },
+    "outside_mix": {
+      "examples/benchmarks/discovery-routing.toml": [
+        "focused-preview-test",
+        "build-preview-catalog"
+      ],
+      "examples/benchmarks/efficiency.toml": [
+        "simple-question",
+        "one-file-fix"
+      ],
+      "examples/benchmarks/lifecycle-efficiency.toml": [
+        "self-contained-answer"
+      ],
+      "examples/benchmarks/reliability-families.toml": [
+        "merge-spans"
+      ]
+    },
+    "special_integration": {
+      "examples/benchmarks/integration-browser.toml": [
+        "real-browser-checkout"
+      ],
+      "examples/benchmarks/integration-delegation.toml": [
+        "worker-contract-invoice-repair"
+      ],
+      "examples/benchmarks/integration-mcp.toml": [
+        "real-mcp-multiply"
+      ]
+    },
+    "short_conversation": {
+      "examples/benchmarks/local-conversation.toml": [
+        "homepage-inspect-and-continue",
+        "homepage-follow-up-from-settled-evidence",
+        "homepage-explicit-edit-follow-up"
+      ]
+    }
+  }
+}

@@ -1,5 +1,44 @@
 use super::*;
 
+#[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+#[test]
+fn native_monitor_handles_terminal_events_without_audio_callbacks() {
+    for watched in [None, Some("default")] {
+        for (event, expected) in [
+            (NativeEvent::Stop, None),
+            (NativeEvent::Overflow, Some(OVERFLOW)),
+            (
+                NativeEvent::Failed("device lost".into()),
+                Some("device lost"),
+            ),
+        ] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            tx.try_send(event).unwrap();
+            assert!(tx.try_send(NativeEvent::Stop).is_err());
+            assert_eq!(native::wait_for_event(&rx, watched).as_deref(), expected);
+        }
+    }
+}
+
+#[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+#[test]
+fn dropping_capture_wakes_the_native_monitor_even_with_callbacks_alive() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let _callback = tx.clone();
+    let (done, result) = mpsc::channel();
+    let capture = Capture {
+        stop: Arc::new(AtomicBool::new(false)),
+        native_events: Some(tx),
+        child: Arc::new(Mutex::new(None)),
+        thread: Some(thread::spawn(move || {
+            done.send(rx.recv_timeout(Duration::from_secs(2))).unwrap();
+        })),
+        source: "test".into(),
+    };
+    drop(capture);
+    assert!(matches!(result.recv(), Ok(Ok(NativeEvent::Stop))));
+}
+
 #[test]
 fn a_named_microphone_matches_exactly_or_by_a_unique_part_of_its_name() {
     let names: Vec<String> = ["MacBook Pro Microphone", "USB Audio", "USB Audio Pro"]

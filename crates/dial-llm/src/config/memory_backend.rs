@@ -194,6 +194,7 @@ pub struct SemanticConfig {
     pub recall_limit: usize,
     pub token_budget: usize,
     /// Retain facts from substantive completed turns automatically, using the memory role.
+    /// Opt-in: each retained turn is an extra model call that sends conversation text to that role.
     pub auto_retain: bool,
     /// Minutes between near-duplicate merge passes; 0 turns consolidation off.
     pub consolidate_interval_minutes: u64,
@@ -209,7 +210,7 @@ impl Default for SemanticConfig {
             embedding_autostart: true,
             recall_limit: 8,
             token_budget: 1500,
-            auto_retain: true,
+            auto_retain: false,
             consolidate_interval_minutes: 60,
         }
     }

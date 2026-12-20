@@ -287,6 +287,17 @@ pub(super) fn exchange(
     {
         body["prompt_cache_key"] = json!(key);
     }
+    super::responses::apply_dialect(
+        &mut body,
+        super::responses::dialect(endpoint.url, true, endpoint.model),
+    );
+    // A WebSocket frame carries no per-request headers: this turn's state rides in
+    // `client_metadata`, which the append comparison ignores.
+    super::responses::begin_codex_turn(session_key, chat);
+    if let Some(state) = super::responses::codex_turn_state(session_key) {
+        body["client_metadata"][super::responses::TURN_STATE_HEADER] = json!(state);
+    }
+    let identity = identity(endpoint, session_key, body["service_tier"].as_str());
     let socket_key = format!(
         "{session_key}\0{}\0{}",
         endpoint.account_id.unwrap_or(""),
@@ -308,7 +319,7 @@ pub(super) fn exchange(
         Some(session) => session,
         None if SSE_ONLY.lock().contains(&socket_key) => return Ok(None),
         // A failed handshake can select SSE immediately: no response data has been delivered.
-        None => match connect(endpoint, session_key, timeout, &interrupt) {
+        None => match connect(endpoint, &identity, timeout, &interrupt) {
             Ok(socket) => Session::new(socket),
             Err(error) => {
                 if error.downcast_ref::<Interrupted>().is_some() {
@@ -358,7 +369,7 @@ pub(super) fn exchange(
                 // The server continues from input this request cannot line up with: a fresh
                 // socket drops that queue and the full transcript carries the steering.
                 let _ = session.socket.close(None);
-                session = match connect(endpoint, session_key, timeout, &interrupt) {
+                session = match connect(endpoint, &identity, timeout, &interrupt) {
                     Ok(socket) => Session::new(socket),
                     Err(error) if error.downcast_ref::<Interrupted>().is_some() => {
                         return Err(error);
@@ -381,6 +392,7 @@ pub(super) fn exchange(
         accepted: Vec::new(),
         tainted: false,
         response_id: None,
+        turn_state: None,
     };
     let mut result = stream(
         &mut session.socket,
@@ -408,7 +420,7 @@ pub(super) fn exchange(
         for (_, _, ticket) in run.pending.drain(..) {
             let _ = ticket.send(SteerOutcome::Uncertain);
         }
-        session = match connect(endpoint, session_key, timeout, &interrupt) {
+        session = match connect(endpoint, &identity, timeout, &interrupt) {
             Ok(socket) => Session::new(socket),
             Err(error) => {
                 LIVE.lock().remove(session_key);
@@ -427,6 +439,7 @@ pub(super) fn exchange(
             accepted: Vec::new(),
             tainted: false,
             response_id: None,
+            turn_state: None,
         };
         result = stream(
             &mut session.socket,
@@ -461,6 +474,10 @@ pub(super) fn exchange(
     }
     match &result {
         Ok(reply) => {
+            // Only a completed attempt's turn state is kept; a failed one never leaks into the turn.
+            if let Some(state) = run.turn_state.as_deref() {
+                super::responses::record_codex_turn_state(session_key, state);
+            }
             let items: Vec<Value> = reply
                 .provider_content
                 .iter()
@@ -543,6 +560,8 @@ struct Run {
     accepted: Vec<(String, Vec<Value>)>,
     tainted: bool,
     response_id: Option<String>,
+    /// `x-codex-turn-state` mirrored into this response's `response.metadata` event.
+    turn_state: Option<String>,
 }
 
 #[derive(Debug)]
@@ -596,10 +615,23 @@ fn stream(
     on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
     on_event: &mut dyn FnMut(&StreamEvent) -> bool,
 ) -> Result<Reply> {
-    let patience = super::Patience::for_stream(timeout, false);
+    let reasoning_requested = super::responses::requests_reasoning(full)
+        || outgoing.is_some_and(super::responses::requests_reasoning);
+    let patience =
+        super::Patience::for_stream(timeout, false).expecting_reasoning(reasoning_requested);
     transport(socket).bind(Arc::clone(interrupt), patience.clone());
     let result = stream_bound(
-        socket, outgoing, full, attach, rx, run, &patience, interrupt, on_text, on_event,
+        socket,
+        outgoing,
+        full,
+        attach,
+        rx,
+        run,
+        &patience,
+        reasoning_requested,
+        interrupt,
+        on_text,
+        on_event,
     );
     transport(socket).detach();
     // TLS/tungstenite wrap transport errors; restore the request's typed outcome before
@@ -624,6 +656,7 @@ fn stream_bound(
     rx: &Receiver<SteerCommand>,
     run: &mut Run,
     patience: &super::Patience,
+    reasoning_requested: bool,
     interrupt: &AtomicBool,
     on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
     on_event: &mut dyn FnMut(&StreamEvent) -> bool,
@@ -716,6 +749,15 @@ fn stream_bound(
                     }
                     continue;
                 }
+                if kind == "response.metadata" {
+                    // The WebSocket has no per-response HTTP headers; the backend mirrors them here.
+                    if run.turn_state.is_none() {
+                        run.turn_state = event["headers"][super::responses::TURN_STATE_HEADER]
+                            .as_str()
+                            .map(str::to_owned);
+                    }
+                    continue;
+                }
                 if kind == "response.created" {
                     run.response_id = event
                         .pointer("/response/id")
@@ -731,6 +773,7 @@ fn stream_bound(
                 if super::responses::advances_reply_event(&event) {
                     patience.mark_event();
                 }
+                super::responses::track_reasoning(&event, reasoning_requested, patience);
                 if acc.feed_event(
                     &event,
                     &mut |s| on_text.as_deref_mut().is_none_or(|cb| cb(s)),
@@ -782,9 +825,25 @@ fn stream_bound(
     }
 }
 
+/// Handshake identity for one session's socket (`responses::codex_headers`).
+fn identity(
+    endpoint: super::responses::Endpoint<'_>,
+    session_key: &str,
+    service_tier: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    super::responses::codex_headers(&super::responses::CodexIdentity {
+        account_id: endpoint.account_id.unwrap_or(""),
+        token: endpoint.token,
+        model: endpoint.model,
+        service_tier,
+        session: Some(session_key),
+        websocket: true,
+    })
+}
+
 fn connect(
     endpoint: super::responses::Endpoint<'_>,
-    session_id: &str,
+    identity: &[(&'static str, String)],
     timeout: u64,
     interrupt: &Arc<AtomicBool>,
 ) -> Result<Socket> {
@@ -796,32 +855,16 @@ fn connect(
         "authorization",
         format!("Bearer {}", endpoint.token).parse()?,
     );
-    if let Some(account) = endpoint.account_id {
-        request
-            .headers_mut()
-            .insert("chatgpt-account-id", account.parse()?);
+    // The same identity as the SSE path (`responses::codex_headers`); an absent account is omitted.
+    for (name, value) in identity {
+        if *name == "chatgpt-account-id" && value.is_empty() {
+            continue;
+        }
+        request.headers_mut().insert(
+            tungstenite::http::HeaderName::from_bytes(name.as_bytes())?,
+            value.parse()?,
+        );
     }
-    request
-        .headers_mut()
-        .insert("openai-beta", "responses_websockets=2026-02-06".parse()?);
-    request
-        .headers_mut()
-        .insert("originator", super::chatgpt::ORIGINATOR.parse()?);
-    request
-        .headers_mut()
-        .insert("version", super::chatgpt::client_version().parse()?);
-    request
-        .headers_mut()
-        .insert("x-session-id", session_id.parse()?);
-    request
-        .headers_mut()
-        .insert("session_id", session_id.parse()?);
-    request
-        .headers_mut()
-        .insert("conversation_id", session_id.parse()?);
-    request
-        .headers_mut()
-        .insert("x-client-request-id", session_id.parse()?);
     setup::upgrade(
         &url,
         request,

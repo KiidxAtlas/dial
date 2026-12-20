@@ -117,8 +117,10 @@ pub fn portable_summary_completion(
                 &cancel,
                 &mut |notice| ui.notice(notice),
             )?;
-            let provider_slot = crate::agent::model::provider_slots::acquire_checked(
+            // The wait beats the UI so a foreground compaction reads the stop key while queued.
+            let provider_slot = crate::agent::model::provider_slots::acquire_for_ui(
                 &telemetry_config,
+                ui,
                 || -> Result<()> {
                     if cancel.load(Ordering::SeqCst) {
                         return Err(llm::Interrupted.into());
@@ -129,7 +131,7 @@ pub fn portable_summary_completion(
                     );
                     Ok(())
                 },
-                || ui.notice(crate::agent::model::provider_slots::QUEUED_NOTICE),
+                || {},
             )?;
             let remaining = expires.saturating_duration_since(Instant::now());
             let _deadline = Deadline::start(generation_cancel.clone(), remaining)?;

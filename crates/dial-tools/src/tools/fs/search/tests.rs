@@ -145,6 +145,21 @@ fn absolute_search_patterns_bind_to_the_named_readable_root_and_scope() {
 }
 
 #[test]
+fn glob_ignore_case_matches_prefix_classes_and_exclusions_without_changing_paths() {
+    let (dir, ws) = workspace();
+    fs::create_dir(dir.path().join("Src")).unwrap();
+    for name in ["Ab.Rs", "Bb.Rs", "Cb.Rs"] {
+        fs::write(dir.path().join("Src").join(name), "").unwrap();
+    }
+    let mut args = json!({"pattern":"src/[a-b]?.{rs,md};!bb.rs"});
+    let exact = run(&ws, "glob", args.clone());
+    assert!(exact.text.starts_with("no matches"), "{}", exact.text);
+    args["ignore_case"] = json!(true);
+    let folded = run(&ws, "glob", args);
+    assert_eq!(body(&folded.text), "Src/Ab.Rs\n");
+}
+
+#[test]
 fn glob_patterns_sort_and_cap() {
     let (dir, ws) = workspace();
     for path in [

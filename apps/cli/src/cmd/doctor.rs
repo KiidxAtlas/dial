@@ -59,6 +59,9 @@ pub(crate) fn run(
                 Err(error) => return Err(error),
             }
         }
+        Some(id) if id == "muse-glimmer" => {
+            println!("{}", dial::setup::muse_glimmer(yes)?);
+        }
         Some(id) if id.starts_with("embeddings") => {
             let model = dial::setup::embeddings::model_from_id(id)
                 .ok_or_else(|| anyhow::anyhow!("unknown embedding model in {id}"))?;

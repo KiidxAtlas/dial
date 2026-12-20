@@ -153,6 +153,34 @@ fn voice_preview_never_submits_or_survives_the_utterance() {
 }
 
 #[test]
+fn send_now_targets_the_current_draft_even_during_activity() {
+    let mut model = connected();
+    live(&mut model);
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":true}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_voice_preview","session_id":"s1","utterance_id":1,"text":"Open it.","held_token":"first"}),
+    );
+    assert!(model.voice.hearing);
+    assert_eq!(
+        model.voice.send_held("first".into()),
+        Some(Command::LiveSendHeld("first".into()))
+    );
+    model.voice.heard_level(0.0, false);
+    assert_eq!(model.voice.send_held("stale".into()), None);
+    assert_eq!(
+        model.voice.send_held("first".into()),
+        Some(Command::LiveSendHeld("first".into()))
+    );
+    model.voice.hearing_changed(1, false);
+    assert_eq!(model.voice.send_held("first".into()), None);
+    assert!(model.voice.held_token.is_none());
+}
+
+#[test]
 fn companion_wake_never_reports_a_failed_mic_as_listening() {
     let mut voice = Voice::default();
     voice.start_with_wake_word(None, true).unwrap();

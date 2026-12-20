@@ -369,7 +369,7 @@ fn run_control(entry: &Entry) -> Option<&Value> {
     (role_of(message) == "dial_state").then_some(message)
 }
 
-fn settled_summary(message: &Value) -> Option<&Value> {
+pub(super) fn settled_summary(message: &Value) -> Option<&Value> {
     (message["settled_turn"] == true)
         .then(|| control_entry_field(message, "turn_summary"))
         .flatten()

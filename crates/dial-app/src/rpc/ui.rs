@@ -439,6 +439,10 @@ impl Ui for RpcUi {
             json!({"event":"tool_arguments","index":index,"id":id,"name":name,"delta":delta}),
         );
     }
+    fn edit_preview(&mut self, index: u64, id: &str, text: &str) {
+        self.out
+            .emit(json!({"event":"edit_preview","index":index,"id":id,"text":text}));
+    }
     fn cached_usage(&mut self, read: Option<u64>, write: Option<u64>) {
         self.out
             .emit(json!({"event":"cached_usage","read_tokens":read,"write_tokens":write}));

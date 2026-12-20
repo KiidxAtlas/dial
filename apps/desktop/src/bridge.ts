@@ -17,8 +17,9 @@ import { lastPrompt, sameSessionWorker } from './draftInput';
 import { draftFor, hasDraft } from './drafts';
 import type { KeyProvider } from './providerKeys';
 import { LastSubmission } from './promptEdit';
+import { beginSubmission, submissionKey } from './submissions';
 import { displayChatTitle } from './features/companion/liveInstructions';
-import { restartDone, settingOwner, trackSettingChange } from './settingsFeedback';
+import { canRestore, confirmReplayWrite, restartDone, settingOwner, trackSettingChange, type SettingChange } from './settingsFeedback';
 import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
@@ -219,7 +220,8 @@ function dismissLater(id: number) {
 export function showToast(message: string, options: { action?: ToastAction; ms?: number } = {}): number {
   const shown = !options.action && toasts.value.find((t) => t.message === message && !t.action);
   if (shown) {
-    dismissLater(shown.id);
+    // No timer means the reader has paused dismissal by hovering or focusing.
+    if (timers.has(shown.id)) dismissLater(shown.id);
     return shown.id;
   }
   const id = ++lastToast;
@@ -437,7 +439,7 @@ export async function purgeSessions(root: string, sessions: Deletable[]) {
   }
 }
 
-function activeFileSelection(): string | null {
+function activeFileSelection(panel: 'files' | 'changes'): string | null {
   const MAX_BYTES = 2048;
   const bound = (raw: string): string | null => {
     const text = raw.trim();
@@ -447,20 +449,21 @@ function activeFileSelection(): string | null {
     while (end > 0 && new TextEncoder().encode(text.slice(0, end)).length > MAX_BYTES) end -= 16;
     return text.slice(0, Math.max(0, end)).trim() || null;
   };
-  const editor = document.querySelector<HTMLTextAreaElement>('.files textarea.editor');
+  // A docked editor can retain a selection while reviewing a different file's diff.
+  const editor = panel === 'files' && document.querySelector<HTMLTextAreaElement>('.files textarea.editor');
   if (editor && editor.selectionEnd > editor.selectionStart) {
     return bound(editor.value.slice(editor.selectionStart, editor.selectionEnd));
   }
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) return null;
   const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
-  if (!anchor?.closest('.files, .diff')) return null;
+  if (!anchor?.closest(panel === 'files' ? '.files' : '.diff')) return null;
   return bound(sel.toString());
 }
 
 function currentUiFocus() {
   const panel = ui.inspectorOpen && !ui.settingsOpen ? ui.inspectorTab : null;
-  const selection = panel === 'files' || panel === 'changes' ? activeFileSelection() : null;
+  const selection = panel === 'files' || panel === 'changes' ? activeFileSelection(panel) : null;
   const activeFile = panel === 'changes' && ui.diffPath
     ? { path: ui.diffPath, dirty: true, ...(selection ? { selection } : {}) }
     : panel === 'files' && ui.filePath
@@ -490,30 +493,42 @@ export const engine = {
   }),
   async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } },
     live?: { frame: string; guide: boolean; instruction: string; current: () => boolean }) {
-    await settleIdentitySelection();
-    if (live && !live.current()) return false;
-    const current = snapshot.value;
-    if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
-      showToast('The conversation changed. The prompt was not sent.');
-      return false;
-    }
-    const settle = lastSubmission.start(current, scope, text, attachments);
-    const uiFocus = currentUiFocus();
-    const identityId = activeIdentityId(scope.workspaceRoot, scope.sessionId);
+    // Stop can reach this prompt before its turn shows as running.
+    const submission = beginSubmission(submissionKey(scope.workspaceRoot, scope.sessionId, scope.engineId));
+    let accepted = false;
     try {
-      const receipt = await invoke<{ displayed: string | null; identityId: string | null }>('send_prompt', {
-        workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
-        identityAction: scope.identityAction,
-        ...(live && { liveFrame: live.frame, liveGuide: live.guide, liveInstruction: live.instruction }),
-        ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
-      });
-      settle?.(receipt?.displayed ?? undefined);
-      if (receipt?.identityId) void recordIdentityTurn(scope.workspaceRoot, scope.sessionId, receipt.identityId, receipt.displayed ?? text);
-      return true;
-    } catch (error) {
-      settle?.();
-      showToast(String(error));
-      return false;
+      await settleIdentitySelection();
+      if (submission.stopped) {
+        showToast('Stopped before sending. The prompt was not sent.');
+        return false;
+      }
+      if (live && !live.current()) return false;
+      const current = snapshot.value;
+      if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
+        showToast('The conversation changed. The prompt was not sent.');
+        return false;
+      }
+      const settle = lastSubmission.start(current, scope, text, attachments);
+      const uiFocus = currentUiFocus();
+      const identityId = activeIdentityId(scope.workspaceRoot, scope.sessionId);
+      try {
+        const receipt = await invoke<{ displayed: string | null; identityId: string | null }>('send_prompt', {
+          workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
+          identityAction: scope.identityAction,
+          ...(live && { liveFrame: live.frame, liveGuide: live.guide, liveInstruction: live.instruction }),
+          ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
+        });
+        accepted = true;
+        settle?.(receipt?.displayed ?? undefined);
+        if (receipt?.identityId) void recordIdentityTurn(scope.workspaceRoot, scope.sessionId, receipt.identityId, receipt.displayed ?? text);
+        return true;
+      } catch (error) {
+        settle?.();
+        showToast(String(error));
+        return false;
+      }
+    } finally {
+      submission.finish(accepted);
     }
   },
   /** Run a prompt in a new independent background session without disturbing the current turn. */
@@ -715,7 +730,7 @@ export const engine = {
       : setVoiceImages(open, false);
   },
   voiceImages: (snap: OpenSnapshot) => setVoiceImages(snap, true),
-  voiceTap: (intent?: { microphone: boolean } | { stopPlayback: true }) =>
+  voiceTap: (intent?: { microphone: boolean } | { stopPlayback: true } | { heldToken: string }) =>
     call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus(), ...intent }),
   voiceCancel: () => call("voice_cancel"),
   voiceMute: (snap: OpenSnapshot, muted: boolean) => {
@@ -1055,15 +1070,36 @@ function writeSettingRow(snap: OpenSnapshot, s: Setting, scope: SettingScope, wr
       const reply = await invoke("write_setting", { ...destination, scope, write });
       if (s.key.startsWith('voice.')) voiceReadiness.invalidate();
       return reply;
-    }, showToast, write.action === "set" ? "save" : "reset");
+    }, showToast, write.action === "set" ? "save" : "reset",
+    write.action === 'set' && !write.linked ? write.value : undefined);
 }
 
-export function saveSettingRow(snap: OpenSnapshot, s: Setting, value: unknown, scope: SettingScope, linked?: Record<string, unknown>) {
-  return writeSettingRow(snap, s, scope, { action: "set", key: s.key, value, linked });
+export async function saveSettingRow(snap: OpenSnapshot, s: Setting, value: unknown, scope: SettingScope, linked?: Record<string, unknown>) {
+  const write: SettingWrite = { action: 'set', key: s.key, value, linked };
+  if (s.key.startsWith('replay.') || linked) {
+    if (!await confirmReplayWrite({ ...linked, [s.key]: value }, scope, ask)) return false;
+  }
+  return writeSettingRow(snap, s, scope, write);
 }
 
 export function resetSettingRow(snap: OpenSnapshot, s: Setting, scope: SettingScope) {
   return writeSettingRow(snap, s, scope, { action: "reset", key: s.key });
+}
+
+export async function restoreSettingChange(snap: OpenSnapshot, change: SettingChange) {
+  const { delta, scope, key } = change;
+  const owner = settingOwner(snap);
+  if (!delta || owner !== change.owner) return false;
+  const prompt = delta.inherited ? 'Remove this project override and use the global value again?'
+    : `Restore ${change.label} from ${delta.after} to ${delta.before} for ${scope === 'project' ? 'this project' : 'all projects'}?`;
+  if (!await ask(prompt, { title: `Undo ${change.label}?`, okLabel: 'Undo change' })) return false;
+  const refreshed = await settings.refresh(snap);
+  const row = settingsPage.value?.settings.find(s => s.key === key);
+  if (!refreshed || !row || !canRestore(change, owner, row)) {
+    showToast('Could not verify the saved value. Review settings before trying again.');
+    return false;
+  }
+  return delta.inherited ? resetSettingRow(snap, row, scope) : saveSettingRow(snap, row, delta.before, scope);
 }
 
 /** How the engine binary was chosen (`launcher::EngineOrigin`). */
@@ -1140,7 +1176,7 @@ export const browserApi = {
   /** Show it at `bounds`, creating it on first use; opens `url` when given. */
   show: (bounds: Bounds, url?: string) => invoke<BrowserState>("browser_show", { bounds, url: url ?? null }),
   /** Open `url` in the active tab without showing the browser (it loads out of sight). */
-  load: (url: string) => invoke<BrowserState>("browser_load", { url }),
+  load: (url: string, blankTab?: number) => invoke<BrowserState>("browser_load", { url, blankTab }),
   tab: (action: 'new' | 'select' | 'close', id?: number) => invoke<BrowserState>('browser_tab', { action, id }),
   bounds: (bounds: Bounds) => invoke<void>("browser_bounds", { bounds }),
   hide: () => invoke<void>("browser_hide"),
@@ -1200,11 +1236,11 @@ export const sessionToolsApi = {
 };
 
 export const terminalApi = {
-  open: (workspaceRoot: string, cols: number, rows: number, task: TerminalTask | undefined, onEvent: (event: TerminalEvent) => void) =>
-    invoke<number>("terminal_open", { workspaceRoot, cols, rows, task, output: new Channel<TerminalEvent>(onEvent) }),
+  open: (workspaceRoot: string, cols: number, rows: number, task: TerminalTask | undefined, onEvent: (event: TerminalEvent) => void, persistent = false) =>
+    invoke<number>("terminal_open", { workspaceRoot, cols, rows, task, persistent, output: new Channel<TerminalEvent>(onEvent) }),
   write: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
   resize: (id: number, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
-  close: (id: number) => invoke<void>("terminal_close", { id }),
+  close: (id: number, detach = false) => invoke<void>("terminal_close", { id, detach }),
 };
 
 /**

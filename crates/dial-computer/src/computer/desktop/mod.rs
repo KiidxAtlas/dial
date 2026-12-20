@@ -66,6 +66,7 @@ enum Response {
     Window(DesktopWindow),
     WindowSnapshot(DesktopWindowSnapshot),
     Capture(DesktopCapture),
+    ReplayPixels(image::RgbaImage),
     Observation(DesktopObservation),
     Applications(Vec<Application>),
     Application(Application),
@@ -103,6 +104,10 @@ enum Request {
     },
     Capture {
         target: Target,
+        caps: CaptureCaps,
+        reply: Reply,
+    },
+    ReplayPixels {
         caps: CaptureCaps,
         reply: Reply,
     },
@@ -255,6 +260,7 @@ enum Request {
     },
     AxClick {
         reference: String,
+        activation_window: Option<String>,
         options: ParsedPointerOptions,
         reply: Reply,
     },
@@ -272,6 +278,7 @@ impl Request {
             | Self::GetWindow { reply, .. }
             | Self::ListWindowSnapshot { reply }
             | Self::Capture { reply, .. }
+            | Self::ReplayPixels { reply, .. }
             | Self::CaptureRegion { reply, .. }
             | Self::Observe { reply, .. }
             | Self::ListApplications { reply, .. }
@@ -418,6 +425,14 @@ fn hold_duration(seconds: f64) -> CoreResult<Duration> {
     Ok(Duration::from_secs_f64(seconds))
 }
 
+struct PreparedCapture {
+    image: image::RgbaImage,
+    geometry: FrameGeometry,
+    source_width: u32,
+    source_height: u32,
+    displays: Vec<DesktopDisplay>,
+}
+
 struct Worker {
     backend: CoreResult<Box<dyn Backend>>,
     registry: AxRegistry,
@@ -551,12 +566,12 @@ impl Worker {
         ax::snapshot(ax, registry, &window, options)
     }
 
-    fn capture_full(
+    fn prepare_capture(
         &mut self,
         target: &Target,
         caps: &CaptureCaps,
         token: &OperationToken,
-    ) -> CoreResult<DesktopCapture> {
+    ) -> CoreResult<PreparedCapture> {
         let mut last_resize_error = None;
         for attempt in 0..2 {
             match self.capture_full_once(target, caps, token) {
@@ -582,7 +597,7 @@ impl Worker {
         target: &Target,
         caps: &CaptureCaps,
         token: &OperationToken,
-    ) -> CoreResult<DesktopCapture> {
+    ) -> CoreResult<PreparedCapture> {
         let selector = target.display_selector();
         let (image, mut geometry) = self.backend()?.capture(target, caps, selector.as_ref())?;
         let source_width = image.width();
@@ -594,14 +609,47 @@ impl Worker {
         let height = image.height();
         let displays = self.capture_metadata(target, &geometry, &layout, width, height)?;
         token.check()?;
-        let png = encode_png(image)?;
+        Ok(PreparedCapture {
+            image,
+            geometry,
+            source_width,
+            source_height,
+            displays,
+        })
+    }
+
+    fn capture_full(
+        &mut self,
+        target: &Target,
+        caps: &CaptureCaps,
+        options: Option<&AxSnapshotOptions>,
+        token: &OperationToken,
+    ) -> CoreResult<Response> {
+        let PreparedCapture {
+            image,
+            geometry,
+            source_width,
+            source_height,
+            displays,
+        } = self.prepare_capture(target, caps, token)?;
+        let (width, height) = image.dimensions();
+        let (png, accessibility) = match options {
+            None => (encode_png(image)?, None),
+            Some(options) => {
+                let (png, snapshot) = frame::encode_png_during(image, || {
+                    token.check()?;
+                    self.snapshot(target, options)
+                })?;
+                (png, Some(snapshot))
+            }
+        };
         token.check()?;
         self.frames.insert(target.key().to_string(), geometry);
         // Refreshing here keeps the snapshot current for getter reads that
         // land while a later operation holds the worker.
         let capabilities = self.backend()?.capabilities();
         *self.capabilities.lock() = Some(capabilities.clone());
-        Ok(DesktopCapture {
+        let capture = DesktopCapture {
             data: png,
             width,
             height,
@@ -614,7 +662,17 @@ impl Worker {
             displays,
             backend: capabilities.backend,
             display_server: capabilities.display_server,
-        })
+        };
+        match accessibility {
+            None => Ok(Response::Capture(capture)),
+            Some(snapshot) => {
+                token.check()?;
+                Ok(Response::Observation(DesktopObservation {
+                    capture,
+                    accessibility: snapshot?,
+                }))
+            }
+        }
     }
 
     fn capture_metadata(
@@ -734,23 +792,21 @@ impl Worker {
             Request::ListWindowSnapshot { .. } => {
                 Ok(Response::WindowSnapshot(self.backend()?.window_snapshot()?))
             }
-            Request::Capture { target, caps, .. } => {
-                Ok(Response::Capture(self.capture_full(target, caps, token)?))
+            Request::Capture { target, caps, .. } => self.capture_full(target, caps, None, token),
+            Request::ReplayPixels { caps, .. } => {
+                // Replay needs no input geometry, layout snapshot or lossless PNG export.
+                let (pixels, _) = self.backend()?.capture(&Target::Desktop, caps, None)?;
+                token.check()?;
+                Ok(Response::ReplayPixels(frame::apply_image_caps(
+                    pixels, caps,
+                )?))
             }
             Request::Observe {
                 target,
                 caps,
                 options,
                 ..
-            } => {
-                let capture = self.capture_full(target, caps, token)?;
-                token.check()?;
-                let accessibility = self.snapshot(target, options)?;
-                Ok(Response::Observation(DesktopObservation {
-                    capture,
-                    accessibility,
-                }))
-            }
+            } => self.capture_full(target, caps, Some(options), token),
             Request::ListApplications { options, .. } => {
                 Ok(Response::Applications(applications::list(options.clone())?))
             }
@@ -1046,10 +1102,12 @@ impl Worker {
             Request::AxNode { reference, .. } => {
                 let h = self.registry.resolve(reference)?;
                 let props = self.ax()?.props(&h)?;
-                Ok(Response::Node(Some(ax::node_to_ax_node(
-                    reference.clone(),
-                    props,
-                ))))
+                let mut node = ax::node_to_ax_node(reference.clone(), props);
+                let target = self.registry.target(reference)?;
+                if let Target::Window(id) = Target::parse(&target) {
+                    node.window_id = Some(id);
+                }
+                Ok(Response::Node(Some(node)))
             }
             Request::AxAttributes { reference, .. } => {
                 let h = self.registry.resolve(reference)?;
@@ -1104,6 +1162,8 @@ impl Worker {
             } => {
                 let h = self.registry.resolve(reference)?;
                 if action.eq_ignore_ascii_case("press") {
+                    let props = self.ax()?.props(&h)?;
+                    self.registry.validate_press(reference, &props)?;
                     ax::ax_press(self.ax()?, &h)?;
                 } else {
                     self.ax()?.perform(&h, action)?;
@@ -1123,10 +1183,14 @@ impl Worker {
                 Ok(Response::Unit)
             }
             Request::AxClick {
-                reference, options, ..
+                reference,
+                options,
+                activation_window,
+                ..
             } => {
                 let h = self.registry.resolve(reference)?;
-                let bounds = self.ax()?.props(&h)?.bounds.ok_or_else(|| {
+                let props = self.ax()?.props(&h)?;
+                let bounds = props.bounds.ok_or_else(|| {
                     DesktopError::ax_failed(format!("{reference} has no clickable bounds"))
                 })?;
                 let x = bounds.x + bounds.width / 2.0;
@@ -1135,6 +1199,19 @@ impl Worker {
                 // Desktop refs and parent traversal can leave the snapshot's
                 // original window; only the live element can establish ownership.
                 let window_id = self.ax()?.window_id(&h, &windows)?;
+                if let Some(expected) = activation_window {
+                    self.registry.validate_press(reference, &props)?;
+                    let hit = self.ax()?.element_at(x, y)?;
+                    if !cfg!(dial_desktop_macos)
+                        || expected != &window_id
+                        || self.registry.target(reference)? != window_id
+                        || !ax::activation_click_allowed(&props, &h, hit.as_ref())
+                    {
+                        return Err(DesktopError::stale_ref(
+                            "Activation requires an enabled, visible control in its original window with known actions but no AXPress. Inspect a fresh snapshot; no click was sent.",
+                        ));
+                    }
+                }
                 let target = Target::Window(window_id);
                 self.backend()?.pointer(
                     &target,
@@ -1412,7 +1489,8 @@ fn unexpected<T>() -> CoreResult<T> {
 
 /// Persistent, serialized native desktop capture/input/accessibility session.
 ///
-/// Every method is a blocking call that runs on a single worker thread; calls
+/// Native operations run on one worker thread. Observations can encode owned
+/// pixels in parallel with accessibility on that worker. Blocking calls
 /// are serialized in admission order. The 32-entry queue refuses overload immediately.
 /// Cancellation stops callers waiting for replies; it cannot forcibly terminate a blocked
 /// platform API. Explicit close waits at most two seconds in total, while Drop cancels and
@@ -1566,7 +1644,7 @@ impl DesktopSession {
         }
     }
 
-    fn operation_token(&self) -> OperationToken {
+    pub(crate) fn operation_token(&self) -> OperationToken {
         self.admitted
             .clone()
             .unwrap_or_else(|| self.core.cancellation.token())
@@ -1795,6 +1873,13 @@ impl DesktopSession {
         self.core.cancellation.retire();
     }
 
+    pub(super) fn replay_pixels(&self, caps: CaptureCaps) -> CoreResult<image::RgbaImage> {
+        match self.run(|reply| Request::ReplayPixels { caps, reply })? {
+            Response::ReplayPixels(image) => Ok(image),
+            _ => unexpected(),
+        }
+    }
+
     pub fn capture(&self, target: String, caps: Option<CaptureCaps>) -> CoreResult<DesktopCapture> {
         let target = Target::parse(&target);
         match self.run(|reply| Request::Capture {
@@ -2017,9 +2102,34 @@ impl DesktopSession {
     }
 
     pub fn ax_click(&self, reference: String, opts: Option<PointerOptions>) -> CoreResult<()> {
+        self.ax_click_in_window(reference, opts, None)
+    }
+
+    pub(super) fn ax_activation_click(
+        &self,
+        reference: String,
+        window_id: String,
+    ) -> CoreResult<()> {
+        self.ax_click_in_window(
+            reference,
+            Some(PointerOptions {
+                takeover: Some(false),
+                ..Default::default()
+            }),
+            Some(window_id),
+        )
+    }
+
+    fn ax_click_in_window(
+        &self,
+        reference: String,
+        opts: Option<PointerOptions>,
+        activation_window: Option<String>,
+    ) -> CoreResult<()> {
         let options = ParsedPointerOptions::parse(opts)?;
         self.unit(move |reply| Request::AxClick {
             reference,
+            activation_window,
             options,
             reply,
         })

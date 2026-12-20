@@ -589,7 +589,7 @@ fn weight_bytes(path: &Path, format: LocalFormat) -> Option<u64> {
     match format {
         LocalFormat::Mlx | LocalFormat::Exl3 => local_fit::safetensors_bytes(path),
         LocalFormat::Gguf => local_format::gguf_weight_bytes(path),
-        LocalFormat::Splash => None,
+        LocalFormat::Splash | LocalFormat::Muse => None,
     }
 }
 
@@ -597,7 +597,7 @@ fn tokenizer_digest(path: &Path, format: LocalFormat) -> Option<String> {
     match format {
         LocalFormat::Mlx | LocalFormat::Exl3 => mlx_tokenizer_digest(path),
         LocalFormat::Gguf => local_format::gguf_tokenizer_digest(path),
-        LocalFormat::Splash => None,
+        LocalFormat::Splash | LocalFormat::Muse => None,
     }
 }
 /// SHA-256 (lowercase hex) of an MLX checkpoint's `tokenizer.json` vocabulary, merges and added

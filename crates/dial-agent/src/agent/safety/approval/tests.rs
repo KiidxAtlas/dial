@@ -564,6 +564,44 @@ fn rule(effect: Effect, tool: &str, paths: &[&str]) -> PermissionRule {
 }
 
 #[test]
+fn connector_denial_covers_future_tools_and_overrides_auto_and_exact_grants() {
+    struct Silent;
+    impl Ui for Silent {}
+    let root = Path::new(".");
+    let mut rules = vec![
+        rule(Effect::Allow, "mcp__work__send", &[]),
+        rule(Effect::Deny, "mcp__work__*", &[]),
+    ];
+    rules[1].validate().expect("valid namespace denial");
+    for name in ["mcp__work__send", "mcp__work__new_read_34abca"] {
+        let call = file_call(name, json!({}));
+        assert!(denied_by_rule(&rules, &call, root), "{name}");
+        assert!(matches!(
+            authorize(
+                Approval::Auto,
+                &mut rules,
+                (root, ShellPolicy::Bash),
+                &call,
+                "",
+                &mut Silent
+            ),
+            Err(Denial::Rule)
+        ));
+    }
+    for name in ["mcp__work2__send", "mcp__other__work__send", "mcp_list"] {
+        assert!(
+            !denied_by_rule(&rules, &file_call(name, json!({})), root),
+            "{name}"
+        );
+    }
+    for effect in [Effect::Allow, Effect::Ask] {
+        let invalid = rule(effect, "mcp__work__*", &[]);
+        assert!(invalid.validate().is_err());
+        assert!(!invalid.matches(&file_call("mcp__work__send", json!({})), root));
+    }
+}
+
+#[test]
 fn path_rules_match_normalised_project_paths() {
     let root = Path::new("/p");
     let deny = [rule(

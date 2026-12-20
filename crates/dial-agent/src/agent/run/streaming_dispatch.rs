@@ -70,10 +70,19 @@ struct Started {
     footprint: Option<Footprint>,
 }
 
+/// Eligible unloaded catalog tools admitted by `direct_deferred_calls`, so streaming prefetch
+/// can resolve read-only deferred calls without sealing the rest of the reply.
+pub(in crate::agent) struct DeferredTools {
+    pub(in crate::agent) wire_tools: Vec<Value>,
+    pub(in crate::agent) schemas: Vec<Value>,
+    pub(in crate::agent) names: Vec<String>,
+}
+
 pub(in crate::agent) struct StreamingDispatch {
     runner: Arc<Runner>,
     admission: Admission,
     wire_tools: Option<Vec<Value>>,
+    deferred: Option<DeferredTools>,
     limit: usize,
     partial: BTreeMap<u64, Partial>,
     closed: BTreeSet<u64>,
@@ -145,6 +154,7 @@ impl StreamingDispatch {
             }),
             admission,
             wire_tools: None,
+            deferred: None,
             limit,
             partial: BTreeMap::new(),
             closed: BTreeSet::new(),
@@ -177,11 +187,20 @@ impl StreamingDispatch {
         self
     }
 
+    pub(in crate::agent) fn with_deferred_tools(mut self, deferred: Option<DeferredTools>) -> Self {
+        self.deferred = deferred;
+        self
+    }
+
     /// The same admission the parallel-read group applies, minus checks that need the live
     /// controller; those run again before any result is used.
-    fn admits(&self, call: &ToolCall) -> bool {
+    fn admits(&self, call: &ToolCall, from_deferred: bool) -> bool {
         let runner = &self.runner;
         let admission = &self.admission;
+        let (schemas, names) = match (from_deferred, &self.deferred) {
+            (true, Some(deferred)) => (&deferred.schemas, &deferred.names),
+            _ => (&admission.schemas, &admission.names),
+        };
         !admission
             .failed_calls
             .contains(&crate::agent::run::engine::failed_identity(call))
@@ -206,7 +225,7 @@ impl StreamingDispatch {
             )
             .is_empty()
             && image_question(call).is_none()
-            && call_form_error(call, &admission.schemas, &admission.names).is_none()
+            && call_form_error(call, schemas, names).is_none()
     }
 
     /// Reserve the bounded speculative window for distinct work, just like the final
@@ -246,12 +265,33 @@ impl StreamingDispatch {
             arguments,
             malformed_arguments: false,
         };
+        let mut from_deferred = false;
         if self.wire_tools.as_ref().is_some_and(|tools| {
             super::public_tools::decode(&mut call, tools).is_err()
                 || super::public_tools::verify_native_offer(&call, tools).is_err()
         }) {
-            self.sealed = true;
-            return;
+            let decoded = self.deferred.as_ref().and_then(|deferred| {
+                let mut candidate = ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    malformed_arguments: false,
+                };
+                (super::public_tools::decode_routed(&mut candidate, &deferred.wire_tools).is_ok()
+                    && super::public_tools::verify_native_offer(&candidate, &deferred.wire_tools)
+                        .is_ok())
+                .then_some(candidate)
+            });
+            match decoded {
+                Some(candidate) => {
+                    call = candidate;
+                    from_deferred = true;
+                }
+                None => {
+                    self.sealed = true;
+                    return;
+                }
+            }
         }
         if crate::agent::window::file_handles::expand(&self.runner.workspace, &mut call).is_err() {
             return;
@@ -271,7 +311,7 @@ impl StreamingDispatch {
         let Some(key) = self.unstarted_key(&call) else {
             return;
         };
-        if !self.admits(&call) || !authorize(&call) {
+        if !self.admits(&call, from_deferred) || !authorize(&call) {
             return;
         }
         let footprint = footprint_for(
@@ -377,7 +417,7 @@ impl StreamingDispatch {
             let Some(key) = self.unstarted_key(call) else {
                 continue;
             };
-            if !self.admits(call) {
+            if !self.admits(call, false) {
                 continue;
             }
             let Some(footprint) = footprint_for(

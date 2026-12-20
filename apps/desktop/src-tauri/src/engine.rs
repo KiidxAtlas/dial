@@ -16,6 +16,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub(crate) mod provider_setup;
+#[cfg(unix)]
+pub mod supervisor;
 #[cfg(test)]
 mod tests;
 pub(crate) mod watch;
@@ -233,6 +235,8 @@ pub enum Command {
     },
     /// Read the model, thinking level and approval mode in force.
     State,
+    /// Publish saved listings before the first live provider scan.
+    CachedModels,
     /// Load the models after the engine re-queries signed-in and configured providers
     /// (`list_models` with `refresh: true`), so account listings such as Antigravity's are current.
     DiscoverModels,
@@ -314,6 +318,7 @@ pub enum Command {
     },
     /// Replace attachments for the next accepted live listen, including engine-started barge-in.
     LiveImages(Vec<LiveImage>),
+    LiveSendHeld(String),
     /// Silence (or unsilence) spoken replies. The microphone keeps listening.
     LiveMute(bool),
     /// Close (`false`) or reopen the session microphone.
@@ -390,6 +395,7 @@ pub enum Purpose {
     Recover,
     MessagesPage,
     State,
+    CachedModels,
     Models,
     ManualModelRefresh,
     ImageModels,
@@ -408,6 +414,7 @@ pub enum Purpose {
     LiveStart,
     Listen,
     LiveImages,
+    LiveSendHeld,
     LiveMute,
     LiveMicOpen,
     LiveMicClose,
@@ -556,6 +563,7 @@ impl Command {
                 json!({ "offset": offset, "limit": MESSAGES_PAGE }),
             ),
             Self::State => (Purpose::State, "state", json!({})),
+            Self::CachedModels => (Purpose::CachedModels, "list_models", json!({})),
             Self::DiscoverModels => (Purpose::Models, "list_models", json!({ "refresh": true })),
             Self::RefreshModels => (
                 Purpose::ManualModelRefresh,
@@ -714,6 +722,11 @@ impl Command {
             Self::LiveImages(images) => {
                 (Purpose::LiveImages, "live_images", json!({"images":images}))
             }
+            Self::LiveSendHeld(token) => (
+                Purpose::LiveSendHeld,
+                "live_send_held",
+                json!({"token": token}),
+            ),
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
             Self::LiveMicrophone(open) => (
                 if *open {
@@ -1019,6 +1032,7 @@ pub struct Engine {
     commands: Sender<Work>,
     updates: Receiver<Update>,
     stop: Arc<AtomicBool>,
+    detach: Option<Arc<AtomicBool>>,
     runtime_install: Arc<()>,
     session_mutation: Arc<()>,
     poll_waker: Arc<OnceLock<PollWaker>>,
@@ -1052,6 +1066,32 @@ impl Engine {
         previous: Option<Weak<AtomicBool>>,
         allow_legacy_private_fork: bool,
     ) -> Self {
+        Self::start(prepare, waker, previous, allow_legacy_private_fork, false)
+    }
+
+    pub(crate) fn spawn_primary(
+        prepare: impl FnOnce() -> Launch + Send + 'static,
+        waker: Waker,
+    ) -> Self {
+        let supervised = cfg!(unix)
+            && std::env::var_os("DIAL_DESKTOP_SESSION_DAEMON").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
+        Self::start(move || Ok(prepare()), waker, None, true, supervised)
+    }
+
+    pub(crate) fn detach_flag(&self) -> Option<&Arc<AtomicBool>> {
+        self.detach.as_ref()
+    }
+
+    fn start(
+        prepare: impl FnOnce() -> Result<Launch, String> + Send + 'static,
+        waker: Waker,
+        previous: Option<Weak<AtomicBool>>,
+        allow_legacy_private_fork: bool,
+        supervised: bool,
+    ) -> Self {
+        let detach = supervised.then(|| Arc::new(AtomicBool::new(false)));
+        let worker_detach = detach.clone();
         let (commands, command_rx) = mpsc::channel();
         let (update_tx, updates) = mpsc::channel();
         let (done_tx, done) = mpsc::channel();
@@ -1079,7 +1119,8 @@ impl Engine {
                 if !worker_stop.load(Ordering::SeqCst) {
                     match prepare() {
                         Ok(launch) if !worker_stop.load(Ordering::SeqCst) => {
-                            run(&launch, allow_legacy_private_fork, &command_rx, &update_tx, &worker_stop, &worker_poll_waker, &waker);
+                            let mode = Mode { allow_legacy_private_fork, detach: worker_detach.as_deref() };
+                            run(&launch, mode, &command_rx, &update_tx, &worker_stop, &worker_poll_waker, &waker);
                         }
                         Err(error) if !worker_stop.load(Ordering::SeqCst) => {
                             let _ = update_tx.send(Update::ConnectFailed(error));
@@ -1095,6 +1136,7 @@ impl Engine {
             commands,
             updates,
             stop,
+            detach,
             runtime_install: Arc::new(()),
             session_mutation: Arc::new(()),
             poll_waker,
@@ -1382,9 +1424,34 @@ fn legacy_fork_from_active(
     Ok(json!({"session_id": id, "forked_from":request.session_id}))
 }
 
+struct Mode<'a> {
+    allow_legacy_private_fork: bool,
+    detach: Option<&'a AtomicBool>,
+}
+
+impl Mode<'_> {
+    fn connect(&self, launch: &Launch) -> Result<Client, String> {
+        #[cfg(unix)]
+        if self.detach.is_some() {
+            return supervisor::connect(launch);
+        }
+        Client::connect(launch, CONNECT_TIMEOUT).map_err(|error| error.to_string())
+    }
+
+    fn close(&self, mut client: Client) {
+        if let Some(flag) = self.detach {
+            if !flag.load(Ordering::Acquire) {
+                let _ = client.call("shutdown", json!({}), SHUTDOWN);
+            }
+        } else {
+            let _ = client.shutdown(SHUTDOWN);
+        }
+    }
+}
+
 fn run(
     launch: &Launch,
-    allow_legacy_private_fork: bool,
+    mode: Mode<'_>,
     commands: &Receiver<Work>,
     updates: &Sender<Update>,
     stop: &AtomicBool,
@@ -1396,10 +1463,10 @@ fn run(
             waker();
         }
     };
-    let mut client = match Client::connect(launch, CONNECT_TIMEOUT) {
+    let mut client = match mode.connect(launch) {
         Ok(client) => client,
         Err(error) => {
-            emit(Update::ConnectFailed(error.to_string()));
+            emit(Update::ConnectFailed(error));
             return;
         }
     };
@@ -1412,7 +1479,7 @@ fn run(
     let mut recovery_retries = RecoveryRetries::new(client.ready().session_id.clone());
     loop {
         if stop.load(Ordering::SeqCst) {
-            let _ = client.shutdown(SHUTDOWN);
+            mode.close(client);
             return;
         }
         while !stop.load(Ordering::SeqCst) {
@@ -1437,7 +1504,7 @@ fn run(
                             if client.supports(FORK_BEFORE) {
                                 (None, FORK_BEFORE, json!(request))
                             } else {
-                                let answer = if allow_legacy_private_fork
+                                let answer = if mode.allow_legacy_private_fork
                                     && legacy_private_fork_supported(&client)
                                 {
                                     legacy_fork_from_active(&mut client, launch, &request)
@@ -1559,7 +1626,7 @@ fn run(
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    let _ = client.shutdown(SHUTDOWN);
+                    mode.close(client);
                     return;
                 }
             }
@@ -1567,7 +1634,7 @@ fn run(
         let mut first = true;
         for _ in 0..MAX_DRAIN_BATCH {
             if stop.load(Ordering::SeqCst) {
-                let _ = client.shutdown(SHUTDOWN);
+                mode.close(client);
                 return;
             }
             let wait = if first {

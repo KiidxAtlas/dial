@@ -25,11 +25,20 @@ pub struct EditToggle {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EditAutoRepair {
     pub enabled: bool,
     pub coach: bool,
+}
+
+impl Default for EditAutoRepair {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            coach: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

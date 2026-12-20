@@ -55,6 +55,12 @@ fn offered_names_count_once_per_request_and_accumulate_across_requests() {
     assert_eq!(trace.successful_requests, 2);
     assert_eq!(trace.offered.get("read"), Some(&2));
     assert_eq!(trace.offered.get("find"), Some(&1));
+    // Count duplicate definitions, but never the outer routing envelope.
+    let size = serde_json::to_vec(&schema("read")["function"])
+        .unwrap()
+        .len() as u64;
+    assert_eq!(trace.function_bytes["read"], 3 * size);
+    assert_eq!(trace.function_bytes["find"], size);
 }
 
 #[test]

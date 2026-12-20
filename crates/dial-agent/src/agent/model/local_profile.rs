@@ -337,24 +337,25 @@ pub(in crate::agent) fn host_default_output_limit(
 }
 
 impl Agent<'_> {
-    /// The local profile applies: a non-hermetic run whose main model is served locally, with
+    /// The local profile applies: a non-hermetic run whose active main model is served locally, with
     /// `assistance.local.enabled` on.
     pub(in crate::agent) fn local_profile_active(&self) -> bool {
-        !self.hermetic && self.config.local_profile_applies()
+        !self.hermetic && self.auth_config.local_profile_applies()
     }
 
     /// The tier of a local route; `None` on hosted routes and hermetic runs. The small tier needs the
     /// lean profile and the local profile, so an explicit `lean_local = false` keeps the full offer.
     pub(crate) fn local_tier(&self) -> Option<Tier> {
-        if self.hermetic || !self.config.local_main_model() {
+        let config = &self.auth_config;
+        if self.hermetic || !config.local_main_model() {
             return None;
         }
         if !self.lean_local() {
             return Some(Tier::Full);
         }
-        let small = self.config.assistance.local.small_window;
+        let small = config.assistance.local.small_window;
         Some(
-            if self.config.local_profile_applies() && small > 0 && self.context_window() <= small {
+            if config.local_profile_applies() && small > 0 && self.context_window() <= small {
                 Tier::Small
             } else {
                 Tier::Lean
@@ -394,17 +395,18 @@ impl Agent<'_> {
     pub(in crate::agent) fn refresh_turn_record(&mut self) {
         // Calibration measures the base model. Apply the same exclusion before every consumer
         // (prompt, escalation seed, contract and diagnostics), not only inside begin_turn.
+        let config = &self.auth_config;
         self.local_session.turn_record = if self.hermetic
             || self.version.adapter.is_some()
-            || self.config.steering.enabled
-            || crate::llm::steering::specification(self.config, &self.config.model)
+            || config.steering.enabled
+            || crate::llm::steering::specification(config, &config.model)
                 .ok()
                 .flatten()
                 .is_some()
         {
             None
         } else {
-            crate::reliability::measured(self.config)
+            crate::reliability::measured(config)
         };
         self.local_session.refreshed = true;
     }
@@ -482,15 +484,15 @@ impl Agent<'_> {
                 // A model the server reports as lacking native tool support starts at the minimal tool
                 // set instead of waiting for failing rounds. This is derived from the server on every
                 // session and is not written to the model's evidence record.
-                let lacking =
-                    LocalRoute::of(self.config).is_some_and(|route| route.lacks_native_tools());
+                let lacking = LocalRoute::of(&self.auth_config)
+                    .is_some_and(|route| route.lacks_native_tools());
                 // A saved fixture case the model could not call starts the minimal step at any window,
                 // but only while reliability and its measured interfaces are on. Only the minimal step
                 // changes here; the edit grammar and every pin stay as they are.
                 let fixture_interfaces =
                     self.config.reliability.enabled && self.config.reliability.measured_interfaces;
                 let failed_fixture = fixture_interfaces
-                    && self.config.local_main_model()
+                    && self.auth_config.local_main_model()
                     && self
                         .local_session
                         .turn_record
@@ -758,7 +760,7 @@ impl Agent<'_> {
     /// explicitly configured `[edit] mode`, and how to follow the configured mode instead.
     fn note_local_edit_mode(&mut self, ui: &mut dyn Ui) {
         let Some((local, configured)) = self
-            .config
+            .auth_config
             .local_edit_mode_replacing_configured(&self.version.harness)
         else {
             return;
@@ -1202,13 +1204,24 @@ impl Agent<'_> {
         }
     }
 
-    /// Applies the current step: the grammar switch reaches the workspace, then the prompt and offer.
-    fn apply_local_stage(&mut self) {
-        if let Some(mode) = self.escalated_edit_mode()
-            && self.workspace.edit_mode() != mode
-        {
+    /// Flush pending evidence for the outgoing route and clear per-model local session state.
+    pub(in crate::agent) fn reset_local_route_state(&mut self) {
+        let _ = self.flush_local_evidence();
+        self.local_session = Default::default();
+        self.local_escalation = Default::default();
+    }
+
+    /// Keep the workspace edit grammar aligned with the active route's resolved `edit_mode`.
+    pub(in crate::agent) fn sync_edit_mode(&mut self) {
+        let mode = self.edit_mode();
+        if self.workspace.edit_mode() != mode {
             self.workspace = self.workspace.clone().with_edit_mode(mode);
         }
+    }
+
+    /// Applies the current step: the grammar switch reaches the workspace, then the prompt and offer.
+    fn apply_local_stage(&mut self) {
+        self.sync_edit_mode();
         self.rebuild_system();
     }
 

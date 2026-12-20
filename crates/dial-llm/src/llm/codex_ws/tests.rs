@@ -103,6 +103,7 @@ fn failed_websocket_usage_is_retained_for_created_and_attached_responses() {
             accepted: Vec::new(),
             tainted: false,
             response_id: None,
+            turn_state: None,
         };
         assert!(
             stream(
@@ -212,7 +213,13 @@ fn trickled_upgrade_cannot_extend_the_setup_deadline() {
         headers: &[],
     };
     let started = Instant::now();
-    let error = connect(endpoint, "trickle", 1, &Arc::new(AtomicBool::new(false))).unwrap_err();
+    let error = connect(
+        endpoint,
+        &identity(endpoint, "trickle", None),
+        1,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_err();
     let elapsed = started.elapsed();
     server.join().unwrap();
     assert!(elapsed >= Duration::from_millis(900), "{elapsed:?}");
@@ -251,7 +258,13 @@ fn silent_tls_handshake_can_be_cancelled() {
         model: "m",
         headers: &[],
     };
-    let error = connect(endpoint, "tls-cancel", 0, &interrupt).unwrap_err();
+    let error = connect(
+        endpoint,
+        &identity(endpoint, "tls-cancel", None),
+        0,
+        &interrupt,
+    )
+    .unwrap_err();
     // Measure from cancellation; native certificate loading precedes ClientHello.
     let elapsed = cancelled_rx.recv().unwrap().elapsed();
     done_tx.send(()).unwrap();
@@ -299,6 +312,7 @@ fn streaming_loopback(
         accepted: Vec::new(),
         tainted: false,
         response_id: None,
+        turn_state: None,
     };
     let started = Instant::now();
     let error = stream(
@@ -362,6 +376,72 @@ fn trickled_stream_frame_is_cancelled_below_websocket_parser() {
 #[test]
 fn trickled_stream_frame_cannot_extend_progress_deadline() {
     streaming_loopback(|socket, flag| trickle_frame(socket, flag, false), false);
+}
+
+/// One Codex WebSocket turn for a reasoning request: the server accepts it, opens a reasoning
+/// item, stays silent for `silence`, then answers. Test limits: 200 ms idle, 1200 ms reasoning.
+fn silent_reasoning_turn(silence: Duration) -> Result<Reply> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        assert!(socket.read().unwrap().is_text());
+        let mut send = |event: Value| socket.send(Message::Text(event.to_string().into())).is_ok();
+        send(json!({"type":"response.created","response":{"id":"resp","status":"in_progress"}}));
+        send(json!({"type":"response.output_item.added","output_index":0,
+            "item":{"type":"reasoning","id":"rs","summary":[]}}));
+        std::thread::sleep(silence);
+        let _ = send(json!({"type":"response.output_text.delta","delta":"ok"}))
+            && send(json!({"type":"response.completed","response":{
+                "id":"resp","status":"completed","output":[{"type":"message","id":"msg",
+                "role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","annotations":[]}]}]
+            }}));
+    });
+    let tcp = TcpStream::connect(address).unwrap();
+    let (mut socket, _) = tungstenite::client(
+        format!("ws://{address}/responses"),
+        MaybeTlsStream::Plain(setup::Transport::new(tcp, None)),
+    )
+    .unwrap();
+    let _limit = super::super::cancel::TestIdleLimitScope::enter(Some(Duration::from_millis(200)));
+    super::super::Patience::with_test_reasoning_limit(Duration::from_millis(1200));
+    let body = json!({"model":"m","input":[user("hello")],"reasoning":{"effort":"high"}});
+    let (_tx, rx) = std::sync::mpsc::sync_channel(STEER_QUEUE);
+    let mut run = Run {
+        pending: VecDeque::new(),
+        accepted: Vec::new(),
+        tainted: false,
+        response_id: None,
+        turn_state: None,
+    };
+    let reply = stream(
+        &mut socket,
+        Some(&body),
+        &body,
+        &HashSet::new(),
+        &rx,
+        &mut run,
+        1,
+        &Arc::new(AtomicBool::new(false)),
+        &mut None,
+        &mut |_| true,
+    );
+    drop(socket);
+    server.join().unwrap();
+    reply
+}
+
+#[test]
+fn silent_reasoning_is_bounded_by_reasoning_patience_not_idle() {
+    let reply = silent_reasoning_turn(Duration::from_millis(600)).unwrap();
+    assert_eq!(reply.text, "ok");
+    let error = silent_reasoning_turn(Duration::from_millis(2500)).unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<super::super::stream::StalledStream>()
+            .is_some(),
+        "{error:#}"
+    );
 }
 
 #[test]

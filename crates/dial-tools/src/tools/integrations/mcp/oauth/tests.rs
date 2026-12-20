@@ -53,6 +53,73 @@ fn slow_refresh_obeys_request_cancellation_and_releases_its_socket() {
     server.join().unwrap();
 }
 
+/// Serves `body` (200) at `found` and 404 elsewhere, recording each requested path.
+fn metadata_server(found: &'static str, body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap_or_default();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+            let reply = if path == found {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+            };
+            log.lock().push(path);
+            let _ = std::io::Write::write_all(&mut socket, reply.as_bytes());
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn protected_resource_metadata_falls_back_to_the_origin_then_to_none() {
+    const PRM: &str = r#"{"authorization_servers":["http://127.0.0.1/auth"]}"#;
+    let cancel = Arc::new(AtomicBool::new(false));
+    for (label, found, expect) in [
+        (
+            "path-suffixed",
+            "/.well-known/oauth-protected-resource/v1/mcp",
+            true,
+        ),
+        ("origin", "/.well-known/oauth-protected-resource", true),
+        (
+            "none: the origin is the authorization server",
+            "/elsewhere",
+            false,
+        ),
+    ] {
+        let (base, seen) = metadata_server(found, PRM);
+        let url = format!("{base}/v1/mcp");
+        let metadata = protected_resource(&url, "Bearer realm=\"x\"", &cancel)
+            .unwrap_or_else(|error| panic!("{label}: {error:#}"));
+        assert_eq!(metadata.is_some(), expect, "{label}");
+        assert_eq!(
+            seen.lock().first().map(String::as_str),
+            Some("/.well-known/oauth-protected-resource/v1/mcp"),
+            "{label}: the path-specific document is tried first"
+        );
+    }
+    assert_eq!(
+        origin("https://mcp.atlassian.com/v1/mcp").unwrap(),
+        "https://mcp.atlassian.com"
+    );
+}
+
 #[test]
 fn waiting_for_another_refresh_is_cancellable_without_spending_the_token() {
     let source = Arc::new(TokenSource::empty(PathBuf::new()));

@@ -33,6 +33,7 @@ fn start(provider: &Server, saved_approval: Option<&str>, flags: &[&str]) -> Res
                 "OSAURUS_BASE_URL",
                 "KOBOLDCPP_BASE_URL",
                 "XINFERENCE_BASE_URL",
+                "MUSE_INFERENCE_BASE_URL",
             ] {
                 command.env(variable, "http://127.0.0.1:0/v1");
             }

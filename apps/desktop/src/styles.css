@@ -23,7 +23,7 @@
   --active: rgb(235 235 235 / 10%);
   --border: rgb(235 235 235 / 10%);
   --border-strong: rgb(235 235 235 / 18%);
-  --focus-border: rgb(235 235 235 / 30%);
+  --focus-border: rgb(235 235 235 / 45%);
   --text: #ececec;
   --text-muted: #bdbdbd;
   --text-faint: #a3a3a3; /* 4.5:1 or more on the page, sidebar and raised panels, selected rows included */
@@ -58,7 +58,7 @@
   --active: rgb(22 22 22 / 9%);
   --border: rgb(22 22 22 / 14%);
   --border-strong: rgb(22 22 22 / 24%);
-  --focus-border: rgb(22 22 22 / 45%);
+  --focus-border: rgb(22 22 22 / 52%);
   --text: #161616;
   --text-muted: #4a4a4a;
   --text-faint: #5a5a5a;
@@ -621,6 +621,7 @@ kbd {
   align-items: center;
   gap: var(--space-xs-sm);
   width: max-content;
+  max-width: 100%;
   cursor: pointer;
   list-style: none;
   font: var(--text-xs) / 1.4 var(--font-mono);
@@ -643,8 +644,8 @@ kbd {
 .reply-app { margin-bottom: 1em; }
 .reply-app > details > summary { padding: var(--space-xxs) var(--space-xs-sm); }
 .reply-app > details[open] > summary { margin-bottom: var(--space-xs-sm); }
-/* A card's source link stays out of the way until the card is hovered or the link focused. */
-.reply-app > details:not([open]) > summary { opacity: 0; transition: opacity var(--dur-base) var(--ease); }
+/* Only a mounted card can stand in for its source. Keep fallback summaries visible. */
+.reply-app > details:where(:not(:first-child)):not([open]) > summary { opacity: 0; transition: opacity var(--dur-base) var(--ease); }
 .reply-app:hover > details > summary,
 .reply-app > details > summary:focus-visible { opacity: 1; }
 /* Diagrams: a glass frame with a mono header; the diagram itself is transparent, on a faint dot grid. */
@@ -758,6 +759,14 @@ kbd {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
+}
+.prose :is(table, pre).scroll-x {
+  --fade: 20px;
+  scroll-padding-inline: var(--fade);
+}
+.prose :is(table, pre).scroll-x:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: -2px;
 }
 .prose th,
 .prose td {

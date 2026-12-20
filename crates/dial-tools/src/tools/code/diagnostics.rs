@@ -13,6 +13,7 @@ static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
         r"|^\s*-->\s+\S+:\d+",               // rustc location under an error
         r"|panicked at\b",                   // Rust panics
         r"|^Traceback \(most recent call last\)", // Python
+        r"|^\s*(?:#\s+)?Error(?: \[[A-Z0-9_]+\])?:", // Node exception, plain or TAP
         r"|^\s*[A-Za-z_][\w.]*(Error|Exception)(:|$)", // Python/JS/Java exception lines
         r"|^E {3}",                          // pytest assertion detail
         r"|^(FAIL|FAILED|ERROR)\b|^--- FAIL", // pytest, go test
@@ -144,7 +145,8 @@ pub(crate) fn attach_failure_source(
 
 /// Whether one output line reports a failure worth keeping when its surroundings are clipped.
 pub fn is_diagnostic(line: &str) -> bool {
-    DIAGNOSTIC.is_match(line)
+    // Vite's stack metadata looks like an exception class but carries no diagnosis.
+    DIAGNOSTIC.is_match(line) && line.trim() != "runnerError: Error: RunnerError"
 }
 
 /// A kept diagnostic line, shortened to `MAX_LINE_CHARS`.

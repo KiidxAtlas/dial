@@ -245,5 +245,72 @@ impl Drop for Lent {
     }
 }
 
+/// Minimum interval between best-effort TLS prewarm attempts for the same origin.
+const PREWARM_COOLDOWN: Duration = Duration::from_secs(20);
+/// Global timeout for a background origin prewarm request.
+const PREWARM_TIMEOUT: Duration = Duration::from_secs(5);
+
+static LAST_PREWARM: LazyLock<parking_lot::Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(Default::default);
+
+/// Parses `base_url` into a prewarmable origin (`https://<authority>`). Loopback/LAN hosts and
+/// non-HTTPS endpoints are skipped because `ReuseConnector` never pools local connections.
+fn prewarm_target(base_url: &str) -> Option<String> {
+    let uri: ureq::http::Uri = base_url.trim().parse().ok()?;
+    if uri.scheme_str()? != "https" {
+        return None;
+    }
+    let host = uri.host()?;
+    if crate::llm::is_local_host(host) {
+        return None;
+    }
+    Some(format!("https://{}", uri.authority()?))
+}
+
+fn should_prewarm(origin: &str) -> bool {
+    let now = Instant::now();
+    let mut last = LAST_PREWARM.lock();
+    if let Some(prev) = last.get(origin)
+        && now.duration_since(*prev) < PREWARM_COOLDOWN
+    {
+        return false;
+    }
+    last.insert(origin.to_owned(), now);
+    true
+}
+
+/// Fires a non-billing background `HEAD` request to populate [`POOL`] with a warm TCP+TLS
+/// connection for `base_url`. Best-effort: skips local/non-HTTPS URLs, deduplicates within
+/// [`PREWARM_COOLDOWN`], and ignores all network errors.
+pub(crate) fn prewarm_origin(base_url: &str) {
+    let Some(origin) = prewarm_target(base_url) else {
+        return;
+    };
+    if !should_prewarm(&origin) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("dial-tls-prewarm".into())
+        .spawn(move || {
+            let agent = crate::llm::agent_with_policy(
+                crate::llm::HttpPolicy {
+                    deadline: crate::llm::HttpDeadline::WholeRequest(Some(PREWARM_TIMEOUT)),
+                    proxy: crate::llm::ProxyPolicy::Environment,
+                    redirects: crate::llm::RedirectPolicy::Refuse,
+                },
+                None,
+            );
+            prewarm_with_agent(&agent, &format!("{origin}/"));
+        });
+}
+
+fn prewarm_with_agent(agent: &ureq::Agent, url: &str) {
+    use std::io::Read;
+    if let Ok(mut response) = agent.head(url).call() {
+        let mut reader = response.body_mut().as_reader().take(1024);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    }
+}
+
 #[cfg(test)]
 mod tests;

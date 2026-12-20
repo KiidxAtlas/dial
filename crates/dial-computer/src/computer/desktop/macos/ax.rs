@@ -486,6 +486,7 @@ impl AxBackend for MacAx {
             value: nonempty(copy_value_string(element, "AXValue")),
             description: nonempty(copy_string(element, "AXDescription")),
             enabled: copy_bool(element, "AXEnabled").unwrap_or(true),
+            selected: copy_bool(element, "AXSelected"),
             focused: copy_bool(element, "AXFocused").unwrap_or(false),
             bounds: bounds(element),
             actions,

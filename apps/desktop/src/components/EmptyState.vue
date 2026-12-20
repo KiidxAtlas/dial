@@ -32,8 +32,8 @@ function providers() {
 <template>
   <div class="empty">
     <div class="hero">
-      <h2><Logo :size="30" /> {{ snap.workspace.name }}</h2>
-      <p class="mono">{{ snap.workspace.display }}</p>
+      <h2><Logo :size="30" /><span class="truncate" :title="snap.workspace.name">{{ snap.workspace.name }}</span></h2>
+      <p class="mono" :title="snap.workspace.display">{{ snap.workspace.display }}</p>
     </div>
     <button
       v-if="identity"
@@ -60,8 +60,7 @@ function providers() {
 </template>
 
 <style scoped>
-/* Bottom-aligned: the prompt box follows directly, so the title reads as its heading. Never
-   shorter than its content (App.vue lets the starters shrink instead), so the title isn't cut. */
+/* Bottom-aligned above the prompt. The transcript scrolls this group as a unit. */
 .empty {
   flex: 1 0 auto;
   display: flex;
@@ -69,7 +68,7 @@ function providers() {
   align-items: center;
   justify-content: flex-end;
   gap: 22px;
-  padding: var(--space-xl) var(--space-xl) 26px;
+  padding: var(--space-xl) min(var(--space-xl), 4%) 26px;
 }
 /* A short window: less air, so the title, the setup card and the prompt box still fit. */
 @media (max-height: 520px) {
@@ -79,6 +78,8 @@ function providers() {
     padding-bottom: var(--space-md-lg);
   }
 }
+.hero, h2, .identity { max-width: 100%; }
+.identity, .setup-text { overflow-wrap: anywhere; }
 .hero {
   display: flex;
   flex-direction: column;
@@ -118,7 +119,7 @@ p {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-md) var(--space-lg);
-  max-width: 560px;
+  max-width: min(560px, 100%);
   padding: var(--space-md) var(--space-md-lg);
   border-radius: var(--radius-md);
   background: var(--glass-soft);
@@ -142,6 +143,7 @@ p {
 }
 .setup-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
 }

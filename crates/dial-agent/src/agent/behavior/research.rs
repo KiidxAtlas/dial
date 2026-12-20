@@ -1,22 +1,19 @@
-//! Gives long observation runs a concrete next-step cue and bounds lean-route exploration.
+//! Gives long observation runs a concrete next-step cue without stopping the turn.
 use crate::{llm::ToolCall, runtime::tool_output::ToolOutput};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-// Count model rounds, not individual calls. Lean routes get a cue at the old checkpoint,
-// then may use its three formerly reserved requests to make real progress instead.
+// Count model rounds, not individual calls. Lean routes get an earlier advisory cue;
+// observation pacing never stops a turn.
 const LEAN_CUE_ROUNDS: u32 = 24;
-const LEAN_LIMIT_ROUNDS: u32 = LEAN_CUE_ROUNDS + 3;
 const ADVISORY_ROUNDS: u32 = 60;
 // A few expensive observation rounds can warrant the same advice as many fast ones.
 const SLOW_CUE_MIN_ROUNDS: u32 = 2;
 const SLOW_CUE_MODEL_TIME: Duration = Duration::from_secs(60);
 const CUE_MARKER: &str = "dial_research_cue";
 
-pub(in crate::agent) const LIMIT_REASON: &str = "Stopped with incomplete work: too many observation rounds without progress. Earlier results and effects are kept; provide a new direction to resume.";
-
-/// Match the routes that previously used a tool-free checkpoint. Read-only workers and
-/// hosted or full-tier local routes only receive the advisory cue.
+/// Match the routes that receive the earlier lean advisory cue. Read-only workers and
+/// hosted or full-tier local routes use the longer advisory threshold.
 pub(in crate::agent) fn worker_is_capped(
     route: &crate::config::types::Config,
     read_only: bool,
@@ -83,10 +80,6 @@ impl Research {
         self.progressed = false;
     }
 
-    pub fn exhausted(&self, capped: bool) -> bool {
-        capped && self.rounds >= LEAN_LIMIT_ROUNDS
-    }
-
     pub fn cue(&self, capped: bool) -> Option<Value> {
         let threshold = if capped {
             LEAN_CUE_ROUNDS
@@ -94,7 +87,7 @@ impl Research {
             ADVISORY_ROUNDS
         };
         let slow = self.rounds >= SLOW_CUE_MIN_ROUNDS && self.model_time >= SLOW_CUE_MODEL_TIME;
-        (!self.cued && (slow || self.rounds >= threshold) && !self.exhausted(capped)).then(|| {
+        (!self.cued && (slow || self.rounds >= threshold)).then(|| {
             json!({"role":"user", "dial_transient":true, (CUE_MARKER):true,
                 "content":crate::agent::prompts::recovery::RESEARCH_CUE})
         })

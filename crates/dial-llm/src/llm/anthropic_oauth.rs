@@ -222,16 +222,37 @@ fn tokens(value: &Value, previous: Option<&Tokens>) -> Result<Tokens> {
         expires_at: now().saturating_add(expires),
     })
 }
+const PASTE_INSTRUCTIONS: &str = "The local callback port 54545 is unavailable: after signing in, paste the full redirect URL from the browser address bar.";
+/// Pasted redirect URL, query string, or `code#state`. A pasted `state` must match the one we sent.
+fn paste_code(login: &Login<'_>, state: &str) -> Result<String> {
+    let input = login
+        .ui
+        .prompt_secret("Redirect URL or authorization code", None, false)?;
+    let (code, received) = super::oauth::util::parse_pasted_code(&input)?;
+    if let Some(received) = received {
+        ensure!(received == state, "Anthropic OAuth state did not match");
+    }
+    Ok(code)
+}
 pub fn login(dir: &Path, login: &Login<'_>) -> Result<String> {
     let cancel = &login.cancel;
-    let listener = super::oauth::util::bind_callback("localhost", CALLBACK_PORT)
-        .context("Anthropic sign-in callback port 54545 is unavailable")?;
+    // The loopback listener is the normal path. When port 54545 is busy the redirect still goes to
+    // the same registered address; the user pastes the URL from the address bar instead.
+    let listener = super::oauth::util::bind_callback("localhost", CALLBACK_PORT).ok();
     let redirect = format!("http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}");
     let state = random_urlsafe(32);
     let verifier = random_urlsafe(32);
     cancelled(cancel)?;
-    login.open(&authorization_url(&redirect, &state, &verifier), None);
-    let code = read_callback(&listener, &state, cancel)?;
+    let instructions = listener.is_none().then_some(PASTE_INSTRUCTIONS);
+    login.open(
+        &authorization_url(&redirect, &state, &verifier),
+        instructions,
+    );
+    let code = match &listener {
+        Some(listener) => read_callback(listener, &state, cancel)?,
+        None => paste_code(login, &state)?,
+    };
+    cancelled(cancel)?;
     let value = request_token(
         json!({"grant_type":"authorization_code","client_id":CLIENT_ID,"code":code,"redirect_uri":redirect,"code_verifier":verifier,"state":state}),
         cancel.clone(),

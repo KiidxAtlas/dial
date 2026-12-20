@@ -52,14 +52,19 @@ pub(super) fn run_live(
 }
 
 fn computer_status(shell: &mut Shell, app: &App) -> Result<Step> {
-    let enabled_now = shell
-        .settings_config(app)
+    let config = shell.settings_config(app);
+    let enabled_now = config
         .integrations
         .iter()
         .any(|name| name == computer::NAME);
     let state = if enabled_now { "on" } else { "off" };
+    let mode = if config.computer_background_only {
+        "background only (accessibility actions)"
+    } else {
+        "background first (interactive fallback)"
+    };
     let mut report = format!(
-        "Computer use    {state}\nScreenshots     active display, scaled to at most {}×{}",
+        "Computer use    {state}\nInteraction     {mode}\nScreenshots     active display, scaled to at most {}×{}",
         computer::MAX_WIDTH,
         computer::MAX_HEIGHT,
     );

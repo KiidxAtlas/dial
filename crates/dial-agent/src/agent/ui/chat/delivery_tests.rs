@@ -79,6 +79,7 @@ fn fast_provider_preserves_live_text_and_drops_all_deltas_after_cancel() {
                 on_idle: &mut |_| {},
             },
             ChatMonitors {
+                previews: None,
                 rules: None,
                 stream: None,
                 wrap_up: None,

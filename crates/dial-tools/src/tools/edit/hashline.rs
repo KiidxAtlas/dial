@@ -1441,6 +1441,7 @@ pub(crate) fn edit_output_with(
     let mut warnings = Vec::new();
     let mut records = Vec::new();
     let mut changes = Vec::new();
+    let mut coach = super::syntax::Coach::new(execution.repair);
     for p in &mut prepared {
         execution.check_cancel()?;
         let target =
@@ -1465,8 +1466,8 @@ pub(crate) fn edit_output_with(
                 &carrier.text,
                 &p.new_lf,
                 Some(&proposed_flags),
-                execution.repair,
-                execution.refuse_syntax_errors,
+                &mut coach,
+                execution.syntax,
             )?;
             if source.text != p.new_lf {
                 let repaired = if source.text.contains("\r\n") {
@@ -2018,6 +2019,35 @@ fn read_impl(
             text.push_str(&context);
             !context.is_empty()
         });
+        // A clean excerpt can still leave a one-row edit boundary unseen. Name the
+        // exact read without widening the request or granting any extra witnesses.
+        if ws.edit_mode == crate::tools::EditMode::Hashline
+            && ws.edit_settings.enforce_seen_lines
+            && missing_ranges.is_empty()
+            && clipped_ranges.is_empty()
+            && let &[(first, last)] = shown_ranges.as_slice()
+            && (first > 1 || last < len)
+        {
+            let mut adjacent = Vec::new();
+            if let Some(snapshot) = ws.store().snapshot(&abs, &tag) {
+                for n in [first - 1, last + 1] {
+                    if (1..=len).contains(&n) && snapshot.seen.first_unseen(n, n).is_some() {
+                        adjacent.push((n, n));
+                    }
+                }
+            }
+            if !adjacent.is_empty()
+                && let Some(target) =
+                    select::checked_continuation(ws, path_text, &read_selector(&adjacent))
+            {
+                let hint = format!(
+                    "[Insert: PUT <{first} or PUT >{last}. Before replacing/cutting unread neighbors, read `{target}`.]\n"
+                );
+                if hint.len() <= budget.saturating_sub(text.len()) {
+                    text.push_str(&hint);
+                }
+            }
+        }
         // At most one actionable step per kind. The receipt's range lists preserve the remaining
         // gaps; a caller can choose one follow-up without triggering another read implicitly.
         let mut steps = Vec::new();

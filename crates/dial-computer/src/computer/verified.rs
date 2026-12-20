@@ -7,7 +7,6 @@
 
 use dial_core::runtime::clock::unix_millis as now_epoch_ms;
 use std::path::Path;
-use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +20,7 @@ const DEFAULT_BOUNDS_TOLERANCE_PX: u32 = 2;
 const DEFAULT_TIMEOUT_MS: u64 = 3_000;
 const MIN_TIMEOUT_MS: u64 = 50;
 const MAX_TIMEOUT_MS: u64 = 60_000;
-const DEFAULT_POLL_MS: u64 = 50;
+const DEFAULT_POLL_CAP_MS: u64 = 100;
 const MIN_POLL_MS: u64 = 10;
 const MAX_POLL_MS: u64 = 1_000;
 const PDF_HEADER: &[u8] = b"%PDF-";
@@ -139,6 +138,7 @@ pub struct ExpectedResult {
     pub element_absent: Option<bool>,
     pub element_value_equals: Option<String>,
     pub element_focused: Option<bool>,
+    pub selected: Option<bool>,
     pub file_path: Option<String>,
     pub file_verify: Option<FileVerificationSpec>,
     pub timeout_ms: Option<u64>,
@@ -153,6 +153,18 @@ impl ExpectedResult {
             || self.file_path.is_some()
     }
 
+    fn matches_node(&self, node: &AxNode) -> bool {
+        self.element_value_equals
+            .as_deref()
+            .is_none_or(|value| node.value.as_deref() == Some(value))
+            && self
+                .element_focused
+                .is_none_or(|focused| node.focused == focused)
+            && self
+                .selected
+                .is_none_or(|selected| node.selected == Some(selected))
+    }
+
     fn timeout(&self) -> Duration {
         Duration::from_millis(
             self.timeout_ms
@@ -160,13 +172,43 @@ impl ExpectedResult {
                 .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
         )
     }
+}
 
-    fn poll_interval(&self) -> Duration {
-        Duration::from_millis(
-            self.poll_interval_ms
-                .unwrap_or(DEFAULT_POLL_MS)
-                .clamp(MIN_POLL_MS, MAX_POLL_MS),
-        )
+/// Probe immediately, then retry quickly for local UI changes and less often
+/// during longer waits. An explicit poll interval still requests a fixed cadence.
+struct VerificationWait {
+    deadline: Instant,
+    delay: Duration,
+    cap: Duration,
+}
+
+impl VerificationWait {
+    fn new(timeout: Duration, interval_ms: Option<u64>) -> Self {
+        let fixed = interval_ms.map(|ms| ms.clamp(MIN_POLL_MS, MAX_POLL_MS));
+        Self {
+            deadline: Instant::now() + timeout,
+            delay: Duration::from_millis(fixed.unwrap_or(MIN_POLL_MS)),
+            cap: Duration::from_millis(fixed.unwrap_or(DEFAULT_POLL_CAP_MS)),
+        }
+    }
+
+    fn next_delay(&mut self, now: Instant) -> Option<Duration> {
+        let remaining = self.deadline.saturating_duration_since(now);
+        let delay = remaining.min(self.delay);
+        self.delay = (self.delay * 2).min(self.cap);
+        (!delay.is_zero()).then_some(delay)
+    }
+
+    fn retry(
+        &mut self,
+        session: &DesktopSession,
+        timeout: impl FnOnce() -> String,
+    ) -> Result<(), String> {
+        let delay = self.next_delay(Instant::now()).ok_or_else(timeout)?;
+        session
+            .operation_token()
+            .wait(delay)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -338,6 +380,7 @@ fn element_evidence(node: &AxNode) -> Value {
         "value": node.value,
         "enabled": node.enabled,
         "focused": node.focused,
+        "selected":node.selected,
     })
 }
 
@@ -584,6 +627,7 @@ fn evaluate_expectation(
     session: &DesktopSession,
     target: &str,
     expect: &ExpectedResult,
+    exact_ref: Option<&str>,
     started_at_ms: u64,
 ) -> Result<Option<Value>, String> {
     let mut evidence = serde_json::Map::new();
@@ -630,7 +674,7 @@ fn evaluate_expectation(
     if let Some(query) = &expect.element_query {
         let matches = session
             .ax_query(target.to_owned(), query.clone())
-            .unwrap_or_default();
+            .map_err(|err| format!("postcondition query failed: {err}"))?;
         if expect.element_absent == Some(true) {
             if !matches.is_empty() {
                 return Ok(None);
@@ -640,16 +684,19 @@ fn evaluate_expectation(
             let Some(node) = matches.first() else {
                 return Ok(None);
             };
-            if let Some(expected_val) = &expect.element_value_equals
-                && node.value.as_deref() != Some(expected_val.as_str())
-            {
-                return Ok(None);
-            }
-            if expect.element_focused == Some(true) && !node.focused {
+            if !expect.matches_node(node) {
                 return Ok(None);
             }
             evidence.insert("element".into(), element_evidence(node));
         }
+    } else if let Some(reference) = exact_ref {
+        let node = session
+            .ax_node(reference.to_owned())
+            .map_err(|err| format!("postcondition ref failed: {err}"))?;
+        if node.window_id.as_deref() != Some(target) || !expect.matches_node(&node) {
+            return Ok(None);
+        }
+        evidence.insert("element".into(), element_evidence(&node));
     }
 
     if let Some(path) = &expect.file_path {
@@ -674,24 +721,23 @@ fn poll_expectation(
     session: &DesktopSession,
     target: &str,
     expect: &ExpectedResult,
+    exact_ref: Option<&str>,
     started_at_ms: u64,
 ) -> Result<Value, String> {
-    let deadline = Instant::now() + expect.timeout();
-    let interval = expect.poll_interval();
+    let mut wait = VerificationWait::new(expect.timeout(), expect.poll_interval_ms);
     loop {
-        match evaluate_expectation(session, target, expect, started_at_ms)? {
-            Some(evidence) => return Ok(evidence),
-            None => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(format!(
-                        "postcondition was not observed within {}ms",
-                        expect.timeout().as_millis()
-                    ));
-                }
-                thread::sleep(remaining.min(interval));
-            }
+        session.check_admission().map_err(|e| e.to_string())?;
+        if let Some(evidence) =
+            evaluate_expectation(session, target, expect, exact_ref, started_at_ms)?
+        {
+            return Ok(evidence);
         }
+        wait.retry(session, || {
+            format!(
+                "postcondition was not observed within {}ms",
+                expect.timeout().as_millis()
+            )
+        })?;
     }
 }
 
@@ -812,8 +858,49 @@ pub fn verified_press(
     session: &DesktopSession,
     req: &VerifiedPressRequest,
 ) -> VerifiedActionResult {
-    let action = "press";
-    if !req.expect.has_any_assertion() {
+    dispatch_press(session, req, false)
+}
+
+/// Only reachable from the explicit element activation helper. Ordinary
+/// verified press and background-only sequences never opt in to pointer input.
+pub(super) fn verified_activation_click(
+    session: &DesktopSession,
+    req: &VerifiedPressRequest,
+) -> VerifiedActionResult {
+    if req.element_ref.is_none()
+        || req.menu_path.is_some()
+        || req.key_chord.is_some()
+        || req.element_query.is_some()
+    {
+        return VerifiedActionResult::not_applied(
+            "click",
+            StaleReason::PreconditionFailed,
+            "Activation requires one exact ref",
+            None,
+            "Inspect the window's ax() tree.",
+        );
+    }
+    dispatch_press(session, req, true)
+}
+
+fn dispatch_press(
+    session: &DesktopSession,
+    req: &VerifiedPressRequest,
+    activation_click: bool,
+) -> VerifiedActionResult {
+    let session = &session.admit();
+    let action = if activation_click { "click" } else { "press" };
+    // Without a query, read value/focus from the exact pressed handle, not a
+    // similarly named sibling. Never infer a ref for menu or keyboard actions.
+    let exact_ref = req.element_ref.as_deref().filter(|_| {
+        req.menu_path.is_none()
+            && req.key_chord.is_none()
+            && req.expect.element_query.is_none()
+            && (req.expect.element_value_equals.is_some()
+                || req.expect.element_focused.is_some()
+                || req.expect.selected.is_some())
+    });
+    if !req.expect.has_any_assertion() && exact_ref.is_none() {
         return VerifiedActionResult::not_applied(
             action,
             StaleReason::PreconditionFailed,
@@ -882,31 +969,44 @@ pub fn verified_press(
         };
         (
             json!({ "window": window_ev, "element": element_evidence(&node) }),
-            session.ax_perform(node.ref_, "press".to_owned()),
+            if activation_click {
+                session.ax_activation_click(node.ref_, window.id.clone())
+            } else {
+                session.ax_perform(node.ref_, "press".to_owned())
+            },
         )
     };
 
     if let Err(err) = dispatch_result {
+        if activation_click && err.code == crate::computer::desktop::error::ErrorCode::StaleRef {
+            return VerifiedActionResult::not_applied(
+                action,
+                StaleReason::ElementStale,
+                err.to_string(),
+                Some(pre_ev),
+                "Re-inspect the element and its window.",
+            );
+        }
         return VerifiedActionResult::unknown(
             action,
-            format!("Press dispatch returned an error: {err}"),
+            format!("{action} dispatch returned an error: {err}"),
             Some(pre_ev),
             None,
             "Inspect live window/dialog state before retrying; the action may have partially applied.",
         );
     }
 
-    match poll_expectation(session, &window.id, &req.expect, started_at_ms) {
+    match poll_expectation(session, &window.id, &req.expect, exact_ref, started_at_ms) {
         Ok(post_ev) => VerifiedActionResult::verified(
             action,
-            "Press action applied and postcondition verified",
+            format!("{action} action applied and postcondition verified"),
             true,
             Some(pre_ev),
             Some(post_ev),
         ),
         Err(reason) => VerifiedActionResult::unknown(
             action,
-            format!("Press input was sent, but postcondition could not be verified: {reason}"),
+            format!("{action} input was sent, but postcondition could not be verified: {reason}"),
             Some(pre_ev),
             None,
             "Re-observe the target window and any new dialogs before retrying.",
@@ -917,6 +1017,7 @@ pub fn verified_press(
 /// Executes a verified `fill` action: validates target, sets value, and reads back
 /// live element state to confirm the field holds the expected text.
 pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> VerifiedActionResult {
+    let session = &session.admit();
     let action = "fill";
     let (window, window_ev) =
         match check_window_precondition(session, action, &req.target, req.precondition.as_ref()) {
@@ -965,7 +1066,7 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
     if let Some(expect) = &req.expect
         && expect.has_any_assertion()
     {
-        return match poll_expectation(session, &window.id, expect, started_at_ms) {
+        return match poll_expectation(session, &window.id, expect, None, started_at_ms) {
             Ok(post_ev) => VerifiedActionResult::verified(
                 action,
                 "Fill action applied and custom postcondition verified",
@@ -984,23 +1085,17 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
     }
 
     // Default postcondition: read back live element value until it matches `req.value`.
-    let timeout = Duration::from_millis(
-        req.expect
-            .as_ref()
-            .and_then(|e| e.timeout_ms)
-            .unwrap_or(DEFAULT_TIMEOUT_MS)
-            .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    let timeout = req.expect.as_ref().map_or(
+        Duration::from_millis(DEFAULT_TIMEOUT_MS),
+        ExpectedResult::timeout,
     );
-    let interval = Duration::from_millis(
-        req.expect
-            .as_ref()
-            .and_then(|e| e.poll_interval_ms)
-            .unwrap_or(DEFAULT_POLL_MS)
-            .clamp(MIN_POLL_MS, MAX_POLL_MS),
+    let mut wait = VerificationWait::new(
+        timeout,
+        req.expect.as_ref().and_then(|e| e.poll_interval_ms),
     );
-    let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(fresh) = session.ax_node(node.ref_.clone())
+        let observed = session.ax_node(node.ref_.clone()).ok();
+        if let Some(fresh) = &observed
             && fresh.value.as_deref() == Some(req.value.as_str())
         {
             return VerifiedActionResult::verified(
@@ -1008,28 +1103,21 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
                 "Fill action applied and live element value matched expected text",
                 true,
                 Some(pre_ev),
-                Some(json!({ "element": element_evidence(&fresh) })),
+                Some(json!({ "element": element_evidence(fresh) })),
             );
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            let observed = session
-                .ax_node(node.ref_.clone())
-                .ok()
-                .map(|n| element_evidence(&n));
+        if let Err(reason) = wait.retry(session, || format!(
+            "Fill input was sent, but element '{}' value did not match expected text within {}ms",
+            node.ref_, timeout.as_millis()
+        )) {
             return VerifiedActionResult::unknown(
                 action,
-                format!(
-                    "Fill input was sent, but element '{}' value did not match expected text within {}ms",
-                    node.ref_,
-                    timeout.as_millis()
-                ),
+                reason,
                 Some(pre_ev),
-                observed.map(|e| json!({ "element": e })),
+                observed.map(|n| json!({ "element": element_evidence(&n) })),
                 "Inspect the field's current value before retrying.",
             );
         }
-        thread::sleep(remaining.min(interval));
     }
 }
 
@@ -1041,6 +1129,7 @@ pub fn verified_save_export(
     session: &DesktopSession,
     req: &VerifiedSaveExportRequest,
 ) -> VerifiedActionResult {
+    let session = &session.admit();
     let action = "save_export";
     let dest = Path::new(&req.destination_path);
     let overwrite = req.overwrite.unwrap_or(false);
@@ -1085,11 +1174,6 @@ pub fn verified_save_export(
         req.timeout_ms
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
-    );
-    let interval = Duration::from_millis(
-        req.poll_interval_ms
-            .unwrap_or(DEFAULT_POLL_MS)
-            .clamp(MIN_POLL_MS, MAX_POLL_MS),
     );
 
     // Step A: Trigger export/save if a trigger was specified.
@@ -1150,7 +1234,7 @@ pub fn verified_save_export(
 
     // Step B: If dialog queries are provided, wait for the dialog, fill destination, and confirm.
     let dialog_target = if let Some(filter) = &req.dialog_window_filter {
-        let deadline = Instant::now() + timeout;
+        let mut wait = VerificationWait::new(timeout, req.poll_interval_ms);
         let found = loop {
             if let Ok(windows) = session.list_windows()
                 && let Some(win) = windows.into_iter().find(|w| {
@@ -1165,34 +1249,35 @@ pub fn verified_save_export(
                     app_ok && title_ok
                 })
             {
-                break Some(win);
+                break Ok(win.id);
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break None;
+            if let Err(err) = wait.retry(session, || {
+                "Save/Export dialog did not appear within timeout".to_owned()
+            }) {
+                break Err(err);
             }
-            thread::sleep(remaining.min(interval));
         };
-        let Some(dialog_win) = found else {
-            return if input_sent {
-                VerifiedActionResult::unknown(
+        match found {
+            Ok(id) => id,
+            Err(reason) if input_sent => {
+                return VerifiedActionResult::unknown(
                     action,
-                    "Export trigger was sent, but Save/Export dialog did not appear within timeout",
+                    format!("Export trigger was sent, but {reason}"),
                     Some(window_ev),
                     None,
                     "Check open windows and disk destination before retrying.",
-                )
-            } else {
-                VerifiedActionResult::not_applied(
+                );
+            }
+            Err(reason) => {
+                return VerifiedActionResult::not_applied(
                     action,
                     StaleReason::WindowMissing,
-                    "Save/Export dialog window was not found",
+                    reason,
                     Some(window_ev),
                     "Open the Save/Export dialog first and re-observe.",
-                )
-            };
-        };
-        dialog_win.id
+                );
+            }
+        }
     } else {
         window.id.clone()
     };
@@ -1210,7 +1295,7 @@ pub fn verified_save_export(
                 precondition: None,
                 expect: Some(ExpectedResult {
                     timeout_ms: Some(timeout.as_millis() as u64),
-                    poll_interval_ms: Some(interval.as_millis() as u64),
+                    poll_interval_ms: req.poll_interval_ms,
                     ..Default::default()
                 }),
             },
@@ -1270,7 +1355,7 @@ pub fn verified_save_export(
         file_spec.must_be_newer_than_ms = Some(started_at_ms.saturating_sub(1_000));
     }
 
-    let deadline = Instant::now() + timeout;
+    let mut wait = VerificationWait::new(timeout, req.poll_interval_ms);
     loop {
         match verify_file_on_disk(dest, &file_spec) {
             FileCheckOutcome::Verified(file_ev) => {
@@ -1292,20 +1377,18 @@ pub fn verified_save_export(
                 );
             }
             FileCheckOutcome::Pending(reason) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
+                if let Err(err) = wait.retry(session, || format!(
+                    "Export input was sent, but destination file was not verified within {}ms: {reason}",
+                    timeout.as_millis()
+                )) {
                     return VerifiedActionResult::unknown(
                         action,
-                        format!(
-                            "Export input was sent, but destination file was not verified within {}ms: {reason}",
-                            timeout.as_millis()
-                        ),
+                        err,
                         Some(window_ev),
                         Some(json!({ "destinationPath": req.destination_path })),
                         "Check whether the export finished late on disk before retrying to avoid duplicates.",
                     );
                 }
-                thread::sleep(remaining.min(interval));
             }
         }
     }

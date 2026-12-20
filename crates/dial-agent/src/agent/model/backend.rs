@@ -72,6 +72,14 @@ pub fn make_backend(config: &Config) -> Result<Backend> {
             .is_some_and(llm::model_config::ProviderSpec::is_reset),
         "provider is not set up; configure it in /providers before using its models"
     );
+    // A retired built-in service has no endpoint to fall back to; without this the bare id would
+    // reach the local runtime or a decommissioned host with an unrelated failure.
+    if let Some(reason) = llm::catalog::retired_provider(
+        provider,
+        config.endpoint.as_ref().map(|e| e.base_url.as_str()),
+    ) {
+        bail!("{reason}");
+    }
     let method = config
         .providers
         .get(provider)

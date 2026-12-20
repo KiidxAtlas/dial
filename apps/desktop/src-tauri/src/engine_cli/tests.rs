@@ -238,6 +238,37 @@ fn structured_accounts_json_maps_labels_active_and_cooling() {
 }
 
 #[test]
+fn structured_accounts_accept_the_engine_envelope() {
+    // `dial auth accounts <provider> list --json` and the `auth_accounts` RPC both answer with
+    // an object; reading it as lines once listed `{`, `},` and `]` as stored accounts.
+    let envelope = r#"{
+  "accounts": [
+    {"active": true, "cooling": false, "key": "a1", "label": "one@example.com"},
+    {"active": false, "cooling": false, "key": "a2", "label": "two@example.com (signed out)"}
+  ],
+  "provider": "openai"
+}"#;
+    let list = parse_accounts_json(envelope).unwrap();
+    let rows: Vec<_> = list
+        .iter()
+        .map(|a| (a.key.as_str(), a.detail.as_str(), a.active))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("a1", "one@example.com", true),
+            ("a2", "two@example.com (signed out)", false)
+        ]
+    );
+    assert!(
+        parse_accounts_json(r#"{"provider":"openai","accounts":[]}"#)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(parse_accounts_json(r#"{"provider":"openai"}"#).is_err());
+}
+
+#[test]
 fn link_paths_follow_the_platform() {
     let home = if cfg!(windows) {
         Path::new("C:\\Users\\me")

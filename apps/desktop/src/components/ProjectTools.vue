@@ -23,6 +23,8 @@ const pending = new Map<string, ReturnType<typeof newOperation>>();
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useDocumentVisible } from "../documentVisible";
+import { trackReadableOverflow } from '../scrollFade';
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { installPercent } from "../modelDownloadProgress";
@@ -32,8 +34,12 @@ import type { OpenSnapshot } from "../types";
 import { openExternal, providerApi, showToast, type ProviderEvent } from "../bridge";
 import { mcpLoginRequest, openScheduleLog, openTaskTerminal, words as commandWords } from "../commandRunner";
 import { dueLabel, nextRun, saveSchedule, schedulerHeadline, type SchedulerService, type SchedulerStatus } from "../schedules";
+import { whenLabel } from "../routines";
 import { applySaved, count, engineCall, loadEngineCommands, readable, tryEngine, usd, type SessionScope } from "../engineTools";
 import { installedPackages, listedSkills, type SkillPackage } from "../skills";
+import { ui } from "../ui";
+import { addToPrompt } from "../workspace";
+import { connectorBlock, connectorCategory, connectorPrompt, matchesConnector, mentionable, oneClick, reviewConnectors, type ConnectorReview, type ConnectorRow } from "../connectors";
 import SPage from "./settings/SPage.vue";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
@@ -57,7 +63,7 @@ const TITLES: Record<ProjectTab, [string, string]> = {
   usage: ["Usage & stats", "Plan limits for signed-in providers, this session's tokens, and your recorded usage."],
   memory: ["Memory", "Manage remembered facts and inspect what Dial has learned about this codebase."],
   skills: ["Skills", "Browse and install reusable procedures, or choose which skills Dial can use."],
-  extensions: ["Extensions", "MCP servers and other add-ons the engine knows about."],
+  extensions: ["Connectors", "Connect apps through MCP. Enabled means configured, not connected. Test a server to check access."],
   checks: ["Checks", "Commands Dial runs after it edits files, so mistakes surface right away."],
   folders: ["Extra folders", "Folders outside this project that Dial may read and write."],
   schedules: ["Schedules", "Prompts that run on a timer or when files change, for this project."],
@@ -93,7 +99,7 @@ async function load() {
         [data.value, extra.value] = await Promise.all([engineCall("list_skills"), engineCall("list_skills", { action: "installed" })]);
         break;
       case "extensions":
-        data.value = await engineCall("list_extensions");
+        await loadConnectors();
         break;
       case "checks":
         data.value = await engineCall("list_checks");
@@ -117,7 +123,7 @@ async function load() {
 onMounted(() => { if (props.which !== "memory") void load(); });
 // The engine can connect after the page opened (or reconnect); load what it has then.
 watch(live, (now) => {
-  if (now && props.which !== "memory") void load();
+  if (now && props.which !== "memory" && props.which !== "extensions") void load();
 });
 /** A change was saved, but the running session did not pick it up. */
 function reloadFailed(e: unknown) {
@@ -125,6 +131,13 @@ function reloadFailed(e: unknown) {
 }
 
 // ── Usage ──
+const modelUsage = ref<HTMLElement | null>(null);
+const toolUsage = ref<HTMLElement | null>(null);
+for (const region of [modelUsage, toolUsage]) {
+  watch(region, (el, _, cleanup) => {
+    if (el) cleanup(trackReadableOverflow(el));
+  }, { flush: 'post' });
+}
 interface Limit { id: string; label: string; amount: { used_fraction: number; remaining: number; unit: string }; window?: { resets_at_ms?: number | null; label?: string } }
 const providers = computed<{ provider: string; plan?: string; error?: string | null; limits: Limit[] }[]>(() =>
   (data.value?.limits?.providers ?? []).map((p: any) => ({ provider: p.provider, plan: p.plan, error: p.error, limits: p.report?.limits ?? [] })),
@@ -380,11 +393,85 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
 // ── Extensions ──
 interface Form { submit: string; target: string; title: string; note?: string; error?: string; fields: { key: string; label: string; hint?: string; required: boolean; secret: boolean }[] }
 const catalogQuery = ref("");
-const catalog = ref<{ rows: any[]; message?: string; error?: string | null } | null>(null);
+interface ConnectorCatalog { rows: ConnectorRow[]; page: number; more: boolean; message?: string; error?: string | null }
+const catalog = ref<ConnectorCatalog | null>(null);
 const form = ref<Form | null>(null);
 const formValues = ref<Record<string, string>>({});
 const installForm = ref<HTMLFormElement>();
-const mcpLocked = computed(() => !!busy.value || loading.value || !!form.value);
+const mcpLocked = computed(() => !!busy.value || loading.value || !!form.value || !!signing.value);
+const category = ref("");
+const connectorRows = computed<ConnectorRow[]>(() => data.value?.mcp ?? []);
+const connectorReview = ref<ConnectorReview | null>(null);
+const reviewError = ref("");
+let connectorGeneration = 0;
+watch([() => props.snap.workspace.root, () => props.snap.sessionId, () => props.snap.engineId, live], () => {
+  ++connectorGeneration;
+  connectorReview.value = null;
+  if (props.which === "extensions" && live.value) void load();
+});
+async function loadConnectors() {
+  const generation = ++connectorGeneration;
+  const root = props.snap.workspace.root;
+  const scope = { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
+  connectorReview.value = null;
+  reviewError.value = "";
+  const result = await engineCall<{ mcp?: ConnectorRow[] }>("list_extensions", {}, root, scope);
+  if (generation !== connectorGeneration || unmounted) return;
+  data.value = result;
+  if (!result.mcp?.some(row => row.deny_selector)) return;
+  try {
+    const review = await reviewConnectors(root, scope);
+    if (generation === connectorGeneration) connectorReview.value = review;
+  } catch (e) {
+    if (generation === connectorGeneration) reviewError.value = readable(e);
+  }
+}
+function blockFor(row: ConnectorRow) {
+  return connectorBlock(row, connectorReview.value);
+}
+async function changeBlock(row: ConnectorRow) {
+  const review = connectorReview.value, selector = row.deny_selector;
+  if (!review || !selector || mcpLocked.value || props.snap.turnRunning) return;
+  const root = props.snap.workspace.root;
+  const scope = { sessionId: review.session_id, engineId: props.snap.engineId };
+  const rule = blockFor(row);
+  if (rule && (rule.saved !== false || rule.tool !== selector)) return;
+  const verb = rule ? "Unblock" : "Block";
+  const affected = connectorRows.value.filter(other => other.deny_selector?.startsWith(selector.slice(0, -1)));
+  const names = affected.map(other => other.id).join(", ");
+  if (!await ask(`${verb} tool calls for ${names} in this session?\n\nThis affects every tool matching ${selector}, including future tools sharing this prefix. It does not disconnect servers or stop running calls. Other permission rules still apply.`,
+    { title: `${verb} connector calls`, kind: "warning", okLabel: verb })) return;
+  if (unmounted || review !== connectorReview.value || mcpLocked.value || props.snap.turnRunning) return;
+  busy.value = `change:${row.id}`;
+  mcpError.value = "";
+  try {
+    if (rule) {
+      const { index, saved, tool, effect, paths, command_prefix } = rule;
+      const expected = { session_id: review.session_id, saved, rule: { tool, effect, paths, command_prefix } };
+      await engineCall("remove_permission_rule", { index, expected, persist: false }, root, scope);
+    } else {
+      await engineCall("add_permission_rule", { effect: "deny", tool: selector, persist: false }, root, scope);
+    }
+  } catch (e) {
+    mcpError.value = `${verb} failed: ${readable(e)}`;
+  } finally {
+    busy.value = "";
+    releaseOperation();
+    if (!unmounted && review === connectorReview.value) await load();
+  }
+}
+const installedRows = computed(() => connectorRows.value.filter(row => row.origin === "installed" &&
+  (row.id === signing.value?.server || matchesConnector(row, catalogQuery.value))));
+const curated = computed(() => connectorRows.value.filter(row => row.origin === "curated"));
+const categories = computed(() => [...new Set(curated.value.map(connectorCategory))].sort());
+const listings = computed(() => catalog.value?.rows ?? curated.value.filter(row =>
+  (!category.value || connectorCategory(row) === category.value) && matchesConnector(row, catalogQuery.value)));
+watch(catalogQuery, () => { catalog.value = null; });
+watch(categories, names => { if (!names.includes(category.value)) category.value = ""; });
+function useConnector(id: string) {
+  ui.settingsOpen = false;
+  addToPrompt(connectorPrompt(id));
+}
 // A remote listing's id need not match the local config name. Keep the save receipt while
 // browsing, even if the scheduled reload has not reached list_extensions yet.
 const savedListings = ref(new Set<string>());
@@ -402,32 +489,32 @@ watch(() => props.snap.extensionProgress?.revision, () => {
     installPhase.value = progress.phase;
   }
 }, { immediate: true });
-async function act(intent: Record<string, unknown>, what: string, key: string) {
+async function act(intent: Record<string, unknown>, what: string, key: string, quiet = false): Promise<{ sign_in?: string | null } | null> {
   const root = props.snap.workspace.root;
   operation.revision = props.snap.extensionProgress?.revision ?? 0;
   busy.value = key;
   mcpError.value = "";
   installPhase.value = intent.op === "smithery_key" ? "Checking API key…" : "Installing MCP server…";
   try {
-    const reply = await engineCall<{ ok: boolean; message?: string; apply_settings?: boolean; form?: Form | null }>(
+    const reply = await engineCall<{ ok: boolean; message?: string; apply_settings?: boolean; form?: Form | null; sign_in?: string | null }>(
       "extension_action", { intent, confirm: true }, root,
     );
     if (reply.form) {
       if (unmounted || root !== props.snap.workspace.root) {
         mcpError.value = "Setup needs more information. Choose Install again to continue.";
         showToast(mcpError.value);
-        return;
+        return null;
       }
       form.value = reply.form;
       formValues.value = {};
       await nextTick();
       installForm.value?.querySelector("input")?.focus();
       installForm.value?.scrollIntoView({ block: "nearest" });
-      return;
+      return null;
     }
     if (!reply.ok) throw new Error(reply.message || "The engine did not confirm the change.");
     installPhase.value = "Refreshing servers…";
-    if (reply.message) showToast(reply.message);
+    if (reply.message && !(quiet && reply.sign_in)) showToast(reply.message);
     form.value = null;
     formValues.value = {};
     if (reply.apply_settings) {
@@ -438,35 +525,63 @@ async function act(intent: Record<string, unknown>, what: string, key: string) {
       await applySaved(root).catch(reloadFailed);
     }
     if (!unmounted && root === props.snap.workspace.root) await load();
+    return reply;
   } catch (error) {
     mcpError.value = `${what} failed: ${readable(error)}`;
     showToast(mcpError.value);
+    return null;
   } finally { busy.value = installPhase.value = ""; releaseOperation(); }
 }
 async function extension(x: any, intent: Record<string, unknown>, verb?: string) {
   if (mcpLocked.value) return;
+  if (intent.op === "toggle_mcp" && intent.enable === false &&
+      !await ask(`Turn off the MCP server ${x.title ?? x.id}?`, { title: "Disable MCP server", kind: "warning", okLabel: "Disable" })) return;
   if (verb === "Remove" && !(await ask(`Remove the MCP server ${x.title ?? x.id}?`, { title: "Remove server", kind: "warning", okLabel: "Remove" }))) return;
   if (!unmounted && !mcpLocked.value) await act(intent, verb ?? "Change", `change:${x.id}`);
 }
-async function browseCatalog() {
+async function browseCatalog(append = false) {
   if (mcpLocked.value) return;
   busy.value = "catalog";
   mcpError.value = "";
-  const reply = await tryEngine<{ catalog: any }>("extension_action", { intent: { op: "catalog_browse", tab: "Mcp", query: catalogQuery.value.trim(), page: 1 } }, "Search failed");
+  const query = catalogQuery.value;
+  const previous = append ? catalog.value : null;
+  const page = previous ? previous.page + 1 : 1;
+  const reply = await tryEngine<{ catalog: ConnectorCatalog }>("extension_action", { intent: { op: "catalog_browse", tab: "Mcp", query: query.trim(), page } }, "Search failed");
   busy.value = "";
   releaseOperation();
-  catalog.value = reply?.catalog ?? null;
+  const next = reply?.catalog;
+  if (unmounted || catalogQuery.value !== query || !next || (previous && previous !== catalog.value)) return;
+  if (!previous) {
+    catalog.value = next;
+  } else if (next.error) {
+    mcpError.value = next.error;
+  } else {
+    // Registry pages can overlap. Preserve the listing the user already reviewed.
+    const rows = new Map(previous.rows.map(row => [row.id, row]));
+    for (const row of next.rows) if (!rows.has(row.id)) rows.set(row.id, row);
+    catalog.value = { ...next, rows: [...rows.values()] };
+  }
 }
-async function installCatalog(row: any) {
+async function installCatalog(row: ConnectorRow) {
   if (mcpLocked.value || installedMcp.value.has(row.id)) return;
   const root = props.snap.workspace.root;
-  const command = (row.details ?? []).find((d: string) => d.startsWith("install:") || d.startsWith("runs:")) ?? "";
-  if (!(await ask(`Install ${row.title ?? row.id}?\n\n${command}`, { title: "Install MCP server", okLabel: "Install" }))) return;
+  const connect = oneClick(row);
+  if (connect) {
+    const target = (row.details ?? []).find(d => d.startsWith("connects to:")) ?? "";
+    if (!(await ask([`Connect ${row.title ?? row.id}?`, "Dial saves this hosted server and opens your browser to sign in. No API key is needed; you choose what to allow on the provider's page.", target].filter(Boolean).join("\n\n"),
+      { title: "Connect app", okLabel: "Connect" }))) return;
+  } else {
+    const command = (row.details ?? []).find((d: string) => d.startsWith("install:") || d.startsWith("runs:")) ?? "";
+    const requirements = (row.tags ?? []).join(" · ");
+    if (!(await ask([`Install ${row.title ?? row.id}?`, requirements, command].filter(Boolean).join("\n\n"), { title: "Install MCP server", okLabel: "Install" }))) return;
+  }
   if (unmounted || root !== props.snap.workspace.root || mcpLocked.value) return;
   const intent = row.origin === "curated" ? { op: "install_curated_mcp", id: row.id }
     : row.tags?.[0] === "smithery" ? { op: "smithery_install", name: row.id }
     : { op: "install_mcp", id: row.id };
-  await act(intent, "Install", `install:${row.id}`);
+  const reply = await act(intent, connect ? "Connect" : "Install", `install:${row.id}`, connect);
+  // The engine saved the server and reported that it is waiting for authorization.
+  if (connect && reply?.sign_in && !unmounted && root === props.snap.workspace.root) await signIn(reply.sign_in);
 }
 async function submitForm() {
   const f = form.value;
@@ -476,6 +591,24 @@ async function submitForm() {
     : f.submit === "smithery_deploy" ? { op: f.submit, name: f.target, values }
     : { op: f.submit, id: f.target, values };
   await act(intent, "Install", "form");
+}
+async function signOut(server: string) {
+  const root = props.snap.workspace.root;
+  const scope = { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
+  if (mcpLocked.value || !await ask(`Remove the saved OAuth grant for ${server}? This does not revoke access at the provider or remove the server. Other sessions may need to reconnect.`,
+    { title: "Sign out of connector", kind: "warning", okLabel: "Sign out" })) return;
+  if (unmounted || mcpLocked.value || props.snap.workspace.root !== root) return;
+  busy.value = `change:${server}`;
+  mcpError.value = "";
+  try {
+    const result = await engineCall<{ removed: boolean }>("mcp_logout", { server }, root, scope);
+    showToast(result.removed ? `Removed the saved grant for ${server}` : `No saved grant for ${server}`);
+    await engineCall("apply_settings", { reconnect: true }, root, scope).catch(reloadFailed);
+    if (!unmounted && props.snap.workspace.root === root) await load();
+  } catch (e) {
+    mcpError.value = `Sign-out failed: ${readable(e)}`;
+    showToast(mcpError.value);
+  } finally { busy.value = ""; releaseOperation(); }
 }
 /** Remote servers are the ones that can need a browser sign-in (`/mcp login`). */
 const remote = (x: any) => (x.details ?? []).some((d: string) => d.includes("remote MCP endpoint"));
@@ -734,8 +867,8 @@ const runnerExit = computed(() => {
   if (!exit || runner.value?.phase === "running") return "";
   return `Last exit ${exit.code == null ? "without a code" : `code ${exit.code}`} at ${new Date(exit.atMs).toLocaleTimeString()}${runner.value?.restarts ? ` · ${runner.value.restarts} restarts` : ""}`;
 });
-function nextLabel(s: { entry: { every_secs?: number; created?: number }; last_run?: number | null }) {
-  const due = nextRun(s.entry, s.last_run);
+function nextLabel(s: { entry: { every_secs?: number; created?: number }; last_run?: number | null; next_run?: number | null }) {
+  const due = s.next_run ?? nextRun(s.entry, s.last_run);
   return due == null ? "" : `Next ${dueLabel(due, now.value)}`;
 }
 async function refreshRunner(withEngine = false) {
@@ -809,12 +942,14 @@ async function setService(on: boolean) {
   }
 }
 let timer: ReturnType<typeof setInterval> | undefined;
+const visible = useDocumentVisible();
 let ticks = 0;
-function follow(on: boolean) {
+function follow(on: boolean, resumed = false) {
   clearInterval(timer);
   timer = undefined;
   if (!on) return;
-  void refreshRunner();
+  now.value = Date.now();
+  void refreshRunner(resumed);
   timer = setInterval(() => {
     now.value = Date.now();
     // Local status every 5s; the engine's lease and last runs every 15s.
@@ -826,9 +961,11 @@ let unmounted = false;
 void listen<SchedulerStatus>("scheduler", (e) => {
   if (e.payload.root !== props.snap.workspace.root) return;
   runner.value = e.payload;
-  if (props.which === "schedules") void refreshRunner(true);
+  if (visible.value && props.which === "schedules") void refreshRunner(true);
 }).then((stop) => (unmounted ? stop() : (unlisten = stop)), () => {});
-watch(() => props.which === "schedules", follow, { immediate: true });
+watch([visible, () => props.which === "schedules"], ([shown, schedules], [wasShown]) => {
+  follow(shown && schedules, wasShown === false);
+}, { immediate: true });
 onBeforeUnmount(() => {
   unmounted = true;
   operation.mounted = false;
@@ -936,18 +1073,22 @@ onBeforeUnmount(() => {
           <div v-if="daily.length > 1" class="chart" :title="'Requests per day'">
             <div v-for="d in daily" :key="d.day" class="bar" :style="{ height: `${(d.requests / dayMax) * 100}%` }" :title="`${d.day}: ${d.requests} requests`" />
           </div>
-          <table v-if="models.length" class="table">
+          <div v-if="models.length" ref="modelUsage" class="scroll-x usage-table" role="region" aria-label="Model usage">
+          <table class="table">
             <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>Speed</th></tr></thead>
             <tbody>
               <tr v-for="m in models" :key="m.key"><td class="mono">{{ m.label }}</td><td>{{ count(m.requests) }}</td><td>{{ count(m.input) }}</td><td>{{ count(m.output) }}</td><td>{{ Math.round(m.tokens_per_second ?? 0) }} tok/s</td></tr>
             </tbody>
           </table>
-          <table v-if="tools.length" class="table">
+          </div>
+          <div v-if="tools.length" ref="toolUsage" class="scroll-x usage-table" role="region" aria-label="Tool usage">
+          <table class="table">
             <thead><tr><th>Tool</th><th>Calls</th><th title="Commands that exited nonzero or checks that reported a failure">Command/check findings</th><th>Execution failures</th><th>Unclassified errors</th><th title="Calls refused before running: arguments that did not fit, or an unknown tool">Bad arguments</th><th title="Calls Dial repaired (renamed fields, fixed types) before running them">Repaired</th><th>Avg time</th></tr></thead>
             <tbody>
               <tr v-for="t in tools" :key="t.tool"><td class="mono">{{ t.tool }}</td><td>{{ count(t.calls) }}</td><td>{{ count(t.error_breakdown?.command_or_check) }}</td><td>{{ count(t.error_breakdown?.execution_failure) }}</td><td>{{ count(t.error_breakdown?.unclassified) }}</td><td>{{ count(t.error_breakdown?.bad_args) }}</td><td>{{ count(t.repaired) }}</td><td>{{ ((t.avg_ms ?? 0) / 1000).toFixed(1) }}s</td></tr>
             </tbody>
           </table>
+          </div>
         </SGroup>
       </template>
 
@@ -1012,50 +1153,11 @@ onBeforeUnmount(() => {
 
       <!-- Extensions -->
       <template v-else-if="which === 'extensions'">
-        <template v-for="(list, kind) in data" :key="kind">
-          <SGroup v-if="Array.isArray(list) && kind !== 'discovery_paths'" :class="{ cap: kind !== 'mcp' }" :title="kind === 'mcp' ? 'MCP servers' : String(kind)">
-            <template #aside><span class="s-muted small">{{ list.length }}</span></template>
-            <div v-if="!list.length" class="s-empty">None installed.</div>
-            <template v-for="x in list" :key="x.id">
-              <div class="s-row" :class="{ dim: busy === `change:${x.id}` }">
-                <div class="s-row-text">
-                  <div class="s-label"><b>{{ x.title ?? x.id }}</b><span class="s-tag" :class="{ ok: x.state === 'enabled' }">{{ kind === 'mcp' && x.state === 'available' && savedListings.has(x.id) ? "saved" : x.state }}</span></div>
-                  <p class="s-desc">{{ (x.details ?? []).join(" · ") || x.summary }}</p>
-                </div>
-                <button v-if="kind === 'mcp' && x.state === 'available'" class="btn btn-secondary" :disabled="mcpLocked || installedMcp.has(x.id)" @click="installCatalog(x)">{{ installedMcp.has(x.id) ? "Installed" : busy === `install:${x.id}` ? "Installing…" : "Install" }}</button>
-                <div v-else-if="kind === 'mcp'" class="s-control">
-                  <button v-if="remote(x)" class="s-link" :disabled="mcpLocked || !!signing" title="Sign in to this server in your browser" @click="signIn(String(x.id))">{{ signing?.server === x.id ? "Signing in…" : "Sign in" }}</button>
-                  <button class="s-link" :disabled="mcpLocked" @click="extension(x, { op: 'test_mcp', id: x.id }, 'Test')">Test</button>
-                  <button class="s-link danger" :disabled="mcpLocked" @click="extension(x, { op: 'remove_mcp', id: x.id }, 'Remove')">Remove</button>
-                  <SSwitch :model-value="x.state === 'enabled'" :label="x.title ?? x.id" :disabled="mcpLocked" :title="x.state === 'enabled' ? 'Turn off' : 'Turn on'" @update:model-value="extension(x, { op: 'toggle_mcp', id: x.id, enable: x.state !== 'enabled' })" />
-                </div>
-              </div>
-              <form v-if="signing && kind === 'mcp' && signing.server === x.id" class="s-row stacked" @submit.prevent="answerSignIn">
-                <p class="s-desc" role="status">{{ signing.prompt?.message || signing.progress }}</p>
-                <input v-if="signing.prompt" v-model="signing.answer" class="s-input" :aria-label="signing.prompt.message" :placeholder="signing.prompt.placeholder || undefined" :type="signing.prompt.secret ? 'password' : 'text'" autocomplete="off" spellcheck="false" />
-                <div class="inline">
-                  <button v-if="signing.prompt" class="btn btn-primary" :disabled="signing.cancelling || (!signing.answer && !signing.prompt.allow_empty)">Continue</button>
-                  <button v-if="signing.url" type="button" class="btn btn-secondary" @click="openExternal(signing.url)">Open sign-in page</button>
-                  <button type="button" class="btn btn-secondary" :disabled="signing.cancelling" @click="cancelSignIn">Cancel</button>
-                </div>
-              </form>
-            </template>
-          </SGroup>
-        </template>
-        <SGroup title="Add an MCP server">
-          <form class="s-row" @submit.prevent="browseCatalog">
-            <input v-model="catalogQuery" class="s-input grow" aria-label="Search the MCP catalog" placeholder="Search the catalog, e.g. github, postgres, browser" />
-            <button class="btn btn-secondary" :disabled="mcpLocked">{{ busy === "catalog" ? "Searching…" : "Search" }}</button>
+        <SGroup title="Find a connector" description="Typing filters locally. Search sends your query to the MCP catalog. Only install servers you trust.">
+          <form class="s-row" @submit.prevent="browseCatalog()">
+            <input v-model="catalogQuery" class="s-input grow" type="search" aria-label="Filter connectors" placeholder="Name, description or tag" />
+            <button class="btn btn-secondary" :disabled="mcpLocked">{{ busy === 'catalog' ? 'Searching…' : 'Search' }}</button>
           </form>
-          <p v-if="catalog?.message" class="s-card-pad s-desc">{{ catalog.message }}</p>
-          <p v-if="catalog?.error" class="s-card-pad bad small">{{ catalog.error }}</p>
-          <div v-for="row in catalog?.rows ?? []" :key="row.id ?? row.name" class="s-row">
-            <div class="s-row-text">
-              <div class="s-label"><b>{{ row.title ?? row.name ?? row.id }}</b></div>
-              <p class="s-desc">{{ row.summary ?? row.description ?? "" }}</p>
-            </div>
-            <button class="btn btn-secondary" :disabled="mcpLocked || !row.id || installedMcp.has(row.id)" @click="installCatalog(row)">{{ installedMcp.has(row.id) ? "Installed" : busy === `install:${row.id}` ? "Installing…" : "Install" }}</button>
-          </div>
           <p v-if="mcpError" class="s-card-pad bad small" role="alert">{{ mcpError }}</p>
           <form v-if="form" ref="installForm" class="s-row stacked" @submit.prevent="submitForm">
             <b class="s-label">{{ form.title }}</b>
@@ -1070,6 +1172,67 @@ onBeforeUnmount(() => {
               <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="form = null; formValues = {}; mcpError = ''">Cancel</button>
             </div>
           </form>
+        </SGroup>
+        <SGroup v-if="installedRows.length" title="Installed" description="Type @ to mention a connector in chat. Mentions do not grant access. Retrieved content may be sent to your model provider.">
+          <p v-if="reviewError" class="s-card-pad bad small" role="alert">Session permissions unavailable: {{ reviewError }}</p>
+          <template v-for="x in installedRows" :key="x.id">
+              <div class="s-row connector-row" :class="{ dim: busy === `change:${x.id}` }">
+                <div class="s-row-text">
+                  <div class="s-label"><b>{{ x.title ?? x.id }}</b><span class="s-tag" :class="{ ok: x.state === 'enabled' }">{{ x.state }}</span></div>
+                  <p class="s-desc">{{ x.summary || (x.details ?? []).join(' · ') }}</p>
+                  <p v-if="blockFor(x)" class="s-desc">{{ blockFor(x)?.saved ? 'Blocked by project rule' : 'Blocked in this session' }} · {{ blockFor(x)?.tool }}</p>
+                </div>
+                <div class="s-control connector-actions">
+                  <button v-if="mentionable(x) && !blockFor(x) && (!x.deny_selector || connectorReview)" class="s-link" :disabled="mcpLocked" @click="useConnector(x.id)">Use in chat</button>
+                  <button v-if="x.deny_selector && connectorReview && (!blockFor(x) || (blockFor(x)?.saved === false && blockFor(x)?.tool === x.deny_selector))" class="s-link" :disabled="mcpLocked || snap.turnRunning" @click="changeBlock(x)">{{ blockFor(x) ? 'Unblock in session' : 'Block in session' }}</button>
+                  <button v-if="remote(x)" class="s-link" :disabled="mcpLocked" @click="signOut(x.id)">Sign out</button>
+                  <button v-if="remote(x)" class="s-link" :disabled="mcpLocked || !!signing" title="Sign in to this server in your browser" @click="signIn(String(x.id))">{{ signing?.server === x.id ? "Signing in…" : "Sign in" }}</button>
+                  <button class="s-link" :disabled="mcpLocked" @click="extension(x, { op: 'test_mcp', id: x.id }, 'Test')">Test</button>
+                  <button class="s-link danger" :disabled="mcpLocked" @click="extension(x, { op: 'remove_mcp', id: x.id }, 'Remove')">Remove</button>
+                  <SSwitch :model-value="x.state === 'enabled'" :label="x.title ?? x.id" :disabled="mcpLocked" :title="x.state === 'enabled' ? 'Turn off' : 'Turn on'" @update:model-value="extension(x, { op: 'toggle_mcp', id: x.id, enable: x.state !== 'enabled' })" />
+                </div>
+              </div>
+              <form v-if="signing && signing.server === x.id" class="s-row stacked" @submit.prevent="answerSignIn">
+                <p class="s-desc" role="status">{{ signing.prompt?.message || signing.progress }}</p>
+                <input v-if="signing.prompt" v-model="signing.answer" class="s-input" :aria-label="signing.prompt.message" :placeholder="signing.prompt.placeholder || undefined" :type="signing.prompt.secret ? 'password' : 'text'" autocomplete="off" spellcheck="false" />
+                <div class="inline">
+                  <button v-if="signing.prompt" class="btn btn-primary" :disabled="signing.cancelling || (!signing.answer && !signing.prompt.allow_empty)">Continue</button>
+                  <button v-if="signing.url" type="button" class="btn btn-secondary" @click="openExternal(signing.url)">Open sign-in page</button>
+                  <button type="button" class="btn btn-secondary" :disabled="signing.cancelling" @click="cancelSignIn">Cancel</button>
+                </div>
+              </form>
+          </template>
+        </SGroup>
+        <SGroup :title="catalog ? 'Catalog results' : 'Curated connectors'" plain>
+          <template #aside>
+            <button v-if="catalog" class="s-link" @click="catalog = null">Back to curated</button>
+            <select v-else v-model="category" class="s-select" aria-label="Connector category">
+              <option value="">All categories</option>
+              <option v-for="name in categories" :key="name">{{ name }}</option>
+            </select>
+          </template>
+          <p v-if="catalog?.message" class="s-desc" role="status">{{ catalog.message.replace(' · n loads more', '') }}</p>
+          <p v-if="catalog?.error" class="bad small" role="alert">{{ catalog.error }}</p>
+          <div v-if="!listings.length" class="s-empty">No matching listings.</div>
+          <div class="connector-grid">
+            <article v-for="row in listings" :key="`${row.origin}:${row.id}`" class="card connector-card">
+              <div class="s-label"><strong>{{ row.title || row.id }}</strong>
+                <span class="s-muted small">{{ connectorCategory(row) || row.origin }}</span>
+              </div>
+              <p class="s-desc">{{ row.summary }}</p>
+              <div class="connector-tags">
+                <span v-for="(tag, i) in row.tags" :key="i" class="s-tag" :class="{ warn: /required|unknown|manual setup/i.test(tag) }">{{ tag }}</span>
+              </div>
+              <div class="connector-footer">
+                <details v-if="row.details?.length">
+                  <summary>Setup details</summary>
+                  <p v-for="(detail, i) in row.details" :key="i" class="s-desc">{{ detail }}</p>
+                </details>
+                <button class="btn" :class="oneClick(row) ? 'btn-primary' : 'btn-secondary'" :disabled="mcpLocked || !row.id || installedMcp.has(row.id) || row.tags?.includes('manual setup')" @click="installCatalog(row)">{{ installedMcp.has(row.id) ? 'Installed' : row.tags?.includes('manual setup') ? 'Manual setup' : busy === `install:${row.id}` ? (oneClick(row) ? 'Connecting…' : 'Installing…') : oneClick(row) ? 'Connect' : 'Install' }}</button>
+              </div>
+            </article>
+          </div>
+          <button v-if="catalog?.more" class="btn btn-secondary" :disabled="mcpLocked" @click="browseCatalog(true)">Load more connectors</button>
         </SGroup>
         <SGroup title="Add your own server">
           <form class="s-row stacked" @submit.prevent="addCustomServer">
@@ -1087,6 +1250,14 @@ onBeforeUnmount(() => {
               Run inside OS sandbox (blocks ~/.ssh, ~/.aws, and Dial credentials)
             </label>
           </form>
+        </SGroup>
+        <SGroup v-if="data.skills?.length" title="Skills" class="cap">
+          <div v-for="x in data.skills" :key="x.id" class="s-row">
+            <div class="s-row-text">
+              <div class="s-label"><b>{{ x.title ?? x.id }}</b><span class="s-tag" :class="{ ok: x.state === 'enabled' }">{{ x.state }}</span></div>
+              <p class="s-desc">{{ (x.details ?? []).join(' · ') || x.summary }}</p>
+            </div>
+          </div>
         </SGroup>
       </template>
 
@@ -1201,7 +1372,7 @@ onBeforeUnmount(() => {
           <div v-for="s in schedules" :key="s.entry.id" class="s-row">
             <div class="s-row-text">
               <div class="s-label"><b>{{ s.entry.prompt }}</b></div>
-              <p class="s-desc">{{ [s.entry.every_secs && `Every ${s.entry.every_secs}s`, ...(s.entry.watch ?? []), s.access, (runnerActive || extra?.running) && nextLabel(s)].filter(Boolean).join(' · ') }}</p>
+              <p class="s-desc">{{ [whenLabel(s.entry), s.access, (runnerActive || extra?.running) && nextLabel(s)].filter(Boolean).join(' · ') }}</p>
             </div>
             <button class="s-link" @click="openScheduleLog(snap.workspace.root, s.entry.id)">Run log</button>
             <button class="s-link danger" @click="removeSchedule(s.entry)">Remove</button>
@@ -1225,6 +1396,19 @@ onBeforeUnmount(() => {
 .mono { font-family: var(--font-mono); }
 .dim { opacity: 0.55; }
 .inline { display: flex; align-items: center; gap: var(--space-sm); }
+.connector-actions { flex-wrap: wrap; min-width: 0; justify-content: flex-end; }
+.connector-row, .connector-row .s-label { flex-wrap: wrap; overflow-wrap: anywhere; }
+.connector-row .s-row-text { flex-basis: 180px; }
+.connector-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: var(--space-sm-md); }
+.connector-card { min-width: 0; overflow-wrap: anywhere; gap: var(--space-sm); padding: var(--space-md); }
+.connector-card .s-label, .connector-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); flex-wrap: wrap; }
+.connector-tags { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.connector-tags .s-tag { white-space: normal; }
+.connector-footer { margin-top: auto; }
+.connector-footer details { min-width: 0; }
+.connector-footer details[open] { flex-basis: 100%; }
+.connector-footer summary { cursor: pointer; color: var(--text-muted); }
+.connector-footer button { margin-left: auto; }
 .narrow { flex: 0 1 180px; }
 .filter { width: 200px; }
 .opt { display: inline-flex; flex: none; align-items: center; gap: 7px; font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; cursor: pointer; }
@@ -1238,6 +1422,7 @@ onBeforeUnmount(() => {
 .card b { font-size: var(--text-lg); font-weight: 600; }
 .chart { display: flex; align-items: flex-end; gap: var(--space-xxs); height: 64px; margin-bottom: var(--space-md-lg); }
 .chart .bar { flex: 1; min-height: 2px; background: color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 2px 2px 0 0; }
+.usage-table { min-width: 0; overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; margin-bottom: var(--space-md-lg); font-size: var(--text-sm); }
 .table th { text-align: left; font-weight: 500; color: var(--text-faint); padding: var(--space-xs) var(--space-sm) var(--space-xs-sm) 0; border-bottom: 1px solid var(--border); }
 .table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); }

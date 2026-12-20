@@ -27,6 +27,14 @@ pub struct LocalLoadFailure {
 mod tests;
 mod work;
 
+/// A tab can serve successive sessions and turns. Only an admitted run can be detached.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DetachTarget {
+    pub tab: u64,
+    pub session: String,
+    pub run: String,
+}
+
 /// Refusal for a call made for a session that is no longer the one shown.
 pub const SCOPE_CHANGED: &str = "The active session changed while this side answer was in progress; open that session to see it.";
 
@@ -237,6 +245,24 @@ impl Tab {
         self.new_session_attempt = None;
         self.turn_queued = false;
         self.compacting = false;
+    }
+
+    pub(crate) fn detach_target(&self) -> Option<DetachTarget> {
+        (self.model.conversation.turn_running()
+            && self.engine.as_ref().is_some_and(|engine| {
+                engine.detach_flag().is_some() && !engine.mutating_session()
+            })
+            && !self.transitioning()
+            && !self.installing_runtime()
+            && self.settings_writes == 0
+            && !self.model.applying_saved_settings()
+            && !self.companion_private)
+            .then_some(())?;
+        Some(DetachTarget {
+            tab: self.id,
+            session: self.session()?.to_owned(),
+            run: self.model.conversation.turn_run_id()?.to_owned(),
+        })
     }
 
     pub fn protects_work(&self) -> bool {

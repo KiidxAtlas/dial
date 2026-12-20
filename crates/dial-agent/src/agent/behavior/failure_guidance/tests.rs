@@ -396,6 +396,7 @@ fn missing_python_prefers_equivalent_consumer_not_another_probe() {
     let advice =
         missing_program_recovery(&shell("python3 check.py"), &output, || Some("py")).unwrap();
     assert!(advice.contains("language=py") && advice.contains("dial.read"));
+    assert!(advice.contains("Reuse"));
     assert!(!advice.contains("command -v") && !advice.contains("language `js`"));
     assert!(advice.contains("required shell check"));
     let other = missing_with("python3-config: command not found", |_| {});

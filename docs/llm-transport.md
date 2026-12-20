@@ -9,6 +9,11 @@ authentication and WebSockets retain their specialized owners.
 Streaming parsers bound bytes and inspect patience between reads. They cannot interrupt an
 arbitrary blocking `Read`; network callers must supply the cancellation-aware reader, which polls
 below TLS and enforces the shared patience clock. A parser byte cap alone is not a deadline.
+Stop also interrupts the wait for DNS. An outstanding lookup may finish in the background,
+but its result cannot start a connection after cancellation.
+
+Native Anthropic streams report generation when the first content block opens, even if
+thinking text or tool arguments are buffered. Pings alone do not start generation.
 
 The shared LLM layer provides bounded streaming, provider-aware error classification, retries, and request budgeting. Context-overflow classifications are kept attached to errors before any header redaction so compaction remains reliable. HTTP 413 is classified as a payload failure unless the body identifies a token/context limit; it must not trigger token compaction merely because its status is 413. oMLX's "prefill memory guard rejected this prompt" refusal (prefill would exceed the server's memory ceiling) is classified as context overflow, as an HTTP body or a stream error, so the turn compacts and retries a smaller prompt instead of failing.
 
@@ -193,6 +198,15 @@ name them:
   [Ollama API](https://github.com/ollama/ollama/blob/main/docs/api.md); the `thinking` capability
   name is from `types/model/capability.go`. Reply durations (`load_duration`,
   `prompt_eval_duration`, `eval_duration`, nanoseconds) supply load time and speed.
+  A base URL ending in `/v1`, `/api` or `/api/chat` names the same server root for chat and
+  model discovery. `think` levels are low/medium/high/max; `minimal` is sent as `low` and
+  `xhigh` as `high`. Ollama Cloud (`ollama.com`) gets `options.num_predict` capped at 393216 (the
+  output cap Ollama states for its cloud; larger values are rejected with HTTP 400) and no replayed
+  assistant `thinking` field, which is not a documented `/api/chat` request field. A request with
+  no user turn sends its last non-leading system turn as `user`, since Ollama otherwise only
+  loads the model. A `length` finish with no output means the prompt filled `num_ctx` and is
+  reported as a context overflow; in-stream errors keep a bounded server message and are
+  classified like other providers' stream errors.
 
 None of these fields has been measured against a live server by Dial's tests; the tests check the
 request bodies built for each server.
@@ -245,15 +259,31 @@ undocumented built-in value.
 The extended dispatcher uses Dial's blocking protocol clients with bounded SSE parsing, cancellation,
 retry/error classification, tool calls, and stream callbacks.
 
-- **Copilot** uses Chat Completions at `/chat/completions` and sends the Copilot chat identity/version
-  headers. The OAuth grant supplies the bearer token and can override the API base.
-- **GitLab Duo** obtains a direct-access token from GitLab's `direct_access` endpoint for each
-  request, then streams an Anthropic Messages request through the returned gateway token and headers.
+- **Copilot** picks the wire from the model id, because Copilot's `/models` listing carries none:
+  Claude ids use Anthropic Messages at `{base}/v1/messages` (Bearer token), `gpt-5*`, `gpt-6*`,
+  `oswe*`, `mai-*`, `grok-4.5`, `grok-4.6` and `grok-4.6-1m` use Responses at `{base}/responses`,
+  and other models use Chat Completions at `/chat/completions`. Every route sends the Copilot
+  identity/version headers, `X-Initiator` (`agent` unless the last message is from the user),
+  `X-Interaction-Type`, and `Copilot-Vision-Request: true` when a user or tool message carries an
+  image. Sign-in asks for a GitHub Enterprise URL or domain (leave it blank for github.com); an
+  Enterprise sign-in uses the Copilot CLI app and sends its integration id, and the API base is the
+  endpoint GitHub advertises for the account, else `https://copilot-api.<domain>`. A 403, or a 400
+  "model not supported", is retried once with the CLI integration id, and the identity that worked
+  is remembered for that token and endpoint; an integration id set by a header or
+  `COPILOT_INTEGRATION_ID` is never retried. Without a sign-in, `COPILOT_GITHUB_TOKEN` supplies the
+  bearer token, and the catalog lists Copilot's bundled models when it is set.
+- **GitLab Duo** obtains a direct-access token from GitLab's `direct_access` endpoint and caches it
+  for 25 minutes per GitLab credential (a 401 from the gateway drops it early). Claude models stream
+  through the Anthropic proxy at `/ai/v1/proxy/anthropic/v1/messages`, Codex models through
+  `/ai/v1/proxy/openai/v1/responses`, and other GPT models through
+  `/ai/v1/proxy/openai/v1/chat/completions`. `duo-chat-*` aliases are translated to the upstream
+  model ids the gateway accepts. `GITLAB_TOKEN` authenticates when there is no sign-in, and the
+  catalog then lists the bundled models of both GitLab Duo providers.
 - **Factory Droid** routes its explicit model map to Anthropic Messages, OpenAI Responses, OpenAI Chat
-  Completions, or native Gemini SSE. It adds the WorkOS bearer, account/routing headers, stable
+  Completions, or native Gemini SSE. It adds the WorkOS token as `Authorization: Bearer`, account/routing headers, stable
   conversation `x-session-id`, one `x-assistant-message-id` reused across retries, and Droid system
   identity; the OAuth access grant selects the regional API host and inference region.
-- **Cursor** (`/providers` sign-in) runs Cursor's agent protocol over plain HTTP/1.1: a `RunSSE` stream of Connect frames carries the reply, and client messages (run request, tool results, heartbeats) go up as `BidiAppend` unary posts from a dedicated uplink thread, one post per message in order. Protobuf and Connect framing are shared with Devin (`crates/dial-llm/src/llm/connect.rs`), so no HTTP/2 or Node bridge is involved. Prior history is sent as JSON root messages because Dial does not keep a native Cursor transcript. Tool calls are handed back to Dial: each Cursor MCP call is returned as a Dial tool call and answered with a handoff notice, and Cursor's own shell/file/search tools are not served. Cursor-hosted approvals, questions, and plans are rejected, not approved. Image input is not supported yet and fails with a clear error. This path has been covered by local fake-server tests only; it has not been run against a live Cursor account, so treat it as experimental.
+- **Cursor** (`/providers` sign-in) runs Cursor's agent protocol over plain HTTP/1.1: a `RunSSE` stream of Connect frames carries the reply, and client messages (run request, tool results, heartbeats) go up as `BidiAppend` unary posts from a dedicated uplink thread, one post per message in order. Protobuf and Connect framing are shared with Devin (`crates/dial-llm/src/llm/connect.rs`), so no HTTP/2 or Node bridge is involved. Prior history is sent as JSON root messages because Dial does not keep a native Cursor transcript. Tool calls are handed back to Dial: each Cursor MCP call is returned as a Dial tool call and answered with a handoff notice, and Cursor's own shell/file/search tools are not served. Cursor-hosted approvals, questions, and plans are rejected, not approved. Inline images in the current user message are sent as Cursor selected images; images earlier in the history (or held only by URL) are replaced with a text placeholder. A `resource_exhausted` rejection that arrives before any output is retried once on a fresh conversation id, which later turns keep using; a fresh id that is rejected again is not rotated again, so real quota exhaustion still surfaces. Without a sign-in, `CURSOR_ACCESS_TOKEN` is used as the access token, and `CURSOR_API_KEY` is exchanged at `/auth/exchange_user_api_key` for an access token that is reused until shortly before it expires. This path has been covered by local fake-server tests only; it has not been run against a live Cursor account, so treat it as experimental.
 
 Factory routing metadata uses an explicit model wire/upstream map. Unknown models fall back to
 OpenAI Chat Completions and Fireworks. Since the provider currently has no persisted upstream-lock
@@ -267,7 +297,9 @@ reconstructed, Dial reports its position before sending the request and leaves t
 ## Remote idle limits and prompt-cache keys
 
 - Eligible direct HTTP connections are shared across per-request agents after the previous response is fully consumed. The pool keeps at most four idle connections per origin and rejects connections idle for 30 seconds or more when borrowing them. Each request rebinds cancellation and silence controls. Loopback/LAN targets, proxies, and caller-supplied guarded resolvers do not share this pool. This is reuse after traffic, not a hosted-model startup ping or preconnect.
-- `remote_model_idle_timeout_secs` defaults to 60 seconds for remote routes (ChatGPT, Anthropic, and OpenAI-compatible hosts that are not localhost or LAN). It bounds the wait for the first event and silence between events. Only actual stream progress resets it; keep-alives do not, with one exception: while a native Anthropic tool call or `thinking` block is open, `ping` events reset it for up to 10 minutes after the last real progress. Anthropic may buffer a large tool call's arguments and send only pings (every 30 seconds) until the call is complete, so a long `write` must not be cut off and replayed identically. A thinking block whose text is omitted streams the same way until its signature arrives.
+- `remote_model_idle_timeout_secs` defaults to 60 seconds for remote routes (ChatGPT, Anthropic, and OpenAI-compatible hosts that are not localhost or LAN). It bounds the wait for the first event and silence between events. Only actual stream progress resets it; keep-alives do not, with one exception: once a native Anthropic stream has sent `message_start`, `ping` events reset it for up to 10 minutes after the last real progress. Anthropic may buffer a large tool call's arguments and send only pings (every 30 seconds) until the call is complete, so a long `write` must not be cut off and replayed identically. A thinking block whose text is omitted, and the gap before the first content block, stream the same way. Pings before `message_start` never reset it.
+- Reasoning models served over OpenAI-style protocols think silently: Chat Completions sends only its role preamble and Responses (HTTP SSE and the Codex WebSocket) only `response.created` and the reasoning output item, then nothing until the answer or a reasoning summary. Once the server has accepted the request into such a reasoning phase, silence is bounded by a 5-minute reasoning patience (or `remote_model_idle_timeout_secs`, if longer) since the last real progress. The phase starts on Chat Completions' first chunk when the request asked for reasoning (an effort or thinking switch, or a profile with a reasoning API) or on any streamed reasoning; on Responses at `response.created`/`response.in_progress` when the request sets a reasoning effort other than `none`, or at a reasoning output item. Answer text, refusals, tool-call arguments and non-reasoning output items return the stream to the ordinary idle limit. Some servers and gateways send nothing at all until hidden reasoning ends, so a request that asked for reasoning also waits up to the same 5 minutes (or `remote_model_idle_timeout_secs`, if longer) for its first event; other requests keep the 60-second first-event limit. Esc/Stop still ends the request within about 100 ms. Gemini and Bedrock stream visible thoughts and have no silent accepted phase, so they keep the ordinary limit.
+- GitLab Duo Agent workflows use `dial_agent` as the entry point and `dial_inline_prompt` as the prompt ID. Tool actions accept bare names or the `mcp__dial__` prefix.
 - GitLab Duo Agent uses the configured request timeout for WebSocket setup (including the proxy tunnel, TLS and HTTP upgrade), then starts a fresh idle limit while waiting for workflow output. New checkpoint text renews the idle limit; socket keepalives do not. `0` disables both model deadlines, not cancellation or the bounded workflow cleanup request.
 - Devin accepts its validated Connect completion trailer without waiting for the server to close the HTTP body. A disconnect before the trailer still fails the request.
 - Requests to `api.anthropic.com` ask for `thinking.display: "summarized"` on models marked `summarized-thinking` in the catalog, including `claude-fable-5-2`, when adaptive thinking is on and no display is set. This lets the provider stream readable summaries during thinking. Thinking is billed the same either way; proxies and other hosts are left unchanged.
@@ -286,6 +318,9 @@ reconstructed, Dial reports its position before sending the request and leaves t
 - The Codex backend routes prompt-cache affinity by the `session_id`/`conversation_id` headers, not by `prompt_cache_key`. The websocket handshake and HTTP SSE requests both send them (the dial session id), so a websocket-to-SSE fallback keeps its cache. A cached websocket idle for more than 30 seconds is replaced before use, because the backend evicts idle sockets without a close frame. A reused socket that fails before any event (a broken-pipe write, or a close with nothing received) is replaced inline and the request replayed in full. Only a fresh socket's failure moves that session/account/model to SSE for the process.
 - Codex WebSocket setup uses one elapsed timeout budget across address attempts and TLS/HTTP upgrade, rather than restarting the budget for each address or read. Handshake network I/O checks cancellation at intervals of at most 100 ms; cancellation propagates without selecting SSE. System DNS, native certificate loading, and an in-flight blocking TCP connect cannot be preempted. Their elapsed time counts against the budget, but DNS/certificate loading can exceed it; with a zero timeout, TCP connect retains the OS timeout.
 - Cached Codex WebSockets bind cancellation and no-progress limits to each active request, including reads inside a partial frame. Ping/pong traffic does not renew model-progress deadlines. Request controls are detached before returning a connection to the cache, so an earlier request's cancellation cannot poison reuse.
+- Codex requests (HTTP SSE, the websocket handshake and V2 compaction) share one identity: account, beta, originator, version, `x-codex-routing-hint` (`model=<slug>`, plus `;tier=<tier>` when a service tier is sent), and `x-openai-internal-codex-residency` when the access token names a data residency, so region-pinned enterprise workspaces are not refused. The backend's `x-codex-turn-state` (an SSE response header, or the websocket `response.metadata` event) is echoed on later requests of the same turn: as a header over SSE and in `client_metadata` over the websocket. A new user turn drops it.
+- Responses requests with a reasoning effort other than `none` ask for `reasoning.summary: "auto"` on `api.openai.com`, Azure OpenAI hosts, and Codex models from gpt-5.4 on, so reasoning summaries stream. api.x.ai and other hosts are left unchanged, since some reject the field.
+- Host-specific Responses wire: `api.abliteration.ai` and `api.sakana.ai` never return encrypted reasoning and stream long reasoning without keepalives, so Dial omits `include: ["reasoning.encrypted_content"]` and applies no idle limit there (cancellation still works). `api.meta.ai` rejects `tool_choice`, so a forced text-only handoff sends an empty tool list instead. `api.x.ai` requests carry the session's prompt-cache key as `x-grok-conv-id`.
 
 ### Anthropic cache-control refusal and cache warming
 
@@ -335,7 +370,7 @@ physical tokens or cost. Partial batch interception is not a discarded full gene
 
 ## Secret masking
 
-`[secrets] enabled = true` (default `false`) keeps secrets out of what a hosted model sees. Each
+`[secrets] enabled = true` (the default) keeps secrets out of what a hosted model sees. Each
 request's messages (user text, tool results, replayed assistant text and tool-call arguments,
 including strings inside nested JSON) are rewritten before wire serialization; the static system
 prompt and tool definitions are not. Local (Dial-launched MLX/llama) and on-device routes never leave
@@ -441,7 +476,7 @@ Leave **Tool call format** unset when the server handles structured tools. This 
 tool_dialect = "mistral"  # example for a checkpoint that emits [TOOL_CALLS]
 ```
 
-The setting belongs to a profile whose `provider` is one of the built-in local Chat Completions ids: `mlx`, `lm-studio`, `mlx-serve`, `llama-cpp`, `docker-model-runner`, `osaurus`, `koboldcpp` or `xinference`. Model settings show **Tool call format** only for those. A profile is checked by its provider id alone, so `ollama`, `apple`, every hosted id and any custom `[providers.<id>]` name are refused when the configuration loads (`tool_dialect requires a built-in local Chat Completions provider`), even when the custom entry points at a private address. A server of a listed kind that runs elsewhere on a private network is selected under its own id through that id's base-URL variable (see [providers and discovery](provider-catalog.md#providers-and-discovery)). At send time the resolved URL must still be loopback or private.
+The setting belongs to a profile whose `provider` is one of the built-in local Chat Completions ids: `mlx`, `lm-studio`, `mlx-serve`, `llama-cpp`, `docker-model-runner`, `osaurus`, `koboldcpp`, `xinference` or `muse-inference`. Model settings show **Tool call format** only for those. A profile is checked by its provider id alone, so `ollama`, `apple`, every hosted id and any custom `[providers.<id>]` name are refused when the configuration loads (`tool_dialect requires a built-in local Chat Completions provider`), even when the custom entry points at a private address. A server of a listed kind that runs elsewhere on a private network is selected under its own id through that id's base-URL variable (see [providers and discovery](provider-catalog.md#providers-and-discovery)). At send time the resolved URL must still be loopback or private.
 
 | Setting | What a tool call looks like |
 |---|---|
@@ -544,6 +579,12 @@ Endpoint/model selections can declare `protocol = "chat-completions"`, `"respons
 format. Native encrypted/signed history stays scoped to its real provider/model/endpoint/account;
 changing that identity requires a clean or safely reconstructed portable view.
 
+`azure-responses` accepts a base URL of the resource (`https://<resource>.openai.azure.com`), its
+`/openai` path or its `/openai/v1` path; each resolves to `/openai/v1/responses`. When the
+endpoint has no base URL, `AZURE_OPENAI_BASE_URL` and then `AZURE_OPENAI_RESOURCE_NAME` supply
+it; when it has no credential (and no `api-key` or `Authorization` header), `AZURE_OPENAI_API_KEY`
+is sent as `api-key`. `AZURE_OPENAI_API_VERSION` sets `api-version` (default `v1`).
+
 Custom request headers are ordered rows, inherited when omitted or `"inherit"`, and explicitly
 cleared by `[]`. The model-route settings editor exposes them with F8. Literal values are explicitly
 nonsecret; secret values must reference environment-variable names:
@@ -636,15 +677,18 @@ Supported identifiers are `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flas
 `gemini-3-pro-preview`, `gemini-3-flash-preview` and `gemini-3.1-pro-preview` (also with `models/`).
 Unknown/custom and Gemini 4+ identifiers bypass explicit caching. This conservative allowlist is not
 a promise that a retired model is still available. Native Gemini protocol is required; use
-`gemini_cache`, not generic `prompt_cache` or `cache_retention` overrides.
+`gemini_cache`, not generic `prompt_cache` or `cache_retention` overrides. Vertex AI hosts
+(`aiplatform.googleapis.com`) keep their resources under different paths, so `gemini_cache` is
+ignored for `protocol = "vertex"` and those requests use ordinary inference.
 
 Dial first observes a prefix without creating storage. A repeated stable prefix is admitted only
 after an automatic `countTokens` request confirms at least `max(min_tokens, 4096)` tokens. The
 prefix contains stable instructions/tool policy and eligible immutable first-user text when followed
 by later conversation; current tails, model thoughts, tool results and media are not frozen.
 Changing instructions, tools, endpoint, credentials or model isolates the cache. Cache preparation
-adds backend HTTP requests, not model-visible tool calls; preparation errors surface instead of
-silently changing the cache policy.
+adds backend HTTP requests, not model-visible tool calls. A failed `countTokens` or create request is
+treated as a cache miss: the turn continues uncached (cancellation still stops it), and the
+tombstone below keeps the failed prefix from being retried immediately.
 
 TTL must be 30–3600 seconds, `min_tokens` 2048–1048576, `max_entries` 1–32, and the byte bound
 1024–4194304. There are at most 32 process-local slots globally, also bounded per endpoint/auth/model
@@ -657,3 +701,79 @@ Cache rejection surfaces the original generation error, not an uncached replay. 
 continues through the normal usage parser; the usage ledger is not a full storage-charge invoice.
 See the [Gemini cache API](https://ai.google.dev/api/caching) and current provider pricing before
 opting in. No cache-hit, latency or cost improvement is guaranteed.
+
+### Google Vertex AI
+
+`protocol = "vertex"` sends Gemini GenerateContent to Vertex AI and `protocol = "vertex-anthropic"`
+sends Claude Messages (`:streamRawPredict` when streaming, `:rawPredict` otherwise). Configure an
+endpoint/model selection with one of these protocols:
+
+- **Location.** A regional `base_url` such as `https://us-east5-aiplatform.googleapis.com` selects
+  that region; `https://aiplatform.googleapis.com` always uses `locations/global`; the multi-region
+  hosts `https://aiplatform.us.rep.googleapis.com` and `https://aiplatform.eu.rep.googleapis.com`
+  use `locations/us` and `locations/eu`. Without a Vertex `base_url`, Dial reads
+  `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION` or `CLOUDSDK_COMPUTE_REGION`
+  (`global` selects the global host, `us`/`eu` the multi-region host) and defaults to `us-central1`.
+  See [Vertex AI locations](https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/locations).
+- **Project.** An OAuth grant's project, else `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT`,
+  `GCLOUD_PROJECT`, then the ADC file's `project_id`.
+- **Credentials.** A configured access token is sent as `Authorization: Bearer`. Without one, Dial
+  uses `GOOGLE_CLOUD_ACCESS_TOKEN`/`CLOUDSDK_AUTH_ACCESS_TOKEN`/`GOOGLE_OAUTH_ACCESS_TOKEN`, then
+  Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_CONFIG`, the gcloud
+  default file: service-account, authorized-user and impersonated credentials), then the GCE
+  metadata server. `GOOGLE_CLOUD_QUOTA_PROJECT` or the ADC `quota_project_id` sets
+  `x-goog-user-project`.
+- **Express mode.** A configured Google API key uses Vertex AI express mode: `x-goog-api-key` on
+  the project-less `…/v1/publishers/google/models/…` path of the global host
+  `aiplatform.googleapis.com`, whatever Vertex host is configured
+  ([express mode API reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/express-mode/api-reference)).
+  Google documents no key format, so Dial recognises express keys by prefix (`AIza…` or `AQ.…`);
+  any other credential is sent as an OAuth bearer. Express mode serves Gemini only;
+  `vertex-anthropic` refuses an API key with an error.
+- **Priority tier.** `service_tier = "priority"` on a `google-vertex` selection is sent as the
+  `X-Vertex-AI-LLM-Shared-Request-Type: priority` header; Vertex has no body `serviceTier`.
+  [Priority PayGo](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/priority-paygo)
+  is supported on the `global`, `us` and `eu` endpoints only (some models not on all three), so the
+  default `us-central1` location gets no priority; set a global or multi-region `base_url` or
+  location. Projects with Provisioned Throughput use that quota first.
+
+Native Gemini history (thought signatures, function calls) is owned by the Vertex URL (project,
+location, model) and the credential source rather than the access token, so it keeps replaying
+after an ADC/OAuth token refresh. See the
+[Vertex AI express mode](https://cloud.google.com/vertex-ai/generative-ai/docs/start/express-mode/overview)
+documentation.
+
+### Amazon Bedrock
+
+`protocol = "bedrock"` streams the Converse API (`/model/{model}/converse-stream`). Configure an
+endpoint/model selection with this protocol and a `base_url` such as
+`https://bedrock-runtime.us-east-1.amazonaws.com`:
+
+- **Region.** An AWS `bedrock-runtime` (or `-fips`) host names the signing region; a model ARN
+  (`arn:aws:bedrock:<region>:…`) must then name the same region, or the request is refused before it
+  is sent. A gateway host uses the ARN's region, else `AWS_REGION`/`AWS_DEFAULT_REGION`, else the
+  home region of a geo inference profile (`us.` → `us-east-1`, `us-gov.` → `us-gov-west-1`,
+  `eu.` → `eu-west-1`, `apac.` → `ap-southeast-1`, `au.` → `ap-southeast-2`, `jp.` →
+  `ap-northeast-1`). `global.` and bare ids on a gateway need `AWS_REGION`.
+- **Credentials.** A configured API key is sent as `Authorization: Bearer`. Without one, Dial uses
+  a Bedrock API key from `AWS_BEARER_TOKEN_BEDROCK`, then the AWS SDK credential chain (environment,
+  profiles, SSO, process, web identity, container and instance metadata) with SigV4 signing.
+  SigV4 requires the `aws` build feature; bearer tokens work in every build.
+- **Thinking and effort.** Claude models think by default as on the native Messages API; adaptive
+  thinking asks for `display: "summarized"` on models that omit thinking text otherwise. An effort
+  goes in `output_config.effort` for Claude and `reasoning.effort` for effort-mode (OpenAI-schema)
+  models.
+- **Tools.** Bedrock rejects tool history without a `toolConfig`, so a turn that offers no tools
+  (such as `/btw`) but replays tool calls sends a placeholder tool that the model is told not to
+  call; any call to it is dropped and the turn ends as a normal stop. Images in tool results stay
+  nested in `toolResult` for Claude and move into the same user message after the results for
+  other models.
+- **Prompt cache.** With prompt caching on, `cachePoint` checkpoints follow the system prompt and
+  the last user message. `cache_retention = "long"` adds `ttl: "1h"` only on models that accept it
+  (Claude 4.5 and later); others get the default five-minute checkpoint.
+- **Stops.** `model_context_window_exceeded` reports a length stop; `guardrail_intervened` and
+  `content_filtered` report a provider decline whose category is the stop reason.
+
+See the [Converse API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)
+and [prompt caching](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html)
+documentation.

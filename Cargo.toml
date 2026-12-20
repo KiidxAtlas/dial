@@ -11,7 +11,7 @@ exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.11"
+version = "0.4.12"
 edition = "2024"
 license = "MIT"
 
@@ -47,6 +47,7 @@ anyhow = "1"
 csv = "1"
 bigdecimal = "0.4"
 time = { version = "0.3", features = ["parsing", "formatting"] }
+jiff = "0.2"
 vt100 = "0.18"
 thiserror = "2"
 unicode-normalization = "0.1"
@@ -126,6 +127,8 @@ resvg = { version = "0.50.0", default-features = false }
 # Use std collections instead of pulling a separate hashbrown version into the CLI.
 fontdue = { version = "0.9", default-features = false, features = ["std", "simd"] }
 png = "0.18"
+webkit2gtk = "3.1"
+cairo-rs = "0.22"
 notify = "8"
 jaq-core = "3.1.1"
 jaq-std = "3.0.3"

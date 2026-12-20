@@ -13,7 +13,7 @@ fn flow_invariants() {
     assert!(FLOW.refresh.is_some());
     assert_eq!(
         FLOW.base_url,
-        "https://snowflake-account.invalid/api/v2/cortex"
+        "https://snowflake-account.invalid/api/v2/cortex/v1"
     );
 }
 
@@ -291,7 +291,7 @@ fn access_points_at_cortex_endpoint_with_bearer_token() {
     assert_eq!(shaped.token.as_str(), "tok-123");
     assert_eq!(
         shaped.base_url.as_deref(),
-        Some("https://myorg-acct.snowflakecomputing.com/api/v2/cortex")
+        Some("https://myorg-acct.snowflakecomputing.com/api/v2/cortex/v1")
     );
     assert!(shaped.headers.is_empty());
 

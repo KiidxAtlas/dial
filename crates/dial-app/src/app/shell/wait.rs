@@ -188,8 +188,11 @@ impl Shell {
     fn wait_key(&mut self, app: &App, key: crossterm::event::KeyEvent) -> Result<WaitFlow> {
         // Compute admission can also run for idle maintenance, when the composer is not busy.
         // Escape dismisses local menus/search/choices; only the configured interrupt stops a wait.
+        // A dismiss chord that doubles as the interrupt (default Esc) stops only a busy wait, so
+        // Esc stays inert while idle.
         if self.keys.matches(Action::Interrupt, &key)
             && !self.composer.dismisses_interrupt(&key, &self.keys)
+            && (self.composer.is_busy() || !self.keys.matches(Action::Dismiss, &key))
         {
             return Ok(WaitFlow::Cancel);
         }

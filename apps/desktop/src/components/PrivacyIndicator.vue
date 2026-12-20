@@ -36,6 +36,9 @@ function audio(enabled?: boolean, error?: string | null, seconds?: number) {
   if (!enabled) return 'Off';
   return error ? 'Unavailable' : seconds ? 'Recording' : 'Waiting for audio';
 }
+// An opening read can outlive a local toggle or another window's privacy event.
+let pauseRevision = 0;
+watch([paused, busy], () => { pauseRevision++; }, { flush: 'sync' });
 watch([open, root, live, () => props.snap.engineId], ([shown, project, connected], _, cleanup) => {
   let current = true;
   const outside = (e: Event) => { if (!anchor.value?.contains(e.target as Node)) open.value = false; };
@@ -47,7 +50,10 @@ watch([open, root, live, () => props.snap.engineId], ([shown, project, connected
   if (!shown) return;
   document.addEventListener('pointerdown', outside);
   document.addEventListener('focusin', outside);
-  void engine.capturePaused().then(value => { if (current && !busy.value) paused.value = value; }).catch(() => {});
+  const revision = pauseRevision;
+  if (!busy.value) void engine.capturePaused().then(value => {
+    if (current && revision === pauseRevision) paused.value = value;
+  }).catch(() => {});
   computer.value = undefined;
   recognition.value = 'Unknown';
   if (!connected) return;
@@ -71,12 +77,16 @@ async function changePause(next: boolean) {
   busy.value = true;
   problem.value = '';
   try {
+    const revision = pauseRevision;
     await engine.setCapturePaused(next);
-    paused.value = next;
+    // A privacy event (including another window's decision) may precede the reply.
+    if (revision === pauseRevision) paused.value = next;
   } catch (error) {
     problem.value = `${next ? 'Pause' : 'Resume'} not confirmed in this window. ${error}`;
     showToast(problem.value);
-    paused.value = await engine.capturePaused().catch(() => undefined);
+    const revision = pauseRevision;
+    const status = await engine.capturePaused().catch(() => undefined);
+    if (revision === pauseRevision) paused.value = status;
   } finally {
     busy.value = false;
   }

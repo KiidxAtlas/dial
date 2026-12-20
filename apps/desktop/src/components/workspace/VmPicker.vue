@@ -5,6 +5,7 @@
 import { computed } from "vue";
 import { VM_PROVIDERS, type AppVmMachine, type AppVmReadiness } from "../../appRunner";
 import { openExternal } from "../../bridge";
+import { vmPrefs } from "../../panelPreferences";
 
 const VM_DOCS_URL =
   "https://github.com/KiidxAtlas/dial/blob/main/apps/desktop/docs/app-runtime-packaging.md#registered-virtual-machines";
@@ -35,15 +36,18 @@ const emit = defineEmits<{
   start: [];
 }>();
 
+const providers = computed(() => [...VM_PROVIDERS].sort((a, b) =>
+  Number(b.value === vmPrefs.firstProvider) - Number(a.value === vmPrefs.firstProvider),
+));
 const groups = computed(() =>
-  VM_PROVIDERS.map((provider) => ({
+  providers.value.map((provider) => ({
     ...provider,
     machines: props.machines.filter((machine) => machine.provider === provider.value),
   })).filter((group) => group.machines.length > 0),
 );
 
 const readinessGroups = computed(() =>
-  VM_PROVIDERS.map((provider) => ({
+  providers.value.map((provider) => ({
     ...provider,
     checks: props.readiness.filter((check) => check.provider === provider.value),
   })).filter((group) => group.checks.length > 0),
@@ -129,7 +133,7 @@ function onGrant(e: Event) {
       </p>
     </div>
 
-    <details v-if="!loading && readinessGroups.length" class="readiness" :open="!machines.length">
+    <details v-if="!loading && readinessGroups.length" class="readiness" :open="vmPrefs.expandReadiness || !machines.length">
       <summary>Provider readiness</summary>
       <div v-for="group in readinessGroups" :key="group.value" class="ready-group">
         <span class="ready-provider">{{ group.label }}</span>

@@ -274,10 +274,11 @@ fn optional(value: Result<String, uiautomation::Error>) -> Option<String> {
     value.ok().filter(|value| !value.is_empty())
 }
 
-fn actions(element: &UIElement) -> Vec<String> {
+fn actions(element: &UIElement) -> (Vec<String>, Option<bool>) {
     let can_invoke = element.get_pattern::<UIInvokePattern>().is_ok();
     let can_toggle = element.get_pattern::<UITogglePattern>().is_ok();
-    let can_select = element.get_pattern::<UISelectionItemPattern>().is_ok();
+    let selection = element.get_pattern::<UISelectionItemPattern>().ok();
+    let can_select = selection.is_some();
     let can_expand = element.get_pattern::<UIExpandCollapsePattern>().is_ok();
     let can_legacy_press = element
         .get_pattern::<UILegacyIAccessiblePattern>()
@@ -308,7 +309,10 @@ fn actions(element: &UIElement) -> Vec<String> {
     if element.get_pattern::<UIScrollItemPattern>().is_ok() {
         actions.push("scrollintoview".to_string());
     }
-    actions
+    (
+        actions,
+        selection.and_then(|pattern| pattern.is_selected().ok()),
+    )
 }
 
 fn value(element: &UIElement) -> Option<String> {
@@ -569,6 +573,7 @@ fn read_props(element: &UIElement, child_count: u32) -> CoreResult<AxProps> {
         width: f64::from(rect.get_right()) - f64::from(rect.get_left()),
         height: f64::from(rect.get_bottom()) - f64::from(rect.get_top()),
     });
+    let (actions, selected) = actions(element);
     Ok(AxProps {
         role: normalize_role_uia(&native_role),
         native_role,
@@ -578,7 +583,8 @@ fn read_props(element: &UIElement, child_count: u32) -> CoreResult<AxProps> {
         enabled: element.is_enabled().unwrap_or(false),
         focused: element.has_keyboard_focus().unwrap_or(false),
         bounds,
-        actions: actions(element),
+        actions,
+        selected,
         child_count,
     })
 }

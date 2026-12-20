@@ -573,6 +573,10 @@ fn non_mlx_capabilities(model: &str, engine: LocalEngine) -> Option<Value> {
                 }
             }
         }
+        LocalFormat::Muse => (
+            local_format::muse_server().is_some(),
+            "Muse Glimmer ExecuTorch exports are inference-only and require Muse Inference".to_owned(),
+        ),
         LocalFormat::Splash => (
             false,
             "Splash bundles can only be run by LM Studio: select the model under the LM Studio provider".to_owned(),

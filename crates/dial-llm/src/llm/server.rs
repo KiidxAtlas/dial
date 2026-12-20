@@ -137,6 +137,10 @@ fn settle_stderr(tail: &Mutex<Tail>) {
     }
 }
 
+fn unknown_projector_type(stderr: &str) -> bool {
+    stderr.contains("unknown projector type")
+}
+
 /// Preserve the provider diagnostic and identify the executable the operator must repair.
 fn startup_diagnostic(error: &anyhow::Error, stderr: &str, program: &std::ffi::OsStr) -> String {
     let program = Path::new(program).display();
@@ -149,6 +153,9 @@ fn startup_diagnostic(error: &anyhow::Error, stderr: &str, program: &std::ffi::O
     };
     if stderr.contains("unknown model architecture") {
         message.push_str("\nThe selected llama.cpp runtime does not support this GGUF architecture. Upgrade to a llama-server build with support for this architecture (the latest package-manager release may still be too old). Set DIAL_LLAMA_SERVER to that executable, or load the model in a compatible LM Studio runtime and select the LM Studio provider. Changing sampling or context settings cannot add architecture support.");
+    }
+    if unknown_projector_type(stderr) {
+        message.push_str("\nThe selected runtime does not support this model's multimodal vision projector (`mmproj`). Upgrade to a newer runtime build for vision support, or remove/move the sibling `mmproj*.gguf` file to run text-only.");
     }
     message
 }
@@ -284,6 +291,8 @@ pub struct ModelServer {
 enum Failure {
     /// Another process took the port between probing and binding.
     PortTaken(anyhow::Error),
+    /// The server rejected the sibling `mmproj` vision projector as unsupported.
+    UnsupportedProjector(anyhow::Error),
     Fatal(anyhow::Error),
 }
 
@@ -332,12 +341,29 @@ impl ModelServer {
         let deadline = (startup_timeout_secs != 0)
             .then(|| Instant::now() + Duration::from_secs(startup_timeout_secs));
         let mut last_race = None;
-        for _ in 0..PORT_ATTEMPTS {
+        let mut allow_projector = true;
+        let mut attempts_left = PORT_ATTEMPTS;
+        while attempts_left > 0 {
+            attempts_left -= 1;
             let port = free_port()?;
-            match launch(profile, port, deadline, interrupt.clone(), false) {
+            match launch(
+                profile,
+                port,
+                deadline,
+                interrupt.clone(),
+                false,
+                allow_projector,
+            ) {
                 Ok(server) => return Ok(server),
                 Err(Failure::PortTaken(error)) => last_race = Some(error),
-                Err(Failure::Fatal(error)) => return Err(error),
+                Err(Failure::UnsupportedProjector(_)) if allow_projector => {
+                    // Retry once text-only without `--mmproj`; do not consume the port-race budget.
+                    allow_projector = false;
+                    attempts_left += 1;
+                }
+                Err(Failure::UnsupportedProjector(error) | Failure::Fatal(error)) => {
+                    return Err(error);
+                }
             }
         }
         Err(last_race.unwrap_or_else(|| anyhow!("no server start attempt was made"))).context(
@@ -370,10 +396,12 @@ impl ModelServer {
         let mut last_race = None;
         for _ in 0..PORT_ATTEMPTS {
             let port = free_port()?;
-            match launch(profile, port, deadline, interrupt.clone(), true) {
+            match launch(profile, port, deadline, interrupt.clone(), true, true) {
                 Ok(server) => return Ok(server),
                 Err(Failure::PortTaken(error)) => last_race = Some(error),
-                Err(Failure::Fatal(error)) => return Err(error),
+                Err(Failure::UnsupportedProjector(error) | Failure::Fatal(error)) => {
+                    return Err(error);
+                }
             }
         }
         Err(last_race.unwrap_or_else(|| anyhow!("no server start attempt was made"))).context(
@@ -1062,6 +1090,7 @@ fn launch(
     deadline: Option<Instant>,
     interrupt: Option<Arc<AtomicBool>>,
     embedding: bool,
+    allow_projector: bool,
 ) -> std::result::Result<ModelServer, Failure> {
     let ServerProfile {
         python,
@@ -1072,6 +1101,11 @@ fn launch(
         runtime,
     } = profile;
     let format = llm::local_format::detect(Path::new(model));
+    if embedding && format == Some(llm::local_format::LocalFormat::Muse) {
+        return Err(Failure::Fatal(anyhow!(
+            "Muse Glimmer is a chat model, not an embedding model"
+        )));
+    }
     if format == Some(llm::local_format::LocalFormat::Splash) {
         return Err(Failure::Fatal(anyhow!(
             "{model} is a Splash bundle, which only LM Studio can run: load it in LM Studio and select it under the LM Studio provider (Dial lists LM Studio's loaded models automatically)"
@@ -1129,6 +1163,7 @@ fn launch(
     // accepting Dial's `default_model` alias.
     let mut discover_model_id = false;
     let mut explicit_request_model: Option<String> = None;
+    let mut used_projector = false;
     let mut command = if exl3 {
         if steering.is_some() {
             return Err(Failure::Fatal(anyhow!(
@@ -1186,7 +1221,10 @@ fn launch(
             let dspark = (atomic && runtime.is_default() && adapter.is_none())
                 .then(|| llm::local_format::inkling_dspark(file, context_tokens))
                 .flatten();
-            let projector = llm::local_format::gguf_projector(file);
+            let projector = allow_projector
+                .then(|| llm::local_format::gguf_projector(file))
+                .flatten();
+            used_projector = projector.is_some();
             let caps = llama_help_caps(&program);
             let shared_pool = shared_pool(context_tokens, !atomic && caps.shared_slots, |pool| {
                 llm::local_fit::gguf_pool_fits(file, pool, runtime.kv_bits)
@@ -1294,6 +1332,27 @@ fn launch(
                 })?;
                 let mut command = Command::new(program);
                 command.args(mlx_serve_chat_args(model, port));
+                command
+            }
+            LocalEngine::MuseInference => {
+                if adapter.is_some() {
+                    return Err(Failure::Fatal(anyhow!(
+                        "Muse Inference cannot load a LoRA adapter"
+                    )));
+                }
+                let program = llm::local_format::muse_server().ok_or_else(|| {
+                    Failure::Fatal(anyhow!(
+                        "Install Muse Inference in Dial Desktop or run `/setup muse-inference`"
+                    ))
+                })?;
+                explicit_request_model = Some("glimmer_1_5".to_owned());
+                // Pin the exact snapshot rather than serving Muse's mutable default.
+                let mut command = Command::new(program);
+                command
+                    .args(["serve", "--model", model, "--host", "127.0.0.1", "--port"])
+                    .arg(port.to_string())
+                    .env("HF_HUB_OFFLINE", "1")
+                    .env_remove("MUSE_INFERENCE_CATALOG");
                 command
             }
             LocalEngine::VllmMlx => {
@@ -1517,6 +1576,8 @@ fn launch(
             let message = startup_diagnostic(&error, &text, command.get_program());
             if text.contains("Address already in use") {
                 Err(Failure::PortTaken(anyhow!(message)))
+            } else if used_projector && unknown_projector_type(&text) {
+                Err(Failure::UnsupportedProjector(anyhow!(message)))
             } else {
                 Err(Failure::Fatal(anyhow!(message)))
             }

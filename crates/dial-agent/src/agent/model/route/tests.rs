@@ -40,6 +40,24 @@ fn primary_route_never_restores_and_reset_forgets_the_episode() {
     assert!(route.last_request.is_none());
 }
 
+#[test]
+fn turn_results_keep_success_across_failure_but_not_across_turns() {
+    let mut route = ActiveRoute::default();
+    route.turn_results.observe(true, "local", "org/model:1");
+    route.turn_results.observe(false, "other", "failed");
+    assert_eq!(
+        route.turn_receipt(true)["results"],
+        json!({"succeeded":1,"unsuccessful":1,"last_success":"local/org/model:1"})
+    );
+    route.turn_results.observe(true, "other", "https://host/m");
+    assert!(route.turn_receipt(true)["results"]["last_success"].is_null());
+    route.begin_turn();
+    assert_eq!(
+        route.turn_receipt(false)["results"],
+        json!({"succeeded":0,"unsuccessful":0,"last_success":null})
+    );
+}
+
 // ---- context promotion ----
 
 use crate::llm::fake::{self, Script};

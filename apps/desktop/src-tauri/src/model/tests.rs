@@ -98,6 +98,16 @@ fn live_and_replayed_file_receipts_attach_to_the_prompt_not_a_worker_message() {
     let mut model = crate::session_preview::preview_model(&messages);
     model.apply(event(json!({"event":"turn_files","file_changes":receipt})));
     assert_eq!(model.turn_files[&0].paths, ["nested/new"]);
+    let counts = json!([
+        {"path":"nested/new","added":3,"removed":0},
+        {"path":"icon.png","binary":true},
+        {"path":"shared","overlap":"concurrent edit"}
+    ]);
+    let receipt = json!({
+        "paths":["nested/new","icon.png","shared"],"incomplete":null,"line_counts":counts
+    });
+    model.apply(event(json!({"event":"turn_files","file_changes":receipt})));
+    assert_eq!(json!(model.turn_files)["0"]["lineCounts"], counts);
     let mut saved = messages.to_vec();
     saved.push(json!({"role":"dial_turn_files","file_changes":receipt}));
     assert_eq!(replay_metadata(&saved).1, model.turn_files);
@@ -470,7 +480,7 @@ fn connecting_goes_live_and_asks_for_sessions() {
             Command::ListSessions,
             Command::State,
             Command::GetSettings,
-            Command::DiscoverModels
+            Command::CachedModels
         ]
     );
     assert!(
@@ -1211,6 +1221,32 @@ fn state_and_models_load_the_model_controls() {
     assert!(model.models[1].local && model.models[1].configured);
     assert_eq!(model.models[2].label, "gpt");
     assert!(!model.models[2].configured && !model.models[2].local);
+}
+
+#[test]
+fn startup_displays_saved_models_before_refreshing_in_the_background() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    assert_eq!(Command::CachedModels.request().2, json!({}));
+    let (id, _) = requested(&mut model, Command::CachedModels, 1);
+    let follow = respond(
+        &mut model,
+        id,
+        "list_models",
+        json!({"models": [{"provider":"ollama", "model_id":"saved"}]}),
+    );
+    assert_eq!(model.models[0].model_id, "saved");
+    assert_eq!(follow, vec![Command::DiscoverModels]);
+    assert!(model.refresh_models(Instant::now()).is_none());
+    let (id, _) = requested(&mut model, Command::DiscoverModels, 2);
+    respond(
+        &mut model,
+        id,
+        "list_models",
+        json!({"models": [{"provider":"ollama", "model_id":"fresh"}]}),
+    );
+    assert_eq!(model.models[0].model_id, "fresh");
+    assert!(!model.discovering);
 }
 
 #[test]

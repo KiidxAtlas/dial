@@ -31,6 +31,7 @@ pub(super) fn accept(listener: &mut Listener) -> io::Result<Stream> {
     let (stream, _) = listener.accept()?;
     verify_peer(&stream)?;
     stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(TICK))?;
     stream.set_write_timeout(Some(TICK))?;
     Ok(stream)
 }

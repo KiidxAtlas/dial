@@ -673,3 +673,127 @@ fn a_reused_index_with_a_new_call_id_starts_a_separate_call() {
         ]
     );
 }
+
+#[test]
+fn cached_prompt_tokens_read_every_documented_usage_field() {
+    // (usage, cached): OpenAI, DeepSeek and Moonshot/Kimi spellings; a positive count wins over
+    // a reported zero, and a lone zero is still reported.
+    for (usage, cached) in [
+        (
+            json!({"prompt_tokens_details": {"cached_tokens": 5}}),
+            Some(5),
+        ),
+        (
+            json!({"prompt_cache_hit_tokens": 6, "prompt_cache_miss_tokens": 2}),
+            Some(6),
+        ),
+        (json!({"cached_tokens": 7}), Some(7)),
+        (
+            json!({"prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 8}),
+            Some(8),
+        ),
+        (
+            json!({"prompt_tokens_details": {"cached_tokens": 0}}),
+            Some(0),
+        ),
+        (json!({"prompt_tokens": 10}), None),
+    ] {
+        assert_eq!(cached_prompt_tokens(&usage), cached, "{usage}");
+        let stop = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+        let (reply, _) = run(&[delta("x"), stop, json!({"choices": [], "usage": usage})]);
+        assert_eq!(
+            reply.unwrap().cached_prompt_tokens,
+            cached,
+            "streamed {usage}"
+        );
+    }
+}
+
+#[test]
+fn streamed_reasoning_details_merge_into_whole_blocks() {
+    let details =
+        |chunks: Value| json!({"choices": [{"index": 0, "delta": {"reasoning_details": chunks}}]});
+    let (reply, streamed) = run(&[
+        details(
+            json!([{"type": "reasoning.text", "index": 0, "text": "Let me ",
+            "format": "anthropic-claude-v1", "signature": null}]),
+        ),
+        details(json!([{"type": "reasoning.text", "index": 0, "text": "think"}])),
+        details(json!([
+            {"type": "reasoning.text", "index": 0, "text": "", "signature": "sig"},
+            {"type": "reasoning.encrypted", "index": 1, "data": "opaque"}
+        ])),
+        delta("answer"),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+    ]);
+    let reply = reply.unwrap();
+    assert_eq!(streamed, "answer");
+    assert_eq!(
+        reply.reasoning_details.details,
+        vec![
+            json!({"type": "reasoning.text", "index": 0, "text": "Let me think",
+                "format": "anthropic-claude-v1", "signature": "sig"}),
+            json!({"type": "reasoning.encrypted", "index": 1, "data": "opaque"}),
+        ]
+    );
+    // The route is attached by the dispatcher, which knows the endpoint.
+    assert!(reply.reasoning_details.route.is_empty());
+}
+
+#[test]
+fn reasoning_requests_turn_the_first_chunk_into_a_bounded_reasoning_phase() {
+    Patience::with_test_reasoning_limit(Duration::from_secs(5));
+    let idle = Duration::from_millis(200);
+    let role = json!({"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]});
+    let thought =
+        json!({"choices":[{"index":0,"delta":{"reasoning_content":"hm"},"finish_reason":null}]});
+    let answer = delta("ok");
+    // (label, request asked for reasoning, chunks, first event seen, reasoning patience applies)
+    for (label, expects, chunks, seen, reasoning) in [
+        (
+            "role without reasoning request",
+            false,
+            vec![&role],
+            false,
+            false,
+        ),
+        (
+            "role after reasoning request",
+            true,
+            vec![&role],
+            true,
+            true,
+        ),
+        ("streamed reasoning", false, vec![&thought], true, true),
+        (
+            "answer after silent reasoning",
+            true,
+            vec![&role, &answer],
+            true,
+            false,
+        ),
+        (
+            "answer then a late role chunk",
+            true,
+            vec![&answer, &role],
+            true,
+            false,
+        ),
+    ] {
+        let patience = Patience::new(Some(Duration::from_secs(1)), idle);
+        let mut accumulator = Accumulator::with_patience(patience.clone());
+        if expects {
+            accumulator.expect_reasoning();
+        }
+        for chunk in chunks {
+            accumulator.feed(&chunk.to_string(), &mut |_| true).unwrap();
+        }
+        assert_eq!(patience.first_event_seen(), seen, "{label}");
+        let remaining = patience.remaining().unwrap();
+        assert_eq!(
+            remaining > Duration::from_secs(1),
+            reasoning,
+            "{label}: {remaining:?}"
+        );
+    }
+}

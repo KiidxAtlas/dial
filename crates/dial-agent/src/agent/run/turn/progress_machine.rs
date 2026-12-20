@@ -42,23 +42,20 @@ pub(in crate::agent::run::turn) fn evaluate_request_advisories(
         repetition_event = Some(event);
         notes.push(guidance::note(Priority::Repetition, guidance));
     }
-    if !recovery_cue
-        && !names.is_empty()
-        && let Some(advice) = pace.lookup_advice(single_call, names.iter().any(|n| n == "read"))
-    {
-        notes.push(guidance::note(Priority::Loop, advice));
-    }
-    if !recovery_cue
-        && !names.is_empty()
-        && let Some(advice) = pace.split_advice(single_call)
-    {
-        notes.push(guidance::note(Priority::Loop, advice));
-    }
-    if !recovery_cue
-        && !names.is_empty()
-        && let Some(advice) = pace.shell_advice(single_call)
-    {
-        notes.push(guidance::note(Priority::Loop, advice));
+    if !recovery_cue && !names.is_empty() {
+        let has_read = names.iter().any(|name| name == "read");
+        if let Some(advice) = pace
+            .lookup_advice(single_call, has_read)
+            .or_else(|| pace.split_advice(single_call))
+            .or_else(|| pace.shell_advice(single_call))
+        {
+            notes.push(guidance::note(
+                Priority::Pacing,
+                format!(
+                    "<dial-notice kind=\"pacing\">{advice} Apply silently if relevant. Continue the user's task or report its result, not this tip.</dial-notice>"
+                ),
+            ));
+        }
     }
     RequestAdvisories {
         repeat_streak,

@@ -138,7 +138,7 @@ fn cancelling_after_a_step_starts_terminates_its_descendant() {
 
 #[cfg(unix)]
 #[test]
-fn python_voice_health_uses_supported_help_and_propagates_failure() {
+fn python_cli_health_uses_supported_help_and_propagates_failure() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let program = tmp.path().join("voice-cli");
@@ -148,11 +148,12 @@ fn python_voice_health_uses_supported_help_and_propagates_failure() {
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for id in ["piper", "mlx-whisper"] {
+    let ids = ["piper", "mlx-whisper", "muse-inference"];
+    for id in ids {
         health(id, &program, None).unwrap();
     }
     std::fs::write(&program, "#!/bin/sh\nexit 7\n").unwrap();
-    for id in ["piper", "mlx-whisper"] {
+    for id in ids {
         assert!(
             health(id, &program, None).is_err(),
             "{id} must not hide a broken CLI"

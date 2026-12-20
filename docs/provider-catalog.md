@@ -1,5 +1,7 @@
 # Provider and model catalog
 
+In Desktop, **Settings → Providers & accounts → Connected providers** lists signed-in accounts and saved catalog API keys. **Manage** selects the matching provider without changing credentials. Use **Test connection** in an open project to check access. CLI providers and custom endpoints have separate sections.
+
 Dial bundles the provider registry and model pricing/capability cards in `crates/dial-llm/src/llm/catalog/` (`providers.json` and `models.json`). This is Dial's own data, maintained in place: edit the JSON files directly and keep them valid. Each file's `source` header identifies the bundle. Third-party attribution for the catalog data is in `THIRD_PARTY_NOTICES` at the repository root.
 
 `catalog::provider_endpoint` resolves known provider IDs to base URL, credential environment variable, and wire protocol. Selecting a bundled provider (for example `together` or `fireworks`) therefore needs only its own API key in the environment, without a local `[providers.*]` endpoint stanza. Credentials remain bound to the provider's configured origin; Dial does not forward a provider key to a different host.
@@ -120,7 +122,9 @@ Open `/providers`, select **Anthropic**, choose **Sign in with Claude subscripti
 authorization in your browser. Select **Use sign-in or subscription** to pin that route, or
 **Use API key** to keep the subscription signed in while using API billing.
 For Claude or ChatGPT, if no browser opens, close the providers panel and use the sign-in
-URL in the terminal notice. The browser must be able to reach Dial's localhost callback.
+URL in the terminal notice. The browser must be able to reach Dial's localhost callback. If the
+callback port 54545 is already in use, Dial asks you to paste the redirect URL from the browser's
+address bar (or the authorization code) instead.
 RPC clients receive the same URL in `auth_url` while the login is pending.
 Dial stores access and refresh tokens in its private user directory, refreshes access before
 requests, fingerprints harness requests with Claude Code's billing-header and body attestation,
@@ -226,8 +230,7 @@ SambaNova (`SAMBANOVA_API_KEY`, `https://api.sambanova.ai/v1`) and Inception (`I
 | `chutes` | Chutes | `CHUTES_API_KEY` | `https://llm.chutes.ai/v1` |
 | `featherless` | Featherless | `FEATHERLESS_API_KEY` | `https://api.featherless.ai/v1` |
 | `friendli` | Friendli serverless | `FRIENDLI_TOKEN` | `https://api.friendli.ai/serverless/v1` |
-| `github-models` | GitHub Models | `GITHUB_MODELS_TOKEN`, or the shared `GITHUB_TOKEN` (needs the `models:read` permission) | `https://models.github.ai/inference` |
-| `hyperbolic` | Hyperbolic | `HYPERBOLIC_API_KEY` | `https://api.hyperbolic.xyz/v1` |
+| `hyperbolic` | Hyperbolic | `HYPERBOLIC_API_KEY` | `https://api.hyperbolic.ai/inference/v1` |
 | `nebius` | Nebius Token Factory | `NEBIUS_API_KEY` | `https://api.tokenfactory.nebius.com/v1` |
 | `ovhcloud` | OVHcloud AI Endpoints | `OVHCLOUD_API_KEY` | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` |
 | `portkey` | Portkey gateway | `PORTKEY_API_KEY` | `https://api.portkey.ai/v1` |
@@ -237,11 +240,13 @@ SambaNova (`SAMBANOVA_API_KEY`, `https://api.sambanova.ai/v1`) and Inception (`I
 
 Gateway model ids keep the gateway's own naming: Requesty uses `provider/model` (for example `openai/gpt-5`), and Portkey uses Model Catalog ids (`@provider-slug/model`). A self-hosted LiteLLM proxy is not bundled because its address is yours: configure it as an ordinary chat-completions endpoint (for example `base_url = "http://localhost:4000"` with its master key in `api_key_env`).
 
+GitHub Models (`github-models`) is no longer offered: GitHub [retired the service on July 30, 2026](https://docs.github.com/en/github-models). A saved selection of the bare `github-models` id, or any endpoint on `models.github.ai`, fails with that reason instead of falling through to another route; choose another provider with `/model`. A custom endpoint you configured under that id at another address keeps working.
+
 When a provider lists several key variables, Dial reads the first one that is set, in the order shown; with none set it reports the first. For example Command Code accepts `COMMAND_CODE_API_KEY`, `COMMANDCODE_API_KEY` or `CMD_API_KEY`, and Ollama Cloud (`ollama-cloud`, native Ollama API at `https://ollama.com`) accepts `OLLAMA_API_KEY` or the older `OLLAMA_CLOUD_API_KEY`.
 
 **Perplexity.** `perplexity-agent` is Perplexity's Agent API (`PERPLEXITY_API_KEY`, `https://api.perplexity.ai/v1`), spoken over the Responses protocol. It serves third-party models under ids such as `openai/gpt-5.5` and supports custom function tools. The `search_results` items it returns alongside an answer are dropped: the cited answer is in the message text, and the items are neither executed nor replayed. The older Sonar chat-completions API at the bare host is not bundled because it has no function tools, which an agent needs.
 
-**StepFun regions.** `stepfun` is the global platform (`https://api.stepfun.ai/v1`) and `stepfun-cn` is the China platform (`https://api.stepfun.com/v1`). Keys are issued per platform; both rows read `STEPFUN_API_KEY`.
+**StepFun regions.** `stepfun` is the global platform (`https://api.stepfun.ai/v1`) and `stepfun-cn` is the China platform (`https://api.stepfun.com/v1`). Keys are issued per platform, so each row reads its own variable: `stepfun` reads `STEPFUN_API_KEY` and `stepfun-cn` reads `STEPFUN_CN_API_KEY`.
 
 **OpenCode Zen and Go.** `opencode-zen` and `opencode-go` serve each model over the wire its upstream speaks. Claude models use Anthropic Messages, GPT models use Responses, Gemini models on Zen use the Gemini API, and the rest use chat completions. The bundled model cards record this per model, and Dial selects it automatically on the bundled endpoint. An explicit `protocol` or a custom base URL overrides it. Every request to `opencode.ai` carries a stable `x-opencode-session` header (the Dial session id) and a `dial/<version>` User-Agent, which OpenCode Go requires.
 
@@ -250,6 +255,27 @@ TypeSafe System One is a judgment-only backend, not a chat provider. Assign it t
 **GitLab Duo Agent** (`gitlab-duo-agent`, protocol `gitlab-duo-agent`, `https://gitlab.com`) runs GitLab's Duo Agent Platform workflows over a WebSocket. Authenticate with `GITLAB_TOKEN` (personal access token with `api` scope) or the `gitlab-duo-agent` OAuth sign-in. Set `GITLAB_DUO_PROJECT` to a full project path (`group/subgroup/project`) to choose the project; when unset, Dial uses the first project where the user has Developer or higher access. Nested projects resolve their root group from the namespace's full path. Dial creates a workflow for the conversation and streams the agent's checkpoint text as it arrives. Server-side `runMCPTool` actions become ordinary Dial tool calls, so approvals, sandbox confinement and tool output apply unchanged; results return to the same workflow. Workflow approval statuses that carry a tool action surface as that tool call through the normal approval gate, and a denial is sent back as the tool result. An approval status with no tool action still fails the turn. Workflows are reused across turns of one session. Resetting, cancelling or forgetting a session sends a best-effort REST stop (5-second cap) before closing the socket. Step-limit and transient "Duo Agent Platform" errors restart the workflow with the transcript (at most four step-limit restarts and one transient retry); text already streamed in the turn is not repeated after a restart.
 
 **Additional local servers.** Start KoboldCpp (default `http://127.0.0.1:5001/v1`) or Xinference (`http://127.0.0.1:9997/v1`) and load a chat model, then refresh Dial’s model list. Dial discovers their OpenAI-compatible model lists and routes selections as `koboldcpp/<model>` or `xinference/<model>`. Override the base URLs with `KOBOLDCPP_BASE_URL` or `XINFERENCE_BASE_URL`. Dial does not install or update these servers; manage them with their original installer.
+
+#### Browse inference engines
+
+In Desktop, open **Settings → Local models → Inference engines**. Search by name or format (for example, `GGUF`). Choose **Download** or **Build** and review the setup prompt. Installing an engine does not download a model or switch your conversation. Use the dropdown beside a compatible local model in the model picker to select its engine.
+
+#### Muse Inference
+
+**Download in Desktop:** Open **Settings → Local models → Language models**, leave the format filter on **All**, search for `Glimmer` or `Muse Inference`, and click **Download**. Dial asks separately before installing the runtime (0.1.0rc5 with managed Python 3.12) and pulling Glimmer 1.5 text weights (16–18 GB). Already-installed components are skipped. The pull changes the Muse CLI’s default model, not the current Dial conversation.
+
+Choose Glimmer in the on-device picker. Leave the engine on **Automatic** or select **Muse Inference** for this model. Dial starts the selected export on loopback when needed. Muse is not a loader for GGUF or MLX. Managed downloads support Apple silicon on macOS 26.2+ and Linux x86_64 with NVIDIA CUDA. You can point `DIAL_MUSE_INFERENCE` at an existing executable.
+
+**External server:** For other platforms, including Windows clients or AMD Linux servers, use a supported host and follow [Meta’s installation instructions](https://github.com/meta-models/muse-inference#quickstart), including the ROCm steps for AMD.
+
+For Glimmer 1.5, run these commands in the server environment:
+
+```sh
+muse-inference pull glimmer
+muse-inference serve
+```
+
+Leave the external server running, refresh Dial’s model list and choose **Muse Inference** → `glimmer_1_5`. Dial checks `http://127.0.0.1:8000/v1/models` without an API key. Set `MUSE_INFERENCE_BASE_URL` in Dial’s environment to change the base URL (include `/v1`). Only served chat models with the documented IDs appear: `muse-inference/glimmer_1_5` (1.5) or `muse-inference/muse-glimmer-30B` (1.0). The download alias `glimmer` is not a model ID.
 
 **Local model formats.** Dial detects the format from the files in the model directory. Both formats share the local route
 (`provider = "mlx"` in configuration), but `/models` names GGUF entries `gguf/…` and its detail line names the serving
@@ -387,7 +413,18 @@ forwarded to a custom gateway.
 Fireworks, not only the ones probed by default. A provider without a credential shows as **not set
 up** and makes no network request; choose **Set API key** or set its environment variable (the row
 names it), and the next scan lists its models. Sign-in providers, templated endpoints (Snowflake,
-Cloudflare AI Gateway) and agent protocols keep their own setup.
+Cloudflare AI Gateway) and agent protocols keep their own setup. A sign-in provider (for example
+GitHub Copilot, Cursor or GitLab Duo) that is not signed in still lists its bundled models when its
+credential variable is set (`COPILOT_GITHUB_TOKEN`, `CURSOR_ACCESS_TOKEN` or `CURSOR_API_KEY`,
+`GITLAB_TOKEN`) or a key is saved for its base URL; the row names the variable, and the first
+request verifies the credential.
+
+Snowflake Cortex and Cloudflare AI Gateway use Anthropic's Messages protocol at the routes their
+providers document, whether you use a key or sign in: `https://<account>.snowflakecomputing.com/api/v2/cortex/v1/messages`
+with `Authorization: Bearer <PAT or OAuth token>`, and
+`https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic/v1/messages` with the gateway token
+in `cf-aig-authorization: Bearer <token>` (for gateways with stored provider keys or unified billing).
+The Snowflake account comes from the `snowflake_account` setting, then `SNOWFLAKE_ACCOUNT`.
 
 When entering OpenAI or Anthropic API keys, Dial checks them against each provider's model-list
 endpoint before saving; this is metadata, not an inference call. OpenAI uses bearer authentication;
@@ -422,6 +459,14 @@ to use your ChatGPT plan. Return to Dial, open `/models`, and assign an account 
 role. Eligible plan access and shared limits are controlled by your account; the model catalog is
 not an entitlement check, and your first completed inference request verifies access. Manage Dial's
 permission and limits in [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).
+
+Browser sign-in receives the authorization on local port 1455. Dial uses device-code sign-in
+instead when that port cannot be bound (for example another Codex or Dial sign-in holds it) or when
+the session is reached over SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` is set), where the
+browser on your own machine could never reach the remote callback. It shows
+`https://auth.openai.com/codex/device` and a one-time code to enter there from any browser, then
+waits up to 15 minutes for approval. Cancelling the sign-in stops the wait. The same workspace and
+identity checks apply to both paths.
 
 The provider menu lets you choose a saved workspace, sign in again, or sign out. Signing out tries to
 revoke the sign-in remotely, then removes the account and its cached model list from Dial; use
@@ -566,7 +611,7 @@ Treat these rows as review candidates, not automatic corrections: check whether 
 
 ## Reasoning effort wire mapping
 
-A model's `m` (`reasoning_effort_wire`) map sends a declared effort under a provider-specific name, for example Inception's `minimal` → `instant`. The mapping applies to every request that carries an effort value: chat-completions `reasoning_effort`, Responses `reasoning.effort`, Gemini `thinkingLevel`, Bedrock `output_config.effort` and Ollama `think`. Efforts without an entry send their Dial name unchanged.
+A model's `m` (`reasoning_effort_wire`) map sends a declared effort under a provider-specific name, for example Inception's `minimal` → `instant`. The mapping applies to every request that carries an effort value: chat-completions `reasoning_effort`, Responses `reasoning.effort`, Gemini `thinkingLevel`, Bedrock `output_config.effort` (Claude) or `reasoning.effort` (effort-mode models) and Ollama `think`. Efforts without an entry send their Dial name unchanged.
 
 ## Local MLX runtime tuning and cost accounting
 

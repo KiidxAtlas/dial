@@ -23,14 +23,19 @@ export interface CalcOutput { label: string; formula: Formula; unit?: string; de
 export interface ExploreNode { title?: string; text: string; ask?: string }
 
 interface Base { title: string; followUps: Ask[] }
-export type ChatApp = Base & (
+/** Surface v1 admits only bounded, declarative leaves, never nested surfaces or HTML demos. */
+export type SurfaceBlock = Base & (
+  | { kind: 'markdown'; text: string }
   | { kind: 'screens'; screens: ChatScreen[] }
   | { kind: 'guide'; steps: GuideStep[] }
   | { kind: 'compare'; tabs: CompareTab[] }
   | { kind: 'calculator'; inputs: CalcInput[]; outputs: CalcOutput[] }
   | { kind: 'explore'; diagram: string; intro?: string; nodes: Record<string, ExploreNode>; playback?: string[] }
-  | { kind: 'demo'; html: string }
 );
+export type ChatApp = SurfaceBlock | (Base & (
+  | { kind: 'surface'; version: 1; layout: 'stack' | 'grid'; blocks: SurfaceBlock[] }
+  | { kind: 'demo'; html: string }
+));
 export type ChatAppKind = ChatApp['kind'];
 
 const TEXT = 4000;
@@ -142,7 +147,31 @@ function demo(v: Record<string, unknown>) {
   return { kind: 'demo' as const, html: text(v.html, 12000) };
 }
 
-const KINDS = { screens, guide, compare, calculator, explore, demo };
+const BLOCKS = {
+  screens, guide, compare, calculator, explore,
+  markdown: (v: Record<string, unknown>) => ({ kind: 'markdown' as const, text: text(v.text, TEXT) }),
+};
+
+function base(v: Record<string, unknown>): Base {
+  return { title: text(v.title, 120), followUps: optList(v.followUps, 4).map(ask) };
+}
+
+function block(v: Record<string, unknown>, kind: unknown): SurfaceBlock {
+  if (typeof kind !== 'string' || !Object.hasOwn(BLOCKS, kind)) return fail();
+  return { ...base(v), ...BLOCKS[kind as keyof typeof BLOCKS](v) };
+}
+
+function surface(v: Record<string, unknown>): ChatApp {
+  const { version, layout = 'stack' } = v;
+  if (version !== 1 || (layout !== 'stack' && layout !== 'grid')) return fail();
+  const blocks = list(v.blocks, 1, 6).map(raw => {
+    const child = record(raw);
+    // All blocks inherit the envelope version. Reject mixed dialects as a unit.
+    if (child.version !== undefined) fail();
+    return block(child, child.kind);
+  });
+  return { ...base(v), kind: 'surface', version, layout, blocks };
+}
 
 /** The card described by `source`, or `null` when it is not a valid `dial-app` block. */
 export function parseChatApp(source: string): ChatApp | null {
@@ -151,10 +180,9 @@ export function parseChatApp(source: string): ChatApp | null {
   try { value = JSON.parse(source); } catch { return null; }
   try {
     const v = record(value);
-    const kind = v.kind ?? 'screens';
-    if (typeof kind !== 'string' || !Object.hasOwn(KINDS, kind)) return null;
-    const body = KINDS[kind as ChatAppKind](v);
-    return { title: text(v.title, 120), followUps: optList(v.followUps, 4).map(ask), ...body };
+    if (v.kind === 'surface') return surface(v);
+    if (v.kind === 'demo') return { ...base(v), ...demo(v) };
+    return block(v, v.kind ?? 'screens');
   } catch (error) {
     if (error instanceof Invalid) return null;
     throw error;

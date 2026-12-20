@@ -458,6 +458,15 @@ impl Ledger {
         self.repros.iter().any(|check| check.command == command)
     }
 
+    /// A shell observation can replace `latest`, but cannot settle a failed reproduction.
+    pub(super) fn needs_failure_rerun(&self, command: &str) -> bool {
+        self.latest_status(command) == Some(CheckStatus::CodeFailed)
+            || matches!(
+                self.reproductions.get(command).and_then(|repro| repro.last),
+                Some((CheckStatus::CodeFailed, _, _))
+            )
+    }
+
     /// Credit needs a controller-observed code failure before an outside change and a
     /// controller-observed pass at `revision`. Reproduction effects alone are not a fix.
     pub fn repro_state(&self, command: &str, revision: Revision) -> ReproState {
@@ -577,7 +586,7 @@ impl Ledger {
                 })
             })
             .collect();
-        serde_json::json!({
+        let mut snapshot = serde_json::json!({
             "revision": revision,
             "current_checks": current.len(),
             "passing_checks": current.iter().filter(|o| o.status == CheckStatus::Passed).count(),
@@ -587,7 +596,13 @@ impl Ledger {
             "reproductions": reproductions,
             "latest": self.latest,
             "baseline": self.baseline,
-        })
+        });
+        // Keep the observed verdict intact, but don't make consumers reconstruct
+        // freshness from revisions, reuse and invalidation flags.
+        for (command, observation) in &self.latest {
+            snapshot["latest"][command]["current"] = observation.current(revision).into();
+        }
+        snapshot
     }
 }
 

@@ -5,6 +5,10 @@
 //! engine per running session, [`view`] turns that state into the JSON snapshot the web UI
 //! renders, and [`app`] wires them into Tauri.
 
+#[cfg(all(test, any(unix, windows)))]
+#[path = "../tests/fixtures/scripted_provider.rs"]
+mod provider;
+
 pub mod agent_browser;
 pub mod answer_style;
 pub mod app;

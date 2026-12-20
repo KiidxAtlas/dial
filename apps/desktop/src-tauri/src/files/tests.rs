@@ -503,6 +503,27 @@ fn status_reports_changes_with_line_counts() {
 }
 
 #[test]
+fn nested_discovery_skips_ignored_workspaces_until_rules_change() {
+    let root = Scratch::new("ignored-worktree");
+    git_ok(&root.0, &["init", "-q"]);
+    let child = root.0.join("output/child");
+    fs::create_dir_all(&child).unwrap();
+    git_ok(&child, &["init", "-q"]);
+    fs::write(child.join("file"), "untracked").unwrap();
+    let rules = root.0.join(".gitignore");
+    fs::write(&rules, "/output/\n").unwrap();
+    let view = status(&root.0, false).unwrap();
+    assert!(view.nested_repos.is_empty());
+    assert!(!view.files.iter().any(|f| f.path.starts_with("output/")));
+    assert_eq!(status(&child, false).unwrap().files[0].path, "file");
+    fs::write(rules, "").unwrap();
+    assert_eq!(
+        status(&root.0, false).unwrap().nested_repos,
+        ["output/child"]
+    );
+}
+
+#[test]
 fn nested_changes_use_the_child_index_and_workspace_paths() {
     let root = Scratch::new("nested-changes");
     let child = root.0.join("packages/child");

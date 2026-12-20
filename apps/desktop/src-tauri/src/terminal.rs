@@ -10,6 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+#[cfg(unix)]
+mod host;
+#[cfg(unix)]
+pub(crate) use host::connect;
+#[cfg(unix)]
+pub use host::{HOST_FLAG, run_host};
+
 /// What a shell reports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -31,6 +38,8 @@ struct Shell {
 #[derive(Default)]
 pub struct Terminals {
     next: u32,
+    #[cfg(unix)]
+    attached: host::Attachments,
     shells: Arc<Mutex<HashMap<u32, Shell>>>,
 }
 /// Git/MSYS shells may export a Unix-only SHELL such as `/usr/bin/bash`. Only honor a
@@ -226,6 +235,7 @@ impl Terminals {
         self.shells.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Only local shells block restart. A restart detaches persistent shells.
     pub fn open_ids(&self) -> Vec<u32> {
         self.lock_shells().keys().copied().collect()
     }
@@ -299,24 +309,7 @@ impl Terminals {
         if let Err(e) = thread::Builder::new()
             .name(format!("dial-terminal-{id}"))
             .spawn(move || {
-                let mut buf = [0u8; 8192];
-                let mut pending = Vec::new();
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            pending.extend_from_slice(&buf[..n]);
-                            let data = take_utf8(&mut pending);
-                            if !data.is_empty() {
-                                sink(TerminalEvent::Data { id, data });
-                            }
-                        }
-                    }
-                }
-                if !pending.is_empty() {
-                    let data = String::from_utf8_lossy(&pending).into_owned();
-                    sink(TerminalEvent::Data { id, data });
-                }
+                stream_output(&mut reader, id, &sink);
                 // Reap and remove the finished shell before notifying the UI so FDs and
                 // the list of open terminals are already clean when `Exit` arrives.
                 let ended = shells
@@ -337,6 +330,10 @@ impl Terminals {
 
     /// Type `data` into shell `id`.
     pub fn write(&mut self, id: u32, data: &str) -> Result<(), String> {
+        #[cfg(unix)]
+        if let Some(result) = self.attached.write(id, data) {
+            return result;
+        }
         let mut shells = self.lock_shells();
         let shell = shells.get_mut(&id).ok_or("That terminal is closed")?;
         shell
@@ -347,6 +344,10 @@ impl Terminals {
     }
 
     pub fn resize(&mut self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+        #[cfg(unix)]
+        if let Some(result) = self.attached.resize(id, cols, rows) {
+            return result;
+        }
         let shells = self.lock_shells();
         let shell = shells.get(&id).ok_or("That terminal is closed")?;
         shell
@@ -355,8 +356,19 @@ impl Terminals {
             .map_err(|e| format!("Could not resize the terminal: {e}"))
     }
 
+    /// Release a persistent view without ending the shell it was displaying.
+    pub fn detach(&mut self, id: u32) {
+        #[cfg(unix)]
+        if self.attached.detach(id) {
+            return;
+        }
+        self.close(id);
+    }
+
     /// End shell `id`; closing one that already ended is fine.
     pub fn close(&mut self, id: u32) {
+        #[cfg(unix)]
+        self.attached.close(id);
         let removed = self.lock_shells().remove(&id);
         if let Some(mut shell) = removed {
             let _ = shell.child.kill();
@@ -364,8 +376,10 @@ impl Terminals {
         }
     }
 
-    /// End every shell (the workspace closed or the app quits).
+    /// End local shells and detach persistent ones when the workspace closes or the app quits.
     pub fn close_all(&mut self) {
+        #[cfg(unix)]
+        self.attached.detach_all();
         let removed: Vec<Shell> = {
             let mut shells = self.lock_shells();
             shells.drain().map(|(_, shell)| shell).collect()
@@ -380,6 +394,27 @@ impl Terminals {
 impl Drop for Terminals {
     fn drop(&mut self) {
         self.close_all();
+    }
+}
+
+fn stream_output(reader: &mut impl Read, id: u32, sink: &impl Fn(TerminalEvent)) {
+    let mut buf = [0u8; 8192];
+    let mut pending = Vec::new();
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&buf[..n]);
+                let data = take_utf8(&mut pending);
+                if !data.is_empty() {
+                    sink(TerminalEvent::Data { id, data });
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        let data = String::from_utf8_lossy(&pending).into_owned();
+        sink(TerminalEvent::Data { id, data });
     }
 }
 

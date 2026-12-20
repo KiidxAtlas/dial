@@ -3,6 +3,7 @@
 use crate::agent::*;
 
 mod delivery;
+pub(in crate::agent) mod edit_preview;
 
 pub(in crate::agent) enum ChatEvent {
     Retry {
@@ -200,6 +201,7 @@ pub(in crate::agent) struct ChatSinks<'a> {
 }
 
 pub(in crate::agent) struct ChatMonitors<'a, 'm> {
+    pub(in crate::agent) previews: Option<&'a edit_preview::Policy>,
     pub(in crate::agent) rules: Option<&'a mut crate::agent::safety::rules::Monitor<'m>>,
     pub(in crate::agent) stream:
         Option<&'a mut dyn crate::agent::run::streaming_dispatch::ToolStream>,
@@ -243,6 +245,7 @@ pub(in crate::agent) fn chat_with_ui_inner(
         interrupt,
         sinks,
         ChatMonitors {
+            previews: None,
             rules,
             stream: None,
             wrap_up: None,
@@ -263,6 +266,7 @@ pub(in crate::agent) fn chat_with_ui_streaming(
 ) -> Result<llm::Reply> {
     let ChatSinks { ui, on_idle } = sinks;
     let ChatMonitors {
+        previews,
         mut rules,
         mut stream,
         wrap_up,
@@ -284,6 +288,7 @@ pub(in crate::agent) fn chat_with_ui_streaming(
                 on_idle: &mut *on_idle,
             },
             ChatMonitors {
+                previews,
                 rules: rules.as_deref_mut(),
                 stream: stream.as_mut().map(|stream| {
                     &mut **stream as &mut dyn crate::agent::run::streaming_dispatch::ToolStream
@@ -387,6 +392,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
 ) -> Result<llm::Reply> {
     let ChatSinks { ui, on_idle } = sinks;
     let ChatMonitors {
+        previews,
         mut rules,
         mut stream,
         wrap_up,
@@ -598,6 +604,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         let mut reasoning_only = true;
         // Provider-run tools (agy) that already have a row; later updates only settle it.
         let mut provider_rows = std::collections::HashSet::new();
+        let mut drafts = edit_preview::Drafts::default();
         let result = loop {
             // Cancellation is checked for every delivery, not only the timed heartbeat:
             // fast providers can leave many late text/reasoning/tool events queued.
@@ -606,6 +613,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
             }
             if cancel_request.load(Ordering::SeqCst) {
                 rx.cancel();
+                drafts.clear(ui);
+            } else if let Some(policy) = previews {
+                drafts.poll(scope, policy, &request.tools, &cancel_request, ui);
             }
             if let Some(error) = ui.execution_error() {
                 cancel_request.store(true, Ordering::SeqCst);
@@ -649,6 +659,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 }
                 Ok(_) if stalled.is_some() => {} // Never expose the cancelled attempt's late partial output.
                 Ok(ChatEvent::Retry { waiting }) => {
+                    drafts.clear(ui);
                     if let Some(review) = review.as_deref_mut() {
                         review.restart(ui);
                     }
@@ -726,6 +737,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     if let Some(progress) = &mut progress {
                         progress.observe(value, last_progress);
                         ui.model_progress(&progress.value);
+                    } else {
+                        // Remote providers can report a phase even though we only
+                        // estimate token counts and rates for local inference.
+                        ui.model_progress(&value);
                     }
                 }
                 Ok(ChatEvent::Activity) => {
@@ -944,6 +959,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                             ui.context_usage(context.observe(&delta), context.estimated());
                         }
                         ui.tool_arguments_delta(index, &id, &name, &delta);
+                        if previews.is_some() {
+                            drafts.append(index, &id, &name, &delta, ui);
+                        }
                     }
                 }
                 Ok(ChatEvent::ToolCallComplete {
@@ -961,6 +979,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     {
                         continue;
                     }
+                    drafts.close(index, ui);
                     // Completion-only providers must pass the same portable guidance boundary.
                     // Never repair malformed JSON to make a speculative call executable.
                     let Ok(value) = serde_json::from_str::<Value>(&arguments) else {
@@ -1085,6 +1104,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         // A UI/journal failure can exit without consuming Finished. Disconnect the
         // byte-bounded payload queue before joining so a blocked callback wakes.
         cancel_request.store(true, Ordering::SeqCst);
+        drafts.clear(ui);
         rx.cancel();
         if worker.join().is_err() {
             return Err(anyhow::anyhow!("model worker panicked"));

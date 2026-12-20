@@ -27,9 +27,13 @@ use crate::browser::{self, Browser};
 mod desktop;
 #[cfg(target_os = "macos")]
 mod screenshot;
+#[cfg(target_os = "linux")]
+mod screenshot_linux;
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+mod screenshot_type;
 #[cfg(windows)]
 mod screenshot_windows;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 mod screenshot_wire;
 #[cfg(test)]
 mod tests;
@@ -126,8 +130,10 @@ fallback. Ordinary non-GUI build and test commands are unchanged. The types_* to
 user's Types: things they keep (recipes, cities, books, scores) that Dial Desktop opens as small \
 web apps you build for them: a cookbook, a live weather app, a bookshelf, a game. When the user \
 wants to keep something, use types_add_item (types_list if the target is unknown), or offer \
-types_create with fields for a built-in app. Only for custom HTML use types_guide as needed, \
-check visuals with types_screenshot and changed interactions with types_run. The desktop_* tools are \
+types_create with fields for a built-in app. Plan records around the next action, not one document. \
+For app or website behavior use types_guide and custom html with working JS, not a mockup. \
+After all Type writes, including saves, inspect types_screenshot and test changed interactions with \
+types_run. Never use Computer Use for Types. The desktop_* tools are \
 Dial Desktop itself: desktop_view shows what the window shows (add screenshot for a picture), \
 desktop_commands lists every palette action (sessions, panels, settings pages, theme, zoom, \
 projects) and desktop_run runs one; desktop_settings reads Dial's settings and \
@@ -1377,32 +1383,42 @@ fn capture(_app: &AppHandle) -> Result<Reply, String> {
     Err("Screenshots of the Browser panel are available on macOS and Windows".into())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn capture_type(app: &AppHandle, args: &Value) -> Result<Reply, String> {
     let id = app
         .state::<crate::types::Store>()
         .find(string_arg(args, "type")?)?;
-    crate::types::live::wait_loaded(app, &id, Duration::from_secs(10))?;
-    // Let web fonts, images and entrance animations settle.
-    thread::sleep(Duration::from_millis(400));
-    let view = app
-        .get_webview("main")
-        .ok_or("The Dial window is not open")?;
-    let png = screenshot::capture_type(&view, &id)?;
-    let reply = screenshot_wire::reply(
-        format!(
-            "Screenshot of Type {id}'s app.\n{}",
-            crate::types::live::console(app, &id, false)
-        ),
-        png,
-    )?;
+    let viewport = match args.get("viewport") {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some(size @ ("desktop" | "narrow")) => Some(size),
+            _ => return Err("`viewport` must be 'desktop' or 'narrow'".into()),
+        },
+    };
+    let reply = crate::types::live::capture(app, &id, viewport, |status| {
+        // Let web fonts, images and entrance animations settle.
+        thread::sleep(Duration::from_millis(400));
+        let view = app
+            .get_webview("main")
+            .ok_or("The Dial window is not open")?;
+        let png = screenshot_type::capture(&view, &id, status.preview)?;
+        let source = if status.preview { "preview" } else { "app" };
+        screenshot_wire::reply(
+            format!(
+                "[Dial Type ID: {id}]\nScreenshot of Type {id}'s {source}.\n{}\nChecks: {}",
+                status.console(false),
+                status.checks
+            ),
+            png,
+        )
+    })?;
     crate::types::progress(app, &id, json!({"checked": true}));
     Ok(reply)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn capture_type(_app: &AppHandle, _args: &Value) -> Result<Reply, String> {
-    Err("Type screenshots are supported on macOS only; inspect the app with types_run instead (inspect element text and bounds)".into())
+    Err("Type screenshots are available on macOS, Windows and Linux; inspect the app with types_run instead".into())
 }
 
 /// The `mcp.dial_desktop` entry that runs `exe` as the bridge, as a TOML inline table.

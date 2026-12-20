@@ -19,6 +19,8 @@ pub(crate) use kokoro::{install_keyword, keyword_supported};
 
 use std::path::{Path, PathBuf};
 
+const MUSE_INSTALL_HINT: &str = "Dial can install Muse Inference on Apple Silicon with macOS 26.2+ or Linux x86_64 with an NVIDIA CUDA GPU. For ROCm, install manually and set DIAL_MUSE_INFERENCE to the executable.";
+
 /// Minimum Bun version that the `bun` recipe accepts.
 pub const BUN_MIN: (u64, u64, u64) = (1, 3, 14);
 
@@ -617,6 +619,18 @@ pub const RECIPES: &[Recipe] = &[
         ],
     },
     Recipe {
+        id: "muse-inference",
+        title: "Muse Inference (Glimmer)",
+        requires: &["uv"],
+        program: "muse-inference",
+        base: Base::Install,
+        artifact: "bin/muse-inference",
+        methods: &[
+            Method::Uv("muse-inference==0.1.0rc5"),
+            Method::Manual(MUSE_INSTALL_HINT),
+        ],
+    },
+    Recipe {
         id: "vllm-mlx",
         title: "vLLM-MLX (vllm-mlx)",
         requires: &["uv"],
@@ -903,7 +917,7 @@ impl Env {
     }
 }
 
-/// Where a recipe's artifact lives under `env`: a Dial install first, then `PATH`.
+/// Where a recipe's artifact lives under `env`: `PATH` first, then a Dial install.
 pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
     if crate::llm::local_format::server_variable(recipe.id).is_some() {
         return crate::llm::local_format::server_in(
@@ -932,12 +946,7 @@ pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
 }
 
 fn candidates<'a>(recipe: &'a Recipe, env: &'a Env) -> impl Iterator<Item = PathBuf> + 'a {
-    installed(recipe, env)
-        .into_iter()
-        .chain(crate::platform::fs::system_candidates(
-            recipe.program,
-            &env.path,
-        ))
+    crate::platform::fs::system_candidates(recipe.program, &env.path).chain(installed(recipe, env))
 }
 
 /// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download or

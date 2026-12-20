@@ -378,6 +378,61 @@ fn dispatch(
     Ok(false)
 }
 
+/// Prompt tokens served from the provider's cache. OpenAI reports
+/// `prompt_tokens_details.cached_tokens`, DeepSeek `prompt_cache_hit_tokens`, and Moonshot/Kimi a
+/// top-level `cached_tokens`; the first positive count wins, else the first reported zero.
+pub(super) fn cached_prompt_tokens(usage: &Value) -> Option<u64> {
+    let reported = [
+        usage.pointer("/prompt_tokens_details/cached_tokens"),
+        usage.get("prompt_cache_hit_tokens"),
+        usage.get("cached_tokens"),
+    ]
+    .map(|value| value.and_then(Value::as_u64));
+    let mut counts = reported.into_iter().flatten();
+    let first = counts.clone().next();
+    counts.find(|count| *count > 0).or(first)
+}
+
+/// Fold streamed OpenRouter `reasoning_details` chunks into whole blocks. A chunk continues the
+/// block with the same `index` and `type`: its text, summary and data append in order, and its
+/// other non-null fields (signature, id, format) are taken as they arrive.
+fn merge_reasoning_details(blocks: &mut Vec<Value>, chunks: &[Value]) {
+    for chunk in chunks.iter().filter(|chunk| chunk.is_object()) {
+        let index = chunk.get("index").and_then(Value::as_u64);
+        let block = index.and_then(|index| {
+            blocks.iter_mut().find(|block| {
+                block.get("index").and_then(Value::as_u64) == Some(index)
+                    && block.get("type") == chunk.get("type")
+            })
+        });
+        let Some(Value::Object(block)) = block else {
+            blocks.push(chunk.clone());
+            continue;
+        };
+        for (key, value) in chunk.as_object().into_iter().flatten() {
+            if value.is_null() {
+                continue;
+            }
+            if let ("text" | "summary" | "data", Some(piece)) = (key.as_str(), value.as_str())
+                && let Some(Value::String(text)) = block.get_mut(key)
+            {
+                text.push_str(piece);
+                continue;
+            }
+            block.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+/// The whole `reasoning_details` blocks of one non-streamed message.
+pub(super) fn merged_reasoning_details(message: &Value) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if let Some(chunks) = message.get("reasoning_details").and_then(Value::as_array) {
+        merge_reasoning_details(&mut blocks, chunks);
+    }
+    blocks
+}
+
 #[derive(Default)]
 struct PartialCall {
     id: String,
@@ -399,7 +454,10 @@ pub(super) struct Accumulator {
     reasoning: String,
     reasoning_tokens: Option<u64>,
     cached_prompt_tokens: Option<u64>,
+    reasoning_details: Vec<Value>,
     patience: Option<Patience>,
+    /// The request asked for reasoning, so a role-only preamble starts a silent reasoning phase.
+    expects_reasoning: bool,
     report_first_response: bool,
     prefill_tps: Option<f64>,
     decode_tps: Option<f64>,
@@ -416,6 +474,12 @@ impl Accumulator {
 
     pub(super) fn report_first_response(&mut self) {
         self.report_first_response = true;
+    }
+
+    /// The request asked the model to reason: after the server's first chunk, silence is
+    /// bounded by the reasoning patience until answer content arrives (see [`Patience::reasoning`]).
+    pub(super) fn expect_reasoning(&mut self) {
+        self.expects_reasoning = true;
     }
 
     /// Fold one `data:` payload in. Returns true on `[DONE]`. `on_text`
@@ -462,10 +526,7 @@ impl Accumulator {
                 .pointer("/completion_tokens_details/reasoning_tokens")
                 .and_then(Value::as_u64)
                 .or(self.reasoning_tokens);
-            self.cached_prompt_tokens = usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .and_then(Value::as_u64)
-                .or(self.cached_prompt_tokens);
+            self.cached_prompt_tokens = cached_prompt_tokens(usage).or(self.cached_prompt_tokens);
             super::usage::capture(super::usage::Snapshot {
                 input: self.prompt_tokens,
                 output: self.completion_tokens,
@@ -507,6 +568,9 @@ impl Accumulator {
             return Err(Interrupted.into());
         }
         let mut progress_seen = false;
+        // Reasoning content, or a role-only preamble to a request that asked for reasoning.
+        let mut reasoning_seen = false;
+        let mut answer_seen = false;
         if let Some(raw) = event.get("dial_progress")
             && let Ok(mut progress) = serde_json::from_value::<super::ModelProgress>(raw.clone())
         {
@@ -596,14 +660,25 @@ impl Accumulator {
                 })
             {
                 progress_seen = true;
+                reasoning_seen = true;
                 self.reasoning.push_str(piece);
                 if !on_event(&super::StreamEvent::Reasoning(piece.to_owned())) {
                     return Err(Interrupted.into());
                 }
             }
+            if let Some(chunks) = delta
+                .get("reasoning_details")
+                .and_then(Value::as_array)
+                .filter(|chunks| !chunks.is_empty())
+            {
+                progress_seen = true;
+                reasoning_seen = true;
+                merge_reasoning_details(&mut self.reasoning_details, chunks);
+            }
             match delta.get("content") {
                 Some(Value::String(piece)) if !piece.is_empty() => {
                     progress_seen = true;
+                    answer_seen = true;
                     self.text.push_str(piece);
                     if !on_text(piece) {
                         return Err(Interrupted.into());
@@ -615,6 +690,7 @@ impl Accumulator {
             if let Some(piece) = delta["refusal"].as_str().filter(|s| !s.is_empty()) {
                 self.refused = true;
                 progress_seen = true;
+                answer_seen = true;
                 self.text.push_str(piece);
                 if !on_text(piece) {
                     return Err(Interrupted.into());
@@ -624,6 +700,7 @@ impl Accumulator {
                 match calls {
                     Value::Array(calls) => {
                         progress_seen |= !calls.is_empty();
+                        answer_seen |= !calls.is_empty();
                         for call in calls {
                             let (index, slot) = self.add_tool_delta(call)?;
                             let args = call.pointer("/function/arguments");
@@ -673,8 +750,18 @@ impl Accumulator {
                 patience.finish_within(POST_FINISH_GRACE);
             }
         }
-        if progress_seen {
-            self.mark_progress();
+        // The server's first chunk accepted a reasoning request; models such as OpenAI's o-series
+        // and gpt-5 then stream nothing until their hidden reasoning ends.
+        reasoning_seen |= self.expects_reasoning && !progress_seen && self.patience_unseen();
+        match &self.patience {
+            Some(patience) if reasoning_seen && !answer_seen => patience.reasoning(),
+            Some(patience) if progress_seen => {
+                if answer_seen {
+                    patience.answering();
+                }
+                patience.mark_event();
+            }
+            _ => {}
         }
         Ok(false)
     }
@@ -683,6 +770,12 @@ impl Accumulator {
         if let Some(patience) = &self.patience {
             patience.mark_event();
         }
+    }
+
+    fn patience_unseen(&self) -> bool {
+        self.patience
+            .as_ref()
+            .is_some_and(|patience| !patience.first_event_seen())
     }
 
     /// Calls are keyed by `index`. A delta without one continues the call with
@@ -820,6 +913,10 @@ impl Accumulator {
             cached_prompt_tokens: self.cached_prompt_tokens.or(self.timing_cache_n),
             prefill_tokens_per_second: self.prefill_tps,
             decode_tokens_per_second: self.decode_tps,
+            reasoning_details: super::ReasoningDetails {
+                details: self.reasoning_details,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }

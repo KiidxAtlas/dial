@@ -38,7 +38,7 @@ fn fit(png: Vec<u8>) -> Result<Vec<u8>, String> {
     Ok(scaled)
 }
 
-fn downsample(png: &[u8], max_pixels: usize) -> Result<Vec<u8>, String> {
+fn decode(png: &[u8]) -> Result<(png::OutputInfo, Vec<u8>), String> {
     let mut decoder = png::Decoder::new(Cursor::new(png));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
@@ -48,6 +48,32 @@ fn downsample(png: &[u8], max_pixels: usize) -> Result<Vec<u8>, String> {
         .ok_or("Screenshot exceeds the decoded image limit")?;
     let mut pixels = vec![0; size];
     let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
+    Ok((info, pixels))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn crop_type(
+    png: &[u8],
+    bounds: super::screenshot_type::Bounds,
+) -> Result<Vec<u8>, String> {
+    let (info, pixels) = decode(png)?;
+    let [x, y, w, h] = bounds.map(info.width, info.height)?;
+    let channels = info.color_type.samples();
+    let start = x as usize * channels;
+    let len = w as usize * channels;
+    let mut cropped = Vec::with_capacity(len * h as usize);
+    for row in pixels[..info.buffer_size()]
+        .chunks_exact(info.line_size)
+        .skip(y as usize)
+        .take(h as usize)
+    {
+        cropped.extend_from_slice(&row[start..start + len]);
+    }
+    encode(&info, w, h, &cropped)
+}
+
+fn downsample(png: &[u8], max_pixels: usize) -> Result<Vec<u8>, String> {
+    let (info, pixels) = decode(png)?;
     let (w, h) = (info.width as usize, info.height as usize);
     let mut step = 2;
     while w.div_ceil(step) * h.div_ceil(step) > max_pixels {
@@ -63,13 +89,27 @@ fn downsample(png: &[u8], max_pixels: usize) -> Result<Vec<u8>, String> {
             sampled.extend_from_slice(pixel);
         }
     }
+    encode(
+        &info,
+        w.div_ceil(step) as u32,
+        h.div_ceil(step) as u32,
+        &sampled,
+    )
+}
+
+fn encode(
+    info: &png::OutputInfo,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, w.div_ceil(step) as u32, h.div_ceil(step) as u32);
+    let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(info.color_type);
     encoder.set_depth(info.bit_depth);
     encoder
         .write_header()
-        .and_then(|mut writer| writer.write_image_data(&sampled))
+        .and_then(|mut writer| writer.write_image_data(pixels))
         .map_err(|e| e.to_string())?;
     Ok(out)
 }

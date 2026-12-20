@@ -23,6 +23,47 @@ fn reset_provider_cannot_reconnect_from_an_old_explicit_endpoint() {
         assert!(error.to_string().contains("not set up"), "{error}");
     }
 }
+
+#[test]
+fn retired_github_models_is_refused_but_a_custom_endpoint_under_its_id_still_builds() {
+    // (endpoint, refused): the bare id and the retired host fail with the reason; an endpoint the
+    // user configured elsewhere under the old id is theirs and still builds.
+    for (base_url, refused) in [
+        (None, true),
+        (Some("https://models.github.ai/inference"), true),
+        (Some("https://gateway.example.invalid/v1"), false),
+    ] {
+        let mut fixture = Fixture::new("github-models", base_url.unwrap_or(OPENAI_URL));
+        match base_url {
+            Some(url) => fixture.save_key(url),
+            None => fixture.config.endpoint = None,
+        }
+        match make_backend(&fixture.config) {
+            Ok(_) => assert!(!refused, "{base_url:?} must be refused"),
+            Err(error) => {
+                assert!(refused, "{base_url:?}: {error:#}");
+                assert!(error.to_string().contains("retired"), "{error:#}");
+            }
+        }
+    }
+}
+
+#[test]
+fn saved_github_models_selection_still_loads_and_reports_retirement() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(&project, root.path().join("home")).unwrap();
+    let config = Config::from_table(
+        &layout,
+        toml::from_str("provider = 'github-models'\nmodel = 'openai/gpt-4.1'\n").unwrap(),
+    )
+    .expect("a saved selection of a retired provider must not break config loading");
+    assert_eq!(config.provider.as_deref(), Some("github-models"));
+    let error = make_backend(&config).err().expect("retired provider");
+    assert!(error.to_string().contains("retired"), "{error:#}");
+}
 struct Fixture {
     _root: TempDir,
     config: Config,

@@ -5,6 +5,7 @@ import type { CollabFinding, CompanionChatChange, ModelOption } from '../../type
 import Icon from "../../components/Icon.vue";
 import ContextMenu from '../../components/ContextMenu.vue';
 import ConfirmationDialog from '../../components/ConfirmationDialog.vue';
+import { ask } from '../../confirmation';
 import CompanionChatControls from './CompanionChatControls.vue';
 import ModelPicker from "../../components/ModelPicker.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
@@ -237,9 +238,11 @@ const MAX_IMAGES = 4;
 
 let stop: (() => void) | undefined;
 let disposed = false;
+let discardPrompt: AbortController | undefined;
 void transport.subscribe((next) => {
   if (disposed || next.revision <= view.value.revision) return;
   if (next.generation !== view.value.generation) {
+    discardPrompt?.abort();
     draft.value = status.value = '';
     notice.value = null;
     images.value = [];
@@ -275,6 +278,7 @@ void transport.subscribe((next) => {
 
 onScopeDispose(() => {
   disposed = true;
+  discardPrompt?.abort();
   setup.clear();
   voiceReadiness.close();
   stop?.();
@@ -312,8 +316,28 @@ async function act<T>(run: (generation: number) => Promise<T>): Promise<T | unde
   }
 }
 
+const hasDraft = computed(() => !!(draft.value || images.value.length || researchTopic.value));
+
+// A generation change clears local inputs. Never carry them into a different owner.
+async function leaveWidget(run: (generation: number) => Promise<void>) {
+  await act(async generation => {
+    if (hasDraft.value) {
+      const prompt = discardPrompt = new AbortController();
+      try {
+        const discard = await ask('Unsent text and attachments in this widget will be lost.', {
+          title: 'Discard widget draft?', kind: 'warning', okLabel: 'Discard',
+        }, prompt.signal);
+        if (!discard || prompt.signal.aborted) return;
+      } finally { discardPrompt = undefined; }
+    }
+    await run(generation);
+  });
+}
+
 async function changeChat(request: CompanionChatChange) {
-  await act(g => transport.changeChat(g, request));
+  const change = (g: number) => transport.changeChat(g, request);
+  if (request.action === 'create' || request.action === 'select') await leaveWidget(change);
+  else await act(change);
 }
 
 async function prepareChatMenu() {
@@ -672,7 +696,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <button v-if="remote" type="button" class="live-toggle sharing" :title="`Sharing in ${remote.surface} · Stop Live`" @click="session.stopRemote()">Stop Live · {{ remote.surface }}</button>
         <button v-else type="button" class="live-toggle" :class="{ sharing }" :disabled="!sharing && !canShare"
           :title="`${sharing ? 'Stop Dial Live' : 'Dial Live'} · Ctrl/⌘ Shift L${view.globalLiveKey ? ' · Global: Ctrl/⌘ Alt Shift L' : ' (widget only)'}`" :aria-pressed="sharing" @click="toggleLive">{{ sharing ? 'Stop Live' : 'Live' }}</button>
-        <CompanionChatControls v-if="view.chats" :chats="view.chats" :change="changeChat" :prepare-menu="prepareChatMenu" compact />
+        <CompanionChatControls v-if="view.chats" :key="view.generation" :chats="view.chats" :change="changeChat" :prepare-menu="prepareChatMenu" :discard-draft="hasDraft" compact />
         <button v-if="text && !live.working" type="button" class="icon-btn" title="Copy reply" aria-label="Copy reply" @click="copyReply">
           <Icon name="copy" :size="13" />
         </button>
@@ -682,7 +706,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <button type="button" class="icon-btn fold" aria-expanded="true" aria-label="Collapse" title="Minimize to pill" @click="toggleReply">
           <Icon name="chevronDown" :size="16" />
         </button>
-        <button type="button" class="icon-btn" title="Close Companion" aria-label="Close Companion" @click="act((g) => transport.close(g))">
+        <button type="button" class="icon-btn" title="Close Companion" aria-label="Close Companion" @click="leaveWidget(g => transport.close(g))">
           <Icon name="cross" :size="13" />
         </button>
       </div>

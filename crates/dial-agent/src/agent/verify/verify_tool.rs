@@ -34,16 +34,16 @@ const REPRO_COMMAND_BYTES: usize = 4000;
 
 /// `predictions` adds the optional `expect` argument (`experimental.check_predictions`).
 pub(in crate::agent) fn schema(predictions: bool) -> Value {
-    let mut schema = json!({"type":"function","function":{"name":NAME,"description":"verify: run tests and project checks; reports Passed/Failed with failure traces. targets: test files or dirs, `file::test`, project checks (`clippy`/`fmt`/`lint`/`typecheck`/`build`/`check`/`test` or `dir:kind`), check names, or `failed` to rerun failures. Omit targets to run the checks needed to finish; passes whose inputs are unchanged may be reused. Passes count toward finishing. repro: register a bug reproduction that fails before the fix and passes after (max 4 per turn, same name replaces); approved like shell and rerun at the end. acceptance: register/run a standalone artifact check command (exits nonzero on failure). plan:true alone inspects mappings; no other arguments or execution.","parameters":{"type":"object","properties":{"targets":{"type":"array","maxItems":MAX_VERIFY_TARGETS,"items":{"type":"string"},"description":"Test files/dirs, `file::test`, project checks (`dir:clippy|fmt|lint|typecheck|build|test`), check names or `failed`."},"repro":{"type":"object","properties":{"name":{"type":"string"},"command":{"type":"string","description":"Exits non-zero while the bug is present, zero once fixed."}},"required":["name","command"],"additionalProperties":false}},"additionalProperties":false}}});
+    let mut schema = json!({"type":"function","function":{"name":NAME,"description":"Run tests and project checks. Omit targets for required checks. Unchanged passes may be reused and count toward completion. To focus, target test files, directories, `file::test`, named checks, clippy/fmt/lint/typecheck/build/check/test or `dir:kind`. Use `failed` to rerun failures. repro registers a shell-approved command that fails before the fix and passes after (4 per turn, same name replaces, reruns at finish). acceptance runs a standalone artifact check. Use plan:true alone to inspect recorded evidence without running checks.","parameters":{"type":"object","properties":{"targets":{"type":"array","maxItems":MAX_VERIFY_TARGETS,"items":{"type":"string"},"description":"Test files/dirs, `file::test`, project checks (`dir:clippy|fmt|lint|typecheck|build|test`), check names or `failed`."},"repro":{"type":"object","properties":{"name":{"type":"string"},"command":{"type":"string","description":"Exits non-zero while the bug is present, zero once fixed."}},"required":["name","command"],"additionalProperties":false}},"additionalProperties":false}}});
     if predictions {
         schema["function"]["parameters"]["properties"]["expect"] =
             crate::tools::surface::contracts::check_prediction_property();
     }
     schema["function"]["parameters"]["properties"]["acceptance"] = json!({"type":"object",
-        "description":"Run a standalone artifact check command (exits nonzero on failure; not with targets/repro/expect). Reuse its passing result until inputs or criteria change; rerun after settled edits when enabled. Separate from task/operator checks.",
+        "description":"Run a standalone artifact check. Exit nonzero on failure. Do not combine with targets/repro/expect. Reuse passes until inputs or criteria change. Reruns after edits when enabled. Separate from task/operator checks.",
         "properties":{"name":{"type":"string"},"command":{"type":"string"}},"required":["name","command"],"additionalProperties":false});
     schema["function"]["parameters"]["properties"]["plan"] = json!({"type":"boolean",
-        "description":"Inspect requirement-to-check mappings without running commands (not with other arguments). Reports recorded evidence only, not a fresh verification."});
+        "description":"Use alone to see which checks cover each requirement. Recorded evidence only, not a fresh run."});
     schema
 }
 
@@ -208,8 +208,8 @@ pub(in crate::agent) fn acceptance_error(args: &Value) -> Option<String> {
 pub(in crate::agent) struct Requested {
     /// `verify` entries: test targets and check names.
     targets: Vec<String>,
-    /// `acceptance` checks: model-authored `{name, command}` shell text, still unauthorized.
-    acceptance: Vec<Value>,
+    /// `acceptance` checks: model-authored `{name, command}` shell text with optional target path.
+    acceptance: Vec<(Value, Option<String>)>,
 }
 
 impl Requested {
@@ -300,15 +300,26 @@ impl VerifyBatch {
                     pending.targets.push(entry);
                 }
             }
-            if let Some(check) = acceptance
-                && !pending.acceptance.contains(check)
-            {
-                // Compare adjacent requests as registration sees them. Never fold shell syntax
-                // or suppress an invalid request, or reuse across a different shell helper.
-                let parsed = |value: &Value| requested_acceptance(value)?.ok();
-                let previous = pending.acceptance.last().and_then(parsed);
-                if previous.is_none() || previous != parsed(check) {
-                    pending.acceptance.push(check.clone());
+            if let Some(check) = acceptance {
+                let target_path = call.arguments["path"].as_str().map(str::to_owned);
+                let duplicate = pending.acceptance.iter().any(|(existing, existing_path)| {
+                    existing == check && existing_path == &target_path
+                });
+                if !duplicate {
+                    // Compare adjacent requests as registration sees them. Never fold shell syntax
+                    // or suppress an invalid request, or reuse across a different shell helper.
+                    let parsed = |value: &Value| requested_acceptance(value)?.ok();
+                    let previous = pending
+                        .acceptance
+                        .last()
+                        .and_then(|(value, _)| parsed(value));
+                    let previous_path = pending.acceptance.last().map(|(_, path)| path);
+                    if previous.is_none()
+                        || previous != parsed(check)
+                        || previous_path != Some(&target_path)
+                    {
+                        pending.acceptance.push((check.clone(), target_path));
+                    }
                 }
             }
         }
@@ -465,7 +476,13 @@ impl Agent<'_> {
         let mut outputs: Vec<ToolOutput> = requested
             .acceptance
             .iter()
-            .map(|check| self.verify_tool(&json!({ "acceptance": check }), ui))
+            .map(|(check, path)| {
+                self.register_acceptance_for_path(
+                    &json!({ "acceptance": check }),
+                    path.as_deref(),
+                    ui,
+                )
+            })
             .collect();
         if !requested.targets.is_empty() {
             // Each edit already passed verify_targets' per-call limit. Resolve their union
@@ -617,12 +634,13 @@ impl Agent<'_> {
         selected.sort_by_key(|check| !self.model_check(&check.command));
         if failed_only {
             selected.retain(|check| {
-                self.step_checks.evidence.latest_status(&check.command)
-                    == Some(CheckStatus::CodeFailed)
+                self.step_checks
+                    .evidence
+                    .needs_failure_rerun(&check.command)
             });
             if selected.is_empty() {
                 return note(format!(
-                    "No check's latest result is code_failed; nothing run. Checks: {}",
+                    "No matching code failures to rerun; nothing run. Checks: {}",
                     listed_check_names(&candidates)
                 ));
             }
@@ -685,12 +703,18 @@ impl Agent<'_> {
                 cancelled |= status == CheckStatus::Cancelled;
                 (status, Some(output))
             };
-            if status == CheckStatus::Unverified {
+            let process = output.as_ref().and_then(ToolOutput::process_outcome);
+            let ran = process.as_ref().is_some_and(|process| process.started);
+            // A refused launch is a gap, not a failed test or prediction. A reused pass
+            // still has evidence even though it did not start a new process.
+            if status == CheckStatus::Unverified
+                || (!ran && !matches!(status, CheckStatus::Passed | CheckStatus::Cancelled))
+            {
                 unverified += 1;
             } else if status != CheckStatus::Cancelled {
-                let ran = result_counts(status, output.as_ref());
-                counts.passed += ran.passed;
-                counts.failed += ran.failed;
+                let totals = result_counts(status, output.as_ref());
+                counts.passed += totals.passed;
+                counts.failed += totals.failed;
             }
             // Same bookkeeping as a gate pass: a check's most recent non-pass is retained.
             self.step_checks
@@ -735,8 +759,8 @@ impl Agent<'_> {
                     }
                 }
             }
-            let mut result = json!({"name":check.name,"command":check.command,"status":name,"reused":reused,"ran":output.is_some(),"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
-            if let Some(process) = output.as_ref().and_then(ToolOutput::process_outcome) {
+            let mut result = json!({"name":check.name,"command":check.command,"status":name,"reused":reused,"ran":ran,"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
+            if let Some(process) = process {
                 result["process"] = json!(process);
             }
             if let Some(reason) = reason {

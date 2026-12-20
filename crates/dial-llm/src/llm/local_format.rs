@@ -22,6 +22,7 @@ pub enum LocalFormat {
     Mlx,
     Gguf,
     Exl3,
+    Muse,
     Splash,
 }
 
@@ -31,6 +32,7 @@ impl LocalFormat {
             Self::Mlx => "MLX",
             Self::Gguf => "GGUF",
             Self::Exl3 => "EXL3",
+            Self::Muse => "Muse Glimmer 1.5",
             Self::Splash => "Splash",
         }
     }
@@ -41,6 +43,7 @@ impl LocalFormat {
             Self::Mlx => "MLX, served by Dial's MLX server",
             Self::Gguf => "GGUF, served by llama.cpp",
             Self::Exl3 => "EXL3, served by ExLlamaV3 (CUDA)",
+            Self::Muse => "ExecuTorch, served by Muse Inference",
             Self::Splash => "Splash, LM Studio only",
         }
     }
@@ -221,9 +224,57 @@ fn is_exl3_config(path: &Path) -> bool {
     method_is_exl3 || has_exl3_section
 }
 
+/// Cache layout from muse-inference 0.1.0rc5 models.yaml. A .pte alone is not a
+/// model identity; CUDA also requires the matching compiled delegate beside it.
+pub const MUSE_REPO: &str = "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch";
+const MUSE_REVISION: &str = "714575d0b22c7d1b8a2afe35830c648fa6157bb5";
+
+/// Complete, host-compatible Glimmer exports in the pinned Hub snapshot.
+pub fn muse_models(cache: &Path) -> impl Iterator<Item = PathBuf> {
+    let root = cache
+        .join(format!("models--{}", MUSE_REPO.replace('/', "--")))
+        .join("snapshots")
+        .join(MUSE_REVISION);
+    let variants: &[(&str, u64, Option<u64>)] =
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            &[("metal-int4-text", 16_239_454_976, None)]
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            &[
+                ("cuda-int4-text", 341_855_424, Some(16_130_275_456)),
+                ("cuda-nvfp4-text", 101_060_720, Some(17_543_695_488)),
+            ]
+        } else {
+            &[]
+        };
+    variants
+        .iter()
+        .filter_map(move |&(variant, size, delegate)| {
+            let dir = root.join(variant);
+            let model = dir.join("model.pte");
+            let complete = |file: &Path, bytes| {
+                file.metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == bytes)
+            };
+            (complete(&model, size)
+                && delegate.is_none_or(|n| complete(&dir.join("aoti_cuda_blob.ptd"), n)))
+            .then_some(model)
+        })
+}
+
+pub(crate) fn is_muse_model(path: &Path) -> bool {
+    path.ends_with("model.pte")
+        && path
+            .ancestors()
+            .nth(5)
+            .is_some_and(|cache| muse_models(cache).any(|p| p == path))
+}
+
 /// Detect the format of a local model path. EXL3 directories also contain `config.json` and
 /// `.safetensors`, so EXL3 metadata is checked before claiming MLX.
 pub fn detect(path: &Path) -> Option<LocalFormat> {
+    if is_muse_model(path) {
+        return Some(LocalFormat::Muse);
+    }
     if path.is_dir() {
         if is_splash(path) {
             return Some(LocalFormat::Splash);
@@ -248,9 +299,9 @@ pub fn detect(path: &Path) -> Option<LocalFormat> {
     gguf_file(path).map(|_| LocalFormat::Gguf)
 }
 
-/// The `llama-server` executable: `DIAL_LLAMA_SERVER`, else Dial's own install (`/setup llama-cpp`,
-/// at `tools/llama-cpp` as `setup::deps::install_dir` lays it out), else `PATH` or a common
-/// package-manager location.
+/// The `llama-server` executable: `DIAL_LLAMA_SERVER`, else `PATH` or a common package-manager
+/// location, else Dial's own install (`/setup llama-cpp`, at `tools/llama-cpp` as
+/// `setup::deps::install_dir` lays it out).
 pub fn llama_server() -> Option<PathBuf> {
     find_server("llama-cpp", "llama-server")
 }
@@ -261,51 +312,56 @@ pub fn atomic_server() -> Option<PathBuf> {
 }
 
 /// stable-diffusion.cpp's `sd-server`, which serves downloaded image checkpoints:
-/// `DIAL_SD_SERVER`, else Dial's own install (`/setup sd-cpp`, at `tools/sd-cpp`), else `PATH` or a
-/// common package-manager location.
+/// `DIAL_SD_SERVER`, else `PATH` or a common package-manager location, else Dial's own install
+/// (`/setup sd-cpp`, at `tools/sd-cpp`).
 pub fn sd_server() -> Option<PathBuf> {
     find_server("sd-cpp", "sd-server")
 }
 
 /// MLX-Serve's `mlx-serve`, which serves downloaded MLX chat models and image packs on Apple
-/// Silicon: `DIAL_MLX_SERVE`, else Dial's own install (`/setup mlx-serve`, at `tools/mlx-serve`),
-/// else `PATH` or a common package-manager location.
+/// Silicon: `DIAL_MLX_SERVE`, else `PATH` or a common package-manager location, else Dial's own
+/// install (`/setup mlx-serve`, at `tools/mlx-serve`).
 pub fn mlx_serve() -> Option<PathBuf> {
     find_server("mlx-serve", "mlx-serve")
 }
 
 /// vLLM-MLX (`vllm-mlx`), a continuous-batching OpenAI-compatible MLX server for Apple Silicon:
-/// `DIAL_VLLM_MLX_SERVER`, else Dial's install under `tools/vllm-mlx`, else `PATH`.
+/// `DIAL_VLLM_MLX_SERVER`, else `PATH`, else Dial's install under `tools/vllm-mlx`.
 pub fn vllm_mlx_server() -> Option<PathBuf> {
     find_server("vllm-mlx", "vllm-mlx")
 }
 
+/// The same Muse CLI handles the confirmed pull and supervised serving.
+pub fn muse_server() -> Option<PathBuf> {
+    find_server("muse-inference", "muse-inference")
+}
+
 /// ik_llama.cpp's `ik-llama-server` executable (IQK quantization & MoE GGUF fork):
-/// `DIAL_IK_LLAMA_SERVER`, else Dial's install under `tools/ik-llama`, else `PATH`.
+/// `DIAL_IK_LLAMA_SERVER`, else `PATH`, else Dial's install under `tools/ik-llama`.
 pub fn ik_llama_server() -> Option<PathBuf> {
     find_server("ik-llama", "ik-llama-server")
 }
 
 /// mistral.rs's `mistralrs-server` executable (Rust Metal/CUDA/CPU server for GGUF & Safetensors):
-/// `DIAL_MISTRALRS_SERVER`, else Dial's install under `tools/mistral-rs`, else `PATH`.
+/// `DIAL_MISTRALRS_SERVER`, else `PATH`, else Dial's install under `tools/mistral-rs`.
 pub fn mistralrs_server() -> Option<PathBuf> {
     find_server("mistral-rs", "mistralrs-server")
 }
 
 /// vLLM's `vllm` CLI server (Linux CUDA/ROCm/CPU server for HuggingFace Safetensors + LoRA):
-/// `DIAL_VLLM_SERVER`, else Dial's install under `tools/vllm`, else `PATH`.
+/// `DIAL_VLLM_SERVER`, else `PATH`, else Dial's install under `tools/vllm`.
 pub fn vllm_server() -> Option<PathBuf> {
     find_server("vllm", "vllm")
 }
 
 /// SGLang's `sglang` server CLI (Linux CUDA RadixAttention server for Safetensors + LoRA):
-/// `DIAL_SGLANG_SERVER`, else Dial's install under `tools/sglang`, else `PATH`.
+/// `DIAL_SGLANG_SERVER`, else `PATH`, else Dial's install under `tools/sglang`.
 pub fn sglang_server() -> Option<PathBuf> {
     find_server("sglang", "sglang")
 }
 
 /// ExLlamaV3 / TabbyAPI local server executable (NVIDIA CUDA hosts):
-/// `DIAL_EXL3_SERVER`, else Dial's install under `tools/exl3`, else `PATH`.
+/// `DIAL_EXL3_SERVER`, else `PATH`, else Dial's install under `tools/exl3`.
 pub fn exl3_server() -> Option<PathBuf> {
     find_server("exl3", "exllamav3-server")
 }
@@ -321,7 +377,7 @@ pub fn mlx_python_ready(user_dir: &Path) -> bool {
     platform_fs::is_executable(&bin)
 }
 /// llama.cpp's `llama-quantize` executable for quantizing exported F16 GGUF checkpoints:
-/// `DIAL_LLAMA_QUANTIZE`, else Dial's install under `tools/llama-cpp`, else `PATH`.
+/// `DIAL_LLAMA_QUANTIZE`, else `PATH`, else Dial's install under `tools/llama-cpp`.
 pub fn llama_quantize() -> Option<PathBuf> {
     let dirs = platform_fs::system_program_dirs();
     resolve_server(
@@ -348,15 +404,6 @@ fn find_helper_script(variable: &str, name: &str) -> Option<PathBuf> {
         let path = PathBuf::from(explicit);
         return path.is_file().then_some(path);
     }
-    let user_dir = crate::config::types::default_user_dir();
-    if !user_dir.as_os_str().is_empty() {
-        let managed = crate::config::paths::tools_dir(&user_dir)
-            .join("llama-cpp")
-            .join(name);
-        if managed.is_file() {
-            return Some(managed);
-        }
-    }
     if let Some(server) = llama_server()
         && let Some(dir) = server.parent()
     {
@@ -366,7 +413,19 @@ fn find_helper_script(variable: &str, name: &str) -> Option<PathBuf> {
             }
         }
     }
-    find_server_on_path(name)
+    if let Some(found) = find_server_on_path(name) {
+        return Some(found);
+    }
+    let user_dir = crate::config::types::default_user_dir();
+    if !user_dir.as_os_str().is_empty() {
+        let managed = crate::config::paths::tools_dir(&user_dir)
+            .join("llama-cpp")
+            .join(name);
+        if managed.is_file() {
+            return Some(managed);
+        }
+    }
+    None
 }
 
 /// Explicit server executable override for a local inference setup recipe.
@@ -377,6 +436,7 @@ pub fn server_variable(id: &str) -> Option<&'static str> {
         "sd-cpp" => "DIAL_SD_SERVER",
         "mlx-serve" => "DIAL_MLX_SERVE",
         "vllm-mlx" => "DIAL_VLLM_MLX_SERVER",
+        "muse-inference" => "DIAL_MUSE_INFERENCE",
         "ik-llama" => "DIAL_IK_LLAMA_SERVER",
         "mistral-rs" => "DIAL_MISTRALRS_SERVER",
         "vllm" => "DIAL_VLLM_SERVER",
@@ -427,8 +487,8 @@ pub fn server_in(id: &str, program: &str, user_dir: &Path, dirs: &[PathBuf]) -> 
     resolved
 }
 
-/// A server program: the explicit `variable`, Dial's install under `tools/<install>` (or its
-/// `bin`/`Scripts` venv directory), then `PATH`.
+/// A server program: the explicit `variable`, then `PATH`, then Dial's install under
+/// `tools/<install>` (or its `bin`/`Scripts` venv directory).
 fn resolve_server(
     variable: &str,
     install: &str,
@@ -439,6 +499,9 @@ fn resolve_server(
     if let Some(explicit) = program_override(variable, dirs) {
         return (explicit.components().count() > 1 && platform_fs::is_executable(&explicit))
             .then_some(explicit);
+    }
+    if let Some(found) = platform_fs::system_candidates(program, dirs).next() {
+        return Some(found);
     }
     let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     if !user_dir.as_os_str().is_empty() {
@@ -453,7 +516,7 @@ fn resolve_server(
             }
         }
     }
-    platform_fs::system_candidates(program, dirs).next()
+    None
 }
 /// Search PATH first; graphical launches may omit the package-manager directories.
 pub(super) fn find_server_on_path(name: &str) -> Option<PathBuf> {

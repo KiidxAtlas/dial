@@ -15,6 +15,8 @@ use crate::{
 
 /// Opening of the failed-operation retry refusal's model-facing diagnostic.
 pub(in crate::agent) const RETRY_BARRIER_LEAD: &str = "Failed-operation retry barrier:";
+pub(in crate::agent) const RETRY_BARRIER_NOTICE: &str =
+    "\nRetry barrier: this exact call is withheld until its arguments or inputs change.";
 
 /// Error text that usually means the command line itself is wrong (a misspelled program or
 /// module, or two arguments run together), which retrying cannot fix.
@@ -107,7 +109,8 @@ pub(in crate::agent) struct Engine {
     /// independent read grounds it, new shell output may just be the edited program's new output,
     /// so it does not count as evidence.
     mutation_since_evidence: bool,
-    convergence_notice: bool,
+    failure_this_round: bool,
+    convergence_notice: Option<String>,
     authored_paths: std::collections::BTreeSet<std::path::PathBuf>,
     observed_verdict: Option<String>,
     pub narration: guard::NarrationGuard,
@@ -263,10 +266,6 @@ impl Engine {
         self.research.note_reply(messages, elapsed);
     }
 
-    pub fn research_exhausted(&self, capped: bool) -> bool {
-        self.research.exhausted(capped)
-    }
-
     pub fn research_round(&mut self) {
         self.research.round();
     }
@@ -284,6 +283,8 @@ impl Engine {
     pub fn record_progress(&mut self, progress: RoundProgress) -> super::turn::progress::Rung {
         use super::turn::progress::Rung;
         let grounded = std::mem::take(&mut self.evidence_this_round);
+        let failed = std::mem::take(&mut self.failure_this_round);
+        self.convergence_notice = None;
         if self
             .progress
             .repeated_barrier(progress == RoundProgress::Stalled && !grounded)
@@ -300,12 +301,33 @@ impl Engine {
         ) {
             return rung;
         }
-        self.convergence_notice |= self.progress.hypothesis_due(self.evidence_stall_limit);
-        if let Some(kind) = self.progress.tool_round(progress) {
+        let rung = if let Some(kind) = self.progress.tool_round(progress) {
             self.progress.setback(kind)
         } else {
             self.progress.stop_reason().map_or(Rung::Retry, Rung::Stop)
+        };
+        // Decide after all siblings settle. Deliver before the next request, not on a later
+        // tool result that may be replaced by a read pointer or already show progress.
+        if rung == Rung::Retry
+            && progress != RoundProgress::Neutral
+            && self.progress.hypothesis_due(self.evidence_stall_limit)
+        {
+            let pivot = if failed {
+                "Use the first failing diagnostic to isolate one prerequisite or argument. Test the correction before retrying."
+            } else if self.mutation_since_evidence {
+                "Pause edits. Compare against the original input and run one focused check that distinguishes competing causes."
+            } else {
+                "Reuse the observations already returned. Identify one missing fact and inspect a different source that can resolve it."
+            };
+            self.convergence_notice = Some(format!(
+                "<dial-notice kind=\"evidence_stall\">No new independent evidence or changed check verdict. Keep the original objective and acceptance criteria. {pivot} If blocked, report the missing prerequisite.</dial-notice>"
+            ));
         }
+        rung
+    }
+
+    pub fn take_convergence_notice(&mut self) -> Option<String> {
+        self.convergence_notice.take()
     }
 
     pub fn set_evidence_stall_limit(&mut self, rounds: u32) {
@@ -724,7 +746,7 @@ impl Engine {
             let access_targets = inaccessible_read_targets(workspace, call, &output.text);
             let access =
                 (!access_targets.is_empty()).then(|| (call_identity(call), access_targets));
-            output.text.push_str("\nRetry barrier: this exact call is withheld until its arguments or inputs change.");
+            output.text.push_str(RETRY_BARRIER_NOTICE);
             let mut targets = recovery_checkpoint::declared_targets(workspace, call);
             targets.extend(output.execution.preflight_input.iter().cloned());
             let file_targets = (!targets.is_empty()).then(|| {
@@ -796,6 +818,7 @@ impl Engine {
             && (!shell_check
                 || crate::agent::verify::verification::classify_output(None, output, false)
                     == crate::agent::verify::verification::CheckStatus::Passed);
+        self.failure_this_round |= status.failed() || output.is_error || check_failed;
         if mutated {
             self.mutation_since_evidence = true;
             // A new committed version permits real verification of that version, even if a check
@@ -908,7 +931,6 @@ impl Engine {
         }
         // Advisory only, after progress accounting: never replace results, withhold calls,
         // manufacture progress or change the retry budget based on a probe heuristic.
-        let pending = std::mem::take(&mut self.convergence_notice);
         let advice = if disable_probe_advice
             || resolved
             || captured
@@ -920,12 +942,11 @@ impl Engine {
         } else {
             self.probes.observe(call, output)
         };
-        if let Some(advice) = advice {
-            if duplicate.is_none() && repeat.is_none() {
-                output.text.push_str(advice);
-            }
-        } else if pending {
-            output.text.push_str("\n<dial-notice kind=\"evidence_stall\">No new independent evidence or changed check result. Inspect the original inputs and choose one check that distinguishes causes before rewriting; report any blocker.</dial-notice>");
+        if let Some(advice) = advice
+            && duplicate.is_none()
+            && repeat.is_none()
+        {
+            output.text.push_str(advice);
         }
         // Keep duplicate accounting and retry barriers even when coaching would be larger
         // than a successful read's model-visible source, including compact file handles.

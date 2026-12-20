@@ -4,15 +4,14 @@
 // the `image` role, and per-model values save as one `image.models.<key>` entry.
 import { computed, onMounted, ref } from "vue";
 import type { OpenSnapshot } from "../types";
-import { engine, showToast } from "../bridge";
+import { showToast } from "../bridge";
 import { applySaved, engineCall, engineTooOld, readable } from "../engineTools";
 import { assignListedRole, unassignRole } from "../roles";
 import { imageModelLabel, matchesImageRoute, type ImageModelsChecked, type RoleModel } from "../imageModels";
 import { discoverImageModels } from "../imageModelDiscovery";
 import { modelRowName } from "../modelName";
-import { readinessLabel, roleOffered, roleSelectable, verifyModelRole, withReadiness } from "../roleInventory";
+import { roleOffered } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
-import { ui } from "../ui";
 import Icon from "./Icon.vue";
 import SPage from "./settings/SPage.vue";
 import SGroup from "./settings/SGroup.vue";
@@ -42,38 +41,32 @@ const live = computed(() => props.snap.connection.state === "live");
 const page = ref<Page | null>(null);
 const models = ref<RoleModel[]>([]);
 const loading = ref(false);
-const checking = ref(false);
+const refreshing = ref(false);
 const busy = ref(false);
 const error = ref("");
 const inventoryNotice = ref("");
-const verificationError = ref("");
-const verifying = ref("");
+const inventoryWarning = ref("");
 const checkedSummary = ref<ImageModelsChecked | null>(null);
-let autoChecked = false;
 
 async function load(refresh = false) {
   if (!live.value) return;
   loading.value = true;
-  if (refresh) checking.value = true;
+  if (refresh) refreshing.value = true;
   error.value = "";
   try {
-    const { route, rows, checked, notice } = await discoverImageModels<Page>(props.snap.workspace.root, refresh);
+    const { route, rows, checked, notice, warning } = await discoverImageModels<Page>(props.snap.workspace.root, refresh);
     inventoryNotice.value = notice;
+    inventoryWarning.value = warning;
     if (checked) checkedSummary.value = checked;
     page.value = route;
     models.value = rows;
-    if (!refresh && !autoChecked && models.value.length === 0) {
-      autoChecked = true;
-      await load(true);
-      return;
-    }
   } catch (e) {
     error.value = engineTooOld(e) || /does not call/i.test(readable(e))
       ? "This Dial engine is too old for image settings. Update the engine, then reopen this page."
       : readable(e);
   } finally {
     loading.value = false;
-    if (refresh) checking.value = false;
+    if (refresh) refreshing.value = false;
   }
 }
 onMounted(() => load(false));
@@ -92,18 +85,14 @@ const groups = computed(() => {
 });
 const chosen = computed(() => (page.value?.role ? key(page.value.role.provider, page.value.role.model) : ""));
 const offList = computed(() => !!page.value?.role && !groups.value.some(([, list]) => list.some((m) => key(m.provider, m.model_id) === chosen.value)));
-/** Image generators folded by provider; an assignment no longer offered stays visible. */
+/** Group by provider; keep an assignment visible if it is no longer listed. */
 const options = computed<ComboOption[]>(() => [
   ...(offList.value && page.value?.role ? [{ value: chosen.value, label: `${shortModel(page.value.role.model)} · ${page.value.role.provider} (not listed)` }] : []),
-  ...groups.value.flatMap(([group, list]) => list.map((m) => {
-    const state = readinessLabel(m.role_readiness?.image);
-    return {
-      value: key(m.provider, m.model_id),
-      label: imageModelLabel(m, shortModel(m.model_id)),
-      group,
-      detail: state === "Unverified" ? "Checks when picked" : state || undefined,
-    };
-  })),
+  ...groups.value.flatMap(([group, list]) => list.map((m) => ({
+    value: key(m.provider, m.model_id),
+    label: imageModelLabel(m, shortModel(m.model_id)),
+    group,
+  }))),
 ]);
 const shortModel = (id: string) => (id.startsWith("/") ? id.split("/").filter(Boolean).slice(-3).join("/") : id);
 /** The listing's name for the route's model, else the tail of its id. */
@@ -112,15 +101,15 @@ const routeName = computed(() => {
   return models.value.find((m) => matchesImageRoute(m, page.value ?? undefined))?.label || shortModel(id);
 });
 const cacheHint = computed(() => {
-  if (!inventoryNotice.value) return "Image generators on your providers and downloads. Unchecked ones are verified when picked. Unassigned follows the conversation model when it can generate images.";
-  if (checking.value) return "Checking configured providers and caching capable image models…";
-  if (!models.value.length) return "No image generators cached yet. Click Check models to probe configured providers.";
-  const verified = models.value.filter((m) => m.image_capability_source === "verified").length;
+  if (!inventoryNotice.value) return groups.value.length
+    ? "When unassigned, Dial uses the conversation model if it can generate images."
+    : "No usable image generators found. Refresh to list providers and downloads.";
+  if (refreshing.value) return "Refreshing configured providers and caching capable image models…";
+  if (!models.value.length) return "No image generators cached yet. Refresh to list configured providers.";
   const candidates = models.value.filter((m) => m.image_capability === "candidate").length;
   const capable = models.value.length - candidates;
   const parts = [`${capable} capable`];
-  if (verified) parts.push(`${verified} verified`);
-  if (candidates) parts.push(`${candidates} unverified`);
+  if (candidates) parts.push(`${candidates} candidates`);
   const base = `Cached across ${groups.value.length} provider${groups.value.length === 1 ? "" : "s"} (${parts.join(", ")}). Unassigned follows the conversation model when it can generate images.`;
   return checkedSummary.value
     ? `${base} Last checked ${checkedSummary.value.providers} providers.`
@@ -135,44 +124,11 @@ async function pickModel(value: string) {
     else {
       const [provider, model] = value.split("\u0000");
       const found = models.value.find((m) => m.provider === provider && m.model_id === model);
-      const row = found && await readyToAssign(found);
-      if (row) await assignListedRole("image", row, props.snap.workspace.root);
+      if (!found || !await assignListedRole("image", found, props.snap.workspace.root)) return;
     }
     await load();
   } finally {
     busy.value = false;
-  }
-}
-
-/** A compatible model not yet checked on its route is verified when picked. */
-async function readyToAssign(row: RoleModel): Promise<RoleModel | null> {
-  if (roleSelectable(row, "image")) return row;
-  if (row.role_readiness?.image?.state !== "unverified") return null;
-  const result = await verify(row, true);
-  if (!result) return null;
-  if (result.state !== "ready") {
-    verificationError.value = `${modelRowName(row)} didn't pass the image check${result.detail ? `: ${result.detail}` : "."}`;
-    return null;
-  }
-  return { ...row, role_readiness: { ...row.role_readiness, image: result } };
-}
-
-async function verify(row: RoleModel, picking = false) {
-  if (loading.value || (busy.value && !picking) || verifying.value) return null;
-  const { workspace, engineId, sessionId } = props.snap;
-  const here = () => workspace.root === props.snap.workspace.root && engineId === props.snap.engineId && sessionId === props.snap.sessionId;
-  verifying.value = key(row.provider, row.model_id);
-  verificationError.value = "";
-  try {
-    const result = await verifyModelRole('image', row, workspace.root);
-    if (!result || !here()) return null;
-    models.value = withReadiness(models.value, row, 'image', result);
-    return result;
-  } catch (e) {
-    if (here()) verificationError.value = readable(e);
-    return null;
-  } finally {
-    verifying.value = "";
   }
 }
 
@@ -212,23 +168,12 @@ function setLoraScale(scale: number) {
 
 const sizeLabel = (s: string) => (s === "auto" ? "Automatic" : s.replace("x", " × "));
 const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s.slice(1));
-
-// ── Test ──
-const canTest = computed(() => live.value && !!page.value?.ok && !props.snap.turnRunning);
-async function test() {
-  const accepted = await engine.send(
-    "Generate one test image with image_gen: a red lighthouse on a cliff at sunset. Then say where it was saved.",
-    [],
-    { workspaceRoot: props.snap.workspace.root, sessionId: props.snap.sessionId, engineId: props.snap.engineId },
-  );
-  if (accepted) ui.settingsOpen = false;
-}
 </script>
 
 <template>
   <SPage title="Image generation" description="Which model makes images when Dial is asked for one, and how it renders them.">
     <template #actions>
-      <button v-if="live" class="btn btn-secondary" :disabled="loading || busy || !!verifying" @click="load(true)">{{ checking ? "Checking…" : "Check models" }}</button>
+      <button v-if="live" class="btn btn-secondary" :disabled="loading || busy" @click="load(true)">{{ refreshing ? "Refreshing…" : "Refresh models" }}</button>
     </template>
 
     <div v-if="!live" class="empty">Connect to the Dial engine to change image settings.</div>
@@ -243,22 +188,18 @@ async function test() {
             <p v-if="page.ok" :title="page.model">{{ routeName }}</p>
             <p v-else>{{ page.error }}</p>
           </div>
-          <button v-if="page.ok" class="btn btn-secondary" :disabled="!canTest" :title="snap.turnRunning ? 'Wait for the current turn to finish' : 'Ask Dial to make one image in this session'" @click="test">
-            Generate a test image
-          </button>
         </div>
-        <SRow label="Image model" :description="cacheHint">
-          <SCombo collapsible :model-value="chosen" :options="options" empty-label="Unassigned" label="Image model"
-            :disabled="busy || loading || !!verifying" @update:model-value="pickModel" />
+        <SRow stacked label="Image model" :description="cacheHint">
+          <SCombo class="image-picker" :model-value="chosen" :options="options" empty-label="Unassigned" label="Image model"
+            :disabled="busy || loading" @update:model-value="pickModel" />
           <template #below-text>
             <p v-if="inventoryNotice" class="s-desc">{{ inventoryNotice }}</p>
-            <p v-if="verificationError" class="s-desc bad" role="alert">{{ verificationError }}</p>
+            <p v-if="inventoryWarning" class="s-desc bad" role="alert">{{ inventoryWarning }}</p>
             <details v-if="groups.length">
               <summary>Image model status</summary>
               <div v-for="m in groups.flatMap(([, list]) => list)" :key="key(m.provider, m.model_id)" class="s-desc">
                 <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ m.provider_label ?? m.provider }}
-                <ModelReadiness :model="m" role="image" :disabled="loading || busy || !!verifying"
-                  :verifying="verifying === key(m.provider, m.model_id)" @verify="verify(m)" />
+                <ModelReadiness :model="m" role="image" />
               </div>
             </details>
           </template>
@@ -335,7 +276,11 @@ async function test() {
 </template>
 
 <style scoped>
+.image-picker :deep(.pop) {
+  max-width: 100%;
+}
 .status {
+  flex-wrap: wrap;
   display: flex;
   align-items: flex-start;
   gap: var(--space-sm-md);
@@ -347,7 +292,7 @@ async function test() {
   margin-top: var(--space-xxs);
 }
 .status > div {
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
 }
 .status b {

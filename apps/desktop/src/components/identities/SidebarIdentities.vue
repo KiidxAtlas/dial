@@ -161,6 +161,13 @@ function menu(event: MouseEvent, item: IdentitySummary) {
       icon: "duplicate",
       run: () => void duplicateIdentity(item.id).then((copy) => showToast(`Created ${copy.def.name}`)).catch((e) => showToast(String(e))),
     },
+    {
+      label: "Export Identity…",
+      icon: "download",
+      run: () => void identityApi.export(item.id)
+        .then((saved) => { if (saved) showToast(`Exported ${item.name}`); })
+        .catch((error) => showToast(`Could not export Identity: ${error}`)),
+    },
     ...(item.project
       ? [{ label: "Show in all projects", icon: "globe" as const, run: () => void scopeToProject(item, "") }]
       : projectRoot.value

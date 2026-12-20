@@ -195,7 +195,11 @@ where
             header(&mut *io.stdout, multi, &mut printed, label);
             each(&mut BufReader::new(&mut *io.stdin), &mut *io.stdout)
         } else {
-            match File::open(io.path(name)) {
+            let path = io.path(name);
+            if io.guard_inprocess_lock_file(&path) {
+                return 2;
+            }
+            match File::open(path) {
                 Ok(file) => {
                     header(&mut *io.stdout, multi, &mut printed, label);
                     each(&mut BufReader::new(file), &mut *io.stdout)
@@ -506,7 +510,11 @@ fn head_bytes(io: &mut Io<'_>, operands: &[&str], bytes: usize) -> i32 {
             header(&mut *io.stdout, multi, &mut printed, label);
             copy_prefix(&mut *io.stdin, &mut *io.stdout, bytes)
         } else {
-            match File::open(io.path(name)) {
+            let path = io.path(name);
+            if io.guard_inprocess_lock_file(&path) {
+                return 2;
+            }
+            match File::open(path) {
                 Ok(mut file) => {
                     header(&mut *io.stdout, multi, &mut printed, label);
                     copy_prefix(&mut file, &mut *io.stdout, bytes)
@@ -776,7 +784,11 @@ pub(super) fn wc(io: &mut Io<'_>, args: &[String]) -> i32 {
         let counted = if name == "-" {
             count_stream(&mut *io.stdin)
         } else {
-            match File::open(io.path(name)) {
+            let path = io.path(name);
+            if io.guard_inprocess_lock_file(&path) {
+                return 2;
+            }
+            match File::open(path) {
                 Ok(mut file) => count_stream(&mut file),
                 Err(e) => {
                     status = report(io, name, &e);

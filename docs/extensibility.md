@@ -80,6 +80,28 @@ An index is one JSON document:
 
 In the terminal, use `/extensions` to find and install MCP servers and skills. Listings load in the background when the browser opens. Press `/` to type a filter; MCP catalogs are searched when typing pauses, or immediately with Enter. Arrow keys leave the search field with the filter retained: Up/Down select results and Left/Right switch tabs. Page Up/Down and Home/End also navigate results; `/` resumes editing and Esc clears the filter. Enter in the search field finishes searching, without installing or re-fetching an already loaded query. On a result, Enter (or `i`) requests installation and then waits for confirmation. Searching an index installs nothing.
 
+In Desktop, open **Settings → Connectors** (formerly Extensions). Typing filters installed and curated entries locally. Choose a category to narrow curated entries. **Search** sends the query to the MCP catalog; **Load more connectors** fetches another page. **Back to curated** returns to the local selection. Check credential labels, maintenance warnings and **Setup details** before installing. “No key declared” does not guarantee that authentication is unnecessary.
+
+**Connect** on a hosted app saves the service's own MCP endpoint and opens its sign-in page. No API key or client ID is needed. Dial includes 53 such apps across these categories:
+
+- **Developer:** GitLab, Sentry, Vercel, Supabase, Neon, Netlify, Cloudflare, Grafana Cloud, Honeycomb, incident.io, LaunchDarkly, Postman, Buildkite, Railway, Prisma Postgres, Sanity and Jam.
+- **Analytics:** PostHog, Amplitude, Mixpanel and Hex.
+- **Workspace:** Notion, Atlassian (Jira and Confluence), Linear, monday.com, ClickUp, Airtable, Dropbox, Todoist, Coda, Granola, Fireflies, Cal.com and Egnyte.
+- **Automation:** Zapier and Make.
+- **Business:** Stripe, PayPal, Square, Intercom, Attio, Close, Klaviyo, Mailchimp, Mercury, Ramp and Polar.
+- **Design:** Canva, Webflow, Miro, Framer and Wix.
+- **Web:** Apify.
+
+On 2026-12-17, each endpoint asked for sign-in with a Bearer challenge and described its OAuth setup for that exact address (Atlassian publishes none, so Dial uses its origin). Each also accepted dynamic client registration with PKCE. The provider decides what the grant allows, and a service can still refuse a client or require a paid plan.
+
+Gmail, Google Calendar, Drive, Outlook, GitHub, Slack, HubSpot, Box, Asana and Figma need a client app registered with the provider beforehand, so they are not one-click. Zapier can act on many of those apps through Zapier's own account connections, and Zapier sees that data.
+
+Use **Sign in** for remote servers that require OAuth. **Test** checks access; enabled configuration alone does not prove a live connection. **Sign out** clears the saved OAuth grant and requests a reconnect; it does not revoke provider access, remove API keys or disable the server. Turning a server off requires confirmation.
+
+Choose **Use in chat** or type `@` and part of an enabled server name in the composer. File matches come first, followed by up to five connector suggestions. Use the arrow keys and Tab to insert an editable reference. This does not send the draft, restrict the session to that connector, or grant permissions. Retrieved data may be sent to the selected model provider.
+
+**Block in session** adds a temporary deny rule for the connector's tool-name prefix. The confirmation lists other installed connectors sharing it (names can be normalized or shortened). This blocks matching tool calls, including later additions, and hides those connectors from `@` suggestions. It does not stop a server, lifecycle notifications, already running calls or independent access through other tools. The block lasts for the running engine session, not across restarts. **Unblock in session** removes only the reviewed session rule, never a saved project restriction or another permission rule.
+
 Search and setup fields accept pasted text without submitting it; single-line fields discard control characters. A rejected catalog request clears its loading state, and earlier install progress and setup forms remain subscribed until completion.
 
 MCP result tags appear before descriptions so credential requirements are visible while browsing. Declared API key/token requirements are distinguished from optional credentials and ordinary required settings. `auth unknown` means the listing does not establish the server's authentication requirements, not that it is key-free. Smithery's platform API key is distinguished from the server's own settings. Open details with `v` for declared inputs and metadata limitations; no credential values are displayed in these labels.
@@ -285,9 +307,25 @@ file copy, not `git worktree`, so it works with dirty trees and non-git projects
 ### Schedules
 
 `dial schedule add "prompt" --every 30m --watch 'src/**/*.rs' [--allow read,edit | -y]`,
+`dial schedule add "prompt" --at 08:00 [--days weekdays]`,
 `list`, `remove <id>`, `log <id>` and `run [--once]` (a foreground scheduler, one per project; keep it in
 tmux or launchd). Runs are ordinary `dial -p` children, read-only unless `--allow`/`-y` was given at add
-time, one at a time. Nobody answers approval prompts during a scheduled run, so `schedule add` stores one
+time, one at a time.
+
+Clock times (`--at`, repeatable or comma-separated: `08:00`, `8am`, `6:30pm`) run in the computer's
+local time zone and follow daylight-saving changes; `--days` limits them to `weekdays`, `weekends`,
+a range such as `mon-fri` or a list such as `mon,wed,fri` (default every day). A time that passes
+while no scheduler runs (the computer slept, or Dial was closed) still runs once if a scheduler sees
+it within six hours; older ones are skipped rather than replayed. `list_schedules` reports each
+entry's `next_run`. In Desktop, the **Routines** button under Companion chat lists these schedules
+and creates new ones from a prompt, a time and a day picker, with a preview of the next three runs;
+saving asks for confirmation and,
+when no scheduler is running, offers to run routines in the background. Routines that read email
+need a mail connector (Settings → Connectors). **View** opens the latest run’s chat. Chats linked
+to saved routines by their retained run logs stay out of the sidebar, including sidebar search.
+The sidebar count shows unpaused routines while the scheduler is running, or zero when it is off.
+
+Nobody answers approval prompts during a scheduled run, so `schedule add` stores one
 of two policies: read-only (the default, also `--approval readonly`) with the `--allow` list, or every
 tool call approved (`-y`/`--yes`, `--approval auto` or `--approval-mode yolo`). Any other approval mode
 (`--approval ask`, `write` or `yolo`; `--approval-mode always-ask` or `write`) is refused with an error

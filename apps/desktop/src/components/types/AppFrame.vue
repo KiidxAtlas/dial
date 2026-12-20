@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { openExternal } from "../../bridge";
-import { loadAsset, typeApi, type Fields, type Full } from "../../savedTypes";
+import { openExternal, snapshot } from "../../bridge";
+import { ask } from "../../confirmation";
+import { loadAsset, sendInType, typeApi, type Fields, type Full } from "../../savedTypes";
+import { ui } from "../../ui";
 import * as typeHost from "../../typeHost";
+import { typeAction } from '../../typeActions';
+import { proposeTypeRoutine } from '../../routines';
+import { openInBrowser } from '../../workspace';
 
 /**
  * A type's own app: the agent's HTML, served by the `dialtype:` scheme with the `window.dial`
@@ -10,13 +15,14 @@ import * as typeHost from "../../typeHost";
  * so it cannot reach this window, its files or its IPC. It talks to this host by message only,
  * and every request it makes is checked here and again by the Rust side.
  */
-const props = defineProps<{ full: Full; platform: string }>();
+const props = defineProps<{ full: Full; platform: string; previewKey?: string }>();
+const hostId = props.previewKey ?? props.full.def.id;
 
 const frame = ref<HTMLIFrameElement | null>(null);
 const id = computed(() => props.full.def.id);
 const src = computed(() => {
   const base = props.platform === "windows" ? "http://dialtype.localhost" : "dialtype://localhost";
-  return `${base}/${id.value}?v=${props.full.appVersion}`;
+  return `${base}/${id.value}/${props.previewKey ? "preview" : "live"}/${props.full.appVersion}`;
 });
 
 /** Asset names look like this; nothing else from the frame is ever read as a file. */
@@ -59,19 +65,16 @@ let dataRevision = 0;
 async function sendData() {
   if (!ready) return;
   const revision = ++dataRevision;
+  typeHost.update(hostId, { loaded: false, version: props.full.appVersion, checks: undefined });
   const { def, items, state } = props.full;
   const type = { id: def.id, name: def.name, description: def.description, icon: def.icon, accent: def.accent, fields: def.fields };
-  const data = JSON.parse(JSON.stringify({ kind: "data", type, items, state }));
+  const preview = !!props.previewKey;
+  const data = JSON.parse(JSON.stringify({ kind: "data", type, items, state, revision, preview, builtIn: preview && !!def.layout }));
   data.images = await images();
   if (ready && revision === dataRevision) post(data);
 }
 
 watch(() => props.full, () => void sendData());
-// A new version of the app reloads the frame: it is not loaded until it says so.
-watch(src, () => {
-  ready = false;
-  typeHost.update(id.value, { loaded: false, version: props.full.appVersion });
-});
 
 /** Only plain values for item fields; image values must be asset names the app already holds. */
 function fieldsFrom(value: unknown): Fields | undefined {
@@ -79,9 +82,61 @@ function fieldsFrom(value: unknown): Fields | undefined {
   return JSON.parse(JSON.stringify(value)) as Fields;
 }
 
+let pending: AbortController | undefined;
+
+async function requestAction(op: string, args: Record<string, unknown>, port?: MessagePort) {
+  if (props.previewKey) throw Error('Type previews are read-only');
+  const action = typeAction(op, args);
+  const current = snapshot.value;
+  if (!ready || pending || !current?.workspace || !current.canSend || current.turnRunning ||
+      ui.typeOpen !== hostId || ui.typeMode !== 'type' || document.activeElement !== frame.value) {
+    throw new Error('Use a button in the open Type while Dial is idle');
+  }
+  const root = current.workspace.root;
+  const { engineId, sessionId } = current;
+  const session = props.full.def.sessions[root];
+  const controller = new AbortController();
+  pending = controller;
+  const { signal } = controller;
+  if (port) port.onmessage = e => { if (e.data?.cancel === true) controller.abort(); };
+  const active = () => {
+    const now = snapshot.value;
+    return !signal.aborted && now?.canSend && !now.turnRunning && now.workspace?.root === root &&
+      now.engineId === engineId && now.sessionId === sessionId && ui.typeOpen === hostId && ui.typeMode === 'type';
+  };
+  try {
+    const approved = await ask(action.op === 'publish' ? action.review : action.text, {
+      title: action.title, okLabel: action.okLabel, kind: op === 'generate' ? 'info' : 'warning',
+    }, signal);
+    if (!approved) return false;
+    if (!active()) throw Error('The active conversation changed. Try again.');
+    if (action.op === 'schedule') return proposeTypeRoutine(hostId, action.text, root);
+    if (action.op === 'connect') {
+      openInBrowser(action.url);
+      return true;
+    }
+    if (action.op === 'generate') {
+      if (!port) throw Error('Missing generation channel');
+      const stop = watch(active, valid => { if (!valid) controller.abort(); }, { flush: 'sync' });
+      try {
+        return await typeApi.generate(action.text, signal, delta => port.postMessage({ delta }));
+      } finally { stop(); }
+    }
+    if (!await sendInType(hostId, action.text, [], { session, signal })) {
+      throw new Error('Request not sent. Check the Type chat before retrying.');
+    }
+    return true;
+  } finally { pending = undefined; }
+}
+
 async function answer(op: string, args: Record<string, unknown>): Promise<unknown> {
+  if (props.previewKey) throw new Error("Type previews are read-only");
   const typeId = id.value;
   switch (op) {
+    case 'connect':
+    case 'publish':
+    case 'schedule':
+    case 'ask': return requestAction(op, args);
     case "add": {
       const fields = fieldsFrom(args.fields);
       if (!fields) throw new Error("dial.add needs an object of fields");
@@ -131,7 +186,7 @@ async function answer(op: string, args: Record<string, unknown>): Promise<unknow
   }
 }
 
-interface FrameMessage { dial?: number; kind?: string; id?: number; op?: string; args?: Record<string, unknown>; level?: string; text?: string; ok?: boolean; value?: unknown; error?: string }
+interface FrameMessage { dial?: number; kind?: string; id?: number; op?: string; args?: Record<string, unknown>; level?: string; text?: string; ok?: boolean; value?: unknown; error?: string; revision?: number; checks?: unknown }
 
 async function onMessage(event: MessageEvent) {
   if (event.source !== frame.value?.contentWindow) return;
@@ -142,12 +197,25 @@ async function onMessage(event: MessageEvent) {
       ready = true;
       return void sendData();
     case "loaded":
-      return typeHost.update(id.value, { loaded: true, version: props.full.appVersion });
+      if (!ready || message.revision !== dataRevision) return;
+      return typeHost.update(hostId, { loaded: true, version: props.full.appVersion, dataVersion: props.full.dataVersion, checks: message.checks });
     case "log":
-      return typeHost.log(id.value, { level: String(message.level ?? "log"), text: String(message.text ?? "") });
+      return typeHost.log(hostId, { level: String(message.level ?? "log").slice(0, 16), text: String(message.text ?? "").slice(0, 4000) });
     case "interaction-result":
       if (typeof message.id !== "number") return;
-      return typeHost.settle(message.id, message.ok ? { ok: true, value: message.value ?? null } : { ok: false, error: String(message.error ?? "The script failed") });
+      return typeHost.settle(hostId, message.id, message.ok ? { ok: true, value: message.value ?? null } : { ok: false, error: String(message.error ?? "The script failed") });
+    case 'generate': {
+      const port = event.ports[0];
+      if (!port) return;
+      try {
+        const text = await requestAction('generate', { prompt: event.data.prompt }, port);
+        port.postMessage(text === false ? { cancelled: true } : { text });
+      } catch (error) {
+        port.postMessage(error instanceof Error && error.name === 'AbortError'
+          ? { cancelled: true } : { error: error instanceof Error ? error.message : 'Generation failed' });
+      } finally { port.close(); }
+      return;
+    }
     case "call": {
       if (typeof message.id !== "number" || typeof message.op !== "string") return;
       try {
@@ -155,20 +223,24 @@ async function onMessage(event: MessageEvent) {
         post({ kind: "reply", id: message.id, ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)) });
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
-        typeHost.log(id.value, { level: "error", text: `dial.${message.op} failed: ${text}` });
+        typeHost.log(hostId, { level: "error", text: `dial.${message.op} failed: ${text}` });
         post({ kind: "reply", id: message.id, ok: false, error: text });
       }
     }
   }
 }
 
+let detach: (() => void) | undefined;
 onMounted(() => {
   window.addEventListener("message", onMessage);
-  typeHost.update(id.value, { loaded: false, version: props.full.appVersion, post });
+  detach = typeHost.attach(hostId, () => frame.value?.parentElement ?? null);
+  typeHost.update(hostId, { loaded: false, version: props.full.appVersion, post });
 });
 onBeforeUnmount(() => {
+  pending?.abort();
   window.removeEventListener("message", onMessage);
-  typeHost.update(id.value, { loaded: false, post: null });
+  ready = false;
+  detach?.();
 });
 </script>
 
@@ -176,9 +248,12 @@ onBeforeUnmount(() => {
   <iframe
     ref="frame"
     class="app-frame"
+    :style="full.def.layout ? { colorScheme: 'inherit' } : undefined"
     :src="src"
-    sandbox="allow-scripts allow-forms allow-pointer-lock"
-    allow="fullscreen; clipboard-write; geolocation"
+    :sandbox="previewKey ? 'allow-scripts' : 'allow-scripts allow-forms allow-pointer-lock'"
+    :allow="previewKey ? `autoplay 'none'; fullscreen 'none'; clipboard-write 'none'; geolocation 'none'` : 'fullscreen; clipboard-write; geolocation'"
+    :inert="previewKey ? true : undefined"
+    :tabindex="previewKey ? -1 : undefined"
     referrerpolicy="no-referrer"
     :title="full.def.name"
   />

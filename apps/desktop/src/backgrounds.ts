@@ -4,6 +4,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { demoSignal, PRESETS, type Painter, type Preset, type Signal } from "@kiidxatlas/dial-backgrounds";
 import { files, showToast } from "./bridge";
+import { motionReduced } from './autoplay';
 
 export { PRESETS, type Painter, type Preset, type Signal };
 
@@ -117,11 +118,9 @@ const STILL_TIME = 40;
 /** Animation frame budget: about 30 frames a second is smooth for slow motion. */
 const FRAME_MS = 1000 / 30;
 
-const reducedMotion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-
 /** Whether moving backgrounds may move: the user's switch and the system's "reduce motion". */
 export function motionAllowed() {
-  return background.motion && !reducedMotion?.matches;
+  return background.motion && !motionReduced.value;
 }
 
 /**
@@ -188,6 +187,4 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?:
   };
 }
 
-/** Bumped when the system's "reduce motion" changes, so shown backgrounds restart. */
-export const motionChanged = ref(0);
-reducedMotion?.addEventListener("change", () => motionChanged.value++);
+export { motionReduced as motionChanged };

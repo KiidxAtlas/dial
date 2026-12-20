@@ -100,6 +100,70 @@ fn explicitly_limited_remote_provider_announces_its_queue_once() {
     assert!(try_acquire_key(key, limit).is_some());
 }
 
+/// The terminal reads keys only from agent callbacks, so a queued request must keep beating the UI:
+/// the heartbeat stands in for the TUI reading Esc and raising the interrupt.
+#[test]
+fn ui_wait_beats_the_ui_so_a_stop_key_read_there_ends_the_wait() {
+    struct KeyUi<'a> {
+        interrupt: &'a AtomicBool,
+        notices: Vec<String>,
+        beats: usize,
+    }
+    impl crate::agent::Ui for KeyUi<'_> {
+        fn notice(&mut self, message: &str) {
+            self.notices.push(message.to_owned());
+        }
+        fn heartbeat(&mut self) {
+            self.beats += 1;
+            if self.beats == 2 {
+                self.interrupt.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    // A provider name of its own: tests share the process-wide slot registry.
+    let mut config = endpoint_config("https://api.example.com/v1");
+    config.provider = Some("test-ui-wait".into());
+    config
+        .task
+        .provider_concurrency
+        .insert("test-ui-wait".into(), 1);
+    let (key, limit) = route(&config);
+    assert_eq!((key.as_str(), limit), ("test-ui-wait", 1));
+    let held = acquire_key(key.clone(), limit, &AtomicBool::new(false)).unwrap();
+    let interrupt = AtomicBool::new(false);
+    let mut ui = KeyUi {
+        interrupt: &interrupt,
+        notices: Vec::new(),
+        beats: 0,
+    };
+    let mut queued = 0;
+    let started = std::time::Instant::now();
+    let result = acquire_for_ui(
+        &config,
+        &mut ui,
+        || {
+            if interrupt.load(Ordering::SeqCst) {
+                Err("stopped")
+            } else {
+                Ok(())
+            }
+        },
+        || queued += 1,
+    );
+    let waited = started.elapsed();
+    assert_eq!(result.err(), Some("stopped"));
+    // Two polls, then the check sees the interrupt; generous for a loaded CI host.
+    assert!(waited < Duration::from_secs(1), "the stop took {waited:?}");
+    assert_eq!(ui.beats, 2, "the wait polls the UI until the stop lands");
+    assert_eq!(queued, 1);
+    assert_eq!(ui.notices, [QUEUED_NOTICE]);
+    drop(held);
+    assert!(
+        try_acquire_key(key, limit).is_some(),
+        "the cancelled wait leaked its ticket"
+    );
+}
+
 #[test]
 fn cancellation_hands_capacity_to_the_next_waiter_even_if_it_races_a_grant() {
     for cancel_after_grant in [false, true] {

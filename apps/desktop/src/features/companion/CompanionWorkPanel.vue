@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useDocumentVisible } from '../../documentVisible';
 import type { CompanionBoardAction } from '../../bridge';
 import { goToSession } from '../../sessionActions';
 import type { CollabDelegation, CollabMind } from '../../types';
@@ -13,9 +14,6 @@ const props = defineProps<{
 const RECENT = 5;
 const showAll = ref(false);
 const now = ref(Date.now() / 1000);
-let clock: number;
-onMounted(() => { clock = window.setInterval(() => { now.value = Date.now() / 1000; }, 1000); });
-onUnmounted(() => window.clearInterval(clock));
 const latest = (a: CollabDelegation, b: CollabDelegation) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
 const recent = computed(() => props.mind.delegations.filter(item => finished(item.state)).sort(latest));
 const groups = computed(() => [
@@ -25,6 +23,18 @@ const groups = computed(() => [
   { id: 'unknown', title: 'Status unknown', rows: props.mind.delegations.filter(item => item.state === 'unknown'), more: 0 },
   { id: 'recent', title: 'Recent', rows: showAll.value ? recent.value : recent.value.slice(0, RECENT), more: recent.value.length - RECENT },
 ]);
+const visible = useDocumentVisible();
+// Only live activity ages show seconds. Relative update times change by minutes.
+watch(() => {
+  if (!visible.value || !props.mind.delegations.length) return 0;
+  return groups.value.some(group => group.rows.some(item => item.liveness?.lastActivityAt != null)) ? 1000 : 60_000;
+}, (period, _, onCleanup) => {
+  if (!period) return;
+  const tick = () => { now.value = Date.now() / 1000; };
+  tick();
+  const clock = window.setInterval(tick, period);
+  onCleanup(() => window.clearInterval(clock));
+}, { immediate: true });
 </script>
 
 <template>

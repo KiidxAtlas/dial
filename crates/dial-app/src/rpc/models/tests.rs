@@ -154,6 +154,22 @@ fn local_engine_pin_is_exact_and_only_offers_compatible_engines() {
         !LocalEngine::choices(LocalFormat::Mlx, GgufEngines::Unknown)
             .contains(&LocalEngine::Atomic)
     );
+    config.local_model_engines.insert(
+        LocalEngine::model_key("glimmer"),
+        LocalEngine::MuseInference,
+    );
+    let mut glimmer = row("glimmer", "");
+    glimmer.local = Some(catalog::ModelMetadata {
+        format: Some(LocalFormat::Muse),
+        ..Default::default()
+    });
+    let muse = describe(&config, glimmer, false);
+    assert_eq!(
+        muse["local_engine"]["choices"],
+        json!(["auto", "muse-inference"])
+    );
+    assert_eq!(muse["local_engine"]["selected"], "muse-inference");
+    assert_eq!(muse["local_engine"]["default"], "muse-inference");
     let mlx_row = Row {
         selection: selection("mlx", "mlx-model"),
         label: "mlx-model".into(),
@@ -251,10 +267,60 @@ fn save_listing(home: &Path, rows: &[(&str, catalog::ModelKind, Option<ImageGene
     save_entries(home, "acme", &entries);
 }
 
-fn save_entries(home: &Path, provider: &str, entries: &[catalog::ModelEntry]) {
+pub(super) fn save_entries(home: &Path, provider: &str, entries: &[catalog::ModelEntry]) {
     let path = crate::config::paths::model_catalog_file(home);
     let bytes = serde_json::to_vec(&BTreeMap::from([(provider, entries)])).unwrap();
     crate::platform::atomic::write_private(&path, &bytes).unwrap();
+}
+
+#[test]
+fn desktop_default_repairs_bare_chatgpt_and_skips_ambiguous_or_unavailable_models() {
+    use crate::config::{paths::Layout, settings_store};
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let auth = crate::config::paths::subscription_auth_dir(home.path()).unwrap();
+    crate::llm::chatgpt::test_account(&auth, false);
+    crate::llm::chatgpt::test_catalog(&auth, &json!({"models":[{"slug":"picked"}]}));
+    let mut cfg = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
+    cfg.model = "picked".into();
+    let repaired = inventory::chat_default(&layout, &cfg, None).unwrap();
+    assert_eq!(repaired.provider.as_deref(), Some("chatgpt"));
+    assert_eq!(repaired.model, "picked");
+    assert_eq!(
+        repaired.endpoint.unwrap().base_url,
+        crate::llm::chatgpt::BASE_URL
+    );
+    let mut stale = catalog::saved_subscription_models(home.path()).remove(0);
+    stale.selection.model = "retired".into();
+    save_entries(home.path(), "chatgpt", &[stale]);
+    cfg.model = "retired".into();
+    assert!(inventory::chat_default(&layout, &cfg, None).is_none());
+    cfg.model = "picked".into();
+    cfg.providers = config().providers;
+    save_listing(home.path(), &[("picked", catalog::ModelKind::Chat, None)]);
+    assert!(inventory::chat_default(&layout, &cfg, None).is_none());
+    cfg.model.clear();
+    cfg.model_favorites.push(selection("acme", "picked"));
+    assert_eq!(
+        inventory::chat_default(&layout, &cfg, None)
+            .unwrap()
+            .provider
+            .as_deref(),
+        Some("chatgpt")
+    );
+    cfg.provider = Some("acme".into());
+    assert_eq!(
+        inventory::chat_default(&layout, &cfg, None).unwrap().model,
+        "picked"
+    );
+    save_listing(
+        home.path(),
+        &[("vector", catalog::ModelKind::Embedding, None)],
+    );
+    assert!(inventory::chat_default(&layout, &cfg, None).is_none());
+    assert_eq!(current(&cfg)["managed_local"], false);
+    assert_eq!(current(&cfg)["provider"], "");
 }
 
 #[test]
@@ -962,23 +1028,33 @@ fn offline_picker_does_not_restore_a_route_from_another_project() {
         home.path(),
         &[("endpoint-only", catalog::ModelKind::Chat, None)],
     );
+    let mut cached = catalog::saved_listing_models(home.path());
+    for entry in &mut cached {
+        entry.available = false;
+    }
     let mut cfg = config();
-    let pick = |cfg: &Config| {
+    let pick = |cfg: &Config, discovered: Option<&[catalog::ModelEntry]>| {
         select_chat(
             cfg,
             &cfg.selection(),
             home.path(),
             "acme",
             "endpoint-only",
-            None,
+            discovered,
         )
     };
     assert_eq!(
-        pick(&cfg).unwrap().base_url,
+        pick(&cfg, None).unwrap().base_url,
         Some(cfg.providers["acme"].base_url.clone())
     );
+    assert_eq!(
+        pick(&cfg, Some(&cached)).unwrap(),
+        pick(&cfg, None).unwrap()
+    );
+    assert!(pick(&cfg, Some(&[])).is_err());
     cfg.providers.get_mut("acme").unwrap().base_url = "https://other.example/v1".into();
-    assert!(pick(&cfg).is_err());
+    assert!(pick(&cfg, None).is_err());
+    assert!(pick(&cfg, Some(&cached)).is_err());
 }
 
 fn list_for(

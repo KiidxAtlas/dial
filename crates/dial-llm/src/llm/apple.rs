@@ -243,7 +243,8 @@ fn request_body(req: &Chat, profile: Option<&llm::profiles::ModelProfile>) -> Va
         .messages
         .iter()
         .map(|message| {
-            let mut message = llm::messages::canonical(message);
+            let mut message = message.clone();
+            llm::messages::strip_wire_bookkeeping(&mut message);
             if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
                 for call in calls {
                     let arguments = &mut call["function"]["arguments"];

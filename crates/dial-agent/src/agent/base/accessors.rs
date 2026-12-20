@@ -52,6 +52,38 @@ impl<'a> Agent<'a> {
         &mut self.session
     }
 
+    /// Switch conversation branches in place. As on resume, the destination owns the task
+    /// ledger, modes and file handles. Session-wide permissions, budget and checkpoints stay put.
+    pub fn navigate_tree(&mut self, target: &str) -> Result<crate::storage::session::Navigation> {
+        self.cancel_background_compaction();
+        let navigation = self.session.navigate_to(target)?;
+        if navigation.moved {
+            self.reset_context_lifecycle();
+            self.session_review = crate::agent::behavior::session_review::Review::restore(
+                &self.session.control_state(),
+            );
+            self.restore_branch_runtime();
+            self.rebuild_system();
+        }
+        Ok(navigation)
+    }
+
+    // Once the leaf or writer has changed, quarantine a failed restore on the backend
+    // rather than reporting that an already committed move was refused.
+    fn restore_branch_runtime(&mut self) {
+        self.last_prompt_tokens = 0;
+        self.pending_plan = None;
+        self.latest_plan = None;
+        self.cache_warm = None;
+        self.context_meter = crate::agent::window::context_meter::ContextMeter::default();
+        self.reported_messages = 0;
+        if let Err(error) = self.restore_control()
+            && let Some(backend) = &mut self.backend
+        {
+            backend.remember_session_error(error);
+        }
+    }
+
     /// Admit an operator shell command outside a provider tool round, without changing the
     /// provider's conversation. Authorization still belongs to the calling controller.
     pub fn begin_user_shell_intent(&mut self, condition: bool) -> Result<Option<String>> {
@@ -456,9 +488,6 @@ impl<'a> Agent<'a> {
         }
         self.role_backends.clear();
         self.subagent_backend = None;
-        self.last_prompt_tokens = 0;
-        self.pending_plan = None;
-        self.latest_plan = None;
         // "Always allow this session" grants belong to the outgoing session; only the saved
         // permissions file carries over.
         self.always = match self.layout.as_ref().map(|layout| {
@@ -477,14 +506,7 @@ impl<'a> Agent<'a> {
         self.context_cap = None;
         self.memory_ceiling = None;
         self.route.reset();
-        self.cache_warm = None;
-        self.context_meter = crate::agent::window::context_meter::ContextMeter::default();
-        self.reported_messages = 0;
-        if let Err(error) = self.restore_control()
-            && let Some(backend) = &mut self.backend
-        {
-            backend.remember_session_error(error);
-        }
+        self.restore_branch_runtime();
         if let Err(error) = self.reinstall_session_model()
             && let Some(backend) = &mut self.backend
         {
@@ -1101,6 +1123,10 @@ impl<'a> Agent<'a> {
         };
         backend.bind_session(effective, &mut self.session)?;
         let auth = session_auth_config(effective, &backend, &mut self.session)?;
+        let model_changed = !self.auth_config.same_model_identity(&auth);
+        if model_changed {
+            self.reset_local_route_state();
+        }
         self.backend = Some(backend);
         self.auth_config = auth;
         self.cache_warm = None;
@@ -1108,6 +1134,10 @@ impl<'a> Agent<'a> {
         self.context_cap = None;
         self.memory_ceiling = None;
         self.route.reset();
+        if model_changed {
+            self.sync_edit_mode();
+            self.rebuild_system();
+        }
         self.record_main_model_route("Session main model override installed or restored; originating command/mode provenance unavailable (not recorded)");
         Ok(())
     }

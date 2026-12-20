@@ -68,6 +68,7 @@ pub struct Voice {
     pub hearing: bool,
     capturing_utterance: Option<u64>,
     pub speech_preview: Option<String>,
+    pub held_token: Option<String>,
     /// Something is being read aloud: a reply, an update, or one asked for with "Read aloud".
     pub reading: bool,
     /// Model speech lanes still draining, including the gaps while a clip is synthesized.
@@ -277,6 +278,19 @@ impl Voice {
         self.microphone(!self.capture_requested())
     }
 
+    pub fn send_held(&self, token: String) -> Option<Command> {
+        (self.active()
+            && self.listening
+            && self.mic_pending.is_none()
+            && !self.stopping
+            && !self.wake_word
+            && !self.push_to_talk
+            && self.hearing_id().is_some()
+            && self.speech_preview.is_some()
+            && self.held_token.as_ref() == Some(&token))
+        .then_some(Command::LiveSendHeld(token))
+    }
+
     pub fn microphone(&self, open: bool) -> Option<Command> {
         (matches!(
             self.phase,
@@ -399,6 +413,7 @@ impl Voice {
             self.hearing = false;
             self.capturing_utterance = None;
             self.speech_preview = None;
+            self.held_token = None;
             self.pending_utterances.clear();
             self.level = 0;
             self.problem =
@@ -423,11 +438,13 @@ impl Voice {
                 if self.capturing_utterance.is_none_or(|current| current <= id) {
                     self.capturing_utterance = Some(id);
                     self.speech_preview = None;
+                    self.held_token = None;
                     self.hearing = true;
                 }
             } else if self.capturing_utterance == Some(id) {
                 self.capturing_utterance = None;
                 self.speech_preview = None;
+                self.held_token = None;
                 self.hearing = false;
                 self.level = 0;
             }

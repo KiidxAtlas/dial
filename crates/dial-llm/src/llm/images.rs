@@ -48,6 +48,13 @@ pub fn is_image(path: &Path) -> bool {
     })
 }
 
+/// The optional `:img` view of a local raster. Readers check literal paths first;
+/// attachment consumers must match the original target before removing the suffix.
+pub fn raster_selector(target: &str) -> Option<&str> {
+    let base = target.strip_suffix(":img")?;
+    (!base.contains("://") && is_image(Path::new(base))).then_some(base)
+}
+
 const RECEIPT_END: &str = "; attached to the next model request when vision is available)";
 
 /// Project images a successful `read` reported viewing, once each and in output order. Only an
@@ -81,8 +88,13 @@ pub fn read_receipt_images(arguments: &Value, text: &str) -> Vec<String> {
                 unit,
                 " bytes" | " original bytes; explicitly supplied by the user"
             )
-            || !is_image(Path::new(path))
             || !targets.contains(&path)
+        {
+            continue;
+        }
+        let path = raster_selector(path).unwrap_or(path);
+        if path.contains("://")
+            || !is_image(Path::new(path))
             || images.iter().any(|seen| seen == path)
         {
             continue;
@@ -304,6 +316,14 @@ fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
     Ok(reader.decode()?)
+}
+
+/// Require actual decodable pixels, not just a recognized header or an attachment receipt.
+pub fn verified_pixels(reference: &Value) -> Result<()> {
+    let (bytes, _) = verified_bytes(reference)?;
+    dimensions(&bytes)?;
+    decode(&bytes)?;
+    Ok(())
 }
 
 /// Scale-and-encode rounds before giving up; each round keeps 3/4 of the previous edges.

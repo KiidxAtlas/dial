@@ -138,3 +138,88 @@ fn side_by_side_window_screenshot_names_exact_target_before_click() {
     assert_eq!(actions[1]["args"]["x"], 4);
     assert_eq!(actions[1]["args"]["y"], 5);
 }
+
+#[test]
+fn binding_survives_renames_but_never_redirects_to_a_new_owner_or_session() {
+    let lookups = std::cell::Cell::new(0);
+    let (result, natives) = run_worker_sequence(
+        "return (await desktop.window({title:'ClickUp'})).binding;",
+        &[
+            ("t", "const w = await desktop.window({binding:previous});
+             assert(w.title === 'Renamed' && w.binding === previous);
+             for (let i = 0; i < 4; i++) {
+               let code;
+               try { await (await desktop.window({binding:previous})).raise(); } catch(e) { code = e.code; }
+               assert(code === 'window_mismatch', code);
+             }
+             return previous;"),
+            ("different", "try { await desktop.window({binding:previous}); } catch (e) { return e.code; }"),
+        ],
+        brave,
+        false,
+        |message| {
+            if message["method"] != "getWindow" {
+                return None;
+            }
+            assert_eq!(message["args"]["id"], "12086");
+            let mut current = window("12086", "Renamed");
+            let n = lookups.get();
+            lookups.set(n + 1);
+            match n {
+                0 => {}
+                1 => current["pid"] = json!(2),
+                2 => current["pid"] = Value::Null,
+                3 => current["app"] = json!("Brave Browser Beta"),
+                4 => current["id"] = json!("12088"),
+                _ => panic!("cross-session binding reached native lookup"),
+            }
+            Some(current)
+        },
+    );
+    assert_eq!(
+        result["payload"]["returnValue"], "stale_binding",
+        "{result}"
+    );
+    assert_eq!(lookups.get(), 5);
+    assert!(!natives.iter().any(|m| m["method"] == "raiseWindow"));
+}
+
+#[test]
+fn discovery_filters_and_recovery_distinguish_partial_visibility_from_unique_identity() {
+    let result = run_worker(
+        "const [w] = await desktop.windows({pid:1, focused:false});
+         const errors = [];
+         for (const filter of [{app:'brave'}, {title:'missing'}, {title:'Renamed'}, {binding:w.binding}]) {
+           try { await desktop.window(filter); } catch (e) {
+             errors.push([e.code, e.recovery.candidates?.map(w=>w.id) ?? null]);
+           }
+         }
+         const exact = await desktop.window({id:'a', pid:1});
+         return [w.id, exact.id, errors];",
+        |listing| {
+            let mut second = window("b", "Other");
+            second["pid"] = Value::Null;
+            let mut third = window("c", "Focused");
+            third["focused"] = json!(true);
+            let windows = [window("a", "Renamed"), second, third];
+            if listing == 4 {
+                json!({"windows": windows, "truncated": true, "limit": 3})
+            } else {
+                json!(windows)
+            }
+        },
+    );
+    assert_eq!(
+        result["payload"]["returnValue"],
+        json!([
+            "a",
+            "a",
+            [
+                ["ambiguous_window", ["a", "b", "c"]],
+                ["window_not_found", []],
+                ["window_listing_truncated", ["a"]]
+            ]
+        ]),
+        "{result}"
+    );
+}

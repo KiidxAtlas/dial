@@ -872,6 +872,9 @@ pub(crate) enum Command {
         /// Configure provider credentials over stdio without creating a chat.
         #[arg(long, conflicts_with = "session_id")]
         provider_admin: bool,
+        /// Generate text over stdio without a session, tools or project settings.
+        #[arg(long, conflicts_with_all = ["session_id", "provider_admin", "dir"])]
+        text_generation: bool,
         /// Start on one exact saved session.
         #[arg(long, value_name = "ID")]
         session_id: Option<String>,
@@ -1290,6 +1293,12 @@ pub(crate) enum ScheduleCommand {
         /// Run when files matching this glob change (repeatable), e.g. 'src/**/*.rs'.
         #[arg(long)]
         watch: Vec<String>,
+        /// Run at this local time of day (repeatable or comma-separated): 08:00, 8am, 18:30.
+        #[arg(long, value_delimiter = ',')]
+        at: Vec<String>,
+        /// Limit --at to these days: weekdays, weekends, mon-fri or mon,wed,fri (default every day).
+        #[arg(long)]
+        days: Vec<String>,
         /// Tools approved for unattended runs (comma-separated), e.g. read,edit.
         #[arg(long, value_delimiter = ',')]
         allow: Vec<String>,

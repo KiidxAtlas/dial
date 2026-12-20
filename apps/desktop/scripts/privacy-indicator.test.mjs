@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { browserName, preview } from './transcript-preview.mjs';
+
+const privacy = page => page.getByRole('button', { name: 'Capture privacy' });
+const panel = page => page.getByRole('region', { name: 'Capture privacy' });
+
+test(`${browserName}: narrow privacy controls stay reachable while voice changes chats`, async t => {
+  const page = await preview(t, { viewport: { width: 360, height: 540 } });
+  const trigger = privacy(page);
+  await page.evaluate(() => {
+    const { snap, patch } = window.__preview;
+    patch({ voice: { ...snap.voice, listening: true, wakeWord: 'Dial', wakeActive: true } });
+  });
+  await trigger.press('Enter');
+  await panel(page).getByText('Awake · local').waitFor();
+  const pause = panel(page).getByRole('button', { name: 'Pause all capture' });
+  await page.screenshot({ path: `.tmp/ui-audit/${browserName}/privacy.png`, animations: 'disabled' });
+  for (const target of [trigger, panel(page), pause]) {
+    const box = await target.boundingBox();
+    assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 360 && box.y + box.height <= 540, `${target}: ${JSON.stringify(box)}`);
+  }
+  await pause.click({ trial: true });
+  const initial = await page.evaluate(() => {
+    const { snap: { sessionId, voice }, patch } = window.__preview;
+    patch({ sessionId: 'another-chat', voice: { ...voice, listening: false, wakeActive: false } });
+    return { sessionId, voice };
+  });
+  await panel(page).getByText('Not listening').waitFor();
+  await panel(page).getByText('Not armed').waitFor();
+  await page.evaluate(state => window.__preview.patch(state), initial);
+  await panel(page).getByText('Awake · local').waitFor();
+  await pause.press('Escape');
+  await panel(page).waitFor({ state: 'detached' });
+  assert.ok(await trigger.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => {
+    const { snap, patch } = window.__preview;
+    patch({ voice: { ...snap.voice, listening: false, wakeActive: false } });
+  });
+  await trigger.press('Enter');
+  await panel(page).getByText('Not listening').waitFor();
+  await panel(page).getByText('Not armed').waitFor();
+});
+
+test(`${browserName}: a delayed initial status cannot undo a confirmed pause`, async t => {
+  const page = await preview(t);
+  await page.evaluate(() => {
+    const bridge = window.__dialDevInternals;
+    const invoke = bridge.invoke.bind(bridge);
+    bridge.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'capture_paused') await new Promise(resolve => { window.releaseStatus = resolve; });
+      return result;
+    };
+  });
+  await privacy(page).click();
+  await page.waitForFunction(() => !!window.releaseStatus);
+  await panel(page).getByRole('button', { name: 'Pause all capture' }).click();
+  const resume = panel(page).getByRole('button', { name: 'Resume capture' });
+  await resume.waitFor();
+  await panel(page).getByText('Paused', { exact: true }).first().waitFor();
+  await page.evaluate(async () => {
+    window.releaseStatus();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  assert.ok(await resume.isVisible());
+});
+
+test(`${browserName}: a late resume acknowledgement cannot undo a newer pause event`, async t => {
+  const page = await preview(t, { viewport: { width: 360, height: 480 } });
+  await privacy(page).click();
+  await panel(page).getByRole('button', { name: 'Pause all capture' }).click();
+  const resume = panel(page).getByRole('button', { name: 'Resume capture' });
+  await resume.waitFor();
+  await page.evaluate(async () => {
+    const { capturePaused } = await import('/src/bridge.ts');
+    const bridge = window.__dialDevInternals, invoke = bridge.invoke.bind(bridge);
+    bridge.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'set_capture_paused') {
+        capturePaused.value = false;
+        await invoke(cmd, { paused: true });
+        capturePaused.value = true;
+        await new Promise(resolve => { window.releaseResume = resolve; });
+      }
+      return result;
+    };
+  });
+  await resume.press('Enter');
+  await page.waitForFunction(() => !!window.releaseResume);
+  await page.evaluate(() => window.releaseResume());
+  await panel(page).getByText('Updating…').waitFor({ state: 'hidden' });
+  assert.ok(await resume.isVisible());
+});

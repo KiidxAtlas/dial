@@ -3,7 +3,9 @@
 // names for it, and the answer shows in the command panel. Commands only the terminal serves run
 // for real in the Terminal panel (`dial '/cmd args'` opens the terminal UI and runs it there).
 
-import { ref } from "vue";
+import { markRaw, ref } from "vue";
+import { sameSessionWorker } from "./draftInput";
+import { branchStart, type BranchTree, type BranchView } from "./sessionBranches";
 import { ask } from "./confirmation";
 import { checkpointPreview } from "./diff";
 import { engine, folders, openExternal, sessionToolsApi, setupApi, showToast, snapshot, type TerminalTask } from "./bridge";
@@ -33,6 +35,7 @@ export interface CommandResult {
   error?: string;
   text?: string;
   rows?: ResultRow[];
+  branches?: BranchView;
   /** The raw reply, for "Show raw". */
   data?: unknown;
 }
@@ -448,40 +451,18 @@ export function gitLogView() {
   });
 }
 
-const TREE_KIND: Record<string, string> = { user: "You", assistant: "Answer", summary: "Summary", other: "Entry" };
-
-/** The session's branches (`/tree`): every prompt and labeled entry, forks indented. */
-export function sessionTreeView() {
-  ui.settingsOpen = false;
-  return call("Session branches", "session_tree", {}, (r) => {
-    const nodes: any[] = r.nodes ?? [];
-    if (!nodes.length) return { text: "Nothing to navigate yet: send a message first." };
-    return {
-      text: "Continue from any earlier prompt or labeled point. Nothing is deleted: the path you leave stays here as a branch.",
-      rows: nodes.map((n) => ({
-        title: `${"   ".repeat(Math.min(n.depth ?? 0, 8))}${n.depth ? "↳ " : ""}${TREE_KIND[n.kind] ?? "Entry"}: ${n.text || "…"}`,
-        detail: [n.label ? `“${n.label}”` : "", n.current ? "you are here" : n.on_active_branch ? "on this path" : "other branch", n.children > 1 ? `${n.children} branches` : "", n.ts ? new Date(n.ts).toLocaleString() : ""].filter(Boolean).join(" · "),
-        actions: n.current ? [] : [{ label: n.kind === "user" ? "Edit from here" : "Continue here", run: () => void navigateTree(n.id) }],
-      })),
-    };
-  });
-}
-
-async function navigateTree(entryId: string) {
+/** Only format the visible page. The complete, immutable tree remains searchable. */
+export function sessionTreeView(prompt?: string) {
   const snap = snapshot.value;
-  if (!snap?.workspace) return;
-  try {
-    const reply = await engineCall<{ moved: boolean; prefill?: string | null }>("tree_navigate", { entry_id: entryId });
-    commandResult.value = null;
-    if (!reply.moved) return showToast("Already there; the conversation is unchanged");
-    await sessionToolsApi.reload(snap.workspace.root, snap.sessionId ?? null);
-    if (reply.prefill) {
-      addToPrompt(reply.prefill);
-      showToast("Moved here. The message is in the message box to edit and send again.");
-    } else showToast("Moved here. The previous path is kept as a branch.");
-  } catch (error) {
-    showToast(`Could not move there: ${readable(error)}`);
-  }
+  if (!snap?.workspace || !snap.sessionId) return showToast("Open a saved chat first");
+  const scope = { sessionId: snap.sessionId, engineId: snap.engineId };
+  const owner = { workspace: snap.workspace, ...scope };
+  ui.settingsOpen = false;
+  return sheet("Session branches", () => engineCall<BranchTree>("session_tree", {}, owner.workspace.root, scope), reply => {
+    if (!sameSessionWorker(snapshot.value, owner) || reply.session_id !== owner.sessionId) return null;
+    if (!reply.nodes?.length) return { text: "Nothing to navigate yet: send a message first." };
+    return { branches: { owner, nodes: markRaw(reply.nodes), start: branchStart(reply.nodes, prompt) } };
+  });
 }
 
 /** Share this session as an encrypted link (or a secret gist), after saying what leaves the machine. */

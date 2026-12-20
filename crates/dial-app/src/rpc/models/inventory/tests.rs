@@ -111,6 +111,45 @@ fn inventory_projects_declarations_without_hiding_unknowns_or_changing_legacy() 
     assert!(list(&layout, &config, &scan, None).is_empty());
 }
 
+#[test]
+fn cached_routes_can_be_assigned_without_probing_after_restart() {
+    let (_dir, layout, config, scan) = fixture();
+    let rows = [
+        ("helper", catalog::ModelKind::Chat),
+        ("vectors", catalog::ModelKind::Embedding),
+    ]
+    .map(|(id, kind)| {
+        entry(
+            &config,
+            id,
+            catalog::ModelMetadata {
+                kind,
+                ..Default::default()
+            },
+        )
+    });
+    super::super::tests::save_entries(&layout.user_dir, "acme", &rows);
+    let all = list(&layout, &config, &scan, None);
+    for (purpose, role, key, model) in [
+        (Role::Chat, "small", "chat", "helper"),
+        (Role::Decision, "decision", "decision", "helper"),
+        (Role::Embedding, "embedding", "embedding", "vectors"),
+    ] {
+        let item = row(&all, model);
+        assert_eq!(item["role_readiness"][key]["state"], "unverified", "{role}");
+        assert_eq!(item["role_selectable"][key], true, "{role}");
+        assert_eq!(
+            row(&list(&layout, &config, &scan, Some(purpose)), model)["enabled"],
+            true,
+            "{role}"
+        );
+        let params = json!({"role":role, "model_id":model, "provider":"acme", "inventory":true});
+        let saved = set_role_model_for_scan(&layout, &config, &params, None, Some(&scan)).unwrap();
+        assert_eq!(saved["saved"], true, "{role}");
+    }
+    assert!(!cache_path(&layout).exists());
+}
+
 thread_local! { static CALLS: Cell<usize> = const { Cell::new(0) }; }
 
 fn probe_ready(ctx: &VerifyContext<'_>) -> Readiness {
@@ -145,6 +184,39 @@ fn verify(
 }
 
 #[test]
+fn desktop_default_respects_route_consent_and_recent_chat_checks() {
+    let (_dir, layout, mut config, scan) = fixture();
+    config.model.clear();
+    let favorite = entry(&config, "first", Default::default());
+    let other = entry(&config, "opaque", Default::default());
+    config.model_favorites.push(favorite.selection.clone());
+    scan.publish(scan.begin(), vec![favorite, other.clone()])
+        .unwrap();
+    let pick = |config: &Config| chat_default(&layout, config, Some(&scan)).map(|cfg| cfg.model);
+    assert_eq!(pick(&config).as_deref(), Some("first"));
+    let fresh = || Ok((layout.clone(), config.clone()));
+    verify(&layout, &config, &scan, probe_ready, fresh).unwrap();
+    assert_eq!(pick(&config).as_deref(), Some("opaque"));
+
+    let mut empty = config.clone();
+    empty.provider = None;
+    assert!(pick(&empty).is_none());
+    empty.model = "opaque".into();
+    assert!(pick(&empty).is_none());
+    empty.model.clear();
+    empty.provider = Some("mlx".into());
+    assert!(pick(&empty).is_none());
+    let mut moved = config.clone();
+    moved.providers.get_mut("acme").unwrap().base_url = "http://127.0.0.1:8080/v1".into();
+    assert!(pick(&moved).is_none());
+
+    verify(&layout, &config, &scan, probe_failed, fresh).unwrap();
+    assert_eq!(pick(&config).as_deref(), Some("first"));
+    scan.publish(scan.begin(), vec![other]).unwrap();
+    assert!(pick(&config).is_none());
+}
+
+#[test]
 fn verify_is_explicit_rechecks_resolution_and_deduplicates_in_flight() {
     let (_dir, layout, config, scan) = fixture();
     let fresh = || Ok((layout.clone(), config.clone()));
@@ -162,9 +234,9 @@ fn verify_is_explicit_rechecks_resolution_and_deduplicates_in_flight() {
     CALLS.set(0);
     assert_eq!(
         row(&list(&layout, &config, &scan, Some(Role::Chat)), "opaque")["enabled"],
-        false
+        true
     );
-    assert!(require().is_err());
+    assert_eq!(require().unwrap().model, "opaque");
     assert_eq!(CALLS.get(), 0);
     let stale = verify(&layout, &config, &scan, probe_ready, || {
         let mut changed = config.clone();
@@ -173,7 +245,11 @@ fn verify_is_explicit_rechecks_resolution_and_deduplicates_in_flight() {
     })
     .unwrap_err();
     assert!(stale.to_string().contains("changed during verification"));
-    assert!(require().is_err());
+    assert_eq!(require().unwrap().model, "opaque");
+    assert_eq!(
+        row(&list(&layout, &config, &scan, None), "opaque")["role_readiness"]["chat"]["state"],
+        "unverified"
+    );
     let result = verify(&layout, &config, &scan, probe_ready, || {
         let duplicate = verify(&layout, &config, &scan, probe_ready, fresh).unwrap_err();
         assert!(duplicate.to_string().contains("already being verified"));
@@ -432,4 +508,82 @@ fn companion_assignment_saves_the_exact_route_without_readiness() {
         .try_into()
         .unwrap();
     assert_eq!(saved, expected);
+}
+
+#[test]
+fn image_profile_can_be_saved_without_probing_but_only_on_its_configured_route() {
+    use crate::config::settings_store::{self, Change, Scope};
+    let (_dir, layout, _, scan) = fixture();
+    let overlay = toml::toml! {
+        provider = "acme"
+        model = "opaque"
+        [providers.acme]
+        base_url = "http://127.0.0.1:12345/v1"
+        [model_profiles.generator]
+        provider = "acme"
+        model = "paint"
+        capabilities = { image_generation = "images" }
+    };
+    let config = settings_store::load_config(&layout, &overlay).unwrap();
+    let mut paint = entry(
+        &config,
+        "paint",
+        catalog::ModelMetadata {
+            kind: catalog::ModelKind::Chat,
+            ..Default::default()
+        },
+    );
+    scan.publish(scan.begin(), vec![paint.clone()]).unwrap();
+    let images = inventory_list(
+        &layout,
+        &config,
+        &config.selection(),
+        None,
+        Some(Role::Image),
+        &scan,
+        true,
+    );
+    let image = row(&images, "paint");
+    assert_eq!(image["image_api"], "images");
+    assert_eq!(image["role_readiness"]["image"]["state"], "unverified");
+    assert_eq!(image["enabled"], true);
+    assert_eq!(
+        row(&list(&layout, &config, &scan, None), "paint")["image_selectable"],
+        true
+    );
+    assert_eq!(row(&images, "opaque")["enabled"], false);
+    let apply = |config, model, route: &Value| {
+        set_role_model_for_scan(
+            &layout,
+            config,
+            &json!({"role":"image", "provider":"acme", "model_id":model, "route_id":route, "inventory":true}),
+            None,
+            Some(&scan),
+        )
+    };
+    assert!(apply(&config, "opaque", &row(&images, "opaque")["route_id"]).is_err());
+    let id = &image["route_id"];
+    assert!(apply(&config, "paint", &json!("stale")).is_err());
+    let mut overridden = config.clone();
+    overridden.image.model = "other".into();
+    assert!(apply(&overridden, "paint", id).is_err());
+    settings_store::save_config(
+        &layout,
+        Scope::Project,
+        &[Change::Set {
+            path: "model_roles.image".into(),
+            value: toml::Value::try_from(ModelSelection::new("acme", "old")).unwrap(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(apply(&config, "paint", id).unwrap()["scope"], "project");
+    let reloaded = settings_store::load_config(&layout, &overlay).unwrap();
+    let saved = reloaded.role_selection("image").unwrap();
+    assert_eq!(preference(&reloaded, saved), id.as_str().unwrap());
+    let settings = crate::rpc::images::settings(&reloaded);
+    assert_eq!(settings["role"]["model"], "paint");
+    assert_eq!(settings["model"], "paint");
+    paint.metadata.image_generation = Some(ImageGenerationApi::Disabled);
+    scan.publish(scan.begin(), vec![paint]).unwrap();
+    assert!(apply(&config, "paint", id).is_err());
 }

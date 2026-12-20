@@ -35,10 +35,12 @@ pub(in crate::agent) enum Priority {
     Review,
     /// The current-todo reminder after the newest tool result.
     Todo,
+    /// Optional batching tips must not displace task or completion guidance.
+    Pacing,
 }
 
 impl Priority {
-    pub(in crate::agent) const ALL: [Self; 7] = [
+    pub(in crate::agent) const ALL: [Self; 8] = [
         Self::Safety,
         Self::Blocker,
         Self::Failure,
@@ -46,6 +48,7 @@ impl Priority {
         Self::Loop,
         Self::Review,
         Self::Todo,
+        Self::Pacing,
     ];
 
     fn as_str(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Priority {
             Self::Repetition => "repetition",
             Self::Loop => "loop",
             Self::Review => "review",
+            Self::Pacing => "pacing",
             Self::Todo => "todo",
         }
     }
@@ -215,6 +219,8 @@ pub(in crate::agent) fn is_content_free(text: &str) -> bool {
 #[derive(Debug, Default)]
 pub(in crate::agent) struct Emissions {
     requests: u64,
+    /// Advisory selected before coalescing with untagged protocol notes.
+    pub(super) selected_priority: Option<&'static str>,
     delivered: std::collections::VecDeque<(u64, String)>,
     /// The newest remembered note belongs to a request not yet confirmed as delivered.
     unconfirmed: bool,
@@ -278,9 +284,12 @@ pub(in crate::agent) fn curate(messages: &mut Vec<Value>, emissions: &mut Emissi
     dropped.reverse();
     dropped.extend(cap(messages));
     emissions.unconfirmed = false;
-    if let Some(kept) = messages[tail.min(messages.len())..]
+    let selected = messages[tail.min(messages.len())..]
         .iter()
-        .find(|message| Priority::of(message).is_some_and(|priority| !Emissions::exempt(priority)))
+        .find_map(|message| Priority::of(message).map(|priority| (priority, message)));
+    emissions.selected_priority = selected.map(|(priority, _)| priority.as_str());
+    if let Some((priority, kept)) = selected
+        && !Emissions::exempt(priority)
     {
         let key = normalize(kept["content"].as_str().unwrap_or_default());
         let requests = emissions.requests;

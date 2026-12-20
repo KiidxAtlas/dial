@@ -153,6 +153,8 @@ pub trait Ui {
     fn reasoning_delta(&mut self, _text: &str) {}
     /// Observational progress only: incomplete arguments are never dispatched as tool calls.
     fn tool_arguments_delta(&mut self, _index: u64, _id: &str, _name: &str, _delta: &str) {}
+    /// Replace a provisional, non-executable diff; empty text retires it.
+    fn edit_preview(&mut self, _index: u64, _id: &str, _text: &str) {}
     fn cached_usage(&mut self, _read: Option<u64>, _write: Option<u64>) {}
     fn extension_panel(&mut self, title: &str, markdown: &str) {
         self.notice(&format!("{title}\n{markdown}"));

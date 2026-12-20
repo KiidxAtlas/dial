@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { joinPath, projectFileLink, relativeTo, separatorOf } from './paths.ts';
+import { isProjectRelativePath, joinPath, projectFileLink, relativeTo, separatorOf } from './paths.ts';
+
+test('only normalized portable selections can be restored or linked from command output', () => {
+  for (const path of ['.env.example', 'src/a file.ts', 'a'.repeat(4096)]) assert.ok(isProjectRelativePath(path), path);
+  for (const path of ['', '.', '../dir', 'dir/..', 'a/./b', 'a//b', '/tmp/file', 'a/', 'C:/file', 'a\\b', 'file:stream', 'a\nb', 'a'.repeat(4097)]) {
+    assert.equal(isProjectRelativePath(path), false, path);
+  }
+});
 
 const cases = [
   // root, relative, absolute

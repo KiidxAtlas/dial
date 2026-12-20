@@ -198,10 +198,17 @@ SUITES ?= local,efficiency,headline
 HARBOR ?= 0
 REPS ?=
 DRY_RUN ?= 0
+REQUIRE_BASELINE ?= 0
+BENCH_BUDGET ?= default
 bench-suite:
 	DIAL_BIN="$(DIAL_BIN)" BENCH_PROFILE="$(BENCH_PROFILE)" MODEL="$(MODEL)" SUITES="$(SUITES)" \
 	HARBOR="$(HARBOR)" REPS="$(REPS)" BASELINE="$(BASELINE)" HEADLINE_PROFILES="$(HEADLINE_PROFILES)" \
+	REQUIRE_BASELINE="$(REQUIRE_BASELINE)" BENCH_BUDGET="$(BENCH_BUDGET)" \
 	$(PYTHON) examples/benchmarks/bench_suite.py $(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+# Select required benchmark tiers from changed files (git diff HEAD by default).
+bench-select:
+	$(PYTHON) examples/benchmarks/regression_gate.py select
 
 # Local LM Studio model vs Anthropic Sonnet on one shared profile (same suites, REPS, deadline and
 # context budget): see docs/benchmarks.md#local-vs-sonnet. MODEL picks the loaded LM Studio model

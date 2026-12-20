@@ -78,7 +78,7 @@ fn flow_invariants() {
 }
 
 #[test]
-fn candidate_bases_follow_omp_order() {
+fn candidate_bases_follow_key_type_and_region_priority() {
     assert_eq!(candidate_bases("sk-1"), vec![STANDARD_BASE]);
     assert_eq!(
         candidate_bases("tp-1"),

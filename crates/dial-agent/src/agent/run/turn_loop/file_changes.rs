@@ -1,10 +1,12 @@
 //! A turn's net local file changes, independent of Git and of undo's pre-image storage.
+use crate::storage::checkpoint::TurnVersion;
 use crate::tools::Workspace;
 use dial_core::workspace_copy::{
     DEPENDENCY_DIRS, ROOT_GENERATED_DIRS, SECRET_DIRS, is_secret_file,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::Serialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,12 +14,17 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_REPORTED_PATHS: usize = 2_000;
+pub(super) const MAX_REPORTED_PATHS: usize = 2_000;
+/// Uncheckpointed (notably shell) edits need a preimage. Keep only a bounded sample of
+/// the bytes already being fingerprinted, shared across scans, never written to the receipt.
+pub(super) const CACHE_BYTES: u64 = 16 * 1024 * 1024;
+const CACHE_FILE_BYTES: u64 = 512 * 1024;
+const DIFF_BUDGET: Duration = Duration::from_millis(500);
 /// How long before a scan a file must last have been modified for its fingerprint to be kept
 /// for later scans. A write after the contents were read then always moves the modification
 /// time, even on a filesystem that records it in two-second steps.
@@ -26,6 +33,8 @@ const SETTLED: Duration = Duration::from_secs(2);
 #[derive(Serialize)]
 pub(super) struct FileChanges {
     paths: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    line_counts: Vec<Value>,
     /// None means the tracked scope was covered at both boundaries and the list was not capped.
     incomplete: Option<&'static str>,
 }
@@ -72,6 +81,7 @@ impl Stamp {
 
 struct Tracked {
     fingerprint: Fingerprint,
+    content: Option<Arc<[u8]>>,
     /// Set when the contents were read from a settled file. While the file's metadata still
     /// equals it, a later scan takes `fingerprint` instead of reading the file again.
     stamp: Option<Stamp>,
@@ -147,6 +157,9 @@ impl Snapshot {
         };
         let mut entries = 0;
         let mut bytes = MAX_BYTES;
+        // Reserve space for creations even when unchanged files already fill the cache.
+        let mut creations = if known.is_some() { CACHE_BYTES / 4 } else { 0 };
+        let mut cache = CACHE_BYTES - creations;
         for root in &snapshot.roots {
             // Do not scan an overlapping attached root twice or bypass the parent's exclusions.
             if snapshot
@@ -207,7 +220,12 @@ impl Snapshot {
                     continue;
                 }
                 let earlier = known.and_then(|known| known.files.get(entry.path()));
-                match track(entry.path(), earlier, scan_started, &mut bytes) {
+                let budget = if earlier.is_none() && known.is_some() {
+                    &mut creations
+                } else {
+                    &mut cache
+                };
+                match track(entry.path(), earlier, scan_started, &mut bytes, budget) {
                     Ok(value) => {
                         snapshot.files.insert(entry.into_path(), value);
                     }
@@ -223,6 +241,7 @@ impl Snapshot {
         next: &Self,
         root: &Path,
         checkpoint_paths: &[String],
+        versions: &[TurnVersion],
     ) -> FileChanges {
         let complete = self.complete && next.complete && self.roots == next.roots;
         let mut paths = BTreeSet::new();
@@ -247,11 +266,76 @@ impl Snapshot {
         if paths.len() > MAX_REPORTED_PATHS {
             incomplete = Some("The recorded file list reached its reporting limit.");
         }
+        let paths: Vec<_> = paths.into_iter().take(MAX_REPORTED_PATHS).collect();
+        let versions: BTreeMap<_, _> = versions.iter().map(|v| (Path::new(&v.path), v)).collect();
+        let started = Instant::now();
+        let line_counts = paths
+            .iter()
+            .take_while(|_| started.elapsed() < DIFF_BUDGET)
+            .filter_map(|path| {
+                let absolute = root.join(path);
+                let before = self.files.get(&absolute);
+                let after = next.files.get(&absolute);
+                if let Some(version) = versions.get(Path::new(path)) {
+                    // The first checkpoint may follow an external write. Its current bytes may
+                    // also postdate settlement. Neither is a substitute for the scan boundary.
+                    if !matches_boundary(before, version.before.as_deref(), complete)
+                        || !matches_boundary(after, version.after.as_deref(), complete)
+                    {
+                        return Some(json!({
+                            "path":path,"overlap":"Checkpoint differs from turn boundaries"
+                        }));
+                    }
+                    return counts(
+                        path,
+                        version.before.as_deref().unwrap_or_default(),
+                        version.after.as_deref().unwrap_or_default(),
+                    );
+                }
+                if !complete && (before.is_none() || after.is_none()) {
+                    return None;
+                }
+                let old = match before {
+                    Some(file) => file.content.as_deref()?,
+                    None => &[],
+                };
+                let new = match after {
+                    Some(file) => file.content.as_deref()?,
+                    None => &[],
+                };
+                counts(path, old, new)
+            })
+            .collect();
         FileChanges {
-            paths: paths.into_iter().take(MAX_REPORTED_PATHS).collect(),
+            paths,
+            line_counts,
             incomplete,
         }
     }
+}
+
+fn matches_boundary(file: Option<&Tracked>, bytes: Option<&[u8]>, complete: bool) -> bool {
+    match (file, bytes) {
+        (Some(file), Some(bytes)) => file.fingerprint.0 == <[u8; 32]>::from(Sha256::digest(bytes)),
+        (Some(_), None) => false,
+        (None, _) => !complete || bytes.is_none(),
+    }
+}
+
+fn counts(path: &str, old: &[u8], new: &[u8]) -> Option<Value> {
+    let text = |s: &&str| !s.contains('\0');
+    let (Some(before), Some(after)) = (
+        std::str::from_utf8(old).ok().filter(text),
+        std::str::from_utf8(new).ok().filter(text),
+    ) else {
+        return Some(json!({"path":path,"binary":true}));
+    };
+    // Bound the diff's per-line allocations even for newline-dense generated files.
+    if before.lines().count() + after.lines().count() > 100_000 {
+        return None;
+    }
+    let (added, removed) = crate::tools::edit::line_counts(before, after);
+    Some(json!({"path":path,"added":added,"removed":removed}))
 }
 
 fn add_path(
@@ -279,10 +363,12 @@ fn track(
     earlier: Option<&Tracked>,
     scan_started: SystemTime,
     remaining: &mut u64,
+    cache: &mut u64,
 ) -> io::Result<Tracked> {
     if let Some(Tracked {
         fingerprint: (hash, _),
         stamp: Some(stamp),
+        content,
     }) = earlier
         // Asked of the file itself: a directory listing can lag behind a file still open.
         && let Ok(meta) = fs::symlink_metadata(path)
@@ -296,6 +382,13 @@ fn track(
         let mode = crate::platform::fs::mode(&meta) & 0o7777;
         return Ok(Tracked {
             fingerprint: (*hash, mode),
+            content: content
+                .as_ref()
+                .filter(|_| meta.len() <= *cache)
+                .map(|bytes| {
+                    *cache -= meta.len();
+                    bytes.clone()
+                }),
             stamp: Some(stamp.clone()),
         });
     }
@@ -312,10 +405,22 @@ fn track(
         return Err(over_budget());
     }
     let mut hash = Sha256::new();
-    let read = io::copy(
-        &mut (&file).take(before.len().saturating_add(1)),
-        &mut dial_core::runtime::fingerprint::Sha256Writer(&mut hash),
-    );
+    let mut reader = (&file).take(before.len().saturating_add(1));
+    let mut content = None;
+    let read = if before.len() <= CACHE_FILE_BYTES.min(*cache) {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|n| {
+            hash.update(&bytes);
+            *cache = cache.saturating_sub(n as u64);
+            content = Some(Arc::from(bytes));
+            n as u64
+        })
+    } else {
+        io::copy(
+            &mut reader,
+            &mut dial_core::runtime::fingerprint::Sha256Writer(&mut hash),
+        )
+    };
     // Charge failed/unstable reads too, not only successful fingerprints.
     *remaining = remaining.saturating_sub(read.as_ref().copied().unwrap_or(before.len()));
     let after = file.metadata()?;
@@ -328,6 +433,7 @@ fn track(
     let mode = crate::platform::fs::mode(&after) & 0o7777;
     Ok(Tracked {
         fingerprint: (hash.finalize().into(), mode),
+        content,
         stamp: Stamp::of(&after)
             .ok()
             .filter(|stamp| stamp.settled(scan_started)),

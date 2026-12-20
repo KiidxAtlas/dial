@@ -161,6 +161,60 @@ class SummaryMergeTests(unittest.TestCase):
         self.assertIs(local["baseline_comparison"]["configurations"][0]["correctness_nonregressing"], True)
         self.assertTrue(summary["outcome"]["ok"])
 
+    def test_harbor_paired_comparison_catches_task_swaps_and_efficiency_regressions(self):
+        def make_harbor_config(trials):
+            with tempfile.TemporaryDirectory() as directory:
+                job = Path(directory)
+                for name, reward, in_tok, out_tok, sec, reqs, calls, cost in trials:
+                    (job / name).mkdir()
+                    (job / name / "result.json").write_text(json.dumps({
+                        "task_name": name.split("__")[0],
+                        "verifier_result": {"rewards": {"reward": reward}},
+                        "agent_result": {"n_input_tokens": in_tok, "n_output_tokens": out_tok, "cost_usd": cost,
+                                         "metadata": {"elapsed_sec": sec, "exit_code": 0, "usage_complete": True,
+                                                      "requests": reqs, "tool_calls": calls, "tool_errors": 0}}}))
+                return bench_suite.summarize_harbor_job(job)
+
+        base_cfg = make_harbor_config([
+            ("task-a__1", 1, 1000, 100, 10.0, 5, 4, 0.10),
+            ("task-b__1", 0, 1000, 100, 10.0, 5, 4, 0.10),
+        ])
+        baseline = {"kind": "suite", "path": "base/summary.json",
+                    "summary": {"suites": [{"name": "harbor", "configurations": base_cfg}]}, "root": Path(".")}
+
+        # Swap: task-a fails, task-b passes -> aggregate is still 1/2, MUST be caught as regression!
+        swap_cfg = make_harbor_config([
+            ("task-a__1", 0, 1000, 100, 10.0, 5, 4, 0.10),
+            ("task-b__1", 1, 1000, 100, 10.0, 5, 4, 0.10),
+        ])
+        swap_comp = bench_suite.compare_harbor(baseline, swap_cfg)
+        self.assertEqual(swap_comp["verdict"], "regression")
+        self.assertFalse(swap_comp["correctness_nonregressing"])
+        self.assertEqual(swap_comp["regressed_cases"], ["task-a"])
+        self.assertEqual(swap_comp["gained_cases"], ["task-b"])
+
+        # Same pass outcomes, +30% tokens & time -> efficiency regression
+        bloat_cfg = make_harbor_config([
+            ("task-a__1", 1, 1300, 130, 13.0, 6, 5, 0.13),
+            ("task-b__1", 0, 1300, 130, 13.0, 6, 5, 0.13),
+        ])
+        bloat_comp = bench_suite.compare_harbor(baseline, bloat_cfg)
+        self.assertTrue(bloat_comp["correctness_nonregressing"])
+        self.assertEqual(bloat_comp["verdict"], "regression")
+        violated = {v["metric"] for v in bloat_comp["budget_violations"]}
+        self.assertIn("tokens", violated)
+        self.assertIn("elapsed_ms", violated)
+
+    def test_require_baseline_rejects_missing_or_inconclusive_comparisons(self):
+        summary = bench_suite.merge_summary(
+            {"require_baseline": True, "baseline": None},
+            [{"name": "local", "status": "completed", "configurations": [], "baseline_comparison": None}],
+        )
+        self.assertTrue(summary["outcome"]["missing_baseline"])
+        self.assertEqual(summary["outcome"]["inconclusive_suites"], ["local"])
+        self.assertFalse(summary["outcome"]["ok"])
+        md = bench_suite.render_markdown(summary)
+        self.assertIn("missing required baseline", md)
 
 
 if __name__ == "__main__":

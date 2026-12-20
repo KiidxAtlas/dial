@@ -115,9 +115,9 @@ fn normalize_edit_shape(shape: &mut Value) {
         .expect("native edit fields");
     // The field constraints are unchanged; the grouped description carries shared advice.
     fields["verify"]["description"] =
-        json!("Checks run after the write in this call: test files or file::test names.");
+        json!("Run tests after this edit. Pass test files or file::test names.");
     fields["acceptance"]["description"] = json!(
-        "Shell check run after the write in this call; exits non-zero on failure. Approved like a shell command."
+        "Run a shell check after this edit. Exit nonzero on failure. Shell approval rules apply."
     );
     fields["allow_syntax_errors"]
         .as_object_mut()
@@ -195,11 +195,11 @@ pub(super) fn recorded_match(route: &Route, arguments: &Value) -> bool {
 pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.owner, route.action) {
         ("plan", "todo", "create") => Some(
-            r#"Plan long work once ({"action":"create","tasks":[{"content":"..."}]}). depends_on: 1-based prerequisites within tasks; [] independent, omit for sequential. Keeps completed and linked steps. Empty resets only if requested."#,
+            r#"Plan multi-step work once: {"action":"create","tasks":[{"content":"..."}]}. For depends_on use 1-based task numbers, [] for independent steps, or omit for sequential steps. Keeps completed and linked steps. Reset with tasks:[] only on request."#,
         ),
-        ("plan", "todo", "view") => Some("Inspect the current plan. Do not pass op."),
+        ("plan", "todo", "view") => Some("Read the current plan. Omit op."),
         ("plan", "todo", "update") => Some(
-            "Pass op. done closes active and starts next ready. Append uses global depends_on numbers. Before acting on late dependencies: record_finding with completed index (1-based), finding, evidence, tasks:[{content: next action}]. Pair updates with work. Final replies never close steps. state_* retains deliverables.",
+            "Update steps alongside work. op=done closes the active step and starts the next ready one. A reply never closes steps. append uses global step numbers. Before acting on a new dependency, use op=record_finding with the completed step's index (1-based), finding, evidence and tasks:[{content: next action}]. Use state_* for deliverables.",
         ),
         ("plan", "context_notes", "notes_read") => Some("Read the persistent context notebook."),
         ("plan", "context_notes", "notes_write") => {
@@ -234,7 +234,7 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
             if let Some(props) = parameters["properties"].as_object_mut() {
                 props.retain(|key, _| matches!(key.as_str(), "tasks" | "expected_revision" | "op"));
                 if let Some(op) = props.get_mut("op") {
-                    *op = json!({"type": "string", "enum": ["set"], "description": "Optional redundant op selector (always 'set' for plan.create)."});
+                    *op = json!({"type": "string", "enum": ["set"], "description": "Omit for plan.create."});
                 }
             }
             parameters["required"] = json!(["tasks"]);

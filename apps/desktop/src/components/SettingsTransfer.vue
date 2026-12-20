@@ -3,9 +3,10 @@
 // credentials) to a file, and import one after showing what changes (`settingsTransfer`).
 import { computed, ref } from "vue";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { settings, settingsFiles } from "../bridge";
 import { applySettingsChange, engineCall, readable, settingsApplyNote } from "../engineTools";
-import { buildExport, importPlan, parseImport, preview, type ImportItem } from "../settingsTransfer";
+import { buildExport, captureRestorePoint, importPlan, parseImport, preview, restorePlan, type ImportItem, type RestorePoint } from "../settingsTransfer";
 import type { OpenSnapshot, Setting, SettingScope } from "../types";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
@@ -96,10 +97,71 @@ async function applyImport() {
   if (failed.length) error.value = `Saves not confirmed:\n${failed.join("\n")}`;
   else pending.value = null;
 }
+
+const RESTORE_STORAGE_PREFIX = "dial.settings.restorePoint.";
+const restoreScope = ref<SettingScope>("global");
+const restoreKey = computed(() => `${RESTORE_STORAGE_PREFIX}${restoreScope.value === "project" ? props.snap.workspace.root : "global"}`);
+const restoreVersion = ref(0);
+const savedRestorePoint = computed<RestorePoint | null>(() => {
+  void restoreVersion.value;
+  try {
+    const raw = localStorage.getItem(restoreKey.value);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RestorePoint;
+    return parsed?.version === 1 && parsed.values && typeof parsed.values === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+});
+
+function markRestorePoint() {
+  if (busy.value) return;
+  error.value = notice.value = "";
+  if (!props.rows.length) { error.value = "Engine settings load with the engine; try again once Dial is connected."; return; }
+  const point = captureRestorePoint(props.rows, restoreScope.value);
+  const count = Object.keys(point.values).length;
+  try {
+    localStorage.setItem(restoreKey.value, JSON.stringify(point));
+    restoreVersion.value++;
+    notice.value = `Marked ${count} safe setting${count === 1 ? "" : "s"} as a restore point. Credentials, approvals and replay settings are excluded.`;
+  } catch (e) {
+    error.value = `Could not save restore point: ${readable(e)}`;
+  }
+}
+
+async function previewRestorePoint() {
+  const point = savedRestorePoint.value;
+  if (!point || busy.value) return;
+  error.value = notice.value = "";
+  const items = restorePlan(point, props.rows).filter((p) => p.kind === "change" || p.kind === "new");
+  if (!items.length) {
+    notice.value = "Current settings already match this restore point.";
+    return;
+  }
+  const summary = items.slice(0, 6).map((item) => `• ${item.label}: ${preview(item.current, 28)} → ${preview(item.value, 28)}`).join("\n");
+  const extra = items.length > 6 ? `\n…and ${items.length - 6} more.` : "";
+  const ok = await ask(
+    `Restore ${items.length} setting${items.length === 1 ? "" : "s"} for ${point.scope === "project" ? props.snap.workspace.name : "every project"}?\n\n${summary}${extra}\n\nCredentials, approvals and replay settings are never changed.`,
+    { title: "Restore saved settings?", kind: "warning", okLabel: `Restore ${items.length} setting${items.length === 1 ? "" : "s"}` },
+  ).catch(() => false);
+  if (!ok) return;
+  pending.value = {
+    path: `restore-point (${point.savedAt.slice(0, 10)})`,
+    settings: point.scope === "global" ? point.values : {},
+    project: point.scope === "project" ? point.values : null,
+  };
+  part.value = point.scope === "project" ? "project" : "settings";
+  target.value = point.scope;
+}
 </script>
 
 <template>
   <SGroup title="Back up and move settings" description="Export your saved Dial settings to a file, or import one on another computer or project. API keys, tokens and other hidden values are never exported or imported.">
+    <SRow label="Restore point" :description="savedRestorePoint ? `Marked ${new Date(savedRestorePoint.savedAt).toLocaleString()} (${Object.keys(savedRestorePoint.values).length} safe settings). Credentials and permissions are never included.` : 'Mark your current working settings so you can preview and restore them later. Credentials and permissions are excluded.'">
+      <SSegmented v-model="restoreScope" :options="scopeOptions" label="Restore point scope" :disabled="busy" />
+      <button class="btn btn-secondary" :disabled="busy" @click="markRestorePoint">Mark restore point</button>
+      <button v-if="savedRestorePoint" class="btn btn-secondary" :disabled="busy" @click="previewRestorePoint">Preview restore…</button>
+    </SRow>
     <SRow label="Export" description="Values saved for every project, as a JSON file.">
       <span class="also"><SSwitch v-model="withProject" label="Include this project's settings" /> Include {{ snap.workspace.name }}</span>
       <button class="btn btn-secondary" :disabled="busy" @click="exportSettings">Export…</button>

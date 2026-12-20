@@ -50,7 +50,7 @@ watch(
 onBeforeUnmount(() => stop());
 </script>
 <template>
-  <div class="backdrop" aria-hidden="true" :class="{ reading: dimmed, history: paused }" :style="{ '--dim': background.dim }">
+  <div class="backdrop" aria-hidden="true" :class="{ reading: dimmed }" :style="{ '--dim': background.dim }">
     <div class="artwork" :style="{ filter: dimmed && background.blur ? `blur(${background.blur}px)` : 'none' }">
       <slot>
         <canvas v-if="preset" ref="canvas" />
@@ -59,7 +59,6 @@ onBeforeUnmount(() => stop());
       </slot>
     </div>
     <div class="scrim" />
-    <div class="reading-mask" />
     <div class="floor" />
   </div>
 </template>
@@ -88,42 +87,28 @@ img {
 /* Keep the edges of built-in scenes vivid while quieting the area behind the prompt. */
 canvas {
   opacity: 0.78;
+}
+.backdrop:not(.reading) canvas {
   mask-image: radial-gradient(ellipse at center, rgb(0 0 0 / 44%) 14%, black 78%);
 }
-.scrim,
-.reading-mask {
+.scrim {
   position: absolute;
   inset: 0;
   background: var(--bg);
   opacity: 0;
   transition: opacity var(--dur-slow) var(--ease);
 }
-/* Keep more of the original colour at the sides. On a narrow pane the
-   feather shrinks to the available gutter, never under the message text. */
 .reading .scrim {
-  opacity: calc(var(--dim) * 0.72);
-}
-.reading-mask {
-  --edge: clamp(0px, (100% - var(--content)) / 2, 160px);
-  max-width: calc(var(--content) + 320px);
-  margin: auto;
-  background: linear-gradient(to right, transparent, var(--bg) var(--edge) calc(100% - var(--edge)), transparent);
-}
-.reading .reading-mask {
-  opacity: min(0.96, var(--dim) * 1.3);
-}
-.reading.history .reading-mask {
-  opacity: min(0.98, var(--dim) * 1.5);
+  opacity: var(--dim);
 }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
-  .reading .reading-mask,
-  .reading.history .reading-mask {
+  .reading .scrim {
     opacity: 1;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .backdrop { animation: none; }
-  .scrim, .reading-mask { transition: none; }
+  .scrim { transition: none; }
 }
 /* Keeps the composer and its caption readable over bright artwork. */
 .floor {

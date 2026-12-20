@@ -6,6 +6,11 @@ If the configured backend can run PowerShell, Dial does not apply Bash-based rea
 reusable approval rules to those commands. Read-only mode refuses them; Ask and Write require
 one-time approval instead of inferring that a command is safe from its Bash syntax.
 
+If the SQLite guard blocks a writable open that risks discarding a write-ahead log (WAL),
+preserve the originals. When a byte mask is verified by frame checksums and a final commit,
+the guard describes how to reconstruct the pair in a fresh workspace directory under `$TMPDIR` in Bash. Query the
+copy read-only, not in immutable mode (which skips the WAL). Dial does not repair the source.
+
 Sessions recorded before the `bash` command schema advertised a length limit can still resume. Their recorded commands and results are kept as history, not rerun; new calls use the current schema.
 
 By default, commands run with stdin at EOF and stdout/stderr captured, without allocating an interactive terminal. Native foreground, named-session and managed shell routes report controller-owned launch context in `execution.shell_launch`, mirrored in `shell_launch` result data and a short factual note. This identifies stdin (`eof`, `pipe` or `terminal`), captured output, terminal allocation and the managed job name when known. Job observations retain the launch context; pre-start refusals and non-shell eval cells do not invent it. These facts describe Dial's launch, not redirections or terminals a descendant may create, and do not establish that the host lacks interactive capabilities. A zero exit code is process status, not proof that the requested application behavior worked; an application can print an error or skip its work and still exit zero.
@@ -127,7 +132,9 @@ The built-in shell provides the POSIX shell language (pipelines, redirections, `
 - text and streams: `cut`, `env`, `grep`, `sed`, `seq`, `sort`, `tee`, `tr`, `uniq`, `xargs`
 - processes: `kill`, `wait` and `which` on every OS, and `sleep` on Windows only (Windows has no system `sleep`; Unix keeps the system one)
 
-Bundled utilities resolve before `PATH`; installing GNU/BSD coreutils does not replace them for the options they support. When a bundled utility is given an option or argument outside its subset (for example `grep -P`, `sed -i` or `find -newer`), it runs nothing itself and the program of the same name on `PATH` runs instead with the same arguments, input and redirections; only when `PATH` has none does the command fail with a usage error (exit 2). So the same script behaves identically everywhere within the bundled subset, and beyond it depends on the host's utilities. Other commands (for example, `git`, `node` and `python`) still need to be installed and are looked up on `PATH`. Run `<command> --help` for a bundled utility's supported options. Select `shell.backend = "system"` when a script requires the host's shell and utilities.
+Bundled utilities resolve before `PATH`; installing GNU/BSD coreutils does not replace them for the options they support. When a bundled utility is given an option or argument outside its subset (for example `grep -P`, `sed -i` or `find -newer`), it runs nothing itself and the program of the same name on `PATH` runs instead with the same arguments, input and redirections; only when `PATH` has none does the command fail with a usage error (exit 2). So the same script behaves identically everywhere within the bundled subset, and beyond it depends on the host's utilities. Other commands such as `git` and `node` still need to be installed and are looked up on `PATH`. Run `<command> --help` for a bundled utility's supported options. Select `shell.backend = "system"` when a script requires the host's shell and utilities.
+
+When no visible `python3` resolves, builds with bundled CPython can append its launcher directory to the child shell's `PATH`. Persistent workers and one-shot commands use the same fallback. Existing executables take precedence, and the system `PATH` is unchanged. Launch diagnostics (`shell_backend`, `python3_source`) describe setup, not proof that a command ran Python.
 
 `xargs` and `find -exec` dispatch argument vectors through the shell engine, so they can call shell functions and bundled utilities as well as external programs. Arguments are passed as values, not reparsed as shell source. Each invocation gets a copy of the shell state; changing its directory or variables does not change the calling shell. `xargs` commands read from the null device, while `find -exec` inherits stdin. `find -print0 | xargs -0 ...` preserves spaces and newlines in filenames.
 
@@ -196,7 +203,18 @@ With `shell.minimize_output = true` (default), foreground `bash` output of a rec
 
 For every command, ANSI escape sequences are stripped and carriage-return progress redraws are reduced to their last frame. After one of the filters above, a run of five or more identical lines (a lock wait or retry message printed over and over) is folded to one copy and `[... N more identical lines folded by the output filter ...]`. Lines that differ in any character, numbers included, are never folded, and output of commands without a filter (file contents, diffs, listings) is never folded.
 
+The same filter can fold five or more byte-identical blocks of two to eight complete lines
+when the run saves enough space. Blank lines and recognized diagnostics prevent block folding.
+
 Guarantees: a line mentioning error, warning, panic, fail, traceback, exception or fatal is never dropped or collapsed by the minimizer (a frame overwritten by a carriage return that carries one is kept on its own line), with one exception: a test run (`cargo test`/`nextest`, `pytest`, `jest`/`vitest`, `go test`) whose only such lines are passing runner summaries is replaced by one line, for example `test result: ok. 412 passed; 0 failed; 3 ignored (9 suites; passing run summarized by the output filter)`. Any warning, failure, panic or error keeps the line-by-line filter. The exit status and the `[exit code: N]` line are untouched; the result is used only if it saves at least 256 bytes and a tenth of the output. The text gains a line `[output filtered (cargo): 41230 -> 3810 bytes; ...]` and the `[complete output: artifact://...]` link still holds the raw output, readable with `read`. The foreground shell's inline preview keeps 4 KiB from the beginning and 4 KiB from the end, plus bounded middle diagnostics and explicit omission counts. Complete artifact spooling is independent of this preview bound. Longer output is filtered from the complete copy in its artifact (up to 4 MiB) when nothing was elided, and the filtered text is used only if it fits the inline view; otherwise the head-and-tail view, with its middle diagnostics, is shown. Without an artifact store (so the raw output could not be recovered), or after a capture or artifact error, nothing is filtered. Background (`bg`) output is minimized only when a finished job's complete output is read at once. A failed recognised command starts with a `[failure digest: …]` block: for test runs, each failing test (up to 10) with up to 8 lines of its panic or assertion detail, otherwise the first error lines with their locations. The digest is omitted only when every one of its lines is already visible near the top of the shown output.
+
+If a diagnostic crosses the eight-line cutoff or follows noisy setup output, the digest
+can keep its heading and up to three following detail lines, with a hard limit of twelve
+detail lines per test. Rust panic headers work with or without a numeric thread ID.
+Vitest `FAIL … > …` reports also start test blocks.
+Captured Rust panics and recognized assertions take priority over earlier retry
+messages in the extra space. Uncaptured Rust panics can keep up to three following
+detail lines. At most ten failing summaries are included, with an omitted count.
 
 A compound command or pipeline (`step 2>&1; ls`, `make | tail`) reports the status of its last step, so an earlier step can fail behind `[exit code: 0]`. When such a command exits zero but its output contains a recognised failure line (the digest's error and test-failure forms, or the shell's own `command not found`/`not found` report), the result gains `[exit 0 is the last step's status; earlier output reports a failure: …]` with at most two of those lines. It is an observation, not a changed status: the exit code stays 0 and nothing is retried. A sole command's zero status is its own and never gets the note.
 
@@ -216,9 +234,10 @@ The command is read before it runs, following `-C <dir>`, `-c k=v` and other glo
 
 ## Undo for shell changes
 
-Tool edits are checkpointed before they happen; a shell command's effects are not, so by default
-`/undo` and `/undo files` leave files that `bash` changed as they are. `shell.undo_snapshot = true`
-(off by default; **Settings → Tools → Shell → Undo shell changes**) closes most of that gap:
+Tool edits are checkpointed before they happen; a shell command's effects are not. With
+`shell.undo_snapshot = true` (on by default; **Settings → Tools → Shell → Undo shell changes**)
+`/undo` and `/undo files` also restore most files that `bash` changed. Set it to `false` to skip
+the copy, in which case `/undo` leaves files that `bash` changed as they are:
 
 - Before a turn's first `bash` command that may change files, Dial copies the project's source
   files into the session's private checkpoint storage. Read-only commands (`ls`, `git status`,

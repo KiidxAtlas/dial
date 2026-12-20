@@ -30,6 +30,8 @@ fn text_pictures_and_service_writes_are_recognized() {
         "curl --json '{\"a\":1}' localhost:9000",
         "wget --post-data=a=1 http://localhost/form",
         "psql -c \"INSERT INTO users VALUES (1)\"",
+        "sqlite3 db.sqlite << 'EOF'\nINSERT INTO users VALUES (1);\nEOF",
+        "sqlite3 db.sqlite <<< 'DELETE FROM users'",
         "redis-cli SET key value",
     ] {
         assert!(writes_service_state(command), "{command}");
@@ -38,9 +40,12 @@ fn text_pictures_and_service_writes_are_recognized() {
         "curl -sfk https://localhost:8443/index.html",
         "curl -sk -o out.html https://localhost/",
         "git log --oneline; git status",
+        "git commit -m 'push'",
         "psql -c 'SELECT count(*) FROM users'",
         "echo push",
         "cd /app; set -o pipefail; sqlite3 db.sqlite < query.sql > out.txt",
+        "python3 << 'EOF'\nimport subprocess\n# update the DB header salts to match the WAL\nsubprocess.run(['sqlite3', 'db.sqlite', 'SELECT * FROM items ORDER BY id;'])\nEOF",
+        "sqlite3 db.sqlite 'SELECT * FROM items'\npython3 << 'EOF'\n# update the header\nEOF",
         "set -e; redis-cli GET key",
     ] {
         assert!(!writes_service_state(command), "{command}");

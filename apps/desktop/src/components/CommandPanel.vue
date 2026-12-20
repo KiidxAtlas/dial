@@ -5,6 +5,7 @@ import { commandResult } from "../commandRunner";
 import { copyText } from "../sessionActions";
 import Icon from "./Icon.vue";
 import Overlay from "./Overlay.vue";
+import SessionBranches from "./SessionBranches.vue";
 
 const raw = ref(false);
 watch(commandResult, () => (raw.value = false));
@@ -16,7 +17,7 @@ function close() {
 function copy() {
   const r = commandResult.value;
   if (!r) return;
-  const text = raw.value
+  const text = raw.value || r.branches
     ? JSON.stringify(r.data, null, 2)
     : [r.error, r.text, ...(r.rows ?? []).map((row) => [row.title, row.detail].filter(Boolean).join(" — "))].filter(Boolean).join("\n");
   void copyText(text, "Copied");
@@ -39,6 +40,7 @@ function copy() {
       </header>
       <p v-if="commandResult.error" class="error">{{ commandResult.error }}</p>
       <pre v-else-if="raw" class="text">{{ JSON.stringify(commandResult.data, null, 2) }}</pre>
+      <SessionBranches v-else-if="commandResult.branches" :key="commandResult.branches.owner.sessionId ?? ''" :view="commandResult.branches" @close="close" />
       <template v-else>
         <p v-if="commandResult.busy && !commandResult.text" class="faint">Working…</p>
         <pre v-if="commandResult.text" class="text">{{ commandResult.text }}</pre>

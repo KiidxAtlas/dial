@@ -86,7 +86,7 @@ fn directory_listing_is_by_name_and_does_not_expand_generated_directories() {
 fn multi_path_image_reads_report_an_attachable_receipt_per_image() {
     let (dir, ws) = workspace();
     fs::create_dir(dir.path().join("shots")).unwrap();
-    for name in ["shots/a.png", "shots/b (1).jpg", "c.png"] {
+    for name in ["shots/a.png", "shots/b (1).jpg", "c.png", "d.WEBP"] {
         fs::write(dir.path().join(name), b"not decoded here").unwrap();
     }
     fs::write(
@@ -99,6 +99,8 @@ fn multi_path_image_reads_report_an_attachable_receipt_per_image() {
         "missing.png",
         "shots/b (1).jpg",
         "shots/a.png:1-2",
+        "d.WEBP:img",
+        "missing.png:img",
         "notes.txt",
     ]});
     let out = run(&ws, "read", args.clone());
@@ -106,16 +108,38 @@ fn multi_path_image_reads_report_an_attachable_receipt_per_image() {
     // Failed and refused entries, and receipt-like file contents, attach nothing.
     assert_eq!(
         crate::llm::images::read_receipt_images(&args, &out.text),
-        ["shots/a.png", "shots/b (1).jpg"],
+        ["shots/a.png", "shots/b (1).jpg", "d.WEBP"],
         "{}",
         out.text
     );
-    let single = json!({"path": "c.png"});
-    let out = run(&ws, "read", single.clone());
-    assert_eq!(
-        crate::llm::images::read_receipt_images(&single, &out.text),
-        ["c.png"]
-    );
+    for target in ["c.png", "c.png:img"] {
+        let single = json!({"path": target});
+        let out = run(&ws, "read", single.clone());
+        assert_eq!(
+            crate::llm::images::read_receipt_images(&single, &out.text),
+            ["c.png"]
+        );
+    }
+    fs::create_dir(dir.path().join("folder.png")).unwrap();
+    for args in [
+        json!({"path": "folder.png:img"}),
+        json!({"path": "c.png:img", "offset": 1}),
+    ] {
+        let out = run(&ws, "read", args);
+        assert!(out.is_error, "{}", out.text);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn literal_raster_selector_file_wins_over_image_attachment() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("shot.png"), b"not decoded here").unwrap();
+    fs::write(dir.path().join("shot.png:img"), "literal text\n").unwrap();
+    let args = json!({"path": "shot.png:img"});
+    let out = run(&ws, "read", args.clone());
+    assert!(out.text.contains("literal text"), "{}", out.text);
+    assert!(crate::llm::images::read_receipt_images(&args, &out.text).is_empty());
 }
 
 #[test]

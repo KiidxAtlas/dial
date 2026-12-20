@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { browserName, preview as openPreview } from './transcript-preview.mjs';
+
+const preview = t => openPreview(t, { viewport: { width: 460, height: 740 } });
+
+test(`${browserName}: selecting the live reply survives streaming, completion and history rollover`, async t => {
+  const page = await preview(t);
+  await page.evaluate(() => window.__preview.patch({ turnRunning: true, entriesFrom: 0, entriesTail: [
+    ...Array.from({ length: 80 }, (_, i) => ({ kind: 'user', text: `Question ${i}`, images: 0 })),
+    { kind: 'assistant', text: 'Reading', reasoning: '', streaming: true },
+  ] }));
+  const view = page.locator('.scroller');
+  const line = view.locator('[data-entry="80"] .prose p');
+  await line.waitFor();
+  // Let the initial scroll to live settle before selecting; scrolling dismisses Quote.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await line.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  });
+  const bar = page.locator('.quote-pop');
+  await bar.waitFor();
+  assert.ok(await bar.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+  }));
+  const jump = view.getByRole('button', { name: 'Return to live' });
+  await jump.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  assert.ok(await jump.evaluate(el => el.getBoundingClientRect().top >= el.closest('.scroller').getBoundingClientRect().bottom));
+  await page.evaluate(() => window.__preview.patch({ entriesFrom: 80, entriesTail: [
+    { kind: 'assistant', text: '**Reading** now', reasoning: '', streaming: true },
+  ], plan: [{ text: 'Streaming plan update', status: 'in_progress' }] }));
+  await view.getByText('Streaming plan update', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Reading');
+  await page.evaluate(() => window.__preview.patch({ turnRunning: false, entriesFrom: 80, entriesTail: [
+    { kind: 'assistant', text: '**Reading** now', reasoning: '', streaming: false },
+    ...Array.from({ length: 100 }, (_, i) => ({ kind: 'user', text: `Later ${i}`, images: 0 })),
+  ] }));
+  await view.locator('.newer-history').waitFor({ state: 'attached' });
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Reading');
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await line.locator('strong').waitFor();
+  await view.getByRole('button', { name: 'Jump to the latest message' }).click();
+  await view.getByText('Later 99', { exact: true }).waitFor();
+});
+
+test(`${browserName}: a unique transcript jump is consumed, saves reading position and keeps the outline bounded`, async t => {
+  const page = await preview(t);
+  const find = await page.evaluate(async () => {
+    const { ui } = await import('/src/ui.ts');
+    const p = window.__preview;
+    p.patch({ entriesFrom: 0, entriesTail: Array.from({ length: 800 }, (_, i) => ({ kind: 'user', text: `Question ${i}`, images: 0 })) });
+    ui.transcriptJump = { root: p.snap.workspace.root, session_id: p.snap.sessionId, role: 'user', preview: 'Question 50' };
+    return p.snap.platform === 'macos' ? 'Meta+f' : 'Control+f';
+  });
+  await page.locator('[data-entry="50"].current-match').waitFor();
+  assert.equal(await page.evaluate(async () => (await import('/src/ui.ts')).ui.transcriptJump), null);
+  await page.waitForFunction(() => localStorage.getItem('dial.files.reading.v1'));
+  await page.keyboard.press(find);
+  const outline = page.getByLabel('Jump to a request');
+  await outline.waitFor();
+  assert.ok(await outline.locator('option').count() < 50);
+  await outline.selectOption('799');
+  await page.locator('[data-entry="799"]').waitFor();
+  await outline.selectOption('0');
+  await page.locator('[data-entry="0"]').waitFor();
+});
+
+test(`${browserName}: older summaries reveal the recorded results panel outside the history window`, async t => {
+  const page = await preview(t);
+  await page.evaluate(() => {
+    const p = window.__preview;
+    p.snap = { ...p.snap, entries: [
+      { kind: 'user', text: 'Update', images: 0 },
+      { kind: 'assistant', text: 'Updated.', reasoning: '', streaming: false },
+      ...Array.from({ length: 150 }, (_, i) => ({ kind: 'user', text: `Next ${i}`, images: 0 })),
+    ], turnFiles: { 0: { paths: ['example.ts'], incomplete: null } } };
+  });
+  const view = page.locator('.scroller');
+  await view.locator('[data-entry="151"]').waitFor();
+  await view.evaluate(el => { el.scrollTop = 0; });
+  await view.locator('[data-entry="80"]').waitFor();
+  await view.evaluate(el => { el.scrollTop = 0; });
+  await view.locator('[data-entry="40"]').waitFor();
+  await view.evaluate(el => { el.scrollTop = 0; });
+  await view.locator('.turn-summary .what').click();
+  await view.getByRole('button', { name: /Recorded results/ }).click();
+  await view.locator('.recorded[open] summary').first().waitFor();
+  assert.equal(await view.locator('[data-entry="0"]').count(), 0);
+  assert.ok(await view.locator('.recorded').evaluate(el => el.contains(document.activeElement)));
+});
+
+test(`${browserName}: wide tables expose keyboard scrolling only while clipped`, async t => {
+  const page = await openPreview(t, { viewport: { width: 360, height: 720 } });
+  const text = '### Migration results\n\n| Target | Duration | Status | Version |\n|---|---|---|---|\n| staging | 18 seconds | complete | 2.3.4 |\n\n[Source](src/missing.ts#L12) · [Blocked](javascript:void(0))';
+  await page.evaluate(text => window.__preview.patch({ turnRunning: false, entries: [
+    { kind: 'user', text: 'Summarize the release', images: 0 },
+    { kind: 'assistant', text, reasoning: '', streaming: false },
+  ] }), text);
+  const table = page.locator('.prose table');
+  await table.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  assert.ok(await table.evaluate(el => el.scrollWidth > el.clientWidth));
+  assert.equal(await table.evaluate(el => el.tabIndex), 0);
+  assert.equal(await page.locator('.prose a').count(), 1);
+  assert.equal(await page.getByRole('link', { name: 'Source' }).getAttribute('href'), 'src/missing.ts#L12');
+  await table.press('ArrowRight');
+  await page.locator('.prose table.more-start.more-end').waitFor();
+  assert.ok(await table.evaluate(el => el.scrollLeft > 0 && el === document.activeElement));
+  await table.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+  await page.locator('.prose table.more-start:not(.more-end)').waitFor();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.waitForFunction(() => document.querySelector('.prose table')?.tabIndex === -1);
+  assert.ok(await table.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+});
+
+test(`${browserName}: completing a code fence preserves horizontal position, focus and copied source`, async t => {
+  const page = await openPreview(t, { viewport: { width: 360, height: 720 } });
+  const code = 'const message = "' + 'a < b && c > d; '.repeat(8) + '";\n  log(message);';
+  const update = (source, streaming) => page.evaluate(({ source, streaming }) => window.__preview.patch({
+    turnRunning: streaming, entries: [
+      { kind: 'user', text: 'Show code', images: 0 },
+      { kind: 'assistant', text: '```ts\n' + source + (streaming ? '' : '\n```'), reasoning: '', streaming },
+    ],
+  }), { source, streaming });
+  await update(code, true);
+  const pre = page.locator('.prose pre');
+  await pre.focus();
+  assert.equal(await pre.evaluate(el => { el.scrollLeft = 170; return el.scrollLeft; }), 170);
+  await update(code, false);
+  await page.locator('.prose pre.shiki').waitFor();
+  assert.equal(await pre.evaluate(el => el.scrollLeft), 170);
+  assert.ok(await pre.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('ArrowLeft');
+  assert.ok(await pre.evaluate(el => el.scrollLeft < 170 && el.scrollLeft > 0));
+  assert.ok(await pre.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async text => { window.copiedSource = text; },
+    } });
+  });
+  await page.locator('.prose [data-copy]').press('Enter');
+  assert.equal(await page.evaluate(() => window.copiedSource), code);
+  await update('const other = "' + 'unrelated '.repeat(12) + '";', false);
+  assert.equal(await pre.evaluate(el => el.scrollLeft), 0);
+});
+
+test(`${browserName}: a failed citation opens at the requested line and Back returns to its link`, async t => {
+  const page = await openPreview(t, { viewport: { width: 360, height: 720 } });
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals;
+    const invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = (cmd, args) => cmd === 'read_file' && args.path === 'src/missing.ts'
+      ? Promise.reject('Missing example file') : invoke(cmd, args);
+    window.__preview.patch({ turnRunning: false, entries: [
+      { kind: 'user', text: 'Explain the migration', images: 0 },
+      { kind: 'assistant', text: '[Source](src/missing.ts#L12)', reasoning: '', streaming: false },
+    ] });
+  });
+  const source = page.getByRole('link', { name: 'Source' });
+  await source.press('Enter');
+  await page.getByText('Missing example file', { exact: true }).waitFor();
+  await page.getByText('line 12', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Back', exact: true }).press('Enter');
+  await page.getByText('Missing example file', { exact: true }).waitFor({ state: 'hidden' });
+  assert.ok(await source.evaluate(el => el === document.activeElement));
+});
+
+test(`${browserName}: skipped work never becomes the next step and a question pauses progress`, async t => {
+  const page = await openPreview(t, { viewport: { width: 320, height: 720 } });
+  const plan = [
+    { status: 'skipped', text: 'Dry run' },
+    { status: 'blocked', text: 'Release' },
+    { status: 'pending', text: 'Notify' },
+  ];
+  await page.evaluate(plan => window.__preview.patch({ turnRunning: true, waitingForBackground: true,
+    turnStartedAtMs: Date.now() - 25 * 3600000, plan }), plan);
+  const card = page.locator('.plan-card');
+  const wait = page.locator('.working').filter({ hasText: 'Waiting for background work' });
+  await wait.getByText('1d 1h elapsed').waitFor();
+  assert.match(await card.locator('summary').innerText(), /Notify/);
+  await card.locator('summary').press('Enter');
+  for (const status of ['skipped', 'blocked']) {
+    const label = card.getByText(`${status}:`, { exact: true });
+    await label.waitFor();
+    assert.ok((await label.boundingBox()).width > 10);
+  }
+  await page.evaluate(plan => window.__preview.patch({ plan, question: { id: 'ask', items: [
+    { id: 'when', text: 'When?', options: [], multi: false, recommended: null },
+  ] } }), [...plan.slice(0, 2), { status: 'in_progress', text: 'Notify' }]);
+  await page.locator('.card.question').waitFor();
+  assert.equal(await page.locator('.transcript-footer .spinner, .transcript-footer .working').count(), 0);
+  await page.locator('.send-group').getByRole('button', { name: /Stop/ }).click({ trial: true });
+  await page.evaluate(() => window.__preview.patch({ question: null }));
+  await wait.getByText('1d 1h elapsed').waitFor();
+  await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
+  await card.waitFor({ state: 'detached' });
+  assert.equal(await wait.count(), 0);
+});
+
+test(`${browserName}: finding coordination rows reveals full senders and distinguishes notices from messages`, async t => {
+  const page = await openPreview(t, { viewport: { width: 320, height: 720 } });
+  const sources = ['live', 'peerNotice', 'workerNotice', 'journal'];
+  const find = await page.evaluate(sources => {
+    const p = window.__preview;
+    p.patch({ entries: [
+      { kind: 'user', text: 'Report', images: 0 },
+      ...sources.flatMap((source, i) => [
+        { kind: 'received', source, sender: `coordinator-with-long-identifier-${i}`, text: `Update ${i}` },
+        { kind: 'assistant', text: `Answer ${i}`, reasoning: '', streaming: false },
+      ]),
+      ...Array.from({ length: 250 }, (_, i) => ({ kind: 'user', text: `Later ${i}`, images: 0 })),
+    ] });
+    return p.snap.platform === 'macos' ? 'Meta+f' : 'Control+f';
+  }, sources);
+  await page.keyboard.press(find);
+  const search = page.getByRole('textbox', { name: 'Find in conversation' });
+  const count = text => page.locator('.match-count').filter({ hasText: text }).waitFor();
+  await search.fill('absent');
+  await count('No matches');
+  await search.fill('Update 3');
+  await count('1 of 1');
+  await search.fill('Update');
+  await count('1 of 4');
+  for (const [i, noun] of ['message', 'notice', 'preview', 'message'].entries()) {
+    const row = page.locator('.received.open').filter({ hasText: `Update ${i}` });
+    await row.getByRole('button', { name: `Copy ${noun}` }).waitFor();
+    assert.ok(await row.locator('.sender').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    assert.equal(await row.locator('.find-current').innerText(), 'Update');
+    await search.press('Enter');
+  }
+  await search.press('Escape');
+  await page.getByRole('button', { name: 'Jump to the latest message' }).click();
+  await page.getByText('Later 249', { exact: true }).waitFor();
+  assert.equal(await page.locator('.received').count(), 0);
+});

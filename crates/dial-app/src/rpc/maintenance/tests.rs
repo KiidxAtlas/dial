@@ -115,6 +115,80 @@ fn schedules_require_consent_and_preserve_explicit_tool_access() {
 }
 
 #[test]
+fn schedule_list_links_only_run_results_in_order() {
+    let (_project, _home, layout) = layout();
+    let params = json!({"id":"brief","prompt":"brief","at":["8am"],"confirm":true});
+    schedule_add(&layout, &params).unwrap();
+    let log = Store::new(&layout).unwrap().log_path("brief");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let runs = concat!(
+        "--- 100 exit 0 after 1.000s\n",
+        "{\"type\":\"result\",\"session_id\":\"first\"}\n[stderr]\n",
+        "{\"type\":\"result\",\"session_id\":\"unrelated\"}\n",
+        "--- 110 exit 0 after 2.000s\n",
+        "{\"type\":\"result\",\"session_id\":\"second\"}\n"
+    );
+    std::fs::write(&log, runs).unwrap();
+    let list = || schedule_list(&layout, &json!({})).unwrap()["schedules"][0].clone();
+    assert_eq!(list()["session_ids"], json!(["first", "second"]));
+    assert_eq!(list()["last_session_id"], "second");
+    std::fs::write(log, format!("{runs}--- 120 exit 1 after 0.100s\nfatal\n")).unwrap();
+    assert!(list()["last_session_id"].is_null());
+}
+
+#[test]
+fn clock_schedules_save_normalized_times_and_report_their_next_run() {
+    let (_project, _home, layout) = layout();
+    for params in [
+        json!({"prompt":"brief","days":["weekdays"],"confirm":true}),
+        json!({"prompt":"brief","at":["25:00"],"confirm":true}),
+        json!({"prompt":"brief","at":["8am"],"days":["someday"],"confirm":true}),
+        json!({"prompt":"brief","at":["8am"]}),
+    ] {
+        assert_eq!(
+            code(schedule_add(&layout, &params).unwrap_err()),
+            ErrorCode::InvalidParams,
+            "{params}"
+        );
+    }
+    let params =
+        json!({"id":"brief","prompt":"brief","at":["8am"],"days":["mon-fri"],"confirm":true});
+    schedule_add(&layout, &params).unwrap();
+    let entry = &Store::new(&layout).unwrap().load().unwrap()[0];
+    assert_eq!(entry.at, ["08:00"]);
+    assert_eq!(entry.days, ["mon", "tue", "wed", "thu", "fri"]);
+    let listed = schedule_list(&layout, &json!({})).unwrap();
+    let next = listed["schedules"][0]["next_run"].as_u64().unwrap();
+    let now = crate::schedule::now();
+    assert!(next > now && next <= now + 4 * 86_400, "{next} vs {now}");
+    // Edit, pause and resume replace the saved definition in place.
+    let paused = json!({"id":"brief","prompt":"brief v2","at":["9:30"],"paused":true,"replace":true,"confirm":true});
+    assert_eq!(schedule_add(&layout, &paused).unwrap()["paused"], true);
+    let listed = schedule_list(&layout, &json!({})).unwrap();
+    assert_eq!(listed["schedules"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["schedules"][0]["entry"]["prompt"], "brief v2");
+    assert_eq!(listed["schedules"][0]["entry"]["at"], json!(["09:30"]));
+    assert_eq!(listed["schedules"][0]["entry"]["paused"], true);
+    assert!(listed["schedules"][0]["next_run"].is_null());
+    let resumed =
+        json!({"id":"brief","prompt":"brief v2","at":["9:30"],"replace":true,"confirm":true});
+    schedule_add(&layout, &resumed).unwrap();
+    let listed = schedule_list(&layout, &json!({})).unwrap();
+    assert!(listed["schedules"][0]["entry"].get("paused").is_none());
+    assert!(listed["schedules"][0]["next_run"].is_u64());
+    let missing = json!({"id":"other","prompt":"x","at":["8am"],"replace":true,"confirm":true});
+    assert_eq!(
+        code(schedule_add(&layout, &missing).unwrap_err()),
+        ErrorCode::NotFound
+    );
+    let anonymous = json!({"prompt":"x","at":["8am"],"replace":true,"confirm":true});
+    assert_eq!(
+        code(schedule_add(&layout, &anonymous).unwrap_err()),
+        ErrorCode::InvalidParams
+    );
+}
+
+#[test]
 fn scheduler_status_tracks_the_real_lease_and_releases_its_probe() {
     let (_project, _home, layout) = layout();
     assert_eq!(

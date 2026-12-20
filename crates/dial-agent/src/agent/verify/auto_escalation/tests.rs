@@ -84,14 +84,16 @@ fn triage_uses_only_round_metadata_and_cannot_defer_twice() {
         assert!(auto.triage(&s, coach).is_none());
         assert!(!auto.round(true, &s, coach));
         let triage = auto.triage(&s, coach).unwrap();
-        let hint = triage.local_hint(false, false, true, true, |question| {
+        let triaged = triage.local_hint(false, false, true, true, &[], |question, _| {
             let context: Value = serde_json::from_str(question.context).unwrap();
             assert_eq!(context["failed_rounds"], 2);
             assert_eq!(context["coach_due"], coach);
             assert!(!question.context.contains("private diagnostic"));
             Some("verification".into())
         });
-        assert!(hint.is_some());
+        let triaged = triaged.unwrap();
+        assert_eq!(triaged.choice, "verification");
+        assert!(triaged.hint.is_some());
         assert!(auto.triage(&s, coach).is_none());
         assert_eq!(auto.round(true, &s, coach), coach);
         assert!(!auto.round(true, &s, coach));
@@ -105,10 +107,41 @@ fn missing_or_unsupported_classification_preserves_eligible_consultation() {
         let s = settings(1, 1);
         let mut auto = AutoEscalation::default();
         let triage = auto.triage(&s, true).unwrap();
-        let hint = triage.local_hint(false, true, false, false, |_| choice.map(str::to_owned));
-        assert!(hint.is_none());
+        let triaged = triage.local_hint(false, true, false, false, &[], |_, _| {
+            choice.map(str::to_owned)
+        });
+        assert!(triaged.as_ref().and_then(|t| t.hint).is_none());
+        // Only listed choices await an outcome; an unlisted one is no decision.
+        assert_eq!(
+            triaged.map(|t| t.choice),
+            choice.filter(|c| *c != "bogus").map(str::to_owned)
+        );
         assert!(auto.round(true, &s, true));
     }
+}
+
+#[test]
+fn triage_facts_carry_counts_and_one_pending_outcome() {
+    let probes = triage_probes(3, false, 1, true);
+    assert_eq!(probes.len(), 1);
+    let fact: Value = serde_json::from_str(&probes[0].fact).unwrap();
+    assert_eq!(
+        fact,
+        serde_json::json!({"changed_files":3,"current_check_passed":false,"failing_checks":1,"effects_outside_checkpoints":true})
+    );
+    let s = settings(1, 1);
+    let mut auto = AutoEscalation::default();
+    let triage = auto.triage(&s, true).unwrap();
+    let triaged = triage
+        .local_hint(false, false, true, false, &probes, |question, offered| {
+            assert_eq!(offered.len(), 1);
+            assert_eq!(question.choices, &TRIAGE_CHOICES);
+            Some("verification".into())
+        })
+        .unwrap();
+    auto.await_outcome(triaged.choice);
+    assert_eq!(auto.take_pending().as_deref(), Some("verification"));
+    assert_eq!(auto.take_pending(), None);
 }
 
 #[test]

@@ -33,6 +33,17 @@ fn categories_are_disjoint_and_preserve_the_total_estimate() {
     ];
     request.tools = vec![json!({"type":"function","description":"\"雪\"\n\\"})];
     let cost = overhead_of(&request);
+    let estimates = cost.estimates;
+    assert!(estimates.estimated_history_tokens > 0);
+    assert!(estimates.estimated_request_tail_tokens > 0);
+    assert!(estimates.estimated_system_tokens > 0);
+    assert!(estimates.estimated_tool_schema_tokens > 0);
+    assert_eq!(
+        estimates.estimated_fixed_tokens,
+        estimates.estimated_system_tokens
+            + estimates.estimated_tool_schema_tokens
+            + estimates.estimated_request_tail_tokens
+    );
     let total: usize = request
         .messages
         .iter()
@@ -40,6 +51,19 @@ fn categories_are_disjoint_and_preserve_the_total_estimate() {
         .sum::<usize>()
         + request.tools.iter().map(json_bytes).sum::<usize>();
     assert_eq!(cost.total(), total);
+    use crate::llm::prompt::Band;
+    assert_eq!(
+        cost.system_by_band[&Band::Volatile],
+        wire_message_bytes(&request.messages[0])
+    );
+    assert_eq!(
+        cost.system_by_band[&Band::Stable],
+        wire_message_bytes(&request.messages[1])
+    );
+    assert_eq!(
+        cost.system_by_band.values().sum::<usize>(),
+        cost.system_bytes
+    );
     assert_eq!(
         cost.economy_system_bytes
             + cost.history_bytes

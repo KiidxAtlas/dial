@@ -21,6 +21,11 @@ export interface ReconnectState {
 
 export const initialReconnect: ReconnectState = { liveKey: null, tried: false, liveSince: null };
 
+/** A countdown must also stop if the diagnosis changes to a non-retryable failure. */
+export function retryableOutage(connection: Connection): boolean {
+  return connection.state === "ended" || (connection.state === "failed" && connection.problem === "other");
+}
+
 /**
  * The next state after `connection` is seen for session `key`, and whether to start the countdown.
  * Only a session seen live that then ended or failed for an ordinary reason reconnects: not one that
@@ -39,7 +44,7 @@ export function nextReconnect(state: ReconnectState, key: string | null, connect
     case "failed": {
       const stable = state.liveSince !== null && now - state.liveSince >= STABLE_LIVE_MS;
       const tried = state.tried && !stable;
-      if (connection.state === "failed" && connection.problem !== "other") return { state: { ...state, tried: true, liveSince: null }, start: false };
+      if (!retryableOutage(connection)) return { state: { ...state, tried: true, liveSince: null }, start: false };
       const start = !tried && key !== null && state.liveKey === key;
       return { state: { ...state, tried: tried || start, liveSince: null }, start };
     }

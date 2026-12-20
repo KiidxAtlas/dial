@@ -4,6 +4,7 @@ import { engine, files, folders, hiddenSessions, lastSubmission, showToast, snap
 import { engineCall, engineTooOld, goal, goalAction, readable } from './engineTools';
 import { beginSend, draftFor, draftIndexReady, hasDraft } from './drafts';
 import { draftReady, lastPrompt, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
+import { lastAnswerIndex } from './timelineEntries';
 import type { OpenSnapshot, Session } from "./types";
 import { focusComposer, ui, type MenuItem } from "./ui";
 import { dismissType, isTypeSession, typeIdFor, typeState } from "./savedTypes";
@@ -14,6 +15,9 @@ import { chatFolders, fileChats, nameChatFolder, type ChatFolder } from './chatF
 import { hasQueuedFollowUp, queueIndexReady } from './queue';
 import { selectIdentityForNewSession } from './identities';
 import { historyPage } from './sidebarView';
+import type { ScheduleEntry } from './routines';
+import { invoke } from '@tauri-apps/api/core';
+import { schedulerHeadline, type SchedulerStatus } from './schedules';
 
 /** Start editing the name of session `id` in `place`. */
 export function startRename(id: string, place: "sidebar" | "title") {
@@ -45,10 +49,42 @@ export function openSession(snap: OpenSnapshot): Session | null {
 
 type SidebarSnapshot = Pick<OpenSnapshot, 'sessions' | 'workspace' | 'collabSessionId' | 'collabSessions'>;
 
+export type ListedRoutine = {
+  entry: ScheduleEntry; last_run?: number | null; next_run?: number | null; access: string;
+  session_ids?: string[]; last_session_id?: string | null;
+};
+const routineChats = ref({ root: '', ids: new Set<string>(), active: null as number | null });
+let routineRequest = 0;
+
+export async function listRoutines(root: string) {
+  const request = ++routineRequest;
+  const [{ schedules }, status, runner] = await Promise.all([
+    engineCall<{ schedules: ListedRoutine[] }>('list_schedules', {}, root),
+    engineCall<{ running: boolean }>('schedule_status', {}, root).catch(() => null),
+    invoke<SchedulerStatus>('scheduler_status', { workspaceRoot: root }).catch(() => null),
+  ]);
+  const engineRunning = !!status?.running;
+  if (request === routineRequest) {
+    const running = schedulerHeadline(runner, engineRunning).ours || engineRunning;
+    const active = running ? schedules.filter(r => !r.entry.paused).length : status ? 0 : null;
+    routineChats.value = { root, ids: new Set(schedules.flatMap(r => r.session_ids ?? [])), active };
+  }
+  return { schedules, runner, engineRunning };
+}
+
+export function activeRoutineCount(root: string) {
+  return routineChats.value.root === root ? routineChats.value.active : null;
+}
+
+export function isRoutineChat(root: string, id: string) {
+  return routineChats.value.root === root && routineChats.value.ids.has(id);
+}
+
 function ordinarySession(s: Session, snap: SidebarSnapshot): boolean {
   if (s.id === snap.collabSessionId) return false; // It has its own permanent sidebar row.
   // Companion's research and delegated work stays inside the Companion chat.
   if (snap.collabSessions?.includes(s.id)) return false;
+  if (isRoutineChat(snap.workspace.root, s.id)) return false;
   // Deleted with Undo still offered: gone from the list (and ⌘1–9) until Undo brings it back.
   if (hiddenSessions.has(s.id)) return false;
   return !isTypeSession(s.id) && !(s.selected && typeState.pending);
@@ -128,13 +164,34 @@ export const historySize = 30;
 export const historyLimit = ref(historySize);
 export const historyFilter = ref('');
 
+export function activityFilter(filter: string) {
+  return filter === 'Active' || filter === 'Needs you';
+}
+
+/** A temporary view across pins and folders. Never change filing or expand a saved folder. */
+function activityGroups(active: Session[], filter: string, query: string): SessionGroup[] {
+  const title = query.trim().toLowerCase();
+  const matching = stableBusyOrder(active).filter(s => !title || s.title.toLowerCase().includes(title));
+  const groups = [{ name: 'Needs you', sessions: matching.filter(s => s.waiting) }];
+  if (filter === 'Active') {
+    groups.push(
+      { name: 'Working', sessions: matching.filter(s => !s.waiting && s.activity !== 'queued') },
+      { name: 'Queued', sessions: matching.filter(s => !s.waiting && s.activity === 'queued') },
+    );
+  }
+  return groups.filter(group => group.sessions.length);
+}
+
 /** Keep the sidebar, number shortcuts and next/previous on the same visible rows. */
 export function visibleHistory(snap: SidebarSnapshot) {
   const root = snap.workspace.root, filter = historyFilter.value;
-  const matches = (s: Session) => filter === 'Pinned' ? s.pinned : filter === 'Active' ? s.running || s.waiting : ageGroup(s.meta ?? '') === filter;
-  const groups = sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter);
-  return historyPage(groups, historyLimit.value, s => hasDraft(root, s.id) || hasQueuedFollowUp(root, s.id) ||
+  const active = snap.sessions.filter(s => (s.running || s.waiting || s.activity === 'queued') && ordinarySession(s, snap));
+  const matches = (s: Session) => filter === 'Pinned' ? s.pinned : ageGroup(s.meta ?? '') === filter;
+  const groups = activityFilter(filter) ? activityGroups(active, filter, ui.sessionFilter)
+    : sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter);
+  const page = historyPage(groups, historyLimit.value, s => hasDraft(root, s.id) || hasQueuedFollowUp(root, s.id) ||
     (ui.opening?.root === root && s.id === ui.opening.id) || s.id === ui.renaming?.id);
+  return { ...page, active: active.length, waiting: active.filter(s => s.waiting).length };
 }
 
 export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollapsed = false): SessionGroup[] {
@@ -174,12 +231,12 @@ export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollaps
   const aged = f || byAge.size < 2
     ? [{ name: "Recents", sessions: recents }]
     : ["Today", "Yesterday", "This week", "Older"].map((name) => ({ name, sessions: byAge.get(name) ?? [] }));
-  const unfiledBusy = busy.filter(s => visible.has(s) && !filed.has(s.id));
+  const unfiledBusy = busy.filter(s => visible.has(s) && !filed.has(s.id) && !s.pinned);
   return [
+    { name: "Pinned", sessions: matching.filter(s => s.pinned && !filed.has(s.id)) },
     ...folderGroups,
     { name: "Needs you", sessions: unfiledBusy.filter((s) => s.waiting) },
     { name: "Working", sessions: unfiledBusy.filter((s) => !s.waiting) },
-    { name: "Pinned", sessions: matching.filter((s) => !filed.has(s.id) && s.pinned && !s.running && !s.waiting) },
     ...aged,
     { name: "New chat", sessions: blank ? [blank] : [] },
   ].filter((g) => 'folder' in g || g.sessions.length);
@@ -324,6 +381,7 @@ export function regenerateBlocker(snap: OpenSnapshot): string {
   if (!readyForFollowUp(snap, snap) || !canUndo(snap)) return "Regenerate needs Dial ready to send in this session";
   const entry = lastPrompt(snap);
   if (!entry) return "There is no prompt to send again";
+  if (lastAnswerIndex(snap) < 0) return 'There is no completed answer to regenerate';
   if (entry.images && !lastSubmission.forRow(entry)) return "Its images are no longer available; use Edit to attach them again";
   return "";
 }
@@ -343,7 +401,9 @@ export async function regenerateLast(snap: OpenSnapshot) {
   const content = original ?? { text: entry.text, attachments: [] };
   const previous = lastPrompt({ entries: snap.entries.slice(0, snap.entries.lastIndexOf(entry)) });
   const here = (s: typeof snapshot.value) => sameSessionWorker(s, snap);
-  const stillCurrent = () => readyForFollowUp(snapshot.value, snap) && lastPrompt(snapshot.value) === entry && draftReady(draft);
+  const answer = snap.entries[lastAnswerIndex(snap)];
+  const stillCurrent = () => readyForFollowUp(snapshot.value, snap) && lastPrompt(snapshot.value) === entry &&
+    snapshot.value.entries[lastAnswerIndex(snapshot.value)] === answer && draftReady(draft);
   // A selected file can disappear after its original submission. Discover that before
   // undoing the turn; send_prompt also rechecks in case it changes during confirmation.
   try {

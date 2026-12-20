@@ -2,27 +2,20 @@
 import { computed } from "vue";
 import type { RoleModel } from "../imageModels";
 import { readinessLabel, roleCapabilities, type ModelRole } from "../roleInventory";
-import { modelRowName } from "../modelName";
 
-const props = defineProps<{ model: RoleModel; role: ModelRole; disabled?: boolean; verifying?: boolean }>();
-defineEmits<{ verify: [] }>();
+const props = defineProps<{ model: RoleModel; role: ModelRole }>();
 const readiness = computed(() => props.model.role_readiness?.[props.role]);
-const evidenceLabel = computed(() => readiness.value?.evidence === 'probe' ? 'Verified'
-  : ['declared', 'route'].includes(readiness.value?.evidence ?? '') ? 'Declared by provider' : 'Runtime checked');
+const label = computed(() => readinessLabel(readiness.value));
+const capabilities = computed(() => readiness.value ? roleCapabilities(readiness.value) : []);
 </script>
 
 <template>
-  <div v-if="readiness" class="model-readiness">
+  <div v-if="readiness && (label || capabilities.length)" class="model-readiness">
     <div class="readiness-chips">
-      <strong class="role-chip" :class="readiness.state">{{ readinessLabel(readiness) }}</strong>
-      <span v-if="readiness.state === 'ready' && readiness.evidence" class="role-chip">{{ evidenceLabel }}</span>
-      <span v-for="capability in roleCapabilities(readiness)" :key="capability" class="role-chip">{{ capability }}</span>
+      <strong v-if="label" class="role-chip" :class="readiness.state">{{ label }}</strong>
+      <span v-for="capability in capabilities" :key="capability" class="role-chip">{{ capability }}</span>
     </div>
-    <span v-if="readiness.detail || readiness.state !== 'ready'">{{ readiness.detail || (readiness.state === 'needs_setup' ? 'This route needs additional setup.' : 'Dial has not verified this operation on this route.') }}</span>
-    <button v-if="readiness.state === 'unverified'" class="btn btn-secondary" type="button" :disabled="disabled || verifying"
-      :aria-label="`Verify ${modelRowName(model)} for the ${role} role`" @click="$emit('verify')">
-      {{ verifying ? 'Verifying…' : 'Verify for this role' }}
-    </button>
+    <span v-if="readiness.state === 'needs_setup'">{{ readiness.detail || model.setup_hint || 'This route needs additional setup.' }}</span>
   </div>
   <span v-else-if="model.setup_hint">{{ model.setup_hint }}</span>
 </template>

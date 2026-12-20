@@ -215,6 +215,8 @@ pub struct JobProgress {
     pub form: Option<Form>,
     pub catalog: Option<CatalogUpdate>,
     pub discovered: Option<Vec<Row>>,
+    /// The configured server name saved by an install that still needs an OAuth sign-in.
+    pub sign_in: Option<String>,
 }
 
 /// A small form shown in place of the list: the Smithery key, a server's settings, or a registry search.

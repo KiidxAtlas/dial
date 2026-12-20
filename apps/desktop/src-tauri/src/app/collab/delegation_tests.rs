@@ -363,7 +363,7 @@ done
                 delegation.state, "running",
                 "do not report a stall immediately"
             );
-            assert!(chat.follow_up(true, false, true, false).is_none());
+            assert!(!chat.research_due(&host));
             chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
             chat.companion_open = true;
             chat.pending = Some(super::text_command("A queued user message".into()));
@@ -1423,6 +1423,105 @@ fn a_finished_delegation_speaks_with_the_mic_off_only_when_the_speaker_is_on() {
     assert!(fixture.tick().is_none());
     assert_eq!(fixture.spoken(), "");
     assert_eq!(fixture.requests(), "");
+}
+
+const RESEARCH_NOTE: &str = "The client retries once.";
+
+fn finish_research(f: &mut WakeFixture) {
+    f.chat.companion_open = true;
+    f.chat.last_exchange = None;
+    let mind = f.chat.mind().unwrap();
+    let task = mind
+        .queue_research(Some("retry policy"), super::now())
+        .unwrap();
+    assert_eq!(mind.start_task().unwrap().unwrap().id, task.id);
+    let report = format!("Detailed evidence.\nCompanion note: {RESEARCH_NOTE}");
+    mind.finish_task(task.id, Ok(&report), super::now())
+        .unwrap();
+}
+
+#[test]
+fn research_follow_up_waits_for_foreground_delivery() {
+    let mut f = WakeFixture::new();
+    finish_research(&mut f);
+    let host = Host {
+        spawn: &|_| panic!("parked chat"),
+        wake_at: &|_| {},
+        allow_work: true,
+        identity_scope: None,
+    };
+    let parked = f
+        .chat
+        .observe_with_delivery(&mut f.tabs, &host, false)
+        .unwrap();
+    assert!(parked.and_then(|update| update.reply).is_none());
+    assert_eq!(f.tick().as_deref(), Some(RESEARCH_NOTE));
+    f.wait_until(|f| !f.spoken().is_empty());
+    assert_eq!(f.speech_texts(), [RESEARCH_NOTE]);
+    assert!(!f.tabs.active().model.voice.active());
+}
+
+#[test]
+fn research_follow_up_speaks_once_during_idle_listening() {
+    let mut f = WakeFixture::new();
+    f.chat.voice.request();
+    f.wait_listening(1);
+    assert!(f.chat.voice.retains_tab());
+    finish_research(&mut f);
+    assert_eq!(f.tick().as_deref(), Some(RESEARCH_NOTE));
+    f.wait_listening(2);
+    assert!(f.tick().is_none());
+    assert_eq!(f.live(), ["live_start", "live_speak"]);
+    assert_eq!(f.speech_texts(), [RESEARCH_NOTE]);
+}
+
+#[test]
+fn research_follow_up_waits_for_capture_transcription_and_playback() {
+    let mut f = WakeFixture::new();
+    f.start_voice(false);
+    finish_research(&mut f);
+    let voice = &mut f.tabs.active_mut().model.voice;
+    voice.hearing_changed(1, true);
+    voice.hearing_utterance(1);
+    assert!(f.tick().is_none());
+    f.tabs.active_mut().model.voice.hearing_changed(1, false);
+    assert!(f.tick().is_none());
+    let voice = &mut f.tabs.active_mut().model.voice;
+    voice.utterance_resolved(1);
+    assert!(voice.announce("Earlier announcement").is_some());
+    assert!(f.tick().is_none());
+    assert_eq!(f.live(), ["live_start"]);
+    f.tabs.active_mut().model.voice.announcement_speech(false);
+    assert_eq!(f.tick().as_deref(), Some(RESEARCH_NOTE));
+    f.wait_listening(2);
+    assert_eq!(f.speech_texts(), [RESEARCH_NOTE]);
+}
+
+#[test]
+fn research_follow_up_waits_for_another_tabs_read_aloud() {
+    let mut f = WakeFixture::new();
+    let mut other = Tab::new(Model::starting(), None);
+    other.model.voice.reading = true;
+    let id = other.id;
+    f.tabs.add_background(other);
+    finish_research(&mut f);
+    assert!(f.tick().is_none());
+    let other = f.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+    other.model.voice.reading = false;
+    assert_eq!(f.tick().as_deref(), Some(RESEARCH_NOTE));
+    f.wait_until(|f| !f.spoken().is_empty());
+    assert_eq!(f.speech_texts(), [RESEARCH_NOTE]);
+}
+
+#[test]
+fn research_follow_up_is_text_only_when_muted() {
+    let mut f = WakeFixture::new();
+    f.start_voice(true);
+    finish_research(&mut f);
+    assert_eq!(f.tick().as_deref(), Some(RESEARCH_NOTE));
+    assert!(f.chat.unspoken_status.is_empty());
+    assert!(f.tick().is_none());
+    assert!(f.spoken().is_empty());
 }
 
 #[test]

@@ -370,7 +370,9 @@ fn research_follow_ups_are_optional_coalesced_and_remembered() {
 
     let mut mind = Mind::open(&path).unwrap();
     assert_eq!(mind.take_research_follow_up(16).unwrap(), None);
+    assert_eq!(mind.research_follow_up_at().unwrap(), None);
     mind.set_held(false).unwrap();
+    assert_eq!(mind.research_follow_up_at().unwrap(), Some(0));
     assert_eq!(mind.recent_findings().unwrap()[0].result, "B.");
     assert_eq!(
         mind.take_research_follow_up(20).unwrap().as_deref(),
@@ -381,12 +383,14 @@ fn research_follow_ups_are_optional_coalesced_and_remembered() {
     drop(mind);
 
     let mut mind = Mind::open(&path).unwrap();
+    assert_eq!(mind.research_follow_up_at().unwrap(), Some(320));
     assert_eq!(mind.take_research_follow_up(319).unwrap(), None);
     assert_eq!(
         mind.take_research_follow_up(320).unwrap().as_deref(),
         Some("Another finding.")
     );
     assert_eq!(mind.take_research_follow_up(1000).unwrap(), None);
+    assert_eq!(mind.research_follow_up_at().unwrap(), None);
     let context = mind.briefing(1000, unknown).unwrap();
     assert!(
         context

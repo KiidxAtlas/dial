@@ -28,7 +28,7 @@ pub(super) fn action_source(route: &Route, source: &Value) -> Option<Value> {
     if route.action == "ranked" {
         let mut schema = source.clone();
         schema["function"]["parameters"]["properties"]["sources"]["description"] = json!(
-            "Behavior and code_context modes default to workspace and eligible project memory. Pass [\"workspace\"] for workspace only. Project memory requires separate authorization. Omit for exact or path mode."
+            "Behavior and code_context search the workspace and separately authorized project memory. Use [\"workspace\"] to exclude memory. Omit for exact or path."
         );
         return Some(schema);
     }
@@ -54,7 +54,7 @@ pub(super) fn action_source(route: &Route, source: &Value) -> Option<Value> {
     }
     let mut schema = crate::tools::edit::ast::search_schema();
     schema["function"]["description"] = json!(
-        "Match workspace syntax with ast-grep ($VAR for one node; $$$ARGS for a sequence). Returns captures and source observations."
+        "Find code by syntax with ast-grep. Use $VAR for one node or $$$ARGS for a sequence. Returns captures and source observations."
     );
     let grep_properties = &source["function"]["parameters"]["properties"];
     let properties = &mut schema["function"]["parameters"]["properties"];

@@ -26,14 +26,26 @@ pub enum ProjectRoot {
     WorkingDir,
 }
 
-/// A built-in MCP server. It runs through `runtime`, which must be on PATH.
+/// How a curated server is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// A local program. `runtime` must be on PATH and is the program that runs the server.
+    Stdio {
+        runtime: &'static str,
+        args: &'static [&'static str],
+    },
+    /// A hosted streamable-HTTP endpoint operated by the service itself. Every remote entry
+    /// advertises OAuth with dynamic client registration and PKCE S256, so the user only signs
+    /// in through the browser; no API key or client ID is needed.
+    Remote { url: &'static str },
+}
+
+/// A built-in MCP server.
 pub struct Curated {
     pub id: &'static str,
     pub title: &'static str,
     pub summary: &'static str,
-    /// Runtime that must be on PATH; also the program that runs the server.
-    pub runtime: &'static str,
-    pub args: &'static [&'static str],
+    pub launch: Launch,
     pub project: ProjectRoot,
     /// Tools the server exposes, for the details pane.
     pub tools: &'static str,
@@ -44,13 +56,603 @@ pub struct Curated {
 /// Curated servers. Package names were checked against the npm and PyPI registries; packages marked
 /// archived upstream still install but are no longer maintained.
 pub const CURATED: &[Curated] = &[
+    // Hosted servers run by each service. Each answered with a Bearer challenge, published
+    // protected-resource metadata for its exact URL (Atlassian: none, so its origin), and accepted
+    // a dynamic client registration with PKCE S256 when checked on 2026-12-17, so setup is one
+    // browser sign-in. Servers that refused registration (Figma, Gong, GitHub, Slack, HubSpot,
+    // Box, Asana) or named another resource were left out.
+    Curated {
+        id: "notion",
+        title: "Notion",
+        summary: "search, read and edit Notion pages and databases",
+        launch: Launch::Remote {
+            url: "https://mcp.notion.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search, fetch, create-pages, update-page and more",
+        env: &[],
+    },
+    Curated {
+        id: "linear",
+        title: "Linear",
+        summary: "find, create and update Linear issues, projects and comments",
+        launch: Launch::Remote {
+            url: "https://mcp.linear.app/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "list_issues, get_issue, create_issue, update_issue and more",
+        env: &[],
+    },
+    Curated {
+        id: "atlassian",
+        title: "Atlassian",
+        summary: "Jira issues and Confluence pages",
+        launch: Launch::Remote {
+            url: "https://mcp.atlassian.com/v1/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search, getJiraIssue, createJiraIssue, getConfluencePage and more",
+        env: &[],
+    },
+    Curated {
+        id: "sentry",
+        title: "Sentry",
+        summary: "errors, issues and releases from Sentry",
+        launch: Launch::Remote {
+            url: "https://mcp.sentry.dev/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search_issues, get_issue_details, find_releases and more",
+        env: &[],
+    },
+    Curated {
+        id: "stripe",
+        title: "Stripe",
+        summary: "customers, payments, invoices and Stripe documentation",
+        launch: Launch::Remote {
+            url: "https://mcp.stripe.com",
+        },
+        project: ProjectRoot::Unused,
+        tools: "list_customers, create_invoice, search_stripe_documentation and more",
+        env: &[],
+    },
+    Curated {
+        id: "vercel",
+        title: "Vercel",
+        summary: "projects, deployments, logs and Vercel documentation",
+        launch: Launch::Remote {
+            url: "https://mcp.vercel.com",
+        },
+        project: ProjectRoot::Unused,
+        tools: "list_projects, list_deployments, get_deployment_build_logs and more",
+        env: &[],
+    },
+    Curated {
+        id: "supabase",
+        title: "Supabase",
+        summary: "manage Supabase projects, databases and edge functions",
+        launch: Launch::Remote {
+            url: "https://mcp.supabase.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "list_projects, execute_sql, apply_migration, get_logs and more",
+        env: &[],
+    },
+    Curated {
+        id: "neon",
+        title: "Neon",
+        summary: "manage Neon Postgres projects, branches and queries",
+        launch: Launch::Remote {
+            url: "https://mcp.neon.tech/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "list_projects, run_sql, create_branch, describe_table_schema and more",
+        env: &[],
+    },
+    Curated {
+        id: "netlify",
+        title: "Netlify",
+        summary: "create, deploy and manage Netlify sites",
+        launch: Launch::Remote {
+            url: "https://netlify-mcp.netlify.app/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "netlify-deploy-services, netlify-project-services and more",
+        env: &[],
+    },
+    Curated {
+        id: "cloudflare",
+        title: "Cloudflare",
+        summary: "Workers, KV, R2 and D1 resources in your Cloudflare account",
+        launch: Launch::Remote {
+            url: "https://bindings.mcp.cloudflare.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "workers_list, kv_namespaces_list, r2_buckets_list, d1_databases_list and more",
+        env: &[],
+    },
+    Curated {
+        id: "canva",
+        title: "Canva",
+        summary: "search, create and export Canva designs",
+        launch: Launch::Remote {
+            url: "https://mcp.canva.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search-designs, generate-design, export-design and more",
+        env: &[],
+    },
+    Curated {
+        id: "monday",
+        title: "monday.com",
+        summary: "boards, items and updates in monday.com",
+        launch: Launch::Remote {
+            url: "https://mcp.monday.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "get_board_items, create_item, create_update and more",
+        env: &[],
+    },
+    Curated {
+        id: "clickup",
+        title: "ClickUp",
+        summary: "tasks, lists and documents in ClickUp",
+        launch: Launch::Remote {
+            url: "https://mcp.clickup.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search, get_task, create_task, update_task and more",
+        env: &[],
+    },
+    Curated {
+        id: "airtable",
+        title: "Airtable",
+        summary: "read and update Airtable bases and records",
+        launch: Launch::Remote {
+            url: "https://mcp.airtable.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "list_bases, list_records, create_record, update_records and more",
+        env: &[],
+    },
+    Curated {
+        id: "dropbox",
+        title: "Dropbox",
+        summary: "search and read files in Dropbox",
+        launch: Launch::Remote {
+            url: "https://mcp.dropbox.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search, fetch and more",
+        env: &[],
+    },
+    Curated {
+        id: "todoist",
+        title: "Todoist",
+        summary: "tasks, projects and comments in Todoist",
+        launch: Launch::Remote {
+            url: "https://ai.todoist.net/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "find-tasks, add-tasks, update-tasks, complete-tasks and more",
+        env: &[],
+    },
+    Curated {
+        id: "intercom",
+        title: "Intercom",
+        summary: "conversations and contacts in Intercom",
+        launch: Launch::Remote {
+            url: "https://mcp.intercom.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "search, fetch, search_conversations, get_contact and more",
+        env: &[],
+    },
+    Curated {
+        id: "webflow",
+        title: "Webflow",
+        summary: "sites, pages and CMS collections in Webflow",
+        launch: Launch::Remote {
+            url: "https://mcp.webflow.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "sites_list, pages_list, collections_list and more",
+        env: &[],
+    },
+    Curated {
+        id: "paypal",
+        title: "PayPal",
+        summary: "invoices, orders and transactions in PayPal",
+        launch: Launch::Remote {
+            url: "https://mcp.paypal.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "create_invoice, list_transactions, create_order and more",
+        env: &[],
+    },
+    Curated {
+        id: "square",
+        title: "Square",
+        summary: "payments, orders, catalog and customers in Square",
+        launch: Launch::Remote {
+            url: "https://mcp.squareup.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "make_api_request, get_service_info and more",
+        env: &[],
+    },
+    Curated {
+        id: "posthog",
+        title: "PostHog",
+        summary: "product analytics, feature flags and experiments in PostHog",
+        launch: Launch::Remote {
+            url: "https://mcp.posthog.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "insights, feature flags, experiments, errors",
+        env: &[],
+    },
+    Curated {
+        id: "amplitude",
+        title: "Amplitude",
+        summary: "charts, dashboards and user behavior in Amplitude",
+        launch: Launch::Remote {
+            url: "https://mcp.amplitude.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "charts, dashboards, cohorts, events",
+        env: &[],
+    },
+    Curated {
+        id: "mixpanel",
+        title: "Mixpanel",
+        summary: "query events, funnels and retention in Mixpanel",
+        launch: Launch::Remote {
+            url: "https://mcp.mixpanel.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "events, funnels, retention, reports",
+        env: &[],
+    },
+    Curated {
+        id: "hex",
+        title: "Hex",
+        summary: "search and run Hex data projects",
+        launch: Launch::Remote {
+            url: "https://app.hex.tech/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "projects, runs, data questions",
+        env: &[],
+    },
+    Curated {
+        id: "grafana",
+        title: "Grafana Cloud",
+        summary: "dashboards, metrics, logs and alerts in Grafana Cloud",
+        launch: Launch::Remote {
+            url: "https://mcp.grafana.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "dashboards, queries, alerts, incidents",
+        env: &[],
+    },
+    Curated {
+        id: "honeycomb",
+        title: "Honeycomb",
+        summary: "query traces and events in Honeycomb",
+        launch: Launch::Remote {
+            url: "https://mcp.honeycomb.io/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "queries, traces, boards, SLOs",
+        env: &[],
+    },
+    Curated {
+        id: "incident-io",
+        title: "incident.io",
+        summary: "incidents, alerts and on-call in incident.io",
+        launch: Launch::Remote {
+            url: "https://mcp.incident.io/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "incidents, follow-ups, schedules",
+        env: &[],
+    },
+    Curated {
+        id: "launchdarkly",
+        title: "LaunchDarkly",
+        summary: "feature flags and environments in LaunchDarkly",
+        launch: Launch::Remote {
+            url: "https://mcp.launchdarkly.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "flags, targeting, environments",
+        env: &[],
+    },
+    Curated {
+        id: "gitlab",
+        title: "GitLab",
+        summary: "issues, merge requests and pipelines on GitLab.com",
+        launch: Launch::Remote {
+            url: "https://gitlab.com/api/v4/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "issues, merge requests, pipelines, search",
+        env: &[],
+    },
+    Curated {
+        id: "postman",
+        title: "Postman",
+        summary: "collections, requests and APIs in Postman",
+        launch: Launch::Remote {
+            url: "https://mcp.postman.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "collections, environments, APIs",
+        env: &[],
+    },
+    Curated {
+        id: "buildkite",
+        title: "Buildkite",
+        summary: "pipelines, builds and jobs in Buildkite",
+        launch: Launch::Remote {
+            url: "https://mcp.buildkite.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "pipelines, builds, job logs",
+        env: &[],
+    },
+    Curated {
+        id: "railway",
+        title: "Railway",
+        summary: "projects, services and deployments on Railway",
+        launch: Launch::Remote {
+            url: "https://mcp.railway.com",
+        },
+        project: ProjectRoot::Unused,
+        tools: "projects, deployments, logs, variables",
+        env: &[],
+    },
+    Curated {
+        id: "prisma",
+        title: "Prisma Postgres",
+        summary: "create and manage Prisma Postgres databases",
+        launch: Launch::Remote {
+            url: "https://mcp.prisma.io/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "databases, backups, connection strings",
+        env: &[],
+    },
+    Curated {
+        id: "sanity",
+        title: "Sanity",
+        summary: "content, schemas and releases in Sanity",
+        launch: Launch::Remote {
+            url: "https://mcp.sanity.io",
+        },
+        project: ProjectRoot::Unused,
+        tools: "documents, queries, schemas, releases",
+        env: &[],
+    },
+    Curated {
+        id: "jam",
+        title: "Jam",
+        summary: "bug reports with console logs, network and replays from Jam",
+        launch: Launch::Remote {
+            url: "https://mcp.jam.dev/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "jams, logs, network requests",
+        env: &[],
+    },
+    Curated {
+        id: "apify",
+        title: "Apify",
+        summary: "run Apify scrapers and actors and read their results",
+        launch: Launch::Remote {
+            url: "https://mcp.apify.com",
+        },
+        project: ProjectRoot::Unused,
+        tools: "actors, runs, datasets",
+        env: &[],
+    },
+    Curated {
+        id: "miro",
+        title: "Miro",
+        summary: "read and create content on Miro boards",
+        launch: Launch::Remote {
+            url: "https://mcp.miro.com/",
+        },
+        project: ProjectRoot::Unused,
+        tools: "boards, diagrams, sticky notes",
+        env: &[],
+    },
+    Curated {
+        id: "framer",
+        title: "Framer",
+        summary: "pages, components and CMS in Framer",
+        launch: Launch::Remote {
+            url: "https://mcp.framer.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "pages, CMS collections, components",
+        env: &[],
+    },
+    Curated {
+        id: "wix",
+        title: "Wix",
+        summary: "sites, stores, bookings and content in Wix",
+        launch: Launch::Remote {
+            url: "https://mcp.wix.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "sites, products, orders, bookings",
+        env: &[],
+    },
+    Curated {
+        id: "coda",
+        title: "Coda",
+        summary: "docs, tables and pages in Coda",
+        launch: Launch::Remote {
+            url: "https://coda.io/apis/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "docs, tables, rows, pages",
+        env: &[],
+    },
+    Curated {
+        id: "granola",
+        title: "Granola",
+        summary: "meeting notes and transcripts from Granola",
+        launch: Launch::Remote {
+            url: "https://mcp.granola.ai/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "meetings, notes, transcripts",
+        env: &[],
+    },
+    Curated {
+        id: "fireflies",
+        title: "Fireflies",
+        summary: "meeting transcripts and summaries from Fireflies",
+        launch: Launch::Remote {
+            url: "https://api.fireflies.ai/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "transcripts, summaries, action items",
+        env: &[],
+    },
+    Curated {
+        id: "cal-com",
+        title: "Cal.com",
+        summary: "bookings, event types and availability in Cal.com",
+        launch: Launch::Remote {
+            url: "https://mcp.cal.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "bookings, event types, schedules",
+        env: &[],
+    },
+    Curated {
+        id: "egnyte",
+        title: "Egnyte",
+        summary: "search and read files in Egnyte",
+        launch: Launch::Remote {
+            url: "https://mcp-server.egnyte.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "files, folders, search",
+        env: &[],
+    },
+    Curated {
+        id: "zapier",
+        title: "Zapier",
+        summary: "actions in thousands of apps, including Gmail, Google Calendar, Sheets, Outlook and Slack, through Zapier",
+        launch: Launch::Remote {
+            url: "https://mcp.zapier.com/api/mcp/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "the actions you enable in Zapier",
+        env: &[],
+    },
+    Curated {
+        id: "make",
+        title: "Make",
+        summary: "run Make scenarios as tools",
+        launch: Launch::Remote {
+            url: "https://mcp.make.com",
+        },
+        project: ProjectRoot::Unused,
+        tools: "scenarios you expose",
+        env: &[],
+    },
+    Curated {
+        id: "attio",
+        title: "Attio",
+        summary: "records, lists and notes in the Attio CRM",
+        launch: Launch::Remote {
+            url: "https://mcp.attio.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "people, companies, deals, notes",
+        env: &[],
+    },
+    Curated {
+        id: "close",
+        title: "Close",
+        summary: "leads, contacts and activities in the Close CRM",
+        launch: Launch::Remote {
+            url: "https://mcp.close.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "leads, opportunities, activities",
+        env: &[],
+    },
+    Curated {
+        id: "klaviyo",
+        title: "Klaviyo",
+        summary: "campaigns, flows and profiles in Klaviyo",
+        launch: Launch::Remote {
+            url: "https://mcp.klaviyo.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "campaigns, flows, segments, metrics",
+        env: &[],
+    },
+    Curated {
+        id: "mailchimp",
+        title: "Mailchimp",
+        summary: "audiences, campaigns and reports in Mailchimp",
+        launch: Launch::Remote {
+            url: "https://mcp.mailchimp.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "audiences, campaigns, reports",
+        env: &[],
+    },
+    Curated {
+        id: "mercury",
+        title: "Mercury",
+        summary: "accounts and transactions in Mercury banking",
+        launch: Launch::Remote {
+            url: "https://mcp.mercury.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "accounts, transactions, recipients",
+        env: &[],
+    },
+    Curated {
+        id: "ramp",
+        title: "Ramp",
+        summary: "spend, cards and reimbursements in Ramp",
+        launch: Launch::Remote {
+            url: "https://mcp.ramp.com/mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "transactions, cards, bills, reimbursements",
+        env: &[],
+    },
+    Curated {
+        id: "polar",
+        title: "Polar",
+        summary: "products, orders and subscriptions in Polar",
+        launch: Launch::Remote {
+            url: "https://mcp.polar.sh/mcp/polar-mcp",
+        },
+        project: ProjectRoot::Unused,
+        tools: "products, customers, subscriptions",
+        env: &[],
+    },
     // Official stdio setup: https://nuxt.com/docs/4.x/guide/ai/mcp
     Curated {
         id: "nuxt",
         title: "Nuxt",
         summary: "official Nuxt documentation, modules, blog posts and deployment guides",
-        runtime: "npx",
-        args: &["-y", "mcp-remote", "https://nuxt.com/mcp"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "mcp-remote", "https://nuxt.com/mcp"],
+        },
         project: ProjectRoot::Unused,
         tools: "list-documentation-pages, get-documentation-page, list-modules, get-module and more",
         env: &[],
@@ -59,8 +661,10 @@ pub const CURATED: &[Curated] = &[
         id: "memory",
         title: "Memory",
         summary: "persistent knowledge graph across sessions",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-memory"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-memory"],
+        },
         project: ProjectRoot::Unused,
         tools: "create_entities, create_relations, search_nodes, read_graph",
         env: &[],
@@ -69,8 +673,10 @@ pub const CURATED: &[Curated] = &[
         id: "filesystem",
         title: "Filesystem",
         summary: "read and write files under the project root",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-filesystem"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-filesystem"],
+        },
         project: ProjectRoot::LastArg,
         tools: "read_file, write_file, list_directory, search_files",
         env: &[],
@@ -79,8 +685,10 @@ pub const CURATED: &[Curated] = &[
         id: "sequential-thinking",
         title: "Sequential thinking",
         summary: "structured step-by-step reasoning tool",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-sequential-thinking"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-sequential-thinking"],
+        },
         project: ProjectRoot::Unused,
         tools: "sequentialthinking",
         env: &[],
@@ -89,8 +697,10 @@ pub const CURATED: &[Curated] = &[
         id: "fetch",
         title: "Fetch",
         summary: "download web pages as markdown",
-        runtime: "uvx",
-        args: &["mcp-server-fetch"],
+        launch: Launch::Stdio {
+            runtime: "uvx",
+            args: &["mcp-server-fetch"],
+        },
         project: ProjectRoot::Unused,
         tools: "fetch",
         env: &[],
@@ -99,8 +709,10 @@ pub const CURATED: &[Curated] = &[
         id: "time",
         title: "Time",
         summary: "current time and timezone conversion",
-        runtime: "uvx",
-        args: &["mcp-server-time"],
+        launch: Launch::Stdio {
+            runtime: "uvx",
+            args: &["mcp-server-time"],
+        },
         project: ProjectRoot::Unused,
         tools: "get_current_time, convert_time",
         env: &[],
@@ -109,8 +721,10 @@ pub const CURATED: &[Curated] = &[
         id: "everything",
         title: "Everything",
         summary: "reference server that exercises every MCP feature (for testing Dial)",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-everything"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-everything"],
+        },
         project: ProjectRoot::Unused,
         tools: "echo, add, longRunningOperation, getTinyImage and more",
         env: &[],
@@ -119,8 +733,10 @@ pub const CURATED: &[Curated] = &[
         id: "git",
         title: "Git",
         summary: "read history, diffs and status of the project's git repository",
-        runtime: "uvx",
-        args: &["mcp-server-git", "--repository"],
+        launch: Launch::Stdio {
+            runtime: "uvx",
+            args: &["mcp-server-git", "--repository"],
+        },
         project: ProjectRoot::LastArg,
         tools: "git_status, git_diff, git_log, git_add, git_commit and more",
         env: &[],
@@ -132,8 +748,10 @@ pub const CURATED: &[Curated] = &[
         id: "graphify",
         title: "Graphify",
         summary: "query a local code knowledge graph (build it first: graphify extract . --code-only)",
-        runtime: "uvx",
-        args: &["--from", "graphifyy[mcp]", "graphify-mcp"],
+        launch: Launch::Stdio {
+            runtime: "uvx",
+            args: &["--from", "graphifyy[mcp]", "graphify-mcp"],
+        },
         project: ProjectRoot::WorkingDir,
         tools: "query_graph, get_node, get_neighbors, shortest_path, god_nodes and more",
         env: &[],
@@ -142,8 +760,10 @@ pub const CURATED: &[Curated] = &[
         id: "playwright",
         title: "Playwright",
         summary: "drive a real browser: navigate, click, type and screenshot",
-        runtime: "npx",
-        args: &["-y", "@playwright/mcp@latest"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@playwright/mcp@latest"],
+        },
         project: ProjectRoot::Unused,
         tools: "browser_navigate, browser_click, browser_snapshot, browser_take_screenshot",
         env: &[],
@@ -152,8 +772,10 @@ pub const CURATED: &[Curated] = &[
         id: "context7",
         title: "Context7",
         summary: "current library documentation and code examples",
-        runtime: "npx",
-        args: &["-y", "@upstash/context7-mcp"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@upstash/context7-mcp"],
+        },
         project: ProjectRoot::Unused,
         tools: "resolve-library-id, get-library-docs",
         env: &[],
@@ -162,8 +784,10 @@ pub const CURATED: &[Curated] = &[
         id: "puppeteer",
         title: "Puppeteer",
         summary: "headless Chrome: navigate, screenshot and run scripts (archived upstream)",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-puppeteer"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-puppeteer"],
+        },
         project: ProjectRoot::Unused,
         tools: "puppeteer_navigate, puppeteer_screenshot, puppeteer_click, puppeteer_evaluate",
         env: &[],
@@ -172,15 +796,17 @@ pub const CURATED: &[Curated] = &[
         id: "github",
         title: "GitHub",
         summary: "issues, pull requests, files and code search (needs a token)",
-        runtime: "docker",
-        args: &[
-            "run",
-            "-i",
-            "--rm",
-            "-e",
-            "GITHUB_PERSONAL_ACCESS_TOKEN",
-            "ghcr.io/github/github-mcp-server",
-        ],
+        launch: Launch::Stdio {
+            runtime: "docker",
+            args: &[
+                "run",
+                "-i",
+                "--rm",
+                "-e",
+                "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "ghcr.io/github/github-mcp-server",
+            ],
+        },
         project: ProjectRoot::Unused,
         tools: "search_code, issue_read, create_pull_request, get_file_contents and more",
         env: &[(
@@ -190,25 +816,13 @@ pub const CURATED: &[Curated] = &[
         )],
     },
     Curated {
-        id: "notion",
-        title: "Notion",
-        summary: "search and edit Notion pages and databases (needs an integration token)",
-        runtime: "npx",
-        args: &["-y", "@notionhq/notion-mcp-server"],
-        project: ProjectRoot::Unused,
-        tools: "API-post-search, API-retrieve-a-page, API-patch-block-children and more",
-        env: &[(
-            "OPENAPI_MCP_HEADERS",
-            "JSON with Authorization: Bearer <integration token> and Notion-Version",
-            true,
-        )],
-    },
-    Curated {
         id: "brave-search",
         title: "Brave search",
         summary: "web and local search through the Brave Search API (needs a key; archived upstream)",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-brave-search"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-brave-search"],
+        },
         project: ProjectRoot::Unused,
         tools: "brave_web_search, brave_local_search",
         env: &[("BRAVE_API_KEY", "Brave Search API key", true)],
@@ -217,30 +831,15 @@ pub const CURATED: &[Curated] = &[
         id: "slack",
         title: "Slack",
         summary: "read channels and post messages (needs a bot token; archived upstream)",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-slack"],
+        launch: Launch::Stdio {
+            runtime: "npx",
+            args: &["-y", "@modelcontextprotocol/server-slack"],
+        },
         project: ProjectRoot::Unused,
         tools: "slack_list_channels, slack_post_message, slack_get_channel_history",
         env: &[
             ("SLACK_BOT_TOKEN", "Slack bot token (xoxb-...)", true),
             ("SLACK_TEAM_ID", "Slack workspace ID", true),
-        ],
-    },
-    Curated {
-        id: "gitlab",
-        title: "GitLab",
-        summary: "projects, merge requests and issues (needs a token; archived upstream)",
-        runtime: "npx",
-        args: &["-y", "@modelcontextprotocol/server-gitlab"],
-        project: ProjectRoot::Unused,
-        tools: "create_merge_request, list_issues, get_file_contents and more",
-        env: &[
-            (
-                "GITLAB_PERSONAL_ACCESS_TOKEN",
-                "GitLab personal access token",
-                true,
-            ),
-            ("GITLAB_API_URL", "API URL of a self-hosted GitLab", false),
         ],
     },
 ];
@@ -538,17 +1137,26 @@ pub fn check(
 
 /// The candidate for a curated entry. Its install is ready; required env entries are inputs.
 pub fn curated_candidate(item: &Curated, user_dir: &Path, project_root: &Path) -> Candidate {
-    let mut args: Vec<String> = item.args.iter().map(|s| s.to_string()).collect();
-    if item.project == ProjectRoot::LastArg {
-        args.push(project_root.display().to_string());
-    }
-    let server = McpServerConfig {
-        program: PathBuf::from(item.runtime),
-        args,
-        env: cache_env(user_dir),
-        cwd: (item.project == ProjectRoot::WorkingDir).then(|| PathBuf::from(".")),
-        enabled: true,
-        ..Default::default()
+    let server = match item.launch {
+        Launch::Stdio { runtime, args } => {
+            let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            if item.project == ProjectRoot::LastArg {
+                args.push(project_root.display().to_string());
+            }
+            McpServerConfig {
+                program: PathBuf::from(runtime),
+                args,
+                env: cache_env(user_dir),
+                cwd: (item.project == ProjectRoot::WorkingDir).then(|| PathBuf::from(".")),
+                enabled: true,
+                ..Default::default()
+            }
+        }
+        Launch::Remote { url } => McpServerConfig {
+            url: Some(url.to_owned()),
+            enabled: true,
+            ..Default::default()
+        },
     };
     Candidate {
         name: item.id.to_owned(),

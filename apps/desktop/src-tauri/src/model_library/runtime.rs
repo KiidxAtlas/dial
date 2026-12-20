@@ -1,7 +1,6 @@
 //! User-confirmed on-select download/setup for every local inference runtime Dial supports.
-//! Delegates recipe-backed runtimes (`llama-cpp`, `mlx-serve`, `vllm-mlx`, `mistral-rs`, `vllm`,
-//! `sglang`, `exl3`, `mlx`) to `dial doctor --fix <id>`, Atomic Engine to its verified Metal
-//! build, and `ik-llama` to a private build under `~/.dial/tools/ik-llama`.
+//! Delegates recipe-backed runtimes and Muse weights to `dial doctor --fix <id>`, Atomic Engine
+//! to its verified Metal build, and `ik-llama` to a private build under `~/.dial/tools/ik-llama`.
 
 use std::{
     env, fs,
@@ -85,6 +84,18 @@ const SPECS: &[RuntimeSpec] = &[
         label: "ExLlamaV3",
         recipe_id: "exl3",
         env_var: "DIAL_EXL3_SERVER",
+    },
+    RuntimeSpec {
+        id: "muse-inference",
+        label: "Muse Inference",
+        recipe_id: "muse-inference",
+        env_var: "DIAL_MUSE_INFERENCE",
+    },
+    RuntimeSpec {
+        id: "muse-glimmer",
+        label: "Muse Glimmer 1.5",
+        recipe_id: "muse-glimmer",
+        env_var: "",
     },
 ];
 
@@ -248,8 +259,13 @@ pub(super) async fn setup(
         ));
     }
     let label = spec.label;
+    let notice = if spec.id == "muse-glimmer" {
+        "This downloads model weights for Muse Inference. Your current model stays selected."
+    } else {
+        "No model weights are downloaded and your existing runtimes stay unchanged."
+    };
     let body = format!(
-        "{label} is not installed yet. Download and set it up now?\n\n{}\n\nNo model weights are downloaded and your existing runtimes stay unchanged.",
+        "{label} is not installed yet. Download and set it up now?\n\n{}\n\n{notice}",
         preview.trim()
     );
     let confirmed = tauri::async_runtime::spawn_blocking(move || {
@@ -294,6 +310,8 @@ mod tests {
             "vllm",
             "sglang",
             "exl3",
+            "muse-inference",
+            "muse-glimmer",
         ] {
             let s = spec(id).unwrap_or_else(|| panic!("missing RuntimeSpec for {id}"));
             assert_eq!(s.id, id);

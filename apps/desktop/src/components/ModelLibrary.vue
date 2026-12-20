@@ -34,10 +34,12 @@ import {
   type HubSort,
 } from "../bridge";
 import { MODEL_LIBRARY_SECTIONS, ui } from "../ui";
+import { capabilitySetup, checkCapabilities } from "../capabilitySetup";
+import { engineName, inferenceEngines, sourceBuildEngines } from "../conversationModelChoice";
 import { embeddingSetup, discoverEmbeddingModels, embeddingCatalog, isOllamaModelListed, setupEmbeddingModel, type EmbeddingModel } from "../embeddingModels";
 import { readable } from "../engineTools";
 import { assignDecisionModel, assignListedRole, listDecisionModels, type DecisionModel } from "../roles";
-import { libraryRoleOffered, prepareLibraryRole } from "../roleInventory";
+import { libraryRoleOffered } from "../roleInventory";
 import { discoverImageModels } from "../imageModelDiscovery";
 import { displayModelName, modelRowName } from "../modelName";
 import AvailableModels from "./AvailableModels.vue";
@@ -93,6 +95,33 @@ const cacheError = ref("");
 let cacheVersion = 0;
 const matches = (text: string) =>
   text.toLowerCase().includes(query.value.trim().toLowerCase());
+const showGlimmer = computed(() => format.value === 'All' && matches('Muse Glimmer 1.5 Muse Inference muse-glimmer muse-inference'));
+const glimmerNotice = ref('');
+const glimmerError = ref('');
+const glimmerProgress = computed(() => runtimeSetup.value === 'muse-inference' ? 'Setting up Muse Inference…'
+  : runtimeSetup.value === 'muse-glimmer' ? 'Downloading Muse Glimmer 1.5…' : '');
+async function downloadGlimmer() {
+  if (downloadBusy.value || runtimeSetup.value) return;
+  glimmerNotice.value = glimmerError.value = '';
+  const root = snapshot.value?.workspace?.root;
+  const engineId = snapshot.value?.engineId;
+  try {
+    if (!await engine.setupRuntime('muse-inference')) {
+      glimmerNotice.value = 'Muse Inference setup cancelled.';
+      return;
+    }
+    if (!mounted || section.value !== 'Language models' || snapshot.value?.workspace?.root !== root || snapshot.value?.engineId !== engineId) return;
+    if (!await engine.setupRuntime('muse-glimmer')) {
+      glimmerNotice.value = 'Glimmer download cancelled. Muse Inference is installed.';
+      return;
+    }
+    inventoryRevision.value++;
+    glimmerNotice.value = 'Glimmer is installed. Choose it from the on-device model picker.';
+    await engine.refreshModels();
+  } catch (e) {
+    glimmerError.value = readable(e);
+  }
+}
 const results = computed(() =>
   catalog
     .filter(
@@ -171,6 +200,46 @@ const modelRoleRoot = computed(() =>
 const embeddingRoot = modelRoleRoot;
 const roleEngineId = computed(() => snapshot.value?.engineId);
 const roleSessionId = computed(() => snapshot.value?.sessionId);
+const engines = computed(() => section.value === 'Inference engines');
+const engineNotice = ref('');
+const engineError = ref('');
+const engineBusy = computed(() => downloadBusy.value || !!runtimeSetup.value || capabilitySetup.loading || !!capabilitySetup.installing);
+const engineRows = computed(() => inferenceEngines.map(({ id, recipe = id, detail }) => {
+  const name = engineName(id);
+  const capability = capabilitySetup.report?.capabilities.find(c => c.id === recipe);
+  const build = sourceBuildEngines.has(id);
+  // Desktop builds these two itself, even when doctor only offers manual setup.
+  const blocker = build ? (id === 'atomic' && !snapshot.value?.appleSilicon ||
+    id === 'ik-llama' && snapshot.value?.platform === 'windows' ? 'Build unavailable on this system.' : '')
+    : capability?.setupBlocker;
+  return { id, name, detail, installed: capability?.installed, blocker, action: build ? 'Build' : 'Download' };
+}).filter(row => matches(`${row.name} ${row.id} ${row.detail}`)));
+
+watch([engines, roleEngineId], ([shown]) => {
+  engineNotice.value = engineError.value = '';
+  if (shown && !props.preview) void checkCapabilities(true);
+}, { immediate: true });
+
+async function installEngine(id: string) {
+  if (engineBusy.value) return;
+  engineNotice.value = engineError.value = '';
+  const initial = snapshot.value;
+  const current = () => mounted && engines.value && roleEngineId.value === initial?.engineId;
+  try {
+    if (!await engine.setupRuntime(id)) {
+      if (current()) engineNotice.value = `${engineName(id)} setup cancelled.`;
+      return;
+    }
+    await checkCapabilities(true);
+    if (!current()) return;
+    engineNotice.value = `${engineName(id)} setup finished. Your model hasn’t changed.`;
+    if (initial?.connection.state === 'live' && initial.workspace && initial.workspace.root === modelRoleRoot.value && initial.sessionId === roleSessionId.value) {
+      await engine.refreshModels({ ...initial, workspace: initial.workspace });
+    }
+  } catch (e) {
+    if (current()) engineError.value = readable(e);
+  }
+}
 const decisionRows = ref<DecisionModel[]>([]);
 const decisionLoading = ref(false);
 const decisionError = ref("");
@@ -211,8 +280,7 @@ async function useDecision(model: DecisionModel) {
   decisionBusy.value = true;
   decisionError.value = '';
   try {
-    const ready = await prepareLibraryRole('decision', model, root);
-    if (ready && here() && await assignDecisionModel(ready, null, root) && here()) await loadDecisions();
+    if (libraryRoleOffered(model, 'decision') && await assignDecisionModel(model, null, root) && here()) await loadDecisions();
   } catch (e) {
     if (here()) decisionError.value = readable(e);
   } finally {
@@ -277,8 +345,7 @@ function useEmbedding(model: EmbeddingModel) {
   return embeddingAction(embeddingKey(model), async (root, here) => {
     const version = embeddingVersion;
     const stillCurrent = () => here() && version === embeddingVersion;
-    const ready = await prepareLibraryRole('embedding', model, root);
-    if (ready && stillCurrent() && await assignListedRole('embedding', ready, root) && stillCurrent()) await loadEmbeddings();
+    if (libraryRoleOffered(model, 'embedding') && await assignListedRole('embedding', model, root) && stillCurrent()) await loadEmbeddings();
   });
 }
 // Offer the SDXL repository with the Diffusers safetensors layout the engine can load.
@@ -309,7 +376,7 @@ async function installImage(repo: string, cached = false) {
   imageInstall.value = { repo, root, ready: false, activating: false };
   const install = imageInstall.value;
   if (!cached) return downloadHub(repo, 0, undefined, install);
-  if (!await ask(`Check ${repo} and use it for the image role if it works? Any required runtime installation asks separately.`, { title: 'Use downloaded image model?' })) {
+  if (!await ask(`Use ${repo} for the image role? Any required runtime installation asks separately.`, { title: 'Use downloaded image model?' })) {
     if (imageInstall.value === install) imageInstall.value = null;
     return;
   }
@@ -338,10 +405,7 @@ async function activateImage(install: ImageInstall) {
     if (imageTurnRunning.value) { retryWhenIdle = true; return; }
     const model = rows.find(row => row.provider === 'mlx' && row.label === repo && row.sources?.includes('local') && libraryRoleOffered(row, 'image'));
     if (!model) throw new Error(warning || 'The downloaded checkpoint is not usable by this engine.');
-    const ready = await prepareLibraryRole('image', model, root);
-    if (!stillHere()) return;
-    if (imageTurnRunning.value) { retryWhenIdle = true; return; }
-    if (ready && await assignListedRole('image', ready, root) && stillHere()) {
+    if (await assignListedRole('image', model, root) && stillHere()) {
       imageInstallResult.value = `${repo} is now assigned to the image role.`;
     }
   } catch (e) {
@@ -633,7 +697,7 @@ onMounted(() => {
   // Show what's available straight away; the search box narrows it.
   if (embeddings.value) void loadEmbeddings();
   else if (decisions.value) void loadDecisions();
-  else if (!props.preview && !images.value) void searchHub();
+  else if (!props.preview && section.value === 'Language models') void searchHub();
   if (!props.preview)
     modelDownloads.hostMemory().then(
       (n) => {
@@ -690,9 +754,11 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <div class="filters">
-      <input type="search" v-model="query" aria-label="Search models" placeholder="Search models…" />
+      <input v-if="engines" type="search" v-model="query" aria-label="Search inference engines" placeholder="Search engines or formats, e.g. Muse or GGUF…" />
+      <input v-else type="search" v-model="query" aria-label="Search models" placeholder="Search models…" />
     </div>
-    <p v-if="images" class="note">
+    <p v-if="engines" class="note">Install an engine without downloading model weights. Choose it beside a compatible model in the model picker.</p>
+    <p v-else-if="images" class="note">
       Choose an image generator to assign it to the image role.
       Your chat model stays unchanged.
     </p>
@@ -725,7 +791,7 @@ onBeforeUnmount(() => {
         Choose an on-device model for this session…
       </button>
     </template>
-    <template v-if="!decisions || pending || settingUp || status?.running">
+    <template v-if="(!decisions && !engines) || pending || settingUp || status?.running">
     <p v-if="preview">
       Preview only. Open Desktop normally to download models.
     </p>
@@ -802,7 +868,32 @@ onBeforeUnmount(() => {
       </p>
     </div>
     </template>
-    <template v-if="embeddings">
+    <template v-if="engines">
+      <p v-if="preview">Preview only. Open Desktop normally to install engines.</p>
+      <p v-else-if="runtimeSetup" role="status">
+        Setting up {{ engineName(runtimeSetup) }}… {{ runtimeProgress }}
+        <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
+      </p>
+      <p v-else-if="capabilitySetup.loading" role="status">Checking installed engines…</p>
+      <aside v-else-if="capabilitySetup.error" role="alert">
+        Couldn’t check installed engines. {{ capabilitySetup.error }}
+        <button class="guide" @click="checkCapabilities(true)">Retry</button>
+      </aside>
+      <p v-if="engineNotice" role="status">{{ engineNotice }}</p>
+      <aside v-if="engineError" role="alert">{{ engineError }}</aside>
+      <article v-for="row in engineRows" :key="row.id">
+        <div>
+          <strong>{{ row.name }}</strong>
+          <p>{{ row.detail }}</p>
+          <small v-if="!row.installed && row.blocker">{{ row.blocker }}</small>
+        </div>
+        <small v-if="row.installed">Installed</small>
+        <button v-else-if="!row.blocker" class="btn btn-secondary" :disabled="engineBusy"
+          :aria-label="`${row.action} ${row.name}`" @click="installEngine(row.id)">{{ row.action }}</button>
+      </article>
+      <p v-if="!engineRows.length" role="status">No matching engines. Try a name or format.</p>
+    </template>
+    <template v-else-if="embeddings">
       <p v-if="!preview && !embeddingRoot" class="note">Open a project with a connected Dial engine to find, download, or select embedding models.</p>
       <h3>
         Available embedding models
@@ -810,7 +901,7 @@ onBeforeUnmount(() => {
       </h3>
       <aside v-if="embeddingError" role="alert">{{ embeddingError }}</aside>
       <p v-if="embeddingNotice" class="note">{{ embeddingNotice }}</p>
-      <p v-if="embeddingLoading" role="status">Checking configured providers for embedding models…</p>
+      <p v-if="embeddingLoading" role="status">Loading embedding models…</p>
       <p v-else-if="embeddingRoot && !embeddingError && !offeredEmbeddings.length">No embedding models available. Download a suggested model below.</p>
       <p v-else-if="offeredEmbeddings.length && !availableEmbeddings.length">No available embedding models match.</p>
       <article v-for="model in availableEmbeddings" :key="embeddingKey(model)">
@@ -850,7 +941,7 @@ onBeforeUnmount(() => {
       </h3>
       <aside v-if="decisionError" role="alert">{{ decisionError }}</aside>
       <p v-if="decisionNotice" class="note">{{ decisionNotice }}</p>
-      <p v-if="decisionLoading" role="status">Checking configured providers for decision models…</p>
+      <p v-if="decisionLoading" role="status">Loading decision models…</p>
       <p v-else-if="modelRoleRoot && !decisionError && !availableDecisions.length">No decision models are available from your connected providers.</p>
       <p v-else-if="availableDecisions.length && !visibleDecisions.length">No decision models match.</p>
       <article v-for="model in visibleDecisions" :key="`${model.provider}/${model.model_id}`">
@@ -870,14 +961,14 @@ onBeforeUnmount(() => {
     </template>
     <template v-else-if="images">
       <h3>Suggested image models</h3>
-      <p class="note">Download a checkpoint any time. When your chat is idle, Dial checks it and sets it up for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
+      <p class="note">Download a checkpoint any time. When your chat is idle, Dial sets it up for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
       <p v-if="!modelRoleRoot" class="note">Connect a project engine to download and use a local image generator.</p>
-      <p v-if="imageInstall?.ready && !runtimeSetup" role="status">{{ imageTurnRunning && !imageInstall.activating ? 'Downloaded. Waiting for this turn to finish before setting up the image generator…' : 'Setting up and checking the downloaded image generator…' }}</p>
+      <p v-if="imageInstall?.ready && !runtimeSetup" role="status">{{ imageTurnRunning && !imageInstall.activating ? 'Downloaded. Waiting for this turn to finish before setting up the image generator…' : 'Setting up the downloaded image generator…' }}</p>
       <p v-if="runtimeSetup" role="status">
         Setting up {{ runtimeSetup === 'sd-cpp' ? 'stable-diffusion.cpp' : runtimeSetup }}… {{ runtimeProgress }}
         <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
       </p>
-      <p v-else-if="imageInstall?.activating"><progress aria-label="Checking image model" /></p>
+      <p v-else-if="imageInstall?.activating"><progress aria-label="Setting up image model" /></p>
       <p v-if="imageInstallResult" role="status">{{ imageInstallResult }}</p>
       <article v-for="repo in suggestedImages" :key="repo">
         <div><strong>{{ repo }}</strong></div>
@@ -940,7 +1031,18 @@ onBeforeUnmount(() => {
           }}
         </button>
       </article>
-      <p v-if="!results.length">No matches. Try another name or format.</p>
+      <article v-if="showGlimmer">
+        <div>
+          <strong>Muse Glimmer 1.5</strong>
+          <p>16–18 GB · Uses Muse Inference on Apple silicon (macOS 26.2+) or Linux x86_64 with NVIDIA. On other systems, connect to an external Muse server.</p>
+          <p v-if="glimmerProgress" role="status">{{ glimmerProgress }} {{ runtimeProgress }}</p>
+          <p v-else-if="glimmerNotice" role="status">{{ glimmerNotice }}</p>
+          <p v-if="glimmerError" role="alert">{{ glimmerError }}</p>
+        </div>
+        <button class="btn btn-secondary" aria-label="Download Muse Glimmer 1.5"
+          :disabled="downloadBusy || !!runtimeSetup" @click="downloadGlimmer">Download</button>
+      </article>
+      <p v-if="!results.length && !showGlimmer">No matches. Try another name or format.</p>
     <AvailableModels v-if="!preview" kind="chat" :query="query" :inventory-revision="inventoryRevision" />
     <aside v-if="cacheError" role="alert">
       Couldn’t read the local cache. {{ cacheError }}
@@ -1382,6 +1484,8 @@ progress {
 }
 .library-sections {
   margin-top: var(--space-md);
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 .fit-pill {
   display: inline-block;

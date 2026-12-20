@@ -4,7 +4,7 @@ use crate::app::shell::testkit::shell;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[test]
-fn escape_dismisses_completion_but_only_interrupt_cancels_compute_wait() {
+fn escape_dismisses_completion_first_and_cancels_compute_wait_only_while_busy() {
     let (_home, _project, app, mut shell) = shell();
     shell.composer.set_busy(true);
     shell.composer.set_draft("/mod");
@@ -13,6 +13,14 @@ fn escape_dismisses_completion_but_only_interrupt_cancels_compute_wait() {
     assert_eq!(shell.wait_key(&app, escape).unwrap(), WaitFlow::Continue);
     assert!(!shell.composer.menu_open());
     assert_eq!(shell.composer.draft(), "/mod");
+    assert_eq!(
+        shell.wait_key(&app, escape).unwrap(),
+        WaitFlow::Cancel,
+        "with nothing left to close, Esc stops a busy wait"
+    );
+    // Idle maintenance waits keep Esc inert; only the dedicated interrupt chord cancels them.
+    shell.composer.set_busy(false);
+    shell.composer.set_draft("");
     assert_eq!(shell.wait_key(&app, escape).unwrap(), WaitFlow::Continue);
     assert_eq!(
         shell

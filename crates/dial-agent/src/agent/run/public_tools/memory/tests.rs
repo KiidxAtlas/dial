@@ -94,6 +94,14 @@ fn grouped_session_preserves_owner_only_fields_and_search_cannot_select_another_
             },
         ];
         project(&mut schemas);
+        let mut snippets = call(
+            json!({"action":"session","query":"compiler","session_id":"abc123", "roles":["user"], "context":2,"exclude_current":true,"exclude_tools":true,"group_by_session":true}),
+        );
+        let original = snippets.arguments.clone();
+        decode(&mut snippets, &schemas).unwrap();
+        assert_eq!(snippets.name, "session_search");
+        encode(&mut snippets);
+        assert_eq!(snippets.arguments, original);
         let mut request = call(raw.clone());
         let decoded = decode(&mut request, &schemas);
         if owner {

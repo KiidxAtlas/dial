@@ -210,7 +210,7 @@ fn external_thinking(shell: &mut Shell, agent: &mut Agent<'_>, args: &str) -> Re
 fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
     use crate::schedule::{self, Store};
     const TITLE: &str = "Schedule";
-    const USAGE: &str = "/schedule list\n/schedule add --every 1h|--watch GLOB [--allow TOOL]... [--yes] [--id NAME] PROMPT\n/schedule remove ID\n/schedule log ID\n/schedule run   (runs due entries once, in the background)";
+    const USAGE: &str = "/schedule list\n/schedule add --every 1h|--at 08:00 [--days weekdays]|--watch GLOB [--allow TOOL]... [--yes] [--id NAME] PROMPT\n/schedule remove ID\n/schedule log ID\n/schedule run   (runs due entries once, in the background)";
     let store = Store::new(&app.layout)?;
     let (action, rest) = args
         .split_once(char::is_whitespace)
@@ -232,7 +232,9 @@ fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
         }
         "add" => {
             let entry = parse_schedule_add(rest)?;
-            if entry.prompt.is_empty() || (entry.every_secs.is_none() && entry.watch.is_empty()) {
+            if entry.prompt.is_empty()
+                || (entry.every_secs.is_none() && entry.watch.is_empty() && entry.at.is_empty())
+            {
                 shell.note(TITLE, USAGE);
                 return Ok(());
             }
@@ -286,6 +288,8 @@ pub(crate) fn parse_schedule_add(args: &str) -> Result<crate::schedule::Entry> {
     let words = shlex::split(args).context("unbalanced quotes in /schedule add")?;
     let mut every = None;
     let mut watch = Vec::new();
+    let mut at = Vec::new();
+    let mut days = Vec::new();
     let mut allow = Vec::new();
     let mut id = None;
     let mut yes = false;
@@ -300,6 +304,8 @@ pub(crate) fn parse_schedule_add(args: &str) -> Result<crate::schedule::Entry> {
         match word.as_str() {
             "--every" => every = Some(value("--every")?),
             "--watch" => watch.push(value("--watch")?),
+            "--at" => at.push(value("--at")?),
+            "--days" => days.push(value("--days")?),
             "--allow" => allow.push(value("--allow")?),
             "--id" => id = Some(value("--id")?),
             "--yes" | "-y" => yes = true,
@@ -313,7 +319,8 @@ pub(crate) fn parse_schedule_add(args: &str) -> Result<crate::schedule::Entry> {
             }
         }
     }
-    crate::schedule::Entry::new(id, prompt.join(" "), every.as_deref(), watch, allow, yes)
+    crate::schedule::Entry::new(id, prompt.join(" "), every.as_deref(), watch, allow, yes)?
+        .with_times(&at, &days)
 }
 
 fn split_args(args: &str) -> Result<Vec<String>> {

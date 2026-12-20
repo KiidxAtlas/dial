@@ -634,11 +634,13 @@ export async function checkpointScenarios() {
     await click(panel(), restore);
     const old = await confirmation();
     assert(old.textContent.includes(other), 'Confirmation targeted a stale file');
+    const oldAccept = old.querySelector('footer button:last-child');
     const reviewed = panel();
     state.patch({ sessionId: 'replacement-review-session' });
     // A fresh review mounts closed, or stays tucked behind the summary card for a completed turn.
     await until(() => panel() !== reviewed && !panel()?.open, 'replacement session mounted');
-    accept(old);
+    assert(!old.open || !old.isConnected, 'Replacement session left restore confirmation open');
+    oldAccept.click();
     await frame();
     assert(operations.length === 3, 'An old confirmation wrote into a replacement session');
 
@@ -646,10 +648,12 @@ export async function checkpointScenarios() {
     await click(panel(), other);
     await click(panel(), restore);
     const staleWorker = await confirmation();
+    const workerAccept = staleWorker.querySelector('footer button:last-child');
     const workerReview = panel();
     state.patch({ engineId: state.snap.engineId + 1 }); // Same journal, different worker.
     await until(() => panel() !== workerReview && !panel()?.open, 'replacement worker mounted a fresh review');
-    accept(staleWorker);
+    assert(!staleWorker.open || !staleWorker.isConnected, 'Replacement worker left restore confirmation open');
+    workerAccept.click();
     await frame();
     assert(operations.length === 3, 'An old confirmation wrote into a replacement worker for the same session');
     return ['unsafe diff hides writes', 'cancel and disable competing writes', 'hunk restore uses correct token and refreshes', 'conflict clears stale controls', 'whole-file restore keeps chat', 'late diff and confirmation cannot retarget', 'same-session worker replacement invalidates confirmation'];
@@ -674,7 +678,12 @@ export async function permissionScenarios() {
   };
   try {
     if (!document.querySelector('.settings')) await openSettings();
-    await click(document, 'Safety & permissions');
+    // Menu entries and tabs carry change badges and compact labels, so match the label itself.
+    const labelled = (selector, text) => until(() => [...document.querySelectorAll(selector)]
+      .find(el => (el.getAttribute('aria-label') ?? el.querySelector('.truncate, :scope')?.firstChild?.textContent ?? '').trim() === text
+        || [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim() === text)), text);
+    (await labelled('.settings .nav .item', 'Tools')).click();
+    (await labelled('.settings .subtab', 'Safety & permissions')).click();
     const id = await until(() => document.querySelector('input[aria-label="Engine permission ID"]'), 'permission editor');
     const form = id.form;
     assert(id.value === 'bash' && document.querySelector('.settings').textContent.includes('bash git status'), 'The editor hid the persisted permission ID');

@@ -151,6 +151,47 @@ test('HTTP bursts wait for capacity instead of dropping requests, and cancellati
   assert.equal(h.run('callbacks.size'),0);
 });
 
+test('selector timeout samples only bounded visible role counts in the requested frame',async () => {
+  const h=harness();
+  h.run(`
+    run=async()=>{throw Object.assign(Error('locator.click: Timeout exceeded'),{name:'TimeoutError'});};
+    const NodeFilter={SHOW_ELEMENT:1}, getComputedStyle=node=>({display:node.hidden?'none':'block'});
+    const element=(localName,attrs={})=>({localName,value:'private value',textContent:'private text',
+      getAttribute:key=>attrs[key],hasAttribute:key=>key in attrs,getClientRects:()=>[{}],closest:()=>null});
+    const document={createTreeWalker(){
+      const nodes=[element('input'),element('button',{'aria-expanded':'false'}),element('div',{role:'private role'}),{...element('dialog'),hidden:true}];
+      return {nextNode:()=>nodes.shift() || element('div')};
+    }};
+    const main={parentFrame:()=>null,name:()=>'',url:()=>''};
+    const child={...main,parentFrame:()=>main,locator:sel=>sel==='body'
+      ? {evaluate:(fn,arg)=>fn(element('body'),arg)} : {count:()=>sel==='.settings'?0:1}};
+    tabs.set(1,{frames:new Map([[main,1],[child,2]]),console:[],network:[],dialogs:[],downloads:[],
+      page:{url:()=>'',frames:()=>[main,child],mainFrame:()=>main}});
+  `);
+  const request={id:1,action:'click',tab:1,frame:2,selector:'.settings',timeout_ms:800};
+  await h.dispatch(request);
+  const message=h.frames[0].result.browser_error;
+  assert.match(message,/Timeout exceeded/);
+  assert.match(message,/selector matches=0/);
+  assert.match(message,/partial/);
+  assert.deepEqual(JSON.parse(message.match(/roles\/states .*?=(\{.*?\})/)[1]),{button:1,textbox:1,collapsed:1});
+  assert.doesNotMatch(message,/private/);
+  assert.equal(h.timers.size,0);
+  h.run('child.locator=()=>{throw Error("private detached frame error")};');
+  await h.dispatch({...request,id:2});
+  assert.match(h.frames[1].result.browser_error,/Timeout exceeded/);
+  assert.doesNotMatch(h.frames[1].result.browser_error,/private|selector matches/);
+  h.run('child.locator=()=>({count:()=>0,evaluate:()=>new Promise(()=>{})});');
+  const stalled=h.dispatch({...request,id:3});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.timers.size,1);
+  const [expire]=h.timers;
+  expire();
+  await stalled;
+  assert.match(h.frames[2].result.browser_error,/Timeout exceeded/);
+  assert.equal(h.timers.size,0);
+});
+
 test('network failures lead with the current operation cause, not stale tab failures', () => {
   const h=harness();
   h.run(`tabs.set(1,{page:{url(){return 'https://example.test/'}},console:[],dialogs:[],downloads:[],network:[

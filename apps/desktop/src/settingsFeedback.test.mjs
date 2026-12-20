@@ -7,6 +7,29 @@ const row = (key, destination = owner("/a", 1), scope = "project", restart = fal
   ({ key, owner: destination, scope, label: key, restart });
 const state = ({ owner, scope, key }) => settingFeedback.rows[settingRowKey(owner, scope, key)];
 
+test("capture opt-ins require consent before saving; disabling stays immediate", async () => {
+  const { confirmReplayWrite } = await import("./settingsFeedback.ts");
+  for (const key of ["replay.enabled", "replay.audio", "replay.microphone"]) {
+    const prompts = [];
+    const ask = async message => { prompts.push(message); return false; };
+    assert.equal(await confirmReplayWrite({ [key]: true }, "project", ask), false);
+    assert.equal(await confirmReplayWrite({ [key]: false }, "project", ask), true);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /this project/);
+  }
+  assert.equal(await confirmReplayWrite({ "replay.desktop_only": true }, "global", assert.fail), true);
+  assert.equal(await confirmReplayWrite({ "replay.desktop_only": false }, "global", async message => {
+    assert.match(message, /standalone terminal/);
+    return false;
+  }), false);
+  assert.equal(await confirmReplayWrite({ "replay.seconds": 60 }, "global", assert.fail), true);
+  assert.equal(await confirmReplayWrite({ "replay.enabled": true, "replay.microphone": true }, "global", async message => {
+    assert.match(message, /screen.*microphone/);
+    assert.match(message, /all projects/);
+    return true;
+  }), true);
+});
+
 test("a refresh is not a write acknowledgement", async () => {
   const setting = row("Context window");
   const reply = Promise.withResolvers();
@@ -99,6 +122,7 @@ async function bridgeFixture(t, handle) {
   await bridge.connect();
   return {
     ...bridge, confirmation: (await server.ssrLoadModule('/src/confirmation.ts')).confirmation,
+    history: settingFeedback.history,
     applySettingsChange, settingsApplyNote,
     state: ({ owner, scope, key }) => settingFeedback.rows[settingRowKey(owner, scope, key)],
     current,
@@ -106,6 +130,50 @@ async function bridgeFixture(t, handle) {
     show: snap => { listeners.get('snapshot')({ payload: { seq: ++seq, full: snap } }); return seq; },
   };
 }
+
+test('undo confirms, refreshes and restores the original layer, refusing stale values', async t => {
+  const writes = [];
+  let revision = 1;
+  const setting = { ...row('ui.show_thinking'), source: 'global', value: false, control: { type: 'toggle' }, redacted: false };
+  const current = { ...setting, source: 'project', value: true };
+  const b = await bridgeFixture(t, (command, args) => {
+    if (command === 'write_setting') {
+      writes.push(args);
+      return { saved: true, removed: true };
+    }
+    if (command === 'refresh_settings') {
+      b.show({ ...b.current, settingsPage: { savedRevision: ++revision, settings: [{ ...current }] } });
+      return revision;
+    }
+  });
+  await b.saveSettingRow(b.current, setting, true, 'project');
+  const change = b.history[0];
+  assert.deepEqual(change.delta, { before: false, after: true, inherited: true });
+  const undo = accepted => {
+    const result = b.restoreSettingChange(b.current, change);
+    b.confirmation.value.finish(accepted);
+    return result;
+  };
+  assert.equal(await undo(false), false);
+  current.value = false;
+  assert.equal(await undo(true), false);
+  current.value = true;
+  assert.equal(await undo(true), true);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].scope, 'project');
+  assert.deepEqual(writes[1].write, { action: 'reset', key: setting.key });
+});
+
+test('history excludes redacted and unconfirmed changes and never records free text', async () => {
+  const target = { ...row('ui.theme'), source: 'project', value: 'old text', control: { type: 'text' } };
+  const count = settingFeedback.history.length;
+  await trackSettingChange({ ...target, redacted: true }, async () => ({ saved: true }), assert.fail);
+  await trackSettingChange(target, async () => ({}), () => {});
+  assert.equal(settingFeedback.history.length, count);
+  await trackSettingChange(target, async () => ({ saved: true }), assert.fail, 'save', 'new text');
+  assert.equal(settingFeedback.history[0].key, 'ui.theme');
+  assert.doesNotMatch(JSON.stringify(settingFeedback.history), /old text|new text/);
+});
 
 test('read aloud reuses readiness until a voice setting changes or playback fails', async t => {
   let checks = 0, plays = 0;

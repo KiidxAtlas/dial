@@ -392,6 +392,57 @@ impl Checkpoints {
         self.review_with(&manifest, path)
     }
 
+    /// Compare only sealed post-edit states from this conversation. No restore token, saved
+    /// pre-image or diff needed. Unavailable evidence is not a mismatch.
+    pub fn conversation_matches(
+        &self,
+        session: &str,
+        turn: u64,
+        paths: &[&str],
+    ) -> Vec<Option<bool>> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let manifest = self
+            .manifest(turn)
+            .ok()
+            .filter(|m| m.session.as_deref() == Some(session));
+        paths
+            .iter()
+            .map(|&path| {
+                let manifest = manifest.as_ref()?;
+                let expected = manifest.post_edits.get(path)?;
+                if !crate::storage::experience::safe_path(path)
+                    || !manifest
+                        .entries
+                        .iter()
+                        .any(|e| e.root.is_none() && e.rel == path)
+                {
+                    return None;
+                }
+                let file = match platform_fs::open_beneath(&self.root, Path::new(path), false) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Some(expected.0.is_none());
+                    }
+                    Err(_) => return None,
+                };
+                let meta = file.metadata().ok()?;
+                if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+                    return None;
+                }
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+                (bytes.len() as u64 == meta.len()).then(|| {
+                    *expected
+                        == (
+                            Some(Sha256::digest(&bytes).into()),
+                            platform_fs::mode(&meta),
+                        )
+                })
+            })
+            .collect()
+    }
+
     /// Read-only review for a conversation. Compare the very bytes used to generate the token.
     pub fn conversation_diff(
         &self,
@@ -584,15 +635,48 @@ impl Checkpoints {
     /// longer resolvable, or now larger than [`MAX_FILE_BYTES`] are left out; this is a best-effort
     /// view for history, unlike [`Self::repair_changes`], which fails closed.
     pub fn turn_versions(&self, turn: u64) -> Result<Vec<TurnVersion>> {
+        self.turn_versions_bounded(turn, usize::MAX, u64::MAX)
+    }
+
+    /// Like `turn_versions`, but bound both the entries examined and bytes read for a receipt
+    /// when code history is disabled. A missing version does not imply an absent file.
+    pub fn turn_versions_bounded(
+        &self,
+        turn: u64,
+        limit: usize,
+        mut remaining: u64,
+    ) -> Result<Vec<TurnVersion>> {
+        // Check both lengths: a saved blob can be truncated and a working file may grow
+        // between metadata and read. Charge even incomplete reads against the shared budget.
+        fn read_version(
+            path: &Path,
+            expected: Option<u64>,
+            remaining: &mut u64,
+        ) -> Option<Vec<u8>> {
+            use std::io::Read;
+            let limit = MAX_FILE_BYTES.min(*remaining);
+            if expected.is_some_and(|len| len > limit) {
+                return None;
+            }
+            let file = fs::File::open(path).ok()?;
+            let mut bytes = Vec::new();
+            let read = file.take(limit + 1).read_to_end(&mut bytes);
+            let len = bytes.len() as u64;
+            *remaining = remaining.saturating_sub(len);
+            read.ok()?;
+            (len <= limit && expected.is_none_or(|n| n == len)).then_some(bytes)
+        }
+
         let manifest = self.manifest(turn)?;
-        let base = turn_dir(&self.dir, turn);
-        let mut versions = Vec::with_capacity(manifest.entries.len());
-        for (index, entry) in manifest.entries.iter().enumerate() {
+        let base = turn_dir(&self.dir, turn).join("files");
+        let mut versions = Vec::with_capacity(manifest.entries.len().min(limit));
+        for (index, entry) in manifest.entries.iter().take(limit).enumerate() {
             let before = if entry.existed {
-                match fs::read(base.join("files").join(index.to_string())) {
-                    Ok(bytes) => Some(bytes),
-                    Err(_) => continue,
-                }
+                let blob = base.join(index.to_string());
+                let Some(bytes) = read_version(&blob, entry.len, &mut remaining) else {
+                    continue;
+                };
+                Some(bytes)
             } else {
                 None
             };
@@ -600,11 +684,12 @@ impl Checkpoints {
                 continue;
             };
             let after = match fs::symlink_metadata(&target) {
-                Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => {
-                    match fs::read(&target) {
-                        Ok(bytes) => Some(bytes),
-                        Err(_) => continue,
-                    }
+                Ok(meta) if meta.is_file() => {
+                    let Some(bytes) = read_version(&target, Some(meta.len()), &mut remaining)
+                    else {
+                        continue;
+                    };
+                    Some(bytes)
                 }
                 Ok(_) => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

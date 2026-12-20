@@ -6,17 +6,48 @@ How the sidebar lists sessions and what happens when you open one.
 
 ## Reading and navigating a session
 
+**Active** groups ordinary chats that need you, are working or are queued, including chats
+inside collapsed folders. **Needs you** narrows the list to approvals and questions. Neither
+filter changes folder state. A background update produces at most one enabled alert per chat,
+preferring approval requests, then questions, then completion.
+
+After an interrupted or step-limited turn, review recorded progress and add a review request
+to the draft. This does not send it, repeat work or recheck old results. In **Turn results**,
+review a file against disk and optionally compare another retained checkpoint against disk
+as of its own preview. The second preview is read-only. Select reviewed files from one turn
+and confirm the list to restore them together without rewinding chat.
+
+**Turn results** distinguishes main-model attempts from observed outcomes. New receipts
+show successful and unsuccessful requests and, when available, the last successful model
+label for that turn. A later failure does not erase that success. Interrupted attempts may
+have no recorded outcome. The history follows the chat branch, not the current account or
+endpoint, and does not establish that the model is available now.
+
+In **Project understanding**, use **Needs review** to inspect evidence gaps. Select a source
+to see its citations and indexed outline, then return to the original filtered list. Reading
+the report does not regenerate it.
+
+In the work timeline, long paths and commands are shortened to keep tool names readable. Hover over a shortened target to see it in full.
+
+Changed files appear below tool calls, with **+added −removed** line counts. Select a file to review it. Larger lists show 20 files first. A finished turn uses recorded before-and-after counts where available, not the current Git diff. When several groups changed the same path, each group keeps its own tool counts. Hover for the source. **Binary** marks non-text changes, **—** means counts are unavailable, and **!** flags overlapping work. Partial totals omit unknown counts.
+
 In a mixed run, expand a summary to see individual routine successes. Find reveals matching calls, and Activity keeps the full log. Expand **Plan** to see all steps. Use **Stop** or Escape to request cancellation. While Dial works, the send button shows the primary action; its menu offers other available destinations.
 
 Use **+** to choose attachments directly. On macOS, right-click it or press Shift+F10 for clipboard options. Removing an attachment moves focus to the next removal button or back to the prompt.
 
 Hover over or focus a chat to pin it without switching chats. In **Files**, hover over or focus a row to mention it or copy its path. Select a file’s Git marker to review changes. **New file** goes straight to the filename prompt.
 
+Click text in a file preview to edit at that spot, or focus the preview and press Enter. Save with **Save** or Cmd/Ctrl+S. Binary files and truncated previews are read-only.
+
 Expand the +count on a notification to review earlier confirmations before they expire. Quick Open offers **Try again** after a failed file search and **Clear search** for an empty result. Confirmation dialogs focus Cancel first; Escape cancels.
 
 Settings categories collapse and show changed counts. A saved override can equal the default; resetting it restores inheritance. Files marks the selected path. In a multi-hunk diff, focus a hunk navigation button and use Up/Down to cycle. Terminal command rows give outcomes in text; a finished shell alone does not indicate a successful exit.
 
 ## The sidebar
+
+In a narrow window, **Show sidebar** or **⌘/Ctrl+B** opens a temporary drawer. Use
+**⌘/Ctrl+Shift+F** to open it directly in search. Press **Escape** to return to the chat
+without stopping a running turn. The drawer doesn't change your wider layout.
 
 The sidebar follows **Settings → Appearance → Theme** (Light, Dark, or Match system) and the
 selected color theme.
@@ -28,10 +59,27 @@ In conversation Find, use **Jump to a request** to move to an earlier prompt wit
 
 Select the check status in a turn summary to review stale, skipped or failed checks. **Show receipt** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
 
+**Couldn’t load recorded turn results** means Desktop could not read the chat’s history, not that a check failed. Expand it and choose **Reload results** to retry the read without rerunning work.
+
+Long prompts show **Show full prompt** only when text is hidden at the current width. **Speech interrupted** refers to audio playback, not to whether the written answer finished.
+
+Tab to a wide reply table, code block or **Usage & stats** table and use **Left** and **Right** to scroll. A faded edge indicates more content on that side. When a card or diagram cannot render, its source stays available under the disclosure.
+
+If a flowchart preview drops a connection that Desktop detects, Desktop shows the source instead. In an interactive diagram with no preview, choose a part by title or ID to read its explanation without starting playback.
+
+In the image viewer, **Esc** closes the preview. For project images, **Enter** on the viewer itself opens the file in the default app. When a button has focus, **Enter** activates that button instead. In a narrow window, **Open** and **Show in folder** use icons.
+
 The composer’s approval control explains when Dial asks first, separately from sandbox restrictions. Open the context meter to see remaining capacity and compaction options. Settings groups specialized pages under **Advanced tools**; search still reaches them.
 
+In the Companion widget, **Add to draft** appends the report without sending it and folds Research results. Expand the results again to review the report. Switching to another chat or closing the widget asks before discarding unsent work.
+
+An open routine form stays available when narrowing the window hides the sidebar. Enter a valid time before saving. Changing projects resets the form and cancels any pending removal confirmation.
 
 Desktop keeps up to eight unanswered question forms in memory across chat switches, including attached images. Answering or skipping clears the form. These drafts do not survive quitting Desktop.
+
+When a permission and a question appear together, scroll inside each card for more details. **Always allow…** previews the matching session or project scope without granting it. Return to **Fewer options** to review queued requests before a batch decision. If a confirmation is replaced, focus returns to **Cancel**.
+
+An automatic reconnect countdown stops if you switch chats or the engine changes. A late refusal from that outage won’t appear in the new chat. In **Capture privacy**, an older status read cannot undo the displayed result of a confirmed pause.
 
 In **Changes**, focus the Git comparison tabs and use Left or Right to switch views, or Home and End to jump to the first or last view. **More file actions → Copy relative path** copies the project-relative file path.
 
@@ -46,10 +94,10 @@ Sessions are grouped, top to bottom. Filed chats appear in their folders instead
 
 | Group | What is in it |
 | --- | --- |
+| **Pinned** | Unfiled pinned chats, including those working or waiting for you. |
+| **Chat folders** | Chats you've filed, with pins first inside each folder. |
 | **Needs you** | Sessions waiting for an approval or answer, in any engine. |
 | **Working** | Sessions running a turn, in any engine. |
-| **Pinned** | Pinned sessions that are idle. |
-| **Chat folders** | Chats you've filed, including working, waiting and pinned chats. |
 | **Recents** | Every other session with messages or a saved draft, newest activity first. When they span more than one age, Recents splits into **Today**, **Yesterday**, **This week** and **Older**. |
 | **New chat** | The blank session on screen, until it has a message or a draft. |
 
@@ -152,6 +200,21 @@ files are unchanged. Desktop opens the copy only as a separate step, and only if
 the same source tab when the engine replies. If a fork is not confirmed, check the session list
 before trying again. Only a known older private engine that advertises the previous fork and
 rewind methods uses Desktop’s compatibility path.
+
+Use the list button beside a sent prompt or **Browse session branches** (`/tree`) to search
+prompt previews and labels, including paths you left. The browser shows 40 entries per page.
+**Compare** shows the selected turn beside the current point. Each file is compared with its
+own saved post-edit state, not Git. Unknown means a comparison was unavailable. Checks are
+historical: matching one file does not make a previous pass current. **Continue after answer**
+is offered when Dial can identify the answer. **Edit from here** puts the prompt back in the
+original draft. Neither action sends a message, deletes the old branch or restores files.
+
+**Explore current path in a new worktree** copies the active conversation after confirmation.
+Open the repository root and finish any running workers first. The new folder and branch start
+at Git HEAD, not the selected historical checkpoint. Uncommitted and untracked files stay in the
+original folder. The two checkouts share Git history; this is not a sandbox. Opening the new
+project is a separate choice. Dial refuses guarded checkouts with executable Git conversion
+filters (including globally configured Git LFS), even if this branch uses no filtered files.
 
 Right-click the sidebar background for **New chat** and **New chat folder…**. The folder icon also
 creates a folder. Creating an empty folder exits an active search so the new folder is visible.

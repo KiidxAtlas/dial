@@ -50,7 +50,7 @@
 		}
 	};
 
-	const windowFields = ["id", "app", "title", "pid", "bounds", "focused", "x", "y", "width", "height"];
+	const windowFields = ["id", "binding", "app", "title", "pid", "bounds", "focused", "x", "y", "width", "height"];
 	const windowValueMethods = [
 		"screenshot",
 		"zoom",
@@ -64,12 +64,13 @@
 		"press",
 		"raise",
 		"ax",
+		"axQuery",
 		"observe",
 		"holdKeys",
 		"holdMouse",
 		"bringToCurrentSpace",
 	];
-	const elementFields = ["ref", "role", "nativeRole", "title", "description", "enabled", "focused", "childCount"];
+	const elementFields = ["ref", "role", "nativeRole", "title", "description", "enabled", "focused", "selected", "childCount"];
 	const elementValueMethods = [
 		"value",
 		"setValue",
@@ -77,6 +78,7 @@
 		"attributes",
 		"actions",
 		"perform",
+		"activate",
 		"press",
 		"click",
 		"focus",
@@ -124,11 +126,11 @@
 		const win = {};
 		copyFields(win, windowFields, snapshot);
 		defineMethod(win, "toString", () => `<window ${snapshot.id} ${snapshot.app}>`);
-		const via = next => [step("window", [snapshot.id]), next];
+		const via = next => [step("window", [snapshot.binding ? { binding: snapshot.binding } : snapshot.id]), next];
 		defineValueMethods(win, windowValueMethods, via);
 		for (const [namespace, methods] of [
 			["menu", ["items", "select"]],
-			["act", ["press", "fill", "saveExport"]],
+			["act", ["press", "fill", "background", "saveExport"]],
 		]) {
 			const nested = {};
 			for (const method of methods)
@@ -163,9 +165,11 @@
 
 	const computer = {};
 	defineValueMethods(computer, desktopValueMethods, next => [next]);
+	computer.help = topic => callValue([step("help", [topic])]);
 	computer.display = async selector => makeDisplay(await callValue([step("display", [selector])]));
 	for (const [namespace, methods] of [
 		["apps", ["list", "open"]],
+		["browser", ["capabilities", "tabs"]],
 		["control", ["acquire", "release", "state"]],
 		["task", ["start", "get", "list", "recordStep", "block", "resume", "complete"]],
 	]) {
@@ -175,7 +179,13 @@
 		computer[namespace] = Object.freeze(nested);
 	}
 	computer.windows = async filter => (await callValue([step("windows", [filter])])).map(makeWindow);
-	computer.window = selector => resolveWindow([step("window", [selector])]);
+	computer.window = async selector => {
+		// An undefined binding disappears in JSON, leaving an unguarded {} selector.
+		if (selector && Object.hasOwn(selector, "binding") && !selector.binding) {
+			throw new TypeError("Window binding unavailable; refresh windows() and verify the intended window.");
+		}
+		return await resolveWindow([step("window", [selector])]);
+	};
 	computer.focusedWindow = () => resolveWindow([step("focusedWindow", [])]);
 	computer.elementAt = (x, y) => resolveElement([step("elementAt", [x, y])]);
 	computer.focusedElement = () => resolveElement([step("focusedElement", [])]);

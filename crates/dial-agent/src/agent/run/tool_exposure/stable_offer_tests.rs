@@ -397,6 +397,137 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
 }
 
 #[test]
+fn efficient_unattended_offer_only_shortens_file_help() {
+    with_agent(&format!("{HOSTED}\n[efficiency]\nenabled=true"), |agent| {
+        agent.modes.launch.unattended = true;
+        let names = agent.offered();
+        let mut normal = agent.full_schemas(&names).unwrap();
+        bare_schemas_for(
+            &mut normal,
+            agent.config,
+            &agent.ext,
+            true,
+            Some(&agent.enabled_tools),
+        );
+        let mut lean = agent.schemas(&names).unwrap();
+        for offer in [&mut normal, &mut lean] {
+            crate::agent::run::public_tools::project(offer);
+        }
+        let saved =
+            serde_json::to_vec(&normal).unwrap().len() - serde_json::to_vec(&lean).unwrap().len();
+        eprintln!("saved {saved} bytes");
+        assert!(saved > 400);
+        let edit_desc = lean
+            .iter()
+            .find(|s| s["function"]["name"] == "edit")
+            .and_then(|s| s["function"]["description"].as_str())
+            .unwrap();
+        assert!(edit_desc.contains("[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;"));
+        for schema in normal.iter_mut().chain(&mut lean) {
+            if matches!(schema["function"]["name"].as_str(), Some("read" | "edit")) {
+                schema["function"]["description"] = Value::Null;
+            }
+        }
+        assert_eq!(normal, lean);
+    });
+}
+
+#[test]
+fn fixed_prefix_budget_ratchet_and_inventory() {
+    with_agent(&format!("{HOSTED}\n[efficiency]\nenabled=true"), |agent| {
+        agent.modes.launch.unattended = true;
+        // The interactive fixture cached its prompt before the launch mode changed.
+        agent.rebuild_system();
+        let names = agent.offered();
+        let mut schemas = agent.schemas(&names).unwrap();
+        crate::agent::run::public_tools::project(&mut schemas);
+
+        let mut total_schema = 0usize;
+        let mut desc_total = 0usize;
+        for schema in &schemas {
+            let name = schema["function"]["name"].as_str().unwrap_or("?");
+            let full = serde_json::to_vec(schema).unwrap().len();
+            let desc = schema["function"]["description"]
+                .as_str()
+                .map_or(0, str::len);
+            total_schema += full;
+            desc_total += desc;
+            eprintln!(
+                "schema {name:12}: total={full:4}B desc={desc:4}B params={}B",
+                full - desc
+            );
+            eprintln!(
+                "  params_json: {}",
+                serde_json::to_string(&schema["function"]["parameters"]).unwrap()
+            );
+        }
+        let array_bytes = serde_json::to_vec(&schemas).unwrap().len();
+
+        let system_msgs = agent.system_messages();
+        let system: String = system_msgs
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let system_bytes = system.len();
+        eprintln!(
+            "system total: {system_bytes}B ({} messages)",
+            system_msgs.len()
+        );
+        for section in system.split("\n\n# ") {
+            let heading = section.lines().next().unwrap_or("(top)");
+            let short = &heading[..heading.len().min(32)];
+            eprintln!("system section {short:32}: {:4}B", section.len());
+        }
+        if let Some(env_sec) = system
+            .split("\n\n# ")
+            .find(|s| s.starts_with("Environment"))
+        {
+            eprintln!("--- ENV FULL ({}B) ---\n{env_sec}", env_sec.len());
+        }
+        let total_fixed = system_bytes + array_bytes;
+        eprintln!(
+            "FIXED PREFIX TOTAL: system={system_bytes}B + schemas={array_bytes}B (desc={desc_total}B, raw_sum={total_schema}B) = {total_fixed}B (~{} tok/req, ~{} tok / 30 req)",
+            total_fixed / 4,
+            total_fixed * 30 / 4
+        );
+        // Hard ratchet: prevents silent fixed-prefix regressions on hosted unattended runs.
+        assert!(
+            array_bytes <= 9_050,
+            "hosted unattended tool_schema_bytes regressed: {array_bytes}B > 9050B"
+        );
+        assert!(
+            system_bytes <= 8_800,
+            "hosted unattended system_bytes regressed: {system_bytes}B > 8800B"
+        );
+        // Verify full argument explanations remain recoverable on error via `parameter_help`.
+        let shell_help = agent.parameter_help("bash").unwrap();
+        for param in [
+            "idle_timeout",
+            "pty",
+            "expected_exit_codes",
+            "output",
+            "timeout",
+            "command",
+        ] {
+            assert!(
+                shell_help.contains(param),
+                "parameter_help(bash) missing {param}: {shell_help}"
+            );
+        }
+        // Verification-critical parameter descriptions stay inline in the offered schema.
+        let shell_props = schemas
+            .iter()
+            .find(|s| s["function"]["name"] == "shell")
+            .unwrap()["function"]["parameters"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(shell_props["check"]["description"].is_string());
+        assert!(shell_props["check_paths"]["description"].is_string());
+    });
+}
+
+#[test]
 fn projected_unattended_schema_cost() {
     with_agent(HOSTED, |agent| {
         agent.modes.launch.unattended = true;
@@ -712,9 +843,11 @@ fn core_tools_keep_short_parameter_descriptions_and_specialists_stay_bare() {
                 .as_str()
                 .map(str::to_owned)
         };
-        assert_eq!(
-            property(0, "timeout").as_deref(),
-            Some("Seconds before kill (default 300)")
+        assert_eq!(property(0, "timeout"), None);
+        assert!(
+            agent
+                .parameter_help("bash")
+                .is_some_and(|help| help.contains("Seconds before kill (default 300)"))
         );
         assert_eq!(
             property(1, "limit").as_deref(),
@@ -768,7 +901,7 @@ fn stable_offer_surfaces_loadable_tools_without_churning_the_prefix_on_load() {
         assert!(agent.stable_tool_offer());
         let before = agent.system_messages();
         let prompt = serde_json::to_string(&before).unwrap();
-        assert!(prompt.contains("Loadable tools and operations, not in the schema yet"));
+        assert!(prompt.contains("Loadable tools (not in schema)"));
         for specialist in [
             "git.native",
             "code_intel.language_server",

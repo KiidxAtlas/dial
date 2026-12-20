@@ -1,6 +1,6 @@
 //! One live source per Desktop process. A kernel lock elects a sibling engine;
 //! only new frames/samples cross the socket. Each subscriber owns its own retention.
-use super::{Event, Frame, TICK, capture_paused, screen};
+use super::{Event, Frame, SttConfig, TICK, capture_paused, screen};
 use dial_core::platform::{atomic, fs};
 use std::{
     fs::{File, OpenOptions, TryLockError},
@@ -29,21 +29,46 @@ pub(super) const DENIED: &str = "macOS Screen Recording permission denied. Allow
 
 pub(super) fn wait_for_restart(stop: &AtomicBool) {
     while !stop.load(Ordering::Acquire) {
-        thread::sleep(TICK);
+        thread::park();
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Source {
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
     Screen,
     Audio,
+    Microphone(&'a SttConfig),
 }
 
-impl Source {
+// Only these settings affect Capture::start. Never put a device name or command
+// in a socket path, or restart capture on unrelated transcription changes.
+pub(super) fn microphone_input(stt: &SttConfig) -> String {
+    dial_core::sha256_hex(format!(
+        "{:?}:{:?}:{:?}",
+        stt.capture, stt.input_device, stt.capture_command
+    ))
+}
+
+impl Source<'_> {
+    fn endpoint(self) -> Option<String> {
+        match self {
+            Self::Screen => Some(format!(
+                "s{:04}",
+                screen::buffer().frame_interval().as_millis()
+            )),
+            Self::Audio => Some("audio".into()),
+            // A custom recorder may depend on the project's working directory.
+            Self::Microphone(stt) if !stt.capture_command.is_empty() => None,
+            Self::Microphone(stt) => Some(format!("m{}", &microphone_input(stt)[..24])),
+        }
+    }
+
     fn deliver(self, event: Event) {
         let buffer = screen::buffer();
         match (self, event) {
             (Self::Audio, Event::Audio(samples)) => buffer.push_audio(&samples),
+            (Self::Microphone(_), Event::Audio(samples)) => buffer.push_microphone(&samples),
+            (Self::Microphone(_), Event::Error(message)) => buffer.set_microphone_error(message),
             (Self::Screen, Event::Frame(frame)) => buffer.push(frame),
             (Self::Audio, Event::Error(message)) => buffer.set_audio_error(message),
             (Self::Screen, Event::Error(message)) => buffer.set_error(message),
@@ -53,7 +78,7 @@ impl Source {
 }
 
 pub(super) fn run(
-    source: Source,
+    source: Source<'_>,
     stop: &AtomicBool,
     produce: impl FnOnce(&AtomicBool, &mut dyn FnMut(Event)) + Send,
 ) {
@@ -65,9 +90,11 @@ pub(super) fn run(
         return source.deliver(Event::Error("invalid Desktop replay directory".into()));
     };
     let dir = parent_dir.join("replay");
-    let name = match source {
-        Source::Screen => "screen",
-        Source::Audio => "audio",
+    if capture_paused() {
+        return;
+    }
+    let Some(name) = source.endpoint() else {
+        return produce(stop, &mut |event| source.deliver(event));
     };
     let Ok(parent) = transport::parent() else {
         return source.deliver(Event::Error("cannot identify Desktop replay group".into()));
@@ -76,7 +103,7 @@ pub(super) fn run(
     while !stop.load(Ordering::Acquire) && !capture_paused() {
         match join(&path) {
             Ok(Role::Owner(_lease, listener)) => {
-                serve(listener, stop, |local, send| {
+                serve(listener, &name, stop, |local, send| {
                     produce(local, &mut |event| {
                         if !local.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
                             send(&event);
@@ -88,6 +115,12 @@ pub(super) fn run(
                 return;
             }
             Ok(Role::Follower(mut stream)) => {
+                // Bind the authenticated peer to its requested input as well. A
+                // redirected endpoint must never feed microphone PCM to system audio.
+                if stream.write_all(name.as_bytes()).is_err() {
+                    thread::park_timeout(TICK);
+                    continue;
+                }
                 while let Ok(event) = receive(&mut stream, stop) {
                     if stop.load(Ordering::Acquire) || capture_paused() {
                         return;
@@ -99,7 +132,7 @@ pub(super) fn run(
                 source.deliver(Event::Error(format!("shared replay unavailable: {error}")))
             }
         }
-        thread::sleep(TICK);
+        thread::park_timeout(TICK);
     }
 }
 
@@ -138,6 +171,7 @@ fn join(path: &Path) -> io::Result<Role> {
 // backlog; disconnect laggards so they can rejoin at the live edge.
 fn serve(
     mut listener: Listener,
+    name: &str,
     stop: &AtomicBool,
     produce: impl FnOnce(&AtomicBool, &mut dyn FnMut(&Event)) + Send,
 ) {
@@ -168,6 +202,10 @@ fn serve(
         });
         while !stop.load(Ordering::Acquire) && !producer.is_finished() && !capture_paused() {
             if let Ok(mut stream) = transport::accept(&mut listener) {
+                let mut requested = vec![0; name.len()];
+                if stream.read_exact(&mut requested).is_err() || requested != name.as_bytes() {
+                    continue;
+                }
                 let (out, input) = crossbeam_channel::bounded::<Arc<Vec<u8>>>(8);
                 let last = error.lock();
                 if let Some(message) = &*last {
@@ -183,10 +221,11 @@ fn serve(
                     }
                 });
             } else {
-                thread::sleep(TICK);
+                thread::park_timeout(TICK);
             }
         }
         local.store(true, Ordering::Release);
+        producer.thread().unpark();
         peers.lock().clear();
     });
 }

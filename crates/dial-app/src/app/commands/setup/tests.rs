@@ -291,14 +291,19 @@ fn memory_choices_list_every_backend_with_status_and_mark_the_current_one() {
 #[test]
 fn backend_missing_separates_blocking_and_optional_steps() {
     let mut config = Config::default();
-    let (blocking, optional) = backend_missing(&config, MemoryBackendId::Semantic);
-    assert!(blocking.is_empty(), "{blocking:?}");
-    assert!(optional.iter().any(|line| line.contains("embedding role")));
-    assert!(
+    let saves = |optional: &[String]| {
         optional
             .iter()
             .any(|line| line.contains("memory role (or the small role) in Alt+M"))
-    );
+    };
+    // Auto-retain is opt-in, so by default no role is needed to save facts.
+    let (_, optional) = backend_missing(&config, MemoryBackendId::Semantic);
+    assert!(!saves(&optional), "{optional:?}");
+    config.memory.semantic.auto_retain = true;
+    let (blocking, optional) = backend_missing(&config, MemoryBackendId::Semantic);
+    assert!(blocking.is_empty(), "{blocking:?}");
+    assert!(optional.iter().any(|line| line.contains("embedding role")));
+    assert!(saves(&optional), "{optional:?}");
     with_role(&mut config, "embedding");
     with_role(&mut config, "memory");
     assert_eq!(
@@ -306,6 +311,7 @@ fn backend_missing_separates_blocking_and_optional_steps() {
         (Vec::new(), Vec::new())
     );
     let mut small_only = Config::default();
+    small_only.memory.semantic.auto_retain = true;
     with_role(&mut small_only, "small");
     let (_, optional) = backend_missing(&small_only, MemoryBackendId::Semantic);
     assert!(

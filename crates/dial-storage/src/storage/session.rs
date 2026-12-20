@@ -26,6 +26,8 @@ mod listing;
 mod message;
 mod metrics;
 mod relocate;
+mod repack;
+pub use repack::RepackReport;
 mod rewind;
 mod run;
 mod runtime_state;
@@ -615,6 +617,9 @@ impl Session {
             control["provider_identity"] = json!({});
         }
         control["provider_identity"]["history_generation"] = json!(generation);
+        if kind == "navigate" && control["turn_summary"].is_object() {
+            control["turn_summary"]["checks_current"] = json!(false);
+        }
         let meta = Kind::Meta {
             kind: kind.to_owned(),
             removed,
@@ -942,7 +947,7 @@ mod migrate;
 pub mod pack;
 mod transfers;
 mod tree;
-pub use tree::{MAX_LABEL_CHARS, Navigation, TreeNode, TreeNodeKind};
+pub use tree::{MAX_LABEL_CHARS, Navigation, TreeNode, TreeNodeKind, TreeTurn};
 #[cfg(test)]
 mod tests;
 

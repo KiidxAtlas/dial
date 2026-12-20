@@ -13,6 +13,7 @@ pub const EVENTS: &[&str] = &[
     "tool_call",
     "tool_card",
     "tool_arguments",
+    "edit_preview",
     "tool_output",
     "tool_result",
     "generated_image",

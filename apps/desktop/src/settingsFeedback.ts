@@ -1,5 +1,5 @@
 // Row feedback follows the promise for its write, not a refresh or a generic engine toast.
-import type { SettingScope } from "./types";
+import type { Setting, SettingScope } from "./types";
 import { reactive } from "vue";
 
 export type RowState = "saving" | "saved" | "unchanged" | "restart" | "failed" | "unconfirmed";
@@ -22,13 +22,40 @@ export const ROW_TEXT: Record<RowState, string> = {
   unconfirmed: "Save not confirmed",
 };
 
+type ChangeTarget = Pick<Setting, 'key' | 'label' | 'restart'> & { owner: string; scope: SettingScope };
+export type SettingChange = ChangeTarget & {
+  id: number; time: number; action: 'save' | 'reset';
+  delta?: { before: number | boolean; after: number | boolean; inherited: boolean };
+};
+let nextChange = 0;
+
+// Keep metadata only for complex, linked and sensitive settings. Never retain free text.
+function reversible(setting: Partial<Setting> & ChangeTarget, after: unknown): SettingChange['delta'] {
+  const before = setting.value;
+  if (setting.redacted !== false || !['toggle', 'number'].includes(setting.control?.type ?? '')) return;
+  if (!/^(ui\.|retry\.(max_attempts|max_delay_secs|max_elapsed_secs)$|(?:local_|cloud_)?context_window$|harness\.(max_steps|max_tokens|temperature)$)/.test(setting.key)) return;
+  if (!(typeof before === 'boolean' && typeof after === 'boolean') &&
+      !(typeof before === 'number' && typeof after === 'number' && Number.isFinite(before) && Number.isFinite(after))) return;
+  const inherited = setting.scope === 'project' && setting.source === 'global';
+  if (!inherited && (setting.source !== setting.scope || before === after)) return;
+  return { before, after, inherited };
+}
+
 export const settingFeedback = reactive({
   rows: Object.create(null) as Record<string, RowState>,
   restart: new Map<string, Map<string, string>>(),
+  history: [] as SettingChange[],
 });
 
 const latest = new Map<string, symbol>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function canRestore(change: SettingChange, owner: string, row?: Setting) {
+  return !!change.delta && owner === change.owner && row?.key === change.key &&
+    row.source === change.scope && row.redacted === false && row.value === change.delta.after &&
+    !latest.has(settingRowKey(owner, change.scope, row.key)) &&
+    settingFeedback.history.find(item => item.owner === owner && item.key === row.key)?.id === change.id;
+}
 
 function show(key: string, state: RowState) {
   clearTimeout(timers.get(key));
@@ -43,22 +70,43 @@ function show(key: string, state: RowState) {
   timers.set(key, timer);
 }
 
+export async function confirmReplayWrite(
+  values: Record<string, unknown>, scope: SettingScope, ask: typeof import('./confirmation').ask,
+) {
+  const sources = [];
+  if (values['replay.enabled'] === true) sources.push('your whole screen');
+  if (values['replay.desktop_only'] === false) sources.push('replay in standalone terminal and RPC sessions');
+  if (values['replay.audio'] === true) sources.push('computer audio');
+  if (values['replay.microphone'] === true) sources.push('microphone audio, including nearby voices');
+  if (!sources.length) return true;
+  const where = scope === 'global' ? 'all projects by default' : 'this project';
+  return ask(`Allow Dial to record ${sources.join(' and ')} for ${where}? While Screen replay is on, Dial continuously keeps recent recordings in memory. Agents can access replay history and send it to your model. Enabling the screen also starts any replay audio sources already selected.`,
+    { title: 'Allow replay recording?', kind: 'warning', okLabel: 'Allow recording' });
+}
+
 export async function trackSettingChange(
-  setting: { owner: string; scope: SettingScope; key: string; label: string; restart: boolean },
+  setting: Partial<Setting> & ChangeTarget,
   write: () => Promise<unknown>,
   onError: (message: string) => void,
   action: "save" | "reset" = "save",
+  singleValue?: unknown,
 ) {
   const { owner, scope, label, restart } = setting;
   const key = settingRowKey(owner, scope, setting.key);
   const ticket = Symbol();
   latest.set(key, ticket);
+  const delta = reversible(setting, singleValue);
   show(key, "saving");
   try {
     const reply = await write() as { saved?: unknown; removed?: unknown } | null;
     const changed = action === "save" ? reply?.saved === true : reply?.removed;
     if (action === "save" ? !changed : typeof changed !== "boolean") {
       throw { code: "unconfirmed", message: "Dial did not confirm the write. Reload settings before trying again." };
+    }
+    if (changed && latest.get(key) === ticket && !setting.redacted) {
+      settingFeedback.history.unshift({ id: ++nextChange, time: Date.now(), owner, key: setting.key,
+        label, scope, restart, action, delta });
+      settingFeedback.history.splice(30);
     }
     if (changed && restart) {
       if (!settingFeedback.restart.has(owner)) settingFeedback.restart.set(owner, new Map());

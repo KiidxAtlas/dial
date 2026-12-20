@@ -116,6 +116,99 @@ fn replacement_bodies_are_never_clipped_and_pointers_carry_no_link() {
 }
 
 #[test]
+fn preview_accounting_charges_fetches_once_and_keeps_negative_net_savings() {
+    use serde_json::json;
+    let mut metrics = Metrics::default();
+    let mut call = crate::llm::ToolCall {
+        id: "id".into(),
+        name: "read".into(),
+        arguments: json!({"path":"source.rs"}),
+        malformed_arguments: false,
+    };
+    metrics.result(&call, Some("artifact://private"), "0123456789", "012");
+    call.arguments = json!({"path":"artifact://private2"});
+    metrics.result(&call, None, "other", "other");
+    assert_eq!(metrics.preview_net_bytes, 7);
+    call.arguments = json!({"paths":["artifact://private:1-2", "artifact://private"]});
+    metrics.result(&call, Some("artifact://more"), "0123456789", "012345678");
+    let report = serde_json::to_value(metrics).unwrap();
+    assert_eq!(report["preview_saved_bytes"], 7);
+    assert_eq!(report["preview_recovery_calls"], 1);
+    assert_eq!(report["preview_recovery_bytes"], 9);
+    assert_eq!(report["preview_net_bytes"], -2);
+    assert!(!report.to_string().contains("private"));
+}
+
+#[test]
+fn preview_followup_sensitivity_separates_ambiguous_costs_and_chained_fetches() {
+    use serde_json::json;
+    let mut metrics = Metrics::default();
+    let mut call = crate::llm::ToolCall {
+        id: "read".into(),
+        name: "read".into(),
+        arguments: json!({"path":"private.rs"}),
+        malformed_arguments: false,
+    };
+    let text = "x".repeat(100);
+    metrics.result(&call, Some("artifact://a"), &text, &text[..20]);
+    call.arguments = json!({"path":"private.rs:55-80"});
+    metrics.result(&call, None, "x", "x"); // sibling, not a follow-up
+    assert_eq!(metrics.preview_possible_recovery_calls, 0);
+    metrics.tool_rounds += 1;
+    metrics.result(&call, Some("artifact://other"), &text[..50], &text[..10]);
+    assert_eq!(metrics.preview_possible_recovery_calls, 1);
+    assert_eq!(metrics.preview_possible_recovery_bytes, 10);
+    assert_eq!(metrics.preview_possible_recovery_argument_bytes, 27);
+    assert_eq!(metrics.preview_net_bytes, 120);
+    assert_eq!(metrics.preview_sensitivity_net_bytes, 43);
+    call.arguments = json!({"paths":["artifact://a","private.rs"]});
+    metrics.result(&call, Some("artifact://b"), &text[..30], &text[..15]);
+    assert_eq!(metrics.preview_possible_recovery_calls, 1);
+    assert_eq!(metrics.preview_net_bytes, 105);
+    call.arguments = json!({"path":"artifact://b:1-2"});
+    metrics.result(&call, None, &text[..25], &text[..25]);
+    assert_eq!(metrics.preview_recovery_calls, 2);
+    assert_eq!(metrics.preview_recovery_bytes, 40);
+    assert_eq!(metrics.preview_recovery_argument_bytes, 66);
+    assert_eq!(metrics.preview_net_bytes, 80);
+    metrics.tool_result(&call, true, std::time::Duration::ZERO);
+    call.arguments = json!({"path":"private.rs"});
+    metrics.result(&call, Some("artifact://c"), "x", "xxxx");
+    assert_eq!(metrics.preview_possible_recovery_calls, 1);
+    assert_eq!(metrics.preview_sensitivity_net_bytes, -66);
+    assert!(!serde_json::to_string(&metrics).unwrap().contains("private"));
+}
+
+#[test]
+fn shadow_candidates_track_later_explicit_fetches_without_changing_publication_costs() {
+    let mut metrics = Metrics::default();
+    let call = crate::llm::ToolCall {
+        id: "read".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"paths":["artifact://private0:1-3","artifact://private1"]}),
+        malformed_arguments: false,
+    };
+    metrics.result(&call, None, "x", "x");
+    for n in 0..Inspections::LIMIT {
+        metrics.shadow_candidate(&format!("artifact://private{n}"));
+    }
+    metrics.shadow_candidate("artifact://private0");
+    assert!(!metrics.preview_shadow_tracking_truncated);
+    metrics.shadow_candidate("artifact://overflow");
+    assert!(metrics.preview_shadow_tracking_truncated);
+    assert_eq!(
+        metrics.preview_shadow_candidates,
+        Inspections::LIMIT as u64 + 2
+    );
+    assert_eq!(metrics.preview_shadow_recoveries, 0);
+    metrics.result(&call, None, "x", "x");
+    assert_eq!(metrics.preview_shadow_recoveries, 1);
+    assert_eq!(metrics.preview_recovery_calls, 0);
+    assert_eq!(metrics.preview_sensitivity_net_bytes, 0);
+    assert!(!serde_json::to_string(&metrics).unwrap().contains("private"));
+}
+
+#[test]
 fn delivered_inspections_are_bounded_deduplicated_and_observational() {
     use serde_json::json;
     let call = crate::llm::ToolCall {
@@ -280,6 +373,63 @@ fn ambient_source_rows_do_not_repeat_with_changing_neighbours() {
 }
 
 #[test]
+fn request_detail_is_bounded_without_losing_totals() {
+    use crate::config::adaptive::Phase;
+    let mut metrics = Metrics::default();
+    let mut overhead = RequestOverhead {
+        economy_system_bytes: 7,
+        ..Default::default()
+    };
+    overhead
+        .system_by_band
+        .insert(crate::llm::prompt::Band::Frozen, 7);
+    overhead.tool_schema_bytes = 11;
+    overhead.request_tail_bytes = 13;
+    overhead.guidance_priority = Some("failure");
+    overhead.draft_projection.superseded_draft_projections = 1;
+    overhead.draft_projection.superseded_draft_saved_bytes = 900;
+    overhead.estimates = TokenEstimates {
+        estimated_fixed_tokens: 10,
+        estimated_system_tokens: 2,
+        estimated_tool_schema_tokens: 3,
+        estimated_request_tail_tokens: 5,
+        estimated_history_tokens: 4,
+    };
+    for i in 0..=REQUEST_DETAIL_LIMIT {
+        overhead.history_bytes = i;
+        metrics.request(&overhead, false, Phase::Verification);
+    }
+    let report = serde_json::to_value(metrics).unwrap();
+    let rows = report["prepared_requests"].as_array().unwrap();
+    assert_eq!(rows.len(), REQUEST_DETAIL_LIMIT);
+    assert_eq!(report["omitted_prepared_requests"], 1);
+    assert_eq!(
+        report["superseded_draft_projections"],
+        REQUEST_DETAIL_LIMIT + 1
+    );
+    assert_eq!(
+        report["superseded_draft_saved_bytes"],
+        900 * (REQUEST_DETAIL_LIMIT + 1)
+    );
+    assert_eq!(
+        report["system_bytes_by_band"]["frozen"],
+        7 * (REQUEST_DETAIL_LIMIT + 1)
+    );
+    assert_eq!(
+        report["history_bytes"],
+        REQUEST_DETAIL_LIMIT * (REQUEST_DETAIL_LIMIT + 1) / 2
+    );
+    assert_eq!(
+        rows[1],
+        serde_json::json!({"phase":Phase::Verification.label(), "system_bytes":7,
+            "tool_schema_bytes":11, "history_bytes":1, "request_tail_bytes":13,
+            "estimated_fixed_tokens":10, "estimated_system_tokens":2, "estimated_tool_schema_tokens":3,
+            "estimated_request_tail_tokens":5, "estimated_history_tokens":4, "guidance_priority":"failure",
+            "superseded_draft_projections":1, "superseded_draft_saved_bytes":900})
+    );
+}
+
+#[test]
 fn request_and_recovery_attribution_is_aggregate_and_stops_counting_at_first_change() {
     use crate::config::adaptive::Phase;
     use serde_json::json;
@@ -296,6 +446,10 @@ fn request_and_recovery_attribution_is_aggregate_and_stops_counting_at_first_cha
         arguments: json!({"input":"private source"}),
         malformed_arguments: false,
     };
+    metrics.result(&call, None, "private output", "short");
+    let detail = serde_json::to_value(&metrics).unwrap();
+    assert_eq!(detail["prepared_requests"][1]["visible_result_bytes"], 5);
+    assert!(!detail.to_string().contains("private"));
     metrics.tool_result(&call, true, std::time::Duration::from_millis(42));
     metrics.request(&overhead, false, Phase::Verification);
     let mut tracker = crate::agent::window::request_prefix::Tracker::default();
@@ -334,6 +488,11 @@ fn request_and_recovery_attribution_is_aggregate_and_stops_counting_at_first_cha
         metrics.changed_message_bytes,
         (first.request_message_bytes + second.changed_message_bytes) as u64
     );
+    assert!(metrics.displaced_messages.is_empty());
+    request.messages.pop();
+    metrics.prefix(&tracker.observe("model", &request));
+    assert_eq!(metrics.displaced_messages["assistant"], 1);
+    assert_eq!(metrics.prefix_invalidations["history_changed"], 1);
     assert_eq!(metrics.recovery_attempts["truncated output"], 2);
     assert_eq!(metrics.recovery_attempts["context overflow"], 1);
     assert_eq!(metrics.observed_reply_text_bytes, reply.text.len() as u64);
@@ -515,4 +674,53 @@ fn local_preview_limit_caps_retained_reads_and_shell_outputs_while_exempting_err
             preview_limit(&config, 128_000, tool, failed, retained)
         );
     }
+}
+
+#[test]
+fn hosted_shell_preview_cap_replays_outlier_dump_without_losing_recovery_link() {
+    let config = EfficiencyConfig::default();
+    let disabled = EfficiencyConfig {
+        enabled: false,
+        ..EfficiencyConfig::default()
+    };
+    assert_eq!(
+        local_preview_limit(&config, 200_000, "bash", false, true, false),
+        HOSTED_SHELL_PREVIEW_BYTES
+    );
+    // Disabled efficiency, errors, unretained output, and non-bash tools stay uncapped.
+    assert_eq!(
+        local_preview_limit(&disabled, 200_000, "bash", false, true, false),
+        preview_limit(&disabled, 200_000, "bash", false, true)
+    );
+    for (tool, failed, retained) in [
+        ("bash", true, true),
+        ("bash", false, false),
+        ("read", false, true),
+        ("grep", false, true),
+    ] {
+        assert_eq!(
+            local_preview_limit(&config, 200_000, tool, failed, retained, false),
+            preview_limit(&config, 200_000, tool, failed, retained)
+        );
+    }
+    // Replay a 16,492 B successful shell dump (matching exposure-trim/1 constraints-scheduling).
+    let mut dump = String::from("HEADER_START\n");
+    dump.push_str(&"x".repeat(16_461));
+    dump.push_str("\nTAIL_SUMMARY: OK\n");
+    assert_eq!(dump.len(), 16_492);
+    let limit = local_preview_limit(&config, 200_000, "bash", false, true, false);
+    let (mut body, dropped) = visible_result(&dump, limit, None);
+    assert!(dropped);
+    evidence_link(&mut body, "artifact://deadbeef", dropped);
+    assert!(body.contains("HEADER_START"));
+    assert!(body.contains("TAIL_SUMMARY: OK"));
+    assert!(body.contains("[Complete tool evidence: artifact://deadbeef; retrieve with read]"));
+    assert!(body.len() < dump.len() / 2 + 256, "len={}", body.len());
+
+    // Normal 5,042 B read result is untouched.
+    let read_body = "r".repeat(5_042);
+    let read_limit = local_preview_limit(&config, 200_000, "read", false, true, false);
+    let (shown, read_dropped) = visible_result(&read_body, read_limit, None);
+    assert!(!read_dropped);
+    assert_eq!(shown.len(), 5_042);
 }

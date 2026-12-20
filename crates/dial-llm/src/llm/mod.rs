@@ -18,7 +18,7 @@ pub mod apple;
 pub mod auth;
 pub mod auth_service;
 mod aws_credentials;
-mod azure;
+pub(crate) mod azure;
 pub mod batch;
 mod bedrock;
 pub mod cache_warmer;
@@ -341,6 +341,9 @@ pub struct Reply {
     /// Host whose API produced `provider_content`, when its opaque blocks (signed thinking) are
     /// only valid there. Stored as `dial_provider_origin` and checked before native replay.
     pub provider_origin: Option<String>,
+    /// OpenRouter `reasoning_details` blocks, merged across stream chunks, and the route that
+    /// produced them. Stored as `dial_reasoning_details` and replayed only to that route.
+    pub reasoning_details: ReasoningDetails,
     /// Provider credit metering for the turn (Devin `creditCost`, `committedCreditCost`,
     /// `committedAcuCost`). `None` when the provider reported none; each field is set only when
     /// the provider reported it non-zero.
@@ -373,6 +376,20 @@ pub struct Reply {
     /// Tools the provider's own agent harness ran during this reply (`agy`), for display and
     /// history only. Dial never dispatches them and never replays them to a model.
     pub provider_tools: Vec<ProviderTool>,
+}
+
+/// OpenRouter `reasoning_details` from one reply. `route` is the producing host and model
+/// ([`replay_route`]); the blocks are replayed unmodified, and only to that route, because
+/// their signatures and encrypted payloads are not valid elsewhere.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReasoningDetails {
+    pub route: String,
+    pub details: Vec<Value>,
+}
+
+/// The replay scope of a Chat Completions reply: the endpoint host and the requested model.
+fn replay_route(url: &str, model: &str) -> String {
+    format!("{}/{model}", host_of(url).unwrap_or_default())
 }
 
 /// One tool a provider-side agent harness ran itself. Unlike [`ToolCall`], it is already done.
@@ -675,6 +692,12 @@ pub fn cancellable_agent_with_resolver(
     cancel::agent_with_resolver(config, interrupt, resolver)
 }
 
+/// Opens a non-billing background TCP+TLS connection to a hosted provider's origin so the first
+/// model request can reuse it from the process-wide connection pool.
+pub fn prewarm_origin(base_url: &str) {
+    cancel::prewarm_origin(base_url);
+}
+
 /// Hosts that are reachable only locally: loopback, RFC 1918 / link-local /
 /// unique-local addresses, `localhost`, mDNS `.local` names and Docker's
 /// `*.docker.internal` names (`host.docker.internal`, `model-runner.docker.internal`).
@@ -867,6 +890,7 @@ fn chat_at_controlled(
         "chat response exceeds {MAX_RESPONSE_BYTES} bytes"
     );
     let mut reply = parse_reply(&bytes.data).map_err(|error| response_error(error, auth))?;
+    scope_reasoning_details(&mut reply, url, model_label);
     // The streamed path heals leaked `<think>` blocks the same way: they become reasoning, never
     // visible text that a later request would replay as the assistant's answer.
     let (visible_text, leaked_reasoning) =
@@ -925,10 +949,12 @@ fn chat_stream_at_controlled(
         headers,
     } = endpoint;
     let (body, dialect) = profiled_chat_body(url, model_label, req, timeout_secs, true, profile)?;
+    let reasoning_requested = requests_reasoning(&body, profile);
     let patience = Patience::for_stream(
         timeout_secs,
         host_of(url).is_some_and(|host| is_local_host(&host)),
-    );
+    )
+    .expecting_reasoning(reasoning_requested);
     let mut response = send_with_headers(
         url,
         auth,
@@ -972,6 +998,9 @@ fn chat_stream_at_controlled(
         let mut accumulator = stream::Accumulator::with_patience(patience.clone());
         if is_local_url(url) {
             accumulator.report_first_response();
+        }
+        if reasoning_requested {
+            accumulator.expect_reasoning();
         }
         let mut forward = |piece: &str| {
             markup.push(piece, &mut |text| hider.push(text), &mut |text| {
@@ -1058,7 +1087,28 @@ fn chat_stream_at_controlled(
     if !handed_off && !pending_answer.is_empty() && !on_text(&pending_answer) {
         return Err(Interrupted.into());
     }
+    scope_reasoning_details(&mut reply, url, model_label);
     Ok(reply)
+}
+
+/// Whether a chat completions body asks the model to reason: an effort or thinking switch in any
+/// [`profiles::ThinkingFormat`] spelling, or a profile that declares a reasoning API, unless the
+/// body turns thinking off. Such a model may accept the request and then stay silent while it
+/// reasons, so its stream gets the reasoning patience once the server answered.
+fn requests_reasoning(body: &Value, profile: Option<&profiles::ModelProfile>) -> bool {
+    let disabled = body["reasoning_effort"] == "none"
+        || body["reasoning"]["enabled"] == false
+        || body["thinking"]["type"] == "disabled"
+        || body["enable_thinking"] == false
+        || body["chat_template_kwargs"]["enable_thinking"] == false
+        || body["venice_parameters"]["disable_thinking"] == true;
+    !disabled
+        && (body["reasoning_effort"].is_string()
+            || body["reasoning"]["effort"].is_string()
+            || body["thinking"]["type"] == "enabled"
+            || body["enable_thinking"] == true
+            || body["chat_template_kwargs"]["enable_thinking"] == true
+            || profile.is_some_and(|p| p.capabilities.reasoning != profiles::ReasoningApi::None))
 }
 
 /// Streaming and ordinary requests use the same wire projection. Only an explicit exact-model
@@ -1067,11 +1117,12 @@ fn profiled_chat_body(
     url: &str,
     model: &str,
     req: &Chat,
-    timeout_secs: u64,
+    _timeout_secs: u64,
     streaming: bool,
     profile: Option<&profiles::ModelProfile>,
 ) -> Result<(Value, Option<tool_dialect::ToolDialect>)> {
-    let mut body = request_body(model, req, timeout_secs, streaming)?;
+    let wire = policy::ChatWire::for_route(profile.map(|p| p.provider.as_str()), url);
+    let mut body = wire_body(model, req, streaming, Some((url, wire)))?;
     let dialect = profile.and_then(|p| p.tool_dialect);
     if let Some(p) = profile {
         p.validate_request(req, false)?;
@@ -1214,42 +1265,109 @@ fn apply_openai_reasoning_limit(body: &mut Value, url: &str, model: &str) {
     }
 }
 
+#[cfg(test)]
 fn request_body(
     model_label: &str,
     req: &Chat,
     _timeout_secs: u64,
     streaming: bool,
 ) -> Result<Value> {
+    wire_body(model_label, req, streaming, None)
+}
+
+/// The Chat Completions body. `route` is the dispatched URL and its provider wire rules; without
+/// one the OpenAI defaults apply and no route-scoped reasoning is replayed.
+fn wire_body(
+    model_label: &str,
+    req: &Chat,
+    streaming: bool,
+    route: Option<(&str, policy::ChatWire)>,
+) -> Result<Value> {
     ensure!(
         req.temperature.is_finite() && req.temperature >= 0.0,
         "temperature must be finite and non-negative; the server drops the connection otherwise"
     );
+    let wire = route.map(|(_, wire)| wire).unwrap_or_default();
+    let output_limit = match wire.output_limit {
+        profiles::OutputLimit::MaxTokens => "max_tokens",
+        profiles::OutputLimit::MaxCompletionTokens => "max_completion_tokens",
+    };
     let mut body = json!({
-        "model": model_label,
+        "model": wire.wire_model_id.apply(model_label),
         "messages": req.messages,
         // Some OpenAI-compatible servers validate even tool-free maintenance requests
         // against a required array field. Never send null or rely on their default.
         "tools": req.tools,
         "temperature": req.temperature,
-        "max_tokens": req.max_tokens,
+        (output_limit): req.max_tokens,
         "stream": streaming,
     });
     for tool in body["tools"].as_array_mut().into_iter().flatten() {
         tool_offer::strip_bookkeeping(tool);
     }
+    let replay = route.map(|(url, _)| replay_route(url, model_label));
     for message in body["messages"].as_array_mut().into_iter().flatten() {
-        messages::canonicalize(message);
-        if let Some(object) = message.as_object_mut() {
-            object.remove("dial_provider_content");
+        if let Some(route) = &replay {
+            replay_reasoning_details(message, route);
+        }
+        messages::strip_wire_bookkeeping(message);
+        if !wire.replay_reasoning_content
+            && message["role"] == "assistant"
+            && let Some(object) = message.as_object_mut()
+        {
+            object.remove("reasoning_content");
+        }
+        if wire.nine_char_tool_ids {
+            nine_char_tool_ids(message);
         }
     }
-    if streaming {
+    if streaming && wire.stream_usage {
         body["stream_options"] = json!({ "include_usage": true });
     }
     if let Some(seed) = req.seed {
         body["seed"] = json!(seed);
     }
     Ok(body)
+}
+
+/// Attach the replay scope to reasoning details a reply carried.
+fn scope_reasoning_details(reply: &mut Reply, url: &str, model: &str) {
+    if !reply.reasoning_details.details.is_empty() {
+        reply.reasoning_details.route = replay_route(url, model);
+    }
+}
+
+/// Restore stored `reasoning_details` onto an assistant message sent back to the route that
+/// produced them; another route never receives them.
+fn replay_reasoning_details(message: &mut Value, route: &str) {
+    let stored = &message["dial_reasoning_details"];
+    if message["role"] != "assistant" || stored["route"].as_str() != Some(route) {
+        return;
+    }
+    if let Some(details) = stored["details"].as_array().filter(|d| !d.is_empty()) {
+        message["reasoning_details"] = Value::Array(details.clone());
+    }
+}
+
+/// Mistral accepts only tool-call ids of exactly nine ASCII letters and digits. Its own ids
+/// already have that form and are kept; any other id maps to a stable digest, so a call and its
+/// result still match, on this and every later request.
+fn nine_char_tool_id(id: &str) -> String {
+    if id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return id.to_owned();
+    }
+    dial_core::sha256_hex(id.as_bytes())[..9].to_owned()
+}
+
+fn nine_char_tool_ids(message: &mut Value) {
+    for call in message["tool_calls"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = call["id"].as_str() {
+            call["id"] = json!(nine_char_tool_id(id));
+        }
+    }
+    if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
+        message["tool_call_id"] = json!(nine_char_tool_id(id));
+    }
 }
 
 pub(super) fn send_with_headers(
@@ -1799,9 +1917,11 @@ pub fn parse_reply(body: &[u8]) -> Result<Reply> {
         reasoning_tokens: root
             .pointer("/usage/completion_tokens_details/reasoning_tokens")
             .and_then(Value::as_u64),
-        cached_prompt_tokens: root
-            .pointer("/usage/prompt_tokens_details/cached_tokens")
-            .and_then(Value::as_u64),
+        cached_prompt_tokens: root.get("usage").and_then(stream::cached_prompt_tokens),
+        reasoning_details: ReasoningDetails {
+            details: stream::merged_reasoning_details(message),
+            ..Default::default()
+        },
         ..Default::default()
     })
 }
@@ -1879,6 +1999,12 @@ pub fn assistant_message(reply: &Reply) -> Value {
     }
     if !reply.reasoning.is_empty() && reply.provider_content.is_empty() {
         message["reasoning_content"] = json!(reply.reasoning);
+    }
+    if !reply.reasoning_details.details.is_empty() {
+        message["dial_reasoning_details"] = json!({
+            "route": reply.reasoning_details.route,
+            "details": reply.reasoning_details.details,
+        });
     }
     if !reply.tool_calls.is_empty() {
         message["tool_calls"] = reply

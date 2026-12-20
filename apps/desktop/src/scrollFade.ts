@@ -27,6 +27,26 @@ export function trackOverflow(el: HTMLElement, onChange?: (overflowsX: boolean) 
   };
 }
 
+/** Only overflowing read-only regions need a tab stop. WebKit needs explicit arrow handling. */
+export function trackReadableOverflow(el: HTMLElement): () => void {
+  const stop = trackOverflow(el, wide => {
+    if (wide) el.tabIndex = 0;
+    else el.removeAttribute('tabindex');
+  });
+  function pan(event: KeyboardEvent) {
+    if (event.target !== el || el.tabIndex !== 0 || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    el.scrollLeft += event.key === 'ArrowLeft' ? -40 : 40;
+  }
+  el.addEventListener('keydown', pan);
+  return () => {
+    el.removeEventListener('keydown', pan);
+    stop();
+  };
+}
+
 /** Scroll `target` into view inside `scroller` only (never the page), with `margin` px to spare. */
 export function revealIn(scroller: HTMLElement, target: HTMLElement, margin = 24) {
   const outer = scroller.getBoundingClientRect();

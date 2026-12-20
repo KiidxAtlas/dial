@@ -6,6 +6,8 @@ import type { RunItem } from './toolFolds';
 
 const INSPECTOR_TABS = ["plan", "changes", "activity", "workers", "peers", "files", "terminal", "browser", "app", "boards"] as const;
 export type InspectorTab = (typeof INSPECTOR_TABS)[number];
+const DOCKABLE = ["files", "browser", "workers", "terminal"] as const satisfies readonly InspectorTab[];
+export type DockPanel = (typeof DOCKABLE)[number];
 export interface LineRange { start: number; end: number }
 
 /** The panels' open state that survives a restart. */
@@ -13,19 +15,20 @@ export interface Layout {
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
-  /** The terminal stays below whichever other panel shows, instead of being a panel of its own. */
-  terminalDocked: boolean;
+  /** Stays below other panels; selecting this tab gives it the whole inspector. */
+  dockedPanel: DockPanel | null;
 }
 
 /** Read a stored layout, falling back to the defaults for anything missing or malformed. */
 export function parseLayout(raw: string | null): Layout {
-  const layout: Layout = { sidebarOpen: true, inspectorOpen: false, inspectorTab: "plan", terminalDocked: false };
+  const layout: Layout = { sidebarOpen: true, inspectorOpen: false, inspectorTab: "plan", dockedPanel: null };
   try {
     const value = JSON.parse(raw ?? "{}");
     if (typeof value?.sidebarOpen === "boolean") layout.sidebarOpen = value.sidebarOpen;
     if (typeof value?.inspectorOpen === "boolean") layout.inspectorOpen = value.inspectorOpen;
     if (INSPECTOR_TABS.includes(value?.inspectorTab)) layout.inspectorTab = value.inspectorTab;
-    if (typeof value?.terminalDocked === "boolean") layout.terminalDocked = value.terminalDocked;
+    if (DOCKABLE.includes(value?.dockedPanel)) layout.dockedPanel = value.dockedPanel;
+    else if (value?.dockedPanel === undefined && value?.terminalDocked === true) layout.dockedPanel = "terminal";
   } catch {
     // A damaged value opens the usual layout.
   }
@@ -71,10 +74,11 @@ export type SettingsTab =
   | "folders"
   | "memory"
   | "schedules"
+  | "routines"
   | "permissions"
   | "integrations";
 
-export const MODEL_LIBRARY_SECTIONS = ["Language models", "Image models", "Embedding models", "Decision models"] as const;
+export const MODEL_LIBRARY_SECTIONS = ["Language models", "Image models", "Embedding models", "Decision models", "Inference engines"] as const;
 
 export const ui = reactive({
   /** Bumped to move keyboard focus to the composer. */
@@ -87,7 +91,7 @@ export const ui = reactive({
   activityRequest: null as { index: number } | null,
   inspectorOpen: layout.inspectorOpen,
   inspectorTab: layout.inspectorTab,
-  terminalDocked: layout.terminalDocked,
+  dockedPanel: layout.dockedPanel,
   /** The side panel was put away for an empty session (not by you), so a restart keeps it open. */
   inspectorParked: false,
   /** The changed file whose diff the Changes panel shows, or `null` for the list. */
@@ -134,10 +138,10 @@ export const ui = reactive({
   jumpHints: false,
 });
 
-watch(
-  () => ({ sidebarOpen: ui.sidebarOpen, inspectorOpen: ui.inspectorOpen || ui.inspectorParked, inspectorTab: ui.inspectorTab, terminalDocked: ui.terminalDocked }),
-  preference.write,
-);
+export function currentLayout(): Layout {
+  return { sidebarOpen: ui.sidebarOpen, inspectorOpen: ui.inspectorOpen || ui.inspectorParked, inspectorTab: ui.inspectorTab, dockedPanel: ui.dockedPanel };
+}
+watch(currentLayout, preference.write);
 
 export type MenuItem =
   | ({

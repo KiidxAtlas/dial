@@ -48,6 +48,7 @@ pub mod vision;
 // External `dial::tools::*` paths used by src/main.rs, src/cmd and tests/integration.
 pub use edit::hashline;
 pub use exec::sandbox;
+pub use fs::binary::workspace_wal_warnings;
 pub use fs::delta::{CoveredRun, DeltaPlan};
 pub use fs::documents;
 pub use fs::files::NativeReadSelection;
@@ -207,6 +208,7 @@ pub struct Workspace {
     /// Why web fetches and URL reads are refused, or `None` when they may reach the network.
     /// A workspace with no session network policy attached refuses them.
     web_network_block: Option<&'static str>,
+    web_pages: Arc<net::web::read::Pages>,
     policy: Option<exec::sandbox::Policy>,
     unsandboxed: bool,
     /// Optional OS resource limits applied to foreground and background shell commands.
@@ -254,6 +256,8 @@ pub struct Workspace {
     cargo_lease: Option<Arc<exec::cargo_target::TargetLease>>,
     operations: Arc<AtomicBool>,
     shell_sessions: Arc<Mutex<BTreeMap<String, crate::embedded_shell::state::State>>>,
+    /// Persistent sandboxed embedded-shell worker, reused across stateless foreground commands.
+    shell_worker: Arc<Mutex<Option<exec::shell::worker::Worker>>>,
     /// Named sessions a background shell job holds, or settled since their last use.
     shell_busy: Arc<Mutex<BTreeMap<String, exec::shell::session::SessionBusy>>>,
     pub speculation: Arc<exec::speculation::Pool>,
@@ -286,6 +290,7 @@ impl Workspace {
             allow_network: false,
             network_rules: None,
             web_network_block: Some("no session network policy is attached"),
+            web_pages: Arc::default(),
             policy: None,
             unsandboxed: false,
             resource_limits: crate::platform::process::ResourceLimits::default(),
@@ -313,6 +318,7 @@ impl Workspace {
             cargo_lease: None,
             operations: Arc::default(),
             shell_sessions: Arc::default(),
+            shell_worker: Arc::default(),
             shell_busy: Arc::default(),
             speculation: Arc::default(),
         })
@@ -326,6 +332,7 @@ impl Workspace {
         isolated.staged_rewrites = Arc::default();
         isolated.observer = ObserverSlot::default();
         isolated.client_files = ClientFilesSlot::default();
+        isolated.shell_worker = Arc::default();
         isolated.artifacts = None;
         isolated
     }
@@ -756,6 +763,7 @@ impl Workspace {
         let fresh = Workspace::new(root)?;
         let mut next = self.clone();
         next.root = fresh.root;
+        next.web_pages = Arc::default();
         next.file_handles = Arc::new(Mutex::new(
             self.file_handles
                 .lock()
@@ -1599,36 +1607,35 @@ impl Workspace {
     }
 }
 
-const HASHLINE_READ_DESC: &str = "Inspect files/dirs first, even unknown formats. Decodes text, docs, data, read-only DBs, archives, media and binaries (else hex). Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL sample types & anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. Batch `paths` <=16; page with `offset`/`limit`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. `[PATH#TAG]` + `LINE:TEXT`; edit shown lines by TAG. 48 KiB cap. Large: `:outline`/`:sym=` or `search` first. Rereads show diffs.";
+const READ_DESC: &str = "Read files or directories: `path` or up to 16 `paths`. Text, docs, data, read-only DBs, archives, media, binaries (else hex). Large files: start with `:outline`, `:sym=NAME` or `search`. 48 KiB cap; page with `offset`/`limit`. Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:outline=NAME`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL types and anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`.";
 
-const HASHLINE_WRITE_DESC: &str = "write: create files or near-total replacements; use edit for local changes. Read existing files in full first. Supply path plus content OR source (artifact://SHA256 and matching sha256), or files. Max 1 MiB/file, 8 MiB/batch; creates parents. Notebooks need literal JSON. Inline read prefixes stripped; incomplete projections refused. Artifact bytes stay exact. Returns fresh [PATH#TAG] headers and receipts. SSH accepts only path/content.";
+const HASHLINE_WRITE_DESC: &str = "Create files or replace nearly all content. For local changes use edit. Read existing files in full first. Pass path and content or source (artifact://SHA256 plus matching sha256); batch with files. Creates parents. Max 1 MiB/file, 8 MiB/batch. Use literal JSON for notebooks. Strips inline read prefixes, rejects partial projections and preserves artifact bytes. Optional: acceptance/verify. Returns [PATH#TAG] and receipts. SSH: path/content only.";
 
-const HASHLINE_EDIT_DESC: &str = r#"Patch existing files via `input`; whole files use write. One section/file: copy `[PATH#TAG]` from read/search/edit/write, then operations. Use complete numbered rows only (not outlines/clips); 1-based lines refer to that snapshot throughout.
-PUT N.=M: replace N..M (N.=N for one); CUT N.=M deletes
+const HASHLINE_EDIT_DESC: &str = r#"Edit existing files via `input`; use write for whole files. Start each file with `[PATH#TAG]` from read/search/edit/write. Use complete numbered rows only (no outlines/clips). Lines are 1-based in that snapshot.
+PUT N.=M: replace lines N through M (N.=N for one); CUT N.=M deletes
 PUT <N: insert before N; PUT >N: after N (PUT <1: top, PUT >$: end)
 PUT N*: replace block at N (function/class, braces/brackets, indent, Markdown section); PUT >N*: append after; CUT N* deletes
 REM deletes file; MV new/path renames after edits
-After PUT prefix each exact indented row with `+` (blank `+`, signs `++x`/`+-x`). No `-` rows or empty PUT.
-Move across/within files: `CUT 3.=5 @tmp` then `PUT >9 @tmp` or `PUT N.=M @tmp`; unnamed register if omitted.
+After `PUT ...:`, prefix each line with `+` before indentation (blank `+`, signs `++x`/`+-x`). No `-` rows or empty PUT.
+Move within or across files: `CUT 3.=5 @tmp` then `PUT >9 @tmp` or `PUT N.=M @tmp`; omit @tmp for unnamed register.
 Example:
 [src/main.rs#3FA9]
 PUT 4.=4:
 +    let total = a + b;
-Success returns fresh header and changed lines. Unchanged witnessed lines remain usable. On conflict reuse complete diagnostic rows, read only missing ranges, retry with current header."#;
-
-const REPLACE_READ_DESC: &str = "Inspect files/dirs first, even unknown formats. Decodes text, docs, data, read-only DBs, archives, media and binaries (else hex). Suffixes: `:50-100`, `:50+150`, `:-30`, `:80~10`, `:sym=NAME`, `:outline[=NAME]`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL sample types & anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. Batch `paths` <=16; page with `offset`/`limit`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`. Numbered lines; caps 48 KiB with next range. Large files: `:outline`/`:sym=` or `search` first; never page through.";
+Returns fresh header and changes. Unchanged rows stay usable. On conflict reuse complete diagnostic rows, read missing ranges and retry with the current header."#;
 
 fn schema(name: &str, mode: EditMode) -> Option<Value> {
     let hashline = mode == EditMode::Hashline;
     Some(match name {
         "read" => {
+            let rows = if hashline {
+                "Returns `[PATH#TAG]` and `LINE:TEXT` for edits. Rereads show diffs."
+            } else {
+                "Returns numbered lines and the next range."
+            };
             let mut schema = tool_schema(
                 "read",
-                if hashline {
-                    HASHLINE_READ_DESC
-                } else {
-                    REPLACE_READ_DESC
-                },
+                &format!("{READ_DESC} {rows}"),
                 json!({
                     "path": {"type": "string", "description": "Workspace path with an optional selector. Also: `ssh://host/path` and `http(s)://` URLs (approval required; archives take `:member`), `pr://N[/diff]` and `issue://N` (GitHub via gh), `conflict://` (unmerged paths) or `conflict://PATH` (merge hunks with edit anchors), `artifact://H` retained output (line ranges, `:info` retention, `:annotations` human feedback, `:bytes=O+N` exact base64 bytes), `sys://` live host state."},
                     "offset": {"type": "integer", "minimum": 1, "description": "1-based line to start at (default 1); not together with a path selector."},
@@ -1636,7 +1643,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                     "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "Several targets, each with its own selector, read in one call; use instead of path."},
                     "format": {"type":"string","enum":["text","base64"],"description":"Lossless local data, at most 1 MiB, in data.content; text output is a receipt. No selectors."},
                     "retain": {"type":"boolean","description":"With format: preserve exact source bytes as an artifact before recovery operations."},
-                    "fetch": {"type":"boolean","description":"For a single http(s) path: use configured page/markdown discovery and reader fallback (former web_fetch); no selectors/formats."},
+                    "fetch": {"type":"boolean","description":"Single HTTP(S): discovery (default); false for direct like paths. Page with offset/limit; fresh refetches."},
                     "raw": {"type":"boolean","description":"Web fetch only: unconverted body. Local text: `:raw`."},
                     "max_chars": {"type":"integer","minimum":1,"maximum":100000,"description":"With fetch: character cap (default 20000)."},
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
@@ -1653,16 +1660,15 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "write" => fs::write::schema(if hashline {
             HASHLINE_WRITE_DESC
         } else {
-            "write: create files or replace almost-entirely changed files; use edit for local changes. Max 1 MiB/file, 8 MiB/batch. Full content or immutable artifact source; existing files must be read first."
+            "Create files or replace nearly all content. For local changes use edit. Read existing files first. Pass full content or an immutable artifact source. Max 1 MiB/file, 8 MiB/batch."
         }),
         "edit" => edit::editing::schema(mode),
         "glob" => tool_schema(
             "glob",
-            "glob: list paths matching a pattern such as `src/**/*.rs`. A bare pattern matches names at any depth; sorted, at most 500 \
-             per page, the footer gives next_cursor. .git, scratch and symlinks are never listed; preview \
-             adds editable excerpts of a few code files.",
+            "List matching paths, sorted, up to 500 per page. Resume with next_cursor. Bare patterns match names at any depth. Skips .git, scratch and symlinks. Use preview for editable excerpts.",
             json!({
                 "pattern": {"type": "string", "description": "Glob such as `src/**/*.rs` or `*.py` (supports `;!exclude` negation)."},
+                "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
                 "path": {"type": "string", "description": "Scope: file, directory or semicolon-separated scopes (default workspace root)."},
                 "type": {"type": "string", "enum": ["file", "dir", "all"], "description": "Entry type to match (default file)."},
                 "sort": {"type": "string", "enum": ["name", "mtime"], "description": "Sort order: name (default) or mtime (newest first)."},
@@ -1676,8 +1682,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         ),
         "grep" => tool_schema(
             "grep",
-            "grep: search file contents with a Rust regex (no lookaround or backreferences). `path` \
-             takes files, directories or `;`-separated scopes. Returns path:line:text; the footer names skipped or capped scopes and next_cursor.",
+            "grep: search file contents with a Rust regex (no lookaround or backreferences). Set literal=true for exact text. Returns path:line:text, skipped or capped scopes and next_cursor.",
             json!({
                 "pattern": {"type": "string", "description": "Non-empty Rust regex such as `fn \\w+\\(` or `TODO|FIXME`; set literal for literal text."},
                 "ast": {"type":"boolean","description":"Structural ast-grep search: pattern is code; $VAR matches a node and $$$ARGS a node sequence (e.g. foo($A, $$$REST)). Only pattern/lang/path/limit apply. Preserves captures and source observations."},
@@ -1703,9 +1708,9 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "bash" => tool_schema(
             "bash",
             if cfg!(windows) {
-                "Run programs and test candidate solutions (default embedded Bash; bundled utilities first). When a small, reversible command can settle a question, run it before refining the candidate. Make a failed check exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
+                "Run commands and tests (default embedded Bash; bundled utilities first). Resolve uncertainty with a small reversible test. Failed checks must exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
             } else {
-                "Run programs and test candidate solutions (default embedded Bash; bundled utilities first). When a small, reversible command can settle a question, run it before refining the candidate. Make a failed check exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
+                "Run commands and tests (default embedded Bash; bundled utilities first). Resolve uncertainty with a small reversible test. Failed checks must exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
                 "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute. For downloads, use a transfer deadline (curl --max-time) and check file growth before waiting again."},
@@ -1793,6 +1798,17 @@ pub fn read_with_context(
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
 ) -> ToolOutput {
+    // Direct and mixed `paths` reads only see the workspace. A tighter live policy must
+    // still apply to each URL (including cache hits) without suppressing local results.
+    if context.workspace.web_network_block().is_none()
+        && let Some(reason) = net::web::network_disabled(&context.config.sandbox)
+    {
+        let blocked = context
+            .workspace
+            .clone()
+            .with_web_network_block(Some(reason));
+        return read_streaming(&blocked, args, cancel, budget, Some(context));
+    }
     read_streaming(context.workspace, args, cancel, budget, Some(context))
 }
 
@@ -1815,7 +1831,7 @@ fn read_streaming(
             || (is_http_path && args.get("fetch").and_then(Value::as_bool) != Some(false))
         {
             return match context {
-                Some(context) => net::web::fetch_read(context, args, cancel),
+                Some(context) => net::web::fetch_read(context, args, cancel, budget),
                 None => ToolOutput::err(
                     "page discovery fetch requires the controller's configured read context",
                 ),
@@ -2049,8 +2065,8 @@ fn edit_for_workspace(
     };
     let effective_repair = (repair.is_some() || workspace.edit_repair.0.is_some())
         .then_some(&guarded_repair as &dyn Fn(&EditRepairRequest) -> Result<String, String>);
-    let refuse_syntax_errors = match edit::editing::syntax_gate(workspace, args) {
-        Ok(refuse) => refuse,
+    let syntax = match edit::editing::syntax_gate(workspace, args) {
+        Ok(gate) => gate,
         Err(error) => return ToolOutput::err(error),
     };
     let execution = edit::editing::Execution {
@@ -2058,7 +2074,7 @@ fn edit_for_workspace(
         authorize: Some(&authorize),
         cancel: Some(cancel),
         preview_no_change: None,
-        refuse_syntax_errors,
+        syntax,
     };
     let effective = edit::editing::effective_mode(workspace.edit_mode, args);
     if effective == EditMode::Hashline {
@@ -2166,7 +2182,7 @@ pub fn write_with_context(
         authorize: Some(&authorize),
         cancel: Some(cancel),
         preview_no_change: None,
-        refuse_syntax_errors: false,
+        syntax: Default::default(),
     };
     match fs::files::write_with(ctx.workspace, args, &execution) {
         Ok(output) => output,

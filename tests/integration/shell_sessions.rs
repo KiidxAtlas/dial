@@ -15,6 +15,100 @@ use serde_json::json;
 #[cfg(unix)]
 use std::sync::atomic::AtomicBool;
 
+#[cfg(feature = "embedded-shell")]
+#[test]
+fn embedded_worker_dispatches_before_script_loading() {
+    use dial::embedded_shell::{HOST_ARG, worker};
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dial"))
+        .args([HOST_ARG, worker::WORKER_ARG])
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = serde_json::json!({"id": 7, "cwd": dir.path(), "script": "exit 23"});
+    worker::write_frame(
+        &mut child.stdin.take().unwrap(),
+        worker::TAG_REQ,
+        &serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let mut frames = output.stdout.as_slice();
+    let (tag, payload) = worker::read_frame(&mut frames).unwrap().unwrap();
+    assert_eq!(tag, worker::TAG_DONE);
+    let done: worker::Done = serde_json::from_slice(&payload).unwrap();
+    assert_eq!((done.id, done.exit_code), (7, 23));
+    assert!(frames.is_empty());
+}
+
+#[cfg(feature = "embedded-shell")]
+#[test]
+fn embedded_shell_python_without_system_path() {
+    use dial::config::types::ShellBackend;
+    use dial::tools::Workspace;
+    use dial::tools::exec::shell::bash_tool_streaming;
+
+    const CHILD: &str = "DIAL_TEST_PYTHON_BACKEND";
+    let Ok(backend) = std::env::var(CHILD) else {
+        let empty = tempfile::tempdir().unwrap();
+        for mode in ["embedded", "embedded_worker"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "shell_sessions::embedded_shell_python_without_system_path",
+                    "--nocapture",
+                ])
+                .env(CHILD, mode)
+                .env("PATH", empty.path())
+                .env(
+                    dial::embedded_shell::HOST_EXE_ENV,
+                    env!("CARGO_BIN_EXE_dial"),
+                );
+            if mode == "embedded" {
+                child.env("DIAL_NO_SHELL_WORKER", "1");
+            } else {
+                child.env_remove("DIAL_NO_SHELL_WORKER");
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{mode}: {output:?}");
+        }
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path())
+        .unwrap()
+        .without_sandbox()
+        .with_shell_backend(ShellBackend::Embedded);
+    let bundled = dial::setup::deps::bundled_python::available();
+    for name in ["python3", "python"] {
+        let command = format!("{name} -c 'import sqlite3; print(42)'");
+        let out = bash_tool_streaming(
+            &ws,
+            &serde_json::json!({"command":command}),
+            15,
+            &|_| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(out.is_error, !bundled, "{backend} {name}: {}", out.text);
+        if bundled {
+            assert!(out.text.lines().any(|line| line == "42"), "{}", out.text);
+        }
+        let data = out.data.expect("shell launch diagnostics");
+        assert_eq!(data["shell_backend"], backend);
+        assert_eq!(
+            data["python3_source"],
+            if bundled { "bundled" } else { "unavailable" }
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn named_session_restores_cwd_and_env_after_a_job_and_refuses_while_busy() {
@@ -154,14 +248,15 @@ fn embedded_inspection_exit_codes_preserve_nonmatches_and_errors() {
         .unwrap()
         .without_sandbox()
         .with_shell_backend(ShellBackend::Embedded);
-    for (command, error, code) in [
-        ("grep needle empty.txt", false, 1),
-        ("grep needle missing.txt", true, 2),
-        ("exit 3", true, 3),
+    for (command, expected, error, code) in [
+        ("grep needle empty.txt", vec![0, 1], false, 1),
+        ("grep needle missing.txt", vec![0, 1], true, 2),
+        ("exit 3", vec![0, 1], true, 3),
+        ("exit 0", vec![1], true, 0),
     ] {
         let out = bash_tool_streaming_with_adopter(
             &ws,
-            &json!({"command":command, "expected_exit_codes":[0,1]}),
+            &json!({"command":command, "expected_exit_codes":expected}),
             10,
             0,
             &|_| {},
@@ -178,7 +273,7 @@ fn embedded_inspection_exit_codes_preserve_nonmatches_and_errors() {
         );
         assert_eq!(
             out.data.as_ref().unwrap()["expected_exit_codes"],
-            json!([0, 1])
+            json!(expected)
         );
         if code == 1 {
             assert!(out.text.contains("no lines matched"), "{}", out.text);

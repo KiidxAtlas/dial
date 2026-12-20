@@ -6,7 +6,7 @@ import { engine, files, showToast } from "../bridge";
 import { addBlobs, addPaths, IMAGE_FILE } from "../attachments";
 import { imageMime } from "../attachmentFormats";
 import { readingFiles } from "../draftInput";
-import { closeQuestionDraft, questionDraft, questionOwner } from "../questionDrafts";
+import { clearSuggestion, closeQuestionDraft, questionDraft, questionOwner } from "../questionDrafts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; question: Question }>();
@@ -21,10 +21,21 @@ const presentation = ref<"pending" | "accepted" | "failed">("pending");
 let presentationAttempt = 0;
 /** With several questions, the one on screen; they are answered one at a time. */
 const item = computed(() => props.question.items[Math.min(step.value, props.question.items.length - 1)]);
+const pick = computed(() => item.value && picks.value[item.value.id]);
+const radioIndex = computed(() => Math.max(0, item.value.options.findIndex(option => option.label === pick.value?.selected[0])));
+const custom = ref<HTMLInputElement | null>(null);
+watch(() => pick.value?.custom, text => {
+  if (text?.trim()) clearSuggestion(pick.value);
+});
 const last = computed(() => step.value >= props.question.items.length - 1);
 /** The scrolling question: its edges fade where more options wait (scrollbars hide at rest). */
 const scrollBox = ref<HTMLElement | null>(null);
 watch(scrollBox, (el, _, cleanup) => { if (el) cleanup(trackOverflow(el)); }, { flush: "post" });
+// Follow deliberate step changes, without stealing focus when a question arrives.
+watch(step, () => {
+  const option = scrollBox.value?.querySelector<HTMLButtonElement>('.option:not([tabindex="-1"])');
+  (option ?? custom.value)?.focus();
+}, { flush: "post" });
 
 const answerable = computed(() => props.question.id !== "");
 const canPresent = computed(() => answerable.value && !props.snap.historyLoading
@@ -47,13 +58,36 @@ watch(canPresent, (_, __, cleanup) => {
 function toggle(item: QuestionItem, label: string) {
   const pick = picks.value[item.id];
   if (!pick || sent.value) return;
+  pick.preselected = false;
   if (item.multi) {
     pick.selected = pick.selected.includes(label)
       ? pick.selected.filter((l) => l !== label)
       : [...pick.selected, label];
   } else {
-    pick.selected = pick.selected[0] === label ? [] : [label];
+    pick.selected = [label];
   }
+}
+
+function clearChoice() {
+  pick.value.selected = [];
+  pick.value.preselected = false;
+  custom.value?.focus();
+}
+
+function navigateOption(event: KeyboardEvent, index: number) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+  const { options, multi } = item.value;
+  let target: number;
+  switch (event.key) {
+    case "Home": target = 0; break;
+    case "End": target = options.length - 1; break;
+    case "ArrowLeft": case "ArrowUp": target = (index + options.length - 1) % options.length; break;
+    case "ArrowRight": case "ArrowDown": target = (index + 1) % options.length; break;
+    default: return;
+  }
+  event.preventDefault();
+  if (!multi) toggle(item.value, options[target].label);
+  scrollBox.value?.querySelectorAll<HTMLButtonElement>(".option")[target]?.focus();
 }
 
 /** Whether `item` can be sent: a single choice needs a pick, text or an image; "any that apply" may be none. */
@@ -72,6 +106,7 @@ async function chooseImages(item: QuestionItem) {
     await readingFiles(form, async () => {
       const paths = (await files.chooseFiles()).filter((path) => IMAGE_FILE.test(path));
       await addPaths(pick, paths);
+      if (pick.attachments.length) clearSuggestion(pick);
     });
   } catch (error) {
     showToast(`Could not attach the image: ${error}`);
@@ -84,7 +119,10 @@ function onPaste(item: QuestionItem, event: ClipboardEvent) {
   const images = Array.from(event.clipboardData?.files ?? []).filter((f) => imageMime(f));
   if (!pick || sent.value || !images.length || !canAttach.value) return;
   event.preventDefault();
-  void readingFiles(form, () => addBlobs(pick, images));
+  void readingFiles(form, async () => {
+    await addBlobs(pick, images);
+    if (pick.attachments.length) clearSuggestion(pick);
+  });
 }
 
 function detach(item: QuestionItem, key: string) {
@@ -122,6 +160,14 @@ function next() {
   else step.value++;
 }
 
+// Advancing moves focus. A held key must not activate the newly focused answer.
+function guardEnter(event: KeyboardEvent) {
+  if (event.repeat && !event.isComposing) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
 function onKey(event: KeyboardEvent) {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -131,22 +177,23 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section class="card question" :class="{ sent }" aria-live="polite">
-    <div class="card-head">
-      <strong>{{ question.items.length > 1 ? "Dial has a few questions" : "Dial has a question" }}</strong>
-      <span v-if="question.items.length > 1" class="count" aria-live="polite">{{ step + 1 }} of {{ question.items.length }}</span>
-    </div>
-
+  <section class="card question" :class="{ sent }" aria-live="polite" @keydown.enter.capture="guardEnter">
     <!-- Only the question scrolls, so the actions stay in reach. -->
     <div v-if="item" :key="item.id" ref="scrollBox" class="items scroll-x">
       <div class="item">
         <div class="ask">
-          <span v-if="item.header" class="pill header">{{ item.header }}</span>
-          <p>{{ item.text }}</p>
+          <div v-if="item.header || question.items.length > 1" class="context">
+            <span v-if="item.header" class="header">{{ item.header }}</span>
+            <span v-if="question.items.length > 1" class="count">Question {{ step + 1 }} of {{ question.items.length }}</span>
+          </div>
+          <p role="heading" aria-level="3">{{ item.text }}</p>
         </div>
-        <span v-if="answerable && item.options.length" class="hint">{{ item.multi ? "Choose any that apply" : "Choose one" }}</span>
+        <div v-if="answerable && item.options.length" class="hint">
+          {{ item.multi ? "Choose any that apply" : "Choose one" }}
+          <button v-if="!item.multi && pick?.selected.length" class="clear" :disabled="sent" @click="clearChoice">Clear choice</button>
+        </div>
         <template v-if="answerable">
-          <div v-if="item.options.length" class="options" :role="item.multi ? 'group' : 'radiogroup'">
+          <div v-if="item.options.length" class="options" :role="item.multi ? 'group' : 'radiogroup'" :aria-label="item.text">
             <button
               v-for="(option, index) in item.options"
               :key="option.label"
@@ -154,6 +201,8 @@ function onKey(event: KeyboardEvent) {
               :class="{ on: picks[item.id]?.selected.includes(option.label) }"
               :role="item.multi ? 'checkbox' : 'radio'"
               :aria-checked="picks[item.id]?.selected.includes(option.label) ?? false"
+              :tabindex="item.multi || index === radioIndex ? 0 : -1"
+              @keydown="navigateOption($event, index)"
               :disabled="sent"
               @click="toggle(item, option.label)"
             >
@@ -163,7 +212,7 @@ function onKey(event: KeyboardEvent) {
               <span class="body">
                 <span class="label">
                   {{ option.label }}
-                  <span v-if="index === item.recommended" class="suggested">Suggested</span>
+                  <span v-if="index === item.recommended" class="suggested">{{ pick?.preselected ? 'Suggested · preselected' : 'Suggested' }}</span>
                 </span>
                 <span v-if="option.description" class="description">{{ option.description }}</span>
                 <pre v-if="option.preview" class="preview">{{ option.preview }}</pre>
@@ -172,13 +221,14 @@ function onKey(event: KeyboardEvent) {
           </div>
           <div v-if="picks[item.id]" class="custom-row">
             <input
+              ref="custom"
               v-model="picks[item.id].custom"
               class="custom"
               type="text"
               data-prose
               :disabled="sent"
               :aria-label="item.text"
-              :placeholder="item.options.length ? 'Or type your own answer…' : 'Type your answer…'"
+              :placeholder="pick.selected.length && !pick.preselected ? 'Add details…' : item.options.length ? 'Or type your own answer…' : 'Type your answer…'"
               @keydown="onKey"
               @paste="onPaste(item, $event)"
             />
@@ -205,23 +255,22 @@ function onKey(event: KeyboardEvent) {
       </div>
     </div>
 
-    <!-- Same order as a permission request (Composer.vue): the answer first with its Enter key,
-         the way out (Skip) at the far end. -->
+    <!-- Enter advances from the text field only; buttons retain their native activation. -->
     <div v-if="answerable" class="actions">
       <button v-if="!last" class="btn btn-primary" :disabled="sent || !item || !done(item)" @click="next">
         Next <Icon name="chevronRight" :size="13" />
       </button>
       <button v-else class="btn btn-primary" :disabled="!canSubmit" @click="submit">
-        <Icon name="check" :size="14" /> {{ sent ? "Sent" : "Answer" }}
+        <Icon name="check" :size="14" /> {{ sent ? "Sent" : question.items.length > 1 ? "Send answers" : "Answer" }}
       </button>
       <button v-if="step > 0" class="btn btn-secondary" :disabled="sent" @click="step--">Back</button>
       <button v-if="canPresent && presentation === 'failed'" class="btn btn-secondary" @click="present">Retry showing question</button>
       <span v-else-if="form.reading" class="hint">Attaching images…</span>
       <span v-else-if="presentation === 'pending'" class="hint">Waiting for Dial…</span>
-      <span v-else class="hint"><kbd aria-hidden="true">↩</kbd> {{ last ? "Enter sends" : "Enter continues" }}</span>
+      <span v-else-if="last ? canSubmit : item && done(item)" class="hint enter"><kbd aria-hidden="true">↩</kbd> {{ last ? "Enter sends" : "Enter continues" }}</span>
       <span class="grow" />
-      <button class="btn btn-secondary" :disabled="!readyToAnswer" title="Let Dial continue without an answer" @click="skip">
-        Skip
+      <button class="btn btn-secondary" :disabled="!readyToAnswer" :title="question.items.length > 1 ? 'Continue without sending any answers' : 'Let Dial continue without an answer'" @click="skip">
+        {{ question.items.length > 1 ? "Skip all" : "Skip" }}
       </button>
     </div>
     <p v-else class="hint">This question can't be answered from the desktop app.</p>
@@ -232,7 +281,9 @@ function onKey(event: KeyboardEvent) {
 .card {
   display: flex;
   flex-direction: column;
-  max-height: 55vh;
+  /* Keep the prompt and Stop reachable, but leave room for a second described option. */
+  max-height: min(55vh, max(180px, 100vh - 240px));
+  container-type: inline-size;
   padding: var(--space-md-lg) var(--space-lg);
   border-radius: var(--radius-lg);
   background: var(--glass);
@@ -241,49 +292,40 @@ function onKey(event: KeyboardEvent) {
   border: 1px solid var(--border-strong);
   --tone: var(--accent);
 }
-.card-head {
-  flex: none;
+.context {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--space-sm);
-}
-.card-head strong {
-  font-weight: 600;
+  margin-bottom: var(--space-xs);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 .count {
+  flex: none;
   margin-left: auto;
-  font-size: var(--text-sm);
-  color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
 .items {
-  --fade: 28px;
+  --fade: 6px;
   min-height: 0;
+  scroll-padding-block: 12px;
+  overflow-wrap: anywhere;
   overflow: auto;
   margin-right: -6px;
   padding-right: var(--space-xs-sm);
-}
-.item {
-  margin-top: var(--space-md);
 }
 .item > .hint {
   display: block;
   margin: var(--space-xs) 0 0;
 }
-.ask {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-sm);
-}
+.clear { margin-left: var(--space-sm); color: var(--text-muted); text-decoration: underline; }
+.option:focus-visible, .custom:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ask p {
   margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
   user-select: text;
   -webkit-user-select: text;
-}
-.header {
-  flex: none;
-  color: var(--text-muted);
-  background: var(--hover);
 }
 .options {
   display: flex;
@@ -425,6 +467,7 @@ function onKey(event: KeyboardEvent) {
 .actions {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
   margin-top: var(--space-md-lg);
@@ -442,6 +485,17 @@ function onKey(event: KeyboardEvent) {
   align-items: center;
   gap: var(--space-xs-sm);
   margin: 0;
+}
+.card:not(:has(.custom:focus)) .enter { display: none; }
+@container (max-width: 380px) {
+  .actions .enter { display: none; }
+  .actions { gap: var(--space-xs); }
+  .actions .btn { padding-inline: var(--space-sm); }
+}
+@media (max-height: 650px) {
+  .card.question { padding-block: var(--space-sm); }
+  .actions { margin-top: var(--space-xs-sm); }
+  .option { padding-block: var(--space-xs); }
 }
 .sent {
   opacity: 0.75;

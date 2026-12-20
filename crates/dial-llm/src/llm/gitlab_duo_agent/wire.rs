@@ -9,9 +9,9 @@ use crate::llm::Chat;
 pub(super) const WORKFLOW_DEFINITION: &str = "ambient";
 pub(super) const CLIENT_TYPE: &str = "node-websocket";
 pub(super) const LANGUAGE_SERVER_VERSION: &str = "8.104.0";
-const AGENT_NAME: &str = "omp_agent";
-const PROMPT_ID: &str = "omp_inline_prompt";
-const MCP_PREFIX: &str = "mcp__omp__";
+const AGENT_NAME: &str = "dial_agent";
+const PROMPT_ID: &str = "dial_inline_prompt";
+const MCP_PREFIX: &str = "mcp__dial__";
 /// Goal bytes above this are rejected before a workflow is created.
 pub(super) const GOAL_HARD_LIMIT: usize = 2_000_000;
 /// Client capability ids advertised in the start request.

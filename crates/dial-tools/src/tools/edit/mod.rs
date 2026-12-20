@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub(in crate::tools) mod diff;
+pub use diff::line_counts;
 pub(in crate::tools) mod document_transaction;
 pub(in crate::tools) mod edit_native;
 pub(crate) mod edit_source;

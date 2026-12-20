@@ -392,4 +392,12 @@ fn read_receipts_attach_each_requested_image_once() {
     assert_eq!(read_receipt_images(&user, text), ["shot.png"]);
     assert!(read_receipt_images(&json!({"path": "a.txt"}), &receipt("a.txt")).is_empty());
     assert!(read_receipt_images(&json!({}), &receipt("a.png")).is_empty());
+    let selected = json!({"paths": ["a.png:img", "https://x.test/b.png:img", "c.svg:img"]});
+    for refused in ["a.png", "https://x.test/b.png:img", "c.svg:img"] {
+        assert!(read_receipt_images(&selected, &receipt(refused)).is_empty());
+    }
+    assert_eq!(
+        read_receipt_images(&selected, &receipt("a.png:img")),
+        ["a.png"]
+    );
 }

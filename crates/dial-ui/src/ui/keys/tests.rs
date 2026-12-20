@@ -402,13 +402,15 @@ fn conflicts_resolve_deterministically_in_the_users_favor() {
         map.matches(Action::Complete, &key(KeyCode::Right, KeyModifiers::NONE))
             && map.matches(Action::TabNext, &key(KeyCode::Right, KeyModifiers::NONE))
     );
-    // Esc dismisses local UI; Ctrl+C alone interrupts the running turn by default.
+    // Esc dismisses local UI first and, with nothing left to close, also stops a running turn
+    // (the same key as Dial Desktop). Ctrl+C stays the primary, advertised stop chord.
     let defaults = Keymap::defaults();
     let esc = key(KeyCode::Esc, KeyModifiers::NONE);
     assert!(
         defaults.actions_for(&esc).contains(&Action::Dismiss)
-            && !defaults.actions_for(&esc).contains(&Action::Interrupt)
+            && defaults.actions_for(&esc).contains(&Action::Interrupt)
     );
+    assert_eq!(defaults.label(Action::Interrupt), "Ctrl+C");
 }
 
 #[test]

@@ -87,7 +87,7 @@ function more(event: MouseEvent) {
   <header class="topbar" data-tauri-drag-region>
     <button
       v-if="!sidebarShown()"
-      class="icon-btn"
+      class="icon-btn show-sidebar"
       title="Show sidebar (⌘B)"
       aria-label="Show sidebar"
       @click="showSidebar()"
@@ -139,7 +139,7 @@ function more(event: MouseEvent) {
     <GoalPill v-if="!type || ui.typeMode === 'chat'" :snap="snap" />
     <div v-if="type" class="switch" role="tablist" aria-label="Type or its conversation">
       <button role="tab" :aria-selected="ui.typeMode === 'type'" :class="{ on: ui.typeMode === 'type' }" @click="ui.typeMode = 'type'">
-        <span class="switch-icon">{{ type.icon }}</span> {{ type.name }}
+        <span class="switch-icon">{{ type.icon }}</span><span class="truncate">{{ type.name }}</span>
       </button>
       <button role="tab" :aria-selected="ui.typeMode === 'chat'" :class="{ on: ui.typeMode === 'chat' }" @click="ui.typeMode = 'chat'">
         <Icon name="chat" :size="13" /> Chat
@@ -218,7 +218,6 @@ function more(event: MouseEvent) {
  * Working label give way before it, and the title truncates before it shrinks. */
 @container topbar (max-width: 640px) {
   .pill.preview { display: none; }
-  .plan-chip { display: none; }
   .working:not(.waiting) { padding: 0 7px; }
   .working:not(.waiting) .pill-label {
     position: absolute;
@@ -398,11 +397,9 @@ h1 {
 .type-icon {
   font-size: var(--text-lg);
 }
-/* Centered on the bar, whatever sits left and right of it. */
+/* Keep both tabs in the layout: a centered overlay can cover status and panel actions. */
 .switch {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  min-width: 0;
   display: flex;
   gap: var(--space-xxs);
   padding: 3px;
@@ -435,6 +432,20 @@ h1 {
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.14);
 }
 .switch-icon {
+  flex: none;
   font-size: var(--text-base);
+}
+@container topbar (max-width: 640px) {
+  .title .title-icon, .type-name { display: none; }
+  .switch button { padding-inline: var(--space-sm); }
+  .switch button:last-child { flex: none; }
+}
+@container topbar (max-width: 560px) {
+  .plan-chip { display: none; }
+}
+@media (max-width: 480px) {
+  .topbar { gap: var(--space-xxs); padding-right: var(--space-xs); }
+  .topbar .icon-btn { width: 26px; }
+  .title { padding-inline: var(--space-xs); }
 }
 </style>

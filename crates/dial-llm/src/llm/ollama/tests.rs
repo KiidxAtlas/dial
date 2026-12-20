@@ -334,3 +334,187 @@ fn reasoning_effort_wire_reaches_ollama_think() {
     let body = request(&ENDPOINT, &chat(), Some(&profile), None, "main").unwrap();
     assert_eq!(body["think"], false);
 }
+
+#[test]
+fn base_url_suffixes_resolve_one_server_root_for_chat_and_discovery() {
+    for (base, root) in [
+        ("http://127.0.0.1:11434", "http://127.0.0.1:11434"),
+        ("http://127.0.0.1:11434/", "http://127.0.0.1:11434"),
+        ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434"),
+        ("http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434"),
+        ("http://127.0.0.1:11434/api", "http://127.0.0.1:11434"),
+        ("http://127.0.0.1:11434/api/chat", "http://127.0.0.1:11434"),
+        (
+            "https://proxy.example/ollama/v1",
+            "https://proxy.example/ollama",
+        ),
+    ] {
+        assert_eq!(server_root(base), root, "{base}");
+        assert_eq!(
+            request_url(base).unwrap(),
+            format!("{root}/api/chat"),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn ollama_cloud_clamps_num_predict_and_drops_replayed_thinking() {
+    let mut req = chat();
+    req.max_tokens = 500_000;
+    req.messages = vec![
+        json!({"role": "user", "content": "hi"}),
+        json!({"role": "assistant", "content": "ok", "dial_provider_content": [{
+            "type": "dial_ollama_message", "model": "m", "scope": "main",
+            "message": {"role": "assistant", "content": "ok", "thinking": "plan"}
+        }]}),
+        json!({"role": "user", "content": "again"}),
+    ];
+    for (url, num_predict, thinking) in [
+        ("https://ollama.com", json!(393_216), None),
+        ("https://API.Ollama.com/v1", json!(393_216), None),
+        ("http://localhost", json!(500_000), Some("plan")),
+        ("https://notollama.com", json!(500_000), Some("plan")),
+    ] {
+        let endpoint = Endpoint { url, ..ENDPOINT };
+        let body = request(&endpoint, &req, None, None, "main").unwrap();
+        assert_eq!(body["options"]["num_predict"], num_predict, "{url}");
+        assert_eq!(body["messages"][1]["thinking"].as_str(), thinking, "{url}");
+        assert_eq!(body["messages"][1]["content"], "ok", "{url}");
+    }
+    // Below the cap and unlimited requests are unchanged on the cloud.
+    let cloud = Endpoint {
+        url: "https://ollama.com",
+        ..ENDPOINT
+    };
+    for (max_tokens, sent) in [(64, json!(64)), (200_000, json!(200_000)), (0, json!(-1))] {
+        req.max_tokens = max_tokens;
+        let body = request(&cloud, &req, None, None, "main").unwrap();
+        assert_eq!(body["options"]["num_predict"], sent);
+    }
+}
+
+#[test]
+fn minimal_and_xhigh_efforts_fold_to_ollama_think_levels() {
+    use crate::llm::profiles::{ModelCapabilities, ReasoningApi, ReasoningEffort};
+    for (effort, think) in [
+        (ReasoningEffort::Minimal, "low"),
+        (ReasoningEffort::Low, "low"),
+        (ReasoningEffort::Medium, "medium"),
+        (ReasoningEffort::High, "high"),
+        (ReasoningEffort::Xhigh, "high"),
+        (ReasoningEffort::Max, "max"),
+    ] {
+        let profile = ModelProfile {
+            provider: "ollama".into(),
+            model: "m".into(),
+            reasoning_effort: Some(effort),
+            capabilities: ModelCapabilities {
+                reasoning: ReasoningApi::OllamaThink,
+                reasoning_efforts: vec![effort],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        profile.validate().unwrap();
+        let body = request(&ENDPOINT, &chat(), Some(&profile), None, "main").unwrap();
+        assert_eq!(body["think"], think, "{effort:?}");
+    }
+    let ultra = ModelProfile {
+        provider: "ollama".into(),
+        model: "m".into(),
+        reasoning_effort: Some(ReasoningEffort::Ultra),
+        capabilities: ModelCapabilities {
+            reasoning: ReasoningApi::OllamaThink,
+            reasoning_efforts: vec![ReasoningEffort::Ultra],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(ultra.validate().is_err());
+}
+
+fn feed_one(event: Value) -> Result<(Accumulator, bool)> {
+    let mut accumulator = Accumulator::default();
+    let patience = Patience::for_stream(10, true);
+    let done = accumulator.feed(
+        event.to_string().as_bytes(),
+        &patience,
+        &mut None,
+        &mut |_| true,
+    )?;
+    Ok((accumulator, done))
+}
+
+#[test]
+fn mid_stream_errors_keep_a_bounded_message_and_are_classified() {
+    use crate::llm::errors::{ErrorClass, classify};
+    let long = format!("{} context length exceeded", "x".repeat(2_000));
+    for (error, class, shown) in [
+        (
+            json!("rate limit exceeded, retry later"),
+            ErrorClass::RateLimited { retry_after: None },
+            "rate limit exceeded",
+        ),
+        (
+            json!({"message": "prompt is too long for the context window (n_ctx)"}),
+            ErrorClass::ContextOverflow,
+            "prompt is too long",
+        ),
+        (json!("model crashed"), ErrorClass::Fatal, "model crashed"),
+        (json!(long), ErrorClass::ContextOverflow, "xxxx"),
+    ] {
+        let error = feed_one(json!({"error": error, "done": false}))
+            .err()
+            .expect("stream error");
+        assert_eq!(classify(&error), class, "{error:#}");
+        let text = format!("{error:#}");
+        assert!(text.contains(shown), "{text}");
+        assert!(text.len() < 700, "excerpt is bounded: {}", text.len());
+    }
+}
+
+#[test]
+fn length_with_no_output_is_a_context_overflow_but_partial_output_is_length() {
+    let done = |message: Value| {
+        json!({"message": message, "done": true, "done_reason": "length",
+            "prompt_eval_count": 4096, "eval_count": 0})
+    };
+    let error = feed_one(done(json!({"role": "assistant", "content": "  "})))
+        .err()
+        .expect("empty length is an error");
+    assert!(crate::llm::errors::is_context_overflow(&error), "{error:#}");
+    assert!(format!("{error:#}").contains("num_ctx"));
+    for message in [
+        json!({"role": "assistant", "content": "partial"}),
+        json!({"role": "assistant", "thinking": "plan"}),
+    ] {
+        let (accumulator, finished) = feed_one(done(message)).unwrap();
+        assert!(finished);
+        assert_eq!(accumulator.reply.finish_reason, "length");
+    }
+}
+
+#[test]
+fn a_request_without_a_user_turn_demotes_the_last_non_prefix_system_turn() {
+    let mut req = chat();
+    req.messages = vec![
+        json!({"role": "system", "content": "prompt"}),
+        json!({"role": "assistant", "content": "done"}),
+        json!({"role": "developer", "content": "first"}),
+        json!({"role": "developer", "content": "continue"}),
+    ];
+    let body = request(&ENDPOINT, &req, None, None, "main").unwrap();
+    let roles: Vec<_> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["system", "assistant", "system", "user"]);
+    // With a user turn present, system turns are untouched.
+    req.messages
+        .insert(1, json!({"role": "user", "content": "hi"}));
+    let body = request(&ENDPOINT, &req, None, None, "main").unwrap();
+    assert_eq!(body["messages"][4]["role"], "system");
+}

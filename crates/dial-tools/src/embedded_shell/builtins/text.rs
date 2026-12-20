@@ -100,7 +100,11 @@ fn read_input(io: &mut Io<'_>, name: &str) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("standard input: {}", err_text(&e)))?;
         return Ok(buf);
     }
-    std::fs::read(io.path(name)).map_err(|e| format!("{name}: {}", err_text(&e)))
+    let path = io.path(name);
+    if io.guard_inprocess_lock_file(&path) {
+        return Err(String::new());
+    }
+    std::fs::read(path).map_err(|e| format!("{name}: {}", err_text(&e)))
 }
 
 fn read_text(io: &mut Io<'_>, name: &str) -> Result<String, String> {
@@ -279,11 +283,16 @@ pub(super) fn grep(io: &mut Io<'_>, args: &[String]) -> i32 {
             inputs.push(("(standard input)".to_owned(), None));
             continue;
         }
+        let resolved = io.path(target);
+        if io.guard_inprocess_lock_file(&resolved) {
+            return 2;
+        }
         let mut errors = Vec::new();
         expand(
-            &io.path(target),
+            &resolved,
             target.to_owned(),
             recursive,
+            io.in_process && cfg!(unix),
             &mut inputs,
             &mut errors,
         );
@@ -522,6 +531,7 @@ fn expand(
     path: &Path,
     label: String,
     recursive: bool,
+    skip_lock_sensitive: bool,
     inputs: &mut Vec<(String, Option<PathBuf>)>,
     errors: &mut Vec<String>,
 ) {
@@ -533,6 +543,9 @@ fn expand(
         }
     };
     if !meta.is_dir() {
+        if skip_lock_sensitive && super::is_posix_lock_sensitive(path) {
+            return;
+        }
         inputs.push((label, Some(path.to_path_buf())));
         return;
     }
@@ -559,7 +572,14 @@ fn expand(
         } else {
             format!("{label}/{name}")
         };
-        expand(&path.join(&name), child_label, recursive, inputs, errors);
+        expand(
+            &path.join(&name),
+            child_label,
+            recursive,
+            skip_lock_sensitive,
+            inputs,
+            errors,
+        );
     }
 }
 

@@ -52,6 +52,7 @@ pub(super) fn run(f: RunFn, cwd: &Path, args: &[&str], stdin: &str) -> (i32, Str
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
+            in_process: false,
         },
         &args,
     );
@@ -139,4 +140,120 @@ mkdir -p d/e && rm -R d && [ ! -e d ] || exit 17
 [ "$(tail -n +3 f)" = "$(printf 'ab a\nfoo_a')" ] || exit 18
 [ "$(tail -n+4 f)" = foo_a ] || exit 19"#;
     assert_eq!(run_script(dir.path(), script), 0);
+}
+
+#[test]
+fn windows_drive_paths_normalize_msys_and_wsl_prefixes() {
+    let cases = [
+        ("/c", Some("C:/")),
+        ("/C", Some("C:/")),
+        ("/c/", Some("C:/")),
+        ("/c/Users/dev/file.rs", Some("C:/Users/dev/file.rs")),
+        ("/d/src/main.rs", Some("D:/src/main.rs")),
+        ("/mnt/c", Some("C:/")),
+        ("/mnt/c/", Some("C:/")),
+        ("/mnt/c/work/repo", Some("C:/work/repo")),
+        ("/mnt/Z/data", Some("Z:/data")),
+        ("/", None),
+        ("/etc/passwd", None),
+        ("/tmp/foo", None),
+        ("/cat/dog", None),
+        ("/c_dir/foo", None),
+        ("/mnt/data/foo", None),
+        ("/mnt/cc/foo", None),
+        ("relative/path", None),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            normalize_windows_drive_path(input).as_deref(),
+            expected,
+            "input: {input}"
+        );
+    }
+}
+
+#[test]
+fn posix_lock_sensitive_detects_sqlite_and_lock_files() {
+    for sensitive in [
+        "sessions.sqlite3",
+        "sessions.sqlite3-wal",
+        "sessions.sqlite3-shm",
+        "sessions.sqlite3-journal",
+        "state.sqlite",
+        "agent.db",
+        "agent.db-wal",
+        "compute.lock",
+        "CACHE.SQLITE3-WAL",
+    ] {
+        assert!(
+            is_posix_lock_sensitive(Path::new(sensitive)),
+            "expected sensitive: {sensitive}"
+        );
+    }
+    for ordinary in [
+        "main.rs",
+        "notes.md",
+        "sqlite.rs",
+        "lockfile.txt",
+        "Cargo.lock.bak",
+    ] {
+        assert!(
+            !is_posix_lock_sensitive(Path::new(ordinary)),
+            "expected ordinary: {ordinary}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn in_process_grep_skips_lock_sensitive_files_and_declines_direct_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "needle\n").unwrap();
+    std::fs::write(dir.path().join("sessions.sqlite3"), "needle\n").unwrap();
+    std::fs::write(dir.path().join("sessions.sqlite3-wal"), "needle\n").unwrap();
+    std::fs::write(dir.path().join("compute.lock"), "needle\n").unwrap();
+
+    // Direct read in-process declines so the dispatcher delegates to a child PATH process.
+    let args = vec!["needle".to_owned(), "sessions.sqlite3".to_owned()];
+    let mut input = &b""[..];
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut io = Io {
+        name: "grep",
+        cwd: dir.path(),
+        env: &[],
+        synopsis: "",
+        stdin: &mut input,
+        stdout: &mut out,
+        stderr: &mut err,
+        declined: None,
+        in_process: true,
+    };
+    let code = text::grep(&mut io, &args);
+    assert_eq!(code, 2);
+    assert!(io.declined.is_some());
+    assert!(out.is_empty());
+
+    // Recursive grep in-process skips lock-sensitive files and still matches regular files.
+    let args = vec!["-r".to_owned(), "needle".to_owned(), ".".to_owned()];
+    let mut input = &b""[..];
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut io = Io {
+        name: "grep",
+        cwd: dir.path(),
+        env: &[],
+        synopsis: "",
+        stdin: &mut input,
+        stdout: &mut out,
+        stderr: &mut err,
+        declined: None,
+        in_process: true,
+    };
+    let code = text::grep(&mut io, &args);
+    assert_eq!(code, 0);
+    let stdout = String::from_utf8(out).unwrap();
+    assert!(stdout.contains("notes.txt"), "stdout: {stdout}");
+    assert!(!stdout.contains("sqlite3"), "stdout: {stdout}");
+    assert!(!stdout.contains("compute.lock"), "stdout: {stdout}");
 }

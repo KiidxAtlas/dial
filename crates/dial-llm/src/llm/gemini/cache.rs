@@ -123,6 +123,11 @@ pub(super) fn prepare(
     let Some(config) = config.filter(|_| supported(endpoint.model)) else {
         return Ok(None);
     };
+    // Vertex AI caches live under `projects/*/locations/*/cachedContents` with a different
+    // countTokens shape; these Gemini API paths would 404 there, so Vertex stays uncached.
+    if super::vertex_host(endpoint.url) {
+        return Ok(None);
+    }
     let Some(base) = base(endpoint) else {
         return Ok(None);
     };

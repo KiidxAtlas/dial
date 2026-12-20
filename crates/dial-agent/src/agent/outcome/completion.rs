@@ -125,18 +125,21 @@ pub(in crate::agent) enum Decision {
     Incomplete(String),
 }
 
-/// Keep the requested-run gap distinct: before any tool attempt it is actionable work,
-/// not a failed run. Other prerequisites retain their normal precedence and retry policy.
+/// Keep the requested-run gap and stale model-registered helper failures distinct: neither is a
+/// fresh failure of a task-supplied check, so each gets one recovery nudge before stopping.
 #[derive(Debug)]
 pub(in crate::agent) enum ValidationBlocker {
     Prerequisite(String),
     UnstartedRun(String),
+    StaleHelperChecks(String),
 }
 
 impl ValidationBlocker {
     pub(in crate::agent) fn into_reason(self) -> String {
         match self {
-            Self::Prerequisite(reason) | Self::UnstartedRun(reason) => reason,
+            Self::Prerequisite(reason)
+            | Self::UnstartedRun(reason)
+            | Self::StaleHelperChecks(reason) => reason,
         }
     }
 }
@@ -236,9 +239,13 @@ impl crate::agent::Agent<'_> {
             None
         };
         let unstarted_run = matches!(validation, Some(ValidationBlocker::UnstartedRun(_)));
+        let recoverable_blocker = matches!(
+            validation,
+            Some(ValidationBlocker::UnstartedRun(_) | ValidationBlocker::StaleHelperChecks(_))
+        );
         let mut blocker = validation.map(ValidationBlocker::into_reason);
         let hard_blocker =
-            blocker.is_some() && !has_open_steps && !has_open_deliverables && !unstarted_run;
+            blocker.is_some() && !has_open_steps && !has_open_deliverables && !recoverable_blocker;
         if premature_blocked {
             blocker = Some("A prerequisite is blocked, but required plan work is still open. Continue the independent work; record the concrete prerequisite for any step that also cannot proceed.".into());
         }
@@ -276,6 +283,15 @@ impl crate::agent::Agent<'_> {
                 blocker = Some(gap.to_owned());
                 evidence_gap = true;
             }
+        }
+        if delivery && let Some(gap) = self.step_checks.visual.type_gap() {
+            // Share the instruction-scoped retry budget; generic output examination cannot
+            // substitute for delivered pixels, even alongside a workspace check reminder.
+            evidence_gap = false;
+            blocker = Some(match blocker {
+                Some(reason) => format!("{reason}\n{gap}"),
+                None => gap,
+            });
         }
         // Neither an honest blocker nor an explicit request for input claims investigation.
         let plain_question = matches!(
@@ -359,12 +375,9 @@ impl crate::agent::Agent<'_> {
                 self.step_checks.accepted_evidence_gap = Some(VALIDATION_NOT_RUN.into());
                 return self.accept_completion(requested, ui);
             }
-            if evidence_gap
-                && (nudged || stopped)
-                && self.step_checks.output_examined == Some(self.step_checks.revision())
-            {
+            if evidence_gap && (nudged || stopped) && self.step_checks.examined_result() {
                 self.step_checks.accepted_evidence_gap = Some(format!(
-                    "{} The saved output was examined on the final state, but no recognized check passed.",
+                    "{} The result was inspected on the final state, but no recognized check passed.",
                     first_sentence(reason.lines().next().unwrap_or_default()).trim_end()
                 ));
                 return self.accept_completion(requested, ui);
@@ -485,6 +498,23 @@ impl crate::agent::Agent<'_> {
             self.step_checks.unread_input_noted = true;
             reasons.push(reason);
         }
+        // The input-specific instruction already asks for an independent check.
+        if !self.config.verification.completion_evidence
+            && !self.step_checks.unattended_check_noted
+            && (!self.step_checks.unattended_check_hint_sent || !self.can_disclose_check_gap())
+            && (self.step_checks.mutations > 0
+                || self.step_checks.unread_input_noted
+                || (self.modes.launch.unattended && !self.evidence_files().is_empty()))
+            && self.unattended_evidence_gap().is_some()
+        {
+            self.step_checks.unattended_check_noted = true;
+            if !self.step_checks.unread_input_noted {
+                let target = crate::agent::verify::requirements::output_line(prompt)
+                    .map(|line| format!(" at request line {line}"))
+                    .unwrap_or_default();
+                reasons.push(format!("Verify the saved result{target}. Use one focused test, shell check:true or file-bound Eval with independently derived expectations. Reuse passing checks on unchanged inputs. Report the outcome or concrete blocker."));
+            }
+        }
         let revision = self.step_checks.revision();
         if self.step_checks.self_confirming_noted_at != Some(revision)
             && self.step_checks.self_confirming_nudges < 2
@@ -497,6 +527,11 @@ impl crate::agent::Agent<'_> {
         reasons
     }
 
+    /// After a reminder, these gaps can be disclosed instead of blocking delivery.
+    fn can_disclose_check_gap(&self) -> bool {
+        self.step_checks.validation_runner_missing || self.step_checks.examined_result()
+    }
+
     /// Accept `requested`, disclosing what the answer leaves unverified, without mutating todos.
     fn accept_completion(
         &mut self,
@@ -505,6 +540,22 @@ impl crate::agent::Agent<'_> {
     ) -> Decision {
         if !matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered) {
             return Decision::Accept(requested);
+        }
+        if let Some(reason) = self.ungrounded_shell_check() {
+            self.efficiency_metrics.incomplete_stops += 1;
+            return Decision::Incomplete(reason);
+        }
+        if !self.config.verification.completion_evidence
+            && (self.step_checks.unattended_check_hint_sent
+                || self.step_checks.unattended_check_noted)
+            && self.unattended_evidence_gap().is_some()
+        {
+            const GAP: &str = "No qualifying check passed on the final state.";
+            if !self.can_disclose_check_gap() {
+                self.efficiency_metrics.incomplete_stops += 1;
+                return Decision::Incomplete(GAP.into());
+            }
+            self.step_checks.accepted_evidence_gap = Some(GAP.into());
         }
         let gaps: Vec<_> = self
             .disclosed_gaps()

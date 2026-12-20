@@ -653,20 +653,65 @@ fn tokens(value: &Value, previous: Option<&Tokens>) -> Result<Tokens> {
         earliest_refresh_at: value["earliest_refresh_at"].as_u64().unwrap_or(0),
     })
 }
+/// Where the authorization code comes from: the loopback callback on port 1455 (the normal path),
+/// else OpenAI's device-code sign-in, which needs no local port and works over SSH or headless.
+enum Route<'a> {
+    Browser {
+        listener: TcpListener,
+        redirect: String,
+    },
+    Device {
+        issuer: &'a str,
+        /// Why the browser callback cannot be used, shown with the code.
+        reason: &'static str,
+    },
+}
+const PORT_BUSY: &str = "Local callback port 1455 is unavailable";
+const REMOTE_SESSION: &str =
+    "This is an SSH session, so the browser cannot reach its local callback";
+/// Device codes stay valid for 15 minutes.
+const DEVICE_LIFETIME_SECS: u64 = 15 * 60;
+/// The browser callback needs the user's browser on this machine: over SSH it would bind the
+/// remote port and wait for a redirect that never arrives, so a remote session uses the device
+/// code without binding; a local one does only when port 1455 is taken.
+fn sign_in_route(
+    remote: bool,
+    bind: impl FnOnce() -> std::io::Result<TcpListener>,
+) -> Route<'static> {
+    if remote {
+        return Route::Device {
+            issuer: ISSUER,
+            reason: REMOTE_SESSION,
+        };
+    }
+    match bind() {
+        Ok(listener) => Route::Browser {
+            listener,
+            redirect: REDIRECT_URI.into(),
+        },
+        Err(_) => Route::Device {
+            issuer: ISSUER,
+            reason: PORT_BUSY,
+        },
+    }
+}
 /// Browser authorization occurs outside storage locks and activates an account only after validation.
 pub fn login(
     dir: &Path,
     selected: Option<&str>,
     login: &super::oauth::Login<'_>,
 ) -> Result<String> {
+    let route = sign_in_route(super::oauth::util::remote_session_from_env(), || {
+        super::oauth::util::bind_callback("localhost", CALLBACK_PORT)
+    });
     login_at(
         dir,
         selected,
         login.cancel.clone(),
         TOKEN_URL,
-        CALLBACK_PORT,
-        |url| {
-            login.open(url, None);
+        route,
+        |url, instructions| {
+            login.open(url, instructions);
             Ok(())
         },
     )
@@ -676,8 +721,8 @@ fn login_at(
     selected: Option<&str>,
     cancel: Arc<AtomicBool>,
     token_url: &str,
-    callback_port: u16,
-    open: impl FnOnce(&str) -> Result<()>,
+    route: Route<'_>,
+    open: impl FnOnce(&str, Option<&str>) -> Result<()>,
 ) -> Result<String> {
     let state = load(dir)?;
     let selected_account = selected
@@ -689,36 +734,28 @@ fn login_at(
         })
         .transpose()?;
     let hints = selected_account.filter(|account| account.client_id == CLIENT_ID);
-    let listener = if callback_port == 0 {
-        super::oauth::util::bind_callback("127.0.0.1", 0)
-    } else {
-        super::oauth::util::bind_callback("localhost", callback_port)
-    }
-    .context("OpenAI Codex callback port is unavailable")?;
-    let redirect = if callback_port == CALLBACK_PORT {
-        REDIRECT_URI.into()
-    } else {
-        format!(
-            "http://127.0.0.1:{}/auth/callback",
-            listener.local_addr()?.port()
-        )
+    let (code, verifier, redirect) = match route {
+        Route::Browser { listener, redirect } => {
+            let attempt = Attempt {
+                state: random_urlsafe(32),
+                verifier: SecretToken::new(random_urlsafe(32)),
+                redirect,
+            };
+            cancelled(&cancel)?;
+            open(&attempt.url(hints), None)?;
+            let (code, _) = receive(&listener, &attempt, &cancel)?;
+            (code, attempt.verifier, attempt.redirect)
+        }
+        Route::Device { issuer, reason } => device_authorization(issuer, reason, &cancel, open)?,
     };
-    let attempt = Attempt {
-        state: random_urlsafe(32),
-        verifier: SecretToken::new(random_urlsafe(32)),
-        redirect,
-    };
-    cancelled(&cancel)?;
-    open(&attempt.url(hints))?;
-    let (code, _) = receive(&listener, &attempt, &cancel)?;
     let value = token_request(
         token_url,
         &[
             ("grant_type", "authorization_code"),
             ("client_id", CLIENT_ID),
             ("code", code.as_str()),
-            ("code_verifier", attempt.verifier.as_str()),
-            ("redirect_uri", &attempt.redirect),
+            ("code_verifier", verifier.as_str()),
+            ("redirect_uri", &redirect),
         ],
         Arc::clone(&cancel),
     )?;
@@ -750,6 +787,88 @@ fn login_at(
     current.active = Some(id);
     save(dir, &current)?;
     Ok("ChatGPT Codex sign-in validated; choose an available model in /models".into())
+}
+/// A short printable identifier from the device endpoint (it is shown to the user or echoed back).
+fn device_field<'v>(value: &'v Value, names: &[&str]) -> Result<&'v str> {
+    names
+        .iter()
+        .find_map(|name| value[*name].as_str())
+        .filter(|field| {
+            !field.is_empty() && field.len() <= 256 && field.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .ok_or_else(|| anyhow::anyhow!("ChatGPT device sign-in returned an invalid response"))
+}
+/// OpenAI's device-code sign-in (as used by Codex): request a user code, show it with the
+/// verification page, poll until the user approves, and return the authorization code, the PKCE
+/// verifier the service generated and the redirect URI the code was issued for.
+fn device_authorization(
+    issuer: &str,
+    reason: &str,
+    cancel: &Arc<AtomicBool>,
+    open: impl FnOnce(&str, Option<&str>) -> Result<()>,
+) -> Result<(SecretToken, SecretToken, String)> {
+    use super::oauth::util::{Body, Poll, poll_device, request};
+    let json = [("content-type", "application/json")];
+    let response = request(
+        "POST",
+        &format!("{issuer}/api/accounts/deviceauth/usercode"),
+        &json,
+        Body::Json(&serde_json::json!({ "client_id": CLIENT_ID })),
+        cancel,
+    )?;
+    ensure!(
+        response.ok(),
+        "ChatGPT device sign-in is unavailable (HTTP {}); sign in from a local session with port 1455 free",
+        response.status
+    );
+    let started = response.json()?;
+    let device_id = device_field(&started, &["device_auth_id"])?.to_owned();
+    let user_code = device_field(&started, &["user_code", "usercode"])?.to_owned();
+    let interval = started["interval"].as_u64().or_else(|| {
+        started["interval"]
+            .as_str()
+            .and_then(|s| s.trim().parse().ok())
+    });
+    cancelled(cancel)?;
+    open(
+        &format!("{issuer}/codex/device"),
+        Some(&format!(
+            "{reason}, so sign in with a device code instead: open this page and enter code {user_code}"
+        )),
+    )?;
+    let body = serde_json::json!({ "device_auth_id": device_id, "user_code": user_code });
+    let grant = poll_device(interval, Some(DEVICE_LIFETIME_SECS), cancel, || {
+        let response = request(
+            "POST",
+            &format!("{issuer}/api/accounts/deviceauth/token"),
+            &json,
+            Body::Json(&body),
+            cancel,
+        )?;
+        Ok(match response.status {
+            // Not yet approved.
+            403 | 404 => Poll::Pending,
+            429 => Poll::SlowDown,
+            _ if response.ok() => match response.json() {
+                Ok(value) => Poll::Complete(value),
+                Err(_) => Poll::Failed("ChatGPT device sign-in returned invalid JSON".into()),
+            },
+            status => Poll::Failed(format!("ChatGPT device sign-in failed (HTTP {status})")),
+        })
+    })?;
+    let code = device_field(&grant, &["authorization_code"])?;
+    let verifier = device_field(&grant, &["code_verifier"])?;
+    if let Some(challenge) = grant["code_challenge"].as_str() {
+        ensure!(
+            challenge == pkce_challenge(verifier),
+            "ChatGPT device sign-in returned a mismatched PKCE verifier"
+        );
+    }
+    Ok((
+        SecretToken::new(code.to_owned()),
+        SecretToken::new(verifier.to_owned()),
+        format!("{issuer}/deviceauth/callback"),
+    ))
 }
 pub fn account_access(dir: &Path, cancel: Arc<AtomicBool>) -> Result<(String, SecretToken)> {
     account_token_at(dir, cancel, TOKEN_URL)

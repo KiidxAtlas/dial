@@ -45,13 +45,24 @@ fn sealed_review_requires_session_and_unchanged_journaled_content_after_reopen()
     f.write("a", "after");
     cp.settle_changes();
     assert!(!cp.conversation_diff("s", t, "a").unwrap().2);
+    assert_eq!(cp.conversation_matches("s", t, &["a"]), [None]);
     cp.seal_review(t).unwrap();
     drop(cp);
     let cp = f.open();
     assert!(cp.conversation_diff("s", t, "a").unwrap().2);
+    assert_eq!(cp.conversation_matches("s", t, &["a"]), [Some(true)]);
+    assert_eq!(cp.conversation_matches("other", t, &["a"]), [None]);
     assert!(cp.conversation_diff("other", t, "a").is_err());
     f.write("a", "later user work");
     assert!(!cp.conversation_diff("s", t, "a").unwrap().2);
+    assert_eq!(cp.conversation_matches("s", t, &["a"]), [Some(false)]);
+    #[cfg(unix)]
+    {
+        f.write("outside", "after");
+        fs::remove_file(f.path("a")).unwrap();
+        std::os::unix::fs::symlink(f.path("outside"), f.path("a")).unwrap();
+        assert_eq!(cp.conversation_matches("s", t, &["a"]), [None]);
+    }
 }
 
 #[test]
@@ -192,6 +203,11 @@ fn turn_versions_pair_saved_content_with_current_content() {
             ("new.txt", true, None, Some(&b"N1"[..])),
         ]
     );
+    for (entries, bytes, expected) in [(1, 8, 1), (3, 4, 1), (3, 8, 3), (3, 1, 0)] {
+        let bounded = cp.turn_versions_bounded(turn, entries, bytes).unwrap();
+        assert_eq!(bounded.len(), expected, "{entries} entries, {bytes} bytes");
+        assert!(bounded.iter().all(|v| versions.contains(v)));
+    }
     assert!(cp.turn_versions(turn + 1).is_err());
 }
 

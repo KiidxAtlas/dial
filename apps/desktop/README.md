@@ -66,6 +66,26 @@ another server. The preview takes `?state=session|idle|approvals|long|offline|em
 `&theme=light|dark`, and `&check`, which outlines anything running past the edge of its pane
 (`__uiCheck()` in the console returns the same list). It uses port 1420, so stop `npm run dev` first.
 
+`npm run test:ui` includes headless workspace scenarios against those fixtures. To isolate them
+after generating fixtures, run `node --test scripts/workspace-ui.test.mjs`. Use `DIAL_UI_BROWSER=webkit`
+for WebKit instead of Chromium. The scenarios save screenshots, layout rectangles and accessibility
+snapshots under `.tmp/workspace-ui/<browser>/` and check keyboard actions and panel placement.
+
+`npm run bench:ui` measures composer input and command palette opening over 1,000 fixture messages,
+plus session switching, large command highlights, editor typing and worker updates in a fresh preview.
+It discards a warm-up and writes 30 samples, median, p95 and maximum in milliseconds to `benchmark.json`
+in that directory. The clock runs from input or a fixture update to the frame after the expected DOM state appears,
+not from physical input to display. Compare runs on the same hardware and browser; this measures
+the development web UI, not native startup or inference. Set `DIAL_UI_P95_MS` to fail a run if
+any action’s p95 exceeds a budget for your machine.
+
+`npm run bench:transcript` exercises a 10,000-message history, streaming and selection, tool
+receipts, search, rich answers, session switching, checkpoint navigation and approval focus in
+the isolated UI preview. Set `DIAL_UI_BROWSER=webkit` to compare with Chromium on the same host.
+
+For the [Desktop UI audit](docs/ui-audit/README.md), run `npm run audit:ui` to reconcile
+the source inventory and index tests, then `npm run audit:visual` for fixture screenshots.
+
 Release build and install (maintainer umbrella workspace only, not the repository root):
 
 ```sh
@@ -111,6 +131,8 @@ keys keep working in text fields and the terminal (except <kbd>Ctrl</kbd>+<kbd>`
 <kbd>Ctrl</kbd>+<kbd>Tab</kbd>). The sidebar, the side panel and its tab are remembered across restarts.
 In a window too narrow for the sidebar, the side panel and the conversation together, the sidebar
 steps aside while the side panel is open; showing it again (<kbd>⌘/Ctrl</kbd>+<kbd>B</kbd>) closes the side panel.
+Below 748 CSS pixels, the sidebar opens over the chat instead of squeezing it. Escape closes
+the drawer first. Widening the window restores your previous sidebar preference.
 
 Unfiled sessions waiting for a reply appear under **Needs you** in the sidebar, and running ones under **Working**.
 Filed sessions keep their status indicator inside their folder. To browse local chat models that Dial already
@@ -230,6 +252,32 @@ continues. Local builds without the release config do not contact Azure.
   Closing or quitting a project window asks first if it has active sessions (including background ones),
   open terminals, App panel connections, a running scheduler, a model download or App host setup.
   The warning lists work in that window, not work in other project windows.
+  On window close, **Run in Background** keeps the same Desktop process and permissions active
+  when offered. Return via the Dock on macOS or restore the minimized window elsewhere. Pending
+  decisions still require you. Ordinary Quit stops the chat; reopening a saved chat does not
+  restart its commands.
+  On macOS and Linux, start Desktop with `DIAL_DESKTOP_SESSION_DAEMON=1` to run the primary
+  chat in a separate process. **Detach and Quit** is offered for one eligible active chat
+  with no other work requiring confirmation. Consent applies only to that session and turn.
+  The engine retains its permissions for up to
+  24 hours after disconnection (including a crash). Reopen the same project with the same
+  engine, launch options and Dial home to reconnect. Only one window can control it. Desktop
+  tools are unavailable while detached; review outstanding decisions and check results before
+  retrying interrupted actions. This does not survive reboot.
+  Desktop remembers layout, dock, project-relative file and cited lines for up to 30 recent
+  project/chat pairs on this device. At startup it also tries to restore your reading position
+  if the request still matches. Selecting a chat explicitly takes you to its latest message.
+  A newly restored Terminal opens on agent command history, not a replayed shell. Historical
+  previews do not automatically navigate. In Browser, **Save open tabs for this chat…** lets
+  you review addresses; **Reopen saved tabs** asks again before loading them. Editor drafts
+  are saved separately in local app storage by project and file, not encrypted separately.
+  Drafts follow files when you rename their folder in Desktop. Edits are checkpointed in
+  batches, so a crash can lose the latest keystrokes. If the file changed, recovered text
+  stays read-only. Desktop does not write the draft to your project until you save it.
+  On macOS and Linux, **Persistent shell** starts or reconnects to one shell per project.
+  It survives quitting Desktop and retains up to 256 KiB of plain-text scrollback in memory.
+  Reconnecting does not replay terminal escape sequences. Close its tab
+  and confirm, or type `exit`, to end it. Windows keeps ordinary window-owned shells.
 - **Types**: things you keep, each turned by Dial into its own small web app (a cookbook for
   recipes, a reading tracker, a collection). Click **Save** under a reply or describe a **New type**.
   Dial builds a searchable collection with add, edit and remove controls from the fields alone.
@@ -243,6 +291,8 @@ continues. Local builds without the release config do not contact Azure.
   turn (its file changes are restored after a confirmation), or delete. Several picked sessions
   can be pinned or deleted together from the same menu.
   Renaming a chat from the sidebar opens it and loads its conversation before saving the new name.
+  In a menu prompt such as **Set a goal**, Tab and Shift+Tab cycle through enabled controls.
+  Escape cancels and returns focus to the trigger.
 - **Command palette** (<kbd>⌘/Ctrl</kbd>+<kbd>K</kbd>): every action above plus switching
   sessions, the model, the theme, zoom and panels, by typing. <kbd>⌘/Ctrl</kbd>+<kbd>/</kbd> lists
   every keyboard shortcut. <kbd>⌘/Ctrl</kbd>+<kbd>B</kbd> hides the sidebar,
@@ -359,9 +409,15 @@ continues. Local builds without the release config do not contact Azure.
   Choose **Make it interactive** for an inline card. A `dial-app` code block holds JSON with a
   `title`, an optional `kind`, and optional `followUps` (`[{"label":"Go deeper","ask":"…"}]`).
   Text fields are Markdown, so cards can include code, tables, and diagrams. Kinds:
+  - `surface`: `version: 1`, `layout: "stack"` (default) or `"grid"`, and `blocks` with one to six
+    titled cards. Each block specifies `kind`: `screens`, `guide`, `compare`, `calculator`, `explore`,
+    or `markdown` with `text`. For example, `{"kind":"surface","version":1,"title":"Plan","blocks":[{"kind":"markdown","title":"Scope","text":"Local changes only"}]}`.
+    Nested surfaces, HTML demos inside a surface, invalid blocks and unknown versions fall back
+    to source for the entire surface. Follow-ups populate a draft, not a sent message.
   - `screens` (the default): branching screens, each with a unique `id`, `text`, and `choices` that
     open another screen (`{"label":"Try again","to":"start"}`) or offer a prompt (`{"label":"…","ask":"…"}`).
-  - `guide`: `steps` with a `title`, `text`, and optional `checklist`; ticks are remembered on this computer.
+  - `guide`: `steps` with a `title`, `text`, and optional `checklist`. Checkmarks are local to that
+    card in that conversation, not shared between identical lists in other projects or answers.
   - `compare`: two to eight `tabs`, each with a `label` and `text`.
   - `calculator`: `inputs` (`slider`, `number`, `select`, or `toggle`, each with an `id`) and `outputs`
     with a `formula` such as `round(params * bits / 8, 1)`. Formulas are plain arithmetic with
@@ -386,14 +442,16 @@ continues. Local builds without the release config do not contact Azure.
   Desktop warns before a text-only edit so you can cancel without losing the turn. Earlier prompts
   offer **Edit from here**: the conversation before that prompt is copied into a new session (the
   original and the working files stay as they are) with the prompt in its box to change and send.
-  The last answer offers **Regenerate**, which undoes that turn (files included, after a
+  The latest completed answer offers **Regenerate**, which undoes that turn (files included, after a
   confirmation) and sends the same prompt again. If its images are no longer available, use **Edit**
   to reattach them. If the resend isn’t confirmed, check the transcript before sending the restored
-  draft. A failed turn offers Retry, and every error has **Copy error**.
+  draft. Discarded attempts can still be inspected and copied, but never offer Regenerate or
+  carry the final answer’s statistics. A failed turn offers Retry, and every error has **Copy error**.
   Tool runs distinguish tool errors, command failures, and check results without opening the logs.
   A confirmed pass on an exact rerun is shown in the transcript; expand the run to see the original
   attempts and their output.
-  Scrolling up stops following new output, and a button jumps back to the latest. Returning to a
+  Scrolling up or selecting text pauses automatic following. Use the jump button to follow live
+  output again. Returning to a
   session restores where you were reading. In long conversations, the app can skip drawing older
   offscreen entries until they approach the view.
   If the engine stops or fails to start, a banner above the conversation shows why, with
@@ -417,7 +475,8 @@ continues. Local builds without the release config do not contact Azure.
   The sidebar marks sessions with saved follow-ups **Queued**. You can remove an item or move it
   into an empty composer to edit it. Queues stay with their project and session; switching away,
   restarting Desktop, stopping a turn or a failed turn pauses automatic sending. Check the
-  transcript after an interrupted send, then use **Send next** in the open, idle session.
+  transcript after an interrupted send. **Send next** sends one item from the paused queue;
+  **Resume queue** lets Desktop send the rest automatically as turns finish.
   Open **Session modes** from the model picker or with `/mode` to change options such as
   **Read-only tools** and **Offer skills**; permission settings stay beside the picker.
   Type `@` and part of a filename to insert its project-relative path. Use ↑/↓ to select a match
@@ -428,15 +487,21 @@ continues. Local builds without the release config do not contact Azure.
   Use `/review files` to open Changes or inspect a recorded turn and path. `/undo files` explains
   how to restore files without rewinding the conversation. Use `/goal guided <idea>` to shape
   an ongoing goal in chat or `/goal contract <task>` to agree on deliverables and verification.
-- **Approvals**: allow once, always, for the project, or deny, right above the composer. A new
-  request takes focus to **Allow once**, so <kbd>Enter</kbd> allows it; <kbd>⌘⌫</kbd>
+- **Approvals**: allow once, always, for the project, or deny, right above the composer.
+  Press <kbd>Enter</kbd> with **Allow once** focused to approve a single request. Holding the
+  key does not authorize successive requests. <kbd>⌘⌫</kbd>
   (<kbd>Ctrl</kbd>+<kbd>Backspace</kbd> on Windows and Linux) denies it unless you are typing in a
   field. With several requests waiting, **Allow all N once** allows each of them once.
   With a Type open, a chip by the model picker shows **Sending to** that Type when its own
   conversation is not the one on screen.
 - **Questions**: when the agent asks (`ask`), its questions appear above the composer with their
   options (single or multiple choice, the suggested one preselected) and a free-text answer.
+  Use the arrow keys to move between single-choice options.
   Answer or skip from the app; the engine is started as an interactive client for this.
+- **In-app notifications**: hover or focus a notification to pause its timer, even if the same
+  message arrives again. Scroll a long message to read the rest.
+  The command and file palettes, keyboard shortcuts and confirmations pause notifications
+  until dismissed. Switching chats or projects closes open menus and palettes.
 - **Desktop notifications**: opt in under Settings → Notifications to receive alerts while Dial is in the
   background. Choose **Approval requests**, **Questions** and **Finished turns** separately.
   Click an alert to return to its session while Dial is running.
@@ -461,6 +526,9 @@ continues. Local builds without the release config do not contact Azure.
   The compact widget still has **Research project or topic** and the five latest **Research results**; open the full Companion chat for the management panels.
 - **Side panel** (drag its left edge to resize; the width is remembered per kind of panel):
   - **Plan** and **Changes** are always visible as tabs. The panel dropdown has separate **Workers** and **Peers** entries, alongside **Activity**, **Files**, **Terminal**, **Browser**, and **App**.
+  - **Dock** keeps Files, Browser, Workers or Terminal below the selected panel. Select the
+    docked panel to give it the full height. **Undock** returns to one panel. Docking another
+    replaces the lower panel, not the work behind it.
   - **Activity → Outcome** shows the last recorded turn status and verification counts, separately from the in-progress indicator for the current turn. A completed turn can have no recorded checks.
   - **Activity → Session behavior** shows the longest visible reasoning span (updated live) and cumulative rates for read imbalance, unchanged repeats, and estimated wandering. Expand **Observed details** for totals and recent examples. Between turns, use the sliders to set this chat’s automatic review thresholds; **Off** disables that signal. During a turn, **Nudge** sends that category’s guidance through steering without waiting for its threshold. Automatic reviews use recent calls or the current reasoning span, not the lifetime scores. An eligible reasoning-only inference can restart once per turn with a transient review, without discarding completed work. Routes that require exact replay of signed thinking still show the chart but do not receive the automatic note.
   - **Boards** (More panels → Boards, or search for **Open Boards**): every serial device on this computer, listed by name with Dial’s best guess at what it is (Arduino, ESP32, RP2040, Flipper Zero, common USB-to-UART bridges and debug probes), its maker, USB ID, serial number and port, plus a hint on how to talk to it. The selected board gets a card naming what it is (from its USB details, or from the chip an ESP32 boot log names once connected; **Board type** overrides the guess and is remembered per device), what it can do, and **What can I build with it?**; boards Dial cannot name get steps to identify them and **Ask Dial to identify it**. Choosing a board brings its usual baud rate and line ending. Below the card, tabs hold the **Console**, **Pins & wiring**, **Code** and **Capture**. **Pins & wiring** draws the board’s pins as laid out (Flipper Zero header, Raspberry Pi Pico, ESP32, ESP32-C3, ESP32-C6, ESP32-S3, Arduino Uno and USB-serial adapters), coloured by power, ground, free, use-with-care and taken-by-the-board; clicking a pin lists what it can do and its catches (strapping, flash, USB and input-only pins), and on a Flipper reads or sets it from the console. **What to connect** gives wiring tables for an LED, a button, an analog sensor, I²C and UART that light up the pins they use, **Try it** where the console can do it, and **Ask Dial to write it** with the wiring included. Plug a device in and it appears and is selected by itself; non-USB ports (Bluetooth, built-in) are listed after USB devices. **Connect** opens a live two-way console at the chosen baud rate: click it and type, and every key goes to the device, so REPLs and firmware shells work as in a terminal. **Reset** pulses the reset lines, **Break** sends a break, **DTR** and **RTS** hold those lines, **Hex** shows incoming bytes as a hex dump, **Echo** shows what you send, and the line under the console sends text with a chosen line ending or raw hex bytes. Repeated numeric `name=value` readings are charted live, and **Ask Dial** quotes the selection or the latest output. Changing the baud rate or **Port settings** (data bits, parity, stop bits, flow control) reopens the console, and a device that is unplugged or re-enumerates gets its console back when it returns. Opening a port can reset some boards. Known boards add one-click commands above the console (for example the Flipper’s `device_info` or a Pico’s Ctrl-C). In the **Capture** tab, without connecting, **Capture 5 seconds** listens for up to five seconds or 8 KiB without sending anything, and **Send** sends one line first. **Pin as baseline**, reproduce a problem, then capture again on the same port and baud rate to compare the first differing text line and overlay up to three shared numeric signals by sample number, not elapsed time. Baselines stay in memory. **Add comparison to chat draft** includes both logs for review before sending. Dial itself never writes to a device; only your own actions in this panel do. The **Code** tab is a small editor for the firmware project in the open folder: Dial recognises PlatformIO, Arduino, ESP-IDF, Zephyr, embedded Rust and MicroPython/CircuitPython projects, lists their source files, and gives you **Build** and **Upload to board** (the project's usual commands, which you can change under *Build and upload commands*; `{port}` becomes the selected device's port, and an upload closes the console and reopens it afterwards). Python files get **Run on board** and **Save to board**, which use the board's own prompt and need no tools installed. Builds and uploads need the project's toolchain (for example PlatformIO Core or arduino-cli) installed and on your login shell's PATH. Dial has the same abilities as `board_*` tools (list, connect, read, send, reset, run, put, build, flash, job), acting through this panel's console so you see everything it sends and receives; a failed build or run offers **Ask Dial to fix this**.
@@ -470,6 +538,8 @@ continues. Local builds without the release config do not contact Azure.
     Search the scan by name, USB ID, location, link speed or interface. **Connection details** shows the host-reported link tier (not a throughput benchmark) and interface number with hexadecimal class/subclass/protocol. **Add to chat draft** shares just the selected row for review. The optional **Apple USB diagnostic** uses `idevice_id` and `ideviceinfo` from libimobiledevice on Dial’s PATH to read the hardware model identifier and OS version from exactly one USB-connected device; Dial does not initiate pairing or include the device’s unique ID in the report.
   - **Workers** shows the current session’s delegated tasks; **Peers** shows other live sessions in the same checkout and their path claims. Select a recipient in either panel to inspect it and send a message without switching conversations. **Queued** means accepted by the inbox, not read. `/watch` opens **Activity**, with shortcuts to both panels above jobs and recent tool calls.
     A running worker shows an animated **Working…** label in the list and its detail view. Queued and finished workers keep their own status labels. With reduced motion enabled, **Working…** is static.
+    Filter by status or search the roster, then open a worker for progress and timing details.
+    Preparing a check-in only drafts a message; review the recipient and send it yourself.
     Peers come from the engine’s live peer board, not saved chat history. This requires an engine that advertises `peer_coordination`; older engines can still show workers. When developing with an unreleased engine, pass its binary with `--dial` as shown above.
     Incoming coordination messages appear as collapsed **Message received from …** rows, folded into the surrounding tool-call line when they arrive during work (“… received 2 messages”). Expand a row to read the text, or use conversation search to find it. While a session is idle, unread peer mail is visible in **Peers**; the transcript row appears when the engine collects that mail. Older engines may provide only an arrival notice or the first line.
   - **App**: Dial defaults to a private Windows guest on Windows and a private Linux guest on Linux. The [packaged QEMU runtime](docs/app-runtime-packaging.md) tries Windows Hypervisor Platform (WHPX) or Linux KVM first; it still needs an imported guest disk. On Apple Silicon, [prepare and import a virtual Mac](packaging/macos-guest/prepare/README.md) to use the native macOS default. You can still explicitly select a different guest, including an existing QEMU disk with no OS label. Dial never downloads an OS or runs the project on the host as a fallback.
@@ -528,15 +598,23 @@ continues. Local builds without the release config do not contact Azure.
     and more): open your dev server, click through it, read console errors and look at it. The
     app registers the `mcp.dial_desktop` setting at start (this binary with `--browser-mcp`); set
     its `enabled = false` to turn it off. See `docs/browser-agent.md`.
+- **Interactive Types**: describe what each button should do. Custom apps can calculate, navigate, save records and use compatible HTTPS APIs. For example, “Mark ready” can update a record immediately, while “Research leads” can propose a message to the Type chat. Review it and choose **Send to Dial** or **Cancel**. Sending is not completion. Apps cannot read chat replies through this interface. See the [app guide](src-tauri/src/types/guide.md).
+- **Save to Type** preserves answer text and image references (not image files) privately before extraction. **Sources** shows the original for this workspace, its chat and digest, and headings and links not found literally in current items. It cannot verify paraphrases or recover earlier truncated saves.
+- **Templates** starts a blank Type with Growth plan, Metrics, Research, Roadmap or Cookbook. **Share template** copies only the built-in layout and field schema, never custom apps. Review labels before sharing. **History** restores a previous design, items and state after confirmation, keeping current chat links. History is bounded and local, not a backup.
+- **Custom actions** work without a template. A Type can stream a reviewed prompt’s answer from the default model, cancel generation, open a supported sign-in page in Dial’s Browser, request publication through the Type chat or propose a project routine. Check the chat for the outcome of external requests. Review the tools, prompt and time in Routines before saving.
+- **Refresh…** requests one update from an HTTPS page in the Type chat. It does not grant access or schedule future runs. Use **Insights** to compare dated measurements with matching titles, kinds and units.
 - **The agent's Type tools**: `types_guide`, `types_create`, `types_update` (or `htmlFile`),
   `types_edit` (exact find/replace), `types_source`, `types_open`, `types_screenshot` (a PNG of the
-  app plus its console errors; macOS), `types_run` (inspect, click or fill an element by CSS selector; no JavaScript evaluation), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
-  `types_state`. The open app reports to `src/typeHost.ts`, which `src-tauri/src/types/live.rs`
-  queries.
+  app plus console and layout diagnostics), `types_run` (inspect, click or fill by CSS selector; no JavaScript evaluation), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
+  `types_state`. Follow `offset` and `byteOffset` continuations for large items. See [Type inspection](docs/browser-agent.md#type-inspection).
 - **Reliability**: lost events trigger one `recovery_snapshot` reload once the turn is idle. A
   dropped engine is shown as stopped, and tool calls it left running are marked as having
   unknown outcomes, never as succeeded.
 
+- **Command highlights**: expand a finished command to filter recognized test summaries, failures,
+  compiler diagnostics and search hits. Open a reported project location or draft a question
+  about a result. **Raw output** shows the original receipt. Highlights are bounded excerpts,
+  not new verification; unsupported formats keep the plain output.
 - **Turn summary**: a finished turn with reported file changes or explicit checks ends with a card showing file and line counts, check outcomes, **Review changes**, and (for the last turn) **Undo turn**. Click the summary to open the turn's work timeline, where calls sent in the same request stay joined, along with recorded file details. **Compare current working tree** opens today's Git diff separately.
   Click a file pill in the turn’s recorded changes to open its checkpoint diff in the Changes sidebar, even if Git doesn’t track the file.
 - **Quick-open** (⌘/Ctrl+P): search project paths without expanding folders; Enter opens the selected file in Files.

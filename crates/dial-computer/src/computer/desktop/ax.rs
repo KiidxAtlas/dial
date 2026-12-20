@@ -7,7 +7,7 @@ use std::{
 use super::{
     backend::AxBackend,
     error::{CoreResult, DesktopError},
-    types::{AxNode, AxQuery, AxSnapshot, AxSnapshotOptions, DesktopWindow},
+    types::{AxNode, AxQuery, AxSnapshot, AxSnapshotOptions, AxTreeRow, DesktopWindow},
 };
 
 #[derive(Clone)]
@@ -104,6 +104,7 @@ pub struct AxProps {
     pub description: Option<String>,
     pub enabled: bool,
     pub focused: bool,
+    pub selected: Option<bool>,
     pub bounds: Option<AxBounds>,
     pub actions: Vec<String>,
     pub child_count: u32,
@@ -127,6 +128,7 @@ struct Registered {
 }
 
 pub struct AxRegistry {
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
     next_ref: u64,
     generations: HashMap<String, u64>,
     entries: HashMap<u64, Registered>,
@@ -138,12 +140,20 @@ pub struct AxRegistry {
 impl Default for AxRegistry {
     fn default() -> Self {
         Self {
+            #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
             next_ref: 1,
             generations: HashMap::new(),
             entries: HashMap::new(),
             refs: HashMap::new(),
         }
     }
+}
+
+fn fingerprint(props: &AxProps) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    props.role.hash(&mut hasher);
+    label(props).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl AxRegistry {
@@ -181,25 +191,33 @@ impl AxRegistry {
         handle: AxHandle,
         props: &AxProps,
     ) -> String {
-        let mut hasher = DefaultHasher::new();
-        props.role.hash(&mut hasher);
-        label(props).hash(&mut hasher);
-        let fingerprint = hasher.finish();
-        let identified = handle.identified();
-        let known = if identified {
-            self.refs
-                .get(target)
-                .and_then(|refs| refs.get(&handle))
-                .copied()
-        } else {
-            None
-        };
-        let renewed = known.filter(|id| {
-            self.entries.get(id).is_some_and(|entry| {
-                entry.fingerprint == fingerprint && backend.alive(&entry.handle)
-            })
-        });
-        let id = renewed.unwrap_or_else(|| {
+        #[cfg(not(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test)))]
+        {
+            let _ = (backend, target, generation, props);
+            match handle {}
+        }
+        #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
+        {
+            let fingerprint = fingerprint(props);
+            let identified = handle.identified();
+            let known = if identified {
+                self.refs
+                    .get(target)
+                    .and_then(|refs| refs.get(&handle))
+                    .copied()
+            } else {
+                None
+            };
+            if let Some(id) = known
+                && let Some(entry) = self.entries.get_mut(&id)
+                && entry.fingerprint == fingerprint
+                && backend.alive(&entry.handle)
+            {
+                // Keep the target allocation and reverse index, but refresh the native handle.
+                entry.generation = generation;
+                entry.handle = handle;
+                return format!("e{id}");
+            }
             let id = self.next_ref;
             self.next_ref = self.next_ref.saturating_add(1);
             if identified {
@@ -208,41 +226,49 @@ impl AxRegistry {
                     .or_default()
                     .insert(handle.clone(), id);
             }
-            id
-        });
-        self.entries.insert(
-            id,
-            Registered {
-                handle,
-                target_key: target.to_string(),
-                generation,
-                fingerprint,
-            },
-        );
-        self.enforce_cap();
-        format!("e{id}")
+            self.entries.insert(
+                id,
+                Registered {
+                    handle,
+                    target_key: target.to_string(),
+                    generation,
+                    fingerprint,
+                },
+            );
+            self.enforce_cap();
+            format!("e{id}")
+        }
+    }
+
+    pub(crate) fn validate_press(&self, reference: &str, props: &AxProps) -> CoreResult<()> {
+        if self.entry(reference)?.fingerprint != fingerprint(props) {
+            return Err(DesktopError::stale_ref(format!(
+                "{reference} changed role or label; re-run ax()/find()"
+            )));
+        }
+        if !props.enabled {
+            return Err(DesktopError::ax_failed(format!(
+                "{reference} is disabled; nothing was sent"
+            )));
+        }
+        Ok(())
+    }
+
+    fn entry(&self, reference: &str) -> CoreResult<&Registered> {
+        let id = reference
+            .strip_prefix('e')
+            .and_then(|id| id.parse::<u64>().ok());
+        id.and_then(|id| self.entries.get(&id)).ok_or_else(|| {
+            DesktopError::stale_ref(format!("{reference} expired; re-run ax()/find()"))
+        })
     }
 
     pub(crate) fn resolve(&self, reference: &str) -> CoreResult<AxHandle> {
-        let id = reference
-            .strip_prefix('e')
-            .and_then(|id| id.parse::<u64>().ok());
-        id.and_then(|id| self.entries.get(&id))
-            .map(|entry| entry.handle.clone())
-            .ok_or_else(|| {
-                DesktopError::stale_ref(format!("{reference} expired; re-run ax()/find()"))
-            })
+        Ok(self.entry(reference)?.handle.clone())
     }
 
     pub(crate) fn target(&self, reference: &str) -> CoreResult<String> {
-        let id = reference
-            .strip_prefix('e')
-            .and_then(|id| id.parse::<u64>().ok());
-        id.and_then(|id| self.entries.get(&id))
-            .map(|entry| entry.target_key.clone())
-            .ok_or_else(|| {
-                DesktopError::stale_ref(format!("{reference} expired; re-run ax()/find()"))
-            })
+        Ok(self.entry(reference)?.target_key.clone())
     }
 
     /// Drops expired refs. An identity a newer ref took over keeps pointing at
@@ -261,6 +287,7 @@ impl AxRegistry {
         });
     }
 
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
     fn enforce_cap(&mut self) {
         while self.entries.len() > 5_000 {
             let mut target_sizes: HashMap<&str, usize> = HashMap::new();
@@ -288,7 +315,6 @@ impl AxRegistry {
     }
 }
 
-#[derive(Clone)]
 struct WalkNode {
     handle: AxHandle,
     props: AxProps,
@@ -304,21 +330,21 @@ struct WalkState {
     truncated: bool,
 }
 
-fn walk_raw(
+fn read_node(
     backend: &mut dyn AxBackend,
-    handle: AxHandle,
+    handle: &AxHandle,
     depth: u32,
     state: &mut WalkState,
-) -> CoreResult<Option<WalkNode>> {
+) -> CoreResult<Option<(AxProps, Vec<AxHandle>)>> {
     if depth > state.max_depth || state.visited >= state.max_nodes {
         state.truncated = true;
         return Ok(None);
     }
     state.visited += 1;
     let props = if state.snapshot_only {
-        backend.snapshot_props(&handle)
+        backend.snapshot_props(handle)
     } else {
-        backend.props(&handle)
+        backend.props(handle)
     };
     let props = match props {
         Ok(props) => props,
@@ -333,7 +359,7 @@ fn walk_raw(
     } else {
         (state.max_nodes - state.visited) as usize
     };
-    let (child_handles, more) = match backend.bounded_children(&handle, limit) {
+    let (child_handles, more) = match backend.bounded_children(handle, limit) {
         Ok(children) => children,
         Err(_) if depth > 0 => {
             state.skipped = state.skipped.saturating_add(1);
@@ -342,6 +368,18 @@ fn walk_raw(
         Err(error) => return Err(error),
     };
     state.truncated |= more;
+    Ok(Some((props, child_handles)))
+}
+
+fn walk_raw(
+    backend: &mut dyn AxBackend,
+    handle: AxHandle,
+    depth: u32,
+    state: &mut WalkState,
+) -> CoreResult<Option<WalkNode>> {
+    let Some((props, child_handles)) = read_node(backend, &handle, depth, state)? else {
+        return Ok(None);
+    };
     let mut children = Vec::new();
     for child in child_handles {
         if let Some(child) = walk_raw(backend, child, depth + 1, state)? {
@@ -451,6 +489,7 @@ pub fn node_to_ax_node(reference: String, props: AxProps) -> AxNode {
         (Some(b.x), Some(b.y), Some(b.width), Some(b.height))
     });
     AxNode {
+        window_id: None,
         ref_: reference,
         role: props.role,
         native_role: props.native_role,
@@ -459,6 +498,7 @@ pub fn node_to_ax_node(reference: String, props: AxProps) -> AxNode {
         description: props.description,
         enabled: props.enabled,
         focused: props.focused,
+        selected: props.selected,
         x,
         y,
         width,
@@ -477,9 +517,15 @@ struct TreeWriter<'a> {
     generation: u64,
     text: String,
     nodes: u32,
+    rows: Option<Vec<AxTreeRow>>,
 }
 
-fn format_tree(writer: &mut TreeWriter<'_>, node: WalkNode, depth: usize) {
+fn format_tree(
+    writer: &mut TreeWriter<'_>,
+    node: WalkNode,
+    depth: usize,
+    parent_ref: Option<&str>,
+) {
     let window = writer.window;
     let target = writer.target;
     let generation = writer.generation;
@@ -544,9 +590,18 @@ fn format_tree(writer: &mut TreeWriter<'_>, node: WalkNode, depth: usize) {
     if focused {
         text.push_str(" (focused)");
     }
+    if let Some(rows) = &mut writer.rows {
+        let mut row = node_to_ax_node(reference.clone(), node.props);
+        row.focused = focused;
+        rows.push(AxTreeRow {
+            node: row,
+            depth,
+            parent_ref: parent_ref.map(str::to_owned),
+        });
+    }
     writer.nodes += 1;
     for child in node.children {
-        format_tree(writer, child, depth + 1);
+        format_tree(writer, child, depth + 1, Some(&reference));
     }
 }
 
@@ -562,8 +617,8 @@ pub fn snapshot(
     let mut state = WalkState {
         visited: 0,
         skipped: 0,
-        max_nodes: options.max_nodes.unwrap_or(800).max(1),
-        max_depth: options.max_depth.unwrap_or(24),
+        max_nodes: options.max_nodes.unwrap_or(800).clamp(1, 5_000),
+        max_depth: options.max_depth.unwrap_or(24).min(128),
         snapshot_only: true,
         truncated: false,
     };
@@ -577,14 +632,16 @@ pub fn snapshot(
         generation,
         text: String::new(),
         nodes: 0,
+        rows: (options.format.as_deref() == Some("json")).then(Vec::new),
     };
     if let Some(root) = root {
-        format_tree(&mut writer, root, 0);
+        format_tree(&mut writer, root, 0, None);
     }
     writer.registry.end_snapshot(target, generation);
     let TreeWriter {
         mut text,
         nodes: node_count,
+        rows,
         ..
     } = writer;
     if state.truncated {
@@ -600,6 +657,8 @@ pub fn snapshot(
         let _ = write!(text, "… skipped {} unreadable nodes", state.skipped);
     }
     Ok(AxSnapshot {
+        nodes: rows,
+        skipped: state.skipped,
         text,
         node_count,
         truncated: state.truncated,
@@ -623,17 +682,21 @@ pub fn query(
         snapshot_only: false,
         truncated: false,
     };
-    let Some(root) = walk_raw(backend, root, 0, &mut state)? else {
-        return Ok(Vec::new());
-    };
     let role = query.role.as_deref().map(str::to_lowercase);
     let title = query.title.as_deref().map(str::to_lowercase);
     let value = query.value.as_deref().map(str::to_lowercase);
     let limit = query.limit.unwrap_or(100).min(5_000) as usize;
     let mut result = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        stack.extend(node.children.iter().rev().cloned());
+    // Preserve snapshot preorder and budgets, without constructing or cloning subtrees.
+    let mut stack = vec![(root, 0)];
+    while result.len() < limit && state.visited < state.max_nodes {
+        let Some((handle, depth)) = stack.pop() else {
+            break;
+        };
+        let Some((props, children)) = read_node(backend, &handle, depth, &mut state)? else {
+            continue;
+        };
+        stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
         let contains = |actual: Option<&str>, expected: Option<&String>| {
             expected.is_none_or(|needle| {
                 actual.is_some_and(|text| text.to_lowercase().contains(needle))
@@ -641,16 +704,12 @@ pub fn query(
         };
         if role
             .as_ref()
-            .is_none_or(|expected| node.props.role.to_lowercase() == *expected)
-            && contains(label(&node.props), title.as_ref())
-            && contains(node.props.value.as_deref(), value.as_ref())
+            .is_none_or(|expected| props.role.to_lowercase() == *expected)
+            && contains(label(&props), title.as_ref())
+            && contains(props.value.as_deref(), value.as_ref())
         {
-            if result.len() >= limit {
-                break;
-            }
-            let reference =
-                registry.register(backend, target, generation, node.handle, &node.props);
-            result.push(node_to_ax_node(reference, node.props));
+            let reference = registry.register(backend, target, generation, handle, &props);
+            result.push(node_to_ax_node(reference, props));
         }
     }
     Ok(result)
@@ -679,6 +738,27 @@ pub fn element_at_node(
         return Ok(None);
     };
     register_node(backend, registry, target, handle).map(Some)
+}
+
+/// A click is never an error recovery action: before the only dispatch,
+/// require positive evidence that the exact element is visible at its center.
+pub(super) fn activation_click_allowed(
+    props: &AxProps,
+    handle: &AxHandle,
+    hit: Option<&AxHandle>,
+) -> bool {
+    props.enabled
+        && props.native_role.starts_with("AX")
+        && props.bounds.is_some_and(|bounds| {
+            bounds.width > 0.0
+                && bounds.height > 0.0
+                && (bounds.x + bounds.width / 2.0).is_finite()
+                && (bounds.y + bounds.height / 2.0).is_finite()
+        })
+        && !props.actions.is_empty()
+        && !props.actions.iter().any(|name| name == "AXPress")
+        && handle.identified()
+        && Some(handle) == hit
 }
 
 pub fn ax_press(backend: &mut dyn AxBackend, handle: &AxHandle) -> CoreResult<()> {

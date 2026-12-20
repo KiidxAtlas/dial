@@ -468,7 +468,7 @@ async fn execute(request: Request) -> i32 {
     .collect();
     let mut shell = match brush_core::Shell::builder()
         .default_builtins(BuiltinSet::BashMode)
-        .builtins(super::builtins::registrations())
+        .builtins(super::builtins::registrations_in_process())
         .profile(brush_core::ProfileLoadBehavior::Skip)
         .rc(brush_core::RcLoadBehavior::Skip)
         .interactive(false)

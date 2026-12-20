@@ -10,6 +10,7 @@
 pub mod builtins;
 pub mod inprocess;
 pub mod state;
+pub mod worker;
 
 #[cfg(any(test, feature = "embedded-shell"))]
 use std::fs;
@@ -32,6 +33,14 @@ pub fn host_exe() -> io::Result<PathBuf> {
         Some(path) => Ok(PathBuf::from(path)),
         None => std::env::current_exe(),
     }
+}
+
+/// Returns the host program and arguments for starting a persistent embedded shell worker.
+pub fn worker_invocation() -> io::Result<(PathBuf, Vec<String>)> {
+    Ok((
+        host_exe()?,
+        vec![HOST_ARG.to_owned(), worker::WORKER_ARG.to_owned()],
+    ))
 }
 
 /// Writes `script` to a fresh single-use file in `scratch` and returns the host program and its
@@ -126,6 +135,9 @@ fn watch_owner() -> io::Result<std::sync::mpsc::Sender<()>> {
 
 #[cfg(feature = "embedded-shell")]
 pub fn run_host_with_state(script_path: &Path, state_path: Option<&Path>) -> i32 {
+    if state_path.is_none() && script_path == Path::new(worker::WORKER_ARG) {
+        return worker::run_worker();
+    }
     let managed = script_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -163,9 +175,8 @@ pub fn run_host_with_state(script_path: &Path, state_path: Option<&Path>) -> i32
             return 2;
         }
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        // Match the in-process shell instead of creating one worker per CPU per command.
-        .worker_threads(2)
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        // Avoid spawning extra worker threads and work-stealing queues for every short command.
         .enable_all()
         .build()
     {

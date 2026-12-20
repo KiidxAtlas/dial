@@ -227,18 +227,18 @@ pub fn login(
 
     let callback = Callback::bind("127.0.0.1", server.oauth.callback_port, CALLBACK_PATH)?;
     let redirect = callback.redirect_uri();
-    let metadata_url = match TokenSource::discover_metadata(url, &challenge) {
-        Ok((metadata_url, _)) => metadata_url,
-        Err(_) => well_known(url, "oauth-protected-resource")?,
+    let resource = protected_resource(url, &challenge, &cancel)?;
+    let issuer = match &resource {
+        Some(resource) => resource
+            .get("authorization_servers")
+            .and_then(Value::as_array)
+            .and_then(|servers| servers.first())
+            .and_then(Value::as_str)
+            .context("protected resource metadata names no authorization server")?
+            .to_owned(),
+        None => origin(url)?,
     };
-    let resource = get_json(&metadata_url, &cancel)?;
-    let issuer = resource
-        .get("authorization_servers")
-        .and_then(Value::as_array)
-        .and_then(|servers| servers.first())
-        .and_then(Value::as_str)
-        .context("protected resource metadata names no authorization server")?;
-    let metadata = authorization_metadata(issuer, &cancel)?;
+    let metadata = authorization_metadata(&issuer, &cancel)?;
     let field = |key: &str| {
         metadata
             .get(key)
@@ -287,6 +287,7 @@ pub fn login(
         .filter(|scope| !scope.is_empty())
         .or_else(|| {
             resource
+                .as_ref()?
                 .get("scopes_supported")
                 .and_then(Value::as_array)
                 .map(|scopes| {
@@ -402,6 +403,42 @@ fn validate_endpoint(url: &str) -> Result<()> {
     crate::config::tools::mcp::validate_url(url).map_err(|_| {
         anyhow::anyhow!("MCP OAuth endpoints must use https (http is allowed only for localhost)")
     })
+}
+
+/// Protected-resource metadata (RFC 9728): the URL a challenge names, else the well-known URI for
+/// the server's path, then for its origin. `None` when the server publishes none; the MCP
+/// authorization spec (2025-03-26) then treats the server's origin as the authorization server,
+/// which hosted servers such as Atlassian's still rely on.
+fn protected_resource(
+    url: &str,
+    challenge: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<Value>> {
+    if let Ok((metadata_url, _)) = TokenSource::discover_metadata(url, challenge) {
+        return get_json(&metadata_url, cancel).map(Some);
+    }
+    let candidates = [
+        well_known(url, "oauth-protected-resource")?,
+        well_known(&origin(url)?, "oauth-protected-resource")?,
+    ];
+    for candidate in &candidates {
+        if let Ok(metadata) = get_json(candidate, cancel) {
+            return Ok(Some(metadata));
+        }
+    }
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "MCP sign-in cancelled"
+    );
+    Ok(None)
+}
+
+/// `scheme://authority` of `url`.
+fn origin(url: &str) -> Result<String> {
+    let uri: ureq::http::Uri = url.parse().context("invalid MCP server URL")?;
+    let scheme = uri.scheme_str().context("MCP server URL has no scheme")?;
+    let authority = uri.authority().context("MCP server URL has no host")?;
+    Ok(format!("{scheme}://{authority}"))
 }
 
 fn get_json(url: &str, cancel: &Arc<AtomicBool>) -> Result<Value> {

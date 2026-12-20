@@ -181,7 +181,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Roles & Sampling",
         "Remote idle timeout (s)",
-        "Remote model stream silence limit: waits for the first event and for silence between events. Defaults to 60 s, so a stalled connection fails and retries. 0 means unlimited. Keep-alives do not reset a positive limit, except while a tool call is open (Anthropic may stream only keep-alives while it writes a large call), for at most 10 minutes after the last real progress. Local model servers are not limited.",
+        "Remote model stream silence limit: waits for the first event and for silence between events. Defaults to 60 s, so a stalled connection fails and retries. 0 means unlimited. Keep-alives do not reset a positive limit, except Anthropic pings after the reply has started (Anthropic may stream only keep-alives while it thinks or writes a large call), for at most 10 minutes after the last real progress. A request that asks an OpenAI-style server to reason may wait up to 5 minutes (or this limit, if longer) for its first event, and once the server is silently reasoning, silence may last that long until the answer starts. Local model servers are not limited.",
         Kind::Int {
             min: 0,
             max: 86400,

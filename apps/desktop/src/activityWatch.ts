@@ -2,6 +2,7 @@
 export interface WatchWorker {
   id: string; watchToken: string; name?: string; status: string; agent?: string; role?: string; model?: string;
   phase?: string; health?: string; steps?: number; tools?: number; started_ms?: number;
+  updated_ms?: number; elapsed_ms?: number;
   task?: string; result?: string;
   collaboration?: { queued?: boolean; waiting?: string[]; blocked?: string[]; stale?: string[] };
   waiting_for_outputs?: boolean;
@@ -43,6 +44,38 @@ export function workerDraftDetail(row: Pick<WatchWorker, 'collaboration'>): stri
   if (draft?.stale?.length) return `Stale inputs: ${draft.stale.join(', ')}`;
   if (draft?.waiting?.length) return `Waiting for drafts: ${draft.waiting.join(', ')}`;
   return '';
+}
+
+export const workerFilters = ['All', 'Attention', 'Running', 'Queued', 'Finished'] as const;
+export type WorkerFilter = typeof workerFilters[number];
+
+/** Health describes a running execution, never a queued or settled one. */
+export function workerActivity(row: WatchWorker) {
+  const status = workerStatus(row);
+  const health = status === 'running' ? row.health : undefined;
+  const label = health === 'slow' || health === 'stalled' ? health : status;
+  let group: Exclude<WorkerFilter, 'All'> = 'Attention';
+  if (label === 'running') group = 'Running';
+  else if (label === 'queued') group = 'Queued';
+  else if (['done', 'completed', 'cancelled', 'canceled'].includes(label)) group = 'Finished';
+  const hint = workerDraftDetail(row) || (row.phase !== label ? row.phase : '');
+  const name = row.name?.trim(), task = row.task?.trim();
+  const title = name || task || row.role || row.agent || 'Worker';
+  const subtitle = task && task !== title ? task : hint;
+  return { row, group, label, hint, title, subtitle };
+}
+
+export function workerRoster(workers: WatchWorker[], filter: WorkerFilter, query: string) {
+  const needle = query.trim().toLowerCase();
+  const counts = { All: 0, Attention: 0, Running: 0, Queued: 0, Finished: 0 };
+  const rows = workers.map(workerActivity).filter(({ row, group, label, hint }) => {
+    if (needle && ![row.id, row.name, row.role, row.agent, row.model, row.task, row.result, hint, label]
+      .some(value => value?.toLowerCase().includes(needle))) return false;
+    counts.All++;
+    counts[group]++;
+    return filter === 'All' || group === filter;
+  });
+  return { counts, rows };
 }
 
 export function canAddress(target: WatchTarget): boolean {

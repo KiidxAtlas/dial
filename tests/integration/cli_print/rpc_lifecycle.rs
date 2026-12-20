@@ -2582,10 +2582,11 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
     );
     let player = env.voice_program("fake-player", &player_script);
     // A real microphone keeps delivering (silent) samples; the live stall detector closes a
-    // capture that goes quiet for five seconds.
+    // capture that goes quiet for five seconds. Like a real recorder, stop once nothing reads the
+    // samples: the test kills the engine with the session microphone still open.
     let recorder = env.voice_program(
         "fake-mic",
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nsilence() { head -c 320 /dev/zero; sleep .01; }\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do silence; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nwhile :; do silence; done\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nsilence() { head -c 320 /dev/zero || exit 0; sleep .01; }\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do silence; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nwhile :; do silence; done\n",
     );
     let recognize = env.voice_program(
         "fake-whisper",
@@ -2819,7 +2820,7 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     let server = Server::new(vec![
         call(
             "bash",
-            json!({"command":"while [ ! -f tool-go ]; do sleep .05; done; echo built"}),
+            json!({"command":"n=0; while [ ! -f tool-go ]; do [ -f fake-mic ] && [ $n -lt 800 ] || exit 1; n=$((n+1)); sleep .05; done; echo built"}),
         ),
         json!({"when_request_contains":"on a voice call",
             "reply": text("Sure, I'll run the tests once the build finishes. Hang on. Extra sentence.")}),
@@ -2837,7 +2838,9 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     // Speech reaches the microphone only once the test allows it, and only once.
     let recorder = env.voice_program(
         "fake-mic",
-        "#!/bin/sh\nwhile [ ! -f mic-go ]; do sleep .01; done\nsleep .5\nif [ ! -f speech-sent ]; then touch speech-sent; cat speech.pcm; fi\nexec sleep 120\n",
+        // The engine may die before opening the gate. Stop on fixture removal, and
+        // bound even a stranded fixture beyond the test's 30-second deadline.
+        "#!/bin/sh\nn=0\nwhile [ ! -f mic-go ]; do\n  [ -f \"$0\" ] && [ $n -lt 800 ] || exit 0\n  n=$((n+1))\n  sleep .05\ndone\nsleep .5\nif [ ! -f speech-sent ]; then touch speech-sent; cat speech.pcm; fi\nexec sleep 120\n",
     );
     let recognize = env.voice_program(
         "fake-whisper",

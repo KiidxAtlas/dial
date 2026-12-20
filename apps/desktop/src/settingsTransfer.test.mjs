@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildExport, exportable, importPlan, isSecretKey, parseImport, preview, scrub } from "./settingsTransfer.ts";
+import { buildExport, captureRestorePoint, exportable, importPlan, isRestoreExcludedKey, isSecretKey, parseImport, preview, restorePlan, scrub } from "./settingsTransfer.ts";
 
 const row = (key, value, extra = {}) => ({ key, label: key, description: "", tab: "Common", section: "", control: { type: "text" }, value, default: null, modified: true, redacted: false, restart: false, ...extra });
 
@@ -78,4 +78,29 @@ test("import never previews or replaces a credential inside a setting", () => {
   const [allowed] = importPlan({ "providers.labs": safe }, [row("providers.lab.token", "private")]);
   assert.equal(allowed.kind, "new");
   assert.deepEqual(allowed.value, safe);
+});
+
+test("restore points exclude credentials, replay and permission keys and preview safe diffs", () => {
+  for (const excluded of ["github.token", "replay.enabled", "replay.audio", "permissions.write", "approval", "sandbox.mode"]) {
+    assert.equal(isRestoreExcludedKey(excluded), true, excluded);
+  }
+  assert.equal(isRestoreExcludedKey("model"), false);
+  const rows = [
+    row("model", "anthropic/claude", { source: "global" }),
+    row("retry.max_attempts", 3, { source: "global" }),
+    row("replay.enabled", true, { source: "global" }),
+    row("approval", "auto", { source: "global" }),
+    row("github.token", "ghp_x", { source: "global" }),
+  ];
+  const point = captureRestorePoint(rows, "global", new Date(0));
+  assert.deepEqual(point.values, { model: "anthropic/claude", "retry.max_attempts": 3 });
+  const drifted = [
+    row("model", "openai/gpt-4.1", { source: "global" }),
+    row("retry.max_attempts", 3, { source: "global" }),
+  ];
+  const plan = restorePlan({ ...point, values: { ...point.values, "replay.enabled": true } }, drifted);
+  assert.deepEqual(plan.map((item) => [item.key, item.kind]), [
+    ["model", "change"],
+    ["retry.max_attempts", "same"],
+  ]);
 });

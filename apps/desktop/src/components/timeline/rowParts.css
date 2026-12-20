@@ -70,13 +70,11 @@
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
 }
-.act.save {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: auto;
-  padding: 0 var(--space-sm);
-  font-size: var(--text-sm);
+@media (hover: hover) and (pointer: fine) {
+  .row:not(:hover, :focus-within) .actions.shown .secondary { opacity: 0; }
+}
+@media (any-pointer: coarse) {
+  .row:not(:hover, :focus-within) .actions.shown .secondary { opacity: 1; }
 }
 .act:hover, .act:focus-visible {
   background: var(--hover);

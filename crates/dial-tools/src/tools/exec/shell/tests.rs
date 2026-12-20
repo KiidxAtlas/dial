@@ -1431,11 +1431,9 @@ fn streaming_output_precedes_result_and_has_bounded_chunks() {
     )
     .unwrap();
     assert!(!output.is_error, "{}", output.text);
-    let mut events = events.into_inner();
-    assert!(events.join("").contains("early\n"));
-    events.push("RESULT".into());
-    assert!(events.first().unwrap().contains("early"));
-    assert_eq!(events.last().unwrap(), "RESULT");
+    // Pipe reads may split a single printf across callbacks. The callback above
+    // checks that every chunk arrives before the command creates `finished`.
+    assert_eq!(events.into_inner().concat(), "early\n");
     assert!(dir.path().join("finished").exists());
 }
 
@@ -1614,6 +1612,33 @@ fn fully_inline_output_drops_the_redundant_artifact_link_but_keeps_it_structured
         "{}",
         long.text
     );
+}
+
+#[test]
+fn embedded_link_elision_requires_exact_complete_trailer() {
+    let trailer = "[complete output: artifact://raw]\n";
+    for (inline, elided, complete, minimized, suffix, omit) in [
+        (40, 0, true, false, "", true),
+        (39, 0, true, false, "", false),
+        (40, 1, true, false, "", false),
+        (40, 0, false, false, "", false),
+        (40, 0, true, true, "", false),
+        (40, 0, true, false, "warning", false),
+    ] {
+        let integrity = output_integrity(
+            40,
+            inline,
+            Some(elided),
+            Some("artifact://raw".into()),
+            complete,
+            minimized,
+        );
+        let original = format!("{trailer}{trailer}{suffix}");
+        let mut text = original.clone();
+        omit_inline_link(&mut text, trailer.len(), &integrity);
+        assert_eq!(text, if omit { trailer } else { original.as_str() });
+        assert_eq!(integrity.artifact.as_deref(), Some("artifact://raw"));
+    }
 }
 
 #[test]
@@ -2615,7 +2640,9 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         assert!(message.contains("`main.db-wal`"), "{message}");
         assert!(message.contains("header NOT valid"), "{message}");
         assert!(message.contains("sqlite3 -readonly"), "{message}");
+        assert!(message.contains("$TMPDIR"), "{message}");
         assert!(message.contains("XOR with 0x42"), "{message}");
+        assert!(!message.contains("main.db-wal:bytes="), "{message}");
     }
     // Read-only opens, other programs and other databases run.
     for command in [
@@ -2648,6 +2675,16 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         Some(ws.root().join("main.db-wal").as_path())
     );
     assert_eq!(fs::read(dir.path().join("main.db-wal")).unwrap(), scrambled);
+
+    // A recognizable mask with a torn frame must still block, without a recovery key.
+    fs::write(
+        dir.path().join("main.db-wal"),
+        &scrambled[..scrambled.len() - 1],
+    )
+    .unwrap();
+    let (_, message) = guard("sqlite3 main.db .tables").unwrap();
+    assert!(!message.contains("0x42"), "{message}");
+    assert!(message.contains("main.db-wal:bytes=0+64"), "{message}");
 
     // A valid, fully committed WAL is applied by SQLite rather than discarded.
     fs::write(dir.path().join("main.db-wal"), &original).unwrap();

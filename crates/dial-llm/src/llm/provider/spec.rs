@@ -101,7 +101,7 @@ pub fn endpoint_url(base_url: &str, allow_insecure: bool) -> Result<String> {
     // Unresolved built-in templates name the config setting that would fill them.
     if base_url.contains("<account>") {
         bail!(
-            "endpoint base_url has an unset <account> placeholder: set snowflake_account (Snowflake Cortex) or cloudflare_account_id (Cloudflare AI Gateway)"
+            "endpoint base_url has an unset <account> placeholder: set snowflake_account or SNOWFLAKE_ACCOUNT (Snowflake Cortex) or cloudflare_account_id (Cloudflare AI Gateway)"
         );
     }
     if base_url.contains("<gateway>") {

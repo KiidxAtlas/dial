@@ -1021,3 +1021,73 @@ fn search_does_not_resend_rejected_queries_or_rate_limited_requests() {
         assert_eq!(server.hits.load(Ordering::SeqCst), hits, "{route}: {query}");
     }
 }
+
+#[test]
+fn per_domain_interleaves_strict_unique_results_and_reports_missing_sources() {
+    let server = serve(|path, _| {
+        let query = fetch::percent_decode(path);
+        let entries = match query.as_str() {
+            "/?q=x" => json!([]),
+            "/?q=site:github.com x" => json!([
+                {"title":"First", "url":"https://github.com/a"},
+                {"title":"Duplicate", "url":"https://github.com/a/#anchor"},
+                {"title":"Third", "url":"https://github.com/b"},
+                {"title":"Overflow", "url":"https://github.com/c"}
+            ]),
+            "/?q=site:news.ycombinator.com x" => json!([
+                {"title":"Second", "url":"https://news.ycombinator.com/item?id=1"},
+                {"title":"Fourth", "url":"https://news.ycombinator.com/item?id=2"}
+            ]),
+            "/?q=site:example.org x" => json!([
+                {"title":"Excluded", "url":"https://example.org/private"},
+                {"title":"Unrelated", "url":"https://other.org/"}
+            ]),
+            "/?q=site:failed.org x" => return Reply::status(400),
+            _ => panic!("unexpected search {query}"),
+        };
+        Reply::ok("application/json", entries.to_string())
+    });
+    let config = search_config(format!("{}/?q={{query}}", server.base));
+    let mut args = json!({"query":"x", "limit":4, "exclude_domains":["example.org/private"],
+        "domains":["github.com", "GITHUB.com/", "news.ycombinator.com", "example.org", "failed.org"]});
+    let ordinary = run(&search_tool(), &config, args.clone());
+    assert!(!ordinary.is_error, "{}", ordinary.text);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1);
+    args["per_domain"] = json!(true);
+    let out = run(&search_tool(), &config, args);
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 5);
+    for expected in [
+        "1. First",
+        "2. Second",
+        "3. Third",
+        "4. Fourth",
+        "example.org via custom: 0 matches",
+        "failed.org: failed",
+    ] {
+        assert!(out.text.contains(expected), "{expected}: {}", out.text);
+    }
+    for absent in ["Excluded", "Unrelated", "Duplicate", "Overflow"] {
+        assert!(!out.text.contains(absent), "{absent}: {}", out.text);
+    }
+    let failed = run(
+        &search_tool(),
+        &config,
+        json!({"query":"x", "domains":["failed.org"], "per_domain":true}),
+    );
+    assert!(failed.is_error);
+    assert_eq!(failed.data.unwrap()["error_kind"], "provider_unavailable");
+}
+
+#[test]
+fn per_domain_validates_all_queries_before_dispatch() {
+    for args in [
+        json!({"query":"x", "per_domain":true}),
+        json!({"query":"x", "per_domain":"true", "domains":["example.org"]}),
+        json!({"query":"x", "per_domain":true, "domains":["a.com", "b.com"], "limit":1}),
+        json!({"query":"x", "per_domain":true, "domains":["a.com", "b.com", "c.com", "d.com", "e.com"]}),
+        json!({"query":"x".repeat(488), "per_domain":true, "domains":["a.com", "long.example.org"]}),
+    ] {
+        assert!(SearchArgs::parse(&args).is_err(), "{args}");
+    }
+}

@@ -130,3 +130,43 @@ export function preview(value: unknown, max = 60): string {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
+
+/** Permission, recording, and sandbox keys are never captured in or restored by a restore point,
+ *  so restoring a known-good config can never silently grant permissions or re-enable recording. */
+const SENSITIVE_RESTORE_KEY = /^(replay|permissions?|approval|approvals|sandbox|security|allowlist|trust)\b/i;
+
+export function isRestoreExcludedKey(key: string): boolean {
+  return isSecretKey(key) || key.split(".").some((part) => SENSITIVE_RESTORE_KEY.test(part));
+}
+
+export interface RestorePoint {
+  version: 1;
+  savedAt: string;
+  scope: SettingScope;
+  values: Record<string, unknown>;
+}
+
+/** Capture a user-marked restore point for `scope`, excluding credentials and permission/recording keys. */
+export function captureRestorePoint(
+  rows: readonly Setting[],
+  scope: SettingScope,
+  now = new Date(),
+): RestorePoint {
+  const raw = exportable(rows, scope);
+  const values: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (isRestoreExcludedKey(key)) continue;
+    values[key] = value;
+  }
+  return { version: 1, savedAt: now.toISOString(), scope, values };
+}
+
+/** Preview what applying a saved restore point would change, skipping any secret or permission keys. */
+export function restorePlan(point: RestorePoint, rows: readonly Setting[]): ImportItem[] {
+  const safeValues: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(point.values)) {
+    if (isRestoreExcludedKey(key)) continue;
+    safeValues[key] = value;
+  }
+  return importPlan(safeValues, rows);
+}

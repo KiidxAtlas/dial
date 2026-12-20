@@ -2,7 +2,7 @@
 // The frame every interactive answer card shares: mono kind label, title, the kind's own body, and
 // follow-up prompts the reader can put in the prompt box.
 import { computed, ref } from 'vue';
-import type { ChatApp } from '../chatApp';
+import type { ChatApp as AnswerCard } from '../chatApp';
 import { addToPrompt } from '../workspace';
 import Screens from './chat-app/Screens.vue';
 import Guide from './chat-app/Guide.vue';
@@ -10,11 +10,14 @@ import Compare from './chat-app/Compare.vue';
 import Calculator from './chat-app/Calculator.vue';
 import Explore from './chat-app/Explore.vue';
 import Demo from './chat-app/Demo.vue';
+import Markdown from './Markdown.vue';
 
-const props = defineProps<{ app: ChatApp; workspaceRoot: string }>();
+const props = defineProps<{ app: AnswerCard; workspaceRoot: string; cardScope?: string }>();
 const KINDS = {
+  surface: { label: 'surface', mark: '▦', body: null },
+  markdown: { label: 'note', mark: '¶', body: null },
   screens: { label: 'interactive', mark: '✻', body: Screens },
-  guide: { label: 'guide', mark: '☰', body: Guide },
+  guide: { label: 'guide', mark: '☰', body: null },
   compare: { label: 'compare', mark: '⇄', body: Compare },
   calculator: { label: 'calculator', mark: '∑', body: Calculator },
   explore: { label: 'explore', mark: '◎', body: Explore },
@@ -34,7 +37,15 @@ const meta = ref('');
       </div>
       <strong>{{ app.title }}</strong>
     </header>
-    <component :is="kind.body" :app="app as never" :workspace-root="workspaceRoot" @meta="meta = $event" />
+    <div v-if="app.kind === 'surface'" class="surface-blocks" :class="app.layout">
+      <ChatApp v-for="(block, i) in app.blocks" :key="i" :app="block" :workspace-root="workspaceRoot"
+        :card-scope="cardScope && `${cardScope}:${i}`" />
+    </div>
+    <div v-else-if="app.kind === 'markdown'" class="note">
+      <Markdown :text="app.text" :workspace-root="workspaceRoot" nested />
+    </div>
+    <Guide v-else-if="app.kind === 'guide'" :app="app" :workspace-root="workspaceRoot" :card-scope="cardScope" @meta="meta = $event" />
+    <component v-else :is="kind.body" :app="app as never" :workspace-root="workspaceRoot" @meta="meta = $event" />
     <footer v-if="app.followUps.length" class="follow-ups">
       <span class="lead">ask dial</span>
       <button v-for="(f, i) in app.followUps" :key="i" type="button" :title="`Add to your prompt: ${f.ask}`" @click="addToPrompt(f.ask)">
@@ -61,6 +72,16 @@ const meta = ref('');
   height: 2px;
   background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 0%, transparent) 70%);
 }
+.surface-blocks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md) var(--space-md);
+}
+.surface-blocks.grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.surface-blocks > .mini-app { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.surface-blocks > .mini-app::before { display: none; }
+.note { padding: var(--space-sm) var(--space-lg) var(--space-md-lg); }
 header { display: grid; gap: var(--space-xs-sm); padding: var(--space-md-lg) var(--space-lg) var(--space-xs); }
 .meta { display: flex; align-items: center; gap: var(--space-sm-md); font: 500 var(--text-xs) / 1.4 var(--font-mono); }
 .kind { color: var(--accent); }

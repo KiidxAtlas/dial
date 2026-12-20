@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DraftStore } from './workspaceDrafts.ts';
+import { DraftStore, validRecovery } from './workspaceDrafts.ts';
+
+test('recovery requires exact project, safe relative file identity and a bounded buffer with its original guard', () => {
+  const draft = { root: '/ws', path: 'a', text: '', baseSha256: 'b'.repeat(64) };
+  assert.ok(validRecovery(draft, '/ws', 'a'));
+  for (const change of [{ root: '/other' }, { path: 'other' }, { text: null }, { text: 'x'.repeat(524289) },
+    { baseSha256: undefined }, { baseSha256: 'z'.repeat(64) }]) {
+    assert.equal(validRecovery({ ...draft, ...change }, '/ws', 'a'), false);
+  }
+  assert.equal(validRecovery({ ...draft, path: '../a' }, '/ws', '../a'), false);
+});
 
 test('DraftStore preserves edits and original baseSha256 across updates and cleans up when reverted', () => {
   const store = new DraftStore();
@@ -70,4 +80,22 @@ test('a failed save keeps the latest draft and original conflict guard', async (
   assert.equal(store.isSaving('/ws', 'a'), false);
   assert.equal(store.get('/ws', 'a').text, 'later');
   assert.equal(store.get('/ws', 'a').baseSha256, 'sha1');
+});
+
+test('folder rename moves only descendants, guarding pending saves and destination drafts', async () => {
+  const store = new DraftStore();
+  for (const path of ['src/a', 'src/sub/b', 'src2/c', 'lib/a']) store.update('/ws', path, path, '', 'sha');
+  await assert.rejects(store.prepareRename('/ws', 'src', 'lib'), /lib\/a/);
+  store.clear('/ws', 'lib/a');
+  const write = Promise.withResolvers();
+  const saving = store.save('/ws', 'src/a', () => write.promise);
+  await assert.rejects(store.prepareRename('/ws', 'src', 'lib'), /finish saving/);
+  write.reject(new Error('conflict'));
+  await assert.rejects(saving);
+  await store.prepareRename('/ws', 'src', 'lib');
+  store.update('/ws', 'src/a', 'latest', '');
+  store.rename('/ws', 'src', 'lib');
+  assert.deepEqual(store.dirtyPaths('/ws').sort(), ['lib/a', 'lib/sub/b', 'src2/c']);
+  assert.equal(store.get('/ws', 'lib/a').text, 'latest');
+  assert.equal(store.get('/ws', 'lib/sub/b').baseSha256, 'sha');
 });

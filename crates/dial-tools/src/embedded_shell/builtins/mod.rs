@@ -16,6 +16,7 @@
 
 mod commands;
 mod files;
+mod portable;
 mod stream;
 mod system;
 mod text;
@@ -45,16 +46,87 @@ pub(crate) struct Io<'a> {
     pub stderr: &'a mut (dyn Write + Send),
     /// Set by [`Io::decline`]: why the arguments are outside this command's supported subset.
     pub declined: Option<String>,
+    /// True when executing inside the main Dial process (`shell.backend = "inprocess"`).
+    /// Used on Unix to avoid opening/closing files that may hold process-wide POSIX `fcntl` locks.
+    pub in_process: bool,
+}
+
+/// Normalizes MSYS (`/c`, `/c/foo`) and WSL (`/mnt/c`, `/mnt/c/foo`) drive-letter paths to
+/// Windows `C:/...` form. Returns `None` for anything that is not a drive-letter prefix.
+// Production calls are Windows-only; the parser is still unit-tested on every host.
+#[cfg(any(windows, test))]
+pub(crate) fn normalize_windows_drive_path(arg: &str) -> Option<String> {
+    let rest = arg.strip_prefix('/')?;
+    let (drive, tail) = if let Some(after_mnt) = rest.strip_prefix("mnt/") {
+        parse_drive_prefix(after_mnt)?
+    } else {
+        parse_drive_prefix(rest)?
+    };
+    let letter = drive.to_ascii_uppercase();
+    if tail.is_empty() {
+        Some(format!("{letter}:/"))
+    } else {
+        Some(format!("{letter}:{tail}"))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn parse_drive_prefix(s: &str) -> Option<(char, &str)> {
+    let bytes = s.as_bytes();
+    let drive = *bytes.first()?;
+    if !drive.is_ascii_alphabetic() {
+        return None;
+    }
+    match bytes.get(1) {
+        None => Some((drive as char, "")),
+        Some(b'/') => Some((drive as char, &s[1..])),
+        Some(_) => None,
+    }
+}
+
+/// Whether `path` looks like a SQLite database, WAL/SHM/journal sidecar, or `.lock` file that
+/// may carry a POSIX advisory `fcntl` lock held by this process. Closing any descriptor to such a
+/// file from inside the same Unix process drops the advisory lock across all descriptors.
+pub(crate) fn is_posix_lock_sensitive(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix("-wal")
+        .or_else(|| lower.strip_suffix("-shm"))
+        .or_else(|| lower.strip_suffix("-journal"))
+        .unwrap_or(&lower);
+    stem.ends_with(".sqlite")
+        || stem.ends_with(".sqlite3")
+        || stem.ends_with(".db")
+        || lower.ends_with(".lock")
 }
 
 impl Io<'_> {
-    /// Resolves an argument against the shell working directory.
+    /// Resolves an argument against the shell working directory. On Windows, MSYS (`/c/foo`) and
+    /// WSL (`/mnt/c/foo`) drive prefixes are normalized to `C:/foo` first.
     pub fn path(&self, arg: &str) -> PathBuf {
+        #[cfg(windows)]
+        let normalized = normalize_windows_drive_path(arg);
+        #[cfg(windows)]
+        let arg = normalized.as_deref().unwrap_or(arg);
         let path = Path::new(arg);
         if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.cwd.join(path)
+        }
+    }
+
+    /// Declines opening `path` inside the Dial process on Unix when it may hold a POSIX `fcntl`
+    /// advisory lock, so the dispatcher delegates to a child `PATH` process with its own fd table.
+    pub(crate) fn guard_inprocess_lock_file(&mut self, path: &Path) -> bool {
+        if self.in_process && cfg!(unix) && is_posix_lock_sensitive(path) {
+            self.decline("file may hold in-process POSIX advisory locks");
+            true
+        } else {
+            false
         }
     }
 
@@ -130,6 +202,16 @@ pub(crate) const UTILS: &[Util] = &[
         run: Runner::Sync(files::cat),
     },
     Util {
+        name: "date",
+        synopsis: "date [-u] [+FORMAT]",
+        run: Runner::Sync(portable::date),
+    },
+    Util {
+        name: "diff",
+        synopsis: "diff [-u] [-q] [-b] FILE1 FILE2",
+        run: Runner::Sync(portable::diff),
+    },
+    Util {
         name: "cp",
         synopsis: "cp [-rRf] SOURCE... DEST",
         run: Runner::Sync(files::cp),
@@ -170,9 +252,19 @@ pub(crate) const UTILS: &[Util] = &[
         run: Runner::Sync(files::mv),
     },
     Util {
+        name: "readlink",
+        synopsis: "readlink [-f] FILE...",
+        run: Runner::Sync(portable::readlink),
+    },
+    Util {
         name: "realpath",
         synopsis: "realpath [-e|-m] PATH...",
         run: Runner::Sync(system::realpath),
+    },
+    Util {
+        name: "stat",
+        synopsis: "stat [-L] [-c FORMAT] FILE...",
+        run: Runner::Sync(portable::stat),
     },
     Util {
         name: "rm",
@@ -265,13 +357,32 @@ pub(crate) const UTILS: &[Util] = &[
 /// Registrations for every command, keyed by name, for `ShellBuilder::builtins`.
 pub(crate) fn registrations()
 -> std::collections::HashMap<String, Registration<DefaultShellExtensions>> {
+    registrations_for(false)
+}
+
+/// Registrations for the in-process shell (`shell.backend = "inprocess"`), enabling the Unix
+/// POSIX advisory-lock guard so builtins never close descriptors to lock-sensitive files inside
+/// the Dial process.
+pub(crate) fn registrations_in_process()
+-> std::collections::HashMap<String, Registration<DefaultShellExtensions>> {
+    registrations_for(true)
+}
+
+fn registrations_for(
+    in_process: bool,
+) -> std::collections::HashMap<String, Registration<DefaultShellExtensions>> {
+    let execute_func = if in_process {
+        execute::<true>
+    } else {
+        execute::<false>
+    };
     UTILS
         .iter()
         .map(|util| {
             (
                 util.name.to_owned(),
                 Registration {
-                    execute_func: execute,
+                    execute_func,
                     content_func: content,
                     disabled: false,
                     special_builtin: false,
@@ -286,7 +397,7 @@ fn util_named(name: &str) -> Option<&'static Util> {
     UTILS.iter().find(|util| util.name == name)
 }
 
-fn execute(
+fn execute<const IN_PROCESS: bool>(
     mut context: ExecutionContext<'_>,
     args: Vec<CommandArg>,
 ) -> BoxFuture<'_, Result<ExecutionResult, Error>> {
@@ -320,6 +431,7 @@ fn execute(
             stdout: &mut stdout,
             stderr: &mut stderr,
             declined: None,
+            in_process: IN_PROCESS,
         };
         let code = if argv.first().map(String::as_str) == Some("--help") {
             let _ = writeln!(io.stdout, "usage: {}", util.synopsis);

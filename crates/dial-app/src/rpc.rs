@@ -43,7 +43,7 @@ mod parity;
 mod peers;
 pub(crate) mod permissions;
 mod provider_admin;
-pub use provider_admin::run as run_provider_admin;
+pub use provider_admin::{run as run_provider_admin, run_text_generation};
 mod read_jobs;
 mod reports;
 mod research;
@@ -54,6 +54,7 @@ mod settings;
 mod shared_settings;
 mod side_control;
 mod skills;
+mod text_generation;
 mod training;
 use sessions::transcript_export;
 mod tree;
@@ -1291,6 +1292,11 @@ fn run_control(
         config.require_model()?;
     }
     layout.ensure_project_outside_storage()?;
+    let config = if acp || private_print {
+        config
+    } else {
+        models::desktop_default(&layout, config, &overlay, None)
+    };
     let interrupt = Arc::new(AtomicBool::new(false));
     let mut writer =
         crate::output::StdoutWriter::new().context("opening nonblocking control stdout")?;
@@ -2238,6 +2244,22 @@ fn run_control(
                         }
                         Ok(json!({"updated":updated}))
                     })();
+                    out.result(&id, result);
+                }
+                "live_send_held" => {
+                    let state = live_state(&live);
+                    let token = request["params"]["token"].as_str().unwrap_or_default();
+                    let result = if !acp
+                        && state.wake_word.is_none()
+                        && !state.mic_closed
+                        && !crate::computer::replay::capture_paused()
+                        && state.mic.as_ref().is_some_and(|mic| mic.send_held(token))
+                    {
+                        Ok(json!({"requested":true}))
+                    } else {
+                        Err(coded(ErrorCode::Refused, "No matching held speech"))
+                    };
+                    drop(state);
                     out.result(&id, result);
                 }
                 "live_mute" => {

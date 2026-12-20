@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { useDocumentVisible } from "../documentVisible";
 import { conversationFindOpen } from "../commands";
 import { focusComposer, runItemKey, ui } from "../ui";
-import { inspectActivity } from '../workspace';
+import { inspectActivity, projectPref, setProjectPref } from '../workspace';
 import { engine, showToast, workspaceChange } from "../bridge";
 import { workspaceGitApi } from "../workspaceGitApi";
 import { queuedRefresh } from "../queuedRefresh";
@@ -16,12 +17,12 @@ import ToolRun from "./ToolRun.vue";
 import EmptyState from "./EmptyState.vue";
 import Icon from "./Icon.vue";
 import WorkingIndicator from "./WorkingIndicator.vue";
-import { keepReviews, turnReviews, type Review } from "../turnReview";
+import { keepReviews, reviewsByRun, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
 import TurnSummary from "./TurnSummary.vue";
 import { bookkeeping, keepRuns, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { turnProgress } from "../turnProgress";
-import { timelineFinder, transcriptCandidates } from '../chatFind';
+import { timelineFinder, transcriptRows } from '../chatFind';
 import FindText from './FindText.vue';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
 import { identityMarks, identityNames } from "../identityTurns";
@@ -30,7 +31,7 @@ import { chatMoveProposal } from '../chatMoveProposal';
 import PlanCard from './PlanCard.vue';
 import SelectionActions from './SelectionActions.vue';
 import AssistantRow from './timeline/AssistantRow.vue';
-import { earlierCopies, timelineEntries, type TimelineEntries } from '../timelineEntries';
+import { earlierCopies, isAnswer, lastAnswerIndex, timelineEntries, type TimelineEntries } from '../timelineEntries';
 import ErrorRow from './timeline/ErrorRow.vue';
 import UserRow from './timeline/UserRow.vue';
 
@@ -49,6 +50,9 @@ const conversation = computed(() => display.value.rows);
 const copies = computed(() => earlierCopies(conversation.value));
 // Runs and reviews that did not change keep their objects, so a new entry redraws only its own.
 const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previous, turnReviews(conversation.value, running.value, turnFiles.value, root.value)));
+const documentVisible = useDocumentVisible();
+const needsGit = computed(() => documentVisible.value && !running.value &&
+  Array.from(reviews.value.values()).some(group => group.some(review => review.files.length)));
 /** Git status for the project, so each turn card can say which of its files no longer differ, as
  *  the Changes panel does. Refreshed when a turn ends and when files change; null outside git. */
 const gitView = ref<GitStatusView | null>(null);
@@ -58,16 +62,18 @@ function loadGitView() {
   const root = props.snap.workspace.root, id = ++gitRequest;
   const current = () => id === gitRequest && root === props.snap.workspace.root;
   return queueGitView(async () => {
-    if (!current() || props.snap.turnRunning) return;
+    if (!current() || !needsGit.value) return;
     const view = root ? await workspaceGitApi.status(root).catch(() => null) : null;
     if (current()) gitView.value = view?.repo || view?.nestedRepos?.length ? view : null;
   });
 }
-watch([() => props.snap.workspace.root, () => props.snap.turnRunning, () => (props.snap.changes ?? []).map((c) => c.revision).join()], ([, running]) => {
-  if (!running) void loadGitView();
+watch([root, session, needsGit, () => (props.snap.changes ?? []).map((c) => c.revision).join()], ([, , needed], previous) => {
+  if (previous[0] !== root.value || previous[1] !== session.value) gitView.value = null;
+  if (needed) void loadGitView();
+  else gitRequest++;
 }, { immediate: true });
 watch(workspaceChange, ({ root }) => {
-  if (!props.snap.turnRunning && root === props.snap.workspace.root) void loadGitView();
+  if (needsGit.value && root === props.snap.workspace.root) void loadGitView();
 });
 function evidence(index: number, key: string) {
   pinned.value = false;
@@ -93,9 +99,26 @@ const scroller = ref<HTMLElement | null>(null);
 /** Follow new output only while the reader is at the bottom. */
 const pinned = ref(true);
 const selecting = ref(false);
+// Markdown replaces text nodes as it streams. Hold only the selected reply, not the
+// whole snapshot: status, new messages and requests for approval must stay live.
+const heldReply = shallowRef<{ index: number; entry: OpenSnapshot['entries'][number] }>();
 function selectionChanged() {
   const selection = window.getSelection();
-  selecting.value = !!selection && !selection.isCollapsed && !!scroller.value?.contains(selection.anchorNode);
+  const el = scroller.value;
+  if (!selection?.rangeCount || selection.isCollapsed || !el?.contains(selection.anchorNode)) {
+    selecting.value = false;
+    heldReply.value = undefined;
+    return;
+  }
+  selecting.value = true;
+  pinned.value = false;
+  stopFollowing();
+  if (heldReply.value) return;
+  const { tail, rows } = display.value;
+  if (tail?.kind !== 'assistant' || !tail.streaming) return;
+  const index = rows.length - 1;
+  const row = el.querySelector(`[data-entry="${index}"]`);
+  if (row && selection.getRangeAt(0).intersectsNode(row)) heldReply.value = { index, entry: tail };
 }
 watch(() => !pinned.value || selecting.value || conversationFindOpen.value, active => emit('reading', active));
 const searchInput = ref<HTMLInputElement | null>(null);
@@ -118,7 +141,7 @@ const transcriptHit = computed(() => {
   return hit?.root === props.snap.workspace.root && hit.session_id === props.snap.sessionId ? hit : null;
 });
 
-const candidates = computed(() => transcriptHit.value && !props.snap.historyLoading ? transcriptCandidates(props.snap.entries, transcriptHit.value) : []);
+const candidates = computed(() => transcriptHit.value && !props.snap.historyLoading ? transcriptRows(conversation.value, transcriptHit.value) : []);
 function visitCandidate(index: number) {
   transcriptMatch.value = index;
   pinned.value = false;
@@ -173,19 +196,40 @@ function findKey(event: KeyboardEvent) {
   }
 }
 
-// Only build the outline while Find is open, not on every streaming delta.
+// Compute on demand for Find or a settled reading position, not on every streaming delta.
 const outline = computed(() => requestOutline(conversation.value));
 const requestNumber = ref(0);
 const selectedRequest = computed(() => outline.value[requestNumber.value]);
+// Native selects create every option eagerly. Keep endpoints and one page near the
+// reader, with direct jumps to the next and previous pages.
+const outlinePage = computed(() => {
+  const start = Math.floor(requestNumber.value / HISTORY_BATCH) * HISTORY_BATCH;
+  const end = Math.min(outline.value.length, start + HISTORY_BATCH);
+  return { start, end, requests: outline.value.slice(start, end) };
+});
+function requestAt(entry: number) {
+  const requests = outline.value;
+  let lo = 0, hi = requests.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (requests[mid].index <= entry) lo = mid + 1; else hi = mid;
+  }
+  return lo - 1;
+}
+function cardScope(index: number, text: string) {
+  if (!session.value || !/dial-app/i.test(text)) return;
+  const request = outline.value[requestAt(index)];
+  if (request) return JSON.stringify([session.value, request.id, index - request.index]);
+}
 const positionKey = computed(() => scrollKey(props.snap.workspace.root, props.snap.sessionId));
 const bookmarks = ref(new Set<string>());
 const bookmarkKey = computed(() => positionKey.value && `dial.requestBookmarks.${positionKey.value}`);
 watch([conversationFindOpen, bookmarkKey], ([open]) => {
   if (!open) return;
+  if (!transcriptHit.value) transcriptMatch.value = -1;
   const top = scroller.value && topAnchor(scroller.value);
   const entry = pinned.value ? lastUser.value : top?.entry ?? 0;
-  const after = outline.value.findIndex(request => request.index > entry);
-  requestNumber.value = Math.max(0, (after < 0 ? outline.value.length : after) - 1);
+  requestNumber.value = Math.max(0, requestAt(entry));
   bookmarks.value = new Set();
   if (!bookmarkKey.value) return;
   try {
@@ -271,7 +315,7 @@ watch([term, matches], ([q, list], [old]) => {
 const empty = computed(() => props.snap.entries.length === 0 && !props.snap.turnRunning);
 const progressState = computed(() => turnProgress(props.snap));
 const elapsedSecs = ref<number>();
-watch([() => props.snap.turnRunning && !progressState.value?.waiting, () => props.snap.turnStartedAtMs], ([show, started], _, onCleanup) => {
+watch([() => documentVisible.value && props.snap.turnRunning && !progressState.value?.waiting, () => props.snap.turnStartedAtMs], ([show, started], _, onCleanup) => {
   elapsedSecs.value = undefined;
   if (!show || started == null) return;
   const tick = () => { elapsedSecs.value = Math.max(0, (Date.now() - started) / 1000); };
@@ -287,20 +331,31 @@ const stalled = computed(() => props.snap.connection.state === "failed" || props
 
 /** Last seen scroll position, to tell scrolling up from scrolling down. */
 let lastTop = 0;
+let lastExtent = 0;
+let firstLayout = false;
 function onScroll() {
   const el = scroller.value;
   // A preview's scroll events don't describe the reader's position in full history.
   if (!el || props.snap.historyLoading) return;
-  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const extent = el.scrollHeight - el.clientHeight;
+  const distance = extent - el.scrollTop;
+  // During hydration the browser can clamp the old bottom, then grow the column
+  // before delivering scroll. Don't mistake that small correction for a reader
+  // scrolling up. Wheel and key input already unpin before the event lands.
+  // WebKit may also deliver a font clamp before the first resize observation,
+  // even when the final extent is unchanged.
+  const reflow = pinned.value && (firstLayout || extent !== lastExtent) && lastTop - el.scrollTop < 48;
   // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
   // (otherwise the next streamed update snaps them straight back down). Moving down near the
   // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
-  if (hasNewer.value) pinned.value = false;
+  if (selecting.value || hasNewer.value) pinned.value = false;
   else if (distance <= 2) pinned.value = true;
-  else if (el.scrollTop < lastTop - 1) pinned.value = false;
+  else if (el.scrollTop < lastTop - 1 && !reflow) pinned.value = false;
   else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
   lastTop = el.scrollTop;
+  lastExtent = extent;
   selectionActions.value?.clear();
+  scheduleReadingPosition();
 }
 /** Scrolling up by wheel, trackpad or keys stops following at once, before the scroll lands, so a
  * streamed update arriving meanwhile does not pull the view back to the end. */
@@ -362,6 +417,7 @@ function stopFollowing() {
 function setScrollTop(el: HTMLElement, top: number) {
   el.scrollTop = top;
   lastTop = el.scrollTop;
+  lastExtent = el.scrollHeight - el.clientHeight;
 }
 function followEnd(el: HTMLElement, immediate = false) {
   followTarget = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -392,8 +448,10 @@ function followEnd(el: HTMLElement, immediate = false) {
 }
 watch(scroller, (el, _, onCleanup) => {
   if (!el) return;
+  firstLayout = true;
   if (pinned.value && !matches.value.length) followEnd(el, true);
   const observer = new ResizeObserver(() => {
+    firstLayout = false;
     if (pinned.value && !matches.value.length) followEnd(el);
   });
   observer.observe(el);
@@ -456,6 +514,8 @@ function jumpToEnd() {
   const el = scroller.value;
   if (!el) return;
   revealVersion++;
+  if (selecting.value) window.getSelection()?.removeAllRanges();
+  if (!transcriptHit.value) transcriptMatch.value = -1;
   pinned.value = true;
   if (hasNewer.value) {
     requestedStart.value = null;
@@ -484,9 +544,7 @@ const undoable = computed(() => liveTranscript.value && canUndo(props.snap));
 /** The last turn failed: its error row offers to send the prompt again. */
 const lastError = computed(() => (liveTranscript.value && canRetry(props.snap) ? lastIndex((e) => e.kind === "error") : -1));
 /** The latest finished answer keeps its actions in view; earlier ones show them on hover. */
-const lastAnswer = computed(() =>
-  props.snap.turnRunning ? -1 : lastIndex((e) => e.kind === "assistant" && !!e.text.trim()),
-);
+const lastAnswer = computed(() => lastAnswerIndex({ entries: conversation.value, turnRunning: running.value }));
 const proposedMove = computed(() => {
   const index = lastAnswer.value;
   const entry = props.snap.entries[index];
@@ -506,7 +564,8 @@ const closingAnswers = computed(() => {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.kind === "user") wanted = true;
-    else if (wanted && entry.kind === "assistant" && entry.text.trim()) {
+    else if (entry.kind === 'error' || (entry.kind === 'assistant' && (entry.streaming || entry.abandoned))) wanted = false;
+    else if (wanted && isAnswer(entry)) {
       closing.add(i);
       wanted = false;
     }
@@ -541,11 +600,13 @@ watch(
   [positionKey, () => props.snap.historyLoading, endRequest],
   ([key, loading, request], [previous, wasLoading, previousRequest]) => {
     const switched = key !== previous;
-    const loaded = wasLoading && !loading;
+    const loadingChanged = wasLoading !== loading;
     const reopened = request && request !== previousRequest;
     // Never carry the previous chat's or preview's requested start into full history.
-    if (switched || loaded || reopened) requestedStart.value = null;
-    if (switched || loaded || reopened) {
+    if (switched || loadingChanged || reopened) {
+      requestedStart.value = null;
+      heldReply.value = undefined;
+      selecting.value = false;
       pinned.value = true;
       seen.value = props.snap.entries.length;
     }
@@ -554,6 +615,7 @@ watch(
     conversationFindOpen.value = false;
     query.value = "";
     activeMatch.value = -1;
+    transcriptMatch.value = -1;
     selectionActions.value?.clear();
   },
 );
@@ -583,7 +645,8 @@ async function wrapUpThinking() {
     showToast(String(error));
   }
 }
-const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversation.value, session.value)));
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversation.value, session.value, turnFiles.value, root.value)));
+const runReviews = computed(() => reviewsByRun(runs.value, reviews.value));
 /** Entries drawn by their run's line rather than as rows of their own. */
 const inRun = computed(() => {
   const out = new Set<number>();
@@ -618,7 +681,7 @@ function folded(run: Run) {
   return !inside(transcriptMatch.value) && !(current.value && inside(current.value.entry));
 }
 function setOpen(run: Run, open: boolean) {
-  if (open) ui.expanded.add(run.key);
+  if (open) ui.expanded.add(run.items.length === 1 ? rowKey(run.items[0]) : run.key);
   else {
     ui.expanded.delete(run.key);
     for (const item of run.items) ui.expanded.delete(rowKey(item));
@@ -628,7 +691,7 @@ function setOpen(run: Run, open: boolean) {
 function toggleFold(run: Run, event: MouseEvent) {
   const open = folded(run);
   if (!event.altKey) return setOpen(run, open);
-  for (const each of runs.value.values()) if (each.items.length > 1) setOpen(each, open);
+  for (const each of runs.value.values()) setOpen(each, open);
 }
 /** The entry a search highlights, or -1. */
 const highlighted = computed(() => current.value?.entry ?? transcriptMatch.value);
@@ -659,7 +722,10 @@ const hasNewer = computed(() => endEntry.value < conversation.value.length);
 const renderedEntries = computed(() => {
   const { rows, tail } = display.value;
   return rowIndices.value.slice(windowStart.value, windowStart.value + capacity)
-    .map(index => ({ entry: index === rows.length - 1 ? tail! : rows[index], index }));
+    .map(index => {
+      const entry = index === rows.length - 1 ? tail! : rows[index];
+      return heldReply.value?.index === index && entry.kind === 'assistant' ? heldReply.value : { entry, index };
+    });
 });
 function showFrom(index: number) {
   if (index >= firstEntry.value && index < endEntry.value) return;
@@ -671,6 +737,76 @@ function showFrom(index: number) {
   }
   requestedStart.value = Math.max(0, lo - 1 - HISTORY_BATCH);
 }
+
+// A restart can return to the reader's place. An explicit session selection still opens
+// at the end. Tie the row to its request fingerprint, not just a potentially reused index.
+type ReadingPosition = ScrollAnchor & { request: string; kind: string };
+const readingPref = 'reading.v1';
+let readingTimer: number | undefined;
+let savedReading = false;
+function rememberReading() {
+  clearTimeout(readingTimer);
+  const key = positionKey.value, el = scroller.value;
+  if (!key || !el?.clientHeight || props.snap.historyLoading || matches.value.length || transcriptHit.value) return;
+  if (pinned.value) {
+    if (savedReading) setProjectPref(readingPref, key, null);
+    savedReading = false;
+    return;
+  }
+  const anchor = topAnchor(el);
+  if (!anchor) return;
+  const request = outline.value[requestAt(anchor.entry)];
+  const entry = conversation.value[anchor.entry];
+  if (!request || !entry) return;
+  setProjectPref(readingPref, key, { ...anchor, entry: anchor.entry - request.index, request: request.id, kind: entry.kind });
+  savedReading = true;
+}
+function scheduleReadingPosition() {
+  clearTimeout(readingTimer);
+  if (savedReading || !pinned.value) readingTimer = window.setTimeout(rememberReading, 250);
+}
+onMounted(() => window.addEventListener('pagehide', rememberReading));
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', rememberReading);
+  clearTimeout(readingTimer);
+});
+let startup = true;
+watch([positionKey, () => props.snap.historyLoading, () => !!conversation.value.length], ([key, loading, populated], [oldKey]) => {
+  if (key !== oldKey) {
+    clearTimeout(readingTimer);
+    savedReading = false;
+    if (oldKey) startup = false;
+  }
+  if (!key || loading || !populated) return;
+  const resume = startup && !ui.opening && !endRequest.value && !transcriptHit.value;
+  startup = false;
+  const saved = projectPref<ReadingPosition>(readingPref, key);
+  if (!saved) return;
+  if (!resume || !Number.isSafeInteger(saved.entry) || saved.entry < 0 || !Number.isFinite(saved.offset)) {
+    setProjectPref(readingPref, key, null);
+    return;
+  }
+  const requests = outline.value;
+  const index = requests.findIndex(row => row.id === saved.request);
+  if (index < 0) return;
+  const entry = requests[index].index + saved.entry;
+  if (entry >= (requests[index + 1]?.index ?? conversation.value.length) || conversation.value[entry]?.kind !== saved.kind) return;
+  savedReading = true;
+  pinned.value = false;
+  showFrom(entry);
+  void nextTick(() => {
+    const el = scroller.value;
+    if (!el || key !== positionKey.value || pinned.value || transcriptHit.value) return;
+    const anchor = { entry, offset: saved.offset };
+    if (!placeAnchor(el, anchor)) return jumpToEnd();
+    // WebKit can lay out the first rows with fallback fonts. Re-anchor once after
+    // painting, but never override a reader who has already moved on.
+    const top = el.scrollTop, version = revealVersion;
+    requestAnimationFrame(() => void document.fonts.ready.then(() => {
+      if (scroller.value === el && version === revealVersion && !pinned.value && el.scrollTop === top) placeAnchor(el, anchor);
+    }));
+  });
+}, { immediate: true });
 // Sliding the window can remove more height than it adds, so a resize alone cannot
 // signal that we must follow. Never carry a page lock back into live output.
 watch(windowStart, () => {
@@ -678,16 +814,24 @@ watch(windowStart, () => {
 }, { flush: 'post' });
 
 watch([transcriptHit, candidates], ([hit, rows], old) => {
+  // Consume an exact jump once. Keep the local highlight until navigation, but
+  // release the search and never rescan it as more rows arrive.
+  if (!hit && old?.[1]?.length === 1) return;
   if (hit === old?.[0] && rows.includes(transcriptMatch.value)) return;
   transcriptMatch.value = -1;
-  if (rows.length === 1) visitCandidate(rows[0]);
+  if (hit && conversationFindOpen.value) closeFind();
+  if (rows.length === 1) {
+    visitCandidate(rows[0]);
+    ui.transcriptJump = null;
+    scheduleReadingPosition();
+  }
 }, { flush: 'post', immediate: true });
 
 const historyEdge = ref<HTMLElement | null>(null);
 const newerEdge = ref<HTMLElement | null>(null);
 const drawingOlder = ref(false);
-watch([scroller, historyEdge, newerEdge, windowStart, () => props.snap.historyLoading], ([el, older, newer, start, loading], _, onCleanup) => {
-  if (!el || (!older && !newer) || loading) return;
+watch([scroller, historyEdge, newerEdge, windowStart, () => props.snap.historyLoading, selecting], ([el, older, newer, start, loading, selected], _, onCleanup) => {
+  if (!el || (!older && !newer) || loading || selected) return;
   let frame = 0;
   let active = true;
   const observer = new IntersectionObserver(changes => {
@@ -728,12 +872,19 @@ watch([scroller, historyEdge, newerEdge, windowStart, () => props.snap.historyLo
     drawingOlder.value = false;
   });
 }, { flush: 'post' });
+function chooseCheckpoint(path: string, turn?: number | null) {
+  // RecordedTurns focuses the panel after nextTick. Make its footer visible first.
+  revealVersion++;
+  pinned.value = false;
+  if (hasNewer.value) requestedStart.value = Math.max(0, rowIndices.value.length - HISTORY_BATCH);
+  recorded.value?.chooseCheckpoint(path, turn);
+}
 const resultsSlot = computed(() => props.snap.connection.state === 'live' ? props.snap.sessionId : null);
 const reserveResultsSlot = computed(() => resultsSlot.value || (props.snap.connection.state === 'starting' && props.snap.sessionId));
 /** The engine keeps the last plan between turns. A plan already finished when this turn started
     belongs to an earlier turn, so it stays hidden until the agent sends a different one. */
 const planKey = (plan: OpenSnapshot["plan"]) => JSON.stringify(plan.map((t) => [t.text, t.status]));
-const planFinished = (plan: OpenSnapshot["plan"]) => plan.length > 0 && plan.every((t) => ["completed", "abandoned", "cancelled"].includes(t.status));
+const planFinished = (plan: OpenSnapshot["plan"]) => plan.length > 0 && plan.every((t) => ["completed", "abandoned", "cancelled", "skipped"].includes(t.status));
 const earlierPlan = ref<string | null>(null);
 watch([() => props.snap.turnRunning, () => props.snap.sessionId], ([running]) => {
   earlierPlan.value = running && planFinished(props.snap.plan) ? planKey(props.snap.plan) : null;
@@ -760,7 +911,11 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       <button aria-label="Previous request" title="Previous request" :disabled="!requestNumber" @click="stepPrompt(-1)"><Icon name="arrowUp" :size="14" /></button>
       <button aria-label="Next request" title="Next request" :disabled="requestNumber >= outline.length - 1" @click="stepPrompt(1)"><Icon name="arrowDown" :size="14" /></button>
       <select aria-label="Jump to a request" :value="requestNumber" @change="choosePrompt(Number(($event.target as HTMLSelectElement).value))">
-        <option v-for="(request, n) in outline" :key="request.id" :value="n">{{ bookmarks.has(request.id) ? '★ ' : '' }}{{ n + 1 }}. {{ request.title }}</option>
+        <option v-if="outlinePage.start" value="0">First request</option>
+        <option v-if="outlinePage.start > 1" :value="outlinePage.start - 1">Earlier requests…</option>
+        <option v-for="(request, n) in outlinePage.requests" :key="request.id" :value="outlinePage.start + n">{{ bookmarks.has(request.id) ? '★ ' : '' }}{{ outlinePage.start + n + 1 }}. {{ request.title }}</option>
+        <option v-if="outlinePage.end < outline.length - 1" :value="outlinePage.end">Later requests…</option>
+        <option v-if="outlinePage.end < outline.length" :value="outline.length - 1">Last request ({{ outline.length }})</option>
       </select>
       <button v-if="bookmarkKey && selectedRequest" aria-label="Bookmark selected request" :title="bookmarks.has(selectedRequest.id) ? 'Remove bookmark' : 'Bookmark selected request'" :aria-pressed="bookmarks.has(selectedRequest.id)" @click="toggleBookmark"><Icon name="bookmark" :size="15" /></button>
     </nav>
@@ -771,7 +926,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button v-if="candidates.length > 1" class="btn btn-secondary" @click="nextCandidate">{{ transcriptMatch < 0 ? 'Show first' : `Next (${candidates.indexOf(transcriptMatch) + 1}/${candidates.length})` }}</button>
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
-  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
+  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned, jumping: !pinned && !matches.length, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
@@ -780,7 +935,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
         <div v-if="runs.get(index)" v-anchor-row class="row k-run" :class="{ enter: index >= animateFrom }" :data-run="index">
           <button class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(index)"><Icon name="arrowUp" :size="14" /></button>
-          <ToolRun :run="runs.get(index)!" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
+          <ToolRun :review="runReviews.get(index)" :run="runs.get(index)!" :root="root" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
         <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { closing: closingAnswers.has(index), 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
           <UserRow v-if="entry.kind === 'user'" :snapshot="snapshot" :session="snap.sessionId" :root="snap.workspace.root" :running="snap.turnRunning" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />
@@ -789,6 +944,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
             v-else-if="entry.kind === 'assistant'"
             :snapshot="snapshot"
             :root="snap.workspace.root"
+            :card-scope="cardScope(index, entry.text)"
             :preview="snap.showThinking !== false"
             :inference="index === lastAnswer ? snap.lastInference : undefined"
             :entry="entry"
@@ -831,7 +987,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           :undoable="review.start === lastUser && undoable"
           :checkpoints="!!recorded && !snap.turnRunning"
           @evidence="evidence"
-          @checkpoint="recorded?.chooseCheckpoint($event, review.tracking?.changeset?.checkpoint_turn)"
+          @checkpoint="chooseCheckpoint($event, review.tracking?.changeset?.checkpoint_turn)"
           @undo="engine.undoTurn(snap)"
           @work="showSummaryWork(review.start, $event)"
         />
@@ -919,6 +1075,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   overflow-y: auto;
   overscroll-behavior-y: none;
   scrollbar-gutter: stable both-edges;
+  scroll-padding-block: 8px;
+  transition-property: none;
 }
 .scroller.following { overflow-anchor: none; }
 /* Focused only from code (closing find), to keep arrow-key scrolling; no ring needed. */
@@ -987,7 +1145,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 }
 .row.k-user:first-child { margin-top: 0; }
 .row.k-user + .row.k-user, .row.k-assistant + .row.k-assistant { margin-top: var(--space-sm); }
-.row.k-user + .row.k-assistant { margin-top: var(--space-sm); }
+.row.k-user + .row.k-assistant { margin-top: var(--space-lg); }
+.row.k-assistant:not(.closing) + .row.closing { margin-top: var(--space-md); }
 .voice-conversation, .reading-focus .scroller { --reading-size: calc(var(--transcript-size, 15px) + 2px); }
 .row.k-assistant:has(.voice-state.active) {
   border-inline-start: 2px solid var(--accent);
@@ -1002,19 +1161,16 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .row:has(.message-footer > .actions.mid) + .row:not(.k-user) {
   margin-top: var(--space-xxs);
 }
-/* The round button stands in the empty margin beside the column when the window has one, and
-   otherwise at the column's right edge, low in the gap above the composer, so it covers the
-   ends of at most a line or two instead of the middle of what's being read. Percentages here
-   are of the scroller's width. The "new replies" pill stays centred: it's a notice worth seeing. */
+/* Reserve a strip outside the scrolling viewport. The positioned transcript is
+   the containing block, so controls stay reachable without covering a line. */
+.scroller.jumping { margin-bottom: 48px; }
 .jump {
-  position: sticky;
-  bottom: 8px;
+  position: absolute;
+  inset: auto 0 8px;
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  height: 0;
   padding-right: max(var(--space-xl), calc((100% - var(--content)) / 2 - 20px));
-  overflow: visible;
   pointer-events: none;
 }
 .jump:has(.wide) {
@@ -1026,11 +1182,10 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   place-items: center;
   width: 32px;
   height: 32px;
-  margin-top: -40px;
   border-radius: 50%;
   background: var(--raised);
   color: var(--text);
-  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--border);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 10%), inset 0 0 0 1px var(--border-strong);
   pointer-events: auto;
   animation: rise var(--dur-base) var(--ease) both;
   transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
@@ -1048,6 +1203,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   background: color-mix(in srgb, var(--raised) 88%, var(--text));
   transform: translateY(-1px);
 }
+.alert, .divider { overflow-wrap: anywhere; }
 .alert {
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
@@ -1065,11 +1221,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
-.divider > span {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--hover) 60%, transparent);
-}
+.divider > span { min-width: 0; padding-block: 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .row.enter, .summary-enter { animation: row-enter var(--dur-base) var(--ease); }
   @keyframes row-enter { from { opacity: .45; transform: translateY(4px); } }

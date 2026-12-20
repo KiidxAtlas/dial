@@ -1,4 +1,4 @@
-//! Auth-only stdio frontend. It neither constructs an agent nor acquires a session journal.
+//! Dedicated provider stdio frontends (authentication or isolated inference). It neither constructs an agent nor acquires a session journal.
 //! The normal configuration and credential owners still authorize and perform authentication.
 
 use super::{Envelope, Hello, MAX_REQUEST, Sender, auth, read_stdio};
@@ -30,6 +30,15 @@ const METHODS: &[&str] = &[
 /// Serve provider setup over the launching client's pipes. Without an explicitly selected
 /// workspace, only user settings apply even if the process happens to start inside a project.
 pub fn run(cwd: &Path, workspace: bool) -> Result<()> {
+    serve(cwd, workspace, false)
+}
+
+/// Keep generation off both the credential-only connection and the session actor.
+pub fn run_text_generation(cwd: &Path) -> Result<()> {
+    serve(cwd, false, true)
+}
+
+fn serve(cwd: &Path, workspace: bool, generation: bool) -> Result<()> {
     let layout = Layout::discover(cwd)?;
     if workspace {
         layout.ensure_project_outside_storage()?;
@@ -55,12 +64,21 @@ pub fn run(cwd: &Path, workspace: bool) -> Result<()> {
     let out = Sender::new(writer, None, Envelope::default());
     let frames = read_stdio(MAX_REQUEST)?;
     let state = Arc::new(auth::AuthState::default());
+    let (methods, capability) = if generation {
+        (
+            &["hello", "shutdown", "generate_text"][..],
+            "text_generation",
+        )
+    } else {
+        (METHODS, "provider_admin")
+    };
+    let mut job = super::text_generation::Job::default();
     out.emit(json!({
         "event":"ready",
         "protocol_version": super::PROTOCOL_VERSION,
         "supported_protocol_versions": super::SUPPORTED_PROTOCOL_VERSIONS,
-        "methods": METHODS,
-        "capabilities": ["provider_admin"],
+        "methods": methods,
+        "capabilities": [capability],
         "limits": {"max_request_bytes": MAX_REQUEST},
     }));
     let result = (|| -> Result<()> {
@@ -105,7 +123,12 @@ pub fn run(cwd: &Path, workspace: bool) -> Result<()> {
                     out.result(id, Ok(json!({"closing":true})));
                     break;
                 }
-                method if METHODS.contains(&method) => {
+                "generate_text" if generation => {
+                    if let Err(error) = job.start(&out, id, params, load_config) {
+                        out.result(id, Err(error));
+                    }
+                }
+                method if !generation && METHODS.contains(&method) => {
                     auth::setup_request(
                         &state,
                         &out,
@@ -122,6 +145,7 @@ pub fn run(cwd: &Path, workspace: bool) -> Result<()> {
         Ok(())
     })();
     state.cancel_active();
+    drop(job);
     out.writer.disconnect();
     result?;
     if let Some(error) = out.writer.failure() {

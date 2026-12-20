@@ -292,6 +292,10 @@ fn has_extension(path: &str, known: &[&str]) -> bool {
         .is_some_and(|extension| known.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
+fn data_output(path: &str) -> bool {
+    has_extension(path, INPUT_EXTENSIONS) || has_extension(path, &["ics", "regex", "regexp"])
+}
+
 /// Planning hint only: the output may not exist yet. Never execute a request token.
 pub(super) fn names_data_output(line: &str) -> bool {
     let mut words = line
@@ -303,9 +307,7 @@ pub(super) fn names_data_output(line: &str) -> bool {
             word.to_ascii_lowercase().as_str(),
             "write" | "save" | "create" | "output" | "generate" | "export"
         )
-    }) && words.any(|word| {
-        has_extension(word, INPUT_EXTENSIONS) || has_extension(word, &["ics", "regex", "regexp"])
-    })
+    }) && words.any(data_output)
 }
 
 /// Advisory only: a named data file written on its own, not source or scratch files.
@@ -315,8 +317,7 @@ pub(in crate::agent) fn standalone_data_write(
     changed: &[PathBuf],
 ) -> bool {
     let [path] = changed else { return false };
-    path.to_str()
-        .is_some_and(|name| has_extension(name, INPUT_EXTENSIONS))
+    path.to_str().is_some_and(data_output)
         && requested_paths(workspace, instruction)
             .iter()
             .any(|target| !target.directory && target.absolute == *path)

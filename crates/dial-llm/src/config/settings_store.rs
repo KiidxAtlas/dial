@@ -637,6 +637,35 @@ fn save_config_with_project_resets(
     Ok(config)
 }
 
+/// A repair (notably an orphan embedding override) can depend on the absence of a
+/// setting in the other layer. If either source changed, defer until the next load
+/// rather than applying a stale repair to settings we never validated.
+pub(super) fn publish_migrations(
+    layout: &Layout,
+    originals: &[Option<Vec<u8>>; 2],
+    layers: &[toml::Table; 2],
+    changed: [bool; 2],
+) -> Result<bool> {
+    let files = layout.config_files();
+    let _global = interactive_lock(&files[0])?;
+    let _project = interactive_lock(&files[1])?;
+    for (path, original) in files.iter().zip(originals) {
+        if crate::platform::atomic::read_private(path)?.as_ref() != original.as_ref() {
+            return Ok(false);
+        }
+    }
+    for (index, path) in files.iter().enumerate() {
+        if changed[index] {
+            write_private(path, toml::to_string_pretty(&layers[index])?.as_bytes())?;
+            eprintln!(
+                "Migrated configuration {} to the current settings format.",
+                path.display()
+            );
+        }
+    }
+    Ok(true)
+}
+
 /// Both locks remain held while publication and any compensating writes are reconciled.
 fn publish_model_layers(
     files: &[PathBuf; 2],

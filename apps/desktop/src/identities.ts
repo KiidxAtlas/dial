@@ -359,6 +359,7 @@ export const identityApi = {
       accent: opts?.accent ?? null,
     }),
   duplicate: (id: string) => invoke<IdentityFull>("identities_duplicate", { id }),
+  export: (id: string) => invoke<boolean>("identities_export", { id }),
   update: (id: string, patch: MetaPatch) => invoke<IdentityFull>("identities_update", { id, patch }),
   saveAction: (id: string, actionId: string | null, draft: IdentityActionDraft) =>
     invoke<IdentityAction>("identities_save_action", { id, actionId, draft }),

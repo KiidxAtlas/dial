@@ -192,7 +192,7 @@ pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String 
         "not found"
     };
     format!(
-        "- Eval launchers: Python {python}; JavaScript {js}. Version and containment checked at execution. Use the target runtime for checks, not a simulation in another language. Prefer standard libraries or installed project packages. Check availability in eval when unsure; reuse imports across cells. Loading installs nothing; ask before installing dependencies.\n"
+        "- Eval launchers: Python {python}; JavaScript {js}. Use the target runtime for checks (not a simulation). Prefer stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n"
     )
 }
 
@@ -302,12 +302,19 @@ impl Tool for EvalTool {
         "eval"
     }
     fn schema(&self) -> Value {
-        let mut schema = tool_schema(
+        let helpers = if self.js.config.portable_helpers {
+            "dial.* (await in JS): read/readText/readJson/readBytes(path), readLines/lines, writeText/writeJson, writeBytes (new only), run, batch (throws unless collect:true), check(name,bool,optional dial.read result; local only), snapshot/fresh/restore, hex/pack/unpack. Overwrite with whole-file read hash (JS expectedSha256, Python expected_sha256=). Project-relative paths; 1 MiB/file."
+        } else {
+            "Portable helpers are disabled."
+        };
+        let description = format!(
+            "Cells require language and code. Prefer Python 3.8+ (language=py) when available. Use JavaScript (language=js) for JS semantics or if Python is unavailable. Reuse variables and results across cells in the same language; use var in JS. Embedded JS can only require fs/path; no subprocesses or native addons. \
+             Call only tools in tool.schemas: tool.<name>({{...}}) or tool.batch([{{name,args}},...]); denial raises ToolError. {helpers} \
+             Test logic on a known answer. Write and verify saved bytes in one cell; never retype results. For large scans check sizes and read each file once. Print summaries only; output is not check evidence. Failed cells can leave changes."
+        );
+        tool_schema(
             "eval",
-            &crate::tools::surface::catalog::execution_description(
-                "eval",
-                "Cells require language and code. Prefer Python 3.8+ (language=py) when available. Use JavaScript (language=js) for JS semantics or if Python is unavailable. Separate persistent sessions; use var in JS. Embedded JS can only require fs/path; no subprocesses or native addons. In cells use only callbacks listed in tool.schemas: tool.<name>({...}) or tool.batch([{name,args},...]); denial raises ToolError. Helpers on dial.* (await in JS): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (overwrite needs expectedSha256, Python expected_sha256=, from whole-file read); writeBytes (new only); run; batch (throws unless collect:true); check(name,bool,optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Project-relative paths; 1 MiB/whole file. To generate a file, read inputs, compute, write and re-check the saved bytes in one cell; test tricky logic on a tiny known answer; never print a result and retype it. For big scans, check sizes first and read each file once. Print short summaries; printed output is not check evidence. A failed cell may still have made changes.",
-            ),
+            &crate::tools::surface::catalog::execution_description("eval", &description),
             json!({
                 "language":{"type":"string","enum":["js","py"],"description":"Required for code. Windows Python needs explicit unsandboxed opt-in."},
                 "action":{"type":"string","enum":["eval","reset","cancel","status"],"description":"Default eval; reset/status/cancel need no code. Cancel without language: both."},
@@ -317,17 +324,7 @@ impl Tool for EvalTool {
                 "title":{"type":"string","description":"Background job label."}
             }),
             &[],
-        );
-        if !self.js.config.portable_helpers
-            && let Some(description) = schema["function"]["description"].as_str()
-            && let Some((start, remaining)) = description.split_once("Helpers on dial.*")
-            && let Some((_, rest)) = remaining.split_once("Project-relative paths;")
-        {
-            schema["function"]["description"] = json!(format!(
-                "{start}Portable helpers are disabled. Project-relative paths;{rest}"
-            ));
-        }
-        schema
+        )
     }
     fn readiness(&self, _: &Config) -> crate::tools::surface::catalog::Readiness {
         containment_readiness()

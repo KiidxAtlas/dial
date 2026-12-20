@@ -142,6 +142,108 @@ fn failing_tests_are_digested_with_their_panic_detail() {
 }
 
 #[test]
+fn noisy_test_reports_keep_late_failures_in_the_digest() {
+    for (command, header, failure) in [
+        (
+            "cargo test",
+            "---- parser stdout ----",
+            "thread 'parser' panicked at src/lib.rs:4:1:",
+        ),
+        (
+            "cargo test",
+            "---- module::parser stderr ----",
+            r"thread 'module::parser' (589782482) panicked at C:\project\src\lib.rs:4:1:",
+        ),
+        (
+            "pytest",
+            "____ test_parser ____",
+            "E       AssertionError: 1 != 2",
+        ),
+        (
+            "vitest",
+            " FAIL  parser.test.ts > parser",
+            "AssertionError: invalid token",
+        ),
+    ] {
+        for count in [0, 5, 6, 7, 8, 9, 200, 400] {
+            let setup = "captured stdout from setup\n".repeat(count);
+            let diagnostic = format!("{failure}\nexpected token\n  left: 1\n right: 2");
+            let text = format!("{header}\n{setup}{diagnostic}\n{}", "cleanup\n".repeat(600));
+            let digest = failure_digest_of_unseen(command, &text).unwrap();
+            assert!(digest.starts_with(header), "{digest}");
+            assert!(
+                digest.contains(&diagnostic),
+                "{command}, {count} setup lines: {digest}"
+            );
+            assert!(digest.lines().count() <= 13, "{digest}");
+            assert!(failure_digest(command, &text, &text).is_none());
+        }
+    }
+}
+
+#[test]
+fn retries_do_not_hide_the_test_cause_and_uncaptured_panics_keep_their_values() {
+    let noise = "setup logging\n".repeat(400);
+    let panic = "thread 'parser' (123) panicked at src/lib.rs:2:1:\nassertion `left == right` failed\n  left: 12\n right: 42";
+    for (command, header, cause) in [
+        ("cargo test", "---- parser stdout ----", panic),
+        ("cargo test -- --nocapture", "", panic),
+        (
+            "pytest",
+            "____ test_parser ____",
+            "E       AssertionError: bad value\ntest_parser.py:7: AssertionError",
+        ),
+        (
+            "vitest",
+            " FAIL  parser.test.ts > parser",
+            "AssertionError: bad value\nExpected: 42\nReceived: 12",
+        ),
+    ] {
+        let text =
+            format!("{header}\n{noise}error: retry\n{noise}{cause}\nstack backtrace:\nignored\n");
+        let digest = failure_digest_of_unseen(command, &text).unwrap();
+        assert!(digest.contains(cause), "{command}: {digest}");
+        assert!(digest.lines().count() <= 13, "{digest}");
+        assert!(!digest.contains("stack backtrace"));
+    }
+}
+
+#[test]
+fn repeated_failed_summaries_have_a_bounded_digest() {
+    let text = format!(
+        "---- parser stdout ----\ninvalid token\n{}",
+        "test result: FAILED. 1 failed\n".repeat(500)
+    );
+    let digest = failure_digest_of_unseen("cargo test", &text).unwrap();
+    assert!(digest.starts_with("---- parser stdout ----\ninvalid token\n"));
+    assert_eq!(digest.matches("test result:").count(), 10);
+    assert!(digest.ends_with("[490 more failed summaries not shown]\n"));
+}
+
+#[test]
+fn panic_headers_allow_only_optional_numeric_thread_ids() {
+    for (suffix, recognized) in [
+        ("", true),
+        (" (1)", true),
+        (" (worker)", false),
+        (" ()", false),
+    ] {
+        let line = format!("thread 'background worker'{suffix} panicked at src/lib.rs:1:2:");
+        let text = format!("{}{line}\n", "building\n".repeat(600));
+        assert_eq!(
+            failure_digest_of_unseen("cargo test", &text).is_some(),
+            recognized,
+            "{line}"
+        );
+        assert_eq!(
+            masked_failure("cargo run | cat", &line).is_some(),
+            recognized,
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn silent_exit_codes_with_a_conventional_meaning_are_explained() {
     for (command, meaning) in [
         ("grep -rn needle src", "no lines matched"),
@@ -293,6 +395,27 @@ fn identical_line_runs_fold_after_a_command_filter_but_numbered_lines_stay() {
     // Diagnostic lines repeat in full, even when identical.
     let warnings = "npm warn deprecated call\n".repeat(60);
     assert!(minimize("npm install", &warnings).is_none());
+}
+
+#[test]
+fn identical_retry_blocks_fold_without_crossing_diagnostics_or_changing_values() {
+    let block = "waiting for the registry lock\nretrying package download\n";
+    let warning = "warning: retry limit near\n";
+    let text = format!(
+        "{}{warning}{}retrying package 2",
+        block.repeat(12),
+        block.repeat(6)
+    );
+    let out = minimize("npm install", &text).unwrap().text;
+    assert_eq!(out.matches(block).count(), 2);
+    assert!(out.contains("11 more identical 2-line blocks"));
+    assert!(out.contains(&format!("{warning}{block}")));
+    assert!(out.ends_with("retrying package 2"));
+    assert!(minimize("cat log.txt", &text).is_none());
+    let warnings = format!("{block}{warning}").repeat(30);
+    assert!(minimize("npm install", &warnings).is_none());
+    let numbered = big((0..100).map(|i| format!("{block}package {i}")));
+    assert!(minimize("npm install", &numbered).is_none());
 }
 
 #[test]

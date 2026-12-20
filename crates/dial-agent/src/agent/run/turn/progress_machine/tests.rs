@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn pacing_is_a_dial_notice_and_yields_to_completion_review() {
+    for name in ["bash", "read"] {
+        let mut pace = guard::PaceGuard::default();
+        for index in 0..3 {
+            let call = ToolCall {
+                id: index.to_string(),
+                name: name.into(),
+                arguments: if name == "bash" {
+                    json!({"command": format!("cargo test case{index}")})
+                } else {
+                    json!({"path": format!("file{index}")})
+                },
+                malformed_arguments: false,
+            };
+            pace.observe_round(&[call], true);
+        }
+        let notes = evaluate_request_advisories(&[], &pace, false, &[name.into()], false).notes;
+        assert_eq!(notes.len(), 1, "{name}");
+        let review = guidance::note(Priority::Review, "Check the saved output");
+        let mut messages = vec![notes[0].clone(), review.clone()];
+        guidance::assemble(&mut messages, 0, &mut guidance::Emissions::default());
+        assert_eq!(messages, [review], "{name}");
+        let text = notes[0]["content"].as_str().unwrap();
+        assert!(text.starts_with("<dial-notice kind=\"pacing\">"), "{text}");
+        assert!(text.ends_with("</dial-notice>"), "{text}");
+    }
+}
+
+#[test]
 fn short_circuited_round_stalls_progress_without_advancing_failure_streak() {
     let mut stall = guard::StallGuard::default();
     let mut pace = guard::PaceGuard::default();

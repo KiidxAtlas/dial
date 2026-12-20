@@ -24,7 +24,7 @@ Find the active keys, edit bindings and handle terminal-specific keyboard differ
 | Repaint the screen | `Ctrl-L` or `Alt-L` |
 | Attach the clipboard image / dictate | `Ctrl-V` / `Alt-V` or `F9`; on Windows `Alt-V` attaches the image and `F9` dictates |
 | Scroll transcript | `PageUp` / `PageDown` |
-| Close a panel or chooser / stop the turn | `Esc` / `Ctrl-C` (while busy with a draft, the first `Ctrl-C` clears the draft and a second stops; the hint then offers `Ctrl+-` to restore the draft. In any panel, idle or busy, `Esc` steps back one level and `Ctrl-C` closes the panels without stopping the turn; the worker viewer keeps `Ctrl-C` for cancelling its worker. During a turn the panel's bottom row says so) |
+| Close a panel or chooser / stop the turn | `Esc` / `Ctrl-C`. `Esc` first closes the innermost panel, chooser, command menu, history search or queued-message edit; during a turn, with nothing left to close, it stops the turn. Idle with nothing open, `Esc` does nothing. `Ctrl-C` is unchanged: while busy with a draft, the first `Ctrl-C` clears the draft and a second stops; the hint then offers `Ctrl+-` to restore the draft. In any panel, idle or busy, `Esc` steps back one level and `Ctrl-C` closes the panels without stopping the turn; the worker viewer keeps `Ctrl-C` for cancelling its worker. During a turn the panel's bottom row says so |
 | Quit from an empty composer | `Ctrl-D` twice (the first press shows "again to exit"), `/exit` |
 | Expand the status line | `Alt-S` (`F11`) |
 | Cycle approval mode | `Shift-Tab` cycles ask → write → read-only. Choose Full auto or YOLO explicitly in `/approval`; `Shift-Tab` leaves either for ask. |

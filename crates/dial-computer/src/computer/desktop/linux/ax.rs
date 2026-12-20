@@ -495,6 +495,10 @@ impl AxBackend for AtSpiAx {
                 enabled: state
                     .as_ref()
                     .is_some_and(|states| states.contains(State::Enabled)),
+                selected: state.as_ref().and_then(|states| {
+                    let selected = states.contains(State::Selected);
+                    (selected || states.contains(State::Selectable)).then_some(selected)
+                }),
                 focused: state
                     .as_ref()
                     .is_some_and(|states| states.contains(State::Focused)),

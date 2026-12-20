@@ -140,6 +140,42 @@ pub fn identities_duplicate(
 }
 
 #[tauri::command]
+pub async fn identities_export(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    crate::app::main_only(&webview, "export an Identity")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        store.identity_dir(&id)?;
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("Export Identity with all saved resources")
+            .set_file_name(format!("dial-identity-{id}.zip"))
+            .add_filter("ZIP archive", &["zip"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            return Err("Choose a .zip file".into());
+        }
+        store.export_zip(&id, &path)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn identities_update(
     webview: tauri::Webview,
     app: AppHandle,

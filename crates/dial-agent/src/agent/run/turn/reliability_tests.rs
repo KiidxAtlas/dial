@@ -1859,6 +1859,68 @@ fn nested_cargo_workspace_foreign_breakage_does_not_trigger_repair() {
 }
 
 #[test]
+fn inspecting_source_records_does_not_verify_an_opaque_shell_delivery() {
+    for (command, explicit, expected, inspection, reason) in [
+        (
+            "head -1 samples/first.txt 2>/dev/null",
+            false,
+            TurnOutcome::Incomplete,
+            json!("input_only"),
+            "missing_current_check",
+        ),
+        (
+            "grep -qx a samples/first.txt",
+            true,
+            TurnOutcome::Incomplete,
+            Value::Null,
+            "missing_current_check",
+        ),
+        (
+            "cat count.csv",
+            false,
+            TurnOutcome::Completed,
+            json!("saved_output"),
+            "missing_current_check",
+        ),
+        (
+            r#"test "$(grep -c a samples/first.txt)" = "$(cat count.csv)""#,
+            false,
+            TurnOutcome::Completed,
+            Value::Null,
+            "shell_check",
+        ),
+    ] {
+        let server = llm::fake::serve(vec![
+            calls(&[("bash", json!({"command":"printf '1\\n' > count.csv"}))]),
+            slots(),
+            response("Wrote count.csv.", None),
+            calls(&[("bash", json!({"command":command,"check":explicit}))]),
+            response("Wrote count.csv.", None),
+        ]);
+        with_agent(
+            "approval='auto'\n[compaction]\nenabled=false\n[harness]\ntools=['bash']\n",
+            |agent| {
+                connect(agent, &server.url);
+                agent.hermetic = false;
+                agent.checkpoints = None;
+                agent.modes.launch.unattended = true;
+                std::fs::create_dir(agent.workspace.root().join("samples")).unwrap();
+                std::fs::write(agent.workspace.root().join("samples/first.txt"), "a\n").unwrap();
+                let report = agent
+                    .turn("Count rows in ./samples and save count.csv.", &mut NullUi)
+                    .unwrap();
+                assert_eq!(report.outcome, expected, "{command}: {}", report.text);
+                let checks = &agent.session.control_state()["completion_evidence"]["checks"];
+                assert_eq!(checks["current_inspection"], inspection, "{command}");
+                assert_eq!(checks["unattended_evidence_reason"], reason, "{command}");
+            },
+        );
+        let requests = completion_requests(&server);
+        assert!(mentions(&requests[1], "Verify the saved file"), "{command}");
+    }
+}
+
+#[test]
 fn an_unattended_run_is_told_once_up_front_that_finishing_needs_evidence() {
     let server = llm::fake::serve(vec![
         calls(&[("bash", json!({"command":"printf 'one\\n' > out.txt"}))]),
@@ -1880,9 +1942,14 @@ fn an_unattended_run_is_told_once_up_front_that_finishing_needs_evidence() {
     );
     assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
     let requests = completion_requests(&server);
-    let hint = "Unattended completion needs evidence on the final state";
+    let hint = "Check the final state before delivery";
     assert_eq!(requests.len(), 4, "no completion deferral round");
     assert!(!mentions(&requests[0], hint));
+    assert!(mentions(
+        &requests[0],
+        "use foreground shell check:true to write"
+    ));
+    assert!(!mentions(&requests[0], "attach acceptance"));
     assert!(mentions(&requests[1], hint));
     // Repeated history carries the first result's hint; no later result adds another.
     let count = |request: &Value| request.to_string().matches(hint).count();
@@ -1920,9 +1987,14 @@ fn an_unattended_request_for_speed_is_told_up_front_and_asked_once_to_time_it() 
     assert!(mentions(&requests[3], "time the delivered version"));
     let count = |request: &Value| request.to_string().matches(hint).count();
     assert_eq!(
-        count(&requests[3]),
+        count(&requests[1]),
         1,
-        "the hint once; the deferral asks to time it without repeating the hint"
+        "the hint is delivered once transiently"
+    );
+    assert_eq!(
+        count(&requests[3]),
+        0,
+        "the hint is retired after delivery and not repeated by the deferral"
     );
 }
 

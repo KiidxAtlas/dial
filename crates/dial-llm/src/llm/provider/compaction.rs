@@ -719,29 +719,11 @@ impl Backend {
             None => (None, None),
         };
         let request = masked.as_ref().unwrap_or(request);
-        let system = request
-            .messages
-            .iter()
-            .filter(|m| m["role"] == "system")
-            .filter_map(|m| m["content"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let prompt = request
-            .messages
-            .iter()
-            .filter(|m| m["role"] != "system")
-            .filter_map(|m| m["content"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
         let chat = uri
             .path()
             .trim_end_matches('/')
             .ends_with("/chat/completions");
-        let body = if chat {
-            json!({"model":self.model_label(),"messages":request.messages,"stream":false,"max_tokens":request.max_tokens})
-        } else {
-            json!({"systemPrompt":system,"prompt":prompt,"maxTokens":request.max_tokens})
-        };
+        let body = remote_summary_body(self.model_label(), request, chat);
         let billing = if llm::host_of(endpoint).is_some_and(|h| llm::is_local_host(&h)) {
             llm::usage::Billing::Local
         } else {
@@ -950,12 +932,11 @@ fn anthropic_compact(
     if oauth {
         attest_claude_code_body(&mut body)?;
     }
-    let mut headers = vec![("anthropic-version", "2023-06-01".to_owned())];
-    if let Some(token) = endpoint.auth {
-        for (name, value) in llm::anthropic::auth_headers(endpoint.url, token)? {
-            headers.push((name, value));
-        }
-    }
+    // `auth_headers` carries `anthropic-version`; a keyless request sends it alone.
+    let mut headers = match endpoint.auth {
+        Some(token) => llm::anthropic::auth_headers(endpoint.url, token)?,
+        None => vec![llm::anthropic::version_header()],
+    };
     let mut beta = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
@@ -1052,3 +1033,28 @@ impl std::error::Error for NativeCompactionFailure {
 
 #[cfg(test)]
 mod tests;
+
+fn remote_summary_body(model: &str, request: &Chat, chat_completions: bool) -> Value {
+    if chat_completions {
+        let mut messages = request.messages.clone();
+        for message in &mut messages {
+            llm::messages::strip_wire_bookkeeping(message);
+        }
+        return json!({"model":model,"messages":messages,"stream":false,"max_tokens":request.max_tokens});
+    }
+    let system = request
+        .messages
+        .iter()
+        .filter(|m| m["role"] == "system")
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let prompt = request
+        .messages
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    json!({"systemPrompt":system,"prompt":prompt,"maxTokens":request.max_tokens})
+}

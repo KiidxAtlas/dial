@@ -142,6 +142,48 @@ fn action_policy(action: &ComputerAction) -> Policy {
     }
 }
 
+// Both direct tools and Eval helpers enter here before starting a worker. Never
+// infer safety from read_only on a script: Node itself can perform host I/O.
+fn check_background_action(action: &ComputerAction) -> Result<(), String> {
+    let chain = match action {
+        ComputerAction::Capabilities | ComputerAction::Close => return Ok(()),
+        ComputerAction::Run { .. } => {
+            return Err("Background-only computer use blocks scripts. Use action=call with window.ax, ref.press or ref.setValue instead.".into());
+        }
+        ComputerAction::Call { chain, .. } => chain,
+    };
+    let inspection = is_read_only_computer_call(chain)?;
+    // Validation guarantees a nonempty chain and a read-only handle path.
+    let step = &chain[chain.len() - 1];
+    let allowed = match step.method.as_str() {
+        "clipboard.read" => false,
+        _ if inspection => true,
+        // Desktop and window press send keys; only an element press invokes AX.
+        "press" | "setValue" => chain.len() >= 2 && chain[chain.len() - 2].method == "ref",
+        // The worker validates the entire sequence as AX-only before dispatch.
+        "act.background" => true,
+        "act.press" | "act.fill" => step.args.first().is_some_and(|options| {
+            options.is_object()
+                && options.get("keyChord").is_none()
+                && options.get("menuPath").is_none()
+                && ["takeover", "useKeyboard"]
+                    .iter()
+                    .all(|key| options.get(*key).is_none_or(|value| value == false))
+        }),
+        "control.release" | "task.start" | "task.recordStep" | "task.block" | "task.resume"
+        | "task.complete" => true,
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!(
+            "Background-only computer use blocks '{}'. Inspect window.ax and use an element ref with press or setValue. If unavailable, stop without taking control.",
+            step.method
+        ))
+    }
+}
+
 /// Whether input effects are possible, so an abort needs the partial-effects warning.
 /// `read_only` restricts desktop helpers, not arbitrary Node APIs; runs remain conservative.
 fn action_may_send_input(action: &ComputerAction) -> bool {
@@ -566,6 +608,11 @@ impl Computer {
             Ok(action) => action,
             Err(error) => return ToolOutput::err(error),
         };
+        if ctx.config.computer_background_only
+            && let Err(error) = check_background_action(&action)
+        {
+            return ToolOutput::err(error);
+        }
         let read_only = action_policy(&action) == Policy::Read;
         let may_send_input = action_may_send_input(&action);
         let is_run = matches!(
@@ -587,7 +634,10 @@ impl Computer {
                 signal,
             )
         });
-        let supervisor::RunOutput { value, captures } = match result {
+        let supervisor::RunOutput {
+            mut value,
+            captures,
+        } = match result {
             Ok(result) => result,
             Err(error) if error.is_abort => {
                 return ToolOutput::err(abort_message(may_send_input, &error.message));
@@ -595,6 +645,12 @@ impl Computer {
             Err(error) => return ToolOutput::err(error.message),
         };
         if is_capabilities {
+            if let Some(caps) = value.as_object_mut() {
+                caps.insert(
+                    "backgroundOnly".into(),
+                    json!(ctx.config.computer_background_only),
+                );
+            }
             return match serde_json::to_string_pretty(&value) {
                 Ok(text) => ToolOutput {
                     execution: Default::default(),

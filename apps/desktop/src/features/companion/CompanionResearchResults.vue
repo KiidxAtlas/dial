@@ -13,6 +13,12 @@ const props = defineProps<{
 const displayed = computed(() => props.panel ? props.findings : props.findings.slice(0, 5));
 const deleting = ref<number | null>(null);
 const opened = ref<number | null>(null);
+const disclosure = ref<HTMLDetailsElement | null>(null);
+function appendReport(finding: CollabFinding) {
+  props.addToDraft?.(finding);
+  // Make room for the reply when the widget draft grows to multiple lines.
+  if (disclosure.value) disclosure.value.open = false;
+}
 async function removeReport(id: number) {
   if (await props.remove?.(id)) deleting.value = null;
 }
@@ -46,14 +52,14 @@ const firstLine = (text: string) => text.split('\n').find(line => line.trim()) ?
     </li>
   </ul>
   <!-- The floating widget: a compact disclosure of the latest reports. -->
-  <details v-else-if="displayed.length" class="research-results" aria-label="Research results">
+  <details v-else-if="displayed.length" ref="disclosure" class="research-results" aria-label="Research results">
     <summary>Research results ({{ displayed.length }})</summary>
     <div class="reports">
       <details v-for="finding in displayed" :key="finding.id" class="report" :class="{ failed: finding.failed }">
         <summary :title="finding.goal">{{ finding.failed ? 'Could not finish' : 'Finished' }}: {{ finding.goal }}</summary>
         <p>{{ finding.result }}</p>
         <div v-if="addToDraft" class="report-actions">
-          <button type="button" class="btn btn-secondary" @click="addToDraft(finding)">Add to draft</button>
+          <button type="button" class="btn btn-secondary" @click="appendReport(finding)">Add to draft</button>
         </div>
       </details>
     </div>

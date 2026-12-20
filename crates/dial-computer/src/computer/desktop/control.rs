@@ -3,6 +3,8 @@
 //! Explicit control keeps the kernel lease between operations. Revocation
 //! stops fresh work immediately, but an in-flight operation retains ownership
 //! until its held input and focus have been restored.
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+use std::sync::Weak;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -13,10 +15,6 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-};
-#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
-use std::{
-    sync::Weak,
     time::{Duration, Instant},
 };
 
@@ -283,7 +281,6 @@ impl OperationToken {
         }
     }
 
-    #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     pub(crate) fn wait(&self, duration: Duration) -> CoreResult<()> {
         let deadline = Instant::now() + duration;
         let mut state = self.source.0.state.lock();

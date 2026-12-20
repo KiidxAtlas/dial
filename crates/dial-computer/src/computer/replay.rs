@@ -1,5 +1,5 @@
-//! The screen replay recorder. While `replay.enabled` is on, one background thread captures the
-//! whole desktop `replay.fps` times a second into the in-memory buffer behind `read sys://screen`
+//! The screen replay recorder. While replay is enabled for this process, one background thread
+//! captures the desktop up to `replay.fps` times a second into the buffer behind `read sys://screen`
 //! ([`crate::tools::fs::system::screen`]). It uses its own [`DesktopSession`], so it never moves
 //! the agent's coordinate frame or waits in the agent's queue.
 //!
@@ -58,6 +58,9 @@ impl Recorder {
         // the microphone or system audio running while Desktop waits for confirmation.
         for recorder in recorders.iter().flatten() {
             recorder.stop.store(true, Ordering::Release);
+            if let Some(thread) = &recorder.thread {
+                thread.thread().unpark();
+            }
         }
         for thread in recorders.into_iter().flatten().filter_map(|r| r.thread) {
             let _ = thread.join();
@@ -70,6 +73,8 @@ struct Recorders {
     screen: Option<Recorder>,
     audio: Option<Recorder>,
     microphone: Option<Recorder>,
+    fps: u32,
+    microphone_input: Option<String>,
 }
 
 fn recorders() -> &'static Mutex<Recorders> {
@@ -77,6 +82,8 @@ fn recorders() -> &'static Mutex<Recorders> {
         screen: None,
         audio: None,
         microphone: None,
+        fps: 0,
+        microphone_input: None,
     });
     &RECORDERS
 }
@@ -88,11 +95,18 @@ pub fn capture_paused() -> bool {
         .is_some_and(|path| std::path::Path::new(&path).try_exists().unwrap_or(true))
 }
 
+/// Desktop launches its engines with a shared pause marker, even when not paused.
+pub fn enabled(config: &Config) -> bool {
+    config
+        .replay
+        .enabled_for(std::env::var_os("DIAL_DESKTOP_CAPTURE_PAUSE").is_some())
+}
+
 /// Bring the recorders in line with `config`.
 pub fn reconcile(config: &Config) {
     let replay = &config.replay;
     let mut slots = recorders().lock();
-    if !replay.enabled || capture_paused() {
+    if !enabled(config) || capture_paused() {
         screen::buffer().set_recording(false, replay.seconds);
         Recorder::stop_and_join([
             slots.screen.take(),
@@ -107,19 +121,37 @@ pub fn reconcile(config: &Config) {
         crate::computer::desktop::macos_sound_classifier,
         "Apple's on-device sound classifier",
     );
-    screen::buffer().set_rate(replay.fps);
-    screen::buffer().set_recording(true, replay.seconds);
+    let buffer = screen::buffer();
+    let stt = &config.voice.stt;
+    let input = replay.microphone.then(|| shared::microphone_input(stt));
+    let change_input = slots.microphone_input != input;
+    let change_rate = slots.fps != replay.fps;
+    if change_input {
+        // Don't carry samples or subscriptions over a device/backend change.
+        buffer.set_microphone(false);
+    }
+    if !replay.audio {
+        buffer.set_audio(false);
+    }
+    // Signal changes together. A producer must never change cadence underneath
+    // subscribers, or leave a disabled source live while the screen closes.
+    Recorder::stop_and_join([
+        slots.screen.take_if(|_| change_rate),
+        slots.audio.take_if(|_| !replay.audio),
+        slots.microphone.take_if(|_| change_input),
+    ]);
+    slots.fps = replay.fps;
+    slots.microphone_input = input;
+    buffer.set_rate(replay.fps);
+    buffer.set_recording(true, replay.seconds);
     if !Recorder::running(&slots.screen) {
         match Recorder::start("dial-screen-replay", record) {
             Ok(recorder) => slots.screen = Some(recorder),
-            Err(error) => screen::buffer().set_error(error),
+            Err(error) => buffer.set_error(error),
         }
     }
-    let buffer = screen::buffer();
     buffer.set_audio(replay.audio);
-    if !replay.audio {
-        Recorder::stop_and_join([slots.audio.take()]);
-    } else if !Recorder::running(&slots.audio) {
+    if replay.audio && !Recorder::running(&slots.audio) {
         match Recorder::start("dial-replay-audio", record_audio) {
             Ok(recorder) => slots.audio = Some(recorder),
             Err(error) => buffer.set_audio_error(error),
@@ -127,13 +159,12 @@ pub fn reconcile(config: &Config) {
     }
 
     buffer.set_microphone(replay.microphone);
-    if !replay.microphone {
-        // Wait for capture to close so a quick off/on cannot accept old microphone samples.
-        Recorder::stop_and_join([slots.microphone.take()]);
-    } else if !Recorder::running(&slots.microphone) {
-        let stt = config.voice.stt.clone();
+    if replay.microphone && !Recorder::running(&slots.microphone) {
+        let stt = stt.clone();
         match Recorder::start("dial-replay-microphone", move |stop| {
-            record_microphone(&stt, stop)
+            shared::run(shared::Source::Microphone(&stt), stop, |stop, emit| {
+                record_microphone(&stt, stop, emit)
+            })
         }) {
             Ok(recorder) => slots.microphone = Some(recorder),
             Err(error) => buffer.set_microphone_error(error),
@@ -141,7 +172,7 @@ pub fn reconcile(config: &Config) {
     }
 }
 
-fn record_microphone(config: &SttConfig, stop: &AtomicBool) {
+fn record_microphone(config: &SttConfig, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) {
     while !stop.load(Ordering::Acquire) {
         let error = match Capture::start(config, stop) {
             Err(error) => format!("{error:#}"),
@@ -152,7 +183,7 @@ fn record_microphone(config: &SttConfig, stop: &AtomicBool) {
                 match input.recv_timeout(TICK) {
                     Ok(Ok(chunk)) => {
                         let samples: Vec<_> = chunk.samples.into_iter().map(wav::to_i16).collect();
-                        screen::buffer().push_microphone(&samples);
+                        emit(Event::Audio(samples));
                     }
                     Ok(Err(error)) => break error,
                     Err(RecvTimeoutError::Timeout) => continue,
@@ -162,16 +193,24 @@ fn record_microphone(config: &SttConfig, stop: &AtomicBool) {
                 }
             },
         };
-        screen::buffer().set_microphone_error(error);
+        emit(Event::Error(error));
         wait_after_audio_error(stop);
     }
 }
 
 fn wait_after_audio_error(stop: &AtomicBool) {
     // A missing tool or permission will not fix itself within seconds.
-    let until = Instant::now() + RETRY_AFTER * 6;
-    while !stop.load(Ordering::Acquire) && Instant::now() < until {
-        std::thread::sleep(TICK);
+    wait_until(stop, Instant::now() + RETRY_AFTER * 6);
+}
+
+// Both standalone recorders and shared producers are unparked on shutdown.
+fn wait_until(stop: &AtomicBool, until: Instant) {
+    while !stop.load(Ordering::Acquire) {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::park_timeout(remaining);
     }
 }
 
@@ -251,21 +290,29 @@ fn record_frames(stop: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         max_width: Some(MAX_EDGE),
         max_height: Some(MAX_EDGE),
     };
+    let mut previous = None;
     while !stop.load(Ordering::Acquire) {
         let started = Instant::now();
-        let wait = match capture(&session, &caps) {
-            Ok(mut frame) => {
+        let at = SystemTime::now();
+        let wait = match session.replay_pixels(caps.clone()).and_then(|pixels| {
+            if stop.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let focus = focused_context(&session);
+            capture(previous.as_ref(), pixels, focus, at, started).map(Some)
+        }) {
+            Ok(None) => return,
+            Ok(Some(sample)) => {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                frame.focus = focused_context(&session);
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                emit(Event::Frame(frame));
-                buffer.frame_interval()
+                emit(Event::Frame(sample.frame.clone()));
+                let interval = sample.interval(started, buffer.frame_interval());
+                previous = Some(sample);
+                interval
             }
             Err(error) => {
+                previous = None;
                 emit(Event::Error(error.to_string()));
                 if error.code == super::desktop::error::ErrorCode::PermissionDenied {
                     shared::wait_for_restart(stop);
@@ -274,30 +321,52 @@ fn record_frames(stop: &AtomicBool, emit: &mut dyn FnMut(Event)) {
                 RETRY_AFTER
             }
         };
-        let until = started + wait;
-        while !stop.load(Ordering::Acquire) {
-            let now = Instant::now();
-            if now >= until {
-                break;
-            }
-            std::thread::sleep(TICK.min(until - now));
+        wait_until(stop, started + wait);
+    }
+}
+
+/// Keep only the last capped image. Exact equality, not thumbnail similarity,
+/// is required to reuse the JPEG: even a single changed glyph matters here.
+struct ReplaySample {
+    pixels: image::RgbaImage,
+    frame: Frame,
+    last_change: Instant,
+}
+
+impl ReplaySample {
+    fn interval(&self, started: Instant, active: Duration) -> Duration {
+        if started.duration_since(self.last_change) >= Duration::from_secs(3) {
+            active.max(Duration::from_secs(1))
+        } else {
+            active
         }
     }
 }
 
 fn capture(
-    session: &DesktopSession,
-    caps: &CaptureCaps,
-) -> Result<Frame, super::desktop::DesktopError> {
-    let failed = |message| {
-        super::desktop::DesktopError::new(super::desktop::error::ErrorCode::CaptureFailed, message)
+    previous: Option<&ReplaySample>,
+    pixels: image::RgbaImage,
+    focus: FocusContext,
+    at: SystemTime,
+    started: Instant,
+) -> Result<ReplaySample, super::desktop::DesktopError> {
+    let mut last_change = started;
+    let mut frame = if let Some(old) = previous.filter(|old| old.pixels == pixels) {
+        if old.frame.focus == focus {
+            last_change = old.last_change;
+        }
+        let mut frame = old.frame.clone();
+        frame.at = at;
+        frame
+    } else {
+        Frame::encode(at, &pixels).map_err(super::desktop::DesktopError::capture_failed)?
     };
-    let at = SystemTime::now();
-    let shot = session.capture("desktop".into(), Some(caps.clone()))?;
-    let image = image::load_from_memory_with_format(&shot.data, image::ImageFormat::Png)
-        .map_err(|error| failed(format!("could not decode the screen capture: {error}")))?
-        .to_rgba8();
-    Frame::encode(at, &image).map_err(failed)
+    frame.focus = focus;
+    Ok(ReplaySample {
+        pixels,
+        frame,
+        last_change,
+    })
 }
 
 fn focused_context(session: &DesktopSession) -> FocusContext {

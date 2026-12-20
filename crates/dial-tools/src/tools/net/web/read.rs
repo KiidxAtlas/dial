@@ -2,14 +2,21 @@
 //! network gate. Selectors, archive members, and document handlers then work as they do for local
 //! files, and the result is framed as untrusted web content.
 
+mod pages;
 use super::content;
 use super::documents as web_documents;
 use super::fetch::{Client, Response};
+use super::pipeline::{self, Rendered};
 use super::untrusted;
+use crate::config::types::WebConfig;
 use crate::tools::fs::{documents, select};
+use crate::tools::opt_bool;
 use crate::tools::{Workspace, opt_u64, req_str};
+pub(in crate::tools) use pages::Pages;
 use serde_json::Value;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 /// The most a URL read downloads: the same cap as a local document read.
 const MAX_URL_BYTES: usize = documents::MAX_INPUT as usize;
@@ -28,16 +35,19 @@ pub(in crate::tools) fn read(
     ws: &Workspace,
     args: &Value,
     cancel: &AtomicBool,
-) -> Result<String, String> {
-    read_with(&Client::new(), ws, args, cancel)
+    budget: usize,
+) -> Result<(String, Value), String> {
+    window(&Client::new(), ws, args, cancel, budget, None)
 }
 
-fn read_with(
+pub(super) fn window(
     client: &Client,
     ws: &Workspace,
     args: &Value,
     cancel: &AtomicBool,
-) -> Result<String, String> {
+    budget: usize,
+    discovery: Option<&WebConfig>,
+) -> Result<(String, Value), String> {
     let input = req_str(args, "path")?;
     if let Some(reason) = ws.web_network_block() {
         return Err(format!(
@@ -49,7 +59,7 @@ fn read_with(
     if offset == 0 || limit == 0 {
         return Err("offset and limit must be >=1".into());
     }
-    let target = split_url(input)?;
+    let mut target = split_url(input)?;
     if args.get("offset").is_some_and(|v| !v.is_null()) && target.selector.selects_lines() {
         return Err("use offset or a line selector, not both".into());
     }
@@ -59,13 +69,109 @@ fn read_with(
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return Err("read of a URL was cancelled".into());
     }
+    target.selector.raw |= opt_bool(args, "raw")?;
+    let raw = target.selector.raw;
+    let fresh = opt_bool(args, "fresh")?;
+    let discovery = discovery.filter(|_| target.member.is_none());
+    let max_chars = match opt_u64(args, "max_chars")? {
+        Some(0) => return Err("max_chars must be at least 1".into()),
+        Some(n) => n.min(super::MAX_CHARS_LIMIT as u64) as usize,
+        None if discovery.is_some() => super::DEFAULT_MAX_CHARS,
+        None => usize::MAX,
+    };
+    let readers = discovery.map(|cfg| (&cfg.reader_chain, cfg.jina_reader));
+    let key = serde_json::json!([target.url, target.member, raw, readers]).to_string();
+    let start = Instant::now();
+    let (page, cached) = if let Some(hit) = ws.web_pages.lookup(&key, fresh) {
+        (hit, true)
+    } else {
+        let page = if let Some(config) = discovery {
+            pipeline::render(client, config, ws, target.url, raw, super::HTML_ACCEPT)?
+        } else {
+            direct(ws, client, &target, cancel)?
+        };
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("read of a URL was cancelled".into());
+        }
+        let page = Arc::new(page);
+        ws.web_pages.insert(
+            key,
+            page.clone(),
+            client.reuse_for().saturating_sub(start.elapsed()),
+        );
+        (page, false)
+    };
+    let total = page.text.lines().count();
+    let spans = select::plan_spans(
+        &target.selector,
+        offset.min(usize::MAX as u64) as usize,
+        limit.min(select::MAX_READ_LINES as u64) as usize,
+        total,
+    );
+    let mut source = format!("{} (HTTP {}, {})", page.url, page.status, page.media);
+    if page.url != target.url {
+        source.push_str(&format!(", requested URL {}", target.url));
+    }
+    if source.len() > budget / 4 {
+        source.truncate(source.floor_char_boundary(budget / 4));
+        source.push('…');
+    }
+    let room = budget.saturating_sub(untrusted(&source, "").len() + 320);
+    let (shown, last, clipped) = pages::rows(&page.text, spans, room, max_chars);
+    let next = last.filter(|n| *n < total).map(|n| n + 1);
+    let incomplete = page.truncated || page.status == 206;
+    let partial = clipped || next.is_some() || incomplete;
+    let artifact = if (partial || discovery.is_none()) && !client.reuse_for().is_zero() {
+        ws.artifacts()
+            .and_then(|store| store.retain(&page.text).ok())
+    } else {
+        None
+    };
+    let mut text = untrusted(&source, &shown);
+    text.push_str(&format!(
+        "\n[{}; {total} lines",
+        if cached { "cached" } else { "fetched" }
+    ));
+    if let Some(n) = next {
+        text.push_str(&format!("; next offset={n}"));
+    }
+    if clipped {
+        text.push_str("; line clipped: increase budget/max_chars");
+    }
+    if incomplete {
+        text.push_str("; partial download; remaining content not downloaded");
+    }
+    if let Some(uri) = &artifact {
+        text.push_str(&format!("; untrusted text: {uri}"));
+    }
+    text.push(']');
+    if text.len() > budget {
+        return Err("URL read needs a larger output budget".into());
+    }
+    Ok((
+        text,
+        serde_json::json!({
+            "status":if partial { "partial" } else { "complete" },
+            "cached":cached, "http_status":page.status, "total_lines":total,
+            "next_offset":next, "line_clipped":clipped, "download_partial":incomplete,
+            "artifact":artifact, "fetch":discovery.is_some()
+        }),
+    ))
+}
+
+fn direct(
+    ws: &Workspace,
+    client: &Client,
+    target: &Target<'_>,
+    cancel: &AtomicBool,
+) -> Result<Rendered, String> {
     let response =
         client.send_limited_until(target.url, READ_ACCEPT, &[], None, MAX_URL_BYTES, cancel)?;
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return Err("read of a URL was cancelled".into());
     }
     if !(200..300).contains(&response.status) {
-        return Err(format!("HTTP {} from {}", response.status, response.url));
+        return Err(response.status_error());
     }
     if response.truncated {
         return Err(format!(
@@ -74,7 +180,12 @@ fn read_with(
             MAX_URL_BYTES / (1024 * 1024)
         ));
     }
-    let source = response.url.clone();
+    let url = response.url.clone();
+    let status = response.status;
+    let media = response
+        .media_type
+        .clone()
+        .unwrap_or_else(|| "unknown type".into());
     let text = page_text(
         ws,
         client,
@@ -83,15 +194,13 @@ fn read_with(
         target.selector.raw,
         cancel,
     )?;
-    let shown = documents::render(
-        ws,
-        target.url,
-        &text,
-        &target.selector,
-        offset.min(usize::MAX as u64) as usize,
-        limit.min(select::MAX_READ_LINES as u64) as usize,
-    )?;
-    Ok(untrusted(&source, &shown))
+    Ok(Rendered {
+        text,
+        url,
+        status,
+        media,
+        truncated: false,
+    })
 }
 
 /// The text of a downloaded page: an archive listing or member, a converted document, or the
@@ -142,6 +251,14 @@ struct Target<'a> {
 /// Split `input` into the URL and its selector or archive member. Both are recognised only after
 /// the authority, so a port such as `:8080` stays part of the URL.
 fn split_url(input: &str) -> Result<Target<'_>, String> {
+    // Never strip a numeric suffix from a signed query, timestamp or fragment.
+    if input.contains(['?', '#']) {
+        return Ok(Target {
+            url: input,
+            member: None,
+            selector: select::Selector::default(),
+        });
+    }
     let authority = input.find("://").map_or(0, |i| i + 3);
     let path_start = input[authority..]
         .find(['/', '?', '#'])

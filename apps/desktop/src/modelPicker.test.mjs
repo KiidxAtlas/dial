@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import {
   buildPickerGroups,
   chatRoleChoices,
+  defaultModelOptions,
+  textChoices,
   chatRoleLabel,
+  modelDefaultHint,
   modelKey,
   pickerProviders,
   recordRecentModel,
@@ -26,6 +29,45 @@ function row(overrides) {
     ...overrides,
   };
 }
+
+test('architecture blank follows main without also selecting the factory default', () => {
+  const factory = { value: 'mlx-community/qwen', label: 'Qwen' };
+  const blank = { value: '', label: 'Follow main model' };
+  assert.deepEqual(textChoices([factory, blank], 'Default (Qwen)'), { empty: blank.label, options: [factory] });
+  assert.equal(textChoices([factory], 'Default (Qwen)').empty, 'Default (Qwen)');
+});
+
+test('default model choices distinguish identical model ids on different providers', () => {
+  const choices = defaultModelOptions(['chatgpt', 'openai'].map(provider => row({ provider, modelId: 'same', listed: true })));
+  assert.deepEqual(choices.map(c => [c.value, c.provider, c.modelId]), [
+    ['chatgpt/same', 'chatgpt', 'same'], ['openai/same', 'openai', 'same'],
+  ]);
+});
+
+test('default hint requires consecutive provider-specific switches in different sessions and appears once', () => {
+  const suggest = modelDefaultHint();
+  const model = row({ provider: 'openai', modelId: 'same' });
+  assert.equal(suggest('a', model, null), false);
+  assert.equal(suggest('a', model, null), false);
+  assert.equal(suggest('b', { ...model, provider: 'chatgpt' }, null), false);
+  assert.equal(suggest('c', model, null), false);
+  assert.equal(suggest('d', model, 'chatgpt/same'), true);
+  assert.equal(suggest('e', model, null), false);
+  assert.equal(modelDefaultHint()('e', model, null), false);
+});
+
+test('default hint skips existing defaults and routes without usable chat readiness', () => {
+  for (const [model, saved] of [
+    [row(), 'anthropic/claude-sonnet'], [row(), 'claude-sonnet'],
+    [row({ catalogOnly: true }), null],
+    [row({ roleReadiness: { chat: { state: 'needs_setup', reason_code: 'ambiguous_route' } } }), null],
+  ]) {
+    const suggest = modelDefaultHint();
+    assert.equal(suggest('a', row(), null), false);
+    assert.equal(suggest('b', model, saved), false);
+    assert.equal(suggest('c', row(), null), false);
+  }
+});
 
 test("usableModels drops disabled catalog-only providers, stale bundled rows, and account-scoped bundled IDs", () => {
   const models = [

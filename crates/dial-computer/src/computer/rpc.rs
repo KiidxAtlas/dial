@@ -739,6 +739,12 @@ pub fn dispatch(session: &DesktopSession, method: &str, args: Value) -> Computer
             let a: ClipboardWriteArgs = parse(method, args)?;
             clipboard_write(&a.text)
         }
+        "verifiedActivationClick" => {
+            let req = parse(method, args)?;
+            out(crate::computer::verified::verified_activation_click(
+                session, &req,
+            ))
+        }
         "verifiedPress" => {
             let req: crate::computer::verified::VerifiedPressRequest = parse(method, args)?;
             out(session.verified_press(&req))

@@ -447,3 +447,70 @@ fn cancellation_during_cache_creation_is_interrupted_and_ttl_bounded() {
             .is_none()
     );
 }
+
+#[test]
+fn vertex_skips_explicit_caching_and_cache_failures_are_misses() {
+    // Vertex resource paths differ from the Gemini API: no slot, no request.
+    let vertex = "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse";
+    for _ in 0..2 {
+        assert!(
+            prepare_body(&endpoint(vertex), "vertex-scope", &mut body())
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(!SLOTS.lock().iter().any(|slot| slot.scope == "vertex-scope"));
+
+    // A failed countTokens leaves the turn running uncached rather than aborting it.
+    let generation = json!({"error":{"message":"generation reached"}});
+    let (base, worker) = server(vec![
+        (404, generation.clone()),
+        (400, json!({"error":{"message":"countTokens unavailable"}})),
+        (404, generation),
+    ]);
+    let url = format!("{base}/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
+    let chat = llm::Chat {
+        messages: vec![
+            json!({"role":"system","content":"stable policy"}),
+            json!({"role":"user","content":"original task"}),
+            json!({"role":"assistant","content":"prior answer"}),
+            json!({"role":"user","content":"new question"}),
+        ],
+        tools: vec![],
+        temperature: 0.3,
+        max_tokens: 64,
+        seed: None,
+    };
+    let profile = llm::profiles::ModelProfile {
+        provider: "gemini".into(),
+        model: "gemini-2.5-pro".into(),
+        gemini_cache: Some(GeminiCache::default()),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let error = super::super::exchange_at(
+            endpoint(&url),
+            &chat,
+            llm::Limits {
+                timeout_secs: 3,
+                interrupt: Arc::new(AtomicBool::new(false)),
+            },
+            &mut None,
+            Some(&profile),
+            &mut |_| true,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("generation reached"),
+            "cache failure aborted the turn: {error:#}"
+        );
+    }
+    let records = worker.join().unwrap();
+    assert!(records[1].0.contains(":countTokens"), "{}", records[1].0);
+    assert!(records[2].0.contains(":streamGenerateContent"));
+    assert!(records[2].1.get("cachedContent").is_none());
+    assert_eq!(
+        records[2].1["systemInstruction"],
+        records[0].1["systemInstruction"]
+    );
+}

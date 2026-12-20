@@ -1049,6 +1049,7 @@ fn coding_model_catalog_ignores_learning_records_and_never_starts_python() {
             "osaurus",
             "koboldcpp",
             "xinference",
+            "muse-inference",
         ])
     {
         config.providers.entry(id.to_owned()).or_default().enabled = false;

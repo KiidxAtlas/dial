@@ -5,7 +5,7 @@ fn words(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn routes_like_omp_models() {
+fn routes_model_subcommands_and_provider_filters() {
     assert_eq!(route(&[]).unwrap(), ModelsRoute::List(None));
     assert_eq!(route(&words(&["ls"])).unwrap(), ModelsRoute::List(None));
     assert_eq!(

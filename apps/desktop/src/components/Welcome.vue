@@ -88,6 +88,8 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
   height: 100%;
   display: grid;
   place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
   padding: var(--space-xxl);
 }
 .panel {
@@ -95,6 +97,7 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
+  overflow-wrap: anywhere;
 }
 .hero {
   position: relative;

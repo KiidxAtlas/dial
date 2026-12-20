@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { Decision, OpenSnapshot } from "../types";
+import type { Approval, Decision, OpenSnapshot } from "../types";
 import { desktopVoiceSetup, engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
 import VoiceSetupPrompt from './VoiceSetupPrompt.vue';
 import ChatLive from '../features/companion/ChatLive.vue';
@@ -12,22 +12,23 @@ import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaT
 import { sendsNatively } from "../attachmentFormats";
 import { openMenu, ui, type MenuItem } from "../ui";
 import { beginSend, draftFor } from "../drafts";
-import { draftReady, readingFiles } from '../draftInput';
+import { draftReady, readingFiles, readyForFollowUp, sameSessionWorker } from '../draftInput';
 import { startupDestination } from '../startupPrompt';
 import { canCompact, promptHistory } from "../sessionActions";
 import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes";
 import { activeIdentityId } from "../identities";
 import { canUseTaskRecipes, RECORDING_INVESTIGATION, taskRecipes } from "../taskRecipes";
 import { engineCall, engineCommands, loadEngineCommands } from "../engineTools";
+import { connectorBlock, connectorPrompt, mentionable, reviewConnectors, type ConnectorRow } from "../connectors";
 import { hearingExamples } from "../hearing";
 import { lookBack, refreshReplay, replayStatus } from "../replay";
 import { isManualSlash, matchSlash, slashCommands, type SlashCommand } from "../slashCommands";
 import { runTyped, typedCommand } from "../commandRunner";
 import CommandPanel from "./CommandPanel.vue";
-import { editQueued, enqueuePrompt, queueFor, removeQueued, sendQueuedNext, stopTurn } from "../queue";
+import { editQueued, enqueuePrompt, queueFor, removeQueued, resumeQueue, sendQueuedNext, stopTurn } from "../queue";
+import { awaitingTurn } from "../submissions";
 import { addToPrompt, mention } from "../workspace";
 import { isLegacyFunctionKey, normalizeArrowKey, sanitizeEditable } from "../macKeys";
-import { inTerminal } from "../keysGuard";
 import { denyKeyLabel, isDenyKey, mayAnswerFrom } from "../approvalKeys";
 import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
@@ -71,11 +72,21 @@ function setMediaPrepare(on: boolean) {
 watch(() => draft.value.attachments.some((a) => mediaKind(a.name)), (media) => { if (media) void loadMediaTools(); }, { immediate: true });
 const approvalMenu = ref<InstanceType<typeof ApprovalMenu> | null>(null);
 const queue = computed(() => queueFor(props.snap));
+const queueBusy = computed(() => queue.value.loading || queue.value.saving || queue.value.sending || !!queue.value.stopping);
+const queueReady = computed(() => !queueBusy.value && readyForFollowUp(snapshot.value, props.snap));
 const selected = ref(0);
 const caret = ref(-1);
 const paths = ref<string[]>([]);
 const searching = ref(false);
-const mentionOpen = computed(() => searching.value || !!paths.value.length);
+const connectors = ref<string[]>([]);
+const matches = computed(() => {
+  const query = token.value?.toLowerCase() ?? "";
+  return [
+    ...paths.value.map(name => ({ name, connector: false })),
+    ...connectors.value.filter(id => id.toLowerCase().includes(query)).slice(0, 5).map(name => ({ name, connector: true })),
+  ];
+});
+const mentionOpen = computed(() => searching.value || !!matches.value.length);
 function trackCaret() {
   const el = input.value;
   if (el && sanitizeEditable(el)) draft.value.text = el.value;
@@ -86,6 +97,23 @@ const token = computed(() => {
   if (caret.value < 0 || (text[caret.value] && !/\s/.test(text[caret.value]))) return null;
   return /(?:^|\s)@([^\s@`]*)$/.exec(text.slice(0, caret.value))?.[1] ?? null;
 });
+// Fetch once per mention, independently of file search. Append results so a late
+// reply cannot change the keyboard selection of a file.
+watch([() => token.value !== null, draft, () => props.snap.workspace.root, () => props.snap.sessionId,
+  () => props.snap.engineId, () => props.snap.connection.state, () => ui.settingsOpen],
+  ([active, , root, sessionId, engineId, state, settings], _, cleanup) => {
+    connectors.value = [];
+    if (!active || settings || state !== "live") return;
+    let current = true;
+    cleanup(() => { current = false; });
+    const scope = { sessionId, engineId };
+    void engineCall<{ mcp?: ConnectorRow[] }>("list_extensions", {}, root, scope).then(async result => {
+      if (!current) return;
+      const rows = (result.mcp ?? []).filter(mentionable);
+      const review = rows.some(row => row.deny_selector) ? await reviewConnectors(root, scope) : null;
+      if (current) connectors.value = rows.filter(row => !connectorBlock(row, review)).map(row => row.id);
+    }).catch(() => { /* File mentions still work when extensions are unavailable. */ });
+  });
 // Batch the text and caret changes from a single keystroke. While refining a
 // query keep the old menu in place, but never let it complete the new token.
 watch([token, draft, () => props.snap.workspace.root], ([query, target, root], [, oldTarget, oldRoot], cleanup) => {
@@ -109,10 +137,11 @@ watch([token, draft, () => props.snap.workspace.root], ([query, target, root], [
   }, 150);
   cleanup(() => { current = false; clearTimeout(timer); });
 });
-function pickPath(path: string) {
-  if (searching.value || token.value === null || !paths.value.includes(path)) return;
+function pickMention(index: number) {
+  const match = matches.value[index];
+  if (searching.value || token.value === null || !match) return;
   const start = caret.value - token.value.length - 1;
-  const insert = mention(path) + " ";
+  const insert = match.connector ? connectorPrompt(match.name, start > 0) : mention(match.name) + " ";
   draft.value.text = draft.value.text.slice(0, start) + insert + draft.value.text.slice(caret.value);
   caret.value = -1;
   nextTick(() => { input.value?.focus(); input.value?.setSelectionRange(start + insert.length, start + insert.length); });
@@ -287,6 +316,7 @@ const queueKey = computed(() => (props.snap.platform === "macos" ? "⌘ Enter" :
 const showQueueShortcut = computed(() => steering.value && canQueue.value && !queue.value.stopping && !slash.value.length && !mentionOpen.value);
 const turnStatus = computed(() => {
   if (queue.value.stopping) return 'Stopping…';
+  if (!props.snap.turnRunning) return 'Starting…';
   if (approval.value) return 'Waiting for approval';
   if (props.snap.question) return 'Waiting for your answer';
   if (props.snap.waitingForBackground) return 'Waiting for background work';
@@ -497,13 +527,22 @@ onUnmounted(() => {
 });
 
 function onKey(event: KeyboardEvent) {
-  if (event.isComposing) return;
+  // WebKit can end composition before delivering its confirming Enter (IME key code 229).
+  if (event.isComposing || event.keyCode === 229) {
+    event.stopPropagation();
+    return;
+  }
   const key = normalizeArrowKey(event.key);
+  // A held Enter can follow focus back from an answered permission request.
+  if (event.repeat && key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    return;
+  }
   const legacy = isLegacyFunctionKey(event.key);
   if (searching.value && !event.shiftKey && (key === "Tab" || key === "Enter")) {
     event.preventDefault(); return;
   }
-  const count = searching.value ? 0 : paths.value.length || slash.value.length;
+  const count = searching.value ? 0 : matches.value.length || slash.value.length;
   if (key === "Enter" && (event.metaKey || event.ctrlKey) && props.snap.turnRunning) {
     event.preventDefault(); queueDraft(); return;
   }
@@ -512,8 +551,8 @@ function onKey(event: KeyboardEvent) {
     nextTick(() => input.value?.parentElement?.querySelector('.slash-row.active')?.scrollIntoView({ block: 'nearest' }));
     return;
   }
-  if (paths.value.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
-    event.preventDefault(); pickPath(paths.value[selected.value] ?? paths.value[0]); return;
+  if (matches.value.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
+    event.preventDefault(); pickMention(selected.value); return;
   }
   if (mentionOpen.value && key === "Escape") {
     event.stopPropagation(); event.preventDefault(); caret.value = -1; return;
@@ -522,7 +561,7 @@ function onKey(event: KeyboardEvent) {
   if (slash.value.length && key === "Escape") {
     event.stopPropagation(); event.preventDefault(); slashDismissed.value = true; return;
   }
-  if (key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     if (props.snap.turnRunning && !slash.value.length && (draft.value.attachments.length || queuesFirst.value)) queueDraft();
     else send();
@@ -589,7 +628,18 @@ const oneTime = computed(() => {
   const scope = scopes.value;
   return !request || !scope || ONE_TIME_TOOLS.has(request.tool) || (!scope.session && !scope.project);
 });
-const grantScope = computed(() => (scopes.value?.project ?? scopes.value?.session)?.split(" Lifetime:")[0]);
+// The engine appends lifetime copy to each matcher. Never describe one grant with the other’s matcher.
+const sessionMatch = computed(() => scopes.value?.session?.split(" Lifetime:")[0]);
+const projectMatch = computed(() => scopes.value?.project?.split(" Lifetime:")[0]);
+const sharedMatch = computed(() => sessionMatch.value === projectMatch.value ? sessionMatch.value : null);
+const scopeToggle = ref<HTMLButtonElement | null>(null);
+const scopeOptions = ref<HTMLElement | null>(null);
+function closeScope(event: KeyboardEvent) {
+  if (!scopeOpen.value || event.isComposing) return;
+  event.stopPropagation();
+  scopeTarget.value = null;
+  scopeToggle.value?.focus();
+}
 const approvalSummary = computed(() => {
   const request = approval.value;
   if (!request?.preview) return request?.summary;
@@ -603,20 +653,41 @@ const requestedFolder = computed(() => {
   if (!approval.value?.tool.includes("directory")) return null;
   return /^Canonical directory: (.+)$/m.exec(approval.value.summary)?.[1]?.trim() ?? null;
 });
-function decide(decision: Decision) {
-  if (!approval.value) return;
-  const answeredByKey = !!allowButton.value?.closest(".approval")?.contains(document.activeElement);
-  // Never send a reusable answer the engine would read as "no".
-  void engine.approve(props.snap, approval.value.approvalId, oneTime.value && decision !== "deny" ? "allow" : decision);
-  // The card goes away with its buttons; keep the keyboard in the composer.
-  if (answeredByKey && props.snap.approvals.length <= 1) focus();
+// Request ids are local to a worker. Keep successful answers locked until the engine
+// removes them, even if another member of an Allow all batch disappears first.
+function requestKey(request: Approval) {
+  return JSON.stringify([props.snap.workspace.root, props.snap.sessionId, props.snap.engineId, request.approvalId]);
 }
-/** Allow every waiting request once (none "always"): the list above the buttons names each one. */
-function allowAll() {
-  const answeredByKey = !!allowButton.value?.closest(".approval")?.contains(document.activeElement);
+const approvalKey = computed(() => approval.value && requestKey(approval.value));
+const batchKey = computed(() => JSON.stringify(props.snap.approvals.map(requestKey)));
+const answering = ref(new Map<string, symbol>());
+const pendingAnswer = computed(() => !!approvalKey.value && answering.value.has(approvalKey.value));
+const batchPending = computed(() => props.snap.approvals.some(request => answering.value.has(requestKey(request))));
+watch(batchKey, () => {
+  const visible = new Set(props.snap.approvals.map(requestKey));
+  for (const key of answering.value.keys()) if (!visible.has(key)) answering.value.delete(key);
+});
+const card = ref<HTMLElement | null>(null);
+function answer(event: Event, decision: Decision, all = false) {
   const snap = props.snap;
-  for (const each of snap.approvals) void engine.approve(snap, each.approvalId, "allow");
-  if (answeredByKey) focus();
+  const current = snapshot.value;
+  if (!approval.value || !sameSessionWorker(current, snap) || (all ? batchPending.value : pendingAnswer.value)) return;
+  // A detached control must never answer its replacement.
+  if (event.currentTarget instanceof Element && !card.value?.contains(event.currentTarget)) return;
+  if (current.approvals[0]?.approvalId !== approval.value.approvalId || (all &&
+    JSON.stringify(current.approvals.map(requestKey)) !== batchKey.value)) return;
+  const restoreFocus = card.value?.contains(document.activeElement) && (all || snap.approvals.length === 1);
+  scopeTarget.value = null;
+  const token = Symbol();
+  for (const request of all ? [...snap.approvals] : [approval.value]) {
+    const key = requestKey(request);
+    if (answering.value.has(key)) continue;
+    answering.value.set(key, token);
+    void engine.approve(snap, request.approvalId, decision).then(ok => {
+      if (!ok && answering.value.get(key) === token) answering.value.delete(key);
+    });
+  }
+  if (restoreFocus) input.value?.focus({ preventScroll: true });
 }
 /** Plain words for what a request lets Dial do; tools not listed keep their own name. */
 const TOOL_ACTIONS: Record<string, string> = {
@@ -626,22 +697,18 @@ const TOOL_ACTIONS: Record<string, string> = {
   web: "use the web", fetch: "fetch a web page", web_search: "search the web", batch: "run several tools at once",
 };
 const approvalAction = computed(() => (approval.value ? TOOL_ACTIONS[approval.value.tool.toLowerCase()] ?? null : null));
-const scopeTarget = ref<{ id: string; root: string; session: string | null } | null>(null);
-const scopeOpen = computed(() => scopeTarget.value !== null &&
-  scopeTarget.value.id === approval.value?.approvalId &&
-  scopeTarget.value.root === props.snap.workspace.root && scopeTarget.value.session === props.snap.sessionId && !oneTime.value);
-watch([approval, () => props.snap.workspace.root, () => props.snap.sessionId], ([current], [previous]) => {
-  if (current?.approvalId !== previous?.approvalId || !scopeOpen.value) scopeTarget.value = null;
-}, { flush: "sync" });
-function toggleScope() {
-  const request = approval.value;
-  if (!request || oneTime.value) return;
-  scopeTarget.value = scopeOpen.value ? null : { id: request.approvalId, root: props.snap.workspace.root, session: props.snap.sessionId };
+const scopeTarget = ref<string | null>(null);
+const scopeOpen = computed(() => !!scopeTarget.value && scopeTarget.value === approvalKey.value && !oneTime.value);
+watch([approvalKey, oneTime], () => { scopeTarget.value = null; });
+function toggleScope(event: Event) {
+  if (pendingAnswer.value || oneTime.value || !card.value?.contains(event.currentTarget as Node)) return;
+  scopeTarget.value = scopeOpen.value ? null : approvalKey.value;
+  // Expand above the trigger so a second click cannot grant a persistent permission.
+  if (scopeOpen.value) void nextTick(() => scopeOptions.value?.focus());
 }
-function remember(decision: "project" | "always") {
+function remember(event: Event, decision: "project" | "always") {
   if (!scopeOpen.value || !(decision === "project" ? scopes.value?.project : scopes.value?.session)) return;
-  scopeTarget.value = null;
-  decide(decision);
+  answer(event, decision);
 }
 /** Only offer destinations other than the primary send button. Files can't go in a note. */
 const sendAlternatives = computed(() => {
@@ -656,15 +723,27 @@ function noteMenu(event: MouseEvent) {
 }
 const mac = computed(() => props.snap.platform === "macos");
 const denyKey = computed(() => denyKeyLabel(mac.value));
-/** ⌘⌫ / Ctrl+Backspace denies the request on screen, unless text is being edited or a terminal has the keys. */
-function onApprovalKey(event: KeyboardEvent) {
-  if (!approval.value || event.defaultPrevented || !isDenyKey(event, mac.value)) return;
+/** Only an idle composer, the request itself or an unfocused page yields its keys. */
+function approvalOwnsKeys() {
+  if (ui.settingsOpen || ui.paletteOpen || ui.shortcutsOpen || ui.modelPickerOpen || ui.menu ||
+    document.querySelector('[aria-modal="true"], dialog[open]')) return false;
   const active = document.activeElement;
-  if (inTerminal(active) || !mayAnswerFrom(active instanceof HTMLElement ? active as HTMLElement & { value?: string } : null)) return;
-  if (ui.settingsOpen || ui.paletteOpen || ui.menu) return;
+  return active === document.body || card.value?.contains(active) ||
+    (active === input.value && mayAnswerFrom(input.value) && !hasContent.value);
+}
+function onApprovalKey(event: KeyboardEvent) {
+  if (!approval.value || event.defaultPrevented) return;
+  // Consume native button activation on held or composing keys.
+  if ((event.repeat || event.isComposing) && (event.key === "Enter" || event.key === " ") &&
+    event.target instanceof Node && card.value?.contains(event.target)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  if (!isDenyKey(event, mac.value) || !approvalOwnsKeys()) return;
   event.preventDefault();
   event.stopPropagation();
-  decide("deny");
+  if (!event.repeat) answer(event, "deny");
 }
 // Capture, so the sidebar's ⌫ (delete the picked sessions) never sees it.
 onMounted(() => window.addEventListener("keydown", onApprovalKey, true));
@@ -681,19 +760,6 @@ const sendingTo = computed(() => {
 function firstLine(text: string) {
   return text.split("\n").find((line) => line.trim())?.trim() ?? "";
 }
-/**
- * A new request takes keyboard focus to its Allow button, so it can be answered without the mouse;
- * not from a terminal, or from a field with text being typed (Enter there must not approve).
- */
-const allowButton = ref<HTMLButtonElement | null>(null);
-watch(() => approval.value?.approvalId, (id, was) => {
-  if (!id || id === was) return;
-  const active = document.activeElement;
-  if (inTerminal(active)) return;
-  if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && active.value.trim()) return;
-  if (active instanceof HTMLElement && active.isContentEditable) return;
-  void nextTick(() => allowButton.value?.focus({ preventScroll: true }));
-});
 watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; });
 watch(() => ui.focusComposer, focus);
 onMounted(focus);
@@ -702,8 +768,9 @@ onMounted(focus);
 <template>
   <footer class="dock">
     <div class="column">
-      <Transition name="pop">
-        <section v-if="approval" :key="approval.approvalId" class="card approval" aria-label="Permission request">
+      <!-- Replace permission controls immediately: leaving cards must never answer a new request. -->
+      <section v-if="approval" :key="approvalKey" ref="card" class="card approval" @keydown.esc="closeScope" aria-label="Permission request" :aria-busy="pendingAnswer">
+        <div class="request-details">
           <div class="card-head" role="alert" aria-live="assertive">
             <span class="card-icon"><Icon name="shield" :size="14" /></span>
             <span v-if="requestedFolder">{{ approval.tool === 'request_sensitive_directory' ? 'Allow protected-file access in' : 'Give Dial access to' }} <strong class="mono">{{ requestedFolder }}</strong>?</span>
@@ -711,10 +778,9 @@ onMounted(focus);
             <span v-else>Allow <strong>{{ approval.tool }}</strong>?</span>
           </div>
           <pre v-if="approvalSummary" class="summary">{{ approvalSummary }}</pre>
-          <p v-if="!oneTime && grantScope" class="once-note">Remembering applies to: {{ grantScope }}</p>
-          <p v-else-if="approval.preview?.unavailableReason" class="once-note">{{ approval.preview.unavailableReason }}</p>
-          <!-- The rest of the queue stays in view: "Allow all" answers these too, so none is hidden. -->
-          <div v-if="snap.approvals.length > 1" class="waiting">
+          <p v-if="approval.preview?.unavailableReason" class="once-note">{{ approval.preview.unavailableReason }}</p>
+          <!-- Only offer batch approval alongside the queue it applies to. -->
+          <div v-if="!scopeOpen && snap.approvals.length > 1" class="waiting">
             <p class="waiting-head">{{ snap.approvals.length - 1 }} more waiting</p>
             <ol :aria-label="`${snap.approvals.length - 1} more waiting`">
               <li v-for="other in snap.approvals.slice(1)" :key="other.approvalId" :title="other.summary">
@@ -722,33 +788,41 @@ onMounted(focus);
               </li>
             </ol>
           </div>
-          <div class="actions">
-            <button ref="allowButton" class="btn btn-primary" title="Allow this request (Enter while the button has focus)" @click="decide('allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
-            <button v-if="snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" @click="allowAll">
+        </div>
+        <div v-if="scopeOpen" ref="scopeOptions" tabindex="-1" class="actions scope-options" role="group" aria-label="Always allow">
+          <p v-if="sharedMatch" class="once-note">Allow without asking: {{ sharedMatch }}</p>
+          <button v-if="scopes?.session" class="btn btn-secondary" @click="remember($event, 'always')">
+            For this session <small>Not saved</small>
+            <span v-if="!sharedMatch">{{ sessionMatch }}</span>
+          </button>
+          <button v-if="scopes?.project" class="btn btn-secondary" @click="remember($event, 'project')">
+            For this project <small>Saved until revoked</small>
+            <span v-if="!sharedMatch">{{ projectMatch }}</span>
+          </button>
+        </div>
+        <div class="actions">
+          <button :disabled="pendingAnswer" class="btn btn-primary" title="Allow this request (Enter while the button has focus)" @click="answer($event, 'allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
+          <button class="btn btn-danger deny" :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" :disabled="pendingAnswer" @click="answer($event, 'deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
+          <div class="alternatives">
+            <button v-if="!scopeOpen && snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" :key="batchKey" :disabled="batchPending" @click="answer($event, 'allow', true)">
               Allow all {{ snap.approvals.length }} once
             </button>
             <button
-              v-if="!oneTime"
+              v-if="!oneTime" ref="scopeToggle"
               class="btn btn-secondary"
               title="Choose how long to remember permission for matching requests"
-              :aria-expanded="scopeOpen"
+              :aria-expanded="scopeOpen" :disabled="pendingAnswer"
               @click="toggleScope"
             >
-              Always allow…
+              {{ scopeOpen ? "Fewer options" : "Always allow…" }}
             </button>
             <span v-else-if="!approval.preview?.unavailableReason" class="once-note">Applies to this request only</span>
-            <button class="btn btn-danger deny" :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" @click="decide('deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
           </div>
-          <div v-if="scopeOpen" class="actions scope-options" aria-label="Always allow">
-            <button v-if="scopes?.session" class="btn btn-secondary" @click="remember('always')">For this session <small>Not saved</small></button>
-            <button v-if="scopes?.project" class="btn btn-secondary" @click="remember('project')">For this project <small>Saved until revoked</small></button>
-          </div>
-        </section>
-      </Transition>
+        </div>
+      </section>
 
-      <Transition name="pop">
-        <QuestionCard v-if="snap.question" :key="`${questionOwner(snap)}:${snap.question.id}`" :snap="snap" :question="snap.question" />
-      </Transition>
+      <!-- A leaving question must not push Stop offscreen when another decision arrives. -->
+      <QuestionCard v-if="snap.question" :key="`${questionOwner(snap)}:${snap.question.id}`" :snap="snap" :question="snap.question" />
       <section v-if="queue.items.length" class="queue card" aria-label="Follow-up queue">
         <strong>{{ queue.paused ? 'Queue paused' : 'Queued follow-ups' }}</strong>
         <p v-if="queue.recovered" class="faint queue-recovery">Restored after restart. Check the transcript before sending a follow-up that may already have been sent.</p>
@@ -758,8 +832,12 @@ onMounted(focus);
           <button class="icon-btn" title="Edit queued prompt" aria-label="Edit queued prompt" :disabled="queue.saving || queue.sending || !ready" @click="editQueued(snap, item.id)"><Icon name="pencil" :size="14" /></button>
           <button class="icon-btn" title="Remove queued prompt" aria-label="Remove queued prompt" :disabled="queue.saving || queue.sending" @click="removeQueued(snap, item.id)"><Icon name="cross" :size="14" /></button>
         </div>
-        <button v-if="!snap.turnRunning" class="btn btn-secondary" :disabled="queue.loading || queue.saving || queue.sending || !snap.canSend" @click="sendQueuedNext(snap)">Send next</button>
-        <button v-else-if="queue.paused" class="btn btn-secondary" :disabled="queue.loading || queue.saving || queue.sending || snap.connection.state !== 'live'" @click="queue.paused = false; queue.recovered = false">Resume after this turn</button>
+        <div class="actions" v-if="!snap.turnRunning || queue.paused">
+          <button v-if="!snap.turnRunning" class="btn btn-secondary" :disabled="!queueReady" @click="sendQueuedNext(snap)">Send next</button>
+          <button v-if="queue.paused && (snap.turnRunning || queue.items.length > 1)" class="btn btn-secondary"
+            :disabled="snap.turnRunning ? queueBusy || snap.connection.state !== 'live' : !queueReady"
+            @click="resumeQueue(snap)">{{ snap.turnRunning ? 'Resume after this turn' : 'Resume queue' }}</button>
+        </div>
       </section>
       <Transition name="pop">
         <VoicePanel v-if="voiceActive || snap.voice.companionWake || snap.voice.wakeEnabled"
@@ -790,11 +868,11 @@ onMounted(focus);
             <div class="slash-foot"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> complete <kbd>Enter</kbd> run</div>
           </div>
         </Transition>
-        <div v-if="mentionOpen" class="slash" :aria-busy="searching" aria-label="Matching files" @mousedown.prevent @click.stop>
-          <div class="slash-head">{{ searching ? 'Searching files…' : 'Files' }}</div>
-          <button v-for="(path, i) in paths" :key="path" class="slash-row file-row" :disabled="searching" :class="{active: !searching && i === selected}" @click="pickPath(path)" @mouseenter="selected = i">
-            <Icon name="file" :size="13" />
-            <span class="mono truncate">{{ path }}</span>
+        <div v-if="mentionOpen" class="slash" :aria-busy="searching" aria-label="Matching files and connectors" @mousedown.prevent @click.stop>
+          <div class="slash-head">{{ searching ? 'Searching files…' : 'Files and connectors' }}</div>
+          <button v-for="(match, i) in matches" :key="`${match.connector}:${match.name}`" class="slash-row file-row" :disabled="searching" :class="{active: !searching && i === selected}" @click="pickMention(i)" @mouseenter="selected = i">
+            <Icon :name="match.connector ? 'chip' : 'file'" :size="13" />
+            <span class="mono truncate">{{ match.name }}</span><span v-if="match.connector">Connector</span>
           </button>
           <div class="slash-foot"><template v-if="!searching"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> insert </template> <kbd>Esc</kbd> dismiss</div>
         </div>
@@ -929,7 +1007,7 @@ onMounted(focus);
               <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
             </button>
             <div class="send-group">
-              <span v-if="snap.turnRunning" class="turn-state">
+              <span v-if="snap.turnRunning || awaitingTurn(snap)" class="turn-state">
                 <span role="status">{{ turnStatus }}</span>
                 <button class="stop" :title="`${turnStatus} · Stop the running turn (Esc)`" aria-label="Stop the running turn" aria-keyshortcuts="Escape" :disabled="!!queue.stopping" @click="stopTurn(snap)">
                   <Icon name="stop" :size="12" /> {{ queue.stopping ? 'Stopping…' : 'Stop' }}
@@ -992,6 +1070,28 @@ onMounted(focus);
   flex-direction: column;
   gap: var(--space-sm);
 }
+/* Simultaneous decisions share the remaining height. Shrink their scrollable
+   contents, never the prompt or the Stop button below them. */
+.column:has(> .card.question) {
+  max-height: calc(100dvh - var(--topbar) - var(--space-lg));
+}
+.column > .card.question { min-height: 0; }
+.column:has(> .card.question) > .approval { min-height: 140px; overflow: auto; }
+/* Reserve the first queued summary or scope preview above the decision buttons. */
+.column:has(> .card.question) > .approval:has(.waiting) { min-height: 196px; }
+.column:has(> .card.question) > .approval:has(.scope-options) { min-height: 216px; }
+.column:has(> .card.question) > .approval .summary {
+  margin-top: var(--space-xs);
+  padding-block: var(--space-xs);
+}
+.column:has(> .card.question) > .approval .waiting {
+  display: flex;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+}
+.column:has(> .card.question) > .approval .waiting-head { flex: none; line-height: inherit; }
+.column:has(> .card.question) > .approval .waiting ol { min-width: 0; }
+.column:has(> .card.question) > .composer { flex: none; }
 .card {
   padding: var(--space-md) var(--space-md-lg);
   border-radius: var(--radius-md);
@@ -1001,6 +1101,11 @@ onMounted(focus);
   border: var(--edge) solid var(--ink);
 }
 .card.approval {
+  container: approval / inline-size;
+  display: flex;
+  flex-direction: column;
+  max-height: min(56vh, max(250px, 100vh - 270px));
+  overflow-wrap: anywhere;
   border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 10%, transparent), 0 8px 28px rgb(0 0 0 / 22%);
 }
@@ -1031,7 +1136,9 @@ onMounted(focus);
   border-color: var(--focus-border);
   border-top-color: var(--border);
 }
+.request-details { overflow: auto; min-height: 64px; }
 .card-icon {
+  flex: none;
   display: grid;
   place-items: center;
   width: 24px;
@@ -1051,7 +1158,7 @@ onMounted(focus);
   font-weight: 600;
   color: var(--text);
 }
-.once-note { align-self: center; font-size: var(--text-sm); color: var(--text-faint); }
+.once-note { margin: var(--space-xs) 0 0; align-self: center; font-size: var(--text-sm); color: var(--text-muted); }
 .actions .key {
   margin-left: var(--space-xs-sm);
   padding: 0 var(--space-xs);
@@ -1102,11 +1209,30 @@ onMounted(focus);
   margin-top: var(--space-sm-md);
   flex-wrap: wrap;
 }
-.scope-options .btn { flex-wrap: wrap; text-align: left; }
-.scope-options small { color: var(--text-faint); }
-/* Right-aligned on whichever line it lands, so a wrapped Deny doesn't sit under Allow. */
-.actions .deny {
-  margin-left: auto;
+.alternatives { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; gap: var(--space-xs-sm); }
+.scope-options {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-xs-sm);
+  overflow: auto;
+  min-height: 70px;
+  max-height: max(100px, 23vh);
+}
+.scope-options .btn {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  min-height: var(--control-height);
+  padding-block: var(--space-xs);
+  max-width: 100%;
+}
+.scope-options .once-note, .scope-options .btn span { flex-basis: 100%; margin: 0; }
+.scope-options small, .scope-options .btn span { color: var(--text-muted); font-size: var(--text-sm); }
+@container approval (max-width: 500px) {
+  .actions .key { display: none; }
+  .actions .btn { padding-inline: var(--space-sm); }
+  .actions { margin-top: var(--space-xs-sm); }
 }
 .composer {
   position: relative;
@@ -1423,6 +1549,9 @@ textarea {
   caret-color: var(--accent);
   font: 14.5px/1.55 var(--font-ui);
 }
+/* While a decision is open, even a long note must leave room for the conversation and Stop. */
+.card:is(.question, .approval) ~ .composer textarea[data-prompt] { max-height: 3lh; }
+.card:is(.question, .approval) ~ .queue { max-height: max(80px, 14vh); }
 textarea::placeholder {
   color: var(--text-faint);
 }
@@ -1461,6 +1590,8 @@ textarea::placeholder {
   .action-group > .privacy, .setup-group > .id-picker { position: static; }
   .action-group :deep(.privacy-panel) { left: 0; right: auto; max-width: 100%; }
   .setup-group :deep(.id-picker .popover) { right: 0; left: auto; max-width: 100%; }
+  .card:is(.question, .approval) ~ .composer .setup-group { flex-basis: 236px; }
+  .card:is(.question, .approval) ~ .composer .action-group { flex-basis: auto; }
 }
 .send {
   display: grid;

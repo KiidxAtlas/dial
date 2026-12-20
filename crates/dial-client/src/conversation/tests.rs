@@ -598,16 +598,28 @@ fn tool_result_keeps_effects_and_structured_data() {
 #[test]
 fn replay_keeps_tool_paths_and_effects_from_execution_metadata() {
     let mut view = Conversation::new();
+    let counts = json!([{"path":"/w/a.rs","added":4,"removed":2}]);
     view.load_history(None, &[
-        json!({"role":"assistant","tool_calls":[{"id":"c1","function":{"name":"edit","arguments":"{}"}}]}),
-        json!({"role":"tool","tool_call_id":"c1","content":"edited","dial_execution":{"effects":"known","changed_paths":["/w/a.rs"]}}),
+        json!({"role":"assistant","tool_calls":[
+            {"id":"c1","function":{"name":"edit","arguments":"{}"}},
+            {"id":"c2","function":{"name":"write","arguments":"{}"}}
+        ]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"edited",
+            "dial_execution":{"effects":"known","changed_paths":["/w/a.rs"]},
+            "dial_line_counts":counts,"dial_evidence":{"outcome":{"ran":true}}}),
+        json!({"role":"tool","tool_call_id":"c2","content":"written","dial_line_counts":counts}),
     ]);
-    let Entry::Tool(tool) = &view.entries()[0] else {
-        panic!("tool row expected")
+    let [Entry::Tool(tool), Entry::Tool(write)] = view.entries() else {
+        panic!("two tool rows expected")
     };
     let result = tool.result.as_ref().expect("settled");
     assert_eq!(result.changed_paths, ["/w/a.rs"]);
     assert_eq!(result.effects.as_deref(), Some("known"));
+    assert_eq!(result.data, Some(json!({"ran":true,"line_counts":counts})));
+    assert_eq!(
+        write.result.as_ref().expect("settled").data,
+        Some(json!({"line_counts":counts}))
+    );
 }
 
 #[test]
@@ -1167,6 +1179,55 @@ fn tracked_goal_and_remote_completion_settle_only_their_own_turns() {
     assert!(matches!(view.entries().last(), Some(Entry::Assistant(a)) if a.text == "remote"));
     view.apply(&event(json!({"event":"collaboration_turn","outcome":"failed","error":{"message":"remote failed"}})));
     assert!(matches!(view.entries().last(), Some(Entry::Error(e)) if e == "remote failed"));
+}
+
+#[test]
+fn edit_previews_replace_only_live_argument_drafts() {
+    let mut view = Conversation::new();
+    view.push_turn("edit", 0, RequestId(1));
+    let preview = |id: &str, text: &str| {
+        event(json!({"event":"edit_preview","id":id,"text":text,"request_id":1}))
+    };
+    let drafts = |view: &Conversation| {
+        view.entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool(tool) => tool.edit_preview.clone(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(!view.apply(&preview("unknown", "orphan")));
+    for id in ["a", "b"] {
+        view.apply(&event(
+            json!({"event":"tool_arguments","id":id,"name":"edit","delta":"{"}),
+        ));
+        assert!(view.apply(&preview(id, id)));
+    }
+    assert!(!view.apply(&event(
+        json!({"event":"edit_preview","id":"a","text":"wrong turn","request_id":2})
+    )));
+    assert_eq!(drafts(&view), ["a", "b"]);
+    view.apply(&preview("a", "new"));
+    assert_eq!(drafts(&view), ["new", "b"]);
+    view.apply(&preview("a", ""));
+    assert_eq!(drafts(&view), ["b"]);
+    view.apply(&preview("a", "again"));
+    view.apply(&event(
+        json!({"event":"tool_call","call_id":"b","name":"edit"}),
+    ));
+    assert!(!view.apply(&preview("b", "late")));
+    assert_eq!(drafts(&view), ["again"]);
+    for boundary in [
+        event(json!({"event":"inference_done"})),
+        event(json!({"event":"notice","kind":"retry"})),
+        response("send", json!({"interrupted":true})),
+    ] {
+        let mut ended = view.clone();
+        ended.apply(&boundary);
+        assert!(drafts(&ended).is_empty(), "{boundary:?}");
+        assert!(!ended.apply(&preview("a", "late")), "{boundary:?}");
+    }
 }
 
 #[test]

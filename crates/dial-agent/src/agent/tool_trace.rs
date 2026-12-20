@@ -127,6 +127,8 @@ pub struct ToolTraceCounts {
     pub successful_requests: u64,
     /// Requests whose offered wire schema set named each tool; one count per request per tool.
     pub offered: BTreeMap<String, u64>,
+    /// Projected function objects only, excluding native routing metadata and array framing.
+    pub function_bytes: BTreeMap<String, u64>,
     /// Requests whose native offered schema set named each internal tool, aligned with `invoked`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub offered_native: BTreeMap<String, u64>,
@@ -171,10 +173,15 @@ impl ToolTraceCounts {
 
     pub fn record_offered(&mut self, schemas: &[Value]) {
         self.successful_requests += 1;
-        let names: BTreeSet<&str> = schemas
-            .iter()
-            .filter_map(|schema| schema["function"]["name"].as_str())
-            .collect();
+        let mut names = BTreeSet::new();
+        for schema in schemas {
+            let function = &schema["function"];
+            if let Some(name) = function["name"].as_str() {
+                names.insert(name);
+                *self.function_bytes.entry(name.to_owned()).or_default() +=
+                    crate::llm::wire::json_bytes(function) as u64;
+            }
+        }
         for name in names {
             *self.offered.entry(name.to_owned()).or_default() += 1;
         }

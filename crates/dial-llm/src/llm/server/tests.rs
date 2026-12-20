@@ -443,6 +443,30 @@ fn unknown_architecture_reports_the_selected_runtime_and_recovery_options() {
 }
 
 #[test]
+fn unknown_projector_type_explains_vision_projector_incompatibility() {
+    let error = anyhow!("model server exited during startup");
+    let stderr = "mtmd_init_from_file: error: load_hparams: unknown projector type: muse-glimmer-1.5\nfailed to load multimodal model";
+    let program = std::ffi::OsStr::new("/Users/test/.dial/tools/atomic-engine/atomic-llama-server");
+    assert!(unknown_projector_type(stderr));
+    assert!(!unknown_projector_type(
+        "unknown model architecture: 'flint'"
+    ));
+    let diagnostic = startup_diagnostic(&error, stderr, program);
+    for detail in [
+        "unknown projector type: muse-glimmer-1.5",
+        "atomic-llama-server",
+        "mmproj",
+        "text-only",
+    ] {
+        assert!(
+            diagnostic.contains(detail),
+            "missing {detail:?}: {diagnostic}"
+        );
+    }
+    assert!(!diagnostic.contains("DIAL_LLAMA_SERVER"), "{diagnostic}");
+}
+
+#[test]
 fn unrelated_startup_failures_preserve_details_without_architecture_advice() {
     let program = std::ffi::OsStr::new("/custom/python");
     for stderr in ["fatal: cannot load model", "out of memory", ""] {

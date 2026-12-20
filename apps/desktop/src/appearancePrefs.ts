@@ -6,6 +6,7 @@ export { PALETTES, type PaletteInfo };
 export const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5];
 export const TRANSCRIPT_SIZE = { min: 12, max: 24, default: 15 } as const;
 export type Theme = "system" | "light" | "dark";
+export type PerformanceProfile = "economy" | "balanced" | "performance";
 
 export interface AppearancePrefs {
   theme: Theme;
@@ -19,18 +20,26 @@ export interface AppearancePrefs {
   cards: boolean;
   /** Draw `mermaid` blocks as diagrams and charts; off shows their source. */
   diagrams: boolean;
+  /** Reduce decorative work without changing inference or interrupting running demos. */
+  economy: boolean;
+  /** Resource and UI responsiveness profile; `economy` keeps `economy: true` in sync. */
+  performanceProfile: PerformanceProfile;
   companionCafe: 'off' | 'still' | 'animated';
 }
 
 const DEFAULTS: AppearancePrefs = {
   theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: TRANSCRIPT_SIZE.default,
-  cards: true, diagrams: true, companionCafe: 'off',
+  cards: true, diagrams: true, companionCafe: 'off', economy: false, performanceProfile: 'balanced',
 };
 
 function parseAppearance(raw: string | null): AppearancePrefs {
   try {
     const value = raw ? JSON.parse(raw) : null;
     const theme = value?.theme;
+    const profile: PerformanceProfile =
+      value?.performanceProfile === 'economy' || value?.performanceProfile === 'balanced' || value?.performanceProfile === 'performance'
+        ? value.performanceProfile
+        : value?.economy === true ? 'economy' : DEFAULTS.performanceProfile;
     return {
       theme: theme === 'light' || theme === 'dark' ? theme : DEFAULTS.theme,
       palette: PALETTES.some(p => p.id === value?.palette) ? value.palette : DEFAULTS.palette,
@@ -39,6 +48,8 @@ function parseAppearance(raw: string | null): AppearancePrefs {
         ? value.transcriptSize : DEFAULTS.transcriptSize,
       cards: typeof value?.cards === 'boolean' ? value.cards : DEFAULTS.cards,
       diagrams: typeof value?.diagrams === 'boolean' ? value.diagrams : DEFAULTS.diagrams,
+      economy: profile === 'economy',
+      performanceProfile: profile,
       companionCafe: value?.companionCafe === 'animated' || value?.companionCafe === 'still' ? value.companionCafe : 'off',
     };
   } catch {

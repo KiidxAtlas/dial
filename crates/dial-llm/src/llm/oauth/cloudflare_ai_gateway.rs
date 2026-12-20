@@ -1,6 +1,7 @@
 //! Cloudflare AI Gateway sign-in. Not a browser OAuth grant: the user pastes an AI Gateway token
-//! plus the account and gateway identifiers. The token is sent as the Anthropic key on the gateway's
-//! `/anthropic` route, so no extra headers are required.
+//! plus the account and gateway identifiers. Requests go to the gateway's `/anthropic/v1/messages`
+//! route with the token in `cf-aig-authorization` (`llm::anthropic::auth_headers`), as Cloudflare
+//! documents for authenticated gateways with stored keys or unified billing.
 
 use super::super::model_config::ApiProtocol;
 use super::{Access, Credentials, Flow, Login, util};
@@ -10,7 +11,7 @@ use serde_json::Value;
 pub const FLOW: Flow = Flow {
     id: "cloudflare-ai-gateway",
     name: "Cloudflare AI Gateway",
-    base_url: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
+    base_url: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic/v1",
     protocol: ApiProtocol::Anthropic,
     needs_terminal: true,
     subscription: false,
@@ -89,8 +90,9 @@ fn access(c: &Credentials) -> Result<Access> {
         "Cloudflare AI Gateway account or gateway ID is invalid; run /login cloudflare-ai-gateway again"
     );
     let mut access = super::bearer(c)?;
+    // Same route as the catalog row, so sign-in and key requests reach `.../anthropic/v1/messages`.
     access.base_url = Some(format!(
-        "https://gateway.ai.cloudflare.com/v1/{account}/{gateway}/anthropic"
+        "https://gateway.ai.cloudflare.com/v1/{account}/{gateway}/anthropic/v1"
     ));
     Ok(access)
 }

@@ -9,6 +9,7 @@ const props = defineProps<{
   chats: CompanionChats;
   change: (request: CompanionChatChange) => Promise<unknown>;
   compact?: boolean;
+  discardDraft?: boolean;
   opening?: boolean;
   startFresh?: () => void;
   prepareMenu?: () => Promise<boolean>;
@@ -53,7 +54,8 @@ async function confirmDelete(expected: string, chat: CompanionChats['chats'][num
   if (deletePrompt || unavailable.value || expected !== props.chats.selected) return;
   const prompt = deletePrompt = new AbortController();
   try {
-    const confirmed = await ask(`Delete “${chat.title}” and its chat history and memory? This can’t be undone.`, {
+    const draft = props.discardDraft && chat.id === expected ? ' The unsent widget draft will also be lost.' : '';
+    const confirmed = await ask(`Delete “${chat.title}” and its chat history and memory?${draft} This can’t be undone.`, {
       title: 'Delete Companion chat?', kind: 'warning', okLabel: 'Delete',
     }, prompt.signal);
     if (confirmed) await change({ expected, action: 'delete', chatId: chat.id, title: chat.title });

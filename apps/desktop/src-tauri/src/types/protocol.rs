@@ -12,6 +12,11 @@ style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: htt
 media-src data: blob: https:; connect-src https: wss:; worker-src blob:; \
 form-action 'none'; base-uri 'none'; frame-ancestors *";
 
+// A disposable inspection must not run an app's automatic fetches or load remote resources.
+const PREVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; \
+style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
+connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors *";
+
 /// The `window.dial` runtime injected into every app.
 const RUNTIME: &str = include_str!("runtime.js");
 
@@ -44,15 +49,20 @@ pub fn with_runtime(html: &str) -> String {
 
 /// Answer `dialtype://localhost/<id>`: type `id`'s app under [`CUSTOM_CSP`], with the runtime.
 pub fn custom_page(store: &Store, path: &str) -> tauri::http::Response<Vec<u8>> {
-    let id = path
-        .trim_start_matches('/')
-        .split(['/', '?'])
-        .next()
-        .unwrap_or("");
+    // Tauri passes the path without the query. Pin preview pages to the version we read,
+    // so a concurrent edit cannot substitute a custom app for a built-in during checks.
+    let mut parts = path.trim_start_matches('/').split(['/', '?']);
+    let id = parts.next().unwrap_or("");
+    let mode = parts.next();
+    let preview = mode == Some("preview");
+    let version = parts.next();
     let page = store
         .app_html(id)
         .ok()
-        .filter(|html| !html.trim().is_empty());
+        .filter(|html| !html.trim().is_empty())
+        .filter(|html| {
+            !(preview || mode == Some("live")) || version == Some(super::app_version(html).as_str())
+        });
     let (status, body) = match page {
         Some(html) => (200, with_runtime(&html).into_bytes()),
         None => (404, b"This type has no app yet".to_vec()),
@@ -60,7 +70,10 @@ pub fn custom_page(store: &Store, path: &str) -> tauri::http::Response<Vec<u8>> 
     tauri::http::Response::builder()
         .status(status)
         .header("Content-Type", "text/html; charset=utf-8")
-        .header("Content-Security-Policy", CUSTOM_CSP)
+        .header(
+            "Content-Security-Policy",
+            if preview { PREVIEW_CSP } else { CUSTOM_CSP },
+        )
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", "no-store")
         .body(body)

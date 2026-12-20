@@ -39,6 +39,8 @@ pub(crate) fn has_compaction_truncation(messages: &[Value]) -> bool {
 pub(crate) struct TurnFiles {
     paths: Vec<String>,
     incomplete: Option<String>,
+    #[serde(default, rename = "lineCounts", alias = "line_counts")]
+    line_counts: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     changeset: Option<Value>,
 }
@@ -1257,6 +1259,11 @@ impl Model {
             Update::Connected(ready) => {
                 self.connect(&ready);
                 self.session_cache_ready = false;
+                if let Some(snapshot) = ready.raw.get("desktop_continuation") {
+                    self.load_recovery_snapshot(snapshot);
+                    follow.push(Command::Recover);
+                    self.toast = Some("Reconnected to the background chat. Check any unfinished actions before retrying.".into());
+                }
                 self.session_review = None;
                 if self.spoken_replies_supported && self.spoken_replies() {
                     follow.push(Command::LiveMute(false));
@@ -1265,7 +1272,7 @@ impl Model {
                 follow.push(Command::GetSettings);
                 self.discovering = false;
                 self.discovery_retry_at = None;
-                follow.extend(self.discover_if_due(Instant::now(), Duration::ZERO));
+                follow.extend(self.start_discovery(Instant::now(), Command::CachedModels));
             }
             Update::ConnectFailed(error) => self.connection = Some(Connection::Failed(error)),
             Update::SettingsWritten { .. } | Update::PresetSettled(_) => {} // Tab owns mutation lifecycle.
@@ -1392,7 +1399,10 @@ impl Model {
                     Command::LiveStop | Command::LiveStopListening => self.voice.stopped(),
                     _ => {}
                 }
-                if matches!(command, Command::DiscoverModels | Command::RefreshModels) {
+                if matches!(
+                    command,
+                    Command::CachedModels | Command::DiscoverModels | Command::RefreshModels
+                ) {
                     self.discovering = false;
                 }
                 if matches!(command, Command::Recover) {
@@ -1886,6 +1896,7 @@ impl Model {
                     }
                     (
                         Purpose::LiveImages
+                        | Purpose::LiveSendHeld
                         | Purpose::LiveMute
                         | Purpose::LiveMicClose
                         | Purpose::Speak,
@@ -1939,6 +1950,17 @@ impl Model {
                         {
                             self.history_page_live = Some(state["live"].clone());
                         }
+                    }
+                    // Serialize cache and network reads so a late cache reply cannot
+                    // replace fresh rows. A failed cache read still gets a live scan.
+                    (Purpose::CachedModels, result) => {
+                        if let Ok(page) = result
+                            && let Some(rows) = page["models"].as_array()
+                        {
+                            self.models =
+                                Arc::new(rows.iter().filter_map(ModelOption::from_wire).collect());
+                        }
+                        follow.push(Command::DiscoverModels);
                     }
                     (Purpose::Models, Err(error))
                         if error.code.as_deref() == Some("busy")
@@ -2441,6 +2463,10 @@ impl Model {
                         && self.voice.hearing_id().is_some()
                         && self.voice.hearing_id() == event.body["utterance_id"].as_u64() =>
                 {
+                    self.voice.held_token = event.body["held_token"]
+                        .as_str()
+                        .filter(|token| !token.is_empty())
+                        .map(str::to_owned);
                     self.voice.speech_preview = event.body["text"]
                         .as_str()
                         .map(str::trim)
@@ -2723,7 +2749,9 @@ fn describe(command: &Command) -> &'static str {
         Command::Recover => "reload the session",
         Command::MessagesPage { .. } => "load conversation history",
         Command::State => "read the session settings",
-        Command::DiscoverModels | Command::RefreshModels => "refresh models",
+        Command::CachedModels | Command::DiscoverModels | Command::RefreshModels => {
+            "refresh models"
+        }
         Command::ListImageModels => "load image models",
         Command::SetModel { .. } => "switch the model",
         Command::SetThinking { .. } => "set the reasoning level",
@@ -2741,6 +2769,7 @@ fn describe(command: &Command) -> &'static str {
         Command::LiveStart { .. } => "start voice mode",
         Command::LiveListen { .. } => "listen",
         Command::LiveImages(_) => "attach images to voice",
+        Command::LiveSendHeld(_) => "send held speech",
         Command::LiveMute(_) => "mute voice replies",
         Command::LiveMicrophone(_) => "turn the microphone on or off",
         Command::LiveStop | Command::LiveStopListening => "end voice mode",
@@ -2764,7 +2793,9 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::Recover => "Could not reload the session",
         Purpose::MessagesPage => "Could not load conversation history",
         Purpose::State => "Could not read the session settings",
-        Purpose::Models | Purpose::ManualModelRefresh => "Could not load models",
+        Purpose::CachedModels | Purpose::Models | Purpose::ManualModelRefresh => {
+            "Could not load models"
+        }
         Purpose::ImageModels => "Could not load image models",
         Purpose::SetModel => "Could not switch the model",
         Purpose::SetThinking => "Could not set the reasoning level",
@@ -2781,6 +2812,7 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::LiveStart => "Could not start voice mode",
         Purpose::Listen => "Could not listen",
         Purpose::LiveImages => "Could not attach images to voice",
+        Purpose::LiveSendHeld => "Could not send held speech",
         Purpose::LiveMute => "Could not mute voice replies",
         Purpose::LiveMicOpen => "Could not open the microphone",
         Purpose::LiveMicClose => "Could not close the microphone",

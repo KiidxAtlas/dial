@@ -3,6 +3,103 @@ use crate::agent::workflow::{task_ledger::TaskLedger, todo::TodoList};
 use crate::runtime::tool_output::ToolOutput;
 
 #[test]
+fn type_review_defers_delivery_once_even_after_generic_output_examination() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    with_agent("[compaction]\nenabled=false", |agent| {
+        let call = crate::llm::ToolCall {
+            name: "mcp__dial_desktop__types_create".into(),
+            id: "save".into(),
+            arguments: json!({"blueprint":{"name":"Leads"}}),
+            malformed_arguments: false,
+        };
+        agent
+            .step_checks
+            .visual
+            .type_result(&call, "Created", &Value::Null);
+        agent.step_checks.inspection = Some((
+            agent.step_checks.revision(),
+            crate::agent::verify::checks::Inspection::SavedOutput,
+        ));
+        let mut decide = |outcome| {
+            agent.completion_decision(outcome, ReplyChannel::Explicit, &mut crate::agent::NullUi)
+        };
+        assert!(
+            matches!(decide(TurnOutcome::Completed), Decision::Continue(note) if note.contains("types_screenshot"))
+        );
+        assert!(matches!(
+            decide(TurnOutcome::Answered),
+            Decision::Incomplete(_)
+        ));
+        assert!(matches!(
+            decide(TurnOutcome::Blocked),
+            Decision::Accept(TurnOutcome::Blocked)
+        ));
+    });
+}
+
+#[test]
+fn unattended_edits_prompt_once_then_require_current_evidence() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    for checked in [false, true] {
+        with_agent("[compaction]\nenabled=false", |agent| {
+            agent.modes.launch.unattended = true;
+            let decide = |agent: &mut crate::agent::Agent<'_>, outcome| {
+                agent.completion_decision(
+                    outcome,
+                    ReplyChannel::Explicit,
+                    &mut crate::agent::NullUi,
+                )
+            };
+            assert!(matches!(
+                decide(agent, TurnOutcome::Answered),
+                Decision::Accept(_)
+            ));
+            agent.step_checks.mutations = 1;
+            assert!(matches!(
+                decide(agent, TurnOutcome::Blocked),
+                Decision::Accept(_)
+            ));
+            let Decision::Continue(note) = decide(agent, TurnOutcome::Completed) else {
+                panic!("unchecked delivery skipped review");
+            };
+            assert!(note.contains("independently"), "{note}");
+            if checked {
+                agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
+            }
+            let result = decide(agent, TurnOutcome::Completed);
+            if checked {
+                assert!(matches!(result, Decision::Accept(TurnOutcome::Completed)));
+                let evidence = agent.completion_evidence(TurnOutcome::Completed);
+                assert_eq!(evidence["verification_coverage"], "observed_checks_passed");
+                assert_eq!(evidence["checks"]["current_shell_pass"], true);
+                agent.step_checks.mutations += 1;
+                let evidence = agent.completion_evidence(TurnOutcome::Incomplete);
+                assert_eq!(evidence["checks"]["current_shell_pass"], false);
+                assert!(matches!(
+                    decide(agent, TurnOutcome::Answered),
+                    Decision::Incomplete(_)
+                ));
+            } else {
+                assert!(matches!(result, Decision::Incomplete(_)));
+                assert!(matches!(
+                    decide(agent, TurnOutcome::Blocked),
+                    Decision::Accept(_)
+                ));
+                agent.step_checks.inspection = Some((
+                    agent.step_checks.revision(),
+                    crate::agent::verify::checks::Inspection::SavedOutput,
+                ));
+                assert!(matches!(
+                    decide(agent, TurnOutcome::Completed),
+                    Decision::Accept(_)
+                ));
+                assert!(!agent.disclosed_gaps().is_empty());
+            }
+        });
+    }
+}
+
+#[test]
 fn answered_is_a_delivery_outcome_not_a_completion_or_input_claim() {
     let finish =
         Finish::parse(&json!({"outcome":"answered","summary":"Here is the explanation."})).unwrap();
@@ -622,7 +719,7 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
         };
         assert!(reason.contains("[word]"), "{reason}");
         assert!(!reason.contains("Next attempt"));
-        assert!(matches!(decide(agent), Decision::Accept(_)));
+        assert!(matches!(decide(agent), Decision::Incomplete(_)));
     });
     with_agent("[compaction]\nenabled=false", |agent| {
         prepared(agent, shape);
@@ -636,7 +733,12 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
             ),
             _ => panic!("expected one deferral"),
         }
-        // Asked once: the model may already have established it.
+        // Repeating an unsupported claim cannot substitute for inspecting the source.
+        assert!(matches!(decide(agent), Decision::Incomplete(_)));
+        agent
+            .step_checks
+            .visited_paths
+            .insert("logs/day.log".into());
         assert!(matches!(decide(agent), Decision::Accept(_)));
     });
     // A check that reads the input is the evidence the deferral asks for.

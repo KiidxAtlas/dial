@@ -44,7 +44,14 @@ pub(super) fn list(layout: &Layout, config: &Config, status_only: bool) -> Value
         });
     }
     json!({
-        "mcp": snapshot.mcp.iter().map(row).collect::<Vec<_>>(),
+        "mcp": snapshot.mcp.iter().map(|entry| {
+            let mut value = row(entry);
+            if config.mcp.contains_key(&entry.id) {
+                let prefix = crate::tools::integrations::mcp::namespace_prefix(&entry.id);
+                value["deny_selector"] = json!(format!("{prefix}*"));
+            }
+            value
+        }).collect::<Vec<_>>(),
         "discovery_paths": crate::tools::integrations::mcp::foreign::source_labels().collect::<Vec<_>>(),
         "skills": snapshot.skills.iter().map(row).collect::<Vec<_>>(),
     })
@@ -135,6 +142,7 @@ pub(super) fn start(
                     "form": shown.form.as_ref().map(form),
                     "discovered": shown.discovered.as_ref().map(|rows| rows.iter().map(row).collect::<Vec<_>>()),
                     "catalog": shown.catalog.as_ref().map(catalog),
+                    "sign_in": shown.sign_in,
                 })
             });
         jobs.running.store(false, Ordering::SeqCst);

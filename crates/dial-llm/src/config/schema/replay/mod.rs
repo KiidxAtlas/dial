@@ -12,6 +12,15 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
+        "replay.desktop_only",
+        replay.desktop_only,
+        TO,
+        "Screen replay",
+        "Record replay only in Desktop",
+        "Avoid duplicate capture when running Dial Desktop and the terminal together. Standalone terminal and RPC sessions won't record or receive replay. Restart existing terminal sessions to apply.",
+        Kind::Bool,
+    ),
+    field!(
         "replay.seconds",
         replay.seconds,
         TO,
@@ -30,7 +39,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         TO,
         "Screen replay",
         "Frames per second",
-        "How often replay captures the screen, 1..10. Higher rates catch animations and brief pop-ups; unchanged frames cost almost nothing, and history older than a minute is thinned to about one frame a second.",
+        "Maximum captures per second, 1..10. After three seconds without screen or focus changes, replay checks once a second. Brief changes between checks can be missed.",
         Kind::Int {
             min: 1,
             max: 10,

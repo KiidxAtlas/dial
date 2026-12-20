@@ -26,6 +26,43 @@ pub fn types_get(
     store.get(&id)
 }
 
+#[tauri::command]
+pub fn types_preserve(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    save: super::source::Original,
+) -> Result<super::source::OriginalSummary, String> {
+    crate::app::main_only(&webview, "preserve type originals")?;
+    let receipt = store.preserve(&id, save)?;
+    changed(&app, Some(&id));
+    Ok(receipt)
+}
+
+#[tauri::command]
+pub fn types_originals(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    id: String,
+    workspace: String,
+) -> Result<Vec<super::source::OriginalSummary>, String> {
+    crate::app::main_only(&webview, "list type originals")?;
+    store.originals(&id, &workspace)
+}
+
+#[tauri::command]
+pub fn types_original(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    id: String,
+    workspace: String,
+    source_id: String,
+) -> Result<super::source::Original, String> {
+    crate::app::main_only(&webview, "read type originals")?;
+    store.original(&id, &workspace, &source_id)
+}
+
 /// Where new types are kept, and the open project's folder for them.
 #[tauri::command]
 pub fn types_location(

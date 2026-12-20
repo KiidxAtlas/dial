@@ -5,6 +5,123 @@ use crate::agent::run::turn::completion_tests::{completion_requests, connect};
 use crate::agent::run::turn::lifecycle_tests::offers_action;
 
 #[test]
+fn unattended_mode_acknowledgment_is_not_the_requested_result() {
+    use crate::agent::run::turn::completion_tests::response;
+    let ack = "Understood. I'll operate unattended and report results or blockers directly.";
+    let answer = "ready";
+    let request = "Read input.txt and return its value.";
+    for (goal, retry, outcome) in [
+        (request, Some(answer), TurnOutcome::Completed),
+        (
+            request,
+            Some("Understood. I'll work autonomously and report results."),
+            TurnOutcome::Incomplete,
+        ),
+        (
+            "Read input.txt and acknowledge unattended mode.",
+            None,
+            TurnOutcome::Completed,
+        ),
+    ] {
+        let mut scripts = vec![
+            response(
+                "",
+                Some(("read", json!({"action":"file","path":"input.txt"}))),
+            ),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response(ack, None),
+        ];
+        if let Some(next) = retry {
+            scripts.push(response(next, None));
+        }
+        let server = llm::fake::serve(scripts);
+        with_agent("[compaction]\nenabled=false\n", |agent| {
+            std::fs::write(agent.workspace.root().join("input.txt"), "ready\n").unwrap();
+            connect(agent, &server.url);
+            agent.modes.launch.unattended = true;
+            let report = agent.turn(goal, &mut NullUi).unwrap();
+            assert_eq!(report.outcome, outcome, "{}", report.text);
+            if outcome == TurnOutcome::Completed {
+                assert_eq!(report.text, retry.unwrap_or(ack));
+            } else {
+                assert!(report.text.contains(retry.unwrap()));
+            }
+        });
+        assert_eq!(
+            completion_requests(&server).len(),
+            2 + usize::from(retry.is_some())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unattended_acknowledgment_reuses_only_an_unchanged_checked_receipt() {
+    use crate::agent::run::turn::completion_tests::response;
+    let ack =
+        "Understood. I'll deliver results directly without asking for approvals or clarification.";
+    let receipt = "Wrote result.csv.";
+    let check = "test \"$(cat result.csv)\" = \"$(printf 'value\\n5')\"";
+    let retry = "Blocked: please review the saved file.";
+    for (draft, command, reuse) in [
+        (receipt, check, true),
+        ("Wrote result.csv. All 21 tests passed.", check, false),
+        (
+            receipt,
+            "printf 'value\\n6\\n' > result.csv && grep -qx 6 result.csv",
+            false,
+        ),
+        (receipt, "grep -qx 6 result.csv", false),
+    ] {
+        let mut scripts = vec![
+            response(
+                "",
+                Some((
+                    "bash",
+                    json!({"command":"printf 'value\\n5\\n' > result.csv"}),
+                )),
+            ),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response(draft, None),
+            response("", Some(("bash", json!({"command":command,"check":true})))),
+            response(ack, None),
+        ];
+        if !reuse {
+            scripts.push(response(retry, None));
+        }
+        let server = llm::fake::serve(scripts);
+        with_agent(
+            "[compaction]\nenabled=false\n[verification]\nautomatic_checks=false\ncompletion_evidence=true",
+            |agent| {
+                connect(agent, &server.url);
+                agent.modes.launch.unattended = true;
+                agent.set_approval(crate::config::types::Approval::Auto);
+                let report = agent
+                    .turn(
+                        "Write the sum of 2 and 3 into result.csv with header value.",
+                        &mut NullUi,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    report.text,
+                    if reuse { receipt } else { retry },
+                    "{draft}: {command}"
+                );
+                assert_eq!(
+                    report.outcome,
+                    if reuse {
+                        TurnOutcome::Completed
+                    } else {
+                        TurnOutcome::Blocked
+                    }
+                );
+            },
+        );
+        assert_eq!(completion_requests(&server).len(), 4 + usize::from(!reuse));
+    }
+}
+
+#[test]
 fn preparation_failure_clears_the_pending_profile_before_the_backend_is_reused() {
     let server = llm::fake::serve(vec![llm::fake::json(
         200,

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub struct CoordinationConfig {
     pub enabled: bool,
     /// Let open interactive sessions resume the current conversation when fresh peer mail arrives.
+    /// Opt-in: a wake-up spends model requests nobody asked for.
     pub auto_wake: bool,
 }
 
@@ -13,7 +14,7 @@ impl Default for CoordinationConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            auto_wake: true,
+            auto_wake: false,
         }
     }
 }

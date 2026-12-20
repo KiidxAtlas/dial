@@ -24,6 +24,7 @@ pub(in crate::agent) mod tool_compat;
 pub(in crate::agent) mod tool_exposure;
 pub(in crate::agent) mod tool_runner;
 pub(in crate::agent) mod turn;
+pub use turn::{ContinuationPolicy, PauseCause, continuation_policy};
 pub(in crate::agent) mod turn_draft;
 pub(in crate::agent) mod turn_loop;
 pub(in crate::agent) mod turn_recovery;

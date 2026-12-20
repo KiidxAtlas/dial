@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn background_only_distinguishes_accessibility_from_input() {
+    let window = json!({"method":"window","args":["7"]});
+    let element = json!({"method":"ref","args":["e1"]});
+    let press = json!({"method":"press"});
+    for (chain, allowed) in [
+        (json!([window,{"method":"ax"}]), true),
+        (json!([element, press]), true),
+        (json!([window,element,{"method":"setValue"}]), true),
+        (json!([press]), false),
+        (json!([window, press]), false),
+        (json!([{"method":"display"},press]), false),
+        (json!([element,{"method":"focus"}]), false),
+        (
+            json!([element,{"method":"activate","args":[{"fallback":"click"}]}]),
+            false,
+        ),
+        (
+            json!([element,{"method":"perform","args":["raise"]}]),
+            false,
+        ),
+        (json!([window,{"method":"raise"}]), false),
+        (json!([window,{"method":"bringToCurrentSpace"}]), false),
+        (json!([window,{"method":"click","args":[1,2]}]), false),
+        (json!([{"method":"control.acquire"}]), false),
+        (json!([{"method":"apps.open"}]), false),
+        (json!([{"method":"clipboard.read"}]), false),
+        (json!([{"method":"clipboard.write"}]), false),
+    ] {
+        let action = parse_action(&json!({"action":"call","chain":chain})).unwrap();
+        assert_eq!(check_background_action(&action).is_ok(), allowed, "{chain}");
+    }
+    for method in ["act.press", "act.fill"] {
+        let mut options = json!({"elementRef":"e1","value":"text"});
+        let check = |args: &Value| {
+            let action = parse_action(&json!({"action":"call","chain":[
+                window,{"method":method,"args":[args]}
+            ]}))
+            .unwrap();
+            check_background_action(&action).is_ok()
+        };
+        assert!(check(&options));
+        for key in ["takeover", "useKeyboard", "keyChord", "menuPath"] {
+            options[key] = match key {
+                "menuPath" | "keyChord" => json!(["a"]),
+                _ => json!(true),
+            };
+            assert!(!check(&options), "{method} {key}");
+            options.as_object_mut().unwrap().remove(key);
+        }
+    }
+}
+
+#[test]
+fn background_first_allows_fallback_unless_strict_mode_is_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
+    let tool = Computer {
+        session: Arc::new(ComputerSession::new(current_cwd())),
+    };
+    let context = ToolContext {
+        workspace: &workspace,
+        config: &Config::default(),
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    // A closed session distinguishes dispatch from policy refusal without real input.
+    assert!(!tool.call(&context, &json!({"action":"close"})).is_error);
+    let strict = ToolContext {
+        config: &Config {
+            computer_background_only: true,
+            ..Config::default()
+        },
+        ..context
+    };
+    for args in [
+        json!({"action":"run","code":"return 1","read_only":true}),
+        json!({"action":"call","chain":[{"method":"control.acquire","args":[{"reason":"test"}]}]}),
+    ] {
+        let result = tool.call(&context, &args);
+        assert!(result.is_error && result.text.contains("Computer session is closed"));
+        let result = tool.call(&strict, &args);
+        assert!(result.is_error && result.text.contains("Background-only"));
+    }
+}
+
+#[test]
 fn computer_timeout_clamps_to_bounds() {
     assert_eq!(clamp_timeout(None), Duration::from_secs(120));
     assert_eq!(clamp_timeout(Some(0.0)), Duration::from_secs(1));
@@ -326,6 +412,30 @@ fn computer_run_code_that_is_a_function_is_called_with_the_fn_scope() {
 }
 
 #[test]
+#[ignore = "requires a browser with a visible native tab strip and OS accessibility permission"]
+fn browser_tabs_live_read_only() {
+    let app = std::env::var("DIAL_TEST_BROWSER_APP").expect("name the intended browser");
+    assert!(!app.trim().is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let session = ComputerSession::new(cwd.to_owned());
+    let action = parse_action(&json!({
+        "action": "run", "read_only": true, "args": [app],
+        "fn": "async ({desktop}, app) => {
+            const {tabs, issues} = await desktop.browser.tabs({app});
+            if (!tabs.length) throw Error(`no native tabs: ${JSON.stringify(issues)}`);
+            const tab = await desktop.ref(tabs[0].ref);
+            return ['radio', 'tab'].includes(tab.role) && tab.title === tabs[0].title;
+        }"
+    }))
+    .unwrap();
+    let output = session
+        .execute(action, cwd, false, None, None, &AbortSignal::new())
+        .unwrap();
+    assert_eq!(output.value["returnValue"], true);
+}
+
+#[test]
 #[ignore = "requires a visible test window and OS capture permission"]
 fn listed_window_live_screenshot() {
     let app = std::env::var("DIAL_TEST_CAPTURE_APP").expect("name the intended test app");
@@ -403,6 +513,17 @@ mod worker {
         read_only: bool,
         native_override: impl Fn(&Value) -> Option<Value>,
     ) -> (Value, Vec<Value>) {
+        run_worker_sequence(code, &[], list_windows, read_only, native_override)
+    }
+
+    /// Each follow-up runs in the same worker with the preceding JSON result as `previous`.
+    fn run_worker_sequence(
+        code: &str,
+        follow_ups: &[(&str, &str)],
+        list_windows: impl Fn(usize) -> Value,
+        read_only: bool,
+        native_override: impl Fn(&Value) -> Option<Value>,
+    ) -> (Value, Vec<Value>) {
         let script = supervisor::worker_script().expect("worker script");
         let mut child = Command::new("node")
             .arg(&*script)
@@ -420,11 +541,13 @@ mod worker {
             }
         });
         let mut send = |message: Value| writeln!(stdin, "{message}").unwrap();
-        send(
-            json!({"type": "run", "id": "1", "code": code, "timeoutMs": 20000,
-            "session": {"cwd": "/", "sessionId": "t", "captureMaxWidth": 100,
-                "captureMaxHeight": 100, "display": "active", "readOnly": read_only}}),
-        );
+        let run = |id: usize, session: &str, code: &str| {
+            json!({"type": "run", "id": id.to_string(), "code": code, "timeoutMs": 20000,
+            "session": {"cwd": "/", "sessionId": session, "captureMaxWidth": 100,
+                "captureMaxHeight": 100, "display": "active", "readOnly": read_only}})
+        };
+        send(run(1, "t", code));
+        let mut remaining = follow_ups.iter().enumerate();
         let mut listings = 0;
         let mut control_active = true;
         let mut natives = Vec::new();
@@ -434,7 +557,15 @@ mod worker {
                 .expect("worker went silent");
             let message: Value = serde_json::from_str(&line).unwrap();
             match message["type"].as_str() {
-                Some("result") => break message,
+                Some("result") => {
+                    let Some((index, (session, body))) = remaining.next() else {
+                        break message;
+                    };
+                    assert_eq!(message["ok"], true, "{message}");
+                    let previous = &message["payload"]["returnValue"];
+                    let next = format!("const previous = {previous};\n{body}");
+                    send(run(index + 2, session, &next));
+                }
                 Some("native") => {
                     natives.push(message.clone());
                     let value =

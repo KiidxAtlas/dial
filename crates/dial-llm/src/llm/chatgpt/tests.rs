@@ -93,13 +93,23 @@ fn login_fixture(
         requests
     });
     let mut seen_url = String::new();
+    let callback = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    callback.set_nonblocking(true).unwrap();
+    let redirect = format!(
+        "http://127.0.0.1:{}/auth/callback",
+        callback.local_addr().unwrap().port()
+    );
     let outcome = login_at(
         dir,
         selected,
         Arc::new(AtomicBool::new(false)),
         &format!("{base}/token"),
-        0,
-        |url| {
+        Route::Browser {
+            listener: callback,
+            redirect,
+        },
+        |url, instructions| {
+            assert_eq!(instructions, None);
             seen_url = url.to_owned();
             let fields = url
                 .split_once('?')
@@ -285,6 +295,217 @@ fn browser_codex_oauth_activates_account_and_preserves_workspace_isolation() {
     let (result, _, _) = login_fixture(dir.path(), Some(account_id), "different-person");
     assert!(result.is_err());
     assert_eq!(std::fs::read(credential_path(dir.path())).unwrap(), before);
+}
+type DeviceRun = (Result<String>, Vec<String>, Vec<(String, Option<String>)>);
+
+/// Device-code sign-in against a fake issuer: one pending poll, then approval and token exchange.
+fn device_fixture(dir: &Path, selected: Option<&str>, subject: &str) -> DeviceRun {
+    use crate::llm::fake::{json as reply, serve};
+    let verifier = "device-verifier";
+    let account_id = format!("workspace-{subject}");
+    let (id_token, _) = signed(
+        &json!({"iss":ISSUER,"aud":CLIENT_ID,"exp":now()+3600,"sub":subject,"email":"fixture@example.com"}),
+    );
+    let server = serve(vec![
+        reply(
+            200,
+            &json!({"device_auth_id":"dev-1","usercode":"ABCD-1234","interval":"1"}),
+        ),
+        reply(403, &json!({"error":"pending"})),
+        reply(
+            200,
+            &json!({"authorization_code":"device-code","code_verifier":verifier,"code_challenge":pkce_challenge(verifier)}),
+        ),
+        reply(
+            200,
+            &json!({"access_token":test_access(&account_id),"refresh_token":"fixture-refresh","id_token":id_token,"token_type":"Bearer","expires_in":3600,"scope":SCOPE}),
+        ),
+    ]);
+    let mut shown = Vec::new();
+    let outcome = login_at(
+        dir,
+        selected,
+        Arc::new(AtomicBool::new(false)),
+        &format!("{}/oauth/token", server.url),
+        Route::Device {
+            issuer: &server.url,
+            reason: PORT_BUSY,
+        },
+        |url, instructions| {
+            shown.push((url.to_owned(), instructions.map(str::to_owned)));
+            Ok(())
+        },
+    );
+    let requests = server
+        .requests()
+        .iter()
+        .map(|raw| String::from_utf8_lossy(raw).into_owned())
+        .collect();
+    (outcome, requests, shown)
+}
+#[test]
+fn device_code_sign_in_activates_account_and_keeps_workspace_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (result, requests, shown) = device_fixture(dir.path(), None, "first-person");
+    assert!(result.unwrap().contains("Codex sign-in"));
+    let (url, instructions) = &shown[0];
+    assert!(url.ends_with("/codex/device"), "{url}");
+    let instructions = instructions.as_deref().unwrap();
+    assert!(instructions.contains("ABCD-1234") && instructions.contains("1455"));
+    let lines: Vec<_> = requests
+        .iter()
+        .map(|r| crate::llm::fake::request_line(r.as_bytes()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "POST /api/accounts/deviceauth/usercode HTTP/1.1",
+            "POST /api/accounts/deviceauth/token HTTP/1.1",
+            "POST /api/accounts/deviceauth/token HTTP/1.1",
+            "POST /oauth/token HTTP/1.1",
+        ]
+    );
+    assert_eq!(
+        crate::llm::fake::body(requests[0].as_bytes()),
+        json!({"client_id":CLIENT_ID})
+    );
+    assert_eq!(
+        crate::llm::fake::body(requests[1].as_bytes()),
+        json!({"device_auth_id":"dev-1","user_code":"ABCD-1234"})
+    );
+    let exchange = &requests[3];
+    for field in [
+        "grant_type=authorization_code",
+        "code=device-code",
+        "code_verifier=device-verifier",
+        "%2Fdeviceauth%2Fcallback",
+    ] {
+        assert!(exchange.contains(field), "missing {field}: {exchange}");
+    }
+    let account_id = "workspace-first-person";
+    assert_eq!(
+        load(dir.path()).unwrap().active.as_deref(),
+        Some(account_id)
+    );
+    // Re-signing a selected workspace as someone else is refused without touching credentials.
+    let before = std::fs::read(credential_path(dir.path())).unwrap();
+    let (result, _, _) = device_fixture(dir.path(), Some(account_id), "different-person");
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(credential_path(dir.path())).unwrap(), before);
+}
+#[test]
+fn device_code_polling_stops_promptly_on_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::llm::fake::serve(vec![
+        crate::llm::fake::json(
+            200,
+            &json!({"device_auth_id":"dev-1","user_code":"ABCD-1234","interval":30}),
+        ),
+        crate::llm::fake::json(403, &json!({})),
+    ]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let started = Instant::now();
+    let result = login_at(
+        dir.path(),
+        None,
+        cancel,
+        &format!("{}/oauth/token", server.url),
+        Route::Device {
+            issuer: &server.url,
+            reason: PORT_BUSY,
+        },
+        move |_, _| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                flag.store(true, Ordering::SeqCst);
+            });
+            Ok(())
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("cancelled"));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(server.requests().len(), 2);
+    assert!(accounts(dir.path()).unwrap().is_empty());
+}
+#[test]
+fn device_code_refuses_unavailable_or_mismatched_grants() {
+    use crate::llm::fake::{json as reply, serve};
+    let start = json!({"device_auth_id":"dev-1","user_code":"ABCD-1234","interval":1});
+    let cases = [
+        (vec![reply(404, &json!({}))], "unavailable (HTTP 404)"),
+        (
+            vec![reply(200, &json!({"device_auth_id":"dev-1"}))],
+            "invalid response",
+        ),
+        (
+            vec![reply(200, &start), reply(500, &json!({}))],
+            "failed (HTTP 500)",
+        ),
+        (
+            vec![
+                reply(200, &start),
+                reply(
+                    200,
+                    &json!({"authorization_code":"c","code_verifier":"v","code_challenge":"other"}),
+                ),
+            ],
+            "mismatched PKCE",
+        ),
+    ];
+    for (scripts, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let server = serve(scripts);
+        let error = login_at(
+            dir.path(),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &format!("{}/oauth/token", server.url),
+            Route::Device {
+                issuer: &server.url,
+                reason: REMOTE_SESSION,
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+        server.requests();
+        assert!(accounts(dir.path()).unwrap().is_empty());
+    }
+}
+#[test]
+fn ssh_sessions_sign_in_with_a_device_code_without_binding_the_callback_port() {
+    use crate::llm::oauth::util::remote_session;
+    // (variables set, callback port free, device-code reason shown; None takes the browser)
+    let cases: [(&[&str], bool, Option<&str>); 6] = [
+        (&[], true, None),
+        (&[], false, Some(PORT_BUSY)),
+        (&["SSH_CONNECTION"], true, Some(REMOTE_SESSION)),
+        (&["SSH_CLIENT"], true, Some(REMOTE_SESSION)),
+        (&["SSH_TTY"], false, Some(REMOTE_SESSION)),
+        (&["DISPLAY", "TERM"], true, None),
+    ];
+    for (set, port_free, device) in cases {
+        let remote = remote_session(|name| set.contains(&name));
+        let bound = std::cell::Cell::new(false);
+        let route = sign_in_route(remote, || {
+            bound.set(true);
+            if port_free {
+                std::net::TcpListener::bind("127.0.0.1:0")
+            } else {
+                Err(std::io::ErrorKind::AddrInUse.into())
+            }
+        });
+        match (route, device) {
+            (Route::Browser { redirect, .. }, None) => assert_eq!(redirect, REDIRECT_URI),
+            (Route::Device { issuer, reason }, Some(expected)) => {
+                assert_eq!((issuer, reason), (ISSUER, expected), "{set:?}");
+            }
+            _ => panic!("{set:?}: unexpected route"),
+        }
+        assert_eq!(bound.get(), !remote, "{set:?}: remote sessions never bind");
+    }
 }
 #[test]
 fn codex_authorization_url_matches_pkce_flow() {

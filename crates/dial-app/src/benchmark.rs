@@ -274,6 +274,12 @@ pub struct ToolTrace {
     pub successful_requests: u64,
     /// Per tool: successful main requests whose offered schemas named it.
     pub offered: std::collections::BTreeMap<String, u64>,
+    /// Projected JSON function bytes on received replies; unavailable on older agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_bytes: Option<std::collections::BTreeMap<String, u64>>,
+    /// Native names before grouping, comparable to `invoked` rather than public `offered`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_native: Option<std::collections::BTreeMap<String, u64>>,
     /// Per tool: admitted calls that reached execution.
     pub invoked: std::collections::BTreeMap<String, u64>,
     /// Per canonical `family.action`. Older snapshots did not record action identity.
@@ -343,6 +349,17 @@ impl ToolTrace {
             None => 0,
             Some(value) => value.as_u64()?,
         };
+        let offered = counts("offered")?;
+        let function_bytes = match snapshot.get("function_bytes") {
+            None => None,
+            Some(_) => {
+                let bytes = counts("function_bytes")?;
+                if !bytes.keys().eq(offered.keys()) || bytes.values().any(|&size| size == 0) {
+                    return None;
+                }
+                Some(bytes)
+            }
+        };
         Some(Self {
             invoked_actions: match snapshot.get("invoked_actions") {
                 None => None,
@@ -351,7 +368,12 @@ impl ToolTrace {
             scope: ToolTraceScope::MainAgent,
             complete,
             successful_requests: snapshot.get("successful_requests")?.as_u64()?,
-            offered: counts("offered")?,
+            offered,
+            function_bytes,
+            offered_native: match snapshot.get("offered_native") {
+                None => None,
+                Some(_) => Some(counts("offered_native")?),
+            },
             invoked: counts("invoked")?,
             calls,
             calls_omitted,
@@ -773,6 +795,15 @@ pub fn response_sha256(text: &str) -> String {
     dial_core::sha256_hex(text.trim().as_bytes())
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonVerdict {
+    #[default]
+    Pass,
+    Regression,
+    Inconclusive,
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 pub struct BaselineComparison {
     pub score_delta: f64,
@@ -781,16 +812,48 @@ pub struct BaselineComparison {
     /// Either side is an invalid run; deltas are meaningless and the comparison counts as regressed.
     #[serde(default)]
     pub invalid: bool,
+    /// Configured efficiency or resource thresholds were exceeded.
+    #[serde(default)]
+    pub efficiency_regressed: bool,
+    /// Three-state gate outcome: pass, regression, or inconclusive.
+    #[serde(default)]
+    pub verdict: ComparisonVerdict,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct RegressionThresholds {
     pub max_latency_increase_ms: Option<u64>,
     pub max_prompt_token_increase: Option<u64>,
     pub max_output_token_increase: Option<u64>,
     pub max_tool_call_increase: Option<u64>,
     pub max_tool_error_increase: Option<u64>,
+    pub max_latency_increase_pct: Option<u16>,
+    pub max_total_token_increase_pct: Option<u16>,
+    pub max_output_token_increase_pct: Option<u16>,
+    pub max_request_increase_pct: Option<u16>,
+    pub max_tool_call_increase_pct: Option<u16>,
+    pub max_system_bytes_increase_pct: Option<u16>,
+}
+
+impl RegressionThresholds {
+    /// Provisional efficiency promotion gate matching `examples/benchmarks/compare.py`.
+    #[must_use]
+    pub const fn default_efficiency_gate() -> Self {
+        Self {
+            max_latency_increase_ms: None,
+            max_prompt_token_increase: None,
+            max_output_token_increase: None,
+            max_tool_call_increase: None,
+            max_tool_error_increase: None,
+            max_latency_increase_pct: Some(10),
+            max_total_token_increase_pct: Some(8),
+            max_output_token_increase_pct: Some(10),
+            max_request_increase_pct: Some(10),
+            max_tool_call_increase_pct: Some(10),
+            max_system_bytes_increase_pct: Some(3),
+        }
+    }
 }
 
 impl RunMetrics {
@@ -1981,6 +2044,26 @@ pub fn compare_baseline_with_thresholds(
     let exceeds = |current: u64, baseline: u64, threshold: Option<u64>| {
         threshold.is_some_and(|max| current.saturating_sub(baseline) > max)
     };
+    let exceeds_pct = |current: u64, baseline: u64, pct: Option<u16>| {
+        pct.is_some_and(|max_pct| {
+            current > baseline
+                && (u128::from(current - baseline) * 100)
+                    > (u128::from(baseline) * u128::from(max_pct))
+        })
+    };
+    let cur_prompt = total_prompt_tokens(current);
+    let base_prompt = total_prompt_tokens(baseline);
+    let cur_output = total_output_tokens(current);
+    let base_output = total_output_tokens(baseline);
+    let cur_total_tokens = cur_prompt.saturating_add(cur_output);
+    let base_total_tokens = base_prompt.saturating_add(base_output);
+    let cur_latency = current.average_latency_ms.max(0.0) as u64;
+    let base_latency = baseline.average_latency_ms.max(0.0) as u64;
+    let system_bytes_regressed = total_system_bytes(current)
+        .zip(total_system_bytes(baseline))
+        .is_some_and(|(cur, base)| {
+            exceeds_pct(cur, base, thresholds.max_system_bytes_increase_pct)
+        });
     let metric_regression = exceeds(
         current.total_tool_calls,
         baseline.total_tool_calls,
@@ -1990,18 +2073,38 @@ pub fn compare_baseline_with_thresholds(
         baseline.total_tool_errors,
         thresholds.max_tool_error_increase,
     ) || exceeds(
-        total_prompt_tokens(current),
-        total_prompt_tokens(baseline),
+        cur_prompt,
+        base_prompt,
         thresholds.max_prompt_token_increase,
     ) || exceeds(
-        total_output_tokens(current),
-        total_output_tokens(baseline),
+        cur_output,
+        base_output,
         thresholds.max_output_token_increase,
     ) || exceeds(
-        current.average_latency_ms.max(0.0) as u64,
-        baseline.average_latency_ms.max(0.0) as u64,
+        cur_latency,
+        base_latency,
         thresholds.max_latency_increase_ms,
-    );
+    ) || exceeds_pct(
+        cur_total_tokens,
+        base_total_tokens,
+        thresholds.max_total_token_increase_pct,
+    ) || exceeds_pct(
+        cur_output,
+        base_output,
+        thresholds.max_output_token_increase_pct,
+    ) || exceeds_pct(
+        cur_latency,
+        base_latency,
+        thresholds.max_latency_increase_pct,
+    ) || exceeds_pct(
+        total_requests(current),
+        total_requests(baseline),
+        thresholds.max_request_increase_pct,
+    ) || exceeds_pct(
+        current.total_tool_calls,
+        baseline.total_tool_calls,
+        thresholds.max_tool_call_increase_pct,
+    ) || system_bytes_regressed;
     let unmatched = match (&current.contract, &baseline.contract) {
         (Some(current), Some(baseline)) => !current.matched_tasks(baseline),
         (None, None) => current.cases.iter().any(|case| {
@@ -2020,15 +2123,25 @@ pub fn compare_baseline_with_thresholds(
     };
     let invalid =
         unmatched || current.invalid_reason().is_some() || baseline.invalid_reason().is_some();
+    let correctness_regressed = score_delta < 0.0 || pass_rate_delta < 0.0 || failed_previous_case;
+    let regressed = invalid || correctness_regressed || metric_regression;
+    let has_baseline_pass = baseline.cases.iter().any(|case| case.passed);
+    let verdict = if invalid {
+        ComparisonVerdict::Inconclusive
+    } else if correctness_regressed || metric_regression {
+        ComparisonVerdict::Regression
+    } else if !has_baseline_pass {
+        ComparisonVerdict::Inconclusive
+    } else {
+        ComparisonVerdict::Pass
+    };
     BaselineComparison {
         score_delta,
         pass_rate_delta,
-        regressed: invalid
-            || score_delta < 0.0
-            || pass_rate_delta < 0.0
-            || failed_previous_case
-            || metric_regression,
+        regressed,
         invalid,
+        efficiency_regressed: metric_regression,
+        verdict,
     }
 }
 
@@ -2040,6 +2153,27 @@ fn total_prompt_tokens(report: &BenchmarkReport) -> u64 {
 fn total_output_tokens(report: &BenchmarkReport) -> u64 {
     report.cases.iter().fold(0u64, |sum, case| {
         sum.saturating_add(case.metrics.output_tokens)
+    })
+}
+fn total_requests(report: &BenchmarkReport) -> u64 {
+    report
+        .cases
+        .iter()
+        .fold(0u64, |sum, case| sum.saturating_add(case.metrics.requests))
+}
+fn total_system_bytes(report: &BenchmarkReport) -> Option<u64> {
+    if report.cases.is_empty() {
+        return None;
+    }
+    report.cases.iter().try_fold(0u64, |sum, case| {
+        let turns = case.metrics.efficiency.as_ref()?.get("turns")?.as_array()?;
+        if turns.is_empty() {
+            return None;
+        }
+        let case_bytes = turns.iter().try_fold(0u64, |acc, turn| {
+            acc.checked_add(turn["report"]["projection_bytes"]["system_bytes"].as_u64()?)
+        })?;
+        sum.checked_add(case_bytes)
     })
 }
 

@@ -67,7 +67,7 @@ async function toggle() {
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
-@container topbar (max-width: 480px) {
+@container topbar (max-width: 640px) {
   .collab-switch > span:first-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .collab-switch { padding-inline: 2px; }
 }

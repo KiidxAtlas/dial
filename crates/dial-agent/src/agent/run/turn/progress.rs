@@ -47,6 +47,44 @@ impl Setback {
     }
 }
 
+/// Why a turn paused before completing all obligations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseCause {
+    TransientInterruption,
+    Compaction,
+    AwaitingApproval,
+    UserCancelled,
+    RecoveryLimit,
+}
+
+/// Whether the harness may continue automatically after a pause, or must wait for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContinuationPolicy {
+    AutoRetryWithinBudget,
+    OfferResume,
+    WaitForUser,
+    NeverAutoResume,
+}
+
+/// Decide continuation behavior for a paused turn. User cancellation never auto-resumes,
+/// and missing approvals always wait for explicit user confirmation.
+#[must_use]
+pub const fn continuation_policy(
+    cause: PauseCause,
+    remaining_obligations: usize,
+) -> ContinuationPolicy {
+    match cause {
+        PauseCause::UserCancelled => ContinuationPolicy::NeverAutoResume,
+        PauseCause::AwaitingApproval => ContinuationPolicy::WaitForUser,
+        PauseCause::TransientInterruption if remaining_obligations > 0 => {
+            ContinuationPolicy::AutoRetryWithinBudget
+        }
+        PauseCause::Compaction | PauseCause::RecoveryLimit | PauseCause::TransientInterruption => {
+            ContinuationPolicy::OfferResume
+        }
+    }
+}
+
 /// Whether another setback remains within the shared recovery allowance.
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::agent) enum Rung {
@@ -109,7 +147,9 @@ impl ProgressLedger {
     }
 
     pub(in crate::agent) fn hypothesis_due(&self, limit: u32) -> bool {
-        limit > 0 && self.rounds_without_evidence == (limit / 2).max(1)
+        // At the default evidence limit, halfway would already hit the shared stop for
+        // failed or repeated observations. Leave room to act before either ceiling.
+        limit > 0 && self.rounds_without_evidence == (limit.min(STOP_AT) / 2).max(1)
     }
 
     pub(in crate::agent) fn tool_round(
@@ -182,7 +222,12 @@ impl Agent<'_> {
             self.efficiency_metrics
                 .recovery(Setback::UnproductiveTools.label());
         }
-        self.recovery_report(turn, engine.record_progress(progress), step, ui)
+        let rung = engine.record_progress(progress);
+        if let Some(note) = engine.take_convergence_notice() {
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Loop, note);
+        }
+        self.recovery_report(turn, rung, step, ui)
     }
 
     fn recovery_report(
@@ -195,7 +240,12 @@ impl Agent<'_> {
         match rung {
             Rung::Retry => Ok(None),
             Rung::Stop(mut message) => {
-                self.record(step, "recovery_ladder", json!({"stopped":message}))?;
+                let policy = continuation_policy(PauseCause::RecoveryLimit, 1);
+                self.record(
+                    step,
+                    "recovery_ladder",
+                    json!({"stopped": message, "continuation": format!("{policy:?}")}),
+                )?;
                 if let Some(candidate) = turn.completion_candidate.take() {
                     message.push_str("\n\n");
                     message.push_str(&candidate);

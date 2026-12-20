@@ -197,6 +197,7 @@ pub(super) fn computer_status(config: &Config) -> Value {
     };
     json!({
         "enabled": enabled,
+        "background_only": config.computer_background_only,
         "max_width": computer::MAX_WIDTH,
         "max_height": computer::MAX_HEIGHT,
         "capabilities": capabilities,
@@ -220,7 +221,7 @@ pub(super) fn replay_status(config: &Config, running: &Config) -> Value {
     crate::computer::replay::reconcile(config);
     let status = crate::tools::fs::system::screen::buffer().status();
     json!({
-        "enabled": config.replay.enabled,
+        "enabled": crate::computer::replay::enabled(config),
         "capture_paused": crate::computer::replay::capture_paused(),
         "recording": status.recording,
         "seconds": status.seconds,

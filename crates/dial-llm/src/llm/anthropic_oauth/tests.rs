@@ -44,6 +44,50 @@ fn callback_rejects_state_mismatch_and_returns_authorization_code() {
     assert!(callback_code(&mut stream, "expected", &AtomicBool::new(false)).is_err());
     request.join().unwrap();
 }
+
+struct PasteUi(&'static str);
+
+impl crate::llm::oauth::Interaction for PasteUi {
+    fn auth(&self, _url: &str, _instructions: Option<&str>) {}
+    fn progress(&self, _message: &str) {}
+    fn prompt(
+        &self,
+        _message: &str,
+        _placeholder: Option<&str>,
+        _allow_empty: bool,
+    ) -> Result<String> {
+        Ok(self.0.to_owned())
+    }
+}
+
+#[test]
+fn pasted_redirect_or_code_completes_sign_in_when_callback_port_is_busy() {
+    let paste = |input: &'static str| {
+        let ui = PasteUi(input);
+        let login = Login {
+            ui: &ui,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        paste_code(&login, "st-1")
+    };
+    for (input, code) in [
+        (
+            "http://localhost:54545/callback?code=code-7&state=st-1",
+            "code-7",
+        ),
+        ("code-8#st-1", "code-8"),
+        ("code-9", "code-9"),
+    ] {
+        assert_eq!(paste(input).unwrap(), code, "{input}");
+    }
+    for refused in [
+        "code-7#other",
+        "http://localhost:54545/callback?error=access_denied&state=st-1",
+        "  ",
+    ] {
+        assert!(paste(refused).is_err(), "{refused}");
+    }
+}
 #[test]
 fn browser_preconnections_do_not_consume_anthropic_oauth_attempt() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

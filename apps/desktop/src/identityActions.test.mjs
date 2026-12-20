@@ -16,6 +16,7 @@ test('Identity action timing combines load and interval without replaying missed
   const scripts = [manual, load, both, interval];
   const timing = new ActionTiming();
   timing.sync(scripts, 0);
+  assert.equal(timing.needsClock(scripts), true);
   assert.deepEqual(timing.take(scripts, 0), { action: load, scheduled: false });
   assert.deepEqual(timing.take(scripts, 0), { action: both, scheduled: false });
   assert.equal(timing.take(scripts, 2 * m - 1), undefined);
@@ -30,15 +31,18 @@ test('Identity action timing combines load and interval without replaying missed
   assert.equal(timing.take(changed, 20 * m), undefined);
   assert.deepEqual(timing.take(changed, 21 * m), { action: edited, scheduled: false });
   timing.sync([manual], 21 * m);
+  assert.equal(timing.needsClock([manual]), false);
   assert.equal(timing.take([manual], 100 * m), undefined);
 
   const dated = { ...load, scheduledAt: 60_000 };
   const once = new ActionTiming();
   once.sync([dated], 0);
   assert.deepEqual(once.take([dated], 0), { action: dated, scheduled: false });
+  assert.equal(once.needsClock([dated]), true);
   assert.equal(once.take([dated], 59_999), undefined);
   assert.deepEqual(once.take([dated], 60_000), { action: dated, scheduled: true });
   once.sync([dated], 70_000);
+  assert.equal(once.needsClock([dated]), false);
   assert.equal(once.take([dated], 70_000), undefined);
   const consumed = { ...dated, onLoad: false, scheduledAt: null };
   const reopened = new ActionTiming();
@@ -47,4 +51,5 @@ test('Identity action timing combines load and interval without replaying missed
   const overdue = { ...interval, everyMinutes: null, scheduledAt: 50_000 };
   reopened.sync([overdue], 80_000);
   assert.deepEqual(reopened.take([overdue], 80_000), { action: overdue, scheduled: true });
+  assert.equal(reopened.needsClock([overdue]), false);
 });

@@ -542,8 +542,32 @@ fn capped_dimensions(
 }
 
 pub fn encode_png(image: RgbaImage) -> CoreResult<Vec<u8>> {
-    let mut png = Vec::with_capacity(image.len() / 2);
-    DynamicImage::ImageRgba8(image)
+    write_png(&DynamicImage::ImageRgba8(image))
+}
+
+/// Only immutable pixels cross threads. Native work stays on the calling worker,
+/// and encoding errors take precedence even when the snapshot also fails.
+pub(super) fn encode_png_during<T>(
+    image: RgbaImage,
+    snapshot: impl FnOnce() -> T,
+) -> CoreResult<(Vec<u8>, T)> {
+    let image = DynamicImage::ImageRgba8(image);
+    std::thread::scope(|scope| {
+        let encode = || write_png(&image);
+        let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, encode) else {
+            return Ok((encode()?, snapshot()));
+        };
+        let result = snapshot();
+        let png = worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        Ok((png, result))
+    })
+}
+
+fn write_png(image: &DynamicImage) -> CoreResult<Vec<u8>> {
+    let mut png = Vec::with_capacity(image.as_bytes().len() / 2);
+    image
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
         .map_err(|error| DesktopError::capture_failed(format!("PNG encoding failed: {error}")))?;
     Ok(png)

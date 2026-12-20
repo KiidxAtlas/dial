@@ -28,6 +28,9 @@ impl Agent<'_> {
         // Recomputing them on every request (or putting them in the system prompt, as hints once were) would
         // change the text in front of the whole conversation and discard the provider's prompt cache.
         let mut context = self.experience_context(user_text, ui);
+        if self.session.after_tree_navigation() {
+            context.push_str("\n\nConversation history switched branches without restoring files. Earlier edits and check results are historical. Inspect the current workspace before relying on them.");
+        }
         if matches!(origin, TurnOrigin::User) {
             // Goal commands submit their original text, not a rendered harness prompt.
             // Keep mode guidance in ambient context so drafting and provenance see only

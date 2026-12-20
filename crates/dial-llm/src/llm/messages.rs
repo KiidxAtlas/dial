@@ -29,6 +29,10 @@ pub fn canonicalize(message: &mut Value) {
         // Request-tail markers: task context/latest-user notes and advisory-note priority.
         object.remove("dial_task_context");
         object.remove("dial_guidance");
+        object.remove("dial_mode_notice");
+        object.remove("dial_client_context");
+        object.remove("dial_identity_context");
+        object.remove("dial_sent_note");
         object.remove("dial_tool_contracts");
         object.remove("dial_execution_status");
         object.remove("dial_execution");
@@ -39,6 +43,14 @@ pub fn canonicalize(message: &mut Value) {
         object.remove("dial_turn_draft");
         object.remove("dial_type");
         object.remove("dial_structured_text");
+    }
+}
+
+/// Remove every Dial harness property (`dial_*`) before sending a message over a Chat Completions
+/// wire. Non-`dial_*` fields are untouched so schema validation still catches malformed messages.
+pub fn strip_wire_bookkeeping(message: &mut Value) {
+    if let Some(object) = message.as_object_mut() {
+        object.retain(|key, _| !key.starts_with("dial_"));
     }
 }
 
@@ -223,9 +235,7 @@ fn dialect_body(
     tools: &[Value],
 ) -> anyhow::Result<Value> {
     for message in &mut messages {
-        if let Some(object) = message.as_object_mut() {
-            object.remove("dial_provider_content");
-        }
+        strip_wire_bookkeeping(message);
     }
     let mut body = json!({"messages": messages, "tools": tools});
     super::tool_dialect::project(dialect, &mut body)?;

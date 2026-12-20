@@ -6,10 +6,15 @@ import type { ChatApp } from '../../chatApp';
 import { evaluate } from '../../formula';
 
 const props = defineProps<{ app: Extract<ChatApp, { kind: 'calculator' }>; workspaceRoot: string }>();
+// Cards are mounted as separate Vue roots, so useId() alone would repeat across cards.
+const uid = crypto.randomUUID();
+const selected = reactive(Object.fromEntries(props.app.inputs.map(i => [i.id, i.options.findIndex(o => o.value === i.value)])));
 const values = reactive<Record<string, number>>(Object.fromEntries(props.app.inputs.map(i => [i.id, i.value])));
 
 const results = computed(() => {
   const scope: Record<string, number> = { ...values };
+  // Comparisons and conditionals can turn NaN into a plausible-looking number.
+  if (!Object.values(scope).every(Number.isFinite)) return props.app.outputs.map(() => NaN);
   return props.app.outputs.map(o => {
     const value = evaluate(o.formula, scope);
     if (o.id) scope[o.id] = value;
@@ -21,9 +26,8 @@ function format(value: number, decimals: number) {
   if (!Number.isFinite(value)) return '—';
   return value.toLocaleString(undefined, { maximumFractionDigits: decimals });
 }
-function setNumber(id: string, raw: string, min: number, max: number) {
-  const n = Number(raw);
-  if (raw.trim() && Number.isFinite(n)) values[id] = Math.min(Math.max(n, min), max);
+function setNumber(id: string, input: HTMLInputElement) {
+  values[id] = input.validity.valid ? input.valueAsNumber : NaN;
 }
 const fill = (value: number, min: number, max: number) => `${((value - min) / (max - min)) * 100}%`;
 /** Currency symbols read before the number ($40); other units after it (100 k). */
@@ -34,13 +38,14 @@ const leads = (unit: string | undefined) => !!unit && /^[$€£¥₹₩₽]$/.te
   <div class="calc">
     <div class="inputs">
       <div v-for="input in app.inputs" :key="input.id" class="input" :class="`type-${input.type}`">
-        <label :for="`in-${input.id}`" class="label">
+        <span v-if="input.type === 'select'" class="label">{{ input.label }}</span>
+        <label v-else :for="`${uid}-${input.id}`" class="label">
           <span>{{ input.label }}</span>
           <span v-if="input.type === 'slider'" class="value"><small v-if="leads(input.unit)">{{ input.unit }}</small>{{ format(values[input.id], 6) }}<small v-if="input.unit && !leads(input.unit)"> {{ input.unit }}</small></span>
         </label>
         <input
           v-if="input.type === 'slider'"
-          :id="`in-${input.id}`"
+          :id="`${uid}-${input.id}`"
           v-model.number="values[input.id]"
           type="range"
           :min="input.min"
@@ -50,30 +55,28 @@ const leads = (unit: string | undefined) => !!unit && /^[$€£¥₹₩₽]$/.te
         />
         <div v-else-if="input.type === 'number'" class="number">
           <input
-            :id="`in-${input.id}`"
-            type="number"
-            :value="values[input.id]"
+            :id="`${uid}-${input.id}`"
+            type="number" required
+            :defaultValue="String(input.value)"
+            :aria-invalid="!Number.isFinite(values[input.id])"
             :min="input.min"
             :max="input.max"
             :step="input.step"
-            @input="setNumber(input.id, ($event.target as HTMLInputElement).value, input.min, input.max)"
+            @vue:mounted="setNumber(input.id, $event.el as HTMLInputElement)"
+            @input="setNumber(input.id, $event.target as HTMLInputElement)"
           />
           <span v-if="input.unit">{{ input.unit }}</span>
         </div>
-        <div v-else-if="input.type === 'select'" :id="`in-${input.id}`" class="segments" role="radiogroup" :aria-label="input.label">
-          <button
-            v-for="option in input.options"
-            :key="option.label"
-            type="button"
-            role="radio"
-            :aria-checked="values[input.id] === option.value"
-            :class="{ on: values[input.id] === option.value }"
-            @click="values[input.id] = option.value"
-          >{{ option.label }}</button>
+        <div v-else-if="input.type === 'select'" class="segments" role="radiogroup" :aria-label="input.label">
+          <label v-for="(option, i) in input.options" :key="i">
+            <input type="radio" :name="`${uid}-${input.id}`" :checked="selected[input.id] === i"
+              @change="selected[input.id] = i; values[input.id] = option.value" />
+            <span>{{ option.label }}</span>
+          </label>
         </div>
         <button
           v-else
-          :id="`in-${input.id}`"
+          :id="`${uid}-${input.id}`"
           type="button"
           role="switch"
           class="switch"
@@ -93,8 +96,8 @@ const leads = (unit: string | undefined) => !!unit && /^[$€£¥₹₩₽]$/.te
 
 <style scoped>
 .calc { padding: var(--space-sm) var(--space-lg) var(--space-lg); }
-.inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-md-lg) var(--space-lg-xl); }
-.input { display: grid; gap: 7px; align-content: start; }
+.inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--space-md-lg) var(--space-lg-xl); }
+.input { display: grid; gap: 7px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
 .label { display: flex; justify-content: space-between; gap: var(--space-sm); font-size: var(--text-sm); color: var(--text-muted); }
 .value small, .result small { margin-left: 0.25em; font-weight: 400; color: var(--text-faint); }
 .value { font: 500 var(--text-sm) / 1.4 var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
@@ -127,6 +130,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
 .number { display: flex; align-items: center; gap: var(--space-sm); color: var(--text-faint); font: var(--text-sm) / 1 var(--font-mono); }
 .number input {
   width: 100%;
+  min-width: 0;
   height: 30px;
   padding: 0 var(--space-sm-md);
   border: 1px solid var(--border-strong);
@@ -136,17 +140,21 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
   font: inherit;
 }
 .number input:focus { outline: none; border-color: var(--accent); }
+.number input:invalid { border-color: var(--danger, var(--accent)); }
 .segments { display: flex; flex-wrap: wrap; gap: var(--space-xxs); padding: 3px; border-radius: var(--radius-md); background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
-.segments button { flex: 1 0 auto; padding: var(--space-xs) var(--space-sm-md); border-radius: var(--radius-sm); font: 500 var(--text-xs) / 1.4 var(--font-mono); color: var(--text-muted); }
-.segments button:hover { color: var(--text); }
-.segments button.on { color: var(--on-accent); background: var(--accent); }
+.segments label { flex: 1 0 auto; max-width: 100%; position: relative; cursor: pointer; }
+.segments input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.segments span { display: block; text-align: center; padding: var(--space-xs) var(--space-sm-md); border-radius: var(--radius-sm); font: 500 var(--text-xs) / 1.4 var(--font-mono); color: var(--text-muted); }
+.segments label:hover span { color: var(--text); }
+.segments input:checked + span { color: var(--on-accent); background: var(--accent); }
+.segments input:focus-visible + span { outline: 2px solid var(--focus-border); outline-offset: 2px; }
 .switch { position: relative; width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); transition: background var(--dur-base) var(--ease); }
 .switch span { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-strong); transition: transform var(--dur-base) var(--ease); }
 .switch[aria-checked="true"] { background: var(--accent); }
 .switch[aria-checked="true"] span { transform: translateX(14px); }
 .outputs {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: var(--space-sm);
   margin-top: var(--space-lg);
 }

@@ -1,5 +1,6 @@
 // Browser panel options that live in the frontend: the search engine, the viewport preset and the
 // panel session's page history, plus the Rust commands behind them (`browser.rs`).
+import type { BrowserState } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 
 export type SearchEngineId = "duckduckgo" | "google" | "bing" | "brave" | "kagi" | "custom";
@@ -111,6 +112,41 @@ export function pushHistory(list: readonly HistoryEntry[], url: string, title: s
   const previous = list.find((e) => e.url === url);
   const entry = { url, title: title || previous?.title || "" };
   return [entry, ...list.filter((e) => e.url !== url)].slice(0, HISTORY_LIMIT);
+}
+
+/** One explicitly saved set per conversation. No native ids, page titles or history. */
+export interface SavedTabs {
+  urls: string[];
+  selected: number;
+}
+
+/** Matches MAX_TABS in browser.rs. */
+export const TAB_LIMIT = 16;
+
+function savableAddress(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2048 || !/^https?:\/\//i.test(value) || /[?#\\\s]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    // Open file… serves a private capability in the path on 127.0.0.1. Never retain it.
+    return !url.username && !url.password && url.hostname !== "127.0.0.1" && url.href === value;
+  } catch {
+    return false;
+  }
+}
+
+export function captureTabs(state: BrowserState): SavedTabs | null {
+  const tabs = state.tabs.filter(tab => savableAddress(tab.url)).slice(0, TAB_LIMIT);
+  if (!tabs.length) return null;
+  return { urls: tabs.map(tab => tab.url), selected: Math.max(0, tabs.findIndex(tab => tab.id === state.activeTab)) };
+}
+
+/** Preferences are untrusted; refuse an invalid set rather than navigating a different subset. */
+export function readSavedTabs(value: unknown): SavedTabs | null {
+  if (!value || typeof value !== "object") return null;
+  const { urls, selected } = value as Partial<SavedTabs>;
+  if (!Array.isArray(urls) || !urls.length || urls.length > TAB_LIMIT || !urls.every(savableAddress) ||
+      typeof selected !== "number" || !Number.isInteger(selected) || selected < 0 || selected >= urls.length) return null;
+  return { urls, selected };
 }
 
 export const browserOptionsApi = {

@@ -2,12 +2,21 @@
 // whether it is on screen and loaded, what it logged, and scripts run inside it. Rust evaluates
 // fixed calls on `window.__dialTypes` in this window; each answer is a JSON string.
 
+import { shallowRef } from "vue";
+
+// One short-lived frame, keyed separately even when the same Type is open.
+export interface Preview { id: string; key: string; narrow: boolean; capture: boolean; error?: string }
+export const preview = shallowRef<Preview | null>(null);
+let expiry: ReturnType<typeof setTimeout> | undefined;
 export interface Log { level: string; text: string }
 
 interface Entry {
   /** The app version (`Full.appVersion`) the frame shows. */
   version: string;
   loaded: boolean;
+  dataVersion: string;
+  generation: number;
+  checks?: unknown;
   logs: Log[];
   canvas: () => HTMLElement | null;
   /** Send a message into the app's frame, while it has one. */
@@ -24,10 +33,12 @@ let seq = 0;
 
 /** Follow type `id` while its view is mounted; returns the detach. */
 export function attach(id: string, canvas: () => HTMLElement | null): () => void {
-  const entry: Entry = { version: "", loaded: false, logs: [], canvas, post: null };
+  const entry: Entry = { version: "", dataVersion: "", generation: ++seq, loaded: false, logs: [], canvas, post: null };
+  fail(id, "The app frame was replaced");
   entries.set(id, entry);
   return () => {
-    if (entries.get(id) === entry) entries.delete(id);
+    if (entries.get(id) !== entry) return;
+    entries.delete(id);
     fail(id, "The Type was closed while the script ran");
   };
 }
@@ -36,8 +47,9 @@ export function update(id: string, patch: Partial<Omit<Entry, "logs" | "canvas">
   const entry = entries.get(id);
   if (!entry) return;
   const reloading = patch.loaded === false && entry.loaded;
+  if (reloading) entry.generation = ++seq;
+  if (patch.loaded === false && (patch.post !== undefined || patch.version !== entry.version)) entry.logs = [];
   Object.assign(entry, patch);
-  if (patch.loaded === false) entry.logs = [];
   if (reloading) fail(id, "The app reloaded while the script ran");
 }
 
@@ -54,9 +66,9 @@ export function log(id: string, entry: Log) {
   }
 }
 
-export function settle(key: number, outcome: Outcome) {
+export function settle(id: string, key: number, outcome: Outcome) {
   const run = runs.get(key);
-  if (run && !run.outcome) run.outcome = outcome;
+  if (run?.id === id && !run.outcome) run.outcome = outcome;
 }
 
 function fail(id: string, error: string) {
@@ -67,13 +79,31 @@ function visible(entry: Entry): boolean {
   const el = entry.canvas();
   if (!el?.isConnected || el.closest("[hidden], [inert]") || document.visibilityState !== "visible") return false;
   const box = el.getBoundingClientRect();
-  return box.width > 2 && box.height > 2;
+  return box.width > 2 && box.height > 2 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
 }
 
 export const host = {
+  preview(id: string, narrow: boolean, capture: boolean) {
+    if (preview.value) return JSON.stringify({ error: "Another Type preview is in progress; retry shortly" });
+    const key = `preview:${++seq}`;
+    preview.value = { id, key, narrow, capture };
+    // Safety net if the calling tool loses its connection.
+    expiry = setTimeout(() => host.close(key), 45_000);
+    return JSON.stringify({ key });
+  },
+  close(key: string) {
+    if (preview.value?.key === key) {
+      clearTimeout(expiry);
+      preview.value = null;
+    }
+    return "null";
+  },
   status(id: string) {
+    if (preview.value?.key === id && preview.value.error) return JSON.stringify({ error: preview.value.error });
     const entry = entries.get(id);
-    return JSON.stringify(entry ? { open: visible(entry), loaded: entry.loaded, version: entry.version } : { open: false });
+    if (!entry) return JSON.stringify({ open: false });
+    const { loaded, version, dataVersion, generation, checks } = entry;
+    return JSON.stringify({ open: visible(entry), loaded, version, dataVersion, generation, checks, preview: preview.value?.key === id });
   },
   logs(id: string) {
     return JSON.stringify(entries.get(id)?.logs ?? []);
@@ -81,6 +111,7 @@ export const host = {
   run(id: string, operation: { action: "inspect" | "click" | "fill"; selector: string; value?: string }) {
     const entry = entries.get(id);
     if (!entry?.post || !entry.loaded) return JSON.stringify({ error: "The Type's app is not open; open it with types_open" });
+    if (id.startsWith("preview:") && operation.action !== "inspect") return JSON.stringify({ error: "Previews are read-only" });
     const key = ++seq;
     const timer = setTimeout(() => runs.delete(key), 60_000);
     (timer as unknown as { unref?: () => void }).unref?.();

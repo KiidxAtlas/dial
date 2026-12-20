@@ -191,7 +191,7 @@ connection) are part of the protocol contract; `dial-client` reports them rather
   deliverable plain draft can trigger a catalog reminder, not an outcome blocker. Session review
   keeps its saved session-wide observations and recent trigger window; tool recovery and research
   pacing use their own limits. None changes check receipts, tool admission or approvals.
-- Default tool exposure selects a stable core under a serialized byte budget (30 KiB on hosted
+- Default tool exposure selects a stable core under a serialized byte budget (36 KiB on hosted
   routes, which adds `bg`, repository `git`, `task`, `message` and `ask`; 12 KiB on lean/local
   routes, where `read`, `grep` and `glob` omit per-argument descriptions). Only explicit tool
   loading (`tool_load`, or `tool_search` with `names` or `load: true`) adds specialist schemas.

@@ -1,7 +1,14 @@
 import { reactive } from 'vue';
 import type { Attachment, OpenSnapshot, Question } from './types';
 
-interface PickDraft { selected: string[]; custom: string; attachments: Attachment[] }
+interface PickDraft { selected: string[]; preselected: boolean; custom: string; attachments: Attachment[] }
+
+/** A custom answer replaces an untouched suggestion, but can supplement an explicit choice. */
+export function clearSuggestion(pick: PickDraft) {
+  if (!pick.preselected) return;
+  pick.selected = [];
+  pick.preselected = false;
+}
 interface QuestionDraft {
   id: string;
   picks: Record<string, PickDraft>;
@@ -25,7 +32,7 @@ export function questionDraft(owner: string, question: Question) {
     const picks: Record<string, PickDraft> = Object.create(null);
     for (const item of question.items) {
       const suggested = item.recommended === null ? null : item.options[item.recommended]?.label;
-      picks[item.id] = { selected: suggested ? [suggested] : [], custom: '', attachments: [] };
+      picks[item.id] = { selected: suggested ? [suggested] : [], preselected: !!suggested, custom: '', attachments: [] };
     }
     draft = reactive({ id: question.id, picks, step: 0, reading: 0, sent: false });
   }

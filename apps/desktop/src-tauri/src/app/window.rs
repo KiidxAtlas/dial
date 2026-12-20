@@ -1,11 +1,14 @@
 //! Native window lifecycle. Keep the last *normal* bounds, not the dimensions of a maximized
 //! or full-screen window. Coordinates are logical offsets in the monitor's usable work area.
-use super::Shared;
+use super::{SessionHost, Shared};
+use crate::tabs::DetachTarget;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Window};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 pub(super) const MIN_WIDTH: f64 = 640.;
 pub(super) const MIN_HEIGHT: f64 = 520.;
@@ -137,9 +140,11 @@ impl Placement {
 }
 
 /// Work owned by this process that exit or installing an app update would interrupt.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Inventory {
     sessions: usize,
+    detachable: Option<DetachTarget>,
+    voice_busy: bool,
     shells: usize,
     apps: usize,
     scheduler: bool,
@@ -148,18 +153,36 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    fn sessions(host: &SessionHost) -> Self {
+        Self {
+            sessions: host.active_session_count(),
+            voice_busy: host.voice_busy(),
+            detachable: host.tabs().active().detach_target(),
+            ..Self::default()
+        }
+    }
+
     fn current(app: &AppHandle) -> Self {
         let shared = app.state::<Shared>();
-        let sessions = {
-            let inner = shared.lock();
-            inner.sessions.active_session_count()
-        };
+        let sessions = Self::sessions(&shared.lock().sessions);
         let shells = shared.terminals().open_ids().len();
         Self {
-            sessions,
+            sessions: sessions.sessions,
+            detachable: sessions.detachable,
+            voice_busy: sessions.voice_busy,
             shells,
             ..Self::services(app)
         }
+    }
+
+    fn can_detach(&self) -> bool {
+        self.detachable.is_some()
+            && *self
+                == Self {
+                    sessions: 1,
+                    detachable: self.detachable.clone(),
+                    ..Self::default()
+                }
     }
 
     pub(super) fn services(app: &AppHandle) -> Self {
@@ -182,11 +205,11 @@ impl Inventory {
             .message_for("Finish or stop this work before installing the update, then try again:"))
     }
 
-    fn message(self) -> String {
+    fn message(&self) -> String {
         self.message_for("Quitting this window will interrupt:")
     }
 
-    fn message_for(self, heading: &str) -> String {
+    fn message_for(&self, heading: &str) -> String {
         let mut lines = vec![heading.to_owned()];
         for (n, label) in [
             (self.sessions, "active session"),
@@ -216,6 +239,7 @@ enum Consent {
     None,
     Asking,
     Granted(Inventory),
+    Detach(Inventory),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -226,29 +250,104 @@ enum Decision {
 }
 
 impl Consent {
+    fn allows_detach(&self, current: &Inventory) -> bool {
+        matches!(self, Self::Detach(old) if old == current && current.can_detach())
+    }
+
     /// Repeated native requests share one prompt. If new work appeared during confirmation,
     /// show the updated inventory rather than consuming consent for different work.
-    fn request(&mut self, work: Inventory) -> Decision {
+    fn request(&mut self, work: &Inventory) -> Decision {
         if matches!(self, Self::Asking) {
             return Decision::Wait;
         }
-        if work == Inventory::default() || matches!(self, Self::Granted(old) if *old == work) {
+        if *work == Inventory::default()
+            || matches!(self, Self::Granted(old) | Self::Detach(old) if old == work)
+        {
             return Decision::Exit;
         }
         *self = Self::Asking;
         Decision::Ask
     }
 }
+
+// The main native window can own additional webviews (e.g. a browser pane).
+pub(super) fn focus_desktop(app: &AppHandle) -> Result<(), String> {
+    let window = app
+        .get_window("main")
+        .ok_or("The project window is closed")?;
+    window
+        .show()
+        .and_then(|_| window.unminimize())
+        .and_then(|_| window.set_focus())
+        .map_err(|error| error.to_string())
+}
+
+pub(super) enum Request {
+    Close,
+    Quit,
+}
+
+const BACKGROUND: &str = "Run in Background";
+const QUIT: &str = "Quit Dial";
+const DETACH: &str = "Detach and Quit";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Choice {
+    Quit,
+    Detach,
+    Background,
+    Cancel,
+}
+
+impl Request {
+    fn offers_background(&self, inventory: &Inventory) -> bool {
+        matches!(self, Self::Close) && !inventory.voice_busy && *inventory != Inventory::default()
+    }
+
+    fn choice(&self, inventory: &Inventory, result: MessageDialogResult) -> Choice {
+        match result {
+            MessageDialogResult::Custom(label) if label == QUIT => Choice::Quit,
+            MessageDialogResult::Custom(label) if label == DETACH && inventory.can_detach() => {
+                Choice::Detach
+            }
+            MessageDialogResult::Custom(label)
+                if label == BACKGROUND && self.offers_background(inventory) =>
+            {
+                Choice::Background
+            }
+            MessageDialogResult::Ok if !self.offers_background(inventory) => Choice::Quit,
+            _ => Choice::Cancel,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Quit(Arc<Mutex<Consent>>);
 impl Quit {
-    pub(super) fn prevent(&self, window: &Window) -> bool {
+    /// Recheck the selected worker under the same lock as `take_workers`. By this point
+    /// the other services have already stopped, so only session state remains live.
+    pub(super) fn detach_if_confirmed(&self, host: &SessionHost) {
+        let current = Inventory::sessions(host);
+        let consent = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if consent.allows_detach(&current)
+            && let Some(flag) = host
+                .tabs()
+                .active()
+                .engine
+                .as_ref()
+                .and_then(crate::engine::Engine::detach_flag)
+        {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(super) fn prevent(&self, window: &Window, request: Request) -> bool {
         let inventory = Inventory::current(window.app_handle());
         match self
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .request(inventory)
+            .request(&inventory)
         {
             Decision::Exit => return false,
             Decision::Wait => return true,
@@ -256,23 +355,74 @@ impl Quit {
         }
         let state = self.0.clone();
         let app = window.app_handle().clone();
+        let mut message = inventory.message();
+        let buttons = if inventory.can_detach() {
+            message.push_str("\n\nDetach and Quit leaves this chat running with its current permissions for up to 24 hours. Reopen this project with the same launch options to review decisions or stop work. Desktop-only tools will be unavailable while detached.");
+            MessageDialogButtons::YesNoCancelCustom(QUIT.into(), DETACH.into(), "Cancel".into())
+        } else if request.offers_background(&inventory) {
+            #[cfg(target_os = "macos")]
+            let restore = "Click Dial in the Dock";
+            #[cfg(not(target_os = "macos"))]
+            let restore = "Restore the minimized window";
+            message.push_str(&format!("\n\nRun in Background keeps this work running with the same permissions. {restore} to review requests or stop work."));
+            MessageDialogButtons::YesNoCancelCustom(QUIT.into(), BACKGROUND.into(), "Cancel".into())
+        } else {
+            MessageDialogButtons::OkCancelCustom(QUIT.into(), "Keep working".into())
+        };
+        // A quit request may come from the Dock while the main window is hidden.
+        if matches!(request, Request::Quit) {
+            let _ = focus_desktop(&app);
+        }
+        let main = window.clone();
         app.dialog()
-            .message(inventory.message())
+            .message(message)
             .title("Quit Dial?")
             .parent(window)
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Quit Dial".into(),
-                "Keep working".into(),
-            ))
-            .show(move |ok| {
-                *state.lock().unwrap_or_else(|e| e.into_inner()) = if ok {
-                    Consent::Granted(inventory)
+            .buttons(buttons)
+            .show_with_result(move |result| {
+                let choice = request.choice(&inventory, result);
+                *state.lock().unwrap_or_else(|e| e.into_inner()) = if choice == Choice::Quit {
+                    Consent::Granted(inventory.clone())
                 } else {
                     Consent::None
                 };
-                if ok {
-                    app.exit(0);
+                match choice {
+                    Choice::Quit => app.exit(0),
+                    Choice::Detach => {
+                        if Inventory::current(&app) != inventory {
+                            app.dialog()
+                                .message("Active work changed. Review it before quitting again.")
+                                .parent(&main)
+                                .show(|_| {});
+                            return;
+                        }
+                        *state.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Consent::Detach(inventory);
+                        app.exit(0);
+                    }
+                    // Keep the same process-owned workers, pending requests and unsaved views.
+                    // Without a Dock reopen event the minimized window is the return path.
+                    Choice::Background => {
+                        if Inventory::current(&app) != inventory {
+                            app.dialog()
+                                .message("Active work changed. Review it before closing again.")
+                                .parent(&main)
+                                .show(|_| {});
+                            return;
+                        }
+                        #[cfg(target_os = "macos")]
+                        let result = main.hide();
+                        #[cfg(not(target_os = "macos"))]
+                        let result = main.minimize();
+                        if let Err(error) = result {
+                            app.dialog()
+                                .message(format!("Could not background the window: {error}"))
+                                .parent(&main)
+                                .show(|_| {});
+                        }
+                    }
+                    Choice::Cancel => {}
                 }
             });
         true
@@ -303,75 +453,4 @@ pub(super) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn updates_refuse_each_nonterminal_service_and_can_retry_when_idle() {
-        let idle = Inventory::default();
-        for (work, service) in [
-            (Inventory { apps: 1, ..idle }, "App panel"),
-            (
-                Inventory {
-                    scheduler: true,
-                    ..idle
-                },
-                "scheduler",
-            ),
-            (
-                Inventory {
-                    download: true,
-                    ..idle
-                },
-                "Model download",
-            ),
-            (
-                Inventory {
-                    host_setup: true,
-                    ..idle
-                },
-                "host setup",
-            ),
-        ] {
-            assert!(work.allow_update().unwrap_err().contains(service));
-        }
-        assert_eq!(idle.allow_update(), Ok(()));
-    }
-    #[test]
-    fn quit_shares_pending_dialog_and_rechecks_work_after_consent() {
-        let mut consent = Consent::default();
-        let idle = Inventory::default();
-        let active = Inventory {
-            sessions: 1,
-            ..idle
-        };
-        assert_eq!(consent.request(idle), Decision::Exit);
-        assert_eq!(consent.request(active), Decision::Ask);
-        assert_eq!(consent.request(active), Decision::Wait);
-        consent = Consent::Granted(active);
-        assert_eq!(
-            consent.request(Inventory {
-                shells: 1,
-                ..active
-            }),
-            Decision::Ask
-        );
-        consent = Consent::Granted(active);
-        assert_eq!(consent.request(active), Decision::Exit);
-    }
-    use super::*;
-    #[test]
-    fn placement_respects_work_area_and_frame_after_display_changes() {
-        let stored = Placement {
-            x: Some(4000.),
-            y: Some(-10.),
-            width: 900.,
-            height: 1200.,
-            ..Placement::default()
-        };
-        assert_eq!(stored.fit(1200., 800., 10., 30.), (900., 770., 290., 0.));
-        assert_eq!(stored.fit(520., 390., 20., 30.), (500., 360., 0., 0.));
-        assert_eq!(
-            Placement::default().fit(1920., 1080., 0., 0.),
-            (1380., 880., 270., 100.)
-        );
-    }
-}
+mod tests;

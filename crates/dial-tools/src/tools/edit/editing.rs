@@ -3,6 +3,7 @@ use crate::tools::{
     EditMode, Workspace,
     edit::edit_transaction::{self, Change},
     edit::hashline,
+    edit::syntax::SyntaxGate,
     opt_bool, present, req_str, tool_schema,
 };
 use serde_json::{Value, json};
@@ -41,16 +42,16 @@ pub fn instructions(mode: EditMode) -> &'static str {
     match mode {
         EditMode::Hashline => crate::tools::HASHLINE_EDIT_DESC,
         EditMode::Replace => {
-            "Replace old_string with new_string in literal path; old_string must be nonempty and unique unless replace_all=true. Read every touched line first. Exact matching is preferred; enabled fuzzy matching uses normalized Unicode/whitespace then bounded high-confidence source matching and indentation adjustment. Ambiguous matches reject. Recovery diagnostics identify actual matched source. Generated-file and seen-line guards precede one rollback transaction. After a failed match, re-read the target range before retrying."
+            "Replace old_string with new_string in a literal path. Read every touched line first. Use exact, nonempty old_string, unique unless replace_all=true. If enabled, fuzzy matching normalizes Unicode and whitespace, then tries bounded high-confidence matches and adjusts indentation. Recovery reports matched source. Ambiguity, generated-file and unread-line guards apply before one transaction. On failure reread the range before retrying."
         }
         EditMode::Patch => {
-            "Input {path,edits:[{op?:'create'|'update'|'delete',rename?:string,diff?:string}]}. Entries target literal path and evaluate sequentially, committing once. Update diff uses unified @@ line hints or symbolic/hierarchical context headers and space/+/- rows; *** End of File pins EOF. Placement uses exact, normalized whitespace/Unicode, indentation-aware and bounded high-confidence fallback matching; equivalent echoed/repeated context can be repaired, with diagnostics. Ambiguity or conflicting overlap rejects. Create diff supplies complete source (uniform + prefixes are accepted); delete has no diff. Rename destinations must not exist. Read all used anchors/touched lines first. Literal : and ? are not read selectors. After a failed or stale hunk, re-read the target range before retrying."
+            "Edit one literal path with {path,edits:[{op?:'create'|'update'|'delete',rename?:string,diff?:string}]}. Read all anchors and touched lines first. Entries run in order and commit once. Update: use @@ line hints or symbolic/hierarchical context and space/+/- rows. *** End of File pins EOF. Matching tries exact, normalized Unicode/whitespace, indentation and bounded high-confidence recovery; repeated context repairs are reported. Ambiguity and conflicting overlaps reject. Create: full source, optionally +prefixed. Delete: no diff. Rename only to a new path. : and ? are literal. On failed or stale hunks reread the range before retrying."
         }
         EditMode::ApplyPatch => {
-            "input is *** Begin Patch, *** Add File: path (+prefixed complete content), *** Update File: path (optional *** Move to: destination, then @@ context/+/- hunks), *** Delete File: path, and *** End Patch. A shell-style EOF wrapper is accepted. Uses the same native normalized, hierarchical, indentation-aware and bounded high-confidence hunk placement as patch. Every section validates before one rollback transaction; ambiguity, conflicting overlap, stale witnesses and existing destinations reject. Read all existing target anchors/touched lines first. After a failed or stale hunk, re-read the target range before retrying."
+            "Patch files in one transaction. Read existing anchors and touched lines first. Wrap input in *** Begin Patch and *** End Patch (optional shell EOF wrapper). Use *** Add File: path (+prefixed full content), *** Update File: path (optional *** Move to: destination, then @@ context/+/- hunks) or *** Delete File: path. Placement supports normalized, hierarchical, indentation-aware and bounded high-confidence matches. Ambiguity, conflicting overlaps, stale reads and existing destinations reject. On failed or stale hunks reread the range before retrying."
         }
         EditMode::Sloppy => {
-            "input is *** Edit File: path (JSON-quote ambiguous paths; append all for all matches), then *** Find existing text and *** Replace complete final text (empty deletes), *** Insert Before or *** Insert After new lines. Bare *** Edit File: continues the prior path. Prefer raw exact source, no diff prefixes/envelopes/fences. Find … captures omitted text: mid-line gaps stay on that line, line-end gaps span lines; Replace … re-emits captures in order. Native sloppy parsing also recognizes selection markers «…», desired-state fragments and bounded copy/prefix/header recovery; matching uses normalized Unicode/whitespace, captures and bounded unique fuzzy/context reconciliation with explicit recovery diagnostics. Replacement/insert text remains authored text, not a guessed operator or delimiter repair. Operations address original source positions; ambiguity/conflicting overlap rejects, all files commit in one rollback transaction. Read every matched/captured source region first. After a failed match, re-read the target range before retrying."
+            "Edit original source positions in one transaction. Read every matched and captured region first. Start input with *** Edit File: path (JSON-quote ambiguous paths; append all for all matches). Bare *** Edit File: continues the prior path. Give *** Find existing text, then *** Replace final text (empty deletes), *** Insert Before or *** Insert After new lines. Use exact text without diff prefixes, envelopes or fences. Find … captures gaps on one line or across lines at line end. Replace … replays captures in order. Supports «…» selections and desired-state fragments. Recovery reports normalized, fuzzy, context or copy/prefix/header repairs; never guesses replacement operators or delimiters. Ambiguity and conflicting overlaps reject. On failure reread the range before retrying."
         }
     }
 }
@@ -1248,14 +1249,17 @@ pub(crate) struct Execution<'a> {
     pub authorize: Option<PathAuthorizer<'a>>,
     pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
     pub preview_no_change: Option<&'a std::cell::Cell<bool>>,
-    /// Refuse, before commit, a change that adds parser errors (see [`syntax_gate`]).
-    pub refuse_syntax_errors: bool,
+    pub syntax: SyntaxGate,
 }
-/// Whether a native mutation refuses new parser errors: the workspace blocks them (small/lean
-/// local tiers) and the call did not pass `allow_syntax_errors: true`.
-pub(crate) fn syntax_gate(ws: &Workspace, args: &Value) -> Result<bool, String> {
-    let allow = opt_bool(args, "allow_syntax_errors")?;
-    Ok(ws.syntax_blocking() && !allow)
+pub(crate) fn syntax_gate(ws: &Workspace, args: &Value) -> Result<SyntaxGate, String> {
+    if opt_bool(args, "allow_syntax_errors")? || !ws.syntax_guard_enabled() {
+        return Ok(SyntaxGate::AdvisoryOnly);
+    }
+    Ok(if ws.syntax_blocking() {
+        SyntaxGate::Block
+    } else {
+        SyntaxGate::LocalRepair
+    })
 }
 impl Execution<'_> {
     pub fn mark_no_change(&self) {
@@ -1475,9 +1479,26 @@ fn finish_impl(
             execution.mark_no_change();
         }
     }
+    let mut coach = super::syntax::Coach::new(execution.repair);
     for change in &mut changes {
         execution.check_cancel()?;
         let mut repaired = false;
+        let write_policy = write
+            .map(|(policies, _)| {
+                policies
+                    .iter()
+                    .find(|policy| policy.path == change.path)
+                    .ok_or("missing write policy")
+            })
+            .transpose()?;
+        // Exact artifact copies must not become refusals on nonblocking tiers
+        // just because the source happens to admit a punctuation repair.
+        let syntax = match execution.syntax {
+            SyntaxGate::LocalRepair if write_policy.is_some_and(|p| p.exact_sha256.is_some()) => {
+                SyntaxGate::AdvisoryOnly
+            }
+            gate => gate,
+        };
         let before = change.before.as_ref().map(|x| x.text.as_str());
         generated_guard(ws, &change.path, before)?;
         if let Some(projected_before) = change
@@ -1508,8 +1529,8 @@ fn finish_impl(
                     &carrier.text,
                     &proposed.text,
                     change.seen_after.as_deref(),
-                    execution.repair,
-                    execution.refuse_syntax_errors,
+                    &mut coach,
+                    syntax,
                 )?;
                 if let Some(flags) = &change.seen_after {
                     change.seen_after = Some(hashline::transition_flags(
@@ -1541,11 +1562,7 @@ fn finish_impl(
                 }
             }
         }
-        if let Some((policies, _)) = write {
-            let policy = policies
-                .iter()
-                .find(|policy| policy.path == change.path)
-                .ok_or("missing write policy")?;
+        if let Some(policy) = write_policy {
             if let Some(expected) = &policy.exact_sha256
                 && !change
                     .after
@@ -1809,17 +1826,13 @@ fn edit_output_unannotated(
     args: &Value,
 ) -> Result<crate::tools::ToolOutput, String> {
     let effective = validate_effective_shape(ws.edit_mode, args)?;
+    let execution = Execution {
+        syntax: syntax_gate(ws, args)?,
+        ..Default::default()
+    };
     if effective == EditMode::Hashline {
-        let execution = Execution {
-            refuse_syntax_errors: syntax_gate(ws, args)?,
-            ..Default::default()
-        };
         hashline::edit_output_with(ws, hashline::input_arg(args)?, true, &execution)
     } else {
-        let execution = Execution {
-            refuse_syntax_errors: syntax_gate(ws, args)?,
-            ..Default::default()
-        };
         execute_prepared(ws, args, &execution)
     }
 }

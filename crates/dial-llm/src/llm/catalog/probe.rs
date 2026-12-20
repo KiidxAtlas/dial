@@ -234,10 +234,18 @@ pub(super) fn parse_models(value: &Value, probe: &Probe) -> Result<Vec<ModelEntr
                 .protocol
                 .unwrap_or_else(|| ApiProtocol::builtin(&probe.id))
                 == ApiProtocol::Gemini;
+            // Gemini states purpose only through its generation methods.
             let methods = row["supportedGenerationMethods"].as_array();
             let declares = |method: &str| methods.is_some_and(|m| m.iter().any(|x| x == method));
-            // Gemini states purpose only through its generation methods; rows with neither are dropped.
-            let declared = if !gemini {
+            let declared = if probe.id == "muse-inference" {
+                // Use the served IDs, not the `glimmer` download alias. Other APIs share :8000.
+                if !matches!(model, "glimmer_1_5" | "muse-glimmer-30B")
+                    || !matches!(declared_kind(row), ModelKind::Unknown | ModelKind::Chat)
+                {
+                    return None;
+                }
+                ModelKind::Chat
+            } else if !gemini {
                 ModelKind::Unknown
             } else if declares("generateContent") {
                 ModelKind::Chat
@@ -394,13 +402,10 @@ fn probe_models_inner(probe: &Probe) -> (ProviderStatus, Vec<ModelEntry>) {
     let url = if protocol == ApiProtocol::Gemini {
         format!("{}/models", probe.spec.base_url.trim_end_matches('/'))
     } else if protocol == ApiProtocol::Ollama {
-        let base = probe
-            .spec
-            .base_url
-            .trim_end_matches('/')
-            .trim_end_matches("/v1")
-            .trim_end_matches("/api");
-        format!("{base}/api/tags")
+        format!(
+            "{}/api/tags",
+            crate::llm::ollama::server_root(&probe.spec.base_url)
+        )
     } else {
         let chat = match crate::llm::provider::endpoint_url(
             &probe.spec.base_url,
@@ -641,6 +646,12 @@ fn probe_models_inner(probe: &Probe) -> (ProviderStatus, Vec<ModelEntry>) {
         }
         let mut seen = BTreeSet::new();
         models.retain(|entry| seen.insert(entry.selection.model.clone()));
+        if probe.id == "muse-inference" && models.is_empty() {
+            return (
+                status(probe, "unavailable", "No Glimmer model listed", 0),
+                models,
+            );
+        }
         if protocol == ApiProtocol::Ollama
             || (probe.id == "osaurus" && protocol == ApiProtocol::ChatCompletions)
         {
@@ -658,7 +669,7 @@ fn probe_models_inner(probe: &Probe) -> (ProviderStatus, Vec<ModelEntry>) {
             );
         }
         if local
-            && probe.id != "ollama"
+            && !matches!(probe.id.as_str(), "ollama" | "muse-inference")
             && let Some(info) = lmstudio_models_with_headers(
                 &probe.spec.base_url,
                 probe.token.as_deref(),

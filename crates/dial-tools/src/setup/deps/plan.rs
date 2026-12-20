@@ -69,10 +69,8 @@ impl std::fmt::Display for Blocked {
     }
 }
 
-/// Plans the first method whose package manager is available, in the recipe's order. A direct
-/// download is the last resort, and only on platforms that have a pinned archive.
-/// Callers check `requires` themselves, because readiness depends on other recipes.
-pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
+/// Check before planning or installing prerequisites: a blocked server must not install uv.
+pub(super) fn check_install(recipe: &Recipe) -> Result<(), Blocked> {
     if let Some(path) = crate::llm::local_format::server_override(recipe.id) {
         return Err(Blocked::Manual(format!(
             "Check the configured {} executable at {} or unset the override before installing.",
@@ -80,6 +78,21 @@ pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
             path.display()
         )));
     }
+    if recipe.id == "muse-inference" && !super::run::muse_host_supported() {
+        return Err(Blocked::Manual(super::MUSE_INSTALL_HINT.into()));
+    }
+    Ok(())
+}
+
+/// Plans the first method whose package manager is available, in the recipe's order. A direct
+/// download is the last resort, and only on platforms that have a pinned archive.
+/// Callers check `requires` themselves, because readiness depends on other recipes.
+pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
+    check_install(recipe)?;
+    plan_methods(recipe, env)
+}
+
+fn plan_methods(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
     if recipe.id == "whisper-cpp"
         && let Some(expected) = locate(recipe, env)
     {
@@ -259,7 +272,10 @@ pub(super) fn uv_plan(recipe: &Recipe, destination: &Path, package: &str, uv: &P
             program_text(&destination.join("bin")),
         ),
     ];
-    if matches!(recipe.id, "piper" | crate::llm::download::HUB_HELPER) {
+    if matches!(
+        recipe.id,
+        "piper" | "muse-inference" | crate::llm::download::HUB_HELPER
+    ) {
         args.extend(
             [
                 "--no-config",
@@ -465,7 +481,8 @@ pub fn unmet_requirements(recipe: &Recipe, env: &Env) -> Vec<&'static str> {
 /// Plan a preview for a missing tool, accounting for `uv` or `node` that the runner installs first.
 /// The actual installer always resolves the executable again after the prerequisite is installed.
 pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
-    let planned = plan(recipe, env);
+    check_install(recipe)?;
+    let planned = plan_methods(recipe, env);
     if planned.is_ok() {
         return planned;
     }
@@ -540,6 +557,9 @@ pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> 
 pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
     if super::is_ready(recipe, env) {
         return None;
+    }
+    if let Err(blocked) = check_install(recipe) {
+        return Some(blocked.to_string());
     }
     if recipe.id == "piper"
         && let Some(blocker) = piper_install_blocker()

@@ -5,6 +5,53 @@ use super::*;
 const EXPLORATION_REMINDER_LIMIT: u32 = 2;
 
 impl Agent<'_> {
+    // Only the fact of writing a single artifact can be re-established here. Never replay a
+    // narrative, a test count, or a statement about what is (or is not) still pending.
+    fn receipt_artifact(&self, text: &str) -> Option<crate::agent::verify::inputs::Snapshot> {
+        if !self.modes.launch.unattended || self.step_checks.effects_unknown || text.len() > 512 {
+            return None;
+        }
+        let paths = self.evidence_files();
+        let [path] = paths.as_slice() else {
+            return None;
+        };
+        let text = text.trim();
+        let name = text
+            .strip_prefix("Wrote ")
+            .or_else(|| text.strip_prefix("Saved "))
+            .unwrap_or(text);
+        let name = name.strip_suffix('.').unwrap_or(name);
+        if (name != path && name != format!("`{path}`"))
+            || !self.workspace.resolve_read(path).ok()?.is_file()
+        {
+            return None;
+        }
+        crate::agent::verify::inputs::capture(
+            &self.workspace,
+            &crate::config::types::VerificationInputs {
+                paths,
+                environment: Vec::new(),
+            },
+        )
+    }
+
+    fn checked_receipt(&self, turn: &TurnState<'_>) -> Option<String> {
+        let held = turn.deferred_receipt.as_ref()?;
+        let text = turn.completion_candidate.as_ref()?;
+        let checks = &self.step_checks;
+        if checks.shell_check_runs.len() != held.shell_runs + 1
+            || checks.shell_check_passed != Some(checks.revision())
+            || checks.failed
+            || !checks.failed_checks.is_empty()
+            || self.ungrounded_shell_check().is_some()
+            || self.self_confirming_gap().is_some()
+            || self.receipt_artifact(text)? != held.artifact
+        {
+            return None;
+        }
+        Some(text.clone())
+    }
+
     pub(super) fn process_reply_or_finish(
         &mut self,
         context: &mut StepContext<'_, '_>,
@@ -62,6 +109,11 @@ impl Agent<'_> {
             }
         }
         self.step_checks.visual.delivered();
+        if backend.accepts_image_input() {
+            self.step_checks
+                .visual
+                .delivered_types(&sent.context_before);
+        }
         self.save_request_policy(None,json!({"state":"response received","prompt_tokens":reply.prompt_tokens,"completion_tokens":reply.completion_tokens,"elapsed_ms":sent.started.elapsed().as_millis(),"tool_calls":reply.tool_calls.len(),"finish_reason":reply.finish_reason}),ui)?;
         ui.usage(
             reply.prompt_tokens,
@@ -358,7 +410,14 @@ impl Agent<'_> {
             return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
         }
         let plain = reply.tool_calls.is_empty();
-        let plain_signals =
+        // Only an intervening shell check can qualify a deferred plain receipt. In particular,
+        // another edit or a typed finish invalidates it before that call can replace the draft.
+        if !plain
+            && !matches!(reply.tool_calls.as_slice(), [call] if matches!(call.name.as_str(), "bash" | "shell"))
+        {
+            turn.deferred_receipt = None;
+        }
+        let mut plain_signals =
             plain.then(|| crate::agent::verify::reply_signals::ReplySignals::classify(&reply.text));
         let declared = plain_signals.and_then(|signals| signals.declared);
         let asks_user = plain_signals
@@ -378,12 +437,63 @@ impl Agent<'_> {
             }
             return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
         }
-        match engine
-            .recovery
-            .stopped(&reply.text, !reply.tool_calls.is_empty())
-        {
-            crate::agent::run::turn_recovery::StopAction::Accept => {}
-            crate::agent::run::turn_recovery::StopAction::Continue { reason, message } => {
+        use crate::agent::run::turn_recovery::StopAction;
+        let mut reused = false;
+        let stop = if plain
+            && self.modes.launch.unattended
+            && !self.hermetic
+            && !self.plan_mode
+            && self.step_checks.observations > 0
+            && engine.pending_refusal().is_none()
+            && !self.step_checks.effects_unknown
+            // A bare word can itself be the requested read-only answer.
+            && (self.step_checks.effect_epoch() != 0
+                || !reply.text.trim().trim_end_matches(['.', '!']).eq_ignore_ascii_case("understood"))
+            && crate::agent::verify::reply_signals::unrelated_mode_acknowledgment(
+                &reply.text,
+                self.session.control_state()["current_instruction"]
+                    .as_str()
+                    .unwrap_or(turn.user_goal),
+            ) {
+            self.efficiency_metrics.mode_acknowledgments += 1;
+            let receipt = self.checked_receipt(turn);
+            self.record(
+                step,
+                "mode_acknowledgment",
+                json!({"retry": receipt.is_none() && !turn.mode_ack_retried, "reused_receipt":receipt.is_some()}),
+            )?;
+            let reason = "the model acknowledged the run mode instead of reporting the result";
+            if let Some(text) = receipt {
+                // Keep the generation record verbatim, but submit the prior receipt through the
+                // ordinary plain-reply recovery, steering, completion and finalization gates.
+                reply.text = text;
+                reused = true;
+                plain_signals = Some(crate::agent::verify::reply_signals::ReplySignals::classify(
+                    &reply.text,
+                ));
+                engine.recovery.stopped(&reply.text, false)
+            } else if turn.mode_ack_retried {
+                StopAction::Incomplete(crate::agent::outcome::completion::rejected_report(
+                    &reply.text,
+                    reason,
+                    TurnOutcome::Incomplete,
+                ))
+            } else {
+                turn.mode_ack_retried = true;
+                StopAction::Continue {
+                    reason,
+                    message: "Report the requested result from existing evidence. Only continue work if a requirement is still unmet; name any blocker.".into(),
+                }
+            }
+        } else {
+            engine.recovery.stopped(&reply.text, !plain)
+        };
+        if plain {
+            turn.deferred_receipt = None;
+        }
+        match stop {
+            StopAction::Accept => {}
+            StopAction::Continue { reason, message } => {
                 if let Some(report) = self.setback(
                     turn,
                     engine,
@@ -407,7 +517,7 @@ impl Agent<'_> {
                 turn.refund_unusable(ui);
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
-            crate::agent::run::turn_recovery::StopAction::Incomplete(reason) => {
+            StopAction::Incomplete(reason) => {
                 return self
                     .stop_turn(ui, reason, sent.step + 1)
                     .map(crate::agent::run::engine::Tick::Finished)
@@ -416,7 +526,7 @@ impl Agent<'_> {
         }
         turn.stall_continues = 0;
         if reply.tool_calls.is_empty() {
-            if let (Some(warm), Some(sent)) = (&self.cache_warm, &sent.warm_request) {
+            if !reused && let (Some(warm), Some(sent)) = (&self.cache_warm, &sent.warm_request) {
                 warm.settled(sent, &reply, &self.usage_scope);
             }
             self.push(json!({"role":"assistant","content":reply.text}))?;
@@ -486,6 +596,16 @@ impl Agent<'_> {
             };
             match self.completion_decision(requested, channel, ui) {
                 crate::agent::outcome::completion::Decision::Continue(note) => {
+                    if requested == TurnOutcome::Completed
+                        && self.unattended_evidence_gap().is_some()
+                    {
+                        turn.deferred_receipt =
+                            self.receipt_artifact(&reply.text)
+                                .map(|artifact| DeferredReceipt {
+                                    artifact,
+                                    shell_runs: self.step_checks.shell_check_runs.len(),
+                                });
+                    }
                     turn.completion_candidate = Some(reply.text.clone());
                     turn.notices
                         .push_advisory(crate::agent::run::guidance::Priority::Review, note);

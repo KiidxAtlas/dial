@@ -627,6 +627,21 @@ impl Store {
         self.read_full_unlocked(&new_id)
     }
 
+    fn export_zip(&self, id: &str, path: &Path) -> Result<(), String> {
+        let _guard = self.guard_edit()?;
+        let dir = self.identity_dir(id)?;
+        if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return Err("Identity directory is unavailable".into());
+        }
+        let mut def = Self::read_def(&dir)?;
+        def.project.clear();
+        let parent = path.parent().ok_or("Choose a ZIP file")?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        write_archive(&dir, &def, temp.as_file_mut()).map_err(|e| e.to_string())?;
+        temp.persist(path).map_err(|e| e.error.to_string())?;
+        Ok(())
+    }
+
     pub fn update_meta(&self, id: &str, patch: MetaPatch) -> Result<IdentityFull, String> {
         let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
@@ -1307,6 +1322,46 @@ impl Store {
             sources,
         })
     }
+}
+
+fn write_archive(dir: &Path, def: &IdentityDef, output: &mut File) -> io::Result<()> {
+    use zip::write::SimpleFileOptions;
+
+    let mut zip = zip::ZipWriter::new(output);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("identity.json", options)?;
+    serde_json::to_writer_pretty(&mut zip, def)?;
+    // Only export manifest entries, never orphaned or unrelated files.
+    let mut add = |folder: &str, name: &str| -> io::Result<()> {
+        if name.contains(['/', '\\', ':']) || matches!(name, "" | "." | "..") {
+            return Err(io::Error::other("Invalid Identity resource name"));
+        }
+        let parent = dir.join(folder.trim_end_matches('/'));
+        let source = parent.join(name);
+        if !parent.symlink_metadata()?.is_dir() || !source.symlink_metadata()?.is_file() {
+            return Err(io::Error::other("Expected a regular Identity resource"));
+        }
+        let mut input = File::open(source)?;
+        zip.start_file(format!("{folder}{name}"), options)?;
+        io::copy(&mut input, &mut zip)?;
+        Ok(())
+    };
+    if dir.join("agents.md").try_exists()? {
+        add("", "agents.md")?;
+    }
+    for file in &def.files {
+        add("files/", &file.stored_name)?;
+    }
+    for doc in &def.docs {
+        add("docs/", &format!("{}.md", doc.id))?;
+    }
+    for link in &def.links {
+        if link.content_bytes > 0 {
+            add("links/", &format!("{}.md", link.id))?;
+        }
+    }
+    zip.finish()?;
+    Ok(())
 }
 
 fn bounded_excerpt(text: &str, limit: usize) -> Option<String> {

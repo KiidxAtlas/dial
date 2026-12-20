@@ -1,6 +1,7 @@
 // Project the conversation before grouping the activity between visible messages.
 import type { Review } from "./turnReview";
-import type { Entry, ToolActivity, ToolEntry, TranscriptOutcome } from "./types";
+import type { Entry, ToolActivity, ToolEntry, TranscriptOutcome, TurnFiles, TurnLineCount } from "./types";
+import { relativeTo } from './paths.ts';
 
 type ReceivedEntry = Extract<Entry, { kind: "received" }>;
 type AssistantEntry = Extract<Entry, { kind: "assistant" }>;
@@ -89,6 +90,8 @@ export interface ToolRun {
   /** Key the run's open state is stored under in `ui.expanded`; kept while the run grows. */
   key: string;
   tools: ToolEntry[];
+  /** Net receipts only for files changed in a single run of this turn. */
+  net?: Map<string, TurnLineCount>;
   /** The calls, received messages and status lines of the run, in transcript order. */
   items: RunItem[];
   reruns: Set<string>;
@@ -169,15 +172,29 @@ export function conversationEntries(entries: readonly Entry[]): Entry[] {
  * Prompts, errors, alerts, dividers and calls that ask the user also break a run. `session`
  * scopes the key of a run that opens with a message or a reasoning-only row.
  */
-export function toolRuns(entries: readonly Entry[], session: string | null = null): Map<number, ToolRun> {
+export function toolRuns(entries: readonly Entry[], session: string | null = null, tracking?: Record<number, TurnFiles>, root = ''): Map<number, ToolRun> {
   const out = new Map<number, ToolRun>();
   let previous: ToolRun | undefined;
   /** Reasoning-only rows and status lines since the last call or message, held until another call follows. */
   let held: RunItem[] = [];
   const failures = new Map<string, { run: ToolRun; key: string }[]>();
   let asked = false;
+  let receipt: TurnFiles | undefined;
+  const owners = new Map<string, ToolRun | null>();
+  function settle() {
+    for (const count of receipt?.lineCounts ?? []) {
+      const path = relativeTo(root, count.path);
+      const run = owners.get(path);
+      if (run) (run.net ??= new Map()).set(path, count);
+    }
+    owners.clear();
+  }
   entries.forEach((entry, index) => {
-    if (entry.kind === "user") failures.clear();
+    if (entry.kind === "user") {
+      failures.clear();
+      settle();
+      receipt = tracking?.[index];
+    }
     if (bookkeeping(entry)) return;
     if (entry.kind === "notice" && incidental(entry)) {
       if (previous || held.length) held.push({ index, entry });
@@ -208,6 +225,12 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
     }
     if (entry.kind === "tool") {
       previous.tools.push(entry);
+      if (receipt?.lineCounts?.length) {
+        for (const path of entry.changedPaths) {
+          const key = relativeTo(root, path);
+          owners.set(key, owners.has(key) && owners.get(key) !== previous ? null : previous);
+        }
+      }
       if (entry.retryKey) {
         const prior = failures.get(entry.retryKey) ?? [];
         if (entry.outcome === "checkFailed" || entry.outcome === "commandFailed") {
@@ -223,6 +246,7 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
     held = [];
     asked = asks;
   });
+  settle();
   return out;
 }
 
@@ -237,6 +261,7 @@ export function keepRuns(previous: Map<number, ToolRun> | undefined, next: Map<n
   for (const [start, run] of next) {
     const old = previous.get(start);
     const same = old && old.key === run.key && old.end === run.end && old.items.length === run.items.length
+      && old.net?.size === run.net?.size && (!run.net || [...run.net].every(([path, count]) => old.net?.get(path) === count))
       && sameKeys(old.reruns, run.reruns) && sameKeys(old.recovered, run.recovered)
       && old.items.every((item, i) => item.index === run.items[i].index && item.entry === run.items[i].entry);
     if (same) next.set(start, old);
@@ -333,18 +358,23 @@ function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
       }
       return [...counts].map(([subject, n]) => ({ kind: k, text: plural(n, subject) }));
     }
+    // Count attempts rather than claiming a result not borne out by every call.
+    const completed = list.every(tool => tool.state === 'succeeded' && (!tool.outcome || OUTCOMES[tool.outcome]?.tone === 'passed'));
     const text = (() => {
       switch (k) {
-        case "read": return `read ${plural(distinct(list.map((t) => t.target)) || list.length, "file")}`;
+        case "read": return !completed || list.some(tool => structuredSummary(tool.target) || !tool.target.trim()) ? plural(list.length, "read call") : `read ${plural(distinct(list.map((t) => t.target)) || list.length, "file")}`;
         case "search": return plural(list.length, "search", "searches");
         case "edit": {
-          const files = distinct(list.flatMap((t) => (t.changedPaths.length ? t.changedPaths : [t.target])));
-          return `edited ${plural(files || list.length, "file")}`;
+          if (!completed || list.some(tool => !tool.changedPaths.length)) return plural(list.length, "edit call");
+          return `edited ${plural(distinct(list.flatMap(tool => tool.changedPaths)), "file")}`;
         }
-        case "run": return `ran ${plural(list.length, "command")}`;
+        case "run": return !completed ? plural(list.length, "command call") : `ran ${plural(list.length, "command")}`;
         case "check": return plural(list.length, "check call");
         case "web": return plural(list.length, "web lookup");
-        case "image": return `generated ${plural(list.reduce((n, t) => n + Math.max(1, t.images.length), 0), "image")}`;
+        case "image": {
+          if (!completed || list.some(tool => !tool.images.length)) return plural(list.length, "image call");
+          return `generated ${plural(distinct(list.flatMap(tool => tool.images)), "image")}`;
+        }
       }
     })();
     return { kind: k, text };
@@ -441,14 +471,15 @@ export interface FileChange {
   /** Lines added and removed, when the calls reported them. */
   added: number | null;
   removed: number | null;
-  /** The counts are git's against the last commit, because no call reported them. */
-  sinceCommit?: boolean;
+  binary?: boolean;
+  overlap?: string | null;
+  net?: boolean;
 }
 
 /** Line counts one call reports for its single changed file: a diff, or "(+4 -1)" in its receipt. */
 function lineCounts(tool: ToolEntry): [number, number] | null {
   const out = tool.output;
-  if (!out) return null;
+  if (!out || (tool.activity && kind(tool) !== 'edit')) return null;
   if (out.caption === "diff") {
     let added = 0, removed = 0;
     for (const line of out.text.split("\n")) {
@@ -463,28 +494,49 @@ function lineCounts(tool: ToolEntry): [number, number] | null {
   return [Number(m[1] ?? 0), Number(m[2] ?? m[3] ?? 0)];
 }
 
-const samePath = (a: string, b: string) => {
-  const x = a.replace(/\\/g, "/"), y = b.replace(/\\/g, "/");
-  return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
-};
+// Older journals retained hashline receipts but not their structured per-file data.
+// Match a complete receipt header, not incidental numbers in the displayed source.
+function recordedEdits(tool: ToolEntry, root: string) {
+  const counts = new Map<string, [number, number]>();
+  if (tool.activity !== 'edit' || tool.output?.caption !== 'result') return counts;
+  const header = /^\[([^\r\n]+)#[\da-f]{4}\]\r?\n(?:\[Source raw SHA256:[\da-f]{64}\]\r?\n)?(?:\[Notebook cell-source projection\]\r?\n)?updated \(\+(\d+) -(\d+) lines\)\r?$/gim;
+  for (const [, path, added, removed] of tool.output.text.matchAll(header)) {
+    counts.set(relativeTo(root, path), [Number(added), Number(removed)]);
+  }
+  return counts;
+}
+
+function netFile(path: string, count: TurnLineCount): FileChange {
+  if ('added' in count) return { path, added: count.added, removed: count.removed, net: true };
+  return { ...count, path, added: null, removed: null };
+}
 
 /** Files the run changed, in first-change order, with the line counts its calls reported. */
-export function runFiles(run: ToolRun): FileChange[] {
-  return toolFiles(run.tools);
+export function runFiles(run: ToolRun, root = ''): FileChange[] {
+  const files = toolFiles(run.tools, root);
+  if (!run.net) return files;
+  return files.map(file => {
+    const count = run.net?.get(file.path);
+    return count ? netFile(file.path, count) : file;
+  });
 }
 
 /** Files `tools` changed, in first-change order, with the line counts the calls reported: the
  *  engine's per-file totals when it sent them, else what a single-file call's result shows. */
-export function toolFiles(tools: ToolEntry[]): FileChange[] {
+export function toolFiles(tools: ToolEntry[], root = ''): FileChange[] {
   const files = new Map<string, FileChange>();
   for (const tool of tools) {
-    const reported = tool.lineCounts ?? [];
-    const guessed = !reported.length && tool.changedPaths.length === 1 ? lineCounts(tool) : null;
-    for (const path of tool.changedPaths) {
+    const reported = new Map(tool.lineCounts?.map(count => [relativeTo(root, count.path), count]));
+    const paths = new Set(tool.changedPaths.map(path => relativeTo(root, path)));
+    const legacy = paths.size > reported.size && paths.size > 1 ? recordedEdits(tool, root) : null;
+    const guessed = paths.size === 1 && !reported.size ? lineCounts(tool) : null;
+    for (const path of paths) {
       const file = files.get(path) ?? { path, added: null, removed: null };
-      const known = reported.find((c) => samePath(c.path, path));
-      const counts: [number, number] | null = known ? [known.added, known.removed] : guessed;
-      if (counts) {
+      const known = reported.get(path);
+      const counts: [number, number] | null = known ? [known.added, known.removed] : legacy?.get(path) ?? guessed;
+      if (!counts) {
+        file.added = file.removed = null;
+      } else if (!files.has(path) || file.added !== null) {
         file.added = (file.added ?? 0) + counts[0];
         file.removed = (file.removed ?? 0) + counts[1];
       }
@@ -515,12 +567,15 @@ export interface TurnSummary {
 
 /** What a finished turn's receipts add up to, for the line that heads its summary. */
 export function turnSummary(review: Review): TurnSummary {
+  const root = review.tracking ? review.root ?? '' : '';
   const calls = new Map<number, ToolEntry>();
   for (const file of review.files) for (const call of file.calls) calls.set(call.index, call.tool);
-  const recorded = new Map(toolFiles([...calls].sort(([a], [b]) => a - b).map(([, tool]) => tool)).map(file => [file.path, file]));
-  const files = review.files.map(({ path, calls: receipts }) => {
-    const source = receipts.flatMap(({ tool }) => tool.changedPaths).find(p => p === path || p.replace(/\\/g, '/').endsWith(`/${path}`));
-    return { added: null, removed: null, ...recorded.get(source ?? path), path };
+  const recorded = new Map(toolFiles([...calls].sort(([a], [b]) => a - b).map(([, tool]) => tool), root).map(file => [file.path, file]));
+  const net = new Map(review.tracking?.lineCounts?.map(count => [relativeTo(root, count.path), count]));
+  const files = review.files.map(({ path }) => {
+    const count = net.get(path);
+    if (count) return netFile(path, count);
+    return recorded.get(path) ?? { path, added: null, removed: null };
   });
   const total = (pick: (file: FileChange) => number | null) =>
     files.some((f) => pick(f) !== null) ? files.reduce((n, f) => n + (pick(f) ?? 0), 0) : null;

@@ -40,6 +40,19 @@ fn silent_failure_has_no_invented_first_token_and_totals_keep_submillisecond_tim
     assert_eq!(report["failed_requests"], 1);
     assert_eq!(report["response_wait_ms"], 1);
     assert_eq!(report["total_ms"], 1);
+    assert_eq!(report["per_request"][0]["failed"], true);
+    assert_eq!(report["per_request"][1]["failed"], false);
+    assert_eq!(report["per_request"][1]["response_wait_us"], 750);
+    for _ in 0..64 {
+        let mut clock = RequestClock::new(start);
+        clock.phase(RequestPhase::Generating, start + Duration::from_millis(1));
+        totals.add(&clock.finish(true, start + Duration::from_millis(4)).0);
+    }
+    let report = totals.snapshot();
+    assert_eq!(report["per_request"].as_array().unwrap().len(), 64);
+    assert_eq!(report["per_request"][2]["generation_us"], 3000);
+    assert_eq!(report["omitted_requests"], 2);
+    assert_eq!(report["generation_ms"], 192);
 }
 
 #[test]

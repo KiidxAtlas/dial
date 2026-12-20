@@ -1,8 +1,8 @@
-//! How the agent works: observed session behavior, tool recovery and bounded exploration.
+//! How the agent works: observed session behavior, tool recovery and observation pacing.
 //!
 //! Each intervention keeps its own window and delivery point. Advice cannot grant tool
-//! permissions or count as evidence for the outcome gate. Exploration may stop a turn at
-//! its existing limit; it never accepts a delivery candidate.
+//! permissions or count as evidence for the outcome gate. Observation pacing is advisory-only:
+//! it never stops a turn or accepts a delivery candidate.
 
 pub(in crate::agent) mod capability_search;
 pub(in crate::agent) mod failure_guidance;

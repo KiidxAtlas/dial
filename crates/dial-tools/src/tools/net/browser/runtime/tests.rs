@@ -119,7 +119,7 @@ fn missing_bun_stops_provisioning_with_the_setup_command() {
 
 #[cfg(unix)]
 #[test]
-fn bun_source_prefers_override_then_dial_install_then_path_else_installs() {
+fn bun_source_prefers_override_then_path_then_dial_install_else_installs() {
     use crate::setup::deps::{Env, install_dir};
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -143,14 +143,16 @@ fn bun_source_prefers_override_then_dial_install_then_path_else_installs() {
     fake(&path_dir.join("bun"));
     std::fs::write(path_dir.join("bun"), "#!/bin/sh\necho 1.2.0\n").unwrap();
     assert_eq!(bun_source(None, &env), BunSource::Install);
+    // An outdated PATH install falls back to Dial's managed install.
+    let private = install_dir(&user, "bun").join("node_modules/.bin/bun");
+    fake(&private);
+    assert_eq!(bun_source(None, &env), BunSource::Ready(private));
+    // A compatible PATH install wins over Dial's managed install.
     fake(&path_dir.join("bun"));
     assert_eq!(
         bun_source(None, &env),
         BunSource::Ready(path_dir.join("bun"))
     );
-    let private = install_dir(&user, "bun").join("node_modules/.bin/bun");
-    fake(&private);
-    assert_eq!(bun_source(None, &env), BunSource::Ready(private));
 }
 
 #[cfg(unix)]

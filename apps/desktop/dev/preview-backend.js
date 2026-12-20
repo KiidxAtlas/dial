@@ -115,6 +115,7 @@ export async function startPreview() {
   for (let n = snap.sessions.length; n < many; n++) {
     snap.sessions.push({ ...snap.sessions[snap.sessions.length - 1], id: `preview-many-${n}`, title: `Earlier session ${n}: ${['fix the build', 'review the parser', 'draft release notes'][n % 3]}`, meta: `Oct ${1 + (n % 28)} · ${5 + (n % 40)} messages`, pinned: false, selected: false });
   }
+  snap.sessions.push({ id: 'briefing-run', title: 'Morning briefing', selected: false, empty: false, meta: 'Today' });
   // The session on screen carries the same state in the sidebar's list, as the engine reports it.
   for (const session of snap.sessions ?? []) {
     if (!session.selected) continue;
@@ -245,10 +246,10 @@ export async function startPreview() {
     row('ollama', 'Ollama', 'local-chat:latest', 'Local chat endpoint', { chat: unknown('The server listed the model but has not returned a chat completion to Dial.') }),
     row('openai', 'OpenAI', 'gpt-image-1', 'GPT Image', { image: ready({ text_to_image: true, image_edit: true }, 'declared') }),
     row('mflux', 'Downloaded', 'flux-local', 'Flux checkpoint', { image: setup('This pipeline is missing its text encoder and VAE.') }),
-    row('image-server', 'Image endpoint', 'illustrator', 'Illustrator', { image: unknown('This provider has not returned an image for this model.') }),
+    row('image-server', 'Image endpoint', 'illustrator', 'Illustrator', { image: { state: 'unverified', reason_code: 'image_probe_required' } }, { image_selectable: true }),
     row('ollama', 'Ollama', 'embeddinggemma:latest', 'EmbeddingGemma', { embedding: ready({ dimension: 768 }) }, { current: true }),
     row('mlx', 'Downloaded', 'bge-m3.gguf', 'BGE-M3 GGUF', { embedding: setup('An embedding-capable runner is required to open this downloaded GGUF checkpoint.') }, { sources: ['local'] }),
-    row('custom:vectors', 'Vectors endpoint', 'vector-model', 'Vector model', { embedding: unknown('Dial has not yet tested whether the endpoint returns finite, stable vectors.') }),
+    row('custom:vectors', 'Vectors endpoint', 'vector-model', 'Vector model', { embedding: unknown('Listed embedding model.') }, { kind: 'embedding' }),
     row('laya', 'Laya', 'laya-local', 'Laya', { decision: setup('Install the Laya adapter and configure its checkpoint.') }, { decision_service: true }),
     row('typesafe', 'TypeSafe', 'shared-choices', 'TypeSafe', { decision: ready({ shared_judgment: true, active_message_steering: false }) }, { decision_service: true }),
   ];
@@ -273,6 +274,8 @@ export async function startPreview() {
   if (params.has('companion-routes')) globalSettings.set('model_roles.companion', { model: 'shared-chat' });
   let settingsRevision = 0;
   let capturePaused = false;
+  const previewSchedules = [{ id: 'briefing', prompt: 'Read my email and tell me the important ones, then the top news for today.', at: ['08:00'], days: ['mon', 'tue', 'wed', 'thu', 'fri'], approval: 'readonly', allow: [] }];
+  let routinesRunning = true;
   function projectLayer() {
     const root = snap.workspace.root;
     if (!projectSettings.has(root)) projectSettings.set(root, new Map());
@@ -386,6 +389,11 @@ export async function startPreview() {
     convertFileSrc(path) { return path; },
     async invoke(cmd, args) {
       window.__preview.calls.push(cmd);
+      if (['scheduler_status', 'scheduler_start', 'scheduler_stop'].includes(cmd)) {
+        if (cmd !== 'scheduler_status') routinesRunning = cmd === 'scheduler_start';
+        return { root: args.workspaceRoot, phase: routinesRunning ? 'running' : 'stopped', background: routinesRunning,
+          pid: null, startedAtMs: null, restarts: 0, retryAtMs: null, lastExit: null, message: null, log: [] };
+      }
       if (cmd === 'delete_sessions' && args.confirmRemoval) return args.sessionIds.map(id => window.__preview.deleteErrors?.[id] ?? null);
       if (cmd === 'plugin:app|version') return version;
       if (cmd === 'plugin:dialog|open') return window.__preview.settingsFile?.input ? '/preview/import-settings.json' : null;
@@ -462,6 +470,8 @@ export async function startPreview() {
         if (args.action || args.url) emit('browser', browserState());
         return browserState();
       }
+      // Synthetic journals hold no searchable messages; answer like an engine with no matches.
+      if (cmd === 'search_transcripts') return { hits: [], has_more: false };
       if (cmd === 'browser_load') {
         tabs.find(t => t.id === activeTab).url = args.url;
         emit('browser', browserState());
@@ -668,7 +678,11 @@ export async function startPreview() {
           return { settings: [...roles].flatMap(([key, value]) => Object.entries(value)
             .map(([field, value]) => ({ key: `${key}.${field}`, value, redacted: false }))) };
         }
-        if (args.method === 'image_settings') return { ok: false, error: 'No image model assigned.', role: null, options: {} };
+        if (args.method === 'image_settings') {
+          const role = globalSettings.get('model_roles.image');
+          return role ? { ok: true, role, model: role.model, api: 'images', options: {} }
+            : { ok: false, error: 'No image model assigned.', role: null, options: {} };
+        }
         if (args.method === 'list_models' && args.params?.inventory && !params.has('legacy-inventory')) {
           const role = args.params.purpose;
           const exact = args.params.exact_routes;
@@ -677,15 +691,6 @@ export async function startPreview() {
               saved.provider === row.provider && saved.model === row.model_id && saved.base_url === row.base_url && saved.account_id === (row.account_id || undefined)
                 ? [`role:${key.slice('model_roles.'.length)}`] : [])],
           })) };
-        }
-        if (args.method === 'verify_model_role') {
-          const { role, provider, model_id, route_id } = args.params;
-          const match = inventory.find(row => row.provider === provider && row.model_id === model_id && row.route_id === route_id);
-          if (!match?.role_readiness[role]) throw new Error('No matching role candidate in the preview inventory');
-          const capabilities = { chat: { tools: true }, image: { text_to_image: true }, embedding: { dimension: 1024 }, decision: { shared_judgment: true, active_message_steering: false } };
-          const readiness = { ...ready(capabilities[role]), checked_at: 1700000000 };
-          match.role_readiness[role] = readiness;
-          return { role, readiness };
         }
         if (args.method === 'list_models' && args.params?.provider && !args.params.inventory) {
           const id = args.params.provider;
@@ -712,13 +717,21 @@ export async function startPreview() {
             return { detail: 'Simulated update complete' };
           throw new Error('Review the demo update first.');
         }
+        if (args.method === 'session_tree' && args.params?.compare_entry_id) {
+          const id = args.params.compare_entry_id;
+          const active = { entry_id: 'b', answer: { entry_id: 'b', text: 'The clock is read twice per request.' }, turn: 1, outcome: 'answered', files: [], checks: null };
+          const alternative = { entry_id: 'c', answer: { entry_id: 'd', text: 'Injected a fake clock into the limiter tests.' }, turn: 2, outcome: 'completed',
+            files: [{ path: 'src/limiter.test.ts', workspace: 'differs' }], checks: [{ name: 'Limiter tests', status: 'passed' }], checks_current: false };
+          return { session_id: snap.sessionId, comparison: { ...(id === 'c' ? alternative : active), entry_id: id, active, common_ancestor_id: 'a' } };
+        }
         const fixtures = {
           project_understanding: {
             coverage_partial: true, indexed_files: 8, saved_findings: 1,
+            architecture: { summary: 'API server', components: [], gaps: [], relationships: [{ path: 'src/server/router.rs', line: 3, declaration: 'use crate::server::limiter;', status: 'stale' }] },
             synthesis: { status: 'model observations; source and dependency freshness checked, semantics unverified', partial: true, indexed_files: 8, supplied_files: 3,
               sections: [
                 { id: 'limiter', kind: 'component', title: 'Request rate limiter', summary: 'The router checks a per-client token bucket before running authenticated handlers.', status: 'fresh', source_status: 'unchanged', sources: [{ path: 'src/server/limiter.rs', digest: 'demo-limiter' }] },
-                { id: 'router', kind: 'entry_point', title: 'HTTP routing', summary: 'The shared router wires the limiter into the API routes.', status: 'stale', source_status: 'changed', sources: [{ path: 'src/server/router.rs', digest: 'demo-router' }] },
+                { id: 'router', kind: 'entry_point', title: 'HTTP routing', summary: 'The shared router wires the limiter into the API routes.', status: 'stale', source_status: 'changed', sources: [{ path: 'src/server/router.rs', digest: 'demo-router' }, { path: 'src/server/limiter.rs', digest: 'demo-limiter' }] },
               ], unknowns: ['Do background requests share the same quota?'],
             },
             findings: [{ topic: 'Rate limiter tests', summary: 'Tests can inject a clock to avoid timing-dependent failures.', status: 'unchecked', source_status: 'fresh', behavior_status: 'unverified', sources: [{ path: 'tests/limiter.rs', digest: 'demo-tests' }] }],
@@ -752,7 +765,7 @@ export async function startPreview() {
             { id: '3f2a9c1e', title: 'Fix flaky limiter test', path: '/Users/demo/.claude/projects/site/3f2a9c1e.jsonl', modified: 1764000000 },
           ] },
           computer_status: { enabled: true, max_width: 1440, max_height: 900, capabilities: { backend: 'macos', capturePermission: 'denied', inputPermission: 'granted' }, unavailable: null },
-          session_tree: { session_id: 'demo', nodes: [
+          session_tree: { session_id: snap.sessionId, nodes: [
             { id: 'a', parent: null, depth: 0, kind: 'user', text: 'Why does the limiter test flake?', label: null, ts: '2026-11-25T08:00:00Z', on_active_branch: true, current: false, children: 2 },
             { id: 'b', parent: 'a', depth: 1, kind: 'assistant', text: 'The clock is read twice per request…', label: 'diagnosis', ts: '2026-11-25T08:01:00Z', on_active_branch: true, current: true, children: 0 },
             { id: 'c', parent: 'a', depth: 1, kind: 'user', text: 'Try a fake clock instead', label: null, ts: '2026-11-25T08:03:00Z', on_active_branch: false, current: false, children: 0 },
@@ -763,6 +776,27 @@ export async function startPreview() {
           model_profile: 'deep',
           integrations: ['computer'],
         };
+        // Routines: a small in-memory schedule store so the dialog can list, add and remove.
+        if (args.method === 'list_schedules') return { schedules: previewSchedules.map(entry => ({ entry,
+          last_run: entry.id === 'briefing' ? Math.floor(Date.now() / 1000) - 3600 * 5 : null,
+          session_ids: entry.id === 'briefing' ? ['briefing-run'] : [], last_session_id: entry.id === 'briefing' ? 'briefing-run' : null,
+          next_run: entry.at?.length ? Math.floor(Date.now() / 1000) + 3600 * 14 : null,
+          access: entry.approval === 'auto' ? 'all tools approved' : 'read-only' })) };
+        if (args.method === 'schedule_status') return { running: routinesRunning };
+        if (args.method === 'add_schedule') {
+          const { prompt, at, days, approve_all } = args.params;
+          if (!at?.length && !args.params.every) throw new Error('a schedule needs --every, --at or --watch');
+          const id = args.params.id ?? `s${previewSchedules.length + 1}`;
+          const entry = { id, prompt, at, days: days ?? [], approval: approve_all ? 'auto' : 'readonly', allow: [], paused: !!args.params.paused };
+          const index = previewSchedules.findIndex(saved => saved.id === id);
+          if (args.params.replace && index >= 0) previewSchedules[index] = entry;
+          else previewSchedules.push(entry);
+          return { id, saved: true, access: approve_all ? 'all tools approved' : 'read-only', requires_runner: true };
+        }
+        if (args.method === 'remove_schedule') {
+          previewSchedules.splice(previewSchedules.findIndex(entry => entry.id === args.params.id), 1);
+          return { removed: true };
+        }
         if (args.method in fixtures) return fixtures[args.method];
         if (args.method === 'get_settings' && args.params?.key in settings) return { key: args.params.key, value: settings[args.params.key], scope: 'global' };
       }

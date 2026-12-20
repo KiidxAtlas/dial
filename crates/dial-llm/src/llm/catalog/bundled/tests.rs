@@ -142,13 +142,8 @@ fn hosted_openai_compatible_providers_resolve_to_their_documented_origins() {
             "FRIENDLI_TOKEN",
         ),
         (
-            "github-models",
-            "https://models.github.ai/inference",
-            "GITHUB_MODELS_TOKEN",
-        ),
-        (
             "hyperbolic",
-            "https://api.hyperbolic.xyz/v1",
+            "https://api.hyperbolic.ai/inference/v1",
             "HYPERBOLIC_API_KEY",
         ),
         (
@@ -177,10 +172,13 @@ fn hosted_openai_compatible_providers_resolve_to_their_documented_origins() {
         );
         assert!(!builtin_provider(id).unwrap().listed, "{id}");
     }
-    // The generic GitHub token is read for GitHub Models but stays a shared, not origin-bound, key.
-    let github = builtin_provider("github-models").unwrap();
-    assert_eq!(github.shared_env, ["GITHUB_TOKEN"]);
-    assert!(!github.env.iter().any(|key| key == "GITHUB_TOKEN"));
+    // A generic token is read for a provider but stays a shared, not origin-bound, key.
+    let huggingface = builtin_provider("huggingface").unwrap();
+    assert_eq!(
+        huggingface.shared_env,
+        ["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]
+    );
+    assert!(huggingface.env.is_empty());
     assert!(
         builtin_provider("scaleway")
             .unwrap()
@@ -191,16 +189,41 @@ fn hosted_openai_compatible_providers_resolve_to_their_documented_origins() {
 }
 
 #[test]
+fn retired_services_refuse_their_id_and_host_but_not_a_reused_custom_id() {
+    assert!(builtin_provider("github-models").is_none());
+    // (provider, endpoint, refused)
+    for (provider, base_url, refused) in [
+        ("github-models", None, true),
+        (
+            "github-models",
+            Some("https://models.github.ai/inference"),
+            true,
+        ),
+        ("openai", Some("https://MODELS.github.ai/inference"), true),
+        ("github-models", Some("https://gateway.example/v1"), false),
+        ("openai", None, false),
+        ("openai", Some("https://api.openai.com/v1"), false),
+    ] {
+        let reason = retired_provider(provider, base_url);
+        assert_eq!(reason.is_some(), refused, "{provider} {base_url:?}");
+        if let Some(reason) = reason {
+            assert!(reason.contains("retired"), "{reason}");
+        }
+    }
+}
+
+#[test]
 fn alternate_credential_names_are_read_when_the_primary_is_unset() {
     let set = |names: &'static [&'static str]| move |key: &str| names.contains(&key);
     let command = builtin_provider("commandcode").unwrap();
     assert_eq!(command.key_env(set(&[])), Some("COMMAND_CODE_API_KEY"));
     assert_eq!(command.key_env(set(&["CMD_API_KEY"])), Some("CMD_API_KEY"));
-    let github = builtin_provider("github-models").unwrap();
-    assert_eq!(github.key_env(set(&["GITHUB_TOKEN"])), Some("GITHUB_TOKEN"));
+    let huggingface = builtin_provider("huggingface").unwrap();
+    assert_eq!(huggingface.key_env(set(&[])), Some("HUGGINGFACE_HUB_TOKEN"));
+    assert_eq!(huggingface.key_env(set(&["HF_TOKEN"])), Some("HF_TOKEN"));
     assert_eq!(
-        github.key_env(set(&["GITHUB_TOKEN", "GITHUB_MODELS_TOKEN"])),
-        Some("GITHUB_MODELS_TOKEN")
+        huggingface.key_env(set(&["HF_TOKEN", "HUGGINGFACE_HUB_TOKEN"])),
+        Some("HUGGINGFACE_HUB_TOKEN")
     );
     let ollama = builtin_provider("ollama-cloud").unwrap();
     assert_eq!(ollama.key_env(set(&[])), Some("OLLAMA_API_KEY"));
@@ -236,7 +259,7 @@ fn perplexity_agent_and_stepfun_regions_use_their_documented_endpoints() {
         endpoint("stepfun-cn"),
         (
             "https://api.stepfun.com/v1",
-            "STEPFUN_API_KEY",
+            "STEPFUN_CN_API_KEY",
             ApiProtocol::ChatCompletions
         )
     );

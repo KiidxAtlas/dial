@@ -17,30 +17,35 @@ fn stream(events: &[&str]) -> Reply {
 }
 
 #[test]
-fn keepalives_count_as_progress_only_while_a_tool_call_is_open_and_within_patience() {
+fn keepalives_count_as_progress_after_message_start_within_patience() {
     let ping = r#"{"type":"ping"}"#;
     let start = std::time::Instant::now();
     let at = |secs| start + std::time::Duration::from_secs(secs);
     let mut progress = ReplyProgress::default();
-    assert!(progress.advances_at(START, at(0)));
-    assert!(!progress.advances_at(ping, at(1)), "no open tool call");
+    assert!(
+        !progress.advances_at(ping, at(0)),
+        "pings before message_start are not liveness"
+    );
+    assert!(progress.advances_at(START, at(1)));
+    assert!(
+        progress.advances_at(ping, at(2)),
+        "the model may be silent before its first block"
+    );
     assert!(progress.advances_at(
         r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
-        at(2)
+        at(3)
     ));
-    assert!(
-        !progress.advances_at(ping, at(3)),
-        "a text block is not a tool call"
-    );
+    assert!(progress.advances_at(ping, at(33)), "an open text block");
+    assert!(progress.advances_at(r#"{"type":"content_block_stop","index":0}"#, at(4)));
     assert!(progress.advances_at(
         r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"a","name":"write","input":{}}}"#,
         at(4)
     ));
     assert!(progress.advances_at(ping, at(34)));
-    assert!(progress.advances_at(ping, at(4 + OPEN_TOOL_CALL_PATIENCE.as_secs() - 1)));
+    assert!(progress.advances_at(ping, at(4 + PING_PATIENCE.as_secs() - 1)));
     assert!(
-        !progress.advances_at(ping, at(4 + OPEN_TOOL_CALL_PATIENCE.as_secs())),
-        "keep-alives cannot hold an open call forever"
+        !progress.advances_at(ping, at(4 + PING_PATIENCE.as_secs())),
+        "keep-alives cannot hold a reply open forever"
     );
     assert!(progress.advances_at(
         r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
@@ -50,8 +55,6 @@ fn keepalives_count_as_progress_only_while_a_tool_call_is_open_and_within_patien
         progress.advances_at(ping, at(701)),
         "real progress restarts the bound"
     );
-    assert!(progress.advances_at(r#"{"type":"content_block_stop","index":1}"#, at(702)));
-    assert!(!progress.advances_at(ping, at(703)), "the call is closed");
 }
 
 #[test]
@@ -144,24 +147,28 @@ fn tool_completion_precedes_message_end_and_honors_cancellation() {
 fn invisible_stream_activity_excludes_keepalives_and_honors_cancellation() {
     let mut acc = Accumulator::default();
     let mut seen = Vec::new();
-    for (event, active) in [
-        (START, true),
+    let activity = vec![StreamEvent::Activity];
+    let generating = StreamEvent::Progress(super::super::ModelProgress::new(
+        super::super::InferencePhase::Generating,
+    ));
+    for (event, expected) in [
+        (START, activity.clone()),
         (
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
-            true,
+            vec![generating, StreamEvent::Activity],
         ),
-        (r#"{"type":"ping"}"#, false),
+        (r#"{"type":"ping"}"#, vec![]),
         (
             r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":2}}"#,
-            false,
+            vec![],
         ),
         (
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}}"#,
-            false,
+            vec![],
         ),
         (
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}"#,
-            true,
+            activity,
         ),
     ] {
         seen.clear();
@@ -174,15 +181,7 @@ fn invisible_stream_activity_excludes_keepalives_and_honors_cancellation() {
             },
         )
         .unwrap();
-        assert_eq!(
-            seen,
-            if active {
-                vec![StreamEvent::Activity]
-            } else {
-                vec![]
-            },
-            "{event}"
-        );
+        assert_eq!(seen, expected, "{event}");
     }
     let error = acc.feed(
         r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"next"}}"#,
@@ -208,7 +207,7 @@ fn keepalives_count_as_progress_while_an_omitted_thinking_block_is_open() {
         "omitted thinking streams only pings"
     );
     assert!(
-        !progress.advances_at(ping, at(1 + OPEN_TOOL_CALL_PATIENCE.as_secs())),
+        !progress.advances_at(ping, at(1 + PING_PATIENCE.as_secs())),
         "the same bound as an open tool call"
     );
     assert!(progress.advances_at(
@@ -216,7 +215,10 @@ fn keepalives_count_as_progress_while_an_omitted_thinking_block_is_open() {
         at(700)
     ));
     assert!(progress.advances_at(r#"{"type":"content_block_stop","index":0}"#, at(701)));
-    assert!(!progress.advances_at(ping, at(702)), "the block is closed");
+    assert!(
+        progress.advances_at(ping, at(702)),
+        "the started message is still alive"
+    );
 }
 
 #[test]

@@ -20,9 +20,33 @@ fn historical_evidence_uses_latest_supported_receipts_and_stays_bounded() {
     assert!(checks.contains("code_failed at revision 2.0.0"));
     assert!(!checks.contains("revision 1"));
     assert!(checks.len() <= 445);
-    let read = super::recent_read_evidence(&messages);
+    let read = super::recent_read_evidence(&messages, "");
     assert!(read.starts_with("Historical read: \"src/lib.rs\" SHA256 "));
     assert!(read.len() <= 260);
+}
+
+#[test]
+fn handoff_keeps_latest_gaps_ahead_of_unrelated_passes() {
+    let artifact = format!("artifact://{}", "c".repeat(64));
+    let receipt = |command: &str, status: &str| json!({"command":command,"status":status,"revision":[2,0,0],"evidence_ref":artifact});
+    for latest in [
+        receipt("integration", "timed_out"),
+        json!({"command":"integration","status":"unverified"}),
+    ] {
+        let messages = [json!({"role":"tool","dial_verify":{"results":[
+            receipt("integration", "passed"),
+            receipt("unit", "code_failed"),
+            latest,
+            receipt("lint", "code_failed"),
+            receipt("lint", "passed"),
+            receipt("format", "passed")
+        ]}})];
+        let notes = super::recent_check_evidence(&messages);
+        assert!(notes.contains("\"integration\": unverified"));
+        assert!(notes.contains("\"unit\": code_failed"));
+        assert!(!notes.contains("passed") && !notes.contains("lint"));
+        assert!(notes.len() <= 445);
+    }
 }
 
 #[test]
@@ -36,15 +60,134 @@ fn file_memory_prefers_newer_writes_and_limits_distinct_paths() {
         ]}}),
         json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":"bad","sha":"not a hash"}}}),
     ];
-    let notes = super::recent_read_evidence(&messages);
+    let notes = super::recent_read_evidence(&messages, "");
     assert_eq!(notes.lines().count(), 2);
     assert!(notes.contains("structure check failed"));
     assert!(notes.contains("structure only: OK"));
     assert!(!notes.contains("Historical read"));
     let many: Vec<_> = (0..10).map(|n| json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":format!("file{n}"),"sha":"e".repeat(64)}}})).collect();
-    let notes = super::recent_read_evidence(&many);
+    let notes = super::recent_read_evidence(&many, "");
     assert_eq!(notes.lines().count(), 3);
     assert!(notes.contains("file9") && !notes.contains("file6"));
+}
+
+#[test]
+fn explicit_file_can_replace_only_an_unrelated_third_read() {
+    let artifact = format!("artifact://{}", "c".repeat(64));
+    let read = |path: &str| json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":path,"sha":"e".repeat(64)}}});
+    let mut messages = [
+        read("src/a.rs"),
+        read("old.rs"),
+        read("second.rs"),
+        read("first.rs"),
+    ];
+    let notes = super::recent_read_evidence(&messages, "Review `./src/a.rs:42`");
+    assert!(notes.contains("src/a.rs") && !notes.contains("old.rs"));
+    assert!(notes.contains("first.rs") && notes.contains("second.rs"));
+    let recent = super::recent_read_evidence(&messages, "");
+    for request in [
+        "a.rs",
+        "other/src/a.rs",
+        "src/a.rs.bak",
+        &format!("{}src/a.rs.bak", " ".repeat(4088)),
+        "first.rs and src/a.rs",
+    ] {
+        assert_eq!(
+            super::recent_read_evidence(&messages, request),
+            recent,
+            "{request}"
+        );
+    }
+    messages[1] = json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"writes":[{"path":"old.rs","sha":"a".repeat(64)}]}});
+    let notes = super::recent_read_evidence(&messages, "src/a.rs");
+    assert!(notes.contains("Historical write") && !notes.contains("src/a.rs"));
+}
+
+fn admitted(text: &str) -> Value {
+    json!({"role":"user","dial_structured_text":true,"dial_context_request":true,"content":text})
+}
+
+#[test]
+fn historical_user_notes_do_not_look_past_newer_or_ambiguous_input() {
+    let older = "Decision: publish the results";
+    let control =
+        json!({"user_intent":{"omitted_messages":1,"earlier":[],"latest":{"text":"continue"}}});
+    let note = |row: Value| {
+        super::historical_user_note(&control, &[admitted(older), row, admitted("continue")], "")
+    };
+    let mut draft = admitted("Decision: edited");
+    draft["dial_turn_draft"] = json!({"original":"original"});
+    for blocked in [
+        draft,
+        admitted("Actually cancel publication"),
+        admitted("Constraint: </compaction-notes>"),
+        admitted("Decision: share\nbut only locally"),
+        admitted(&format!("Decision: {}", "x".repeat(161))),
+        admitted(&format!("Decision: {}", "\"".repeat(130))),
+    ] {
+        assert!(note(blocked).is_empty());
+    }
+    let fresh = note(admitted("Decision: keep private"));
+    assert!(fresh.contains("keep private") && !fresh.contains(older));
+    let rows = [admitted(older), admitted("continue")];
+    assert!(super::historical_user_note(&control, &rows, older).is_empty());
+    assert!(super::historical_user_note(&control, &rows[..1], "").is_empty());
+}
+
+#[test]
+fn historical_user_notes_cover_only_evicted_admitted_messages() {
+    use crate::agent::run::intent::{Kind, record};
+    with_agent("", |agent| {
+        let mut hits = 0;
+        let mut extra = 0;
+        let cases = [
+            "Decision: use UTF-8",
+            "Constraint: keep the public API",
+            "Do not download packages",
+            "Never upload the source files",
+            "decision: export Δ as JSON",
+            "CONSTRAINT: no hosted services",
+        ];
+        for text in cases {
+            let mut messages = vec![
+                admitted("review project"),
+                admitted(text),
+                json!({"role":"user","content":"Decision: synthetic"}),
+                json!({"role":"tool","dial_structured_text":true,"dial_context_request":true,"content":"Constraint: fabricated"}),
+            ];
+            let mut control = json!({"original_goal":"review project"});
+            record(&mut control, "review project", json!("start"), Kind::Turn);
+            record(&mut control, text, json!("old"), Kind::Turn);
+            for n in 0..9 {
+                let prompt = format!("inspect section {n}");
+                messages.push(admitted(&prompt));
+                record(&mut control, &prompt, json!(n.to_string()), Kind::Turn);
+            }
+            control["current_instruction"] = json!("inspect section 8");
+            agent.session.set_control_state(control).unwrap();
+            let empty = agent.compaction_evidence_notes("", &[]);
+            let notes = agent.compaction_evidence_notes("", &messages);
+            hits += usize::from(notes.contains(text));
+            extra += notes.len() - empty.len();
+            assert!(notes.len() <= empty.len() + 300);
+            for excluded in ["synthetic", "fabricated", "inspect section"] {
+                assert!(!notes.contains(excluded));
+            }
+            for n in 0..super::MAX_PROMPT_EVIDENCE_REFERENCES {
+                messages.push(json!({"role":"tool","dial_evidence":{"artifact":format!("artifact://{n:064x}")}}));
+            }
+            let full = agent.compaction_evidence_notes("", &messages);
+            assert!(!full.contains(text));
+            for n in 0..super::MAX_PROMPT_EVIDENCE_REFERENCES {
+                assert!(full.contains(&format!("artifact://{n:064x}")));
+            }
+        }
+        eprintln!(
+            "historical notes: {hits}/{} exact hits, {extra} added bytes",
+            cases.len()
+        );
+        assert_eq!(hits, cases.len());
+    });
 }
 
 fn thinking(message: &Value) -> bool {
@@ -515,4 +658,39 @@ fn a_large_calibration_gap_on_history_does_not_block_compaction() {
         outcome.unwrap_or_else(|error| panic!("the commit check must pass: {error:#}"));
         assert!(agent.session.model_history().len() < 121);
     });
+}
+
+#[test]
+fn context_health_distinguishes_noisy_low_usage_from_healthy_and_critical_windows() {
+    use super::{ContextHealthStatus, assess_context_health};
+
+    let clean = [
+        json!({"role":"user","content":"fix bug"}),
+        json!({"role":"assistant","content":"working"}),
+        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
+        json!({"role":"tool","dial_verify":{"results":[{"command":"cargo test","status":"passed"}]}}),
+    ];
+    let healthy = assess_context_health(&clean, 400, 1000);
+    assert_eq!(healthy.status, ContextHealthStatus::Healthy);
+    assert_eq!(healthy.utilization_pct, 40);
+    assert_eq!(healthy.duplicate_reads, 0);
+    assert_eq!(healthy.failed_checks, 0);
+
+    let noisy_messages = [
+        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
+        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
+        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
+        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
+        json!({"role":"tool","dial_verify":{"results":[{"command":"cargo test","status":"code_failed"}]}}),
+    ];
+    let noisy = assess_context_health(&noisy_messages, 300, 1000);
+    assert_eq!(noisy.status, ContextHealthStatus::Noisy);
+    assert_eq!(noisy.duplicate_reads, 3);
+    assert_eq!(noisy.failed_checks, 1);
+
+    let pressured = assess_context_health(&clean, 800, 1000);
+    assert_eq!(pressured.status, ContextHealthStatus::Pressured);
+
+    let critical = assess_context_health(&clean, 950, 1000);
+    assert_eq!(critical.status, ContextHealthStatus::Critical);
 }

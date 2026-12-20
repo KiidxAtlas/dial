@@ -547,3 +547,44 @@ fn a_denied_barrier_keeps_held_reads_and_reached_or_unknown_effects_discard_them
         0
     );
 }
+
+#[test]
+fn deferred_read_tool_does_not_seal_streaming_dispatch_while_unknown_tool_still_seals() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    let read_schema = json!({"type":"function","function":{"name":"read","parameters":{
+        "type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}});
+    let glob_schema = json!({"type":"function","function":{"name":"glob","parameters":{
+        "type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}}});
+    let mut stream = dispatch(dir.path())
+        .with_wire_tools(vec![read_schema])
+        .with_deferred_tools(Some(DeferredTools {
+            wire_tools: vec![glob_schema.clone()],
+            schemas: vec![glob_schema],
+            names: vec!["glob".into()],
+        }));
+    stream.completed(0, "g0", "glob", r#"{"pattern":"*.txt"}"#);
+    stream.completed(1, "r1", "read", r#"{"path":"a.txt"}"#);
+    assert!(
+        stream.has(&call_with_id("g0", "glob", json!({"pattern":"*.txt"}))),
+        "eligible deferred read-only tool should stream without sealing"
+    );
+    assert!(
+        stream.has(&read("r1", "a.txt")),
+        "following offered read must still stream after a deferred read"
+    );
+
+    // Unknown tool not in either wire_tools or deferred still seals.
+    stream.completed(2, "u2", "mystery", r#"{}"#);
+    stream.completed(3, "r3", "read", r#"{"path":"a.txt"}"#);
+    assert!(!stream.has(&read("r3", "a.txt")));
+}
+
+fn call_with_id(id: &str, name: &str, arguments: Value) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments,
+        malformed_arguments: false,
+    }
+}

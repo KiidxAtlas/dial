@@ -119,7 +119,7 @@ fn capture_fixture(
 ) -> (crate::runtime::tool_output::ToolOutput, serde_json::Value) {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4cAAAAASUVORK5CYII="
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
     ).unwrap();
     let capture = crate::runtime::execution::NativeCapture::new(
         &bytes,
@@ -187,4 +187,54 @@ fn payload_claims_missing_images_and_mismatched_bytes_cannot_supply_rendered_evi
     review.user_image([1, 0, 0]);
     review.delivered();
     assert!(!review.rendered_observed([1, 0, 0]));
+}
+
+#[test]
+fn type_review_requires_delivered_pixels_for_each_latest_save() {
+    use serde_json::json;
+    let (_, images) = capture_fixture(None);
+    crate::llm::images::verified_pixels(&images[0]).unwrap();
+    let tool = |name: &str, id: &str| crate::llm::ToolCall {
+        id: id.into(),
+        name: format!("mcp__dial_desktop__types_{name}"),
+        arguments: json!({"type":"alias"}),
+        malformed_arguments: false,
+    };
+    let mut review = Review::default();
+    let a = "[Dial Type ID: a]\nSaved 1 item.\nNot kept: details";
+    let b = "[Dial Type ID: b]\nCreated";
+    review.type_result(&tool("state", "read"), a, &Value::Null);
+    assert!(!review.needs_type_review());
+    review.type_result(&tool("add_item", "write"), a, &Value::Null);
+    let mut state = tool("state", "clear");
+    state.arguments["state"] = Value::Null;
+    review.type_result(&state, b, &Value::Null);
+    let shot = tool("screenshot", "preview");
+    let message = json!({"tool_call_id":"preview", "dial_images":images});
+    review.type_result(&shot, a, &images);
+    review.captured([0; 3], true);
+    review.delivered();
+    assert_eq!(review.status([0; 3]), "missing");
+    review.type_result(&tool("update", "rewrite"), a, &Value::Null);
+    review.delivered_types(std::slice::from_ref(&message));
+    review.type_result(&shot, b, &images);
+    review.delivered_types(std::slice::from_ref(&message));
+    assert!(review.needs_type_review());
+    let (mut truncated, _) = crate::llm::images::verified_bytes(&images[0]).unwrap();
+    truncated.truncate(42);
+    let broken = json!([crate::llm::images::inline_attachment(&truncated).unwrap()]);
+    review.type_result(&shot, a, &broken);
+    review.delivered_types(&[json!({"tool_call_id":"preview", "dial_images":broken})]);
+    assert!(review.needs_type_review());
+    review.type_result(&shot, a, &images);
+    review.delivered_types(&[json!({"tool_call_id":"unrelated", "dial_images":images})]);
+    assert!(review.needs_type_review());
+    let mut unavailable = message.clone();
+    unavailable["dial_images"][0]["unavailable"] = json!("dropped");
+    review.delivered_types(&[unavailable]);
+    assert!(review.needs_type_review());
+    review.delivered_types(&[message]);
+    assert_eq!(review.status([0; 3]), "observed");
+    review.type_result(&tool("edit", "last"), a, &Value::Null);
+    assert!(review.needs_type_review());
 }

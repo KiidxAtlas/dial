@@ -1,5 +1,6 @@
 //! Persistent answers for judgments: one SQLite table with a time-to-live on read and a row bound
-//! enforced on write (least recently used rows are evicted first).
+//! enforced on write (least recently used rows are evicted first). A second table keeps the
+//! outcomes callers report after acting on a choice, the precedent later decisions may consult.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 const SCHEMA_VERSION: i64 = 1;
 const PATH_ENV: &str = "DIAL_JUDGE_CACHE_DB";
+/// Most outcome rows kept across all questions; the oldest go first.
+const MAX_OUTCOME_ROWS: i64 = 2000;
 
 /// SQLite-backed judgment cache. Times are unix seconds, passed in so tests control the clock.
 pub struct Cache {
@@ -30,13 +33,21 @@ impl Cache {
             .with_context(|| format!("open judgment cache {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // `outcomes` is additive: older Dial versions ignore it, so the schema version is unchanged.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS judgments (
                 key TEXT PRIMARY KEY,
                 choice TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
                 accessed_at INTEGER NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS outcomes (
+                question TEXT NOT NULL,
+                choice TEXT NOT NULL,
+                helped INTEGER NOT NULL,
+                at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS outcomes_by_question ON outcomes (question, at);",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version == 0 {
@@ -106,6 +117,56 @@ impl Cache {
             params![self.max_rows],
         )?;
         Ok(())
+    }
+
+    /// Record that the step after `choice` on `question` (a [`super::probe::question_id`]) went
+    /// well or not, then drop the oldest rows beyond the bound.
+    pub fn record_outcome(
+        &self,
+        question: &str,
+        choice: &str,
+        helped: bool,
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO outcomes (question, choice, helped, at) VALUES (?1, ?2, ?3, ?4)",
+            params![question, choice, helped, now],
+        )?;
+        conn.execute(
+            "DELETE FROM outcomes WHERE rowid IN (
+                SELECT rowid FROM outcomes ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?1
+            )",
+            params![MAX_OUTCOME_ROWS],
+        )?;
+        Ok(())
+    }
+
+    /// Per choice, `(choice, helped, not_helped)` over the `limit` most recent outcomes of
+    /// `question` recorded at or after `since`, ordered by choice.
+    pub fn precedent(
+        &self,
+        question: &str,
+        since: i64,
+        limit: u32,
+    ) -> Result<Vec<(String, u64, u64)>> {
+        let conn = self.conn.lock();
+        let mut statement = conn.prepare(
+            "SELECT choice, SUM(helped), COUNT(*) - SUM(helped) FROM (
+                SELECT choice, helped FROM outcomes WHERE question = ?1 AND at >= ?2
+                ORDER BY at DESC, rowid DESC LIMIT ?3
+            ) GROUP BY choice ORDER BY choice",
+        )?;
+        let rows = statement.query_map(params![question, since, limit], |row| {
+            let helped: i64 = row.get(1)?;
+            let not_helped: i64 = row.get(2)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                u64::try_from(helped).unwrap_or(0),
+                u64::try_from(not_helped).unwrap_or(0),
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Number of stored rows, expired ones included.

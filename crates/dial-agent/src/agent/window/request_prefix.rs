@@ -11,6 +11,7 @@ pub(in crate::agent) struct Tracker {
     system: [u8; 32],
     tools: [u8; 32],
     messages: Vec<([u8; 32], usize)>,
+    origins: Vec<&'static str>,
 }
 
 /// Why the request prefix could not be reused, by the first differing part in prefix order. The
@@ -62,6 +63,9 @@ impl std::fmt::Display for Invalidation {
 pub(in crate::agent) struct Observation {
     pub boundary: &'static str,
     pub invalidation: Invalidation,
+    /// First displaced message in the previous request; never a provider cache verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displaced_message: Option<&'static str>,
     pub stable_message_bytes: usize,
     pub stable_message_count: usize,
     /// Full serialized messages outside the reusable leading prefix, not provider cache misses.
@@ -82,6 +86,29 @@ fn digest(value: &impl Serialize, scratch: &mut Vec<u8>) -> ([u8; 32], usize) {
     // Only JSON values (string-keyed maps) are digested; serializing them cannot fail.
     serde_json::to_writer(&mut *scratch, value).expect("JSON value serialization cannot fail");
     (Sha256::digest(&*scratch).into(), scratch.len())
+}
+
+fn origin(message: &serde_json::Value) -> &'static str {
+    if message.get(super::sent_notes::MARKER).is_some() {
+        return "replayed_note";
+    }
+    if message["dial_transient"] == true {
+        return if message["dial_mode_notice"] == true {
+            "mode_notice"
+        } else if message["dial_task_context"] == true {
+            "task_context"
+        } else if message.get("dial_guidance").is_some() {
+            "guidance"
+        } else {
+            "other_transient"
+        };
+    }
+    match message["role"].as_str() {
+        Some("tool") => "tool",
+        Some("assistant") => "assistant",
+        Some("user") => "user",
+        _ => "other",
+    }
 }
 
 impl Tracker {
@@ -140,6 +167,8 @@ impl Tracker {
         let mut observation = Observation {
             boundary: "provider_neutral_after_hooks",
             invalidation,
+            displaced_message: (invalidation == Invalidation::HistoryChanged)
+                .then(|| self.origins[common]),
             stable_message_bytes: stable,
             request_message_bytes,
             stable_message_count: if invalidation.keeps_message_prefix() {
@@ -157,6 +186,8 @@ impl Tracker {
         self.system = system;
         self.tools = tools;
         self.messages = messages;
+        self.origins.clear();
+        self.origins.extend(request.messages.iter().map(origin));
         observation.elapsed_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
         observation
     }

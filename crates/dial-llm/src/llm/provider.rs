@@ -2559,15 +2559,15 @@ pub(super) fn anthropic_exchange_shaped(
             Some(interrupt.clone()),
             patience.clone(),
         )
-        .post(url)
-        .header("anthropic-version", "2023-06-01");
+        .post(url);
         if streaming {
             request = request.header("Accept", "text/event-stream");
         }
-        let mut auth_headers = api_key
-            .map(|key| llm::anthropic::auth_headers(url, key))
-            .transpose()?
-            .unwrap_or_default();
+        // `auth_headers` carries `anthropic-version`; a keyless request sends it alone.
+        let mut auth_headers = match api_key {
+            Some(key) => llm::anthropic::auth_headers(url, key)?,
+            None => vec![llm::anthropic::version_header()],
+        };
         let mut betas: Vec<&str> = Vec::new();
         if native_compaction {
             betas.push("compact-2026-09-04");

@@ -911,7 +911,8 @@ owner-only permissions (Unix mode bits or Windows ACLs), not synthetic Windows P
 The Unix CI smoke tier stages the executable already produced by the workspace build into
 `target/installed/bin`, then runs the same artifact and recovery checks; it does not invoke
 `cargo install` and compile another copy. Real-terminal surface fixtures use the visible
-`/sessions this` palette route and Ctrl+C to interrupt a running turn; Escape only dismisses UI.
+`/sessions this` palette route and Ctrl+C to interrupt a running turn; Escape dismisses UI first
+and stops a running turn only once nothing is left to close.
 
 CI caches compiled dependencies per job with `Swatinem/rust-cache`. Caches are saved only from
 `main`, and also after a failing run, so one red test does not force the next run on that OS to

@@ -54,7 +54,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ),
     // Explicit grep excerpts do not change searches that omit the selector.
     ("grep", &["output", "preview", "ast", "lang", "focus_line"]),
-    ("glob", &["preview"]),
+    ("glob", &["preview", "ignore_case"]),
     (
         "edit",
         &[
@@ -129,11 +129,27 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("tool_search", &["load", "names", "unload"]),
     ("eval", &["background", "title"]),
     ("verify", &["acceptance", "plan"]),
-    ("web_search", &["domains", "exclude_domains", "fetch_top"]),
+    (
+        "web_search",
+        &["domains", "exclude_domains", "fetch_top", "per_domain"],
+    ),
     ("dep_source", &["project_root"]),
     (
         "session_search",
-        &["view", "layer", "record", "offset", "start", "format"],
+        &[
+            "view",
+            "layer",
+            "record",
+            "offset",
+            "start",
+            "format",
+            "roles",
+            "exclude_tools",
+            "exclude_current",
+            "session_id",
+            "group_by_session",
+            "context",
+        ],
     ),
     ("image_gen", &["image", "frame_count", "frame_duration_ms"]),
     ("model_weights", &["span"]),

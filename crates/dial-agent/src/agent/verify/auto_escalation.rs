@@ -19,6 +19,8 @@ pub(in crate::agent) struct AutoEscalation {
     fired: u32,
     triaged: bool,
     ledger: VecDeque<String>,
+    /// The triage choice whose outcome the next round settles.
+    pending: Option<String>,
 }
 
 impl AutoEscalation {
@@ -92,6 +94,62 @@ impl AutoEscalation {
             "rejected_hypotheses": Vec::<String>::new(),
         })
     }
+
+    /// Remember `choice` so the next settled round can report whether it helped.
+    pub(in crate::agent) fn await_outcome(&mut self, choice: String) {
+        self.pending = Some(choice);
+    }
+
+    /// The triage choice awaiting this round's outcome, at most once.
+    pub(in crate::agent) fn take_pending(&mut self) -> Option<String> {
+        self.pending.take()
+    }
+}
+
+const TRIAGE_QUESTION: &str = "Which failure recovery is supported by this round's signals?";
+const TRIAGE_CHOICES: [&str; 4] = ["contract", "target", "verification", "default"];
+const TRIAGE_CRITERIA: [&str; 4] = [
+    "A local tool argument correction is apparent.",
+    "A failed edit or operation warrants inspecting the target locally.",
+    "A failed check warrants isolating a local reproduction.",
+    "Unclear or no clear local correction: consult the coach if due, otherwise retain normal recovery.",
+];
+
+/// The failure-triage question. Outcomes are keyed by its wording and choices, not `context`.
+pub(in crate::agent) fn triage_question(context: &str) -> crate::judgment::Question<'_> {
+    crate::judgment::Question {
+        question: TRIAGE_QUESTION,
+        choices: &TRIAGE_CHOICES,
+        criteria: &TRIAGE_CRITERIA,
+        context,
+    }
+}
+
+/// Facts the triage may read before choosing: counts and flags only, never file names or tool
+/// output, like the triage context itself.
+pub(in crate::agent) fn triage_probes(
+    changed_files: usize,
+    check_passed: bool,
+    failed_checks: usize,
+    uncheckpointed: bool,
+) -> Vec<crate::judgment::probe::Probe<'static>> {
+    vec![crate::judgment::probe::Probe {
+        name: "check_state",
+        description: "Counts and flags for the current state: files changed this turn, whether a check passed on it, failing checks, and effects outside checkpoints. No names or output.",
+        fact: json!({
+            "changed_files": changed_files,
+            "current_check_passed": check_passed,
+            "failing_checks": failed_checks,
+            "effects_outside_checkpoints": uncheckpointed,
+        })
+        .to_string(),
+    }]
+}
+
+/// A triage answer: the choice made and the local hint it selects, if any.
+pub(in crate::agent) struct Triaged {
+    pub choice: String,
+    pub hint: Option<&'static str>,
 }
 
 pub(in crate::agent) struct FailureTriage {
@@ -102,31 +160,27 @@ pub(in crate::agent) struct FailureTriage {
 impl FailureTriage {
     /// A local recommendation can defer a consultation by one round; it cannot request
     /// extra consultations, change verification state or supply free-form instructions.
+    /// `decide` may let the decision model read `probes` first. `None` when nothing was decided.
     pub(in crate::agent) fn local_hint(
         &self,
         contract: bool,
         edit: bool,
         check: bool,
         execution: bool,
-        decide: impl FnOnce(&crate::judgment::Question<'_>) -> Option<String>,
-    ) -> Option<&'static str> {
+        probes: &[crate::judgment::probe::Probe<'_>],
+        decide: impl FnOnce(
+            &crate::judgment::Question<'_>,
+            &[crate::judgment::probe::Probe<'_>],
+        ) -> Option<String>,
+    ) -> Option<Triaged> {
         let context = json!({
             "failed_rounds": self.rounds, "coach_due": self.coach_due,
             "contract_failure": contract, "edit_failure": edit,
             "check_failure": check, "execution_failure": execution,
-        });
-        let choice = decide(&crate::judgment::Question {
-            question: "Which failure recovery is supported by this round's signals?",
-            choices: &["contract", "target", "verification", "default"],
-            criteria: &[
-                "A local tool argument correction is apparent.",
-                "A failed edit or operation warrants inspecting the target locally.",
-                "A failed check warrants isolating a local reproduction.",
-                "Unclear or no clear local correction: consult the coach if due, otherwise retain normal recovery.",
-            ],
-            context: &context.to_string(),
-        })?;
-        match choice.as_str() {
+        })
+        .to_string();
+        let choice = decide(&triage_question(&context), probes)?;
+        let hint = match choice.as_str() {
             "contract" if contract => {
                 Some("Compare the rejected arguments with the offered tool schema before retrying.")
             }
@@ -136,8 +190,10 @@ impl FailureTriage {
             "verification" if check => Some(
                 "Isolate the failing check and reproduce it before changing the implementation.",
             ),
+            _ if !TRIAGE_CHOICES.contains(&choice.as_str()) => return None,
             _ => None,
-        }
+        };
+        Some(Triaged { choice, hint })
     }
 }
 

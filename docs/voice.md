@@ -261,6 +261,9 @@ is unavailable, use the widget controls. Closing Companion releases the shortcut
   process, focus and control grant again. Only a verified result advances the sequence.
   If a result is uncertain, inspect the app before retrying: input may already have landed.
   The shared preview does not grant control or identify the action target by itself.
+  For approved background steps, `win.act.background` performs the same bounded
+  accessibility actions without requesting foreground control. It checks that the
+  original focus state stays unchanged, even for an unfocused window.
 - **Stop Live** or **Esc** in the widget ends sharing and requests cancellation of active
   Companion work. If the system picker is still open, Dial releases any late selection
   without playing it. Folding or switching chats ends sharing too. Stopping does not remove
@@ -402,9 +405,17 @@ is needed. After two minutes without a turn check, Dial releases idle models and
 on demand. Automatic dictation reuses them within a recording. Cancelled or failed inference never authorizes a send. The next check
 can start a fresh worker. The detector checks the last eight seconds of audio locally for
 speech and semantic completion. After transcription a local text classifier can veto completion
-using up to 512 tokens of the last sentence. It cannot override an audio hold. A held thought waits for new speech;
-silence cannot change the verdict. Resuming during recognition invalidates the old result. The recording limit can
-discard an unfinished turn. Detection is probabilistic and can misread intonation or pauses.
+using up to 512 tokens of the last sentence. In Desktop chat and Companion with local recognition,
+Dial keeps the full decode of a held utterance. After at least 3.5 seconds of captured silence,
+a sentence ending in terminal punctuation without a continuation cue can still go through.
+An unfinished phrase such as “I would like you to…” waits for more speech. In the Desktop voice
+panel, **Send Now** works during “Hearing you…” and “Listening for more…” without closing
+the microphone. Focus it with Tab (Option-Tab in some macOS settings), then press Enter or
+Space. Dial checks an active draft against the full local recording. If the words change,
+review the updated draft and choose **Send Now** again. Speech resuming during the check
+cancels the send. The microphone meter shows sound, not just speech: a steady low hum
+can remain visible during a pause. Remote recognition, wake standby and dictation do not
+use this recovery. The recording limit can still discard an unfinished turn.
 Bare wake addresses open the follow-up window without submitting a request.
 
 <details>
@@ -489,13 +500,13 @@ microphone exists, Dial listens through the headset between replies and closes i
 plays, so you can't talk over replies on that route. Setting `voice.stt.input_device` explicitly
 keeps your choice.
 
-While the Companion widget is open, it can send a short message on its own if background research
-or a promised check-in turns up a useful result. It waits until the conversation is idle, doesn't
-interrupt live voice, and stays quiet while research is paused. If several results come in at once,
-only the latest message is queued; all recent reports are still in **Research results**. With
-spoken replies enabled, these messages can also be read aloud. Companion keeps the message in its
-project context so you can reply to it naturally, and uses the same project memory for lasting
-preferences and decisions you share.
+While the Companion widget is open, useful findings from research or a promised check-in can
+appear as a short follow-up in the selected chat. With **Spoken replies** on, Companion reads
+the summary once, not the full report. An open microphone can keep listening. If you're speaking,
+words are still being transcribed, or another reply is playing, the summary waits for a quiet
+moment. Pausing research also pauses follow-ups. If several results arrive together, only the
+latest message is queued; all recent reports remain in **Research results**. Companion keeps
+the message in project context so you can reply to it naturally.
 
 Attached recordings use local whisper.cpp for transcripts, even if the live mic uses a different
 recognizer. **Settings → Health & setup → whisper.cpp** prepares the model and reuses an existing
@@ -505,7 +516,7 @@ Protocol clients (not the TUI) run hands-free sessions over the RPC control chan
 
 - `live_start` (optional `voice` and `instructions`) starts a session, replacing any previous one; `[voice.live]` supplies the defaults. With `listen: true` (needs `voice.stt.enabled`) the engine opens one session microphone and keeps it open until `live_mute` with `microphone: false`, `live_stop`, another `live_start`, or shutdown. It hears, endpoints and transcribes every utterance and runs each as a turn, in order: at once when the engine is idle and nothing is being read aloud, otherwise after the running turn and playback end. `client_context` and `identity_context` passed to `live_start` are used for those turns unless updated. The response's `listening` says whether the microphone opened. Clients must not send `live_listen` in this mode; it is refused while the microphone is open. `barge_in_events` is accepted and ignored.
   Set `muted: true` on `live_start` to keep replies silent from the start without closing the microphone.
-  For Companion outside wake mode, `live_voice_preview` carries a replaceable local
+  For Desktop chat and Companion outside wake mode, `live_voice_preview` carries a replaceable local
   draft (`utterance_id`, `text`). Display only for the current session and hearing ID;
   clear when hearing ends. Never submit it.
   With `wake_word: true`, `live_wake_preview` replaces the draft for the active follow-up
@@ -593,6 +604,7 @@ These events let a client run a hands-free conversation without polling:
 - `live_listening` confirms samples (`listening: true`, with capture `source` and `talk_over`). `listening: false` with `reason: recovering` and `attempt` (1–3) is temporary; the listener is still owned and stoppable. Other reasons: `muted`, `stopped`, `restarted`, or `error` with a `message`. A start acknowledgement alone does not confirm working audio.
 - `live_level` (`level`, `speech`) reports the microphone about ten times a second while it is open (or while `live_listen` records). `level` is the loudest RMS since the last report (0 is silence). For the continuous microphone, `speech` indicates recent voiced audio in a confirmed utterance, not the full endpoint wait. For one-shot `live_listen`, it reports whether the endpointer is inside an utterance.
 - `live_hearing` (`utterance_id`, `hearing`) brackets each utterance the session microphone hears. `over_playback: true` marks speech that began over a read-out; with talk-over on, that read-out ends with `live_speech` `cancelled: true, talk_over: true`.
+- `live_voice_preview` text is display-only. An optional `held_token` identifies the current local draft (active or held). Only on explicit user action, request `live_send_held` with that `token`, never with preview text. Acknowledgement means requested, not submitted; wait for `live_utterance`. Discard the token on replacement, revocation or capture end.
 - `live_utterance` (`utterance_id`, `text`, `queued`) reports what an utterance said. Non-empty text becomes a turn; `queued: true` means it waits for earlier speech or playback. Speech heard while a turn runs steers that turn instead and is marked `steered: true` (see "Speaking while Companion works" below). Empty text was noise. A failed transcription arrives as `live_error` with the `utterance_id` instead.
 - `live_side_reply` (`utterance_id`, `text`, `spoken`) is Companion's short answer to steering speech. `spoken: false` means it is shown as text only (muted or stopped). A failed side reply arrives as `live_error` with `phase: "side_reply"` and does not affect the turn.
 - `live_queue` (`queued`: `[{utterance_id, text}]`) lists heard speech not yet sent, oldest first, whenever it changes.

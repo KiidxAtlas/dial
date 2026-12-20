@@ -102,7 +102,7 @@ const PLACEMENTS = [
       </SRow>
     </template>
     <template v-if="(background.id !== 'none' && background.placement === 'always') || appearance.companionCafe !== 'off'">
-      <SRow label="Dim behind conversations" description="Fade artwork toward the theme, most strongly behind messages.">
+      <SRow label="Dim behind conversations" description="Fade artwork evenly across the chat.">
         <label class="slider">
           <input v-model.number="background.dim" type="range" min="0" :max="MAX_DIM" step="0.01" aria-label="Dim" :aria-valuetext="`${Math.round(background.dim * 100)}%`" />
           <span class="mono">{{ Math.round(background.dim * 100) }}%</span>

@@ -11,6 +11,40 @@ export function modelKey(m: Pick<ModelOption, "provider" | "modelId">): string {
   return `${m.provider}/${m.modelId}`;
 }
 
+/** A declared blank choice is the empty option, not an alias for the factory value. */
+export function textChoices(choices: { value: string; label: string }[], fallback: string) {
+  return {
+    empty: choices.find((choice) => choice.value === "")?.label ?? fallback,
+    options: choices.filter((choice) => choice.value !== ""),
+  };
+}
+
+export function defaultModelOptions(models: ModelOption[]) {
+  return usableModels(models).map((model) => ({
+    value: modelKey(model), label: model.label, detail: model.provider,
+    modelId: model.modelId, provider: model.provider,
+  }));
+}
+
+/** One hint per mounted project. Only feed confirmed session switches, never recents or restores. */
+export function modelDefaultHint() {
+  let previous: { session: string; route: string } | undefined;
+  let offered = false;
+  return (session: string, model: ModelOption, currentDefault: string | null) => {
+    if (offered) return false;
+    const route = modelKey(model);
+    const chat = model.roleReadiness?.chat;
+    if (model.catalogOnly || (chat && chat.state !== 'ready') ||
+        currentDefault === route || currentDefault === model.modelId) {
+      previous = undefined;
+      return false;
+    }
+    offered = previous?.route === route && previous.session !== session;
+    previous = { session, route };
+    return offered;
+  };
+}
+
 export interface SavedFavoriteEntry {
   provider: string;
   model: string;

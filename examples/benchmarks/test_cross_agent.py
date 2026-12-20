@@ -161,11 +161,13 @@ class ParserTests(unittest.TestCase):
                  "inference_latency": {"requests": 2, "total_ms": 700, "attribution": "x"},
                  "storage_io": {"attempts": 5},
                  "projection_bytes": {"requests": 3, "requests_by_phase": {"investigation": 2},
+                                      "system_bytes_by_band": {"stable": 42}, "prepared_requests": [{"system_bytes": 42}],
                                       "recovery_attempts": {}}}
         other = {"duration_ms": 500,
                  "inference_latency": {"requests": 1, "total_ms": 200, "attribution": "y"},
                  "storage_io": {"attempts": 2},
                  "projection_bytes": {"requests": 1, "requests_by_phase": {"investigation": 1, "verification": 1},
+                                      "system_bytes_by_band": {"dynamic": 8}, "prepared_requests": [],
                                       "recovery_attempts": {}}}
         total = cross_agent.aggregate_efficiency([{"efficiency": known}, {"efficiency": other}], failed=False)
         self.assertEqual(total["duration_ms"], 1500)
@@ -173,6 +175,8 @@ class ParserTests(unittest.TestCase):
         # Strings (attribution) are per turn only; counters add; dynamic label maps add per label.
         self.assertEqual(total["inference_latency"], {"requests": 3, "total_ms": 900})
         self.assertEqual(total["projection_bytes"]["requests_by_phase"], {"investigation": 3, "verification": 1})
+        self.assertEqual(total["projection_bytes"]["system_bytes_by_band"], {"stable": 42, "dynamic": 8})
+        self.assertNotIn("prepared_requests", total["projection_bytes"])
         self.assertEqual(total["projection_bytes"]["requests"], 4)
         # One unreported turn or a failed trial makes the whole trial's efficiency unknown.
         self.assertTrue(all(v is None for v in cross_agent.aggregate_efficiency(

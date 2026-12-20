@@ -1,5 +1,8 @@
 import { reactive, watch } from "vue";
-import { folders, notificationApi, showToast, snapshot } from "./bridge";
+import { engine, folders, notificationApi, showToast, snapshot } from "./bridge";
+import { notificationRoute } from "./notificationRoute";
+import { dismissType } from "./savedTypes";
+import { goToSession } from "./sessionActions";
 import { LONG_TURN_MS, notificationOffer } from "./notificationOffer";
 import { ui } from "./ui";
 
@@ -25,7 +28,10 @@ export async function setNotifications(enabled: boolean, interactive = true, kin
     try {
       localStorage.setItem(KINDS, JSON.stringify(kinds));
       if (enabled) localStorage.setItem(KEY, "on");
-      else localStorage.removeItem(KEY);
+      else {
+        localStorage.removeItem(KEY);
+        if (interactive) localStorage.setItem(OFFERED, "1");
+      }
     } catch {
       notifications.error = "This choice could not be saved for the next launch.";
     }
@@ -62,7 +68,8 @@ function offerWhenUseful() {
     });
   };
   watch(
-    () => [snapshot.value?.workspace?.root, snapshot.value?.sessionId, !!snapshot.value?.turnRunning] as const,
+    // Compare individual fields: streaming snapshots must not restart the timer.
+    [() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId, () => !!snapshot.value?.turnRunning],
     ([, , running]) => {
       clearTimeout(timer);
       started = running ? Date.now() : null;
@@ -81,17 +88,20 @@ function offerWhenUseful() {
 }
 
 export async function startNotifications() {
-  let opening = false;
-  await notificationApi.onOpen(async ({ workspaceRoot, sessionId }) => {
-    if (opening) return;
-    opening = true;
-    try {
-      if (snapshot.value?.workspace?.root !== workspaceRoot && !(await folders.open(workspaceRoot))) return;
-      if (await notificationApi.resume({ workspaceRoot, sessionId })) ui.settingsOpen = false;
-    } finally {
-      opening = false;
+  await notificationApi.onOpen(notificationRoute(async ({ workspaceRoot, sessionId }) => {
+    const current = snapshot.value;
+    if (current?.workspace?.root === workspaceRoot && current.sessionId === sessionId && current.connection.state === 'live') {
+      await goToSession({ id: sessionId });
+      return;
     }
-  });
+    if (current?.workspace?.root !== workspaceRoot && !(await folders.open(workspaceRoot))) return;
+    // Only local resumes replace this window's conversation. Keep waiting for a closing worker.
+    if (await engine.resume(sessionId, workspaceRoot, true) === 'local') {
+      ui.transcriptJump = null;
+      ui.settingsOpen = false;
+      dismissType();
+    }
+  }));
   try {
     const saved = JSON.parse(localStorage.getItem(KINDS) ?? '{}');
     for (const key of Object.keys(defaults) as NoticeKind[]) {

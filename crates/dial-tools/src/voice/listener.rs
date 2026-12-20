@@ -61,7 +61,16 @@ pub enum ListenEvent {
     /// Local standby only: resolve a possible bare address, never submit these words.
     WakeCandidate { id: u64, text: String },
     /// Tentative local recognition for display only.
-    Preview { id: u64, text: String },
+    Preview {
+        id: u64,
+        text: String,
+        token: Option<String>,
+    },
+    /// Full local decode held for this revision. None revokes a previous hold.
+    Held {
+        id: u64,
+        draft: Option<(String, String)>,
+    },
     /// What was said (empty when the audio held no words), or why transcription failed.
     Transcript {
         id: u64,
@@ -479,10 +488,16 @@ pub struct Listener {
     abort: Arc<AtomicBool>,
     follow_up: Arc<AtomicBool>,
     bare_wake: Arc<AtomicBool>,
+    send_held: mpsc::SyncSender<String>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Listener {
+    /// Request a checked send of the displayed local draft, never client-provided text.
+    pub fn send_held(&self, token: String) -> bool {
+        self.send_held.try_send(token).is_ok()
+    }
+
     /// Synchronous response channel for the standby owner's WakeCandidate handler.
     pub fn bare_wake_flag(&self) -> Arc<AtomicBool> {
         self.bare_wake.clone()
@@ -549,6 +564,7 @@ impl Listener {
             _ => Arc::default(),
         };
         let env = env.clone();
+        let (send_held, requests) = mpsc::sync_channel(1);
         let thread = {
             let bare_wake = bare_wake.clone();
             let (stop, abort) = (stop.clone(), abort.clone());
@@ -562,6 +578,7 @@ impl Listener {
                         &events,
                         (&stop, &abort, &bare_wake),
                         recognition,
+                        requests,
                     )
                 })?
         };
@@ -570,6 +587,7 @@ impl Listener {
             abort,
             follow_up,
             bare_wake,
+            send_held,
             thread: Some(thread),
         })
     }
@@ -694,7 +712,7 @@ fn boost_quiet_speech(audio: &mut [f32]) {
 fn preview_worker(
     stream: Arc<stt::Stream>,
     abort: Arc<AtomicBool>,
-    events: Option<EventSink>,
+    results: Option<mpsc::Sender<(u64, String)>>,
     check_voice: bool,
     clock: Option<Instant>,
 ) -> Option<mpsc::SyncSender<Draft>> {
@@ -716,7 +734,7 @@ fn preview_worker(
                     boost_quiet_speech(&mut audio);
                 }
                 if let Ok(text) = stream.preview(id, audio, &abort)
-                    && let Some(events) = &events
+                    && let Some(results) = &results
                     && !text.is_empty()
                     && !looping(&text)
                     && !abort.load(Ordering::Acquire)
@@ -727,7 +745,7 @@ fn preview_worker(
                             start.elapsed().as_millis()
                         );
                     }
-                    events(ListenEvent::Preview { id, text });
+                    let _ = results.send((id, text));
                 }
             }
         })
@@ -742,6 +760,7 @@ fn run(
     events: &EventSink,
     (stop, abort, bare_wake): (&Arc<AtomicBool>, &Arc<AtomicBool>, &AtomicBool),
     recognition: Recognition,
+    requests: mpsc::Receiver<String>,
 ) {
     let (mut config, mut pause_for_playback) = input(&env.voice.stt);
     let timings = std::env::var_os("DIAL_VOICE_TIMINGS").is_some_and(|value| value == "1");
@@ -753,12 +772,13 @@ fn run(
     let stream = Arc::new(stt::Stream::new(env, backend));
     let resident = stream.resident();
     let final_only = matches!(recognition, Recognition::Final);
+    let (preview_send, preview_results) = mpsc::channel();
     let previews = match &recognition {
         Recognition::Final if !resident => None,
         _ => preview_worker(
             stream.clone(),
             abort.clone(),
-            (!final_only).then(|| events.clone()),
+            (!final_only).then_some(preview_send),
             check_voice,
             timings.then_some(session_start),
         ),
@@ -804,7 +824,8 @@ fn run(
                             boost_quiet_speech(piece);
                         }
                     }
-                    recognize(&detector, &stream, id, &pieces, &abort, standby)
+                    let recover = !final_only && !standby && revision.is_some() && stream.local();
+                    recognize(&detector, &stream, id, &pieces, &abort, standby, recover)
                 };
                 if timings {
                     eprintln!(
@@ -822,7 +843,7 @@ fn run(
                     // not permission to submit an unfinished thought.
                     let text = match answer {
                         Answer::Final(text) => text,
-                        Answer::Hold(_) => Ok(String::new()),
+                        Answer::Hold(_) | Answer::Draft(_) => Ok(String::new()),
                     };
                     events(ListenEvent::Transcript { id, text });
                 }
@@ -830,6 +851,9 @@ fn run(
         });
     }
     let mut checked = None;
+    let mut held: Option<Held> = None;
+    let mut preview: Option<Held> = None;
+    let mut requested: Option<Held> = None;
     let mut busy = false;
     let mut pipeline = Pipeline::new(&config);
     #[cfg(feature = "voice")]
@@ -996,7 +1020,47 @@ fn run(
             if !opened {
                 continue;
             }
-            if let Ok((id, revision, answer)) = results.try_recv() {
+            let request = requests.try_recv().ok();
+            // Serialize previews with full results. A partial can request a fresh
+            // check, but can never supply the text of a transcript.
+            if let Ok((id, text)) = preview_results.try_recv()
+                && current == Some(id)
+                && held.is_none()
+                && requested.is_none()
+            {
+                preview =
+                    (!standby).then(|| Held::new(id, pipeline.endpointer.revision(), text.clone()));
+                let token = preview.as_ref().map(|p| p.token.clone());
+                events(ListenEvent::Preview { id, text, token });
+            }
+            if let Some(mut draft) = preview.take_if(|p| request.as_ref() == Some(&p.token))
+                && current == Some(draft.id)
+            {
+                // Include audio up to the click even if the preview lagged.
+                // Speech during the check cancels this permission.
+                draft.revision = pipeline.endpointer.revision();
+                requested = Some(draft);
+            }
+            if let Some(old) = requested.take_if(|p| !p.matches(current, &pipeline)) {
+                // Don't leave a consumed token on screen after a restart.
+                events(ListenEvent::Held {
+                    id: old.id,
+                    draft: None,
+                });
+                last_preview = None;
+            }
+            if let Some(old) = held.take_if(|h| !h.matches(current, &pipeline)) {
+                events(ListenEvent::Held {
+                    id: old.id,
+                    draft: None,
+                });
+            }
+            // Silence does not change the revision. Reuse a checked full decode.
+            let release = held
+                .as_ref()
+                .filter(|h| h.ready(&pipeline, request.as_deref()))
+                .map(|h| (h.id, h.revision, Answer::Final(Ok(h.text.clone()))));
+            if let Some((id, revision, answer)) = release.or_else(|| results.try_recv().ok()) {
                 busy = false;
                 // Process audio already queued during inference before admission.
                 loop {
@@ -1025,10 +1089,18 @@ fn run(
                 if current == Some(id)
                     && revision == pipeline.endpointer.revision()
                     && !abort.load(Ordering::Acquire)
+                    && !stop.load(Ordering::Acquire)
                 {
                     if pipeline.endpointer.pending_voice() {
-                        checked = None;
+                        if held.is_none() {
+                            checked = None;
+                        }
                     } else {
+                        let manual = requested.take();
+                        let answer = match &manual {
+                            Some(draft) => draft.checked_answer(answer),
+                            None => answer,
+                        };
                         let text = match answer {
                             Answer::Final(text) => Some(text),
                             Answer::Hold(Some(text)) => {
@@ -1039,10 +1111,23 @@ fn run(
                                     .then(String::new)
                                     .map(Ok)
                             }
+                            Answer::Draft(text) => {
+                                preview = None;
+                                let mut draft = Held::new(id, revision, text);
+                                draft.recoverable &= manual.is_none();
+                                events(ListenEvent::Held {
+                                    id,
+                                    draft: Some((draft.token.clone(), draft.text.clone())),
+                                });
+                                held = Some(draft);
+                                None
+                            }
                             Answer::Hold(None) => None,
                         };
                         if let Some(text) = text {
                             pipeline.settle();
+                            held = None;
+                            preview = None;
                             current = None;
                             if timings {
                                 eprintln!(
@@ -1058,7 +1143,10 @@ fn run(
             }
             if !busy
                 && let Some(id) = current
-                && pipeline.ready()
+                && (pipeline.ready()
+                    || requested.as_ref().is_some_and(|p| {
+                        p.matches(current, &pipeline) && !pipeline.endpointer.pending_voice()
+                    }))
             {
                 let revision = pipeline.endpointer.revision();
                 if checked != Some((id, revision)) {
@@ -1093,6 +1181,7 @@ fn run(
                     }
                 }
                 if let (Some(send), Some(id)) = (&previews, current)
+                    && held.is_none()
                     && (!resident || !busy)
                 {
                     let previous = last_preview
@@ -1158,6 +1247,9 @@ fn run(
                     // Never join speech across devices. An old inference result
                     // cannot match a future id; keep busy until it drains.
                     checked = None;
+                    held = None;
+                    preview = None;
+                    requested = None;
                     last_preview = None;
                     pipeline = Pipeline::new(&config);
                     #[cfg(feature = "voice")]
@@ -1188,8 +1280,59 @@ struct Candidate {
     pieces: Vec<Vec<f32>>,
 }
 
+struct Held {
+    id: u64,
+    revision: u64,
+    token: String,
+    text: String,
+    recoverable: bool,
+}
+
+impl Held {
+    fn new(id: u64, revision: u64, text: String) -> Self {
+        Self {
+            id,
+            revision,
+            token: format!("{:032x}", rand::random::<u128>()),
+            recoverable: turn::finished_sentence(&text),
+            text,
+        }
+    }
+
+    fn matches(&self, current: Option<u64>, pipeline: &Pipeline) -> bool {
+        current == Some(self.id) && pipeline.endpointer.revision() == self.revision
+    }
+
+    // Explicit consent overrides a semantic hold only for matching words.
+    // A changed decode needs its own review; noise and errors stay rejected.
+    fn checked_answer(&self, answer: Answer) -> Answer {
+        match answer {
+            Answer::Final(Ok(text)) | Answer::Draft(text) if !text.is_empty() => {
+                if text == self.text {
+                    Answer::Final(Ok(text))
+                } else {
+                    Answer::Draft(text)
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn ready(&self, pipeline: &Pipeline, request: Option<&str>) -> bool {
+        // Count captured silence, never time spent stalled or reopening a mic.
+        const GRACE_MS: u32 = 3500;
+        self.revision == pipeline.endpointer.revision()
+            && !pipeline.endpointer.pending_voice()
+            && (request == Some(self.token.as_str())
+                || (self.recoverable
+                    && pipeline.ready()
+                    && pipeline.endpointer.pause_ms() >= GRACE_MS))
+    }
+}
+
 enum Answer {
     Hold(Option<String>),
+    Draft(String),
     Final(Result<String, String>),
 }
 
@@ -1200,14 +1343,17 @@ fn recognize(
     pieces: &[Vec<f32>],
     abort: &Arc<AtomicBool>,
     standby: bool,
+    recover: bool,
 ) -> Answer {
     let decode = || transcribe(pieces, |piece| stream.finish(id, piece, abort));
     match detector.evaluate(pieces, abort) {
         Ok(Decision::Noise) => Answer::Final(Ok(String::new())),
-        Ok(Decision::Hold) => Answer::Hold(if standby { decode().ok() } else { None }),
-        Ok(Decision::Complete) => match decode() {
+        Ok(Decision::Hold) if !recover => Answer::Hold(if standby { decode().ok() } else { None }),
+        Ok(acoustic) => match decode() {
             Ok(text) if !text.is_empty() => match detector.confirm(&text, abort) {
-                Ok(Decision::Complete) => Answer::Final(Ok(text)),
+                Ok(Decision::Complete) if acoustic == Decision::Complete => Answer::Final(Ok(text)),
+                Ok(Decision::Noise) => Answer::Final(Ok(String::new())),
+                Ok(_) if recover => Answer::Draft(text),
                 Ok(_) => Answer::Hold(standby.then_some(text)),
                 Err(error) => Answer::Final(Err(format!("{error:#}"))),
             },

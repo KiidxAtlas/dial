@@ -20,8 +20,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Emitter};
 
 mod commands;
+pub mod history;
 pub mod live;
 mod protocol;
+mod source;
 #[cfg(test)]
 mod tests;
 
@@ -203,6 +205,8 @@ pub struct Full {
     /// Changes exactly when the app's HTML does: the frame reloads on it, and the agent's tools
     /// wait for the frame to show it.
     pub app_version: String,
+    /// The frame must also acknowledge the latest definition, items and state.
+    pub data_version: String,
     pub items: Vec<Item>,
     /// The app's own saved state (`{}` until it saves some).
     pub state: Value,
@@ -354,10 +358,15 @@ fn as_list(value: &Value) -> Vec<String> {
         Value::String(s) => s
             .lines()
             .map(|l| {
-                l.trim()
-                    .trim_start_matches(['-', '*', '•'])
-                    .trim_start_matches(|c: char| c.is_ascii_digit())
-                    .trim_start_matches(['.', ')'])
+                let line = l.trim();
+                let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+                let body = if digits.len() < line.len() {
+                    digits.strip_prefix(['.', ')'])
+                } else {
+                    line.strip_prefix(['-', '*', '•'])
+                };
+                body.filter(|s| s.starts_with(char::is_whitespace))
+                    .unwrap_or(line)
                     .trim()
                     .to_owned()
             })
@@ -365,9 +374,8 @@ fn as_list(value: &Value) -> Vec<String> {
         _ => Vec::new(),
     };
     raw.iter()
-        .map(|s| clip(s, MAX_SHORT))
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .take(MAX_LIST)
         .collect()
 }
 
@@ -400,9 +408,9 @@ pub fn sanitize_fields(def: &TypeDef, fields: &Map<String, Value>) -> Map<String
             | FieldKind::Url
             | FieldKind::Time
             | FieldKind::Date
-            | FieldKind::Datetime => as_text(value).map(|s| Value::String(clip(&s, MAX_SHORT))),
+            | FieldKind::Datetime => as_text(value).map(|s| Value::String(s.trim().to_owned())),
             FieldKind::Longtext | FieldKind::Markdown => {
-                as_text(value).map(|s| Value::String(clip(&s, MAX_LONG)))
+                as_text(value).map(|s| Value::String(s.trim().to_owned()))
             }
             FieldKind::List | FieldKind::Steps | FieldKind::Tags => {
                 Some(as_list(value).into_iter().map(Value::String).collect())
@@ -452,6 +460,77 @@ pub fn sanitize_fields(def: &TypeDef, fields: &Map<String, Value>) -> Map<String
         }
     }
     out
+}
+
+/// Reject an oversized or unrepresentable item before writing any of it. Image imports
+/// retain their separate partial-success diagnostics and sandbox path filtering.
+fn checked_fields(
+    def: &TypeDef,
+    fields: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    let out = sanitize_fields(def, fields);
+    let mut keys = HashSet::new();
+    for (key, raw) in fields {
+        if raw.is_null() {
+            continue;
+        }
+        if def.fields.is_empty() {
+            let slug = slug_key(key);
+            if !out.contains_key(&slug) || !keys.insert(slug) {
+                return Err(format!(
+                    "Cannot keep `{key}`: use distinct keys, at most {MAX_FREE_KEYS} fields and {MAX_LONG} JSON bytes per value"
+                ));
+            }
+            continue;
+        }
+        let Some(field) = def.fields.iter().find(|field| &field.key == key) else {
+            return Err(format!("Unknown field `{key}`; use this Type's field keys"));
+        };
+        let list = matches!(
+            field.kind,
+            FieldKind::Steps | FieldKind::List | FieldKind::Tags | FieldKind::Images
+        );
+        if list {
+            let lines = as_list(raw);
+            if lines.len() > MAX_LIST || lines.iter().any(|line| line.len() > MAX_SHORT) {
+                return Err(format!(
+                    "`{key}`: at most {MAX_LIST} entries of {MAX_SHORT} bytes each"
+                ));
+            }
+            if raw.as_array().is_some_and(|a| {
+                a.len() != lines.len()
+                    || a.iter().any(|v| v.as_object().is_some_and(|o| o.len() > 1))
+            }) {
+                return Err(format!("`{key}`: use a list of nonempty strings"));
+            }
+        }
+        if field.kind == FieldKind::Image && raw.as_array().is_some_and(|a| a.len() > 1) {
+            return Err(format!("`{key}` accepts one image"));
+        }
+        if matches!(field.kind, FieldKind::Images | FieldKind::Image) {
+            continue;
+        }
+        if !out.contains_key(key)
+            && !raw.as_str().is_some_and(|s| s.trim().is_empty())
+            && !raw.as_array().is_some_and(Vec::is_empty)
+        {
+            return Err(format!(
+                "Cannot keep `{key}`: check its kind and size (JSON limit {MAX_LONG} bytes)"
+            ));
+        }
+        let limit = match field.kind {
+            FieldKind::Longtext | FieldKind::Markdown | FieldKind::Json => MAX_LONG,
+            _ => MAX_SHORT,
+        };
+        if out
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.len() > limit)
+        {
+            return Err(format!("`{key}` exceeds {limit} bytes; split the content"));
+        }
+    }
+    Ok(out)
 }
 
 /// What an image file is, from its first bytes.
@@ -593,6 +672,8 @@ impl Store {
 
     /// The project the user has open (`None` for none): its types are listed with the app's.
     pub fn set_project(&self, project: Option<&Path>) {
+        // A mutation and its recovery snapshot must resolve to the same project.
+        let _guard = self.guard();
         self.place().project = project.map(Path::to_path_buf);
     }
 
@@ -702,7 +783,12 @@ impl Store {
 
     fn write_items(&self, id: &str, items: &[Item]) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?;
-        write_atomic(&self.dir(id)?.join("items.json"), &bytes)
+        let path = self.dir(id)?.join("items.json");
+        if std::fs::read(&path).is_ok_and(|old| old == bytes) {
+            return Ok(());
+        }
+        self.checkpoint(id, "items")?;
+        write_atomic(&path, &bytes)
     }
 
     fn read_state(&self, id: &str) -> Value {
@@ -759,14 +845,18 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Full, String> {
         let _guard = self.guard();
         let (mut def, has_app) = self.read_def_with(id, true)?;
-        let app_version = app_version(&def.page());
+        let version = app_version(&def.page());
         def.html.clear();
+        let items = self.read_items(id)?;
+        let state = self.read_state(id);
+        let data = serde_json::to_string(&(&def, &items, &state)).map_err(|e| e.to_string())?;
         Ok(Full {
             def,
             has_app,
-            app_version,
-            items: self.read_items(id)?,
-            state: self.read_state(id),
+            app_version: version,
+            data_version: app_version(&data),
+            items,
+            state,
             assets: self.dir(id)?.join("assets").to_string_lossy().into_owned(),
         })
     }
@@ -802,7 +892,14 @@ impl Store {
         def.created = now;
         let _guard = self.guard();
         let (_, root) = self.new_root()?;
-        let count = std::fs::read_dir(&root).map(|d| d.count()).unwrap_or(0);
+        let count = std::fs::read_dir(&root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| valid_id(&e.file_name().to_string_lossy()))
+                    .count()
+            })
+            .unwrap_or(0);
         if count >= MAX_TYPES {
             return Err(format!("At most {MAX_TYPES} types"));
         }
@@ -813,7 +910,7 @@ impl Store {
         base.truncate(40);
         def.id = format!("{}-{}", base.trim_end_matches('-'), random_suffix());
         write_def_in(&root.join(&def.id), &def)?;
-        self.write_items(&def.id, &[])?;
+        write_atomic(&root.join(&def.id).join("items.json"), b"[]")?;
         Ok(def)
     }
 
@@ -822,6 +919,13 @@ impl Store {
     pub fn update(&self, id: &str, patch: &Value) -> Result<TypeDef, String> {
         let _guard = self.guard();
         let current = self.read_def(id)?;
+        // The gallery only initializes a blank Type. Recheck under the write lock: a
+        // background save may have populated it while the template dialog was open.
+        if patch.get("requireBlank") == Some(&Value::Bool(true))
+            && (current.has_app() || !current.fields.is_empty() || !self.read_items(id)?.is_empty())
+        {
+            return Err("This Type is no longer empty. Open a new Type for the template.".into());
+        }
         let mut merged = serde_json::to_value(&current).map_err(|e| e.to_string())?;
         let (Value::Object(base), Value::Object(patch)) = (&mut merged, patch) else {
             return Err("A change to a type is an object".into());
@@ -850,6 +954,7 @@ impl Store {
         if patch.contains_key("fields") || patch.contains_key("layout") {
             def.select_layout()?;
         }
+        self.checkpoint(id, "design")?;
         self.write_def(&def)?;
         Ok(def)
     }
@@ -869,6 +974,13 @@ impl Store {
         let dir = self.dir(id)?;
         if !dir.join("type.json").is_file() {
             return Err(format!("No type `{id}`"));
+        }
+        self.clear_history(id)?;
+        if let Some(root) = self.originals_root(&dir) {
+            match std::fs::remove_dir_all(root) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => {}
+            }
         }
         std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
     }
@@ -900,7 +1012,12 @@ impl Store {
                 MAX_STATE / 1024
             ));
         }
-        write_atomic(&self.dir(id)?.join("state.json"), &bytes)
+        let path = self.dir(id)?.join("state.json");
+        if std::fs::read(&path).is_ok_and(|old| old == bytes) {
+            return Ok(());
+        }
+        self.checkpoint(id, "state")?;
+        write_atomic(&path, &bytes)
     }
 
     /// Copy the image at `path` into type `id`'s assets; returns its file name there.
@@ -1026,6 +1143,11 @@ impl Store {
         allow_import: bool,
     ) -> Result<(Item, Vec<String>), String> {
         let _guard = self.guard();
+        if source.as_ref().is_some_and(|s| s.text.len() > MAX_LONG) {
+            return Err(format!(
+                "Item source exceeds {MAX_LONG} bytes; nothing saved"
+            ));
+        }
         let (def, _) = self.read_def_with(id, false)?;
         let problems = if allow_import {
             self.import_field_images(&def, &mut fields)
@@ -1036,7 +1158,7 @@ impl Store {
         if items.len() >= MAX_ITEMS {
             return Err(format!("A type holds at most {MAX_ITEMS} items"));
         }
-        let fields = sanitize_fields(&def, &fields);
+        let fields = checked_fields(&def, &fields)?;
         if fields.is_empty() {
             if def.fields.is_empty() {
                 return Err("Nothing to save: `fields` is empty".into());
@@ -1056,10 +1178,7 @@ impl Store {
             created: now,
             updated: now,
             fields,
-            source: source.map(|s| Source {
-                text: clip(&s.text, MAX_LONG),
-                ..s
-            }),
+            source,
             ..Item::default()
         };
         items.push(item.clone());
@@ -1100,7 +1219,7 @@ impl Store {
                     merged.insert(key, value);
                 }
             }
-            item.fields = sanitize_fields(&def, &merged);
+            item.fields = checked_fields(&def, &merged)?;
         }
         if let Some(done) = patch.done {
             item.done = done;
@@ -1257,7 +1376,11 @@ fn context(def: &TypeDef, count: usize, scope: Scope) -> String {
          Report skipped data; don't redesign the app. For requested app changes, \
          use types_source then types_edit, or types_update for a rewrite."
     } else {
-        "There's no app yet. Use types_update with changes.fields (e.g. [{\"key\":\"title\"}]) \
+        "There's no app yet. Plan around the next action: identify repeatable entities, what \
+         changes and how to measure progress. For plans/research use separate records for tasks, \
+         leads, evidence and dated measurements, not one document. Prefer title, kind, status, \
+         related (tags of titles), url, date, value (number), unit and notes (markdown) as useful. \
+         Use types_update with changes.fields (e.g. [{\"key\":\"title\"}]) \
          and optional changes.layout: collection (default), tracker or cookbook. Dial supplies \
          the UI, forms and storage. Save supplied items with types_add_item. Only for bespoke \
          apps use changes.html instead (window.dial bindings like <template dial-items> and \
@@ -1267,8 +1390,13 @@ fn context(def: &TypeDef, count: usize, scope: Scope) -> String {
         "{CONTEXT_OPEN}\n\
          Current Type: {} Purpose: {purpose}.\n\
          {task}\n\
-         Use types_guide only for custom apps. For custom visual changes check types_screenshot \
-         and test changed interactions with types_run. Kept {kept}; use only \
+         For requested app or website behavior beyond the layout, use types_guide and custom HTML/JS. \
+         Wire each button to its real effect, persist changes, show failures. Use dial.ask only for \
+         user-reviewed agent work, not local logic. Verify outcomes, not just clicks. \
+         Check saved records against input with types_items; report omissions. After every batch \
+         of writes (including saves), inspect fresh types_screenshot pixels and console for this ID. \
+         For redesigns also capture before and check narrow. Test changed controls with types_run. \
+         Fix and recheck or report what remains unverified. Never use Computer Use for Types. Kept {kept}; use only \
          types_* tools for Type files. Leave project files alone unless the user names one. \
          Reply in a sentence or two.\n\
          {CONTEXT_CLOSE}",
@@ -1368,12 +1496,61 @@ pub fn apply_edits(html: &str, edits: &[Value]) -> Result<String, String> {
 
 fn item_list(args: &Map<String, Value>) -> Result<Vec<Map<String, Value>>, String> {
     match (args.get("items"), args.get("fields")) {
-        (Some(Value::Array(list)), _) => {
-            Ok(list.iter().filter_map(|v| v.as_object().cloned()).collect())
-        }
-        (_, Some(Value::Object(fields))) => Ok(vec![fields.clone()]),
+        (Some(Value::Array(list)), None) if (1..=200).contains(&list.len()) => list
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                value
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| format!("Item {} must be an object", i + 1))
+            })
+            .collect(),
+        (None, Some(Value::Object(fields))) => Ok(vec![fields.clone()]),
+        (Some(_), _) => Err("Use either `items` (1–200 objects) or `fields`, not both".into()),
         _ => Err("`fields` (an object) or `items` (a list of them) is required".into()),
     }
+}
+
+fn items_page(full: &Full, args: &Map<String, Value>) -> Result<String, String> {
+    let position = |key: &str| match args.get(key) {
+        None => Ok(0),
+        Some(n) => n
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("Invalid {key}")),
+    };
+    let offset = position("offset")?;
+    let mut byte = position("byteOffset")?;
+    if offset > full.items.len() || (offset == full.items.len() && byte != 0) {
+        return Err("Item offset out of range".into());
+    }
+    let mut out = describe_with(&full.def, full.has_app, full.items.len());
+    let mut remaining = 28_000usize;
+    for (i, item) in full.items.iter().enumerate().skip(offset) {
+        let row = format!(
+            "\n- [{}]{} {}",
+            item.id,
+            if item.done { " (done)" } else { "" },
+            serde_json::to_string(&item.fields).map_err(|e| e.to_string())?
+        );
+        let suffix = row.get(byte..).ok_or("Invalid item byteOffset")?;
+        if i - offset == 200 || suffix.len() > remaining {
+            if i == offset {
+                let end = suffix.floor_char_boundary(remaining);
+                out.push_str(&suffix[..end]);
+                byte += end;
+            }
+            out.push_str(&format!(
+                "\n[Continue types_items with offset={i}, byteOffset={byte}.]"
+            ));
+            break;
+        }
+        out.push_str(suffix);
+        remaining -= suffix.len();
+        byte = 0;
+    }
+    Ok(out)
 }
 
 /// Run one `types_*` tool for the agent (`types_screenshot` is `agent_browser`'s).
@@ -1416,7 +1593,8 @@ pub fn agent_call(
             let def = store.create(def)?;
             changed(app, Some(&def.id));
             Ok(format!(
-                "Created {}. It shows under Types in the sidebar; types_open shows it to the user.",
+                "[Dial Type ID: {}]\nCreated {}. It shows under Types in the sidebar; types_open shows it to the user.",
+                def.id,
                 describe(&def, 0)
             ))
         }
@@ -1439,7 +1617,10 @@ pub fn agent_call(
             let def = store.update(&id, &patch)?;
             progress(app, &id, build_step(&def, &patch));
             let count = store.get(&id)?.items.len();
-            Ok(format!("Updated {}", describe(&def, count)))
+            Ok(format!(
+                "[Dial Type ID: {id}]\nUpdated {}",
+                describe(&def, count)
+            ))
         }
         "types_edit" => {
             let id = store.find(arg_str(args, "type")?)?;
@@ -1456,7 +1637,7 @@ pub fn agent_call(
             let def = store.update(&id, &patch)?;
             progress(app, &id, build_step(&def, &patch));
             Ok(format!(
-                "Applied {} edit(s); the app is {} KB. Look at it with types_screenshot.",
+                "[Dial Type ID: {id}]\nApplied {} edit(s); the app is {} KB. Look at it with types_screenshot.",
                 edits.len(),
                 def.html.len().div_ceil(1024)
             ))
@@ -1524,28 +1705,35 @@ pub fn agent_call(
             let items = item_list(args)?;
             let source = args
                 .get("source")
-                .and_then(Value::as_str)
+                .map(|value| value.as_str().ok_or("`source` must be text"))
+                .transpose()?
                 .map(|text| Source {
                     text: text.to_owned(),
                     ..Source::default()
                 });
             let mut saved = 0;
             let mut notes = Vec::new();
-            for fields in items {
+            let mut receipts = Vec::new();
+            let total = items.len();
+            for (i, fields) in items.into_iter().enumerate() {
+                let row = i + 1;
                 match store.add_item(&id, fields, source.clone()) {
-                    Ok((_, problems)) => {
+                    Ok((item, problems)) => {
+                        receipts.push(format!("{row}: {} ({} fields)", item.id, item.fields.len()));
                         saved += 1;
-                        notes.extend(problems);
+                        notes.extend(problems.into_iter().map(|e| format!("{row}: {e}")));
                     }
-                    Err(e) => notes.push(e),
+                    Err(e) => notes.push(format!("{row}: {e}")),
                 }
             }
-            changed(app, Some(&id));
-            let full = store.get(&id)?;
+            let mut out = format!("Saved {saved}/{total} item(s). {}", receipts.join(", "));
             if saved > 0 {
-                progress(app, &id, serde_json::json!({"saved": full.items.len()}));
+                changed(app, Some(&id));
+                match store.get(&id) {
+                    Ok(full) => progress(app, &id, serde_json::json!({"saved": full.items.len()})),
+                    Err(e) => out.push_str(&format!("\nCould not reload after saving: {e}")),
+                }
             }
-            let mut out = format!("Saved {saved} item(s) to {}.", full.def.name);
             if !notes.is_empty() {
                 out.push_str("\nNot kept: ");
                 out.push_str(&notes.join("; "));
@@ -1553,21 +1741,12 @@ pub fn agent_call(
             if saved == 0 {
                 return Err(out);
             }
-            Ok(out)
+            Ok(format!("[Dial Type ID: {id}]\n{out}"))
         }
         "types_items" => {
             let id = store.find(arg_str(args, "type")?)?;
             let full = store.get(&id)?;
-            let mut out = describe_with(&full.def, full.has_app, full.items.len());
-            for item in full.items.iter().take(200) {
-                out.push_str(&format!(
-                    "\n- [{}]{} {}",
-                    item.id,
-                    if item.done { " (done)" } else { "" },
-                    serde_json::to_string(&item.fields).unwrap_or_default()
-                ));
-            }
-            Ok(clip(&out, 30_000))
+            items_page(&full, args)
         }
         "types_update_item" => {
             let id = store.find(arg_str(args, "type")?)?;
@@ -1578,21 +1757,21 @@ pub fn agent_call(
             };
             store.update_item(&id, item_id, patch)?;
             changed(app, Some(&id));
-            Ok(format!("Updated item {item_id}."))
+            Ok(format!("[Dial Type ID: {id}]\nUpdated item {item_id}."))
         }
         "types_remove_item" => {
             let id = store.find(arg_str(args, "type")?)?;
             let item_id = arg_str(args, "item")?;
             store.remove_item(&id, item_id)?;
             changed(app, Some(&id));
-            Ok(format!("Removed item {item_id}."))
+            Ok(format!("[Dial Type ID: {id}]\nRemoved item {item_id}."))
         }
         "types_state" => {
             let id = store.find(arg_str(args, "type")?)?;
             if let Some(state) = args.get("state") {
                 store.set_state(&id, state)?;
                 changed(app, Some(&id));
-                return Ok("Replaced the app's state.".into());
+                return Ok(format!("[Dial Type ID: {id}]\nReplaced the app's state."));
             }
             Ok(clip(
                 &serde_json::to_string_pretty(&store.get(&id)?.state).unwrap_or_default(),
@@ -1695,10 +1874,10 @@ pub fn tools() -> Vec<Value> {
             "types_screenshot",
             "Look at a Type's app",
             false,
-            "A PNG of the Type's app as the user sees it (macOS), with the console errors and \
-             warnings it logged since it loaded. The Type must be open (types_open). Use it after \
-             every visual change and fix what looks wrong.",
-            json!({"type": "object", "properties": {"type": which()}, "required": ["type"]}),
+            "Inspect a PNG of this Type and its console after every batch of changes, including item saves. \
+             Omit viewport for the visible app or an isolated preview when not visible. Request an isolated \
+             desktop or narrow viewport to check responsive layouts. Report capture failures; don't use Computer Use.",
+            json!({"type": "object", "properties": {"type": which(), "viewport": {"enum": ["desktop", "narrow"]}}, "required": ["type"]}),
         ),
         tool(
             "types_run",
@@ -1713,8 +1892,8 @@ pub fn tools() -> Vec<Value> {
             false,
             "Save one item (`fields`) or several (`items`) to a Type, by field key: lists as arrays of \
              strings, steps in order, images as absolute local paths (an attachment's path, or a \
-             generated or downloaded image), which become asset names. `source` holds the original \
-             text. The open app updates by itself.",
+             generated or downloaded image), which become asset names. Optional `source` is item \
+             text (40000 bytes), not private. Batch up to 200. Check receipts for omissions.",
             json!({"type": "object", "properties": {
                 "type": which(),
                 "fields": {"type": "object"},
@@ -1726,8 +1905,8 @@ pub fn tools() -> Vec<Value> {
             "types_items",
             "Read a Type's items",
             true,
-            "Read what is saved in a Type, with item ids.",
-            json!({"type": "object", "properties": {"type": which()}, "required": ["type"]}),
+            "Read saved items with ids. Follow continuations using the supplied zero-based offset and byteOffset.",
+            json!({"type": "object", "properties": {"type": which(), "offset": {"type":"integer", "minimum":0}, "byteOffset": {"type":"integer", "minimum":0}}, "required": ["type"]}),
         ),
         tool(
             "types_update_item",

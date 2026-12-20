@@ -202,7 +202,9 @@ impl Launch {
         self
     }
 
-    fn command(&self) -> Command {
+    /// Build the configured RPC process for a caller-owned supervisor. A private
+    /// bootstrap, if configured, is not part of this command.
+    pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         #[cfg(windows)]
         {
@@ -797,6 +799,40 @@ impl Client {
         let (stdin, lines) = spawn_transport(stdin, BufReader::new(stdout), MAX_FRAME_BYTES);
         let mut client = Self::from_transport(stdin, lines);
         client.handshake(timeout, false, true, false)?;
+        Ok(client)
+    }
+
+    /// Connect an interactive controller to its private supervised RPC stream.
+    /// On reattachment the trusted supervisor supplies the current ready envelope,
+    /// negotiated version and first unused request id. It must filter old replies;
+    /// no pending requests or permissions are reconstructed by this client.
+    ///
+    /// # Errors
+    /// Fails on an invalid handshake or incompatible continuation.
+    pub fn connect_supervised(
+        stdin: impl Write + Send + 'static,
+        stdout: impl Read + Send + 'static,
+        timeout: Duration,
+        continuation: Option<(Value, u32, u64)>,
+    ) -> Result<Self, ClientError> {
+        let (stdin, lines) = spawn_transport(stdin, BufReader::new(stdout), MAX_FRAME_BYTES);
+        let mut client = Self::from_transport(stdin, lines);
+        if let Some((frame, version, next)) = continuation {
+            client.ready = Ready::parse(frame)?;
+            if !CLIENT_PROTOCOL_VERSIONS.contains(&version)
+                || !client.ready.supported_protocol_versions.contains(&version)
+                || !(1..=i64::MAX as u64).contains(&next)
+            {
+                return Err(ClientError::Handshake(
+                    "incompatible session continuation".into(),
+                ));
+            }
+            client.last_seq = client.ready.raw["seq"].as_u64();
+            client.protocol = version;
+            client.next_id = next;
+        } else {
+            client.handshake(timeout, true, true, false)?;
+        }
         Ok(client)
     }
 

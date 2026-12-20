@@ -218,3 +218,35 @@ fn stop_key_is_ctrl_c_or_the_interrupt_binding_but_never_esc() {
     release.kind = KeyEventKind::Release;
     assert!(!stop_key(&keys, &release));
 }
+
+/// While a slow stop holds input for a submitted command, a repeated Esc must still stop the
+/// turn once nothing is left to close, as it does in the composer; a prompt's own Esc never does.
+#[test]
+fn turn_stop_key_counts_esc_only_with_nothing_left_to_close() {
+    let defaults = crate::ui::keys::Keymap::defaults();
+    let mut ctrl_c_only = crate::ui::keys::Keymap::defaults();
+    ctrl_c_only.rebind(Action::Interrupt, &["Ctrl+C"]).unwrap();
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let mut esc_release = esc;
+    esc_release.kind = KeyEventKind::Release;
+    let letter = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    // (label, keymap, key, nothing_to_close, stops)
+    let cases = [
+        ("esc, nothing open", &defaults, esc, true, true),
+        ("esc, something to close", &defaults, esc, false, false),
+        ("esc release", &defaults, esc_release, true, false),
+        ("esc not bound to interrupt", &ctrl_c_only, esc, true, false),
+        ("ctrl+c, nothing open", &defaults, ctrl_c, true, true),
+        ("ctrl+c, something open", &defaults, ctrl_c, false, true),
+        ("letter", &defaults, letter, true, false),
+    ];
+    for (label, keys, key, nothing_to_close, stops) in cases {
+        assert_eq!(
+            turn_stop_key(keys, &key, nothing_to_close),
+            stops,
+            "{label}"
+        );
+    }
+    assert!(!stop_key(&defaults, &esc), "prompts keep Esc for cancel");
+}

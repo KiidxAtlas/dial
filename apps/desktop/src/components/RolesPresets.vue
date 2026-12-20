@@ -11,7 +11,7 @@ import { readable } from "../engineTools";
 import { embeddingCatalog, embeddingSetup, isOllamaModelListed, setupEmbeddingModel } from "../embeddingModels";
 import { installPercent } from "../modelDownloadProgress";
 import { imageModelLabel, type RoleModel } from "../imageModels";
-import { readinessLabel, roleOffered, roleSelectable, verifyModelRole, withReadiness, type ModelRole, type Readiness } from "../roleInventory";
+import { readinessLabel, roleOffered, roleSelectable } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
 import ModelPicker from "./ModelPicker.vue";
 import { displayModelName, modelRowName } from "../modelName";
@@ -45,9 +45,7 @@ const busy = ref<string | symbol>("");
 const decision = ref<{ rows: DecisionModel[]; notice: string; error: string }>({ rows: [], notice: "", error: "" });
 const embeddingError = ref("");
 const inventoryNotice = ref("");
-const verifying = ref("");
-/** `id` names the role row that was being assigned, when the check came from picking a model. */
-const verificationError = ref<{ role: ModelRole; text: string; id?: string } | null>(null);
+const setupError = ref<{ id: string; text: string } | null>(null);
 const setupReport = ref<{ text: string; failed: boolean } | null>(null);
 const downloadId = Symbol("download-embedding");
 let loadVersion = 0;
@@ -72,7 +70,7 @@ async function load(refresh = false) {
     decision.value = models?.decision ?? { rows: [], notice: "", error: "" };
     embeddingError.value = models?.embeddingError ?? "";
     inventoryNotice.value = models?.notice ?? "";
-    verificationError.value = null;
+    setupError.value = null;
   } catch (e) {
     if (version === loadVersion) error.value = readable(e);
   } finally {
@@ -90,7 +88,7 @@ watch([live, root, () => props.snap.sessionId, () => props.snap.engineId], () =>
   decision.value = { rows: [], notice: "", error: "" };
   embeddingError.value = "";
   inventoryNotice.value = "";
-  verificationError.value = null;
+  setupError.value = null;
   setupReport.value = null;
   void load();
 }, { immediate: true });
@@ -140,7 +138,7 @@ const companionLabel = (id: string) => {
   const { selected } = companionSelection(id);
   return saved ? [selected?.label ?? displayModelName(saved.model), saved.provider, selected?.routeLabel].filter(Boolean).join(' · ') : undefined;
 };
-const pickerDisabled = computed(() => !!busy.value || loading.value || !!verifying.value);
+const pickerDisabled = computed(() => !!busy.value || loading.value);
 async function refreshCompanion() {
   const destination = props.snap;
   await load(true);
@@ -149,7 +147,7 @@ async function refreshCompanion() {
 async function pickCompanion(id: string, option: RolePickerOption | null, level?: string) {
   const project = root.value;
   if (pickerDisabled.value) return;
-  verificationError.value = null;
+  setupError.value = null;
   if (!option) return roles.value[id] && busyWith(id, () => unassignRole(id, project));
   const row = helperRow({ option, row: option.row });
   const keep = roles.value[id]?.thinking;
@@ -173,46 +171,13 @@ const statusRows = (role: string) => (role === 'image' || role === 'embedding' ?
   .filter(row => row.role_readiness?.[readinessRole(role)] || row.setup_hint);
 const showStatus = (id: string) => ['small', 'decision', 'image', 'embedding'].includes(id);
 
-async function verify(role: ModelRole, row: RoleModel): Promise<Readiness | null> {
-  if (verifying.value || loading.value || busy.value) return null;
-  const version = loadVersion;
-  verifying.value = key(row.provider, row.model_id);
-  verificationError.value = null;
-  try {
-    const result = await verifyModelRole(role, row, root.value);
-    if (!result || version !== loadVersion) return null;
-    if (role === 'chat' && props.companion) companionRoutes.value = withReadiness(companionRoutes.value, row, role, result);
-    else if (role === 'chat') listed.value = withReadiness(listed.value, row, role, result);
-    else if (role === 'decision') decision.value.rows = withReadiness(decision.value.rows, row, role, result);
-    else forRole.value[role] = withReadiness(forRole.value[role] ?? [], row, role, result);
-    return result;
-  } catch (e) {
-    if (version === loadVersion) verificationError.value = { role, text: readable(e) };
-    return null;
-  } finally {
-    verifying.value = "";
-  }
-}
-
-/** A compatible model that has not been checked on its route is verified when picked. */
-async function readyToAssign<T extends RoleModel>(id: string, row: T): Promise<T | null> {
+function readyToAssign<T extends RoleModel>(id: string, row: T): T | null {
+  setupError.value = null;
   const role = readinessRole(id);
   if (roleSelectable(row, role)) return row;
-  if (row.role_readiness?.[role]?.state !== "unverified") {
-    const detail = row.role_readiness?.[role]?.detail ?? row.setup_hint;
-    verificationError.value = { role, id, text: `${modelRowName(row)} needs setup before it can be the ${role} model${detail ? `: ${detail}` : "."}` };
-    return null;
-  }
-  const result = await verify(role, row);
-  if (!result) {
-    if (verificationError.value?.role === role) verificationError.value.id = id;
-    return null;
-  }
-  if (result.state !== "ready") {
-    verificationError.value = { role, id, text: `${modelRowName(row)} didn't pass the ${role} check${result.detail ? `: ${result.detail}` : "."}` };
-    return null;
-  }
-  return { ...row, role_readiness: { ...row.role_readiness, [role]: result } };
+  const detail = row.role_readiness?.[role]?.detail ?? row.setup_hint;
+  setupError.value = { id, text: `${modelRowName(row)} needs setup before it can be the ${role} model${detail ? `: ${detail}` : "."}` };
+  return null;
 }
 
 function groups<T extends RoleModel>(rows: T[]) {
@@ -254,9 +219,8 @@ function roleOptions(role: string, chat: boolean): ComboOption[] {
   const missing = s && (chat ? !findChat(role, s) : offList(role));
   const state = readinessRole(role);
   const detail = (m: RoleModel) => {
-    if (isCompanionChatRole(role)) return undefined;
-    const label = readinessLabel(m.role_readiness?.[state]);
-    return label === "Unverified" ? "Checks when picked" : label || undefined;
+    if (isCompanionChatRole(role) || state === "image") return undefined;
+    return readinessLabel(m.role_readiness?.[state]) || undefined;
   };
   const helper = chat && role !== "decision";
   return [
@@ -280,25 +244,25 @@ function pickRole(role: string, value: string, chat: boolean) {
   return chat ? pickModel(role, value) : pickFor(role, value);
 }
 
-async function pickModel(role: string, value: string) {
+function pickModel(role: string, value: string) {
   const project = root.value;
   if (!value) return busyWith(role, () => unassignRole(role, project));
   const [provider, model] = JSON.parse(value) as [string, string];
   const found = findChat(role, { provider, model });
-  const row = found && (isCompanionChatRole(role) ? found : await readyToAssign(role, found));
+  const row = found && (isCompanionChatRole(role) ? found : readyToAssign(role, found));
   const current = roles.value[role];
   // A level only carries over when the new model offers it.
   if (!row || root.value !== project) return;
   const keep = current?.thinking && row.thinking_levels?.includes(current.thinking) ? current.thinking : null;
   return busyWith(role, () => role === "decision" ? assignDecisionModel(row, keep, project) : assignChatRole(role, row, keep, project));
 }
-async function pickFor(role: string, value: string) {
+function pickFor(role: string, value: string) {
   if (role === "embedding") setupReport.value = null;
   const project = root.value;
   if (!value) return busyWith(role, () => unassignRole(role, project));
   if (role !== "embedding" && role !== "image") return;
   const found = choicesFor(role).find((m) => key(m.provider, m.model_id) === value);
-  const row = found && await readyToAssign(role, found);
+  const row = found && readyToAssign(role, found);
   if (row && root.value === project) return busyWith(role, () => assignListedRole(role, row, project));
 }
 function pickLevel(role: string, level: string) {
@@ -369,9 +333,8 @@ function inUse(p: Preset) {
 <template>
   <SPage :title="companion ? 'Companion' : 'Roles & presets'" :description="companion ? description : 'Dial hands background work to helper models. Pick one per role, then save the whole set as a preset to switch in one click.'">
     <template v-if="live" #actions>
-      <button class="btn btn-secondary" :disabled="loading || !!busy || !!verifying" @click="companion ? refreshCompanion() : load(true)">{{ loading ? "Checking…" : "Check & refresh" }}</button>
+      <button class="btn btn-secondary" :disabled="loading || !!busy" @click="companion ? refreshCompanion() : load(true)">{{ loading ? "Refreshing…" : "Refresh models" }}</button>
     </template>
-    <slot name="before-roles" />
 
     <SGroup v-if="!live"><div class="s-empty">Connect to the Dial engine to change roles.</div></SGroup>
     <SGroup v-else-if="error"><div class="s-empty bad">{{ error }}</div></SGroup>
@@ -396,7 +359,7 @@ function inUse(p: Preset) {
               :model-value="savedModelKey(r.id)"
               :options="roleOptions(r.id, true)"
               :empty-label="r.id === 'decision' ? 'Unassigned (Small, then main)' : 'Unassigned'"
-              :disabled="!!busy || loading || !!verifying"
+              :disabled="!!busy || loading"
               :label="companion ? r.label : `${r.label} model`"
               @update:model-value="pickRole(r.id, $event, true)"
             />
@@ -404,7 +367,7 @@ function inUse(p: Preset) {
               v-if="!companion && levels(r.id, roles[r.id]).length"
               class="s-select level"
               :value="roles[r.id]?.thinking ?? ''"
-              :disabled="!!busy || !!verifying"
+              :disabled="!!busy"
               :aria-label="`${r.label} thinking`"
               @change="pickLevel(r.id, ($event.target as HTMLSelectElement).value)"
             >
@@ -414,11 +377,11 @@ function inUse(p: Preset) {
           </template>
           <template v-else-if="r.id === 'embedding' || choicesFor(r.id).length">
             <SCombo
-              collapsible
+              :collapsible="r.id !== 'image'"
               :model-value="savedModelKey(r.id)"
               :options="roleOptions(r.id, false)"
               :empty-label="r.id === 'image' ? 'Unassigned (main model, when it makes images)' : 'Unassigned'"
-              :disabled="!!busy || loading || !!verifying"
+              :disabled="!!busy || loading"
               :label="`${r.label} model`"
               @update:model-value="pickRole(r.id, $event, false)"
             />
@@ -427,7 +390,7 @@ function inUse(p: Preset) {
             <span class="current">{{ roles[r.id] ? `${shortName(roles[r.id])} · ${roles[r.id].provider}` : "Unassigned" }}</span>
             <button v-if="roles[r.id]" class="s-link danger" :disabled="!!busy || loading" @click="busyWith(r.id, () => unassignRole(r.id, root))">Clear</button>
           </template>
-          <template v-if="showStatus(r.id) || verificationError?.id === r.id || (companion && companionSelection(r.id).ambiguous)" #below-text>
+          <template v-if="showStatus(r.id) || setupError?.id === r.id || (companion && companionSelection(r.id).ambiguous)" #below-text>
             <p v-if="companion && companionSelection(r.id).ambiguous" class="s-desc bad" role="alert">
               This saved model matches more than one provider, endpoint or account.
               <button class="s-link" :disabled="pickerDisabled" @click="pickers.get(r.id)?.open(roles[r.id]?.model)">Choose exact route</button>
@@ -435,18 +398,17 @@ function inUse(p: Preset) {
             <p v-if="r.id === 'embedding' && embeddingError" class="s-desc bad">Could not list embedding models: {{ embeddingError }}</p>
             <p v-if="r.id === 'decision' && decision.error" class="s-desc bad">Could not list decision models: {{ decision.error }}</p>
             <p v-if="r.id === 'decision' && decision.notice && decision.notice !== inventoryNotice" class="s-desc">{{ decision.notice }}</p>
-            <p v-if="!r.chat && !loading && !choicesFor(r.id).length" class="s-desc">No compatible {{ r.id }} models downloaded or offered by your providers. Check &amp; refresh to discover them.</p>
+            <p v-if="!r.chat && !loading && !choicesFor(r.id).length" class="s-desc">No compatible {{ r.id }} models downloaded or offered by your providers. Refresh to discover them.</p>
             <details v-if="showStatus(r.id) && statusRows(r.id).length" class="role-status">
               <summary>{{ r.id === 'small' ? 'Chat model status (all chat helper roles)' : `${r.label} model status` }}</summary>
               <ul>
                 <li v-for="m in statusRows(r.id)" :key="key(m.provider, m.model_id)">
                   <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ m.provider_label ?? m.provider }}
-                  <ModelReadiness :model="m" :role="readinessRole(r.id)" :disabled="loading || !!busy || !!verifying"
-                    :verifying="verifying === key(m.provider, m.model_id)" @verify="verify(readinessRole(r.id), m)" />
+                  <ModelReadiness :model="m" :role="readinessRole(r.id)" />
                 </li>
               </ul>
             </details>
-            <p v-if="verificationError && (verificationError.id ? verificationError.id === r.id : verificationError.role === readinessRole(r.id))" class="s-desc bad" role="alert">{{ verificationError.text }}</p>
+            <p v-if="setupError?.id === r.id" class="s-desc bad" role="alert">{{ setupError.text }}</p>
             <button v-if="r.id === 'decision'" class="s-link" @click="ui.modelLibrarySection = 'Decision models'; ui.settingsTab = 'library'">Browse decision models</button>
           </template>
         </SRow>

@@ -43,6 +43,7 @@ pub(in crate::agent) fn schema(mut base: Value) -> Value {
 /// A layer-only offer does not carry either project conversation search or raw journal access.
 pub(in crate::agent) fn layer_only_schema() -> Value {
     let mut base = crate::storage::session::session_search_tool::schema();
+    crate::storage::session::session_search_tool::remove_snippet_filters(&mut base);
     base["function"]["description"] =
         json!("Recover this conversation's colored Snapcompact layers only.");
     base["function"]["parameters"]["required"] = json!(["query", "view"]);

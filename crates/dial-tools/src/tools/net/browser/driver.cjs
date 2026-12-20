@@ -407,10 +407,11 @@ function scopeFor(tab,request) {
   for (const [frame,id] of tab.frames) if (id===request.frame) return frame;
   throw new Error(`Frame ${request.frame} is not attached; use action=frames to discover current frame ids`);
 }
-async function snapshot(scope,request) {
+async function snapshot(scope,request,summary = null) {
   const maxNodes=request.max_nodes ?? 300;
   if (!Number.isInteger(maxNodes) || maxNodes<1 || maxNodes>1000) throw new Error('max_nodes must be 1..1000');
-  return scope.locator(request.selector || 'body').evaluate((root,maxNodes)=>{
+  return scope.locator(request.selector || 'body').evaluate((root,{maxNodes,roles})=>{
+    const counts = {};
     const nodes=[], walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT);
     let element=root, visited=0, chars=0, truncated=false;
     const cut=(value,limit)=>{const text=String(value).slice(0,limit);return /[\uD800-\uDBFF]$/.test(text)?text.slice(0,-1):text;};
@@ -436,6 +437,17 @@ async function snapshot(scope,request) {
       const style=getComputedStyle(element);
       if (style.display!=='none' && style.visibility!=='hidden' && element.getClientRects().length && element.getAttribute('aria-hidden')!=='true' && !element.closest('[aria-hidden="true"],[hidden]')) {
         const tag=element.localName, role=element.getAttribute('role') || implicitRole(element);
+        // Automatic failure evidence never collects names, text, selectors, URLs or values.
+        if (roles) {
+          if (roles.includes(role)) counts[role]=(counts[role] || 0)+1;
+          const expanded=element.getAttribute('aria-expanded');
+          if (expanded==='true' || expanded==='false') {
+            const key=expanded==='true' ? 'expanded' : 'collapsed';
+            counts[key]=(counts[key] || 0)+1;
+          }
+          element=walker.nextNode();
+          continue;
+        }
         const password=tag==='input' && element.type==='password';
         const directText=password ? '' : trim([...element.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' '));
         if (role || directText || element.hasAttribute('tabindex')) {
@@ -455,8 +467,9 @@ async function snapshot(scope,request) {
       }
       element=walker.nextNode();
     }
+    if (roles) return {counts,truncated};
     return {source:'dom-semantic',url:cut(location.href,2000),nodes,truncated,visited_elements:Math.min(visited,5000),limits:{nodes:maxNodes,characters:20000,visited_elements:5000}};
-  },maxNodes);
+  },{maxNodes,roles:summary?.roles},summary ? {timeout:summary.timeout} : {});
 }
 async function transferDownload(tab,scope,request) {
   const selector=required(request,'selector');
@@ -784,9 +797,33 @@ async function run(request) {
   }
   return {tab:request.tab,frame:tab.frames.get(scope),url:clip(scope.url()),action:request.action,completed:true};
 }
+async function selectorTimeoutEvidence(error, request) {
+  if (contextQuarantined || error?.name!=='TimeoutError' || typeof (request.selector ?? request.target)!=='string') return '';
+  // Use only part of the transport watchdog margin reserved by browser.rs.
+  const timeout=Math.min(150,Math.floor(request.timeout_ms/10));
+  if (!(timeout>0)) return '';
+  const roles=['dialog','alert','navigation','menu','menuitem','tab','tabpanel','form','button','link','textbox','checkbox','combobox','iframe'];
+  let timer;
+  try {
+    const scope=scopeFor(tabs.get(request.tab),request);
+    const [matches,summary]=await Promise.race([
+      Promise.all([scope.locator(required(request,'selector')).count(),snapshot(scope,{},{roles,timeout})]),
+      new Promise((_,reject)=>{timer=setTimeout(reject,timeout);}),
+    ]);
+    // Treat even the evaluated result as untrusted: only emit known keys and bounded counts.
+    if (!Number.isSafeInteger(matches) || matches<0) return '';
+    const visible={};
+    for (const key of [...roles,'expanded','collapsed']) {
+      const count=summary.counts[key];
+      if (Number.isInteger(count) && count>0 && count<=5000) visible[key]=count;
+    }
+    return `\nAfter timeout (untrusted DOM): selector matches=${matches}; visible roles/states${summary.truncated ? ' (partial)' : ''}=${JSON.stringify(visible)}. Use action=snapshot in this frame to inspect current selectors before retrying.`;
+  } catch { return ''; }
+  finally { clearTimeout(timer); }
+}
 // Evidence from this operation only, plus the acted-on tab's recent tail. Other tabs' background
 // noise (a stale dev server's HMR retries, requests blocked between operations) is counted, not dumped.
-function failureMessage(error, id, target) {
+function failureMessage(error, id, target, selectorEvidence = '') {
   const pick = (tab, list, limit) => (tab === target ? list : list.filter(event => event.operation_id === id)).slice(-limit);
   let quiet = 0;
   const evidence = [...tabs].flatMap(([tab,t]) => {
@@ -797,7 +834,7 @@ function failureMessage(error, id, target) {
   const failures = [...tabs].flatMap(([,t]) => t.networkFailures || []).filter(event=>event.operation_id===id);
   const reason = failures.at(-1)?.error;
   const omitted = quiet ? `\n${quiet} other open tab(s) recorded nothing during this operation and are omitted; their earlier events are unrelated to this failure (use action "events" with that tab to inspect them).` : '';
-  return cut((reason ? 'Browser network failure: '+reason+'\n' : '') + String(error.stack || error) + '\nBrowser failure evidence (untrusted page data): ' + JSON.stringify(evidence) + omitted, 20000);
+  return cut((reason ? 'Browser network failure: '+reason+'\n' : '') + String(error.stack || error) + selectorEvidence + '\nBrowser failure evidence (untrusted page data): ' + JSON.stringify(evidence) + omitted, 20000);
 }
 function artifactsDir() {
   const dir = process.env.DIAL_BROWSER_ARTIFACTS;
@@ -881,7 +918,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       await send({id:request.id,result});
     }
     catch (error) {
-      try { await send({id:request.id,result:{browser_error:failureMessage(error,request.id,request.tab)}}); }
+      try {
+        const evidence=await selectorTimeoutEvidence(error,request);
+        await send({id:request.id,result:{browser_error:failureMessage(error,request.id,request.tab,evidence)}});
+      }
       catch (_) { process.exit(1); }
     } finally {
       operationId = 0;

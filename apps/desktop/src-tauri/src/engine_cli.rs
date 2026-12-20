@@ -1,8 +1,8 @@
 //! Engine features that have no RPC yet, reached by running `dial` subcommands: the capability
 //! doctor, stored provider accounts, and putting the engine on the terminal's PATH.
 //!
-//! Each call runs one fixed subcommand with validated arguments and a time limit; nothing here
-//! needs an open project. Text output is parsed into structures the UI draws; lines that do not
+//! Each call runs one fixed subcommand with validated arguments, normally with a time limit;
+//! nothing here needs an open project. Text output is parsed into structures the UI draws; lines that do not
 //! parse are kept as notes rather than dropped.
 
 use crate::updates::{RunOutput, last_lines, run_bounded};
@@ -310,7 +310,13 @@ pub fn doctor_fix(
         command.arg("--yes");
     }
     let output = if apply {
-        crate::updates::run_install(&mut command, FIX_TIMEOUT, progress)?
+        // A multi-gigabyte weight pull can easily outlast the runtime install deadline.
+        let timeout = if id == "muse-glimmer" {
+            Duration::MAX
+        } else {
+            FIX_TIMEOUT
+        };
+        crate::updates::run_install(&mut command, timeout, progress)?
     } else {
         run_bounded(&mut command, LIST_TIMEOUT)?
     };
@@ -419,9 +425,19 @@ struct JsonAccount {
     cooling: bool,
 }
 
-/// Parse structured JSON from `dial auth accounts <provider> list --json`.
+/// Parse structured accounts from `dial auth accounts <provider> list --json` or the
+/// `auth_accounts` RPC method. Engines answer with `{"provider": …, "accounts": [...]}`;
+/// older ones printed the bare array, which is still accepted.
 pub fn parse_accounts_json(text: &str) -> Result<Vec<Account>, serde_json::Error> {
-    let raw: Vec<JsonAccount> = serde_json::from_str(text)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Listing {
+        Envelope { accounts: Vec<JsonAccount> },
+        Bare(Vec<JsonAccount>),
+    }
+    let raw = match serde_json::from_str(text)? {
+        Listing::Envelope { accounts } | Listing::Bare(accounts) => accounts,
+    };
     Ok(raw
         .into_iter()
         .map(|row| {
@@ -507,8 +523,14 @@ pub fn accounts(
     json_cmd.args(["auth", "accounts", provider, "list", "--json"]);
     let json_out = run_bounded(&mut json_cmd, LIST_TIMEOUT)?;
     if json_out.success {
-        return Ok(parse_accounts_json(&json_out.stdout)
-            .unwrap_or_else(|_| parse_accounts(&json_out.stdout)));
+        // Structured output must parse as structure: reading JSON line by line turned every
+        // brace into a stored "account" that could be selected or removed.
+        let text = json_out.stdout.trim_start();
+        if text.starts_with('{') || text.starts_with('[') {
+            return parse_accounts_json(text)
+                .map_err(|error| format!("dial auth accounts returned unreadable JSON: {error}"));
+        }
+        return Ok(parse_accounts(&json_out.stdout));
     }
     if !rejects_json_flag(&json_out) {
         return Err(failed(&json_out, "dial auth accounts"));

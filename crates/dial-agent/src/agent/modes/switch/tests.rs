@@ -147,6 +147,8 @@ fn picker_ids_for_discovered_local_providers_resolve_without_configuration() {
     for selector in [
         "lm-studio/google/gemma-4-e4b",
         "ollama/qwen3:8b",
+        "muse-inference/glimmer_1_5",
+        "muse-inference/muse-glimmer-30B",
         "mlx/mlx-community/Qwen2.5-7B-Instruct-4bit",
     ] {
         let resolved = resolve(&config, selector).unwrap();
@@ -460,4 +462,50 @@ os.execv(os.path.join(root, 'fake-python'), ['fake-python', '--model=' + model, 
         .unwrap();
     assert_ne!(process(&old), restarted.pid);
     assert!(agent.local_model_resident());
+}
+
+#[test]
+fn switching_between_local_and_hosted_updates_lean_profile_and_offered_tools() {
+    crate::agent::run::tool_exposure::default_offer_tests::with_default_agent(
+        "[assistance]\nlean_local=true",
+        |agent| {
+            assert!(agent.lean_local());
+            assert!(agent.local_profile_active());
+            assert!(agent.local_tier().is_some());
+            assert!(
+                !agent.offered().iter().any(|name| name == "ask"),
+                "lean local route omits ask"
+            );
+
+            let hosted = ModelSelection {
+                provider: crate::llm::agy::PROVIDER.into(),
+                model: "gemini-4-neon".into(),
+                ..Default::default()
+            };
+            agent.switch_model(&hosted, None).unwrap();
+            assert!(
+                !agent.lean_local(),
+                "hosted switch must leave the lean local profile"
+            );
+            assert!(!agent.local_profile_active());
+            assert!(agent.local_tier().is_none());
+            assert!(
+                agent.offered().iter().any(|name| name == "ask"),
+                "hosted switch must restore ask in offered tools"
+            );
+
+            let local = ModelSelection {
+                provider: "ollama".into(),
+                model: "local-test".into(),
+                base_url: Some("http://127.0.0.1:11434/v1".into()),
+                protocol: Some(ApiProtocol::ChatCompletions),
+                ..Default::default()
+            };
+            agent.switch_model(&local, None).unwrap();
+            assert!(agent.lean_local());
+            assert!(agent.local_profile_active());
+            assert!(agent.local_tier().is_some());
+            assert!(!agent.offered().iter().any(|name| name == "ask"));
+        },
+    );
 }

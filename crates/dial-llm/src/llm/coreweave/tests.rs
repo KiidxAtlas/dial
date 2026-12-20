@@ -61,6 +61,6 @@ fn endpoint_match_ignores_trailing_slashes_only() {
 }
 
 #[test]
-fn header_name_matches_omp() {
+fn project_header_is_openai_project() {
     assert_eq!(PROJECT_HEADER, "OpenAI-Project");
 }

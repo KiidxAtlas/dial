@@ -64,6 +64,21 @@ pub(in crate::app) fn stop_key(keys: &crate::ui::keys::Keymap, key: &KeyEvent) -
             || keys.matches(Action::Interrupt, key))
 }
 
+/// The key that stops the running turn while no prompt is open: [`stop_key`], or an Esc bound to
+/// the interrupt (the default) once `nothing_to_close` says menus, search, choosers and panels have
+/// no Esc left to consume. Like the composer, a rebound interrupt without Esc never stops on Esc.
+pub(in crate::app) fn turn_stop_key(
+    keys: &crate::ui::keys::Keymap,
+    key: &KeyEvent,
+    nothing_to_close: bool,
+) -> bool {
+    stop_key(keys, key)
+        || (nothing_to_close
+            && key.kind != KeyEventKind::Release
+            && key.code == KeyCode::Esc
+            && keys.matches(Action::Interrupt, key))
+}
+
 /// Where keystrokes go while a question is open.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Focus {

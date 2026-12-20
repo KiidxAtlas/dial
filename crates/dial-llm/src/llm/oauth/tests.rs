@@ -285,7 +285,7 @@ fn a_gateway_grant_supplies_its_own_route() {
     }
     assert_eq!(
         grant_route(&user, "cloudflare-ai-gateway").as_deref(),
-        Some("https://gateway.ai.cloudflare.com/v1/acc/gw/anthropic")
+        Some("https://gateway.ai.cloudflare.com/v1/acc/gw/anthropic/v1")
     );
     assert!(grant_route(&user, "kimi-code").is_none());
 }

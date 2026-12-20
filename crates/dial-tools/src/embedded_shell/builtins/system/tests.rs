@@ -18,6 +18,7 @@ fn run(f: RunFn, cwd: &Path, env: &[(String, String)], args: &[&str]) -> (i32, S
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
+            in_process: false,
         },
         &args,
     );
@@ -60,6 +61,7 @@ async fn sleep_in_tempdir(args: &[&str]) -> i32 {
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
+            in_process: false,
         },
         &args,
     )

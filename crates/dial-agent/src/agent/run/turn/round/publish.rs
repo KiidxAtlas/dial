@@ -88,11 +88,16 @@ impl Agent<'_> {
             },
             None => (None, None),
         };
+        let failed_or_incomplete = output.is_error
+            || (call.name == "bash"
+                && output
+                    .process_outcome()
+                    .is_some_and(|p| p.exit_code != Some(0) || !p.output_complete));
         let limit = crate::agent::workflow::efficiency::local_preview_limit(
             &self.config.efficiency,
             self.context_window(),
             &call.name,
-            output.is_error,
+            failed_or_incomplete,
             artifact.is_some(),
             self.local_profile_active() && !self.hermetic,
         );
@@ -177,7 +182,8 @@ impl Agent<'_> {
             body.push_str(&note);
         }
         budget.spend(body.len());
-        self.efficiency_metrics.result(&output.text, &body);
+        self.efficiency_metrics
+            .result(call, artifact.as_deref(), &output.text, &body);
         let mut message = llm::tool_message(&call.id, &body);
         crate::tools::surface::outcome::annotate(&mut message, &output);
         crate::agent::compact::snapcompact::views::mark(&mut message, call, &output);
@@ -190,6 +196,27 @@ impl Agent<'_> {
             message["dial_evidence"]["outcome"] = receipt;
         }
         // Carry compact, typed receipts, never the file contents or arbitrary tool text.
+        if matches!(call.name.as_str(), "write" | "edit")
+            && message["dial_result_origin"].is_null()
+            && let Some(entries) = output
+                .data
+                .as_ref()
+                .and_then(|data| data["line_counts"].as_array())
+        {
+            let counts: Vec<_> = entries
+                .iter()
+                .take(2_000)
+                .filter_map(|entry| {
+                    let path = entry["path"].as_str()?;
+                    let added = entry["added"].as_u64()?;
+                    let removed = entry["removed"].as_u64()?;
+                    Some(json!({"path":path,"added":added,"removed":removed}))
+                })
+                .collect();
+            if !counts.is_empty() {
+                message["dial_line_counts"] = json!(counts);
+            }
+        }
         if call.name == "write"
             && !output.is_error
             && message["dial_result_origin"].is_null()
@@ -256,6 +283,20 @@ impl Agent<'_> {
             || output.text.contains("bytes clipped");
         if clipped {
             let mut state = self.session.control_state();
+            if self.config.efficiency.enabled
+                && status == tools::ToolStatus::Ok
+                && !output.is_error
+                && !is_duplicate
+                && compact.is_none()
+                && matches!(call.name.as_str(), "bash" | "find" | "grep" | "read")
+                && let Some(uri) = artifact.as_deref()
+                && let Some(request) = state["current_instruction"].as_str()
+                && let Some(group) =
+                    crate::agent::workflow::evidence::shadow_preview(request, &output.text, limit)
+                && !body.contains(group)
+            {
+                self.efficiency_metrics.shadow_candidate(uri);
+            }
             let mut uris = state["truncated_artifacts"]
                 .as_array()
                 .cloned()
@@ -372,6 +413,11 @@ impl Agent<'_> {
             if !attached.is_empty() {
                 message["dial_images"] = json!(attached);
             }
+        }
+        if !self.hermetic && !output.is_error && status == tools::ToolStatus::Ok {
+            self.step_checks
+                .visual
+                .type_result(call, &output.text, &message["dial_images"]);
         }
         if !self.hermetic && message.get("dial_images").is_some() && backend.accepts_image_input() {
             self.step_checks.visual.capture_output(
