@@ -1090,7 +1090,7 @@ fn preview_discovery_replay() {
         let mut bytes = 0;
         let mut saved = 0;
         let mut downsized = 0;
-        for batch in rows.chunks_exact(400) {
+        for batch in rows.as_chunks::<400>().0 {
             let text = batch.join("\n");
             let shown = crate::agent::safety::guard::clip_evidence(&text, limit);
             for target in batch.iter().step_by(19) {
@@ -1125,4 +1125,51 @@ fn preview_discovery_replay() {
         );
         assert!(recovered > lost && recovered + baseline <= trials);
     }
+}
+
+#[test]
+fn read_reuse_and_delta_pointers_protect_their_referenced_anchors() {
+    let filler = "z".repeat(6_000);
+    let mut messages = vec![
+        json!({"role":"assistant","tool_calls":[{"id":"call_1","function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"call_1","content":"line\n".repeat(1_200),"dial_evidence":{"artifact":"artifact://1","is_error":false,"observation":"read:a.rs"}}),
+        json!({"role":"assistant","tool_calls":[{"id":"call_2","function":{"name":"read","arguments":"{\"path\":\"b.rs\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"call_2","content":"line\n".repeat(1_200),"dial_evidence":{"artifact":"artifact://2","is_error":false,"observation":"read:b.rs"}}),
+        json!({"role":"assistant","tool_calls":[{"id":"call_3","function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"call_3","content":"[Unchanged read] Source SHA-256 revalidated; requested rows are already in visible tool call(s) call_1. No native read executed; reuse that evidence.","dial_evidence":{"artifact":"artifact://3","is_error":false,"observation":"read:a.rs"}}),
+        json!({"role":"assistant","tool_calls":[{"id":"call_4","function":{"name":"read","arguments":"{\"path\":\"b.rs\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"call_4","content":"[Read delta] b.rs changed since revision abcdef012345…; current lines 1-10 (call call_2) are unchanged and still visible there, so only the changed lines are sent. Current tag: [b.rs#1]. Pass `fresh: true` for every row.","dial_evidence":{"artifact":"artifact://4","is_error":false}}),
+    ];
+    for i in 5..16 {
+        let id = format!("call_{i}");
+        let args = json!({"path": format!("other_{i}.rs")}).to_string();
+        messages.push(json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":"read","arguments":args}}]}));
+        messages.push(json!({"role":"tool","tool_call_id":id,"content":filler.clone(),"dial_evidence":{"artifact":format!("artifact://{i}"),"is_error":false}}));
+    }
+    let policy = Policy {
+        warm_tokens: 0,
+        pressure: true,
+        protect_tokens: 1_000,
+        supersede_reads: true,
+        drop_useless: true,
+    };
+    let mut memo = Supersession::default();
+    project(&mut messages, &mut memo, &policy);
+    assert!(
+        !messages[1]["content"].as_str().unwrap().starts_with('['),
+        "call_1 referenced by [Unchanged read] must stay visible: {}",
+        messages[1]["content"]
+    );
+    assert!(
+        !messages[3]["content"].as_str().unwrap().starts_with('['),
+        "call_2 referenced by [Read delta] must stay visible: {}",
+        messages[3]["content"]
+    );
+    assert!(
+        messages[9]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Older "),
+        "unrelated old observations still prune under pressure"
+    );
 }

@@ -71,7 +71,8 @@ impl<'a> Agent<'a> {
         let critical =
             super::critical::message(&self.session.control_state(), &self.todo.snapshot())?;
         let visible_history = self.session.model_history();
-        let mut native_request = self.projected_request(&visible_history, template)?;
+        let mut native_request =
+            self.projected_request_preserving_prefix(&visible_history, template)?;
         native_request
             .messages
             .retain(|m| m["dial_session_review"] != true);

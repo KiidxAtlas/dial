@@ -6,6 +6,7 @@ use crate::agent::*;
 struct ProjectionScope<'a> {
     rule_state: Option<&'a mut crate::agent::safety::rules::State>,
     include_request_fallback: bool,
+    replay_only: bool,
 }
 
 impl<'a> Agent<'a> {
@@ -41,6 +42,7 @@ impl<'a> Agent<'a> {
             ProjectionScope {
                 rule_state,
                 include_request_fallback: true,
+                replay_only: false,
             },
         )
     }
@@ -97,15 +99,19 @@ impl<'a> Agent<'a> {
             agent: None,
         };
         let projection_mode = HistoryProjectionMode::for_identity(compaction_identity);
-        let pressure = self.context_meter.predict(raw_estimate).max(raw_estimate) > pressure_at;
+        let pressure = !scope.replay_only
+            && self.context_meter.predict(raw_estimate).max(raw_estimate) > pressure_at;
         // Rewriting older messages mid-turn busts prefix KV caches on both local servers
         // (llama.cpp / MLX) and prompt-caching cloud providers (Anthropic, OpenAI, Gemini, etc.).
         // Keep sent history append-only until actual context pressure requires pruning.
-        let prefix_preserve =
-            !pressure && (local_route || cached_cloud_route(self.config, &identity.provider));
+        let prefix_preserve = scope.replay_only
+            || (!pressure && (local_route || cached_cloud_route(self.config, &identity.provider)));
         let policy = sent_history_policy(
             crate::agent::workflow::evidence::Policy {
-                warm_tokens: if economy || self.config.compaction.preserve_prefix || prefix_preserve
+                warm_tokens: if scope.replay_only
+                    || economy
+                    || self.config.compaction.preserve_prefix
+                    || prefix_preserve
                 {
                     0
                 } else {
@@ -154,20 +160,23 @@ impl<'a> Agent<'a> {
             messages,
             superseded,
             &policy,
-            economy && projection_mode.allows_history_rewrite(),
+            economy && !scope.replay_only && projection_mode.allows_history_rewrite(),
         );
-        let draft_projection = if !self.hermetic
-            && projection_mode.allows_history_rewrite()
-            && let Some(artifacts) = self.workspace.artifacts()
-        {
-            crate::agent::workflow::evidence::project_arguments(
-                messages,
-                superseded,
-                artifacts,
-                self.config.compaction.argument_projection_tokens,
-                raw_estimate,
-                economy,
-            )
+        let draft_projection = if !self.hermetic && projection_mode.allows_history_rewrite() {
+            if prefix_preserve {
+                crate::agent::workflow::evidence::replay_projected_arguments(messages, superseded)
+            } else if let Some(artifacts) = self.workspace.artifacts() {
+                crate::agent::workflow::evidence::project_arguments(
+                    messages,
+                    superseded,
+                    artifacts,
+                    self.config.compaction.argument_projection_tokens,
+                    raw_estimate,
+                    economy,
+                )
+            } else {
+                DraftProjection::default()
+            }
         } else {
             DraftProjection::default()
         };
@@ -232,7 +241,17 @@ impl<'a> Agent<'a> {
         history: &[Value],
         template: Option<&Chat>,
     ) -> Result<Chat> {
-        self.projected_request_scoped(Some(history), template)
+        self.projected_request_scoped(Some(history), template, false)
+    }
+
+    /// Build a projected request that replays only already-frozen placeholders without adding
+    /// new prunings or argument elisions, so live-prefix compaction reads the cached prefix.
+    pub(in crate::agent) fn projected_request_preserving_prefix(
+        &self,
+        history: &[Value],
+        template: Option<&Chat>,
+    ) -> Result<Chat> {
+        self.projected_request_scoped(Some(history), template, true)
     }
 
     /// Estimate request overhead without treating missing history as a lost user request.
@@ -240,13 +259,14 @@ impl<'a> Agent<'a> {
         &self,
         template: Option<&Chat>,
     ) -> Result<Chat> {
-        self.projected_request_scoped(None, template)
+        self.projected_request_scoped(None, template, false)
     }
 
     fn projected_request_scoped(
         &self,
         history: Option<&[Value]>,
         template: Option<&Chat>,
+        replay_only: bool,
     ) -> Result<Chat> {
         let tools = match template {
             Some(request) => request.tools.clone(),
@@ -277,6 +297,7 @@ impl<'a> Agent<'a> {
             ProjectionScope {
                 rule_state: None,
                 include_request_fallback: history.is_some(),
+                replay_only,
             },
         )?;
         if let Some(template) = template {

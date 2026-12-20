@@ -713,7 +713,7 @@ fn efficiency_folds_only_superseded_plain_write_bodies() {
         let routing = if mode == "preserved" {
             "provider='anthropic'\nmodel='claude-opus-5-5'\n"
         } else {
-            ""
+            "provider='anthropic'\nmodel='claude-opus-5'\nmodel_profile='nocache'\n[model_profiles.nocache]\nprovider='anthropic'\nmodel='claude-opus-5'\nprompt_cache=false\n"
         };
         with_agent(
             &format!("{routing}[efficiency]\nenabled={}", mode != "off"),
@@ -1150,4 +1150,91 @@ fn repeated_local_tools_keep_the_new_witness_and_search_coverage() {
             assert_eq!(send(&history[2..])[1]["content"], original);
         }
     });
+}
+
+#[test]
+fn cached_cloud_route_preserves_write_arguments_before_pressure_and_replays_frozen_ones() {
+    with_agent(
+        "provider='anthropic'\nmodel='claude-opus-5'\n[efficiency]\nenabled=true\n",
+        |agent| {
+            let args = json!({"path":"pattern.txt", "content":"β".repeat(600)});
+            let history = vec![
+                json!({"role":"assistant","tool_calls":[{"id":"old","function":{"name":"write","arguments":args.to_string()}}]}),
+                json!({"role":"tool","tool_call_id":"old","content":"old receipt","is_error":false}),
+                json!({"role":"assistant","tool_calls":[{"id":"new","function":{"name":"write","arguments":{"path":"pattern.txt","content":"short"}}}]}),
+                json!({"role":"tool","tool_call_id":"new","content":"new receipt","is_error":false}),
+            ];
+            let mut memo = Supersession::default();
+            let mut packet = PacketCache::default();
+            let mut first = history.clone();
+            agent
+                .project_history(&mut first, &[], 0, &mut packet, &mut memo, None)
+                .unwrap();
+            assert_eq!(
+                first[0]["tool_calls"][0]["function"]["arguments"],
+                history[0]["tool_calls"][0]["function"]["arguments"],
+                "cached cloud routes must not rewrite earlier write arguments before pressure"
+            );
+
+            // Once an argument projection is frozen (e.g. under pressure), replay keeps it stable.
+            let artifacts = agent.workspace.artifacts().unwrap();
+            let mut seed = history.clone();
+            crate::agent::workflow::evidence::project_arguments(
+                &mut seed, &mut memo, artifacts, 0, 0, true,
+            );
+            let mut replayed = history.clone();
+            agent
+                .project_history(&mut replayed, &[], 0, &mut packet, &mut memo, None)
+                .unwrap();
+            assert_eq!(
+                replayed[0]["tool_calls"][0]["function"]["arguments"],
+                seed[0]["tool_calls"][0]["function"]["arguments"],
+                "already-frozen argument projection must remain byte-stable while prefix is preserved"
+            );
+        },
+    );
+}
+
+#[test]
+fn projected_request_preserving_prefix_does_not_add_new_prunings_under_pressure() {
+    with_agent(
+        "provider='openai'\nmodel='gpt-5'\n[compaction]\nsupersede_reads=true\ndrop_useless=true\n[efficiency]\nenabled=true\n",
+        |agent| {
+            agent.context_cap = Some(8_192);
+            let mut history = Vec::new();
+            for i in 0..8 {
+                let id = format!("c{i}");
+                history.push(json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}]}));
+                history.push(json!({"role":"tool","tool_call_id":id,"content":"x".repeat(6_000),"dial_evidence":{"artifact":format!("artifact://{id}"),"is_error":false,"observation":"read:a.rs"}}));
+            }
+            let preserved = agent
+                .projected_request_preserving_prefix(&history, None)
+                .unwrap();
+            let first_preserved = preserved
+                .messages
+                .iter()
+                .find(|m| m["tool_call_id"] == "c0")
+                .unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                !first_preserved.starts_with("[Superseded")
+                    && !first_preserved.starts_with("[Older "),
+                "prefix-preserving projection must not add new rewrites under pressure: {first_preserved}"
+            );
+
+            let normal = agent.projected_request(&history, None).unwrap();
+            let first_normal = normal
+                .messages
+                .iter()
+                .find(|m| m["tool_call_id"] == "c0")
+                .unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                first_normal.starts_with("[Superseded") || first_normal.starts_with("[Older "),
+                "normal projection under pressure still rewrites stale observations: {first_normal}"
+            );
+        },
+    );
 }

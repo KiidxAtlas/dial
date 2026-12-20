@@ -169,5 +169,33 @@ pub(in crate::agent) fn project_arguments(
     projection
 }
 
+/// Reapply only already-frozen argument projections without creating new ones or advancing
+/// the boundary. Used while preserving a cached prompt prefix or snapshotting it for compaction.
+pub(in crate::agent) fn replay_projected_arguments(
+    messages: &mut [Value],
+    memo: &Supersession,
+) -> DraftProjection {
+    let mut projection = DraftProjection::default();
+    if memo.arguments.is_empty() {
+        return projection;
+    }
+    for message in messages.iter_mut() {
+        if message["role"] != "assistant" || message.get("dial_provider_content").is_some() {
+            continue;
+        }
+        let Some(calls) = message["tool_calls"].as_array_mut() else {
+            continue;
+        };
+        for call in calls {
+            let Some(saved) = call["id"].as_str().and_then(|id| memo.arguments.get(id)) else {
+                continue;
+            };
+            projection.record(saved.draft_saved_bytes);
+            call["function"]["arguments"] = saved.value.clone();
+        }
+    }
+    projection
+}
+
 #[cfg(test)]
 mod tests;

@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 mod arguments;
 mod duplicates;
-pub(in crate::agent) use arguments::{DraftProjection, project_arguments};
+pub(in crate::agent) use arguments::{
+    DraftProjection, project_arguments, replay_projected_arguments,
+};
 /// Provider-neutral wire estimate, never billed usage. Include structured text, tool calls,
 /// native replay and images just as request sizing does; metadata is not model context.
 pub(in crate::agent) fn estimate(message: &Value) -> usize {
@@ -162,13 +164,14 @@ pub(in crate::agent) fn project_request(
     condense_resolved_failures(messages, memo, policy, &suffix, &calls);
     // Keep a visible explanation for every pointer. Pruning its anchor in this same
     // pass would orphan the delta now and expand the cached prefix on the next request.
-    let anchors: HashSet<_> = messages
+    let mut anchors: HashSet<_> = messages
         .iter()
         .filter_map(|message| {
             let id = message["tool_call_id"].as_str()?;
             Some(memo.duplicates.get(id)?.anchor.clone())
         })
         .collect();
+    anchors.extend(read_reuse_anchors(messages, memo));
     let mut latest: HashSet<String> = HashSet::new();
     let mut stale = vec![false; messages.len()];
     for i in (0..messages.len()).rev() {
@@ -410,6 +413,62 @@ fn observation_key(message: &Value, calls: &HashMap<String, Value>) -> Option<St
     }
     let call = calls.get(message["tool_call_id"].as_str()?)?;
     Some(json!(["exact", call, message["content"].as_str()?]).to_string())
+}
+
+/// Collect `tool_call_id`s cited by still-visible `ReadReuse` pointers or `[Read delta]` notes,
+/// so neither `supersede_reads` nor `prune` leaves a dangling reference behind.
+fn read_reuse_anchors(messages: &[Value], memo: &Supersession) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for message in messages {
+        if message["role"] != "tool" {
+            continue;
+        }
+        let id = result_id(message);
+        if !id.is_empty()
+            && (memo.duplicates.contains_key(&id)
+                || memo.replaced.contains(&id)
+                || memo.pruned.contains(&id)
+                || memo.resolved.contains_key(&id))
+        {
+            continue;
+        }
+        let Some(text) = message["content"].as_str() else {
+            continue;
+        };
+        if let Some(rest) = text.strip_prefix("[Unchanged read] ") {
+            if let Some(after) =
+                rest.strip_prefix("Fresh read succeeded; same rows in still-visible tool call ")
+                && let Some((call_id, _)) = after.split_once(". ")
+                && !call_id.is_empty()
+            {
+                out.insert(call_id.to_owned());
+            } else if let Some(after) = rest.strip_prefix(
+                "Source SHA-256 revalidated; requested rows are already in visible tool call(s) ",
+            ) && let Some((ids, _)) = after.split_once(". ")
+            {
+                for call_id in ids.split(", ").filter(|s| !s.is_empty()) {
+                    out.insert(call_id.to_owned());
+                }
+            }
+        }
+        for line in text.lines() {
+            let Some(mut rest) = line.strip_prefix("[Read delta] ") else {
+                continue;
+            };
+            while let Some(pos) = rest.find("(call ") {
+                let after = &rest[pos + "(call ".len()..];
+                let Some(end) = after.find(')') else {
+                    break;
+                };
+                let call_id = &after[..end];
+                if !call_id.is_empty() {
+                    out.insert(call_id.to_owned());
+                }
+                rest = &after[end + 1..];
+            }
+        }
+    }
+    out
 }
 
 /// Only exact read-only retries establish resolution here. A later arbitrary pass, shell output,
