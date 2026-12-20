@@ -805,11 +805,8 @@ fn batch_acceptance_runs_once_with_collected_targets_and_never_after_a_failed_la
     match batch.mutation_finished(&last, true) {
         VerifyStep::Run(requested) => {
             assert_eq!(requested.targets, ["test_a.py"]);
-            assert_eq!(
-                requested.acceptance,
-                std::slice::from_ref(&check),
-                "named once"
-            );
+            let checks: Vec<_> = requested.acceptance.iter().map(|(c, _)| c).collect();
+            assert_eq!(checks, vec![&check], "named once");
         }
         _ => panic!("the last mutation runs every collected check"),
     }

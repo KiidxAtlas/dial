@@ -9,6 +9,15 @@ impl Agent<'_> {
         args: &Value,
         ui: &mut dyn Ui,
     ) -> ToolOutput {
+        self.register_acceptance_for_path(args, None, ui)
+    }
+
+    pub(in crate::agent) fn register_acceptance_for_path(
+        &mut self,
+        args: &Value,
+        attached_path: Option<&str>,
+        ui: &mut dyn Ui,
+    ) -> ToolOutput {
         if ["targets", "repro", "command", "expect"]
             .iter()
             .any(|key| args.get(key).is_some_and(|v| !v.is_null()))
@@ -37,17 +46,27 @@ impl Agent<'_> {
                 "command already belongs to a configured check or reproduction; run it with targets",
             );
         }
-        if let Some(prior) = self
+        let mut reused_from = None;
+        let check = if let Some(prior) = self
             .step_checks
             .registered_acceptance
             .iter()
             .find(|prior| prior.command == check.command && prior.name != check.name)
+            .cloned()
         {
-            return ToolOutput::err(format!(
-                "command already registered; rerun it with verify {}",
-                json!({"targets":[prior.name]})
-            ));
-        }
+            // Reuse and rerun the existing canonical check rather than returning an unrun error
+            // that leaves a prior failure stale after an edit.
+            reused_from = Some(check.name);
+            prior
+        } else {
+            check
+        };
+        let resolved_path = attached_path.and_then(|path| {
+            self.workspace
+                .resolve_read(path)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        });
         if let Some(index) = self
             .step_checks
             .registered_acceptance
@@ -59,6 +78,9 @@ impl Agent<'_> {
                 self.step_checks
                     .failed_checks
                     .retain(|failed| failed.command != old.command);
+                self.step_checks
+                    .registered_acceptance_paths
+                    .remove(&old.command);
                 self.step_checks.failed = !self.step_checks.failed_checks.is_empty();
             }
             self.step_checks.registered_acceptance[index] = check.clone();
@@ -68,9 +90,60 @@ impl Agent<'_> {
             }
             self.step_checks.registered_acceptance.push(check.clone());
         }
+        if let Some(path) = &resolved_path {
+            if reused_from.is_some() {
+                self.step_checks
+                    .registered_acceptance_paths
+                    .entry(check.command.clone())
+                    .or_insert_with(|| path.clone());
+            } else {
+                self.step_checks
+                    .registered_acceptance_paths
+                    .insert(check.command.clone(), path.clone());
+            }
+        }
         // An explicit registration always returns the complete diagnostic.
         self.step_checks.registered_failures.clear();
-        let output = self.run_registered_checks(std::slice::from_ref(&check), ui, true);
+        let mut output = self.run_registered_checks(std::slice::from_ref(&check), ui, true);
+        if let Some(requested_name) = reused_from {
+            output.text = format!(
+                "Reused already-registered check `{}` for this command (requested `{requested_name}`).\n{}",
+                check.name, output.text
+            );
+        }
+        // When a replacement helper attached to the same file passes, retire earlier failed
+        // model-registered helpers attached to that exact file so stale names cannot keep the
+        // turn stuck as incomplete. Configured checks and repros are never retired here.
+        if !output.is_error
+            && let Some(path) = &resolved_path
+        {
+            let superseded: Vec<String> = self
+                .step_checks
+                .registered_acceptance
+                .iter()
+                .filter(|prior| {
+                    prior.command != check.command
+                        && self
+                            .step_checks
+                            .registered_acceptance_paths
+                            .get(&prior.command)
+                            == Some(path)
+                })
+                .map(|prior| prior.command.clone())
+                .collect();
+            if !superseded.is_empty() {
+                self.step_checks
+                    .registered_acceptance
+                    .retain(|prior| !superseded.contains(&prior.command));
+                self.step_checks
+                    .failed_checks
+                    .retain(|failed| !superseded.contains(&failed.command));
+                for command in &superseded {
+                    self.step_checks.registered_acceptance_paths.remove(command);
+                }
+                self.step_checks.failed = !self.step_checks.failed_checks.is_empty();
+            }
+        }
         self.step_checks.registered_checked = Some(self.step_checks.revision());
         output
     }

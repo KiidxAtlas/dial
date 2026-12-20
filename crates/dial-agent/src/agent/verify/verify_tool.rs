@@ -208,8 +208,8 @@ pub(in crate::agent) fn acceptance_error(args: &Value) -> Option<String> {
 pub(in crate::agent) struct Requested {
     /// `verify` entries: test targets and check names.
     targets: Vec<String>,
-    /// `acceptance` checks: model-authored `{name, command}` shell text, still unauthorized.
-    acceptance: Vec<Value>,
+    /// `acceptance` checks: model-authored `{name, command}` shell text with optional target path.
+    acceptance: Vec<(Value, Option<String>)>,
 }
 
 impl Requested {
@@ -300,15 +300,26 @@ impl VerifyBatch {
                     pending.targets.push(entry);
                 }
             }
-            if let Some(check) = acceptance
-                && !pending.acceptance.contains(check)
-            {
-                // Compare adjacent requests as registration sees them. Never fold shell syntax
-                // or suppress an invalid request, or reuse across a different shell helper.
-                let parsed = |value: &Value| requested_acceptance(value)?.ok();
-                let previous = pending.acceptance.last().and_then(parsed);
-                if previous.is_none() || previous != parsed(check) {
-                    pending.acceptance.push(check.clone());
+            if let Some(check) = acceptance {
+                let target_path = call.arguments["path"].as_str().map(str::to_owned);
+                let duplicate = pending.acceptance.iter().any(|(existing, existing_path)| {
+                    existing == check && existing_path == &target_path
+                });
+                if !duplicate {
+                    // Compare adjacent requests as registration sees them. Never fold shell syntax
+                    // or suppress an invalid request, or reuse across a different shell helper.
+                    let parsed = |value: &Value| requested_acceptance(value)?.ok();
+                    let previous = pending
+                        .acceptance
+                        .last()
+                        .and_then(|(value, _)| parsed(value));
+                    let previous_path = pending.acceptance.last().map(|(_, path)| path);
+                    if previous.is_none()
+                        || previous != parsed(check)
+                        || previous_path != Some(&target_path)
+                    {
+                        pending.acceptance.push((check.clone(), target_path));
+                    }
                 }
             }
         }
@@ -465,7 +476,13 @@ impl Agent<'_> {
         let mut outputs: Vec<ToolOutput> = requested
             .acceptance
             .iter()
-            .map(|check| self.verify_tool(&json!({ "acceptance": check }), ui))
+            .map(|(check, path)| {
+                self.register_acceptance_for_path(
+                    &json!({ "acceptance": check }),
+                    path.as_deref(),
+                    ui,
+                )
+            })
             .collect();
         if !requested.targets.is_empty() {
             // Each edit already passed verify_targets' per-call limit. Resolve their union

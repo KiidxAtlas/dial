@@ -171,7 +171,10 @@ impl Agent<'_> {
                         .insert(key, self.step_checks.mutations);
                 }
                 if repeated {
-                    output.text.push_str("\n[Check cost] Same slow check with no recorded edit; reuse its output unless inputs or verification needs changed.");
+                    turn.notices.push_advisory(
+                        crate::agent::run::guidance::Priority::Pacing,
+                        "[Check cost] Same slow check with no recorded edit; reuse its output unless inputs or verification needs changed.",
+                    );
                 }
             }
         }
@@ -182,7 +185,8 @@ impl Agent<'_> {
                     crate::tools::outline_available(std::path::Path::new(path))
                 })
         {
-            output.text.push_str(&format!("\n{hint}"));
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Pacing, hint);
         }
         // Runtime check receipts record calls that actually executed. They are local algorithm
         // checks, not blanket verification of all workspace edits at the cell's final revision.
@@ -301,6 +305,8 @@ impl Agent<'_> {
             let masked_pass =
                 passed && command.is_some_and(crate::agent::verify::checks::exit_status_masked);
             if masked_pass {
+                self.step_checks.shell_check_rejected =
+                    Some((self.step_checks.revision(), "masked_pass"));
                 output
                     .text
                     .push_str(&crate::agent::verify::checks::masked_check_note(
@@ -315,12 +321,17 @@ impl Agent<'_> {
                         .unwrap_or_default(),
                 )
             {
+                self.step_checks.shell_check_rejected =
+                    Some((self.step_checks.revision(), "uncounted_pass"));
                 output.text.push_str(&note);
             } else if passed && self.input_only_check(call) {
+                self.step_checks.shell_check_rejected =
+                    Some((self.step_checks.revision(), "input_only_check"));
                 output.text.push_str(
                     "\n[Dial check] Only the input was checked. Compare it with the saved result.",
                 );
             } else if passed {
+                self.step_checks.shell_check_rejected = None;
                 turn.reliability.passing_checks += 1;
                 shell_check_passed = true;
                 shell_check_run = Some(true);
@@ -370,7 +381,8 @@ impl Agent<'_> {
                 crate::agent::workflow::investigation::text_picture_hint(&output.text)
         {
             self.step_checks.text_picture_noted = true;
-            output.text.push_str(&format!("\n{hint}"));
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Pacing, hint);
         }
         if call.name == "bash"
             && output
@@ -668,9 +680,12 @@ impl Agent<'_> {
             let control = self.session.control_state();
             let instruction = control["current_instruction"].as_str().unwrap_or_default();
             if let Some(word) = crate::agent::verify::checks::requested_speed(instruction) {
-                output.text.push_str(&format!(
-                    "\n[Dial] For requested speed (\"{word}\"), save one baseline output and timing; compare against those files and time the final real-input run with check:true."
-                ));
+                turn.notices.push_advisory(
+                    crate::agent::run::guidance::Priority::Pacing,
+                    format!(
+                        "[Dial] For requested speed (\"{word}\"), save one baseline output and timing; compare against those files and time the final real-input run with check:true."
+                    ),
+                );
             }
         }
         if let Some(passed) = shell_check_run {
@@ -973,31 +988,25 @@ impl Agent<'_> {
             )
         {
             turn.solo_todo_noted = true;
-            output.text.push_str("\n\n");
-            output.text.push_str(note);
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Todo, note);
         }
         if let Some(note) = crate::agent::workflow::todo_recovery::refused_edit_done_note(
             call,
             !output.is_error,
             turn.last_edit_refused,
         ) {
-            output.text.push_str("\n\n");
-            output.text.push_str(note);
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Review, note);
         }
         if let Some(advice) = repeat_advice {
             ui.diagnostic(&format!("Recovery checkpoint: `{}` failed; correct its arguments or choose a different concrete action.", call.name));
-            // Deliver loop-breaking advisories as a separate transient harness turn in addition
-            // to the tool output, since models respond far more reliably to a standalone turn.
-            turn.notices.push_advisory(
-                crate::agent::run::guidance::Priority::Repetition,
-                advice.clone(),
-            );
-            output.text.push_str("\n\n");
-            output.text.push_str(&advice);
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Repetition, advice);
         }
         if let Some(advice) = turn.pace.call(call, &output) {
-            output.text.push_str("\n\n");
-            output.text.push_str(&advice);
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Pacing, advice);
         }
         let changed: Vec<String> = output
             .execution
@@ -1067,9 +1076,7 @@ impl Agent<'_> {
                 "Repeated edits to one file without a passing check; asking the model to reconsider",
             ));
             turn.notices
-                .push_advisory(crate::agent::run::guidance::Priority::Loop, advice.clone());
-            output.text.push_str("\n\n");
-            output.text.push_str(&advice);
+                .push_advisory(crate::agent::run::guidance::Priority::Loop, advice);
         }
         if status != tools::ToolStatus::Skipped {
             match turn.stall.call(call, output.is_error) {
@@ -1083,12 +1090,8 @@ impl Agent<'_> {
                             advice.as_str(),
                         ));
                     }
-                    turn.notices.push_advisory(
-                        crate::agent::run::guidance::Priority::Failure,
-                        advice.clone(),
-                    );
-                    output.text.push_str("\n\n");
-                    output.text.push_str(&advice);
+                    turn.notices
+                        .push_advisory(crate::agent::run::guidance::Priority::Failure, advice);
                 }
                 crate::agent::safety::guard::Stall::None => {}
             }

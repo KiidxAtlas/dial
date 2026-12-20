@@ -125,18 +125,21 @@ pub(in crate::agent) enum Decision {
     Incomplete(String),
 }
 
-/// Keep the requested-run gap distinct: before any tool attempt it is actionable work,
-/// not a failed run. Other prerequisites retain their normal precedence and retry policy.
+/// Keep the requested-run gap and stale model-registered helper failures distinct: neither is a
+/// fresh failure of a task-supplied check, so each gets one recovery nudge before stopping.
 #[derive(Debug)]
 pub(in crate::agent) enum ValidationBlocker {
     Prerequisite(String),
     UnstartedRun(String),
+    StaleHelperChecks(String),
 }
 
 impl ValidationBlocker {
     pub(in crate::agent) fn into_reason(self) -> String {
         match self {
-            Self::Prerequisite(reason) | Self::UnstartedRun(reason) => reason,
+            Self::Prerequisite(reason)
+            | Self::UnstartedRun(reason)
+            | Self::StaleHelperChecks(reason) => reason,
         }
     }
 }
@@ -236,9 +239,13 @@ impl crate::agent::Agent<'_> {
             None
         };
         let unstarted_run = matches!(validation, Some(ValidationBlocker::UnstartedRun(_)));
+        let recoverable_blocker = matches!(
+            validation,
+            Some(ValidationBlocker::UnstartedRun(_) | ValidationBlocker::StaleHelperChecks(_))
+        );
         let mut blocker = validation.map(ValidationBlocker::into_reason);
         let hard_blocker =
-            blocker.is_some() && !has_open_steps && !has_open_deliverables && !unstarted_run;
+            blocker.is_some() && !has_open_steps && !has_open_deliverables && !recoverable_blocker;
         if premature_blocked {
             blocker = Some("A prerequisite is blocked, but required plan work is still open. Continue the independent work; record the concrete prerequisite for any step that also cannot proceed.".into());
         }

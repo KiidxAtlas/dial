@@ -199,6 +199,74 @@ fn acceptance_failure_after_a_pass_is_reported_in_full_again() {
 }
 
 #[test]
+fn passing_attached_acceptance_for_same_path_supersedes_prior_failed_helper() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = agent(&config, root.path());
+    std::fs::write(root.path().join("a.txt"), "bad").unwrap();
+    std::fs::write(root.path().join("b.txt"), "bad").unwrap();
+
+    let fail_a = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"a_v1","command":"test \"$(cat a.txt)\" = ok"}}),
+        Some("a.txt"),
+        &mut NullUi,
+    );
+    assert!(fail_a.is_error);
+    let fail_b = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"b_v1","command":"test \"$(cat b.txt)\" = ok"}}),
+        Some("b.txt"),
+        &mut NullUi,
+    );
+    assert!(fail_b.is_error);
+    assert!(agent.step_checks.failed);
+
+    // A failing replacement on a.txt must not clear a_v1.
+    let still_bad = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"a_v2","command":"false"}}),
+        Some("a.txt"),
+        &mut NullUi,
+    );
+    assert!(still_bad.is_error);
+    assert!(
+        agent
+            .step_checks
+            .failed_checks
+            .iter()
+            .any(|check| check.name == "acceptance: a_v1")
+    );
+
+    // A passing replacement on a.txt retires prior helpers attached to a.txt, leaving b.txt intact.
+    std::fs::write(root.path().join("a.txt"), "ok").unwrap();
+    let pass_a = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"a_v3","command":"grep -qx ok a.txt"}}),
+        Some("a.txt"),
+        &mut NullUi,
+    );
+    assert!(!pass_a.is_error, "{}", pass_a.text);
+    assert_eq!(
+        agent
+            .step_checks
+            .failed_checks
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["acceptance: b_v1"]
+    );
+    assert!(agent.step_checks.failed);
+
+    // Passing b.txt clears the final failure.
+    std::fs::write(root.path().join("b.txt"), "ok").unwrap();
+    let pass_b = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"b_v2","command":"grep -qx ok b.txt"}}),
+        Some("b.txt"),
+        &mut NullUi,
+    );
+    assert!(!pass_b.is_error, "{}", pass_b.text);
+    assert!(agent.step_checks.failed_checks.is_empty());
+    assert!(!agent.step_checks.failed);
+}
+
+#[test]
 fn registered_acceptance_distinguishes_zero_exit_without_credit() {
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
@@ -237,4 +305,42 @@ fn registered_acceptance_distinguishes_zero_exit_without_credit() {
         );
     }
     assert!(agent.step_checks.failed);
+}
+
+#[test]
+fn re_registering_same_command_under_new_name_reuses_and_reruns_existing_check() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = agent(&config, root.path());
+    std::fs::write(root.path().join("a.txt"), "bad").unwrap();
+
+    let first = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"a_v1","command":"grep -qx ok a.txt"}}),
+        Some("a.txt"),
+        &mut NullUi,
+    );
+    assert!(first.is_error, "{}", first.text);
+    assert!(agent.step_checks.failed);
+    assert_eq!(agent.step_checks.registered_acceptance.len(), 1);
+
+    // Fix the file and attach the same command under a different name: it should reuse and rerun
+    // the canonical entry instead of failing with an unrun error.
+    std::fs::write(root.path().join("a.txt"), "ok").unwrap();
+    agent.step_checks.mutations += 1;
+    let rerun = agent.register_acceptance_for_path(
+        &json!({"acceptance":{"name":"a_v2","command":"grep -qx ok a.txt"}}),
+        Some("a.txt"),
+        &mut NullUi,
+    );
+    assert!(!rerun.is_error, "{}", rerun.text);
+    assert!(
+        rerun.text.contains("Reused already-registered check"),
+        "{}",
+        rerun.text
+    );
+    assert!(rerun.text.contains("a_v1"), "{}", rerun.text);
+    assert!(rerun.text.contains("a_v2"), "{}", rerun.text);
+    assert_eq!(agent.step_checks.registered_acceptance.len(), 1);
+    assert!(agent.step_checks.failed_checks.is_empty());
+    assert!(!agent.step_checks.failed);
 }

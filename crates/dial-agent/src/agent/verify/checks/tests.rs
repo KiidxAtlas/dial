@@ -341,11 +341,50 @@ fn self_confirming_values_are_expected_numbers_only_this_run_printed() {
         self_confirming_values("python3 -c 'assert f(days=55)==1203'", &printed, ""),
         Some(vec!["1203".to_owned()])
     );
-    // The completion reminder tells the model to pass check:true so a follow-up check binds.
+    // Inequality bounds, compound date/time/ratio tokens, options, ports, paths, and kwargs
+    // are not standalone equality snapshots.
+    let printed_regex: std::collections::BTreeSet<String> = ["255", "2023", "2022", "12", "100"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for check in [
+        "python3 -c 'assert all(0 <= int(o) <= 255 for o in parts)'",
+        "python3 -c 'assert len(rows) >= 12 and code != 255 and n < 255 and n > 12'",
+        "test \"$n\" -le 255 && test \"$n\" -ge 12 && test \"$n\" -lt 255 && test \"$n\" -gt 12 && test \"$n\" -ne 255",
+        "python3 -c 'assert match == \"2023-05-01\" and prev == \"2022-03-04\"'",
+        "python3 -c 'assert ts == \"12:30:00\" and d == \"2023/05/01\" and r == 100/2'",
+    ] {
+        assert_eq!(
+            self_confirming_values(check, &printed_regex, "Validate log lines."),
+            None,
+            "{check}"
+        );
+    }
+    // Non-adjacent duplicate equality literals are deduplicated in first-seen order.
+    assert_eq!(
+        self_confirming_values(
+            "python3 -c 'assert a == 55 and b == 61 and c == 55'",
+            &printed,
+            ""
+        ),
+        Some(vec!["55".to_owned(), "61".to_owned()])
+    );
+    // The completion reminder names check:true, and only asks to enumerate candidates on
+    // exhaustive requests.
+    let non_exhaustive = super::self_confirming_reason(&["370".to_owned()], "Validate regex.");
     assert!(
-        super::self_confirming_reason(&["370".to_owned()]).contains("check:true"),
-        "{}",
-        super::self_confirming_reason(&["370".to_owned()])
+        non_exhaustive.contains("one short check:true")
+            && !non_exhaustive.to_ascii_lowercase().contains("enumerate")
+            && !non_exhaustive.contains("full set"),
+        "{non_exhaustive}"
+    );
+    let exhaustive_reason =
+        super::self_confirming_reason(&["amber".to_owned()], "Write all matching labels.");
+    assert!(
+        exhaustive_reason.contains("check:true")
+            && exhaustive_reason.contains("independent evidence")
+            && exhaustive_reason.contains("compare the full set"),
+        "{exhaustive_reason}"
     );
 }
 
@@ -1335,6 +1374,30 @@ fn completion_reports_stale_checks_and_missing_latest_visual_evidence_independen
     assert_eq!(evidence["checks"]["passing_behavioral_checks"], 0);
 }
 
+#[test]
+fn completion_evidence_reports_shell_check_rejection_reason_for_current_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    let rev = agent.step_checks.revision();
+    agent.step_checks.shell_check_rejected = Some((rev, "input_only_check"));
+    let evidence = agent.completion_evidence(TurnOutcome::Incomplete);
+    assert_eq!(
+        evidence["checks"]["shell_check_rejected_reason"],
+        "input_only_check"
+    );
+
+    // Passing on the current revision supersedes any rejection reason.
+    agent.step_checks.shell_check_passed = Some(rev);
+    let passed = agent.completion_evidence(TurnOutcome::Completed);
+    assert!(passed["checks"]["shell_check_rejected_reason"].is_null());
+
+    // Advancing the revision hides a prior revision's rejection reason.
+    agent.step_checks.mutations += 1;
+    let stale = agent.completion_evidence(TurnOutcome::Incomplete);
+    assert!(stale["checks"]["shell_check_rejected_reason"].is_null());
+}
+
 fn assert_automatic_check_denied(agent: &mut Agent<'_>, name: &str) {
     use crate::agent::verify::verification::{CheckStatus, FocusedCheck, classify};
     let check = FocusedCheck {
@@ -1992,6 +2055,42 @@ fn automatic_pass_still_defers_a_failure_followed_by_new_effects() {
     assert!(agent.completion_blockers().is_err());
     agent.step_checks.mutations += 1;
     assert!(agent.completion_blockers().is_ok());
+}
+
+#[test]
+fn stale_model_registered_helper_gets_one_recovery_nudge_before_stopping() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    std::fs::write(root.path().join("state"), "bad").unwrap();
+    let first = agent.register_acceptance(
+        &json!({"acceptance":{"name":"state_ok","command":"grep -qx ok state"}}),
+        &mut NullUi,
+    );
+    assert!(first.is_error, "{}", first.text);
+
+    // A current-revision failure still stops immediately.
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+
+    // Once the file/revision advances so the helper is stale, give one recovery nudge with the
+    // exact verify call, then stop if completion is attempted again without rerunning.
+    std::fs::write(root.path().join("state"), "ok").unwrap();
+    agent.step_checks.mutations += 1;
+    let Decision::Continue(note) = decide(&mut agent) else {
+        panic!("expected one recovery nudge for stale model-registered helper");
+    };
+    assert!(note.contains("Recovery call: verify"), "{note}");
+    assert!(note.contains("acceptance: state_ok"), "{note}");
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+
+    // Rerunning the check clears the blocker.
+    let rerun = agent.verify_tool(&json!({"targets": ["acceptance: state_ok"]}), &mut NullUi);
+    assert!(!rerun.is_error, "{}", rerun.text);
+    assert!(matches!(
+        decide(&mut agent),
+        Decision::Accept(TurnOutcome::Completed)
+    ));
 }
 
 #[test]
@@ -3168,6 +3267,14 @@ fn artifact_decision_waits_for_the_named_data_output() {
     let (id, note) = agent.artifact_decision(request).unwrap();
     assert_eq!(id, "check_pending");
     assert!(note.contains("line 2") && note.contains("source"), "{note}");
+    assert!(
+        note.contains("check:true") && note.contains("short"),
+        "{note}"
+    );
+    // Once delivered, mid-turn check_pending does not repeat or spend unattended_check_noted.
+    agent.step_checks.check_pending_noted = true;
+    assert!(!agent.step_checks.unattended_check_noted);
+    assert!(agent.artifact_decision(request).is_none());
 }
 
 #[test]

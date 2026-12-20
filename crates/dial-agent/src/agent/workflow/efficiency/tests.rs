@@ -376,8 +376,10 @@ fn ambient_source_rows_do_not_repeat_with_changing_neighbours() {
 fn request_detail_is_bounded_without_losing_totals() {
     use crate::config::adaptive::Phase;
     let mut metrics = Metrics::default();
-    let mut overhead = RequestOverhead::default();
-    overhead.economy_system_bytes = 7;
+    let mut overhead = RequestOverhead {
+        economy_system_bytes: 7,
+        ..Default::default()
+    };
     overhead
         .system_by_band
         .insert(crate::llm::prompt::Band::Frozen, 7);

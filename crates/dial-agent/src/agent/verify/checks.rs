@@ -2155,8 +2155,7 @@ impl<'a> Agent<'a> {
 
     fn classified_completion_blockers(&self) -> Result<(), outcome::completion::ValidationBlocker> {
         use outcome::completion::ValidationBlocker;
-        self.non_run_completion_blockers()
-            .map_err(ValidationBlocker::Prerequisite)?;
+        self.non_run_completion_blockers()?;
         if self.plan_mode || !self.step_checks.targets.has_obligations() {
             return Ok(());
         }
@@ -2181,13 +2180,14 @@ impl<'a> Agent<'a> {
         Ok(())
     }
 
-    fn non_run_completion_blockers(&self) -> Result<(), String> {
+    fn non_run_completion_blockers(&self) -> Result<(), outcome::completion::ValidationBlocker> {
+        use outcome::completion::ValidationBlocker;
         let control = self.session.control_state();
         let working = &control["working_state"];
         if let Some(blocker) = crate::agent::workflow::task_ledger::TaskLedger::completion_blocker(
             &self.todo, &control,
         ) {
-            return Err(blocker);
+            return Err(ValidationBlocker::Prerequisite(blocker));
         }
         let coverage = verify::requirements::snapshot(
             &self.config.verification,
@@ -2196,50 +2196,50 @@ impl<'a> Agent<'a> {
             &self.step_checks.visual,
         );
         if let Some(blocker) = verify::requirements::deliverable_blocker(&coverage, working) {
-            return Err(blocker);
+            return Err(ValidationBlocker::Prerequisite(blocker));
         }
         let unpassed = self.unpassed_check_links(working);
         if !unpassed.is_empty() {
-            return Err(format!(
+            return Err(ValidationBlocker::Prerequisite(format!(
                 "Satisfied deliverables cite checks that are not currently passing: {}. Run or fix those checks, or cancel or block the deliverables.",
                 unpassed.join(", ")
-            ));
+            )));
         }
         if !self.side_questions.running_ids().is_empty() {
-            return Err("cannot complete while side questions are running; use `agent` action=question_wait or question_cancel and collect their results".into());
+            return Err(ValidationBlocker::Prerequisite("cannot complete while side questions are running; use `agent` action=question_wait or question_cancel and collect their results".into()));
         }
         if self.side_questions.has_undelivered() {
-            return Err("cannot complete before completed side-question results have been delivered to the conversation".into());
+            return Err(ValidationBlocker::Prerequisite("cannot complete before completed side-question results have been delivered to the conversation".into()));
         }
         let awaited = self.completion_blocking_background_jobs();
         if !awaited.is_empty() {
-            return Err(format!(
+            return Err(ValidationBlocker::Prerequisite(format!(
                 "cannot complete while background jobs are running:\n{}\nUse `jobs` action=wait or action=kill, then try again.",
                 awaited.join("\n")
-            ));
+            )));
         }
         // An unattended run kills its session jobs on exit. Accepting completion while one runs
         // would let the answer describe a service that is gone before anyone can use it.
         let exit_bound = self.exit_bound_session_jobs();
         if !exit_bound.is_empty() {
-            return Err(format!(
+            return Err(ValidationBlocker::Prerequisite(format!(
                 "cannot complete while session jobs are running in an unattended run:\n{}\nDial kills these jobs when this run exits. If the task needs one afterwards, use `jobs` action=kill, then action=start persist=true name=<name> (without ready) and confirm it serves. Otherwise stop it. Then try again.",
                 exit_bound.join("\n")
-            ));
+            )));
         }
         let jobs = match self.live_tasks.status(None) {
             Ok(jobs) => jobs,
             Err(error) => {
-                return Err(format!(
+                return Err(ValidationBlocker::Prerequisite(format!(
                     "cannot complete: live task state is unreadable ({error}); inspect subagent status before finishing"
-                ));
+                )));
             }
         };
         if jobs
             .as_array()
             .is_some_and(|jobs| jobs.iter().any(|job| job["status"] == "running"))
         {
-            return Err("cannot complete while live workers are running; use `agent` action=wait if offered or continue independent work, then try again".into());
+            return Err(ValidationBlocker::Prerequisite("cannot complete while live workers are running; use `agent` action=wait if offered or continue independent work, then try again".into()));
         }
         // Every effect generation counts: a shell or extension repair after a failure is new work that the
         // automatic post-turn verification pass reruns together with the retained failures. Only that pass
@@ -2256,22 +2256,42 @@ impl<'a> Agent<'a> {
         // with the accepted answer; any other current failure still refuses completion.
         let diagnosis = self.diagnosis_requested();
         if !self.hermetic && self.step_checks.failed && !rechecked_after_turn {
-            let blocking = self
+            let blocking_checks = self
                 .step_checks
                 .failed_checks
                 .iter()
                 .filter(|check| self.disclosed_failure(check, diagnosis).is_none())
-                .map(|check| check.name.as_str())
                 .collect::<Vec<_>>();
-            if !blocking.is_empty() {
+            if !blocking_checks.is_empty() {
+                let blocking = blocking_checks
+                    .iter()
+                    .map(|check| check.name.as_str())
+                    .collect::<Vec<_>>();
                 let targets = &blocking[..blocking
                     .len()
                     .min(crate::tools::edit::editing::MAX_VERIFY_TARGETS)];
                 let recovery = json!({"targets": targets});
-                return Err(format!(
+                let message = format!(
                     "Cannot complete: focused checks failed and still need a passing verification run. After repairing the cause, start with the retained checks below; additional failures may remain.\nRecovery call: verify {recovery}\nBlocking checks: {}. A check registered under another name does not discharge them. Do not replace a valid check with a weaker one; report a blocker if it cannot be rerun.",
                     blocking.join(", ")
-                ));
+                );
+                let revision = self.step_checks.revision();
+                let stale_helpers_only = blocking_checks.iter().all(|check| {
+                    self.step_checks
+                        .registered_acceptance
+                        .iter()
+                        .any(|registered| registered.command == check.command)
+                        && self
+                            .step_checks
+                            .evidence
+                            .current_status(&check.command, revision)
+                            == "stale"
+                });
+                return Err(if stale_helpers_only {
+                    ValidationBlocker::StaleHelperChecks(message)
+                } else {
+                    ValidationBlocker::Prerequisite(message)
+                });
             }
         }
         if !self.hermetic {
@@ -2287,13 +2307,13 @@ impl<'a> Agent<'a> {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                return Err(format!(
+                return Err(ValidationBlocker::Prerequisite(format!(
                     "Cannot complete: a file changed this turn failed to parse or compile for one of its consumers, and since then the file has not changed and that consumer has not run it successfully:\n{lines}\nA different consumer passing (for example compiling it another way) does not cover this failure. Fix the file and rerun the same consumer; if it cannot be fixed, finish as blocked and name the failure."
-                ));
+                )));
             }
         }
         if let Some(reason) = self.workflow_contracts.blocker() {
-            return Err(reason);
+            return Err(ValidationBlocker::Prerequisite(reason));
         }
         if let Some(reason) = crate::agent::verify::requirements::strict_blocker(
             &self.config.verification,
@@ -2301,17 +2321,17 @@ impl<'a> Agent<'a> {
             self.step_checks.revision(),
             &self.step_checks.visual,
         ) {
-            return Err(reason);
+            return Err(ValidationBlocker::Prerequisite(reason));
         }
         if !self.hermetic
             && let Some(reason) = self.contract_completion_blocker()
         {
-            return Err(reason);
+            return Err(ValidationBlocker::Prerequisite(reason));
         }
         if !self.hermetic
             && let Some(reason) = self.caller_obligation_blocker()
         {
-            return Err(reason);
+            return Err(ValidationBlocker::Prerequisite(reason));
         }
         Ok(())
     }
@@ -2754,12 +2774,16 @@ impl<'a> Agent<'a> {
             return None;
         }
         match self.unattended_evidence_reason() {
-            UnattendedEvidence::MissingCurrentCheck if !checks.unattended_check_noted => Some((
-                "check_pending",
-                format!(
-                    "Check pending (line {line}). Finish related outputs first. Before replying, compare saved values with source records or stated rules, not inferred patterns. Fail on mismatch."
-                ),
-            )),
+            UnattendedEvidence::MissingCurrentCheck
+                if !checks.unattended_check_noted && !checks.check_pending_noted =>
+            {
+                Some((
+                    "check_pending",
+                    format!(
+                        "Check pending (line {line}). Finish all outputs first, then run one short foreground shell check:true asserting the saved result against source rules (don't rewrite the generator). Fail on mismatch."
+                    ),
+                ))
+            }
             UnattendedEvidence::ShellCheck
             | UnattendedEvidence::FocusedBehavior
             | UnattendedEvidence::FileBoundEval
@@ -3038,7 +3062,11 @@ impl<'a> Agent<'a> {
                 .step_checks
                 .evidence
                 .current_focused_behavior_pass(revision))
-        .then(|| self_confirming_reason(values))
+        .then(|| {
+            let control = self.session.control_state();
+            let instruction = control["current_instruction"].as_str().unwrap_or_default();
+            self_confirming_reason(values, instruction)
+        })
     }
 
     /// The functions the request names, once per turn in an unattended run with effects: the
@@ -3463,6 +3491,12 @@ impl<'a> Agent<'a> {
         // intact: credit for an observed check is not coverage of a named requirement.
         let shell_pass = self.step_checks.shell_check_passed == Some(revision);
         checks["current_shell_pass"] = json!(shell_pass);
+        if !shell_pass
+            && let Some((rev, reason)) = self.step_checks.shell_check_rejected
+            && rev == revision
+        {
+            checks["shell_check_rejected_reason"] = json!(reason);
+        }
         checks["current_inspection"] = json!(self.step_checks.current_inspection());
         checks["unattended_evidence_reason"] = json!(self.unattended_evidence_reason());
         let visual = self.step_checks.visual.status(revision);
@@ -4135,27 +4169,33 @@ pub(in crate::agent) fn distinctive_numbers(text: &str) -> Vec<(usize, String)> 
     found
 }
 
-/// Numbers a check compares against: distinctive literals right after `=`, `==`, `<`, `>` or a
-/// `test` comparison (`-eq` …), outside `--option=value` arguments and call keyword arguments
-/// such as `timedelta(days=365)` or `func(limit=100, timeout=120)`.
+/// Numbers a check asserts equality against: distinctive literals right after `=`, `==`, or
+/// `test -eq`, outside `--option=value` arguments, call keyword arguments such as
+/// `timedelta(days=365)` or `func(limit=100, timeout=120)`, inequality bounds (`<=`, `>=`, `!=`,
+/// `<`, `>`, `-lt`, `-le`, `-gt`, `-ge`, `-ne`), and compound date/time/ratio tokens (`2023-05-01`,
+/// `12:30:00`, `100/2`). Preserves first-seen order without duplicates.
 fn expected_literals(command: &str) -> Vec<String> {
-    let mut values: Vec<String> = distinctive_numbers(command)
-        .into_iter()
-        .filter(|(start, _)| {
-            let before = command[..*start].trim_end_matches([' ', '\t', '\'', '"', '(', '[']);
-            let last = before
-                .rsplit(char::is_whitespace)
-                .next()
-                .unwrap_or_default();
-            let option = last.starts_with('-') && last.contains('=');
-            !option
-                && !is_call_kwarg(before)
-                && (before.ends_with(['=', '<', '>'])
-                    || ["-eq", "-ne", "-gt", "-ge", "-lt", "-le"].contains(&last))
-        })
-        .map(|(_, value)| value)
-        .collect();
-    values.dedup();
+    let mut values: Vec<String> = Vec::new();
+    for (start, value) in distinctive_numbers(command) {
+        let after = &command.as_bytes()[start + value.len()..];
+        if matches!(after, [b'-' | b':' | b'/', d, ..] if d.is_ascii_digit()) {
+            continue;
+        }
+        let before = command[..start].trim_end_matches([' ', '\t', '\'', '"', '(', '[']);
+        let last = before
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        let option = last.starts_with('-') && last.contains('=');
+        let eq_op = (before.ends_with('=')
+            && !before.ends_with("<=")
+            && !before.ends_with(">=")
+            && !before.ends_with("!="))
+            || last == "-eq";
+        if !option && !is_call_kwarg(before) && eq_op && !values.contains(&value) {
+            values.push(value);
+        }
+    }
     values
 }
 
@@ -4207,6 +4247,14 @@ fn snapshot_word(command: &str) -> Option<&str> {
     (1..=3).find_map(|index| captures.get(index).map(|value| value.as_str()))
 }
 
+fn is_exhaustive_request(instruction: &str) -> bool {
+    static EXHAUSTIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:all\s+(?:qualifying|matching|valid|winning)|every\s+(?:qualifying|matching|valid|winning)|(?:print|list|write|return|include)\s+them\s+all)\b")
+            .expect("valid exhaustive request pattern")
+    });
+    EXHAUSTIVE.is_match(instruction)
+}
+
 /// A literal whole-line match or single-value file comparison establishes membership, not completeness.
 fn single_line_membership(command: &str, instruction: &str) -> Option<String> {
     static MEMBERSHIP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -4215,11 +4263,7 @@ fn single_line_membership(command: &str, instruction: &str) -> Option<String> {
         )
         .expect("valid membership pattern")
     });
-    static EXHAUSTIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(?:all\s+(?:qualifying|matching|valid|winning)|every\s+(?:qualifying|matching|valid|winning)|(?:print|list|write|return|include)\s+them\s+all)\b")
-            .expect("valid exhaustive request pattern")
-    });
-    if !EXHAUSTIVE.is_match(instruction) {
+    if !is_exhaustive_request(instruction) {
         return None;
     }
     if let Some(captures) = MEMBERSHIP.captures(command.trim()) {
@@ -4266,11 +4310,17 @@ pub(in crate::agent) fn self_confirming_values(
 }
 
 /// Told once, in an unattended run, when the only passing check is self-confirming.
-pub(in crate::agent) fn self_confirming_reason(values: &[String]) -> String {
-    format!(
-        "Specific values ({}) matched. Unless already established, compare against independent evidence from inputs, examples, tests or a second method (use check:true). For exhaustive requests, enumerate candidates and compare the full set with the saved result.",
-        values.join(", ")
-    )
+pub(in crate::agent) fn self_confirming_reason(values: &[String], instruction: &str) -> String {
+    let values = values.join(", ");
+    if is_exhaustive_request(instruction) {
+        format!(
+            "Specific values ({values}) matched. Unless already established, compare against independent evidence from inputs, examples, tests or a second method (use check:true). Enumerate candidates and compare the full set with the saved result."
+        )
+    } else {
+        format!(
+            "Specific values ({values}) matched. Unless already established, run one short check:true comparing against independent evidence from inputs, examples, or a second method."
+        )
+    }
 }
 
 /// Immediate tool-result warning in an unattended run when a check only asserts hardcoded values,

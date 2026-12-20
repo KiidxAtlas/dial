@@ -1987,9 +1987,14 @@ fn an_unattended_request_for_speed_is_told_up_front_and_asked_once_to_time_it() 
     assert!(mentions(&requests[3], "time the delivered version"));
     let count = |request: &Value| request.to_string().matches(hint).count();
     assert_eq!(
-        count(&requests[3]),
+        count(&requests[1]),
         1,
-        "the hint once; the deferral asks to time it without repeating the hint"
+        "the hint is delivered once transiently"
+    );
+    assert_eq!(
+        count(&requests[3]),
+        0,
+        "the hint is retired after delivery and not repeated by the deferral"
     );
 }
 

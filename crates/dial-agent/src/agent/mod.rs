@@ -270,6 +270,8 @@ struct StepChecks {
     self_confirming_nudges: u8,
     /// Early tool guidance must not spend the one corrective completion review.
     unattended_check_hint_sent: bool,
+    /// Mid-turn `check_pending` advisory was already delivered this turn.
+    check_pending_noted: bool,
     /// Completion already asked for current evidence this turn.
     unattended_check_noted: bool,
     /// The request-asks-for-speed deferral already fired this turn.
@@ -290,6 +292,8 @@ struct StepChecks {
     repair_brief: Option<verify::checks::RepairBrief>,
     /// Revision of the latest successful foreground shell check explicitly declared or configured.
     shell_check_passed: Option<verify::evidence::Revision>,
+    /// Reason the latest passing foreground `bash check:true` call on a revision did not earn credit.
+    shell_check_rejected: Option<(verify::evidence::Revision, &'static str)>,
     /// A foreground validation attempt exited 127. Never itself evidence of a code defect.
     validation_launch_gap: bool,
     /// A validation attempt could not start its directly invoked runner.
@@ -303,6 +307,8 @@ struct StepChecks {
     shell_check_runs: Vec<(String, bool, verify::evidence::Revision)>,
     /// Model-authored acceptance helpers, distinct from operator/task-provided checks.
     registered_acceptance: Vec<verify::verification::FocusedCheck>,
+    /// Resolved path each attached `write`/`edit` acceptance helper targeted, keyed by command.
+    registered_acceptance_paths: std::collections::BTreeMap<String, String>,
     registered_checked: Option<verify::evidence::Revision>,
     /// Bounded last helper failures, for concise notices without reusing failed evidence.
     registered_failures: Vec<(
