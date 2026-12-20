@@ -448,7 +448,9 @@ fn unknown_projector_type_explains_vision_projector_incompatibility() {
     let stderr = "mtmd_init_from_file: error: load_hparams: unknown projector type: muse-glimmer-1.5\nfailed to load multimodal model";
     let program = std::ffi::OsStr::new("/Users/test/.dial/tools/atomic-engine/atomic-llama-server");
     assert!(unknown_projector_type(stderr));
-    assert!(!unknown_projector_type("unknown model architecture: 'flint'"));
+    assert!(!unknown_projector_type(
+        "unknown model architecture: 'flint'"
+    ));
     let diagnostic = startup_diagnostic(&error, stderr, program);
     for detail in [
         "unknown projector type: muse-glimmer-1.5",

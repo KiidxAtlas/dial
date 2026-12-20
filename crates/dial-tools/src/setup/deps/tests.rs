@@ -88,7 +88,11 @@ fn locate_prefers_path_then_dial_install() {
         assert_eq!(from_path(), path_dir.join(program).canonicalize().unwrap());
         fake_bin(&private.join("node_modules/bun/bin"), "bun.exe");
         assert_eq!(
-            candidates(bun, &env).next().unwrap().canonicalize().unwrap(),
+            candidates(bun, &env)
+                .next()
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
             path_dir.join(program).canonicalize().unwrap()
         );
         let no_path = Env {

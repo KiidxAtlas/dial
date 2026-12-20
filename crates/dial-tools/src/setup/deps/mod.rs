@@ -946,8 +946,7 @@ pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
 }
 
 fn candidates<'a>(recipe: &'a Recipe, env: &'a Env) -> impl Iterator<Item = PathBuf> + 'a {
-    crate::platform::fs::system_candidates(recipe.program, &env.path)
-        .chain(installed(recipe, env))
+    crate::platform::fs::system_candidates(recipe.program, &env.path).chain(installed(recipe, env))
 }
 
 /// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download or
