@@ -1194,7 +1194,9 @@ impl<'a> Agent<'a> {
                     || loaded.contains(name)
                     || memory_core.contains(name)
             });
-            if self.lean_tools && names.iter().any(|name| name == "tool_search") {
+            // A pinned harness keeps its selected lean tools (including search and write).
+            // Only automatic offers defer those to discovery on overflow.
+            if self.lean_tools && !pinned && names.iter().any(|name| name == "tool_search") {
                 names.retain(|name| {
                     Self::keep_on_overflow(name)
                         || loaded.contains(name)

@@ -436,6 +436,8 @@ fn efficient_unattended_offer_only_shortens_file_help() {
 fn fixed_prefix_budget_ratchet_and_inventory() {
     with_agent(&format!("{HOSTED}\n[efficiency]\nenabled=true"), |agent| {
         agent.modes.launch.unattended = true;
+        // The interactive fixture cached its prompt before the launch mode changed.
+        agent.rebuild_system();
         let names = agent.offered();
         let mut schemas = agent.schemas(&names).unwrap();
         crate::agent::run::public_tools::project(&mut schemas);
