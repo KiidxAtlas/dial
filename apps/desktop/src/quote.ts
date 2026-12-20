@@ -15,7 +15,7 @@ export function withQuote(draft: string, text: string) {
   return head ? `${head}\n\n${quote}` : quote;
 }
 
-/** A prompt is folded when it is longer than this many lines or characters. */
+/** Only prompts above these thresholds are candidates for folding when they overflow. */
 export const LONG_LINES = 12;
 export const LONG_CHARS = 900;
 export function isLongPrompt(text: string) {

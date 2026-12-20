@@ -12,7 +12,8 @@ watchShared(() => snapshot.value?.workspace?.root, (root) => { projectRoot.value
 </script>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
+import { motionReduced, useAnimationPlaceholder, useOnScreen } from '../autoplay';
 import { files } from "../bridge";
 import { openImageMenu } from "../imageActions";
 import { viewAttachment, viewImage } from "../imageViewer";
@@ -30,32 +31,48 @@ function shortName(name: string, room = 9) {
 
 const image = ref<ImageFile | null>(null);
 const error = ref<string | null>(null);
+const figure = ref<HTMLElement | null>(null);
+const visible = useOnScreen(figure, '0px');
+// Defer the read until first displayed, without clearing a loaded preview every time it scrolls out.
+const requested = ref(false);
+watch(visible, on => { if (on) requested.value = true; });
+const { height, rememberSize } = useAnimationPlaceholder();
+const animated = computed(() => /^data:image\/gif[;,]/i.test(image.value?.url ?? ''));
+const key = computed(() => JSON.stringify([projectRoot.value, props.path]));
+function decodeFailed() {
+  cache.delete(key.value);
+  image.value = null;
+  error.value = 'unsupported or damaged image';
+}
 
 watch(
-  [() => props.path, projectRoot],
-  async ([path, root], _, onCleanup) => {
+  [() => props.path, projectRoot, requested],
+  async ([path, root, loadNow], _, onCleanup) => {
     let current = true;
     onCleanup(() => { current = false; });
     image.value = null;
     error.value = null;
-    if (!root) return;
-    const key = JSON.stringify([root, path]);
-    let load = cache.get(key);
+    height.value = 0;
+    if (!root) { error.value = 'No project open'; return; }
+    if (!loadNow) return;
+    let load = cache.get(key.value);
     if (!load) {
       load = files.readTranscriptImage(root, path);
       if (cache.size >= 16) cache.delete(cache.keys().next().value!);
-      cache.set(key, load);
-      // A failed read (the file is not there yet, or was removed) may succeed next time.
-      load.catch(() => { if (cache.get(key) === load) cache.delete(key); });
+      cache.set(key.value, load);
+      // Rejects and empty replies should not poison the shared cache after unmount.
+      const cacheKey = key.value;
+      const forget = () => { if (cache.get(cacheKey) === load) cache.delete(cacheKey); };
+      void load.then(result => { if (!result?.url) forget(); }, forget);
     }
     try {
       const loaded = await load;
       if (!current) return;
       // An empty reply would otherwise leave the placeholder shimmering for good.
       if (loaded?.url) image.value = loaded;
-      else error.value = "the file could not be read";
+      else error.value = 'the file could not be read';
     } catch (failure) {
-      if (current) error.value = String(failure);
+      if (current) error.value = String(failure) || 'the file could not be read';
     }
   },
   { immediate: true },
@@ -79,12 +96,15 @@ function menu(event: MouseEvent) {
 </script>
 
 <template>
-  <figure class="generated" :class="{ compact }">
+  <figure ref="figure" class="generated" :class="{ compact }">
     <button v-if="image" class="frame" :title="compact ? `${image.name} — click to view` : `View ${image.name}`" @click.stop="openInViewer" @contextmenu="menu">
-      <img :src="image.url" :alt="image.name" draggable="false" />
+      <span v-if="animated && (!visible || motionReduced)" class="still" :style="{ height: height ? `${height}px` : undefined }">View GIF</span>
+      <img v-else :src="image.url" :alt="image.name" draggable="false" @load="rememberSize" @error="decodeFailed" />
     </button>
-    <div v-else-if="error" class="missing" :title="error">{{ compact ? "No preview" : `Preview unavailable: ${error}` }}</div>
-    <div v-else class="loading" />
+    <div v-else-if="error" class="missing" :title="`${path}: ${error}`" role="status">
+      {{ compact ? 'No preview' : `Preview unavailable for ${path}: ${error}` }}
+    </div>
+    <div v-else class="loading" :class="{ pending: visible && !motionReduced }" />
     <figcaption v-if="image && !compact">
       <button class="name mono truncate" :title="path" @click.stop="openInViewer">{{ image.name }}</button>
       <button v-if="!path.startsWith('artifact://')" class="act" title="Show in Finder" aria-label="Show in Finder" @click.stop="files.reveal(path)">
@@ -123,9 +143,12 @@ img {
 @keyframes fade-in { from { opacity: 0; } }
 .loading {
   width: 240px;
+  max-width: 100%;
   height: 160px;
   border-radius: var(--radius-md);
   background: linear-gradient(90deg, var(--hover) 0%, var(--active) 50%, var(--hover) 100%) 0 0 / 200% 100%;
+}
+.pending {
   animation: shimmer 1.4s linear infinite;
 }
 @keyframes shimmer { to { background-position: -200% 0; } }
@@ -170,7 +193,9 @@ img {
 @media (prefers-reduced-motion: reduce) {
   img, .loading { animation: none; }
 }
+.still { display: block; padding: var(--space-sm); font-size: var(--text-sm); }
 .missing {
+  overflow-wrap: anywhere;
   margin-top: var(--space-xs);
   font-size: var(--text-sm);
   color: var(--text-faint);

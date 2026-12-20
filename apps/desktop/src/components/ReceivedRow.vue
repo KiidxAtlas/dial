@@ -17,21 +17,24 @@ const props = defineProps<{
   occurrence?: TextMatch;
 }>();
 const open = computed(() => props.highlighted || !!props.occurrence || ui.expanded.has(props.openKey));
+const content = computed(() => props.entry.source === 'peerNotice' ? 'Notice'
+  : props.entry.source === 'workerNotice' ? 'Preview' : 'Message');
+const copyLabel = computed(() => `Copy ${content.value.toLowerCase()}`);
 </script>
 
 <template>
   <div class="received" :class="{ open }">
     <button class="head" :aria-expanded="open" @click="toggle(openKey)">
       <span class="status"><Icon name="chat" :size="14" /></span>
-      <span class="label">Message received from</span>
-      <span class="sender mono" :class="{ truncate: occurrence?.field !== 'sender' }"><FindText v-if="occurrence?.field === 'sender'" :text="entry.sender" :match="occurrence" /><template v-else>{{ entry.sender }}</template></span>
+      <span class="label">{{ content }} from</span>
+      <span class="sender mono" :class="{ truncate: !open }"><FindText v-if="occurrence?.field === 'sender'" :text="entry.sender" :match="occurrence" /><template v-else>{{ entry.sender }}</template></span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
     <div v-if="open" class="received-detail">
       <small v-if="entry.source === 'peerNotice'">Arrival notice · Dial did not include the message body.</small>
       <small v-else-if="entry.source === 'workerNotice'">Worker message preview</small>
       <div class="text"><FindText v-if="occurrence?.field === 'text'" :text="entry.text" :match="occurrence" /><template v-else>{{ entry.text }}</template></div>
-      <button class="act" title="Copy message" aria-label="Copy message" @click="copyText(entry.text)"><Icon name="copy" :size="14" /></button>
+      <button class="act" :title="copyLabel" :aria-label="copyLabel" @click="copyText(entry.text)"><Icon name="copy" :size="14" /></button>
     </div>
   </div>
 </template>

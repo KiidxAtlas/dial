@@ -6,7 +6,7 @@ import MarkdownPart from './MarkdownPart.vue';
 import Icon from './Icon.vue';
 
 /** `nested`: Markdown inside an interactive card, which does not mount cards of its own. */
-const props = defineProps<{ text: string; workspaceRoot: string; streaming?: boolean; nested?: boolean }>();
+const props = defineProps<{ text: string; workspaceRoot: string; cardScope?: string; streaming?: boolean; nested?: boolean }>();
 const render = createMarkdownStream();
 
 // Coalesce bursts into one parse per paint. Never queue a typing backlog: copy, find
@@ -33,7 +33,7 @@ const liveTail = computed(() => props.streaming ? parts.value.length - 1 : -1);
 // Top-level blocks are already isolated by the Markdown renderer. Collapse only on
 // request: never hide warnings automatically, split a list or remount a live card.
 const folded = ref(new Set<number>());
-watch([() => props.text, () => props.workspaceRoot], () => {
+watch([() => props.text, () => props.workspaceRoot, () => props.cardScope], () => {
   if (folded.value.size) folded.value.clear();
 });
 const sections = computed(() => {
@@ -58,19 +58,20 @@ const sections = computed(() => {
 function toggleSection(index: number) {
   if (!folded.value.delete(index)) folded.value.add(index);
 }
-// Ordinary fragments contain only renderer-produced HTML, with no cards or assets to mount.
-const interactive = (html: string) => /(?:class="reply-(?:app|diagram)"|<(?:img|span) [^>]*data-workspace-(?:image|media)=)/.test(html);
+// Ordinary fragments need neither mounted content nor horizontal scroll tracking.
+const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-app|reply-diagram)"|<(?:img|span) [^>]*data-workspace-(?:image|media)=)/.test(html);
 </script>
 
 <template>
   <div class="prose">
-    <template v-for="(html, index) in parts" :key="index" v-memo="[html, index === liveTail, workspaceRoot, nested, sections?.headings.has(index), sections?.hidden.has(index), folded.has(index)]">
+    <template v-for="(html, index) in parts" :key="index" v-memo="[html, index === liveTail, workspaceRoot, cardScope, nested, sections?.headings.has(index), sections?.hidden.has(index), folded.has(index)]">
       <button v-if="sections?.headings.has(index)" v-show="!sections.hidden.has(index)" class="section-toggle"
         :aria-expanded="!folded.has(index)" :title="folded.has(index) ? 'Expand section' : 'Collapse section'"
         :aria-label="`${folded.has(index) ? 'Expand' : 'Collapse'} ${sections.headings.get(index)}`" @click="toggleSection(index)">
         <Icon :name="folded.has(index) ? 'chevronRight' : 'chevronDown'" :size="14" />
       </button>
-      <MarkdownPart v-if="interactive(html)" v-show="!sections?.hidden.has(index)" :html="html" :workspace-root="workspaceRoot" :nested="nested" />
+      <MarkdownPart v-if="interactive(html)" v-show="!sections?.hidden.has(index)" :html="html" :workspace-root="workspaceRoot" :nested="nested"
+        :card-scope="cardScope && html.includes('reply-app') ? `${cardScope}:${index}` : undefined" />
       <div v-else v-show="!sections?.hidden.has(index)" class="markdown-part" v-stream-reveal="{ html, streaming: index === liveTail }" v-html="html" />
     </template>
   </div>

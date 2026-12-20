@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A generated or mentioned image, shown large, with Open / Show in Finder / Copy path.
 import { computed, ref, watch } from "vue";
-import { files, type ImageFile } from "../bridge";
+import { files, snapshot, type ImageFile } from "../bridge";
 import { viewedImage } from "../imageViewer";
 import { typeApi } from "../savedTypes";
 import { openImageMenu } from "../imageActions";
@@ -15,12 +15,15 @@ const image = computed(() => viewedImage.value && 'attachment' in viewedImage.va
 const title = computed(() => file.value?.path ?? image.value?.name);
 const error = ref<string | null>(null);
 
+// This teleported overlay outlives transcript rows. Retire their file actions too.
+watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], close);
+
 watch(
-  file,
+  viewedImage,
   async (viewed) => {
     loadedImage.value = null;
     error.value = null;
-    if (!viewed) return;
+    if (!viewed || !('path' in viewed)) return;
     try {
       const loaded = viewed.asset
         ? await files.readImage(viewed.absolute)
@@ -67,8 +70,9 @@ function menu(event: MouseEvent) {
 
 /** Keys beyond Esc, which the overlay handles. */
 function onKey(event: KeyboardEvent) {
-  if (!file.value) return;
-  if (event.key === "Enter" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o")) {
+  if (!file.value || event.defaultPrevented || event.isComposing) return;
+  // Enter on a focused control belongs to that control, not the dialog shortcut.
+  if ((event.key === "Enter" && event.target === event.currentTarget) || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o")) {
     event.preventDefault();
     open();
   } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c" && !getSelection()?.toString()) {
@@ -83,11 +87,11 @@ function onKey(event: KeyboardEvent) {
     <div class="viewer">
       <header>
         <span class="name mono truncate" :title="file?.absolute ?? title">{{ title }}</span>
-        <button v-if="file" class="btn btn-secondary" title="Open in the default viewer (Enter)" @click="open">
-          <Icon name="external" :size="13" /> Open
+        <button v-if="file" class="btn btn-secondary" aria-label="Open" title="Open in the default viewer (Enter)" @click="open">
+          <Icon name="external" :size="13" /> <span>Open</span>
         </button>
-        <button v-if="file" class="btn btn-secondary" title="Show in Finder" @click="reveal">
-          <Icon name="folder" :size="13" /> Show in Finder
+        <button v-if="file" class="btn btn-secondary" aria-label="Show in folder" title="Show in folder" @click="reveal">
+          <Icon name="folder" :size="13" /> <span>Show in folder</span>
         </button>
         <button v-if="file" class="icon-btn" title="Copy path (⌘C)" aria-label="Copy path" @click="copyPath">
           <Icon name="copy" :size="14" />
@@ -97,8 +101,9 @@ function onKey(event: KeyboardEvent) {
         </button>
       </header>
       <div class="stage" @dblclick="open">
-        <img v-if="image" :src="image.url" :alt="image.name" draggable="false" @contextmenu="menu" />
-        <p v-else-if="error" class="error">Preview unavailable: {{ error }}</p>
+        <p v-if="error || (image && !image.url)" class="error" role="status">Preview unavailable: {{ error || 'Empty image' }}</p>
+        <img v-else-if="image" :key="image.url" :src="image.url" :alt="image.name" draggable="false"
+          @error="error = 'Could not decode image'" @contextmenu="menu" />
         <div v-else class="loading" />
       </div>
     </div>
@@ -121,7 +126,7 @@ header {
 }
 .name {
   flex: 1;
-  min-width: 120px;
+  min-width: 0;
   margin-right: var(--space-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -132,8 +137,13 @@ header .btn {
   gap: var(--space-xs-sm);
   white-space: nowrap;
 }
+@media (max-width: 560px) {
+  header .btn { width: 28px; padding: 0; justify-content: center; }
+  header .btn span { display: none; }
+}
 .stage {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   min-height: 0;
   overflow: hidden;
@@ -148,12 +158,14 @@ img {
 }
 .loading {
   width: 360px;
+  max-width: 100%;
   height: 260px;
   border-radius: var(--radius-md);
   background: var(--hover);
 }
 .error {
   margin: 0;
+  overflow-wrap: anywhere;
   padding: var(--space-xl);
   color: var(--text-faint);
   font-size: var(--text-base);

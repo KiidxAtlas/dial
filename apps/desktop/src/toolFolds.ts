@@ -358,18 +358,23 @@ function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
       }
       return [...counts].map(([subject, n]) => ({ kind: k, text: plural(n, subject) }));
     }
+    // Count attempts rather than claiming a result not borne out by every call.
+    const completed = list.every(tool => tool.state === 'succeeded' && (!tool.outcome || OUTCOMES[tool.outcome]?.tone === 'passed'));
     const text = (() => {
       switch (k) {
-        case "read": return `read ${plural(distinct(list.map((t) => t.target)) || list.length, "file")}`;
+        case "read": return !completed || list.some(tool => structuredSummary(tool.target) || !tool.target.trim()) ? plural(list.length, "read call") : `read ${plural(distinct(list.map((t) => t.target)) || list.length, "file")}`;
         case "search": return plural(list.length, "search", "searches");
         case "edit": {
-          const files = distinct(list.flatMap((t) => (t.changedPaths.length ? t.changedPaths : [t.target])));
-          return `edited ${plural(files || list.length, "file")}`;
+          if (!completed || list.some(tool => !tool.changedPaths.length)) return plural(list.length, "edit call");
+          return `edited ${plural(distinct(list.flatMap(tool => tool.changedPaths)), "file")}`;
         }
-        case "run": return `ran ${plural(list.length, "command")}`;
+        case "run": return !completed ? plural(list.length, "command call") : `ran ${plural(list.length, "command")}`;
         case "check": return plural(list.length, "check call");
         case "web": return plural(list.length, "web lookup");
-        case "image": return `generated ${plural(list.reduce((n, t) => n + Math.max(1, t.images.length), 0), "image")}`;
+        case "image": {
+          if (!completed || list.some(tool => !tool.images.length)) return plural(list.length, "image call");
+          return `generated ${plural(distinct(list.flatMap(tool => tool.images)), "image")}`;
+        }
       }
     })();
     return { kind: k, text };

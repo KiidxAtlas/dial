@@ -1,5 +1,5 @@
-import { checksLabel, type TurnSummary } from './toolFolds.ts';
-import type { Entry, ToolEntry, TurnFiles } from './types';
+import { checksLabel, type FileChange, type ToolRun, type TurnSummary } from './toolFolds.ts';
+import type { ChangesetFile, Entry, ToolEntry, TurnFiles } from './types';
 import { relativeTo } from './paths.ts';
 
 type Receipt = { index: number; tool: ToolEntry };
@@ -81,10 +81,52 @@ export function keepReviews(previous: Map<number, Review[]> | undefined, next: M
 
 /** The turn's file count; `settled` of those files git no longer reports as differing from the
  *  last commit (reverted or committed since), as the Changes panel marks them "no changes". */
-export function turnFilesLabel(review: Review, settled = 0): string {
+export function turnFilesLabel(review: Review, settled = 0, format: 'full' | 'compact' = 'full'): string {
   const n = review.files.length;
   const tail = settled ? ` · ${settled === n ? (n === 1 ? 'no longer differs' : 'none still differ') : `${settled} no longer ${settled === 1 ? 'differs' : 'differ'}`}` : '';
   if (review.tracking && !review.tracking.incomplete) return n ? `${n} ${n === 1 ? 'file' : 'files'} changed${tail}` : 'No files changed';
+  if (format === 'compact') {
+    if (!n) return review.tracking ? 'Tracking incomplete' : 'File changes unknown';
+    return `${n} ${n === 1 ? 'file' : 'files'} · ${review.tracking ? 'tracking incomplete' : 'receipts only'}${tail}`;
+  }
   if (n) return `${n} ${n === 1 ? 'file change' : 'file changes'} recorded${tail} · ${review.tracking ? 'tracking incomplete' : 'tool receipts only'}`;
   return review.tracking ? 'File tracking incomplete' : 'File changes not recorded';
+}
+
+/** Associate grouped calls with the exact review used by their turn card, even
+ * when the run starts at a reasoning row or the same path appears in other turns. */
+export function reviewsByRun(runs: Map<number, ToolRun>, reviews: Map<number, Review[]>) {
+  const byCall = new Map<number, Review>();
+  for (const group of reviews.values()) for (const review of group) {
+    for (const call of review.calls) byCall.set(call.index, review);
+  }
+  const result = new Map<number, Review>();
+  for (const run of runs.values()) {
+    const call = run.items.find(item => item.entry.kind === 'tool');
+    const review = call && byCall.get(call.index);
+    if (review) result.set(run.start, review);
+  }
+  return result;
+}
+
+// Grouped changes carry contract metadata, but may not cover every recorded path.
+export function reviewGroups(review: Review, recorded: FileChange[]) {
+  const relative = (path: string) => relativeTo(review.root ?? '', path);
+  const remaining = new Map(recorded.map(file => [relative(file.path), file]));
+  const result: { label: string; files: (FileChange & ChangesetFile)[] }[] = [];
+  const seen = new Set<string>();
+  for (const group of review.tracking?.changeset?.groups ?? []) {
+    const files: (FileChange & ChangesetFile)[] = [];
+    for (const file of group.files) {
+      const key = relative(file.path);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const receipt = remaining.get(key);
+      remaining.delete(key);
+      files.push({ ...file, ...(receipt ?? { added: null, removed: null }) });
+    }
+    if (files.length) result.push({ label: group.label, files });
+  }
+  if (remaining.size) result.push({ label: result.length ? 'Other files' : 'Files', files: [...remaining.values()] });
+  return result;
 }

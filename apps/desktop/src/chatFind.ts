@@ -66,9 +66,15 @@ export function timelineFinder() {
 /** Saved search results have storage entry IDs; dial-client's displayed messages do not. Never
  * treat an opaque ID (or the rank of a search result) as a displayed row index. */
 export function transcriptCandidates(entries: Entry[], hit: Pick<TranscriptHit, 'role' | 'preview'>): number[] {
-  const needle = hit.preview.trim();
+  return transcriptRows(conversationEntries(entries), hit);
+}
+
+/** Timeline already has a stable, voice-merged view. A partial reply isn't a saved message. */
+export function transcriptRows(rows: Entry[], hit: Pick<TranscriptHit, 'role' | 'preview'>): number[] {
+  const needle = hit.preview?.trim();
   if (!needle) return [];
-  return conversationEntries(entries).flatMap((row, i) => {
+  return rows.flatMap((row, i) => {
+    if (row.kind === 'assistant' && row.streaming) return [];
     if (row.kind === 'received' && row.source === 'journal') return hit.role === 'user' && row.text.trim() === needle ? [i] : [];
     return (row.kind === 'user' || row.kind === 'assistant') && row.kind === hit.role && row.text.trim() === needle ? [i] : [];
   });

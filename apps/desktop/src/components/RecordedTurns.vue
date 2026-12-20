@@ -21,6 +21,7 @@ const turn = computed(() => turns.value.find(t => t.id === selected.value));
 const reviewPath = ref('');
 const choices = computed(() => reviewPath.value ? checkpointsFor(turns.value, reviewPath.value) : turns.value);
 const diff = ref<Diff | null>(null);
+const previewPath = ref('');
 const hunks = computed(() => (diff.value?.diff ? diffHunks(diff.value.diff) : []));
 let revision = 0;
 let listRequest = 0;
@@ -30,8 +31,11 @@ const alternatives = computed(() => diff.value ? checkpointsFor(turns.value, dif
 const compareId = ref(''), compareError = ref('');
 const comparison = ref<Diff | null>(null);
 let comparisonRequest = 0;
+let restorePrompt: AbortController | undefined;
 function resetPreview() {
+  restorePrompt?.abort();
   revision++; diff.value = null; error.value = '';
+  previewPath.value = '';
   comparisonRequest++; compareId.value = ''; compareError.value = ''; comparison.value = null;
 }
 function reset() { resetPreview(); files.value = []; }
@@ -68,10 +72,10 @@ async function reveal() {
   panel.value.scrollIntoView({ block: 'center' });
 }
 /** Open the results at `path`'s retained checkpoints, or every recorded turn when empty. */
-let requestedTurn: number | null = null;
+const requestedTurn = ref<number | null>(null);
 function previewMatch() {
   if (props.running || loading.value || loadError.value || !reviewPath.value || selected.value) return;
-  const matches = requestedTurn == null ? choices.value : choices.value.filter(t => t.turn === requestedTurn);
+  const matches = requestedTurn.value == null ? choices.value : choices.value.filter(t => t.turn === requestedTurn.value);
   if (matches.length !== 1) return;
   selected.value = matches[0].id;
   void review(reviewPath.value);
@@ -83,7 +87,7 @@ function chooseCheckpoint(path: string, checkpoint?: number | null) {
   reset();
   reviewPath.value = path.startsWith(props.root + '/') ? path.slice(props.root.length + 1) : path;
   selected.value = '';
-  requestedTurn = checkpoint ?? null;
+  requestedTurn.value = checkpoint ?? null;
   previewMatch();
 }
 function selectTurn() { reset(); if (reviewPath.value && turn.value) void review(reviewPath.value); }
@@ -97,6 +101,7 @@ async function load() {
   try {
     const data = await engineCall<{session_id: string; turns: Turn[]}>('evidence', {action: 'turns'}, props.root, scope());
     if (request !== listRequest) return;
+    if (!data || !Array.isArray(data.turns)) throw new Error('No turn history received.');
     if (data.session_id !== props.session) throw new Error('Session changed. Reopen review.');
     turns.value = data.turns;
     if (!turn.value) {
@@ -110,6 +115,18 @@ async function load() {
       previewMatch();
     }
   }
+}
+function onToggle() {
+  if (!panel.value?.open) return;
+  asked.value = true;
+  // The footer often opens at the bottom edge, below the last visible message.
+  if (loadError.value) panel.value.querySelector('button')?.scrollIntoView({ block: 'nearest' });
+}
+function reload() {
+  // Keep the disclosure and keyboard position when the retry button disappears.
+  asked.value = true;
+  panel.value?.querySelector('summary')?.focus({ preventScroll: true });
+  void load();
 }
 watch(() => props.running, (running, previous) => {
   // A native toggle event may still be queued when the running-only panel would disappear.
@@ -134,8 +151,9 @@ async function compare() {
   } catch (e) { if (request === comparisonRequest) compareError.value = readable(e); }
 }
 async function review(path: string) {
-  if (props.running || !turn.value?.turn) return;
+  if (props.running || loading.value || loadError.value || !turn.value?.turn) return;
   resetPreview(); const request = revision;
+  previewPath.value = path;
   try {
     const result = await readCheckpoint(path, turn.value.turn);
     if (request !== revision) return;
@@ -151,6 +169,15 @@ async function review(path: string) {
 function toggleFile() {
   if (diff.value && !pending.value) files.value = reviewedSelection(files.value, diff.value, !included.value);
 }
+async function confirmRestore(message: string, title: string, okLabel: string) {
+  // A new turn or scope change invalidates the preview even with a modal open.
+  restorePrompt = new AbortController();
+  try {
+    return await ask(message, { title, kind: 'warning', okLabel }, restorePrompt.signal);
+  } finally {
+    restorePrompt = undefined;
+  }
+}
 async function restore() {
   const file = diff.value, request = revision, destination = scope();
   if (props.running || pending.value || !turn.value?.turn || !file) return;
@@ -163,7 +190,7 @@ async function restore() {
     : `Restore these ${items.length} entire files to before turn ${checkpoint}? Chat will not rewind.\n\n${items.map(f => f.path).join('\n')}`;
   pending.value = true;
   try {
-    if (!await ask(message, {title: 'Restore checkpointed files', kind: 'warning', okLabel: items.length === 1 ? 'Restore file' : 'Restore files'}) || props.running || request !== revision) return;
+    if (!await confirmRestore(message, 'Restore checkpointed files', items.length === 1 ? 'Restore file' : 'Restore files') || props.running || request !== revision) return;
     await engineCall('restore_checkpoint_files', {session_id: props.session, turn: checkpoint, files: items}, props.root, destination);
     if (request === revision) { reset(); showToast(items.length === 1 ? `Restored ${items[0].path}` : `Restored ${items.length} files`); }
   } catch (e) { if (request === revision) { reset(); error.value = readable(e); } }
@@ -174,7 +201,7 @@ async function restoreHunk(hunkIndex: number) {
   if (props.running || !file?.safe_restore || file.truncated || pending.value) return;
   pending.value = true;
   try {
-    if (!await ask(`Revert hunk #${hunkIndex + 1} of ${file.path} without rewinding chat?`, {title: 'Revert checkpoint hunk', kind: 'warning', okLabel: 'Revert hunk'}) || props.running || request !== revision) return;
+    if (!await confirmRestore(`Revert hunk #${hunkIndex + 1} of ${file.path} without rewinding chat?`, 'Revert checkpoint hunk', 'Revert hunk') || props.running || request !== revision) return;
     await engineCall('restore_checkpoint_hunk', {session_id: props.session, turn: file.turn, path: file.path, token: file.token, hunk_index: hunkIndex}, props.root, destination);
     if (request === revision) {
       showToast(`Reverted hunk #${hunkIndex + 1} of ${file.path}`);
@@ -185,23 +212,35 @@ async function restoreHunk(hunkIndex: number) {
 }
 </script>
 <template>
-  <details v-if="shown" ref="panel" class="recorded" :class="{ unusual }" @toggle="asked ||= !!panel?.open">
-    <summary><Icon class="chevron" name="chevronRight" :size="12" />Turn results<span v-if="loadError" class="status">Unavailable</span><span v-else-if="turns[0]" class="status">Latest · {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span></summary>
-    <p v-if="loadError" role="alert">{{ loadError }} <button class="btn btn-secondary" @click="load">Reload</button></p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="loading && !turns.length">Loading recorded results…</p>
-    <p v-else-if="!turns.length && !loadError">No recorded turn result available.</p>
-    <p v-if="reviewPath && !loading">{{ turn ? 'Checkpoint for' : choices.length ? 'Choose a retained turn for' : 'No retained checkpoint for' }} <code>{{ reviewPath }}</code>. <button class="btn btn-secondary" :disabled="pending" @click="showAll">Show all turns</button></p>
+  <details v-if="shown" ref="panel" class="recorded" :class="{ unusual: unusual || loadError }" @toggle="onToggle">
+    <summary>
+      <Icon class="chevron" name="chevronRight" :size="12" />
+      <span v-if="loadError" class="load-error">Couldn’t load recorded turn results</span>
+      <template v-else>
+        Turn results
+        <span v-if="loading" class="status">Loading…</span>
+        <span v-else-if="turns[0]" class="status">Latest · {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span>
+      </template>
+    </summary>
+    <p v-if="loadError" role="alert">{{ loadError }} <button class="btn btn-secondary" @click="reload">Reload results</button></p>
+    <p v-else-if="loading" role="status">Loading recorded results…</p>
+    <template v-else>
+    <p v-if="!turns.length">No recorded turn result available.</p>
+    <p v-if="reviewPath">
+      <span v-if="!turn && requestedTurn != null && choices.length">Turn {{ requestedTurn }} is unavailable. </span>
+      {{ turn ? 'Checkpoint for' : choices.length ? 'Choose a retained turn for' : 'No retained checkpoint for' }} <code>{{ reviewPath }}</code>.
+      <button class="btn btn-secondary" :disabled="pending" @click="showAll">Show all turns</button>
+    </p>
     <p v-if="choices.length === 1 && turn">{{ turn.label }}</p>
     <select v-else-if="choices.length" v-model="selected" :disabled="pending" aria-label="Recorded turns (newest first)" @change="selectTurn"><option v-if="reviewPath" disabled value="">Choose a turn…</option><option v-for="t in choices" :key="t.id" :value="t.id">{{ t.label }} · {{ t.outcome.replaceAll('_', ' ') }}</option></select>
     <template v-if="turn">
-      <p><b>{{ turn.outcome.replaceAll('_', ' ') }}</b>{{ turn.step_limit ? ' · Step limit reached' : '' }} · Recorded at turn end, not rechecked now.</p>
+      <p><b v-if="choices.length === 1">{{ turn.outcome.replaceAll('_', ' ') }} · </b>{{ turn.step_limit ? 'Step limit reached · ' : '' }}At turn end · not rechecked</p>
       <div v-if="turn.details?.length" :key="turn.id" class="details" tabindex="0" role="region" aria-label="Recorded details">
         <p v-for="(line, index) in turn.details" :key="index">{{ line }}</p>
       </div>
-      <div v-if="turn.turn && turn.files.length"><b>Checkpoint review</b>
+      <div v-if="turn.turn && turn.files.length" class="checkpoint"><b>Checkpoint review</b>
         <p v-if="running">Wait for the current turn to finish before reviewing checkpoint files.</p>
-        <p v-else>Compare the file before this turn with its contents now. Later edits may appear.</p>
+        <p v-else>Before this turn → now, including later edits.</p>
         <button v-for="path in turn.files" :key="path" class="btn btn-secondary" :disabled="running || pending" :aria-pressed="diff?.path === path" @click="review(path)">{{ path }}</button>
         <div v-if="files.length">
           <p role="status">Selected for restore: {{ files.map(f => f.path).join(', ') }}</p>
@@ -209,13 +248,18 @@ async function restoreHunk(hunkIndex: number) {
           <button class="btn btn-secondary" :disabled="pending" @click="files = []">Clear selection</button>
         </div>
       </div>
+      <p v-if="error" role="alert">
+        <template v-if="previewPath">Preview unavailable for <code>{{ previewPath }}</code>. </template>{{ error }}
+        <button v-if="previewPath" class="btn btn-secondary" @click="review(previewPath)">Retry preview</button>
+      </p>
+      <p v-else-if="previewPath && !diff" role="status">Loading preview for <code>{{ previewPath }}</code>…</p>
       <template v-if="diff && !running">
         <p><b>Before turn {{ diff.turn }} → current · <code>{{ diff.path }}</code></b></p>
         <label v-if="turn.files.length > 1 && diff.safe_restore && diff.diff && !diff.truncated">
           <input type="checkbox" :disabled="pending" :checked="included" @change="toggleFile" /> Select entire file for restore
         </label>
         <p v-if="diff.truncated" role="status">Partial preview. Hunk actions are unavailable. Restoring affects the entire file.</p>
-        <div v-if="diff.diff && hunks.length" class="hunk-list">
+        <div v-if="diff.diff && hunks.length" class="hunk-list" tabindex="0" role="region" aria-label="Checkpoint diff">
           <div v-for="(hunk, idx) in hunks" :key="idx" class="hunk-card">
             <div class="hunk-head">
               <code>{{ hunk.header }}</code>
@@ -230,14 +274,14 @@ async function restoreHunk(hunkIndex: number) {
         <p v-if="!diff.safe_restore">Restore unavailable: {{ diff.conflict || 'Final edit could not be verified.' }}</p>
         <button v-if="!files.length && diff.safe_restore && (diff.diff || diff.truncated)" class="btn btn-secondary" :disabled="pending" @click="restore">Restore this file to before the turn…</button>
         <button class="btn btn-secondary" @click="showDiff(diff.path)">Open Git working-tree diff</button>
-        <div v-if="alternatives.length">
+        <div v-if="alternatives.length" class="checkpoint">
           <label>Compare another checkpoint for <code>{{ diff.path }}</code>
             <select v-model="compareId" :disabled="pending" @change="compare">
               <option value="">No comparison</option>
               <option v-for="t in alternatives" :key="t.id" :value="t.id">Before turn {{ t.turn }} · {{ t.label }}</option>
             </select>
           </label>
-          <p v-if="compareError" role="alert">{{ compareError }}</p>
+          <p v-if="compareError" role="alert">{{ compareError }} <button class="btn btn-secondary" :disabled="pending" @click="compare">Retry comparison</button></p>
           <template v-else-if="comparison">
             <p>Read only · Before turn {{ comparison.turn }} → current. Each preview uses disk contents when opened, not the other checkpoint.</p>
             <p v-if="comparison.truncated" role="status">Partial preview.</p>
@@ -247,6 +291,7 @@ async function restoreHunk(hunkIndex: number) {
           <p v-else-if="compareId" role="status">Loading comparison…</p>
         </div>
       </template>
+    </template>
     </template>
   </details>
   <section v-if="recovery" class="recovery" :class="{ earlier: turn !== turns[0] }" aria-label="Resume interrupted work">
@@ -259,12 +304,41 @@ async function restoreHunk(hunkIndex: number) {
   </section>
 </template>
 <style scoped>
-.recorded { margin: var(--space-sm-md) 0; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0 var(--space-md); background: var(--glass-soft); font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
-.recorded[open] { padding-bottom: var(--space-sm); }
-summary { display: flex; align-items: center; gap: var(--space-xxs); margin: 0 -12px; padding: 7px 12px; border-radius: var(--radius-md); cursor: pointer; list-style: none; color: var(--text); } summary::-webkit-details-marker { display: none; } summary:hover { background: var(--hover); color: var(--text-strong); } select { max-width: 100%; margin-top: var(--space-sm); } p { margin: var(--space-xs-sm) 0; } .btn { margin: 3px; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
+.recorded { margin: var(--space-xs) 0; padding: 0 var(--space-md); font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.recorded[open] { padding-bottom: var(--space-sm); background: var(--glass-soft); border-radius: var(--radius-md); }
+.recorded:not([open]) summary { color: var(--text-muted); }
+summary { display: flex; align-items: center; gap: var(--space-xxs); margin: 0 -12px; padding: 7px 12px; border-radius: var(--radius-md); cursor: pointer; list-style: none; color: var(--text); }
+summary::-webkit-details-marker { display: none; }
+summary:hover { background: var(--hover); color: var(--text-strong); }
+select {
+  display: block;
+  max-width: 100%;
+  margin-top: var(--space-sm);
+  padding: var(--space-xs-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  text-overflow: ellipsis;
+  color: var(--text);
+  background: var(--raised);
+  cursor: pointer;
+}
+p { margin: var(--space-xs-sm) 0; }
+.btn { margin: 3px; max-width: calc(100% - 6px); overflow-wrap: anywhere; white-space: normal; height: auto; min-height: 28px; }
 .chevron { flex: none; margin-right: var(--space-xs-sm); color: var(--text-faint); transition: transform var(--dur-base) var(--ease); } .recorded[open] > summary > .chevron { transform: rotate(90deg); }
 .status { margin-inline-start: auto; color: var(--text-muted); font-size: var(--text-xs); }
-.unusual .status { color: var(--warning); }
+.unusual .status, .load-error { color: var(--warning); }
+.checkpoint { margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--border); }
+.checkpoint b, .recorded[open] summary { color: var(--text); }
+.recorded .btn[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 0 0 1px var(--focus-border); }
+.recorded [role="alert"] { color: var(--danger); }
+.hunk-list { max-height: min(45vh, 24rem); overflow: auto; margin-block: var(--space-sm); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.hunk-list:focus-visible { outline: 1px solid var(--focus-border); }
+.hunk-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); background: var(--glass-soft); }
+.hunk-body { margin: 0; white-space: pre-wrap; user-select: text; font: var(--text-xs)/1.6 var(--font-mono); color: var(--text); }
+.hunk-line { display: block; padding-inline: var(--space-sm); }
+.hunk-line.add { background: color-mix(in srgb, var(--success) 14%, transparent); }
+.hunk-line.del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .recovery { font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
 .recorded[open] + .recovery .recap, .recorded[open] + .recovery.earlier { display: none; }
 .details, .recap { max-height: 12rem; overflow: auto; user-select: text; }

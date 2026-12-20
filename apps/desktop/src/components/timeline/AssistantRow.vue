@@ -16,6 +16,7 @@ import ReasoningDisclosure from "../ReasoningDisclosure.vue";
 
 const props = defineProps<{
   snapshot: () => OpenSnapshot;
+  cardScope?: string;
   root: string;
   preview: boolean;
   inference?: OpenSnapshot['lastInference'];
@@ -54,7 +55,7 @@ function sourceTitle(source: TurnSource): string {
   return source.inContext ? `${source.label}: in this answer's context` : `${source.label}: read during this answer`;
 }
 
-const voiceLabels = { queued: 'Queued for speech', speaking: 'Speaking', spoken: 'Spoken', unavailable: 'Audio unavailable', interrupted: 'Interrupted' };
+const voiceLabels = { queued: 'Queued for speech', speaking: 'Speaking', spoken: 'Spoken', unavailable: 'Audio unavailable', interrupted: 'Speech interrupted' };
 const report = computed(() => !props.entry.streaming && !props.entry.abandoned && !props.move ? reportedAnswer(props.entry.text) : null);
 const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.voiceState ? voiceLabels[props.entry.voiceState] : '');
 /** "Regenerate" on the last answer: why not, or `""` when it can. */
@@ -84,13 +85,13 @@ const lastInferenceCacheState = computed(() =>
     <summary>Earlier copy of this answer</summary>
     <div class="search-source">{{ entry.text }}</div>
   </details>
-  <div v-else class="message-body" :class="{ voiced: voiceLabel }">
+  <div v-else class="message-body" :class="{ voiced: voiceLabel, narration: !closing && !entry.streaming && !entry.abandoned && !report && !match && !move }">
     <span v-if="voiceLabel" class="voice-marker" role="img" :aria-label="voiceLabel" :title="voiceLabel">
       <Icon name="volume" :size="13" />
     </span>
     <div v-if="match?.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="match" /></div>
     <p v-else-if="report" class="report-warning">{{ report.warning }}</p>
-    <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="move ? move.before : report ? report.body : entry.text" :streaming="entry.streaming" :workspace-root="root" />
+    <Markdown v-show="match?.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="move ? move.before : report ? report.body : entry.text" :streaming="entry.streaming" :workspace-root="root" :card-scope="cardScope" />
   </div>
   <div v-if="move" class="chat-move-proposal">
     <p>Proposed move: <strong>{{ move.session?.title ?? move.chat ?? 'Current chat' }}</strong> → <span class="mono">{{ move.path }}</span></p>
@@ -109,16 +110,16 @@ const lastInferenceCacheState = computed(() =>
     </span>
   </div>
   <div v-if="!entry.streaming && entry.text.trim()" class="message-footer">
-    <span v-if="voiceLabel" class="voice-state" aria-hidden="true" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading }">
+    <span v-if="voiceLabel" class="voice-state" aria-hidden="true" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading, done: !reading && entry.voiceState === 'spoken' }">
       {{ voiceLabel }}
     </span>
     <div class="actions" :class="{ shown: last || reading, mid: !closing }">
       <button
         class="act save"
-        title="Save to a type…"
+        title="Save to a type…" aria-label="Save"
         @click="saveMenu($event, pendingSave(entry.text, [], root, snapshot().sessionId), $event.currentTarget as HTMLElement)"
       >
-        <Icon name="bookmark" :size="14" /> Save
+        <Icon name="bookmark" :size="14" />
       </button>
       <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="emit('quote', entry.text)">
         <Icon name="quote" :size="14" />
@@ -139,7 +140,7 @@ const lastInferenceCacheState = computed(() =>
       </button>
       <button
         v-if="live && entry.voiceState !== 'speaking'"
-        class="act"
+        class="act" :class="{ secondary: !reading }"
         :title="reading ? 'Stop reading' : 'Read aloud'"
         :aria-label="reading ? 'Stop reading' : 'Read aloud'"
         @click="emit('read')"
@@ -164,10 +165,16 @@ const lastInferenceCacheState = computed(() =>
 .message-footer { display: flex; align-items: center; gap: var(--space-xs-sm); flex-wrap: wrap; }
 .message-footer .actions { flex: 1; margin-left: -6px; align-items: center; flex-wrap: wrap; }
 .message-footer .actions:not(.shown) { margin-top: 0; }
-.message-footer .actions:not(.shown) .act { height: 21px; }
+.message-footer .actions:not(.shown) .act { height: 24px; }
 .message-body.voiced { position: relative; padding-inline-start: 20px; }
 .voice-marker { position: absolute; inset-inline-start: 0; top: 0.3em; display: flex; color: var(--text-muted); }
-.voice-state { font-size: var(--text-xs); color: var(--text-muted); padding: 2px 6px; border-radius: var(--radius-sm); background: var(--surface); }
+/* Distinguish working notes without changing the reading size or reflowing a live reply. */
+.narration :deep(.prose) { color: var(--text-muted); }
+.voice-state { font-size: var(--text-xs); color: var(--text-muted); }
+/* The speaker marker already names completed speech. Keep failures and live speech explicit. */
+@media (hover: hover) and (pointer: fine) {
+  .row:not(:hover, :focus-within) .voice-state.done { opacity: 0; }
+}
 .voice-state.active { color: var(--accent); }
 .voice-state.warning { color: var(--warning); }
 .earlier-copy summary { cursor: pointer; color: var(--text-muted); }

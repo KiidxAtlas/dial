@@ -8,7 +8,8 @@ import Icon from "./Icon.vue";
 const props = defineProps<{ plan: Task[] }>();
 const done = computed(() => props.plan.filter((t) => t.status === "completed").length);
 const state = (status: string) =>
-  ["abandoned", "cancelled", "blocked"].includes(status) ? "dropped" : status === "completed" || status === "in_progress" ? status : "pending";
+  ["abandoned", "cancelled", "skipped"].includes(status) ? "dropped" :
+    ["completed", "in_progress", "blocked"].includes(status) ? status : "pending";
 const expanded = ref(false);
 const current = computed(() => props.plan.find(t => t.status === 'in_progress') ?? props.plan.find(t => state(t.status) === 'pending'));
 </script>
@@ -21,12 +22,12 @@ const current = computed(() => props.plan.find(t => t.status === 'in_progress') 
       <span class="count">{{ done }} of {{ plan.length }}</span>
       <span v-if="current && !expanded" class="truncate" :title="current.text"><template v-for="(part, i) in codeParts(current.text)" :key="i"><code v-if="part.code">{{ part.text }}</code><template v-else>{{ part.text }}</template></template></span>
     </summary>
-    <ol v-if="expanded">
+    <ol v-if="expanded" role="list">
       <li v-for="(task, i) in plan" :key="i" :class="state(task.status)" :aria-current="task.status === 'in_progress' ? 'step' : undefined">
         <span class="mark" aria-hidden="true">
-          <span v-if="task.status === 'in_progress'" class="spinner" />
-          <Icon v-else-if="task.status === 'completed'" name="check" :size="9" />
+          <Icon v-if="task.status === 'completed'" name="check" :size="9" />
         </span>
+        <span :class="['dropped', 'blocked'].includes(state(task.status)) ? 'reason' : 'sr-only'">{{ task.status.replaceAll('_', ' ') }}: </span>
         <span class="text"><template v-for="(part, j) in codeParts(task.text)" :key="j"><code v-if="part.code">{{ part.text }}</code><template v-else>{{ part.text }}</template></template></span>
       </li>
     </ol>
@@ -48,6 +49,7 @@ details:not([open]) summary :deep(svg) { transform: rotate(-90deg); }
 .title { color: var(--text); font-weight: 560; }
 .count { color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Marks line up with the first line of a step that wraps, as in the side panel's Plan tab. */
 li { display: flex; align-items: flex-start; gap: var(--space-sm); padding: var(--space-xxs) 0; line-height: 18px; transition: color var(--dur-slow) var(--ease); }
 .mark {
@@ -66,9 +68,11 @@ li { display: flex; align-items: flex-start; gap: var(--space-sm); padding: var(
 .completed .mark { background: var(--success); color: var(--bg); box-shadow: none; animation: tick 300ms var(--ease) both; }
 .completed .mark :deep(svg) { stroke-width: 3.2; }
 .completed .text { color: var(--text-faint); }
-.in_progress .mark { box-shadow: none; }
+/* The current step can stay selected while work pauses for a question. */
+.in_progress .mark { box-shadow: inset 0 0 0 4px var(--accent); }
 .in_progress .text { color: var(--text); }
-.spinner { width: 12px; height: 12px; }
+.reason { flex: none; font-weight: 560; }
+.blocked .reason { color: var(--text); }
 .dropped .text { text-decoration: line-through; color: var(--text-faint); }
 .text { min-width: 0; overflow-wrap: anywhere; }
 code {

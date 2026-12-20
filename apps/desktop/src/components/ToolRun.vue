@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { liveActivity, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, type RunItem, type ToolRun } from "../toolFolds";
+import { liveActivity, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, turnSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
-import { runItemKey, ui } from "../ui";
+import { reviewGroups, type Review } from '../turnReview';
+import { relativeTo } from '../paths';
+import { reviewSelection, showDiff } from '../workspace';
+import { runItemKey, toggle, ui } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
 import FindText from "./FindText.vue";
 import Icon from "./Icon.vue";
@@ -15,10 +18,21 @@ import ReasoningDisclosure from './ReasoningDisclosure.vue';
  * arrived among them. A single call or message shows as its own row; several show a summary
  * that updates in place while they run, with the files they changed and the images they made
  * beneath it. Opening the line lists every row. */
-const props = defineProps<{ run: ToolRun; root: string; open: boolean; session: string | null; keyPrefix?: string; match: number; occurrence?: TextMatch; stalled?: boolean; previewReasoning: boolean; reasoningOpen: (index: number) => boolean }>();
+const props = defineProps<{ run: ToolRun; review?: Review; root: string; open: boolean; session: string | null; keyPrefix?: string; match: number; occurrence?: TextMatch; stalled?: boolean; previewReasoning: boolean; reasoningOpen: (index: number) => boolean }>();
 const rowKey = (item: RunItem) => runItemKey(props.session, item, props.keyPrefix);
 const emit = defineEmits<{ toggle: [run: ToolRun, event: MouseEvent]; toggleThought: [index: number] }>();
 
+const turn = computed(() => props.review?.tracking?.changeset?.checkpoint_turn ?? null);
+function inspect(path: string) {
+  const review = props.review;
+  const relative = (file: string) => relativeTo(props.root, file);
+  if (!review) return showDiff(relative(path));
+  const paths = reviewGroups(review, turnSummary(review).files).flatMap(group => group.files.map(file => file.path));
+  const target = paths.find(file => relative(file) === relative(path));
+  // A reverted intermediate change can be absent from the settled review. Keep
+  // its checkpoint, but don't displace the selected file in the review list.
+  showDiff(target ?? relative(path), turn.value, target ? reviewSelection(review, paths) : null);
+}
 const raw = computed(() => runActivity(props.run));
 /** The engine went away mid-call: the call will never report back, so stop the spinner. */
 const interrupted = computed(() => !!props.stalled && raw.value.running);
@@ -92,6 +106,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   <template v-if="only?.entry.kind === 'tool' && !activity.running && !interrupted">
     <ToolRow
       :tool="only.entry"
+      :turn="turn"
+      @inspect="inspect"
+      @toggle="emit('toggle', run, $event)"
       :standalone="!keyPrefix"
       :open-key="rowKey(only)"
       :rerun="run.reruns.has(only.entry.key)"
@@ -99,7 +116,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
       :data-entry="run.start"
       :class="{ 'current-match': match === run.start }"
     />
-    <FileChips v-if="files.length" class="previews" :files="files" />
+    <FileChips v-if="files.length" class="previews" :files="files" :turn="turn" :inspect="inspect" :root="root" />
   </template>
   <ReceivedRow
     v-else-if="only?.entry.kind === 'received'"
@@ -148,7 +165,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
     </div>
 
     <div v-if="files.length || (!open && images.length)" class="previews">
-      <FileChips v-if="files.length" :files="files" />
+      <FileChips v-if="files.length" :files="files" :turn="turn" :inspect="inspect" :root="root" />
       <div v-if="!open && images.length" class="thumbs">
         <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
       </div>
@@ -168,7 +185,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
               :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
               :data-entry="item.index"
             >
-              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
               <ReceivedRow
                 v-else-if="item.entry.kind === 'received'"
                 :entry="item.entry"

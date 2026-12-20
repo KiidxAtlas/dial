@@ -22,7 +22,7 @@ function snippet(text: string) {
       <Icon class="thought-chevron" name="chevronRight" :size="12" />
       <span class="thought-label">{{ active ? 'Thinking…' : 'Reasoning' }}</span>
       <span v-if="!open && preview" class="thought-preview">{{ snippet(text) }}</span>
-      <span v-if="!active" class="thought-count">{{ words(text) }}</span>
+      <span v-if="!active && (open || !preview)" class="thought-count">{{ words(text) }}</span>
     </button>
     <Transition name="thought-reveal">
       <div v-if="open" class="thought-frame">
@@ -41,16 +41,17 @@ function snippet(text: string) {
   box-sizing: border-box;
   max-width: 100%;
   min-height: 27px;
+  margin-inline-start: -7px;
   padding: 3px 9px 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--glass-soft);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   font-size: var(--text-sm);
   color: var(--text-muted);
   transition: background var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease);
 }
 .thinking:hover { background: var(--hover); }
-.thinking.is-thinking { border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
+.thinking.is-thinking { background: var(--glass-soft); border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
 .thinking[aria-expanded="true"] { background: var(--hover); }
 .thinking:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 2px; }
 .thought-label { flex: none; font-weight: 500; }

@@ -1,7 +1,23 @@
 import { sharesPrefix } from './entryPages.ts';
 import { conversationEntries } from './toolFolds.ts';
 import { withoutLivePoint } from './features/companion/livePoint.ts';
-import type { Entry } from './types';
+import type { Entry, OpenSnapshot } from './types';
+
+export function isAnswer(entry: Entry) {
+  return entry.kind === 'assistant' && !entry.streaming && !entry.abandoned && !!entry.text.trim();
+}
+
+/** Never transfer the latest turn's stats or undo action to a previous answer or a work note. */
+export function lastAnswerIndex({ entries, turnRunning }: Pick<OpenSnapshot, 'entries' | 'turnRunning'>) {
+  if (turnRunning) return -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.kind === 'user' || entry.kind === 'error') break;
+    if (isAnswer(entry)) return i;
+    if (entry.kind === 'assistant' && (entry.abandoned || entry.streaming)) break;
+  }
+  return -1;
+}
 
 function display(entry: Entry): Entry {
   if (entry.kind !== 'assistant') return entry;
@@ -25,7 +41,7 @@ export function earlierCopies(rows: Entry[]) {
   rows.forEach((entry, i) => {
     if (entry.kind === 'tool' && entry.check) return;
     if (entry.kind === 'notice' && entry.noticeKind !== 'steer' && !entry.speechQueued) return;
-    if (entry.kind !== 'assistant' || entry.voiceState || entry.streaming || entry.abandoned || !entry.text.trim()) {
+    if (entry.kind !== 'assistant' || entry.voiceState || !isAnswer(entry)) {
       previous = -1;
       return;
     }

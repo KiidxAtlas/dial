@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A prompt you sent: its text, what was attached, and the actions under it (copy, fork, edit, undo).
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { engine } from "../../bridge";
 import { sessionTreeView } from "../../commandRunner";
 import type { TextMatch } from "../../chatFind";
@@ -37,6 +37,34 @@ const props = defineProps<{
 const recording = computed(() => recordingPrompt(props.entry.text));
 const chips = computed(() => recording.value?.otherFiles.map(file => ({ ...file, ...attachmentChip(file) })));
 const caption = computed(() => recording.value?.caption ?? props.entry.text);
+const promptText = ref<HTMLElement>();
+const foldLines = 10;
+const foldable = ref(false);
+// Only measure long candidates. Narrow glyphs can fit even above the character limit.
+watch([promptText, caption, () => props.highlighted], ([el, text, highlighted], _, cleanup) => {
+  if (!el || highlighted || !isLongPrompt(text)) {
+    foldable.value = false;
+    return;
+  }
+  const measure = () => {
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight);
+    foldable.value = el.scrollHeight > lineHeight * foldLines + 1;
+  };
+  // Changing the clamp resizes the observed row; do it outside observer delivery.
+  let frame = 0;
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(measure);
+  });
+  observer.observe(el);
+  cleanup(() => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  });
+  measure();
+}, { flush: 'post' });
+const promptKey = computed(() => entryKey(props.session, 'prompt', props.index));
+const expanded = computed(() => ui.expanded.has(promptKey.value));
 
 function fork() {
   const snap = props.snapshot();
@@ -50,11 +78,11 @@ function fork() {
   <div class="user">
     <div class="prompt-head">
       <div class="actions" :class="{ shown: last && !running }">
+        <button v-if="session && !running && live" class="act secondary" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
+        <button v-if="session && !running && live" class="act secondary" title="Browse and compare conversation paths (files unchanged)" aria-label="Browse conversation paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
         <button v-if="caption" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(caption)">
           <Icon name="copy" :size="14" />
         </button>
-        <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
-        <button v-if="session && !running && live" class="act" title="Browse and compare conversation paths (files unchanged)" aria-label="Browse conversation paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
         <template v-if="last && undoable">
           <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snapshot())">
             <Icon name="pencil" :size="14" />
@@ -76,9 +104,9 @@ function fork() {
       <div class="speaker">You<span v-if="entry.voice" class="voice-badge"><Icon name="mic" :size="12" />Voice</span></div>
     </div>
     <div class="bubble">
-      <div v-if="caption" class="user-text" :class="{ clamped: !highlighted && isLongPrompt(caption) && !ui.expanded.has(entryKey(session, 'prompt', index)) }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
-      <button v-if="!highlighted && isLongPrompt(caption)" class="more" :aria-expanded="ui.expanded.has(entryKey(session, 'prompt', index))" @click="toggle(entryKey(session, 'prompt', index))">
-        {{ ui.expanded.has(entryKey(session, 'prompt', index)) ? "Show less" : `Show all ${caption.split("\n").length} lines` }}
+      <div v-if="caption" ref="promptText" class="user-text" :class="{ clamped: foldable && !expanded }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
+      <button v-if="foldable" class="more" :aria-expanded="expanded" @click="toggle(promptKey)">
+        {{ expanded ? "Show less" : "Show full prompt" }}
       </button>
       <template v-if="recording">
         <div v-for="clip in recording!.videos" :key="clip.path" class="sent-video">
@@ -143,7 +171,7 @@ function fork() {
 .chevron { margin-inline-start: auto; }
 .attachment[open] .chevron { transform: rotate(90deg); }
 .user-text.clamped {
-  max-height: calc(1.5em * 10);
+  max-height: calc(1lh * v-bind(foldLines));
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
   mask-image: linear-gradient(to bottom, #000 70%, transparent);

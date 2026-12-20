@@ -348,3 +348,20 @@ test("a richer answer, another utterance and a new turn are not speech receipts"
   assert.equal(rows[3], richer);
   assert.deepEqual(findOccurrences(raw, ack.message).map(m => m.entry), [0, 3, 4, 6]);
 });
+
+test('grouped calls only claim completed work backed by receipts', () => {
+  for (const [activity, noun, receipt, result] of [
+    ['image', 'image', { images: ['out.png'] }, 'Generated 1 image'],
+    ['edit', 'edit', { changedPaths: ['out.txt'] }, 'Edited 1 file'],
+    ['write', 'edit', { changedPaths: ['out.txt'] }, 'Edited 1 file'],
+  ]) {
+    const confirmed = tool('a', activity, 'succeeded', receipt);
+    for (const [state, extra] of [['failed', receipt], ['unknown', receipt], ['running', receipt], ['succeeded', {}], ['succeeded', { ...receipt, outcome: 'skipped' }]]) {
+      const attempt = tool('b', activity, state, extra);
+      const mixed = toolRuns([confirmed, attempt]).get(0);
+      assert.equal(runHeadline(mixed), `2 ${noun} calls`, `${activity}: ${state}`);
+      assert.equal(runSummary(mixed), `2 ${noun} calls`);
+    }
+    assert.equal(runHeadline(toolRuns([confirmed]).get(0)), result);
+  }
+});

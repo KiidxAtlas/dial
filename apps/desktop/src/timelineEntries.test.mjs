@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { earlierCopies, reportedAnswer, timelineEntries } from './timelineEntries.ts';
+import { earlierCopies, lastAnswerIndex, reportedAnswer, timelineEntries } from './timelineEntries.ts';
 import { timelineFinder, findOccurrences } from './chatFind.ts';
 
 const reply = (text, streaming = true) => ({ kind: 'assistant', text, reasoning: '', streaming, abandoned: false });
+
+test('last-answer actions never migrate to a prior attempt, note or prompt', () => {
+  const user = { kind: 'user' }, answer = reply('Done', false);
+  const entries = [user, answer, user, reply('Working', false)];
+  for (const end of [user, { kind: 'error' }, reply('Partial'), { ...answer, abandoned: true }]) {
+    assert.equal(lastAnswerIndex({ entries: [...entries, end], turnRunning: false }), -1);
+  }
+  entries.push(answer, { kind: 'notice' });
+  assert.equal(lastAnswerIndex({ entries, turnRunning: true }), -1);
+  assert.equal(lastAnswerIndex({ entries, turnRunning: false }), 4);
+});
 
 test('only fold matching completed copies; preserve the report, check and distinct versions', () => {
   const answer = reply('First paragraph.\n\nSecond.', false);

@@ -139,15 +139,21 @@ export function codeBlock(code: string, lang: string, label = lang.trim() || "te
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
 const renderImage = md.renderer.rules.image!;
-md.renderer.rules.image = (tokens, idx, options, env, renderer) => {
+md.renderer.rules.image = (tokens, idx, options, env: RenderEnv, renderer) => {
   const token = tokens[idx];
   const src = token.attrGet("src");
-  const alt = renderer.renderInlineAsText(token.children ?? [], options, env) || src || "image";
+  const inlineGif = src && /^data:image\/gif[;,]/i.test(src);
+  const alt = renderer.renderInlineAsText(token.children ?? [], options, env) || (inlineGif ? 'Animation' : src || 'image');
   const relative = src && /^(?![\\/]|[a-z][a-z\d+.-]*:)[^?#]+$/i.test(src);
   const media = relative && src.match(/\.(gif|mp4|m4v|mov|webm)$/i);
-  if (media) {
-    const kind = media[1].toLowerCase() === 'gif' ? 'gif' : 'video';
-    return `<span data-workspace-media="${escape(src)}" data-kind="${kind}">${escape(alt)}</span>`;
+  if (src && (media || inlineGif)) {
+    const kind = inlineGif || /\.gif$/i.test(src) ? 'gif' : 'video';
+    const player = `<span data-workspace-media="${escape(src)}" data-kind="${kind}">${escape(alt)}</span>`;
+    // The document handles links during capture. Keep interactive controls outside the anchor
+    // and retain its original accessible label and destination.
+    if (!env.inLink) return player;
+    (env.linkPlayers ??= []).push(player);
+    return escape(alt);
   }
   // Relative raster images belong to the workspace and load through the app. The CSP blocks every
   // other image except inline data, so show those as a link or label instead of a broken icon.
@@ -156,9 +162,9 @@ md.renderer.rules.image = (tokens, idx, options, env, renderer) => {
     token.attrs?.splice(token.attrIndex("src"), 1);
     return renderImage(tokens, idx, options, env, renderer);
   }
-  if (src && /^data:image\/(png|jpeg|gif|webp);/i.test(src)) return renderImage(tokens, idx, options, env, renderer);
+  if (src && /^data:image\/(png|jpeg|webp);/i.test(src)) return renderImage(tokens, idx, options, env, renderer);
   const label = escape(`Image: ${alt}`);
-  return src && /^https?:/i.test(src) ? `<a href="${escape(src)}">${label}</a>` : `<span class="image-ref">${label}</span>`;
+  return !env.inLink && src && /^https?:/i.test(src) ? `<a href="${escape(src)}">${label}</a>` : `<span class="image-ref">${label}</span>`;
 };
 // markdown-it accepts EOF as an implicit closing fence. Its source map includes both
 // delimiters only for an explicit close; token.content contains just the body lines.
@@ -208,7 +214,11 @@ function imageLink(path: string, inner: string) {
 for (const type of ['link_open', 'link_close']) {
   md.renderer.rules[type] = (tokens, idx, options, env: RenderEnv, renderer) => {
     env.inLink = type === 'link_open';
-    return renderer.renderToken(tokens, idx, options);
+    const tag = renderer.renderToken(tokens, idx, options);
+    if (env.inLink || !env.linkPlayers) return tag;
+    const players = env.linkPlayers.join('');
+    env.linkPlayers = undefined;
+    return tag + players;
   };
 }
 
@@ -238,6 +248,7 @@ interface RenderEnv {
   diagrams: boolean;
   references?: unknown;
   inLink?: boolean;
+  linkPlayers?: string[];
   pending?: string[];
 }
 

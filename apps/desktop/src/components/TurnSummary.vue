@@ -3,9 +3,9 @@
 // calls ended, and the next steps (review, undo). Opening it shows the turn's own work timeline
 // (where calls sent in one request stay joined) together with the recorded file details.
 import { computed, reactive, ref, useId } from "vue";
-import { toolTarget, turnSummary, type FileChange } from "../toolFolds";
-import { turnFilesLabel, verificationSummary, type Review } from "../turnReview";
-import type { ChangesetFile, ProofState } from "../types";
+import { toolTarget, turnSummary } from "../toolFolds";
+import { reviewGroups, turnFilesLabel, verificationSummary, type Review } from "../turnReview";
+import type { ProofState } from "../types";
 import { changeRows, type GitStatusView } from "../workspaceGit";
 import { relativeTo } from "../paths";
 import { reviewSelection, showDiff } from "../workspace";
@@ -43,15 +43,20 @@ const summary = computed(() => turnSummary(props.review));
 // Shell-only changes may not have a tool row on which to show a chip.
 const unlisted = computed(() => summary.value.files.filter((_, index) => !props.review.files[index].calls.length));
 const changeset = computed(() => props.review.tracking?.changeset ?? null);
+const hasChecks = computed(() => props.review.checks.length || changeset.value?.checks.length || changeset.value?.contract.triggered_rules?.length);
 // Plain replies already have Undo on the prompt. Keep tracking warnings and checks even without edits.
-const hasSummary = computed(() => props.review.files.length || props.review.checks.length
-  || props.review.tracking?.incomplete || changeset.value?.groups.length || changeset.value?.checks.length);
+const hasSummary = computed(() => props.review.files.length || props.review.tracking?.incomplete
+  || changeset.value?.groups.length || hasChecks.value);
 const verification = computed(() => verificationSummary(props.review, summary.value));
 const checksId = useId();
 const checksOpen = ref(false);
-const hasChecks = computed(() => props.review.checks.length || changeset.value?.checks.length || changeset.value?.contract.triggered_rules?.length);
+const proofOrder: Record<ProofState, number> = {
+  regression: 0, new_failure: 0, pre_existing_failure: 1, stale: 2, not_run: 2, passed: 3,
+};
 const proofs = computed(() => [...(changeset.value?.checks ?? [])].sort((a, b) =>
-  Number(a.proof_state === 'passed') - Number(b.proof_state === 'passed')));
+  proofOrder[a.proof_state] - proofOrder[b.proof_state]));
+const receipts = computed(() => [...props.review.checks].sort((a, b) =>
+  Number(b.tool.state === 'failed') - Number(a.tool.state === 'failed')));
 
 function proofLabel(state: ProofState): string {
   switch (state) {
@@ -73,28 +78,10 @@ const settled = computed(() => {
   const rows = changeRows(summary.value.files, (file) => relative(file.path.replace(/\\/g, "/")), git.files, git.repo, git.nestedRepos ?? []);
   return new Set(rows.filter((row) => row.settled).map((row) => row.item.path));
 });
-const filesLabel = computed(() => turnFilesLabel(props.review, changeset.value?.checkpoint_turn == null ? settled.value.size : 0));
+const settledCount = computed(() => turn.value == null ? settled.value.size : 0);
+const filesLabel = computed(() => turnFilesLabel(props.review, settledCount.value, 'compact'));
 
-// Grouped changes carry contract metadata, but may not cover every recorded path.
-const groups = computed(() => {
-  const remaining = new Map(summary.value.files.map(file => [relative(file.path), file]));
-  const result: { label: string; files: (FileChange & ChangesetFile)[] }[] = [];
-  const seen = new Set<string>();
-  for (const group of changeset.value?.groups ?? []) {
-    const files: (FileChange & ChangesetFile)[] = [];
-    for (const file of group.files) {
-      const key = relative(file.path);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const receipt = remaining.get(key);
-      remaining.delete(key);
-      files.push({ ...file, ...(receipt ?? { added: null, removed: null }) });
-    }
-    if (files.length) result.push({ label: group.label, files });
-  }
-  if (remaining.size) result.push({ label: result.length ? 'Other files' : 'Files', files: [...remaining.values()] });
-  return result;
-});
+const groups = computed(() => reviewGroups(props.review, summary.value.files));
 const calls = computed(() => new Map(props.review.files.map(file => [file.path, file.calls])));
 function reviewChanges(path?: string) {
   const paths = groups.value.flatMap(group => group.files.map(file => file.path));
@@ -117,7 +104,7 @@ function reviewChanges(path?: string) {
           <span v-else class="dot" />
         </span>
         <span class="headline">
-          <strong :title="review.tracking?.incomplete ?? (review.tracking ? 'Net changes to tracked workspace files' : 'Only tool receipts are available for this turn')">{{ filesLabel }}</strong>
+          <strong :title="review.tracking?.incomplete ?? turnFilesLabel(review, settledCount)">{{ filesLabel }}</strong>
           <span class="meta">
             <span v-if="summary.added !== null" class="added">+{{ summary.added }}</span>
             <span v-if="summary.removed !== null" class="removed">−{{ summary.removed }}</span>
@@ -127,20 +114,21 @@ function reviewChanges(path?: string) {
         </span>
         <Icon class="chevron" name="chevronRight" :size="12" />
       </button>
-      <button v-if="hasChecks" class="checks evidence" :aria-label="`Check details: ${verification.label}`" :aria-expanded="checksOpen" :aria-controls="checksId" @click="checksOpen = !checksOpen">
-        <span>{{ verification.label }}</span> <Icon class="chevron" name="chevronRight" :size="12" />
+      <button v-if="hasChecks" class="checks evidence" :aria-label="`Check details: ${changeset ? 'At turn end · ' : ''}${verification.label}`" :aria-expanded="checksOpen" :aria-controls="checksId" @click="checksOpen = !checksOpen">
+        <span><span v-if="changeset" class="when">At turn end · </span>{{ verification.label }}</span>
+        <Icon class="chevron" name="chevronRight" :size="12" />
       </button>
       <div v-if="summary.files.length || changeset?.groups.length || undoable" class="actions">
-        <button v-if="summary.files.length || changeset?.groups.length" class="btn btn-secondary" title="Open the turn’s file diff" @click="reviewChanges()">Review changes</button>
-        <button v-if="undoable" class="btn btn-secondary" title="Undo this turn: restore its files and remove it" @click="emit('undo')">
-          <Icon name="undo" :size="13" /> Undo turn
+        <button v-if="summary.files.length || changeset?.groups.length" class="btn btn-secondary" :title="turn != null ? `Compare before turn ${turn} with current files` : 'Open current Git changes for these files'" @click="reviewChanges()">Review changes</button>
+        <button v-if="undoable" class="btn btn-ghost" aria-label="Undo turn" title="Undo this turn: restore its files and remove it" @click="emit('undo')">
+          <Icon name="undo" :size="13" /><span v-if="summary.files.length || changeset?.groups.length">Undo turn</span>
         </button>
       </div>
     </div>
-    <FileChips v-if="!receiptsOpen && unlisted.length" class="unlisted" :files="unlisted" :turn="turn" :inspect="reviewChanges" />
+    <FileChips v-if="!receiptsOpen && unlisted.length" class="unlisted" :files="unlisted" :root="root" :turn="turn" :inspect="reviewChanges" />
     <div v-if="hasChecks" v-show="checksOpen" :id="checksId" class="changeset">
       <template v-if="checksOpen">
-        <p>{{ changeset ? 'Verification at turn end · not a live result' : 'Tool receipts only · no turn-end verification available' }}</p>
+        <p class="source">{{ changeset ? 'Recorded checks · not rechecked' : 'No turn-end verification recorded' }}</p>
         <div v-if="changeset?.contract.triggered_rules?.length" class="contract-strip">
           <span class="contract-badge" v-for="rule in changeset.contract.triggered_rules" :key="rule">Contract: {{ rule }}</span>
         </div>
@@ -159,8 +147,10 @@ function reviewChanges(path?: string) {
           </div>
         </div>
         <div v-if="review.checks.length" class="proof-strip">
-          <button v-for="call in review.checks" :key="call.tool.key" class="evidence" :class="call.tool.state" @click="emit('evidence', call.index, call.tool.key)">
-            Show receipt · <span class="truncate mono">{{ toolTarget(call.tool) || call.tool.label }}</span> · {{ call.tool.state }}
+          <strong v-if="changeset" class="source">Tool receipts · individual attempts</strong>
+          <button v-for="call in receipts" :key="call.tool.key" class="evidence" :class="call.tool.state" @click="emit('evidence', call.index, call.tool.key)">
+            <span class="attempt">Show receipt · <code>{{ toolTarget(call.tool) || call.tool.label }}</code></span>
+            <span>{{ call.tool.state }}</span>
           </button>
         </div>
       </template>
@@ -176,14 +166,14 @@ function reviewChanges(path?: string) {
             Evidence <Icon class="chevron" name="chevronRight" :size="12" />
           </button>
           <div v-if="openFiles.has(path)" class="file-record">
-            <p v-if="!calls.get(path)?.length">No separate recorded patch for this file.</p>
+            <p v-if="!calls.get(path)?.length">No separate tool receipt for this file.</p>
             <div v-for="call in calls.get(path)" :key="call.tool.key">
               <CodeBlock v-if="call.tool.output?.caption === 'diff' && call.tool.changedPaths.length === 1" caption="Recorded change · this turn" :text="call.tool.output.text" lang="diff" :max-height="280" />
-              <p v-else>No separate recorded patch for this file.</p>
+              <p v-else-if="call.tool.changedPaths.length > 1">This receipt covers {{ call.tool.changedPaths.length }} files.</p>
               <button class="btn btn-secondary" @click="emit('evidence', call.index, call.tool.key)">Show tool receipt · {{ call.tool.state }}</button>
             </div>
             <button v-if="checkpoints" class="btn btn-secondary" @click="emit('checkpoint', path)">Review retained checkpoint…</button>
-            <button v-if="turn != null" class="btn btn-secondary" @click="showDiff(path)">Compare current working tree</button>
+            <button v-if="turn != null" class="btn btn-secondary" @click="showDiff(path)">Open Git working-tree diff</button>
           </div>
         </FileChips>
       </div>
@@ -196,11 +186,11 @@ function reviewChanges(path?: string) {
 
 <style scoped>
 .turn-summary {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
   --tone: var(--text-faint);
   margin: var(--space-md) 0 var(--space-xs);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--glass-soft);
+  border-top: 1px solid var(--border);
   color: var(--text-muted);
   font-size: var(--text-sm);
   transition: border-color var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
@@ -217,14 +207,14 @@ function reviewChanges(path?: string) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-xs) var(--space-sm);
-  padding: var(--space-xs-sm) var(--space-sm);
+  gap: var(--space-xxs) var(--space-xs);
+  padding-block: var(--space-xs);
 }
 .what {
   display: flex;
-  flex: 1 1 160px;
+  flex: 1 1 146px;
   align-items: center;
-  gap: var(--space-sm);
+  gap: var(--space-xs-sm);
   min-width: 0;
   min-height: 32px;
   padding: var(--space-xs);
@@ -249,21 +239,20 @@ function reviewChanges(path?: string) {
   transition: color var(--dur-base) var(--ease), background var(--dur-base) var(--ease);
 }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
-.headline strong { font-size: var(--text-ui); font-weight: 560; color: var(--text); }
+.headline strong { font-weight: 560; color: var(--text); }
+.plain .headline strong { font-weight: 500; color: var(--text-muted); }
 .meta { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xxs) var(--space-sm); min-width: 0; }
 .added, .removed {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  padding: 1px var(--space-xs);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 .added { color: var(--success); }
 .removed { color: var(--danger); }
-.checks, .proof-strip .evidence { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.checks, .proof-strip .evidence { max-width: 100%; text-align: left; }
+.when { color: var(--text-muted); font-weight: 400; }
 .failed .checks, .partial .checks { color: var(--tone); font-weight: 560; }
-.head .btn { height: 28px; }
+.head .btn { height: 28px; padding-inline: var(--space-sm); font-size: var(--text-sm); }
 .changeset { padding: 0 var(--space-md) var(--space-sm-md); display: flex; flex-direction: column; gap: var(--space-sm); overflow-wrap: anywhere; }
 .contract-strip { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .contract-badge { padding: 2px 7px; border-radius: 999px; font-size: var(--text-xs); font-weight: 560; color: var(--text); background: color-mix(in srgb, var(--accent, #6366f1) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 35%, transparent); }
@@ -271,15 +260,18 @@ function reviewChanges(path?: string) {
 .group { display: flex; flex-direction: column; gap: var(--space-xs); }
 .group-title { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.03em; }
 .group-count { font-family: var(--font-mono); font-weight: 500; }
-.proof-strip { display: flex; flex-wrap: wrap; gap: 5px; }
-.proof-strip .evidence { min-width: 0; }
+.source { margin: 0; font-weight: 560; color: var(--text); }
+.attempt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.proof-strip { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xxs); }
+.proof-strip .evidence { justify-content: space-between; gap: var(--space-sm); }
+.proof-strip .evidence > :last-child { font-size: var(--text-xs); flex: none; }
 .proof-strip .evidence.failed { color: var(--danger); }
-.proof-pill > * { min-width: 0; overflow-wrap: anywhere; }
-.proof-pill { display: inline-flex; flex-wrap: wrap; max-width: 100%; align-items: center; gap: 5px; padding: 2px 7px; border-radius: var(--radius-sm); border: 1px solid var(--border); font-size: var(--text-xs); font-family: var(--font-mono); }
-.proof-pill.passed { border-color: color-mix(in srgb, var(--success) 45%, transparent); color: var(--success); }
-.proof-pill.regression, .proof-pill.new_failure { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
-.proof-pill.pre_existing_failure { border-color: color-mix(in srgb, var(--warning, #d97706) 45%, transparent); color: var(--warning, #d97706); }
-.proof-pill.stale, .proof-pill.not_run { color: var(--warning); }
+.proof-pill { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xxs) var(--space-sm); padding: var(--space-xs-sm); }
+.proof-pill > :is(code, span:not(:first-of-type)) { flex-basis: 100%; color: var(--text-muted); font-size: var(--text-xs); }
+.proof-pill + .proof-pill { border-top: 1px solid var(--border); }
+.proof-pill.passed .proof-state { color: var(--success); }
+.proof-pill.regression, .proof-pill.new_failure { color: var(--danger); }
+.proof-pill.pre_existing_failure, .proof-pill.stale, .proof-pill.not_run { color: var(--warning); }
 .proof-state { font-weight: 600; }
 .receipts { border-top: 1px solid var(--border); }
 @media (prefers-reduced-motion: no-preference) {
@@ -293,6 +285,17 @@ function reviewChanges(path?: string) {
 p { margin: var(--space-xs) 0; }
 .receipts section .btn { max-width: 100%; height: auto; min-height: 28px; margin: var(--space-xs) 0; white-space: normal; }
 .file-record { grid-column: 1 / -1; min-width: 0; padding-inline-start: var(--space-md-lg); }
-.results { margin: var(--space-sm) var(--space-md); }
+.results { margin: var(--space-sm) 0; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
+@container (max-width: 480px) {
+  .what { flex-basis: 100%; }
+  .actions { margin-inline-start: 0; justify-content: flex-start; }
+  .checks { margin-inline-end: auto; }
+  .changeset, .receipts section, .file-record { padding-inline: var(--space-xs); }
+}
+@container (max-width: 300px) {
+  .group-files { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .file-record { justify-self: stretch; }
+  .proof-strip .evidence { flex-wrap: wrap; }
+}
 @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
 </style>

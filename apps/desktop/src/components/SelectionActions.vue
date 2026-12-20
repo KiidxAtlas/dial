@@ -2,7 +2,7 @@
 // The Quote and Save buttons that appear over text selected in the conversation.
 // The timeline calls `check()` when a selection may have changed and `clear()` when the text
 // under the buttons moves away; Quote is the timeline's to do, as it is for a whole message.
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { pendingSave, saveMenu } from "../savedTypes";
 import type { OpenSnapshot } from "../types";
 import Icon from "./Icon.vue";
@@ -17,22 +17,35 @@ const emit = defineEmits<{ quote: [text: string] }>();
 /** Selected conversation text, with where to show its buttons (window coordinates). */
 const selection = ref<{ text: string; x: number; y: number } | null>(null);
 
+const toolbar = ref<HTMLElement | null>(null);
+let pending: number | undefined;
 function clear() {
+  clearTimeout(pending);
   if (selection.value) selection.value = null;
 }
 
 function check() {
   // After the click lands, so a click that clears the selection hides the buttons.
-  setTimeout(() => {
+  clearTimeout(pending);
+  pending = window.setTimeout(async () => {
     const sel = window.getSelection();
     const text = sel?.toString() ?? "";
     const node = sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement;
-    if (!sel || sel.isCollapsed || !text.trim() || !node?.closest(".row.k-user, .row.k-assistant, .row .spoken, .received-detail") || !props.within?.contains(node)) {
+    if (!sel || sel.isCollapsed || !text.trim() || !node?.closest(".row.k-user, .row.k-assistant, .row .spoken, .received-detail") || !props.within?.contains(node) || !props.within.contains(sel.focusNode)) {
       selection.value = null;
       return;
     }
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    selection.value = { text, x: rect.left + rect.width / 2, y: rect.top };
+    selection.value = { text, x: 0, y: 0 };
+    await nextTick();
+    const bar = toolbar.value;
+    if (!bar || !selection.value) return;
+    const gap = 8;
+    const x = rect.left + (rect.width - bar.offsetWidth) / 2;
+    const above = rect.top - bar.offsetHeight - gap;
+    const y = above < gap ? rect.bottom + gap : above;
+    selection.value.x = Math.max(gap, Math.min(x, window.innerWidth - bar.offsetWidth - gap));
+    selection.value.y = Math.max(gap, Math.min(y, window.innerHeight - bar.offsetHeight - gap));
   });
 }
 
@@ -47,8 +60,15 @@ function saveSelection(event: MouseEvent, text: string) {
 function onSelectionChange() {
   if (selection.value && window.getSelection()?.isCollapsed) selection.value = null;
 }
-onMounted(() => document.addEventListener("selectionchange", onSelectionChange));
-onBeforeUnmount(() => document.removeEventListener("selectionchange", onSelectionChange));
+onMounted(() => {
+  document.addEventListener("selectionchange", onSelectionChange);
+  window.addEventListener('resize', clear);
+});
+onBeforeUnmount(() => {
+  clear();
+  document.removeEventListener("selectionchange", onSelectionChange);
+  window.removeEventListener('resize', clear);
+});
 
 defineExpose({ check, clear });
 </script>
@@ -57,7 +77,7 @@ defineExpose({ check, clear });
   <Teleport to="body">
     <div
       v-if="selection"
-      class="quote-pop"
+      ref="toolbar" class="quote-pop"
       :style="{ left: `${selection.x}px`, top: `${selection.y}px` }"
       @mousedown.prevent
     >
@@ -79,7 +99,8 @@ defineExpose({ check, clear });
   align-items: center;
   gap: var(--space-xxs);
   padding: var(--space-xxs);
-  translate: -50% calc(-100% - 8px);
+  width: max-content;
+  max-width: calc(100vw - 16px);
   border-radius: 999px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
