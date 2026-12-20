@@ -169,7 +169,12 @@ fn efficient_guidance_shrinks_the_prefix_without_changing_capabilities() {
     };
     let full = with_agent(
         "[assistance]\nlean_local=false\n[efficiency]\nenabled=false",
-        |agent| (agent.full_schemas(&agent.offered()).unwrap(), capture(agent)),
+        |agent| {
+            (
+                agent.full_schemas(&agent.offered()).unwrap(),
+                capture(agent),
+            )
+        },
     );
     with_agent("[assistance]\nlean_local=false", |agent| {
         let concise = capture(agent);
@@ -181,7 +186,10 @@ fn efficient_guidance_shrinks_the_prefix_without_changing_capabilities() {
             concise_bytes < full_bytes,
             "efficiency schemas should shrink: {concise_bytes}B >= {full_bytes}B"
         );
-        assert_eq!(concise.1, full.1.1, "discovery descriptions must not change");
+        assert_eq!(
+            concise.1, full.1.1,
+            "discovery descriptions must not change"
+        );
         assert_eq!(concise.2, full.1.2, "the tool offer must not change");
         eprintln!(
             "built-in system prefix: {} -> {} bytes",

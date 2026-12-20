@@ -2170,8 +2170,8 @@ fn unattended_hosted_system_prompt_budget_ratchet() {
         env.len()
     );
     assert!(
-        guidance_bytes <= 4_700,
-        "unattended concise guidance regressed: {guidance_bytes}B > 4700B"
+        guidance_bytes <= 3_750,
+        "unattended concise guidance regressed: {guidance_bytes}B > 3750B"
     );
     assert!(
         env.len() <= 1_100,

@@ -205,7 +205,7 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<(Path
             let summary = summary.split(". ").next().unwrap_or(summary);
             let advice = match hint {
                 Some(hint) => format!(
-                    "{hint} Query COPY read-only (e.g. `sqlite3 -readonly`, not immutable) and export directly from rows in the same step."
+                    "{hint} Query COPY read-only (e.g. `sqlite3 -readonly`, not immutable), export, and verify with `check:true` in the same step."
                 ),
                 None => format!(
                     "Preserve originals. Use `read {database}` for schema and WAL status or `read {wal_name}:bytes=0+64`. Use `sqlite3 -readonly` only on a consistent disposable copy with matching sidecars. Invalid frames may be ignored; immutable mode skips WAL."

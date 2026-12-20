@@ -495,8 +495,8 @@ fn fixed_prefix_budget_ratchet_and_inventory() {
             "hosted unattended tool_schema_bytes regressed: {array_bytes}B > 9050B"
         );
         assert!(
-            system_bytes <= 9_250,
-            "hosted unattended system_bytes regressed: {system_bytes}B > 9250B"
+            system_bytes <= 8_800,
+            "hosted unattended system_bytes regressed: {system_bytes}B > 8800B"
         );
         // Verify full argument explanations remain recoverable on error via `parameter_help`.
         let shell_help = agent.parameter_help("bash").unwrap();

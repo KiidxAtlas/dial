@@ -192,7 +192,7 @@ pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String 
         "not found"
     };
     format!(
-        "- Eval launchers: Python {python}; JavaScript {js}. Version and containment checked at execution. Use the target runtime for checks, not a simulation in another language. Prefer standard libraries or installed project packages. Check availability in eval when unsure; reuse imports across cells. Loading installs nothing; ask before installing dependencies.\n"
+        "- Eval launchers: Python {python}; JavaScript {js}. Use the target runtime for checks (not a simulation). Prefer stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n"
     )
 }
 

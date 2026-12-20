@@ -745,10 +745,20 @@ impl<'a> Agent<'a> {
                             "- Sandbox: {}\n",
                             self.workspace.sandbox_summary()
                         ));
-                        runtimes
-                            .push_str(&tools::exec::shell::interpreter_guidance(&self.workspace));
+                        let shell_languages =
+                            tools::exec::shell::interpreter_guidance(&self.workspace);
                         if !lean {
+                            // `session_inventory().compact()` already lists exact PATH versions;
+                            // keep the shell-language line only when it adds bundled-Python or
+                            // missing-python3 notes that PATH alone does not explain.
+                            if shell_languages.contains("bundled")
+                                || shell_languages.contains("No python3")
+                            {
+                                runtimes.push_str(&shell_languages);
+                            }
                             runtimes.push_str(&tools::fs::system::session_inventory().compact());
+                        } else {
+                            runtimes.push_str(&shell_languages);
                         }
                     }
                     if self.config.computer_background_only && self.tool_eligible("computer") {

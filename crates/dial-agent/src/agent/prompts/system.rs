@@ -35,9 +35,9 @@ pub(crate) const HEADER_UNATTENDED: &str = "You are Dial, a coding agent.
 - Dial enforces approvals, the sandbox and budgets itself; none of this guidance widens your permissions.";
 
 pub(in crate::agent) const CODE_COMMENTS: &str = "
-- Prefer clear names. Document contracts. Briefly explain local decisions, invariants or risks, not syntax, chats or comparisons. Fix stale comments; keep credits, licenses and compatibility notes.";
+- Clear names; document contracts and non-obvious invariants/risks (not syntax/chats). Fix stale comments; keep licenses.";
 pub(in crate::agent) const COMMENT_REVIEW: &str = "
-- Flag comment errors or gaps only for concrete review risks.";
+- Flag comment issues only for concrete risks.";
 
 pub(crate) const TOOL_POLICY_PREFIX: &str = "
 
