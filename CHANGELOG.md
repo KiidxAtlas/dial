@@ -17,6 +17,11 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-20
+
+- The agent preserves cached conversation prefixes during compaction and keeps referenced file reads available. It can also start eligible read-only tools while a reply is still streaming.
+- Verification now explains why a shell check did not count. A passing replacement acceptance check for the same file can clear an obsolete helper failure without dismissing configured checks or reproductions.
+- Database tasks now warn about potentially hidden SQLite write-ahead log data before the first query.
 - Desktop asks before discarding an unsent Companion widget draft on chat changes or close. Adding a research report to the draft folds the results to leave the reply readable.
 - Narrowing Desktop no longer closes a routine form with the sidebar. Changing projects cancels pending routine deletion; a failed schedule lookup no longer looks like an empty list.
 - Desktop preserves code selections while highlighting loads, ignores command shortcuts during IME composition and withdraws obsolete restore prompts when the review changes.
@@ -36,9 +41,6 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Desktop gives final answers more prominence than progress notes. File previews expand in place and flag hidden overlaps. Check details distinguish recorded turn results from individual attempts.
 - Narrow Desktop windows use a temporary sidebar, keep Stop beside question and approval controls, and give file paths and Settings controls room to wrap. Git sync and stash actions expand on demand.
 - Transcript cards isolate calculator and checklist state, support keyboard navigation and avoid activating enclosing links during media playback. `npm run bench:transcript` in `apps/desktop` exercises large conversations.
-
-## [0.4.12] - 2026-12-20
-
 - Reduced fixed request overhead and shell-result bloat by default across CLI and Desktop when efficiency mode is enabled: tightened `read`/`edit` tool descriptions (keeping the hashline example), stripped six redundant/rare `bash` parameter descriptions (`parameter_help` retains full text on error), tightened `Environment` file-handle and loadable-tool prose, elided redundant `[complete output: artifact://...]` trailers on complete exit-0 embedded shell results, and capped successful retained hosted `bash` outputs at 8 KiB with head/tail and `artifact://` recovery links. Added hard fixed-prefix ratchets in `dial-agent` tests.
 - Fixed shell verification tracking so uncounted exit-0 follow-up probes (such as display-only, masked, or input-only commands) no longer clear an earlier passing `check:true` receipt on the same revision, ignored unambiguous call keyword arguments when detecting self-confirming numeric literals, and told the model to pass `check:true` on follow-up independent checks.
 - Efficiency mode shortens unattended tool instructions and routine answers. Shorter links let more exact repeat results fit the existing deduplication rules without changing verification credit.
