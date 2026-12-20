@@ -15,8 +15,26 @@ const engineNames: Record<string, string> = {
   vllm: 'vLLM',
   sglang: 'SGLang',
   exl3: 'ExLlamaV3',
+  'muse-inference': 'Muse Inference',
+  'sd-cpp': 'stable-diffusion.cpp',
 };
-const sourceBuildEngines = new Set(['atomic', 'ik-llama']);
+export const sourceBuildEngines = new Set(['atomic', 'ik-llama']);
+
+// Desktop runtime IDs, not model downloads. Doctor uses distinct recipe IDs for MLX and Atomic.
+export const inferenceEngines = [
+  { id: 'llama-cpp', detail: 'GGUF · CPU and GPU' },
+  { id: 'mlx', recipe: 'mlx-runtime', detail: 'MLX · Apple silicon' },
+  { id: 'muse-inference', detail: 'Muse Glimmer 1.5 · Apple silicon (macOS 26.2+) or Linux with NVIDIA CUDA' },
+  { id: 'mistral-rs', detail: 'GGUF and supported safetensors models' },
+  { id: 'atomic', recipe: 'atomic-engine', detail: 'GGUF · Apple silicon with Metal' },
+  { id: 'ik-llama', detail: 'GGUF · macOS and Linux' },
+  { id: 'mlx-serve', detail: 'MLX · Apple silicon' },
+  { id: 'vllm-mlx', detail: 'MLX · Apple silicon' },
+  { id: 'vllm', detail: 'Safetensors · Linux' },
+  { id: 'sglang', detail: 'Safetensors · Linux' },
+  { id: 'exl3', detail: 'EXL3 · NVIDIA CUDA' },
+  { id: 'sd-cpp', detail: 'Image generation · Stable Diffusion' },
+];
 
 export const engineName = (id: string) => engineNames[id] ?? id;
 export function engineOptionLabel(pin: NonNullable<ModelOption['localEngine']>, id: string): string {

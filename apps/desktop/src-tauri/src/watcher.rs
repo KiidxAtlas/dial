@@ -193,20 +193,22 @@ fn invalidate_discovery(index: &WorkspaceIndex, root: &Path, event: &Event) {
             .components()
             .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
         {
-            if matches!(
-                path.file_name().and_then(|s| s.to_str()),
-                Some("index" | "exclude" | "config" | "HEAD")
-            ) {
-                index.invalidate(false);
+            match path.file_name().and_then(|s| s.to_str()) {
+                Some("exclude" | "config") => {
+                    index.invalidate(true);
+                    return;
+                }
+                Some("index" | "HEAD") => index.invalidate(false),
+                _ => {}
             }
             continue;
         }
+        if path.ends_with(".gitignore") {
+            index.invalidate(true);
+            return;
+        }
         match event.kind {
-            EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
-                if path.ends_with(".gitignore") {
-                    index.invalidate(false);
-                }
-            }
+            EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {}
             EventKind::Create(CreateKind::File) | EventKind::Remove(RemoveKind::File) => {
                 index.invalidate(false)
             }
@@ -288,9 +290,13 @@ pub(crate) fn should_ignore_path(root: &Path, path: &Path) -> bool {
     {
         return true;
     }
-    if parts[0] == ".git" {
+    // A nested status read can create transient locks just like the outer one.
+    if let Some(git) = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case(".git"))
+    {
         return !matches!(
-            parts.get(1).copied(),
+            parts.get(git + 1).copied(),
             None | Some(
                 "HEAD"
                     | "index"
@@ -317,6 +323,12 @@ mod tests {
     #[test]
     fn ignore_filter_skips_build_churn_but_keeps_source_and_git_state() {
         let root = Path::new("/repo");
+        assert!(should_ignore_path(
+            root,
+            Path::new("/repo/sub/.git/index.lock")
+        ));
+        assert!(!should_ignore_path(root, Path::new("/repo/sub/.git/index")));
+        assert!(!should_ignore_path(root, Path::new("/repo/sub/.git")));
         assert!(!should_ignore_path(root, Path::new("/repo/src/main.rs")));
         assert!(!should_ignore_path(root, Path::new("/repo/.git/HEAD")));
         assert!(!should_ignore_path(root, Path::new("/repo/.git/index")));

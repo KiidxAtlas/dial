@@ -21,7 +21,7 @@ const RUN_LIMIT: Duration = Duration::from_secs(15);
 const LOAD_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Status {
     /// The app's frame is mounted and visible.
     pub open: bool,
@@ -29,6 +29,18 @@ pub struct Status {
     pub loaded: bool,
     /// The app version (`Full::app_version`) the frame shows.
     pub version: String,
+    data_version: String,
+    generation: u64,
+    pub preview: bool,
+    pub checks: Value,
+    #[serde(skip)]
+    logs: Vec<Log>,
+}
+
+impl Status {
+    pub fn console(&self, all: bool) -> String {
+        format_logs(&self.logs, all)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,7 +55,7 @@ fn host<R: Runtime>(app: &AppHandle<R>, call: &str) -> Result<Value, String> {
         .get_webview("main")
         .ok_or("The Dial window is not open")?;
     let script = format!(
-        "(() => {{ const h = window.__dialTypes; if (!h) return JSON.stringify({{error: 'No Type is open in Dial Desktop; open it with types_open'}}); return {call}; }})()"
+        "(() => {{ const h = window.__dialTypes; if (!h) return JSON.stringify({{error: 'The Desktop Type host is not ready'}}); return {call}; }})()"
     );
     let raw = crate::browser::eval_view_raw(&view, &script, Duration::from_secs(5))?;
     let value = crate::browser::unwrap_json(&raw)?;
@@ -58,44 +70,102 @@ pub fn status<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Status, String
     serde_json::from_value(value).map_err(|e| format!("Unreadable status: {e}"))
 }
 
-/// The type's current app version, which the frame must show before it counts as loaded, or
-/// `None` when the type has no app.
-fn version<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Option<String>, String> {
+fn versions<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(String, String), String> {
     let full = app.state::<Store>().get(id)?;
-    Ok(full.has_app.then_some(full.app_version))
+    if !full.has_app {
+        return Err("This Type has no app yet; write one with types_update".into());
+    }
+    Ok((full.app_version, full.data_version))
 }
 
-/// Wait until type `id`'s app shows its current version, or say why not.
-pub fn wait_loaded<R: Runtime>(
+/// Wait for acknowledgement of the exact data snapshot, not just the HTML load event.
+fn wait_loaded<R: Runtime>(
     app: &AppHandle<R>,
     id: &str,
+    key: &str,
+    visible: bool,
     limit: Duration,
 ) -> Result<Status, String> {
-    let want = version(app, id)?.ok_or("This Type has no app yet; write one with types_update")?;
+    let want = versions(app, id)?;
     let start = Instant::now();
     loop {
-        let now = status(app, id)?;
-        if now.open && now.loaded && now.version == want {
-            return Ok(now);
+        let mut now = status(app, key)?;
+        if (!visible || now.open) && now.loaded {
+            if now.version == want.0 && now.data_version == want.1 {
+                if versions(app, id)? != want {
+                    return Err("The Type changed while loading; retry with the latest data".into());
+                }
+                now.logs = logs(app, key)?;
+                return Ok(now);
+            }
+            if key != id {
+                return Err("The Type changed during preview; retry with the latest data".into());
+            }
         }
         if start.elapsed() >= limit {
-            return Err(if now.open {
-                "The Type's app did not finish loading; check its console with types_run, or its source".into()
+            return Err(if visible && !now.open {
+                "The Type is not visible. Show Dial Desktop and close any overlay".into()
             } else {
-                "The Type is not on screen; open it with types_open (and close any overlay)".into()
+                "The Type's app did not acknowledge the current app and data in time".into()
             });
         }
         thread::sleep(POLL);
     }
 }
 
-/// What the app logged since it loaded (errors and warnings, or everything when `all`).
-pub fn console<R: Runtime>(app: &AppHandle<R>, id: &str, all: bool) -> String {
-    let logs: Vec<Log> = host(app, &format!("h.logs({})", json!(id)))
-        .ok()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    format_logs(&logs, all)
+fn logs<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Vec<Log>, String> {
+    serde_json::from_value(host(app, &format!("h.logs({})", json!(key)))?)
+        .map_err(|e| format!("Unreadable console: {e}"))
+}
+
+/// Never switch sessions for inspection. A viewport request always gets a fresh,
+/// read-only frame; otherwise prefer the user's live view, including its scroll.
+fn inspect<R: Runtime, T>(
+    app: &AppHandle<R>,
+    id: &str,
+    viewport: Option<&str>,
+    pixels: bool,
+    read: impl FnOnce(&str, &Status) -> Result<T, String>,
+) -> Result<T, String> {
+    let narrow = match viewport {
+        Some("narrow") => true,
+        Some("desktop") => false,
+        None if status(app, id)?.open => {
+            let now = wait_loaded(app, id, id, true, LOAD_LIMIT)?;
+            return read(id, &now);
+        }
+        None => false,
+        Some(_) => return Err("Expected viewport desktop or narrow".into()),
+    };
+    let started = host(
+        app,
+        &format!("h.preview({}, {narrow}, {pixels})", json!(id)),
+    )?;
+    let key = started["key"].as_str().ok_or("Preview did not start")?;
+    let result = wait_loaded(app, id, key, pixels, LOAD_LIMIT).and_then(|now| read(key, &now));
+    let closed = host(app, &format!("h.close({})", json!(key)));
+    result.and_then(|value| closed.map(|_| value))
+}
+
+pub fn capture<R: Runtime, T>(
+    app: &AppHandle<R>,
+    id: &str,
+    viewport: Option<&str>,
+    read: impl FnOnce(&Status) -> Result<T, String>,
+) -> Result<T, String> {
+    inspect(app, id, viewport, true, |key, now| {
+        let value = read(now)?;
+        let after = status(app, key)?;
+        if !after.open
+            || !after.loaded
+            || after.generation != now.generation
+            || after.preview != now.preview
+            || versions(app, id)? != (now.version.clone(), now.data_version.clone())
+        {
+            return Err("The Type changed during capture; retry with the latest data".into());
+        }
+        Ok(value)
+    })
 }
 
 fn format_logs(logs: &[Log], all: bool) -> String {
@@ -125,11 +195,11 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<String, String> 
     app.emit("type-open", id).map_err(|e| e.to_string())?;
     let start = Instant::now();
     loop {
-        match wait_loaded(app, id, Duration::from_millis(500)) {
-            Ok(_) => {
+        match wait_loaded(app, id, id, true, Duration::from_millis(500)) {
+            Ok(now) => {
                 return Ok(format!(
                     "Opened it; the app has loaded. {}",
-                    console(app, id, false)
+                    now.console(false)
                 ));
             }
             Err(e) if e.contains("no app yet") => return Ok(format!("Opened it. {e}.")),
@@ -141,7 +211,25 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<String, String> 
 
 /// Send a validated DOM operation to the Type's frame.
 pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, operation: &Value) -> Result<String, String> {
-    wait_loaded(app, id, LOAD_LIMIT)?;
+    if operation["action"] == "inspect" {
+        return inspect(app, id, None, false, |key, now| {
+            let text = interact(app, key, operation)?;
+            let source = if now.preview {
+                "Read-only offline preview"
+            } else {
+                "Live Type"
+            };
+            Ok(format!("{source}. {}\n{text}", now.console(false)))
+        });
+    }
+    if !status(app, id)?.open {
+        return Err("Click and fill require a visible live app; open it with types_open".into());
+    }
+    wait_loaded(app, id, id, true, LOAD_LIMIT)?;
+    interact(app, id, operation)
+}
+
+fn interact<R: Runtime>(app: &AppHandle<R>, id: &str, operation: &Value) -> Result<String, String> {
     let started = host(app, &format!("h.run({}, {})", json!(id), operation))?;
     let key = started
         .get("key")
@@ -157,7 +245,7 @@ pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, operation: &Value) -> Resul
             return Err(format!(
                 "The script did not finish within {} s. {}",
                 RUN_LIMIT.as_secs(),
-                console(app, id, false)
+                format_logs(&logs(app, id)?, false)
             ));
         }
         thread::sleep(POLL);

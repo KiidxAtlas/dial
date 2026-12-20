@@ -12,7 +12,50 @@ Dial supplies search, forms, editing and storage. The first text field is the he
 as ingredient checklists (checks last until reload) and steps as numbered instructions.
 Keep field keys stable. Save supplied items with `types_add_item`. No HTML or build loop needed.
 
-## Custom HTML only
+Plan around what the user will do next. A growth plan is a tracker of separate leads, tasks,
+experiments and dated observations, not one item with a list embedded in prose. Use `title`,
+`kind`, `status`, `related` (tags matching other titles), `url`, `date`, numeric `value`, `unit`
+and Markdown `notes` as appropriate. Reuse the same metric title and unit across dates. Keep
+evidence and drafts separate from outcomes. Update by item ID; append new measurements rather
+than replacing the baseline. Don't change an existing schema just to save an item.
+
+## Interactive apps and websites
+
+Implement the requested behavior, not a screenshot of it. Use JavaScript for calculations,
+navigation, timers and local interactions. Use the item API for records, state for preferences,
+and public HTTPS APIs for live data. Show failures and distinguish queued work from results.
+Never put credentials in app code or state. If a service requires a backend, explain that limit.
+
+Inside `template dial-items`, `<button dial-set="status" value="Ready">Mark ready</button>`
+updates just that item's text field and reflects its saved value with `aria-pressed`.
+For work that actually needs an agent, call `dial.ask` from a user action:
+
+```html
+<button id="research">Ask Dial to research leads</button><output role="status"></output>
+<script>
+document.querySelector('#research').onclick = async function () {
+  this.disabled = true;
+  const status = document.querySelector('output');
+  try {
+    const sent = await dial.ask('Find three new leads with evidence and add them to this Type.');
+    status.textContent = sent ? 'Sent to Type chat' : 'Cancelled';
+  } catch (error) { status.textContent = error.message; }
+  finally { this.disabled = false; }
+};
+</script>
+```
+
+The focused live app can propose up to 4,000 characters while Dial is idle. Desktop shows the
+request for review every time. `true` means sent, not finished; `false` means declined. No chat
+contents are returned. Render saved results via `dial.onChange`. Never auto-request on load.
+Test the resulting state or output, not just the click. Don't send real requests during testing.
+
+Other reviewed actions (live, focused app only; one request at a time):
+
+- `await dial.generate(prompt, {signal, onDelta})` returns generated text, not a chat reply. Options are optional. Use an AbortController; handle AbortError on cancellation or decline. Send only the necessary plain text (up to 4,000 characters). Render as text, never executable markup. Validate any requested JSON before use.
+- `await dial.connect(platform)` asks to open X, LinkedIn or Bluesky in Dial’s Browser. True means opened, not authenticated. Never ask for passwords or tokens.
+- `await dial.publish({platform, account, text})` proposes one public post via the Type chat. Use an exact handle or profile slug and up to 3,000 characters (platform limits still apply). True means requested, **not posted**. Never retry automatically.
+- `await dial.schedule(prompt)` proposes a recurring project prompt for review in Routines. True means editor requested, **not saved**. Do not assume a background run can access the Type or a signed-in browser.
 
 For specialized experiences, supply `html` instead of `layout`. It replaces the built-in view,
 not the items. Dial handles loading, rendering, updates and persistence for these attributes:
@@ -47,7 +90,7 @@ Network is https only: `fetch` works with APIs that allow CORS (weather without 
 `https://api.open-meteo.com/v1/forecast` and `https://geocoding-api.open-meteo.com/v1/search`),
 and scripts, styles, fonts and images may load from https CDNs (`https://cdn.jsdelivr.net`,
 `https://esm.sh`, `https://fonts.googleapis.com`). Plain JS or ES modules from a CDN; no build
-step. Never embed API keys the user did not give you. Handle offline and failed requests with a
+step. Never embed API keys. Handle offline and failed requests with a
 clear message and a retry.
 
 ## Libraries
@@ -137,9 +180,12 @@ Let the user add, edit and remove items in the app itself, not only through the 
 
 1. For custom apps send one `types_update` with `changes.html` and any
    field definitions together (`types_create` if the Type itself doesn't exist).
-2. Save supplied items once with `types_add_item`. For a save to an existing app, skip
-   the build and visual checks: the runtime refreshes the view automatically.
-3. After visual changes, use `types_open` if needed, then inspect `types_screenshot` for
-   layout and console errors. Test changed interactions with `types_run` (`inspect`, `click`
+2. Save supplied items once with `types_add_item`. Read back `types_items` and compare records,
+   links, sections and measurements with the source. Report omissions, even for partial saves.
+3. For every batch of writes, including saves, inspect a fresh `types_screenshot` for the same
+   Type ID. Check populated content, legibility, overflow, contrast and console errors. For design
+   changes capture before too, then check both desktop and narrow viewports. Never use Computer
+   Use to inspect Types. If capture fails, state the gap. Test changed interactions safely with
+   `types_run` (`inspect`, `click`
    or `fill` with a CSS `selector`; `fill` also takes `value`). Fix concrete problems with
    `types_source` then `types_edit`, and recheck the fix.

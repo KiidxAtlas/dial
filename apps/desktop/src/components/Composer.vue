@@ -19,12 +19,14 @@ import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes
 import { activeIdentityId } from "../identities";
 import { canUseTaskRecipes, RECORDING_INVESTIGATION, taskRecipes } from "../taskRecipes";
 import { engineCall, engineCommands, loadEngineCommands } from "../engineTools";
+import { connectorBlock, connectorPrompt, mentionable, reviewConnectors, type ConnectorRow } from "../connectors";
 import { hearingExamples } from "../hearing";
 import { lookBack, refreshReplay, replayStatus } from "../replay";
 import { isManualSlash, matchSlash, slashCommands, type SlashCommand } from "../slashCommands";
 import { runTyped, typedCommand } from "../commandRunner";
 import CommandPanel from "./CommandPanel.vue";
 import { editQueued, enqueuePrompt, queueFor, removeQueued, sendQueuedNext, stopTurn } from "../queue";
+import { awaitingTurn } from "../submissions";
 import { addToPrompt, mention } from "../workspace";
 import { isLegacyFunctionKey, normalizeArrowKey, sanitizeEditable } from "../macKeys";
 import { inTerminal } from "../keysGuard";
@@ -75,7 +77,15 @@ const selected = ref(0);
 const caret = ref(-1);
 const paths = ref<string[]>([]);
 const searching = ref(false);
-const mentionOpen = computed(() => searching.value || !!paths.value.length);
+const connectors = ref<string[]>([]);
+const matches = computed(() => {
+  const query = token.value?.toLowerCase() ?? "";
+  return [
+    ...paths.value.map(name => ({ name, connector: false })),
+    ...connectors.value.filter(id => id.toLowerCase().includes(query)).slice(0, 5).map(name => ({ name, connector: true })),
+  ];
+});
+const mentionOpen = computed(() => searching.value || !!matches.value.length);
 function trackCaret() {
   const el = input.value;
   if (el && sanitizeEditable(el)) draft.value.text = el.value;
@@ -86,6 +96,23 @@ const token = computed(() => {
   if (caret.value < 0 || (text[caret.value] && !/\s/.test(text[caret.value]))) return null;
   return /(?:^|\s)@([^\s@`]*)$/.exec(text.slice(0, caret.value))?.[1] ?? null;
 });
+// Fetch once per mention, independently of file search. Append results so a late
+// reply cannot change the keyboard selection of a file.
+watch([() => token.value !== null, draft, () => props.snap.workspace.root, () => props.snap.sessionId,
+  () => props.snap.engineId, () => props.snap.connection.state, () => ui.settingsOpen],
+  ([active, , root, sessionId, engineId, state, settings], _, cleanup) => {
+    connectors.value = [];
+    if (!active || settings || state !== "live") return;
+    let current = true;
+    cleanup(() => { current = false; });
+    const scope = { sessionId, engineId };
+    void engineCall<{ mcp?: ConnectorRow[] }>("list_extensions", {}, root, scope).then(async result => {
+      if (!current) return;
+      const rows = (result.mcp ?? []).filter(mentionable);
+      const review = rows.some(row => row.deny_selector) ? await reviewConnectors(root, scope) : null;
+      if (current) connectors.value = rows.filter(row => !connectorBlock(row, review)).map(row => row.id);
+    }).catch(() => { /* File mentions still work when extensions are unavailable. */ });
+  });
 // Batch the text and caret changes from a single keystroke. While refining a
 // query keep the old menu in place, but never let it complete the new token.
 watch([token, draft, () => props.snap.workspace.root], ([query, target, root], [, oldTarget, oldRoot], cleanup) => {
@@ -109,10 +136,11 @@ watch([token, draft, () => props.snap.workspace.root], ([query, target, root], [
   }, 150);
   cleanup(() => { current = false; clearTimeout(timer); });
 });
-function pickPath(path: string) {
-  if (searching.value || token.value === null || !paths.value.includes(path)) return;
+function pickMention(index: number) {
+  const match = matches.value[index];
+  if (searching.value || token.value === null || !match) return;
   const start = caret.value - token.value.length - 1;
-  const insert = mention(path) + " ";
+  const insert = match.connector ? connectorPrompt(match.name, start > 0) : mention(match.name) + " ";
   draft.value.text = draft.value.text.slice(0, start) + insert + draft.value.text.slice(caret.value);
   caret.value = -1;
   nextTick(() => { input.value?.focus(); input.value?.setSelectionRange(start + insert.length, start + insert.length); });
@@ -287,6 +315,7 @@ const queueKey = computed(() => (props.snap.platform === "macos" ? "⌘ Enter" :
 const showQueueShortcut = computed(() => steering.value && canQueue.value && !queue.value.stopping && !slash.value.length && !mentionOpen.value);
 const turnStatus = computed(() => {
   if (queue.value.stopping) return 'Stopping…';
+  if (!props.snap.turnRunning) return 'Starting…';
   if (approval.value) return 'Waiting for approval';
   if (props.snap.question) return 'Waiting for your answer';
   if (props.snap.waitingForBackground) return 'Waiting for background work';
@@ -503,7 +532,7 @@ function onKey(event: KeyboardEvent) {
   if (searching.value && !event.shiftKey && (key === "Tab" || key === "Enter")) {
     event.preventDefault(); return;
   }
-  const count = searching.value ? 0 : paths.value.length || slash.value.length;
+  const count = searching.value ? 0 : matches.value.length || slash.value.length;
   if (key === "Enter" && (event.metaKey || event.ctrlKey) && props.snap.turnRunning) {
     event.preventDefault(); queueDraft(); return;
   }
@@ -512,8 +541,8 @@ function onKey(event: KeyboardEvent) {
     nextTick(() => input.value?.parentElement?.querySelector('.slash-row.active')?.scrollIntoView({ block: 'nearest' }));
     return;
   }
-  if (paths.value.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
-    event.preventDefault(); pickPath(paths.value[selected.value] ?? paths.value[0]); return;
+  if (matches.value.length && !event.shiftKey && (key === "Tab" || key === "Enter")) {
+    event.preventDefault(); pickMention(selected.value); return;
   }
   if (mentionOpen.value && key === "Escape") {
     event.stopPropagation(); event.preventDefault(); caret.value = -1; return;
@@ -790,11 +819,11 @@ onMounted(focus);
             <div class="slash-foot"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> complete <kbd>Enter</kbd> run</div>
           </div>
         </Transition>
-        <div v-if="mentionOpen" class="slash" :aria-busy="searching" aria-label="Matching files" @mousedown.prevent @click.stop>
-          <div class="slash-head">{{ searching ? 'Searching files…' : 'Files' }}</div>
-          <button v-for="(path, i) in paths" :key="path" class="slash-row file-row" :disabled="searching" :class="{active: !searching && i === selected}" @click="pickPath(path)" @mouseenter="selected = i">
-            <Icon name="file" :size="13" />
-            <span class="mono truncate">{{ path }}</span>
+        <div v-if="mentionOpen" class="slash" :aria-busy="searching" aria-label="Matching files and connectors" @mousedown.prevent @click.stop>
+          <div class="slash-head">{{ searching ? 'Searching files…' : 'Files and connectors' }}</div>
+          <button v-for="(match, i) in matches" :key="`${match.connector}:${match.name}`" class="slash-row file-row" :disabled="searching" :class="{active: !searching && i === selected}" @click="pickMention(i)" @mouseenter="selected = i">
+            <Icon :name="match.connector ? 'chip' : 'file'" :size="13" />
+            <span class="mono truncate">{{ match.name }}</span><span v-if="match.connector">Connector</span>
           </button>
           <div class="slash-foot"><template v-if="!searching"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Tab</kbd> insert </template> <kbd>Esc</kbd> dismiss</div>
         </div>
@@ -929,7 +958,7 @@ onMounted(focus);
               <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
             </button>
             <div class="send-group">
-              <span v-if="snap.turnRunning" class="turn-state">
+              <span v-if="snap.turnRunning || awaitingTurn(snap)" class="turn-state">
                 <span role="status">{{ turnStatus }}</span>
                 <button class="stop" :title="`${turnStatus} · Stop the running turn (Esc)`" aria-label="Stop the running turn" aria-keyshortcuts="Escape" :disabled="!!queue.stopping" @click="stopTurn(snap)">
                   <Icon name="stop" :size="12" /> {{ queue.stopping ? 'Stopping…' : 'Stop' }}

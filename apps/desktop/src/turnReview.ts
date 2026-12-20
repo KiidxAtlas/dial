@@ -1,8 +1,9 @@
 import { checksLabel, type TurnSummary } from './toolFolds.ts';
 import type { Entry, ToolEntry, TurnFiles } from './types';
+import { relativeTo } from './paths.ts';
 
 type Receipt = { index: number; tool: ToolEntry };
-export interface Review { start: number; calls: Receipt[]; checks: Receipt[]; files: { path: string; calls: Receipt[] }[]; tracking?: TurnFiles }
+export interface Review { start: number; root?: string; calls: Receipt[]; checks: Receipt[]; files: { path: string; calls: Receipt[] }[]; tracking?: TurnFiles }
 
 /** Turn-end proof supersedes individual attempts, including successful calls before later edits. */
 export function verificationSummary(review: Review, attempts: TurnSummary) {
@@ -31,14 +32,13 @@ export function verificationSummary(review: Review, attempts: TurnSummary) {
 /** The settled filesystem receipt owns the file list; tool receipts supply supporting detail. */
 export function turnReviews(entries: Entry[], running: boolean, receipts: Record<number, TurnFiles> = {}, root = '') {
   const byEnd = new Map<number, Review[]>();
-  const prefix = root ? `${root.replace(/\\/g, '/').replace(/\/$/, '')}/` : '';
   let start = -1, calls: Receipt[] = [], checks: Receipt[] = [], files = new Map<string, Receipt[]>();
   function finish(end: number) {
     const tracking = receipts[start];
     if (start >= 0 && end >= start && (tracking || checks.length || files.size)) {
-      const paths = tracking ? [...new Set(tracking.paths)] : [...files.keys()];
+      const paths = tracking ? [...new Set(tracking.paths.map(path => relativeTo(root, path)))] : [...files.keys()];
       const recorded = paths.map(path => ({ path, calls: files.get(path) ?? [] }));
-      byEnd.set(end, [{ start, calls, checks, files: recorded, tracking }]);
+      byEnd.set(end, [{ start, root, calls, checks, files: recorded, tracking }]);
     }
   }
   entries.forEach((entry, index) => {
@@ -49,10 +49,7 @@ export function turnReviews(entries: Entry[], running: boolean, receipts: Record
       const receipt = { index, tool: entry };
       calls.push(receipt);
       if (entry.check) checks.push(receipt);
-      for (const path of new Set(entry.changedPaths.map(path => {
-        const normalized = path.replace(/\\/g, '/');
-        return receipts[start] && prefix && normalized.startsWith(prefix) ? normalized.slice(prefix.length) : path;
-      }))) {
+      for (const path of new Set(entry.changedPaths.map(path => receipts[start] ? relativeTo(root, path) : path))) {
         if (!files.has(path)) files.set(path, []);
         files.get(path)!.push(receipt);
       }
@@ -65,8 +62,10 @@ export function turnReviews(entries: Entry[], running: boolean, receipts: Record
 const sameReceipts = (a: Receipt[], b: Receipt[]) => a.length === b.length && a.every((r, i) => r.index === b[i].index && r.tool === b[i].tool);
 const sameReview = (a: Review, b: Review) =>
   a.start === b.start && sameReceipts(a.calls, b.calls) && a.files.length === b.files.length
+  && a.root === b.root
   && Boolean(a.tracking) === Boolean(b.tracking) && a.tracking?.incomplete === b.tracking?.incomplete
   && a.tracking?.changeset === b.tracking?.changeset
+  && a.tracking?.lineCounts === b.tracking?.lineCounts
   && a.files.every((file, i) => file.path === b.files[i].path && sameReceipts(file.calls, b.files[i].calls));
 
 /** `next`, keeping each turn's reviews from `previous` while they hold the same receipts, so a

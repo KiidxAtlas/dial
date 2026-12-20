@@ -229,6 +229,78 @@ test('replacing a worker never dispatches follow-ups from its unfinished turn', 
   }
 });
 
+test('Stop pressed after sending but before the turn shows is honored once', async t => {
+  const vite = await bridgeServer(t);
+  const bridge = await vite.ssrLoadModule('/src/bridge.ts');
+  const queue = await vite.ssrLoadModule('/src/queue.ts');
+  const submissions = await vite.ssrLoadModule('/src/submissions.ts');
+  const aborts = [];
+  let finishAbort;
+  bridge.engine.abort = (target) => { aborts.push(target.sessionId); return new Promise(resolve => { finishAbort = resolve; }); };
+  const show = (s) => { bridge.snapshot.value = s; queue.syncQueue(s); };
+  const keyFor = (s) => submissions.submissionKey(s.workspace.root, s.sessionId, s.engineId);
+
+  // Nothing sent and nothing running: Stop has nothing to reach.
+  const idle = snap({ sessionId: 'early-idle', engineId: 1 });
+  show(idle);
+  assert.equal(await queue.stopTurn(idle), false);
+
+  // Before the engine has the prompt: it is never sent and the caller gets it back.
+  const unsent = snap({ sessionId: 'early-unsent', engineId: 1 });
+  show(unsent);
+  const sending = bridge.engine.send('do not run', [], { workspaceRoot: unsent.workspace.root, sessionId: unsent.sessionId, engineId: unsent.engineId });
+  assert.ok(submissions.awaitingTurn(unsent), 'Stop is offered as soon as the prompt is sent');
+  const stopUnsent = queue.stopTurn(unsent);
+  assert.ok(queue.queueFor(unsent).stopping, 'the turn shows as stopping');
+  assert.equal(await sending, false, 'a prompt stopped before submission is not sent');
+  assert.equal(await stopUnsent, true);
+  assert.ok(!submissions.awaitingTurn(unsent));
+  assert.ok(!queue.queueFor(unsent).stopping, 'the composer is not left stopping');
+  assert.deepEqual(aborts, []);
+
+  // After the engine has the prompt: Stop waits for the turn, then aborts it exactly once.
+  const queued = snap({ sessionId: 'early-queued', engineId: 1 });
+  show(queued);
+  const submission = submissions.beginSubmission(keyFor(queued));
+  const stop = queue.stopTurn(queued);
+  const q = queue.queueFor(queued);
+  assert.equal(queue.stopTurn(queued), stop, 'repeated Stop shares the held request');
+  show({ ...queued });
+  assert.equal(q.stopping, stop, 'a frame before the turn starts keeps the Stop held');
+  assert.deepEqual(aborts, [], 'no abort can race ahead of the prompt');
+  const running = { ...queued, turnRunning: true, canSend: false };
+  show(running);
+  assert.deepEqual(aborts, ['early-queued'], 'the turn is aborted once it shows');
+  assert.ok(!submissions.awaitingTurn(queued));
+  assert.equal(queue.stopTurn(running), stop, 'Stop during the abort shares it');
+  show({ ...running });
+  assert.deepEqual(aborts, ['early-queued'], 'later frames never abort again');
+  finishAbort(true);
+  assert.equal(await stop, true);
+  submission.finish(true);
+  await setImmediate();
+  assert.deepEqual(aborts, ['early-queued'], 'the settled send does not abort again');
+  show({ ...queued, turnRunning: false, canSend: true });
+  assert.ok(!q.stopping);
+
+  // The send settles without a turn (refused): nothing ran, and a later turn is not stopped.
+  const refused = snap({ sessionId: 'early-refused', engineId: 1 });
+  show(refused);
+  const rejected = submissions.beginSubmission(keyFor(refused));
+  const stopRefused = queue.stopTurn(refused);
+  rejected.finish(false);
+  assert.equal(await stopRefused, true);
+  assert.ok(!queue.queueFor(refused).stopping);
+  show({ ...refused, turnRunning: true, canSend: false });
+  assert.deepEqual(aborts, ['early-queued'], 'a later turn is not aborted by a settled Stop');
+
+  // Once the turn shows, Stop goes straight to the engine as before.
+  const direct = queue.stopTurn({ ...refused, turnRunning: true, canSend: false });
+  assert.deepEqual(aborts, ['early-queued', 'early-refused']);
+  finishAbort(true);
+  assert.equal(await direct, true);
+});
+
 test('draft migration, typing and queue transfers preserve attachments without rewriting images', async t => {
   const vite = await bridgeServer(t);
   const bridge = await vite.ssrLoadModule('/src/bridge.ts');

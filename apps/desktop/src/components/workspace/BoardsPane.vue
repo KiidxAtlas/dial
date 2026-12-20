@@ -3,6 +3,7 @@
 // selected board gets an identity card (what it is, what it can do), then tabs for its live
 // console, its pins and wiring guides, the firmware project, and one-shot captures to compare.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useDocumentVisible } from '../../documentVisible';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Terminal } from '@xterm/xterm';
@@ -11,6 +12,7 @@ import '@xterm/xterm/css/xterm.css';
 import { boardSignals, compareCaptures } from '../../boardSignals';
 import { compareUsb, batteryText, filterUsb, usbReport, type UsbItem, type Battery } from '../../usbInventory';
 import { BAUDS, boardDetails, boardKey, boardName, cleanLog, ENDINGS, findBoard, hexRows, parseHex, serialSettings, type Board } from '../../boardConsole';
+import { boardPrefs } from '../../panelPreferences';
 import { resolvedTheme } from '../../appearance';
 import { terminalPrefs } from '../../terminalPrefs';
 import { addToPrompt } from '../../workspace';
@@ -44,9 +46,10 @@ const board = computed(() => {
 const selected = computed(() => board.value?.path ?? '');
 /** Plugged-in USB devices are what people come for; paired headphones and the like stay folded. */
 const showAll = ref(false);
+watch(() => boardPrefs.allPorts, () => { showAll.value = false; });
 const shown = computed(() => {
   const usb = ports.value.filter(p => p.transport === 'usb' || p.path === selected.value);
-  return showAll.value || !usb.length ? ports.value : usb;
+  return boardPrefs.allPorts || showAll.value || !usb.length ? ports.value : usb;
 });
 const hidden = computed(() => ports.value.length - shown.value.length);
 const comparison = computed(() => baseline.value && last.value && last.value !== baseline.value
@@ -94,7 +97,7 @@ function loadSettings(reset = false) {
   if (!board.value) return;
   let saved = null;
   if (!reset) try { saved = localStorage.getItem(settingsKey.value); } catch {}
-  const settings = serialSettings(saved, spec.value);
+  const settings = serialSettings(saved, spec.value ?? boardPrefs);
   baud.value = !reset && isLive.value ? live.value!.baud : settings.baud;
   framing.value = settings.framing;
   ending.value = settings.ending;
@@ -195,13 +198,6 @@ function selectDevice(p: Board) {
   target.value = p;
   if (!live.value) { wanted.value = undefined; lost.value = ''; }
 }
-watch(() => props.active, active => {
-  clearInterval(poll);
-  if (!active) return;
-  void scan();
-  poll = window.setInterval(() => void scan(true), 2000);
-  void nextTick(fitTerm);
-}, { immediate: true });
 watch(tab, t => { if (t === 'console') void nextTick(() => { fitTerm(); term?.focus(); }); });
 
 // ---- Live console --------------------------------------------------------------------------
@@ -216,6 +212,15 @@ const host = ref<HTMLElement | null>(null);
 /** Keep the identity from when the console opened, not just its recyclable OS port. */
 const wanted = ref<Board>();
 let gone = false;
+const visible = useDocumentVisible();
+// Unplug/replug detection must continue for a console, even with the window hidden.
+watch(() => props.active && (visible.value || !!live.value || !!wanted.value), active => {
+  clearInterval(poll);
+  if (!active) return;
+  void scan();
+  poll = window.setInterval(() => void scan(true), 2000);
+  void nextTick(fitTerm);
+}, { immediate: true });
 const liveBoard = computed(() => {
   if (!live.value || !wanted.value) return;
   const at = findBoard(ports.value, wanted.value);
@@ -223,6 +228,9 @@ const liveBoard = computed(() => {
 });
 const isLive = computed(() => !!board.value && liveBoard.value === board.value);
 watch([key, () => spec.value?.id, isLive, () => live.value?.baud], () => loadSettings());
+watch([() => boardPrefs.baud, () => boardPrefs.ending], () => {
+  if (!isLive.value && !spec.value) loadSettings();
+});
 const encoder = new TextEncoder();
 let term: Terminal | null = null, fit: FitAddon | null = null, observer: ResizeObserver | undefined;
 let decoder = new TextDecoder(), log = '', flush = 0, unlisten = () => {};

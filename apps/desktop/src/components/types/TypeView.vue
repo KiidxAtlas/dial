@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { focusComposer } from "../../ui";
 import { sendInType, typeApi, typeState, types, type Full } from "../../savedTypes";
 import type { OpenSnapshot } from "../../types";
-import { attach } from "../../typeHost";
 import AppFrame from "./AppFrame.vue";
 import BuildProgress from "./BuildProgress.vue";
+import TypeTools from "./TypeTools.vue";
 import Icon from "../Icon.vue";
 
 /**
@@ -17,9 +17,9 @@ const props = defineProps<{ id: string; snap: OpenSnapshot }>();
 
 const full = ref<Full | null>(null);
 const error = ref("");
-const canvas = ref<HTMLElement | null>(null);
 
-watch(() => [props.id, types.revision[props.id]], async (_, __, cleanup) => {
+watch([() => props.id, () => props.snap.workspace.root], () => { full.value = null; error.value = ''; });
+watch(() => [props.id, props.snap.workspace.root, types.revision[props.id]], async (_, __, cleanup) => {
   let current = true;
   cleanup(() => { current = false; });
   try {
@@ -30,15 +30,6 @@ watch(() => [props.id, types.revision[props.id]], async (_, __, cleanup) => {
   }
 }, { immediate: true });
 
-// The agent's types_* tools find the open app (and whether it is on screen) through this.
-let detach: (() => void) | null = null;
-watch(() => props.id, (id) => {
-  detach?.();
-  full.value = null;
-  detach = attach(id, () => canvas.value);
-}, { immediate: true });
-onBeforeUnmount(() => detach?.());
-
 const def = computed(() => full.value?.def ?? null);
 const progress = computed(() => typeState.firstSaves.get(props.id));
 /** Dial is at work in this type's own conversation. */
@@ -48,7 +39,7 @@ const running = computed(() => !!def.value && props.snap.turnRunning && def.valu
 const ideas = computed(() => {
   const name = def.value?.name ?? "this";
   return [
-    `Make ${name} a beautiful app for what I'll keep here`,
+    `Build ${name} for everyday use`,
     `What could ${name} be? Suggest three ideas`,
   ];
 });
@@ -57,20 +48,19 @@ const ask = (text: string) => void sendInType(props.id, text);
 
 <template>
   <section class="type-view">
+    <TypeTools v-if="full && !error" :key="JSON.stringify([snap.workspace.root, id])" :full="full" :root="snap.workspace.root" :busy="running || !!progress" :can-send="snap.canSend" />
     <div v-if="error" class="failed">
       <p>{{ error }}</p>
     </div>
-    <div v-else-if="full && def && full.hasApp" ref="canvas" class="canvas" :data-type-capture="id" :style="{ '--ty-accent': def.accent || 'var(--accent)' }">
-      <AppFrame :key="id" :full="full" :platform="snap.platform" />
+    <div v-else-if="full && def && full.hasApp" class="canvas" :data-type-capture="id" :style="{ '--ty-accent': def.accent || 'var(--accent)' }">
+      <AppFrame :key="JSON.stringify([snap.workspace.root, id, full.appVersion])" :full="full" :platform="snap.platform" />
     </div>
     <BuildProgress v-else-if="def && (progress || running)" :name="def.name" :steps="progress ?? {}" :running="running" />
     <div v-else-if="def" class="fresh">
       <span class="glyph">{{ def.icon }}</span>
       <h2>{{ def.name }}</h2>
       <p>
-        Dial builds {{ def.name }} into its own small app: a cookbook for recipes, a live weather app
-        for your cities, a game. Tell it below what this is for, or save an answer here with the
-        bookmark under any reply.
+        Describe an app and what its buttons should do, start from a template, or save an answer here.
         <template v-if="full?.items.length"> It already holds {{ full.items.length }} {{ full.items.length === 1 ? "item" : "items" }}.</template>
       </p>
       <div class="ideas">
@@ -104,6 +94,8 @@ const ask = (text: string) => void sendInType(props.id, text);
   box-shadow: 0 0 0 1px var(--border);
 }
 .fresh {
+  min-height: 0;
+  overflow: auto;
   margin: auto;
   max-width: 460px;
   display: flex;
@@ -137,6 +129,10 @@ const ask = (text: string) => void sendInType(props.id, text);
   width: 100%;
 }
 .ideas .btn {
+  white-space: normal;
+  height: auto;
+  min-height: var(--control-height);
+  overflow-wrap: anywhere;
   justify-content: center;
   gap: var(--space-xs-sm);
 }

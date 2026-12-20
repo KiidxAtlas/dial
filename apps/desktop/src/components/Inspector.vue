@@ -3,9 +3,11 @@ import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "
 import type { Change, OpenSnapshot, ToolEntry } from "../types";
 import { entryKey, openMenu, runItemKey, toggle, ui, type InspectorTab } from "../ui";
 import { activeReview, addToPrompt, inspectorLimit, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showDiff, showPanel, workspace } from "../workspace";
+import { boardPrefs } from "../panelPreferences";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
 import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
 import { queuedRefresh } from "../queuedRefresh";
+import { useDocumentVisible } from "../documentVisible";
 import { folders, showToast, workspaceChange } from "../bridge";
 import { relativeTo } from "../paths";
 import { aiReviewView, gitLogView, worktreesView } from "../commandRunner";
@@ -55,7 +57,8 @@ const modifier = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 const hints: Partial<Record<InspectorTab, string>> = { files: `${modifier}⇧E`, terminal: modifier === "⌘" ? "⌃`" : "Ctrl+`", browser: `${modifier}⇧B` };
 const panelButton = ref<HTMLButtonElement>();
 function panelMenu(event: MouseEvent) {
-  openMenu(event, auxiliary.map(tab => ({ label: tab.label, icon: tab.icon, hint: hints[tab.id], run: () => showPanel(tab.id) })), event.currentTarget as HTMLElement);
+  const items = auxiliary.filter(tab => tab.id !== "boards" || boardPrefs.showShortcut);
+  openMenu(event, items.map(tab => ({ label: tab.label, icon: tab.icon, hint: hints[tab.id], run: () => showPanel(tab.id) })), event.currentTarget as HTMLElement);
 }
 
 /** Heavy panels mount on first visit and stay mounted, so a shell or a page survives tab switches. */
@@ -70,6 +73,8 @@ watch(
   { immediate: true },
 );
 const shown = (tab: InspectorTab) => props.open && !ui.settingsOpen && ui.inspectorTab === tab;
+const documentVisible = useDocumentVisible();
+const changesVisible = computed(() => documentVisible.value && shown("changes"));
 /** A docked terminal shows below every other panel; undocked it is a panel like the rest. */
 const terminalShown = computed(() => ui.inspectorTab === "terminal" || ui.terminalDocked);
 const otherPanel = ref<InspectorTab>("changes");
@@ -88,7 +93,7 @@ const ACTIVITY_PAGE = 50;
 const activityLimit = ref(ACTIVITY_PAGE);
 const activity = ref<HTMLElement>();
 const activityPrefix = computed(() => `activity:${props.snap.sessionId ?? 'new'}:`);
-const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversationEntries(props.snap.entries), props.snap.sessionId)));
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversationEntries(props.snap.entries), props.snap.sessionId, props.snap.turnFiles, props.snap.workspace.root)));
 const groups = computed(() => [...runs.value.values()].reverse());
 const visibleGroups = computed(() => groups.value.slice(0, activityLimit.value));
 const stalled = computed(() => props.snap.connection.state === 'failed' || props.snap.connection.state === 'ended');
@@ -390,12 +395,12 @@ async function saveAuthor() {
   }
 }
 watch(
-  [() => shown("changes"), () => props.snap.workspace.root, () => props.snap.changes.map((c) => c.revision).join()],
+  [changesVisible, () => props.snap.workspace.root, () => props.snap.changes.map((c) => c.revision).join()],
   ([visible]) => { if (visible) void loadGit(); },
   { immediate: true },
 );
 watch(workspaceChange, ({ root }) => {
-  if (shown("changes") && root && root === props.snap.workspace.root) void loadGit();
+  if (changesVisible.value && root && root === props.snap.workspace.root) void loadGit();
 });
 /** Session-touched files; those git no longer reports as changed (committed or reverted) last. */
 const sessionPath = (c: Change) => (c.dir + c.name).replaceAll("\\", "/");
@@ -548,7 +553,7 @@ function resizeByKey(event: KeyboardEvent) {
     </div>
 
     <div v-show="['files', 'browser', 'app', 'boards'].includes(ui.inspectorTab)" class="panel">
-      <FilesPane v-if="visited.has('files')" v-show="ui.inspectorTab === 'files'" :snap="snap" />
+      <FilesPane v-if="visited.has('files')" v-show="ui.inspectorTab === 'files'" :snap="snap" :active="documentVisible && shown('files')" />
       <BrowserPane v-if="visited.has('browser')" v-show="ui.inspectorTab === 'browser'" :active="shown('browser')" />
       <AppPane v-if="visited.has('app')" v-show="ui.inspectorTab === 'app'" :root="snap.workspace.root" :active="shown('app')" />
       <BoardsPane v-if="visited.has('boards')" v-show="ui.inspectorTab === 'boards'" :key="snap.workspace.root" :root="snap.workspace.root" :active="shown('boards')" />
@@ -810,7 +815,7 @@ function resizeByKey(event: KeyboardEvent) {
           <span>Every command, edit and search Dial runs is listed here.</span>
         </div>
         <div v-else ref="activity" class="activity">
-          <ToolRun v-for="run in visibleGroups" :key="run.key" :run="run" :session="snap.sessionId"
+          <ToolRun v-for="run in visibleGroups" :key="run.key" :run="run" :session="snap.sessionId" :root="snap.workspace.root"
             :key-prefix="activityPrefix" :open="ui.expanded.has(activityPrefix + run.key)" :match="-1"
             :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen"
             @toggle="toggleGroup" @toggle-thought="toggle(thoughtKey($event))" />

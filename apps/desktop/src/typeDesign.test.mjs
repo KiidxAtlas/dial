@@ -42,6 +42,32 @@ test('answers name the local images they show', async () => {
   }
 });
 
+test('Save to Type preserves the answer before extraction and stops on storage or scope failures', async t => {
+  const vite = await bridgeServer(t);
+  const { typeApi, saveTo, pendingSave } = await vite.ssrLoadModule('/src/savedTypes.ts');
+  const { snapshot, engine } = await vite.ssrLoadModule('/src/bridge.ts');
+  const session = { workspace: { root: 'project' }, sessionId: 's', connection: { state: 'offline' }, entries: [], sessions: [] };
+  snapshot.value = session;
+  const save = pendingSave('  🍋\r\n', ['/tmp/image.png'], 'project', 's');
+  const calls = [];
+  t.mock.method(typeApi, 'get', async () => ({ def: { id: 'book', sessions: { project: 's' } }, hasApp: true }));
+  t.mock.method(typeApi, 'preserve', async (id, source) => {
+    calls.push([id, source]);
+    return { bytes: Buffer.byteLength(source.text), imageCount: source.images.length };
+  });
+  t.mock.method(engine, 'send', async () => { calls.push('extract'); return true; });
+  assert.equal(await saveTo('book', save), true);
+  assert.deepEqual(calls, [['book', save], 'extract']);
+  typeApi.preserve.mock.mockImplementationOnce(async () => { throw Error('disk full'); });
+  assert.equal(await saveTo('book', save), false);
+  typeApi.preserve.mock.mockImplementationOnce(async () => ({ bytes: 0, imageCount: 1 }));
+  assert.equal(await saveTo('book', save), false);
+  snapshot.value = { ...session, workspace: { root: 'other' } };
+  assert.equal(await saveTo('book', save), false);
+  assert.equal(typeApi.preserve.mock.callCount(), 3);
+  assert.equal(engine.send.mock.callCount(), 1);
+});
+
 test('failed Types lookup and stale workspace replies never hide ordinary sessions', async t => {
   const vite = await bridgeServer(t);
   const { typeApi, types, refreshTypes, followTypeSession, isTypeSession } = await vite.ssrLoadModule('/src/savedTypes.ts');
@@ -87,7 +113,7 @@ test('recent sessions group by age once they span more than one', async t => {
   assert.deepEqual(names([external], 'external'), ['Recents:external'], 'explicit search still allows attachment');
   assert.deepEqual(names([row('attach 1234567890abcdef', ''), row('attach -- 1234567890abcdef', ''), row('attach a file', '')]), ['Recents:attach a file']);
   const busy = [...rows, row('run', 'just now', { running: true }), row('ask', '2d ago', { waiting: true, running: true, pinned: true })];
-  assert.deepEqual(names(busy).slice(0, 3), ['Needs you:ask', 'Working:run', 'Pinned:p'], 'a session waiting for the user comes first');
+  assert.deepEqual(names(busy).slice(0, 3), ['Pinned:p,ask', 'Working:run', 'Today:a,b'], 'waiting pins stay pinned without a duplicate status row');
 });
 
 test('a busy session row says what it is doing; the one on screen says what exactly', async t => {
@@ -131,7 +157,7 @@ test('abandoned blanks disappear from history, title search, shortcuts and delet
     .map((extra, id) => ({ id: `s${id}`, title: `empty ${id}`, empty: true, ...extra }));
   const snap = { sessions, workspace: { root: 'project' }, collabSessionId: 's5', collabSessions: ['s6'] };
   assert.equal(sessionGroups(snap).some(g => g.name === 'Empty chats'), false);
-  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['s4', 's2', 's3', 's1']);
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['s2', 's4', 's3', 's1']);
   assert.deepEqual(sessionGroups(snap, 'empty 0'), []);
   assert.equal(sessionGroups(snap, '', true).some(g => g.sessions.includes(sessions[0])), false);
 });
@@ -156,7 +182,7 @@ test('opening a working session does not reorder the Working group', async t => 
   assert.deepEqual(working([row('a'), row('b'), row('c')]), ['b', 'c', 'a']);
 });
 
-test('chat folders sort to the top of the sidebar list ahead of unfiled groups', async t => {
+test('sidebar and shortcuts put pins first, then folders, then remaining chats', async t => {
   const store = new Map();
   const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', {
@@ -173,8 +199,8 @@ test('chat folders sort to the top of the sidebar list ahead of unfiled groups',
   });
   const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
   t.after(() => vite.close());
-  const { nameChatFolder } = await vite.ssrLoadModule('/src/chatFolders.ts');
-  const { sessionGroups, sessionOrder } = await vite.ssrLoadModule('/src/sessionActions.ts');
+  const { nameChatFolder, toggleChatFolder } = await vite.ssrLoadModule('/src/chatFolders.ts');
+  const { sessionGroups, sessionOrder, historyFilter, visibleHistory } = await vite.ssrLoadModule('/src/sessionActions.ts');
   const root = 'folders-top';
   nameChatFolder(root, 'Alpha', undefined, ['filed']);
   nameChatFolder(root, 'Empty');
@@ -191,12 +217,29 @@ test('chat folders sort to the top of the sidebar list ahead of unfiled groups',
   };
   const groups = sessionGroups(snap);
   assert.deepEqual(groups.map(g => `${g.name}:${g.sessions.map(s => s.id).join(',')}`), [
+    'Pinned:pinned',
     'Alpha:filed',
     'Empty:',
     'Needs you:ask',
     'Working:work',
-    'Pinned:pinned',
     'Recents:recent',
   ]);
-  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['filed', 'ask', 'work', 'pinned', 'recent']);
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['pinned', 'filed', 'ask', 'work', 'recent']);
+
+  // Activity is a single queue across pins and collapsed folders; Companion owns its own queue.
+  toggleChatFolder(root, groups[1].folder.id);
+  Object.assign(snap.sessions[4], { waiting: true, running: true });
+  snap.sessions.push(row('queued', { pinned: true, activity: 'queued' }), row('private', { waiting: true }));
+  snap.collabSessions = ['private'];
+  historyFilter.value = 'Active';
+  const page = visibleHistory(snap);
+  assert.deepEqual([page.active, page.waiting], [4, 2]);
+  assert.deepEqual(page.visible.map(g => g.name), ['Needs you', 'Working', 'Queued']);
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['ask', 'filed', 'work', 'queued']);
+  historyFilter.value = 'Needs you';
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['ask', 'filed']);
+  snap.sessions[4].waiting = false;
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['ask']);
+  historyFilter.value = '';
+  assert.deepEqual(sessionOrder(snap).map(s => s.id), ['pinned', 'queued', 'ask', 'work', 'recent']);
 });

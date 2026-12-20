@@ -1411,6 +1411,14 @@ impl Mind {
         Ok(None)
     }
 
+    /// Earliest delivery time for the pending note, or zero if there is no cooldown.
+    pub fn research_follow_up_at(&self) -> rusqlite::Result<Option<u64>> {
+        if self.meta("pending_follow_up")?.is_none() || self.held()? {
+            return Ok(None);
+        }
+        Ok(Some(follow_up_deadline(self.meta("last_follow_up_at")?)))
+    }
+
     /// A research follow-up arrives only when the conversation is quiet.
     pub fn take_research_follow_up(&mut self, now: u64) -> rusqlite::Result<Option<String>> {
         let tx = self.db.transaction()?;
@@ -1427,10 +1435,7 @@ impl Mind {
         if text.is_none() {
             return Ok(None);
         }
-        if meta("last_follow_up_at")?
-            .and_then(|at| at.parse::<u64>().ok())
-            .is_some_and(|at| now.saturating_sub(at) < FOLLOW_UP_INTERVAL)
-        {
+        if now < follow_up_deadline(meta("last_follow_up_at")?) {
             return Ok(None);
         }
         tx.execute("DELETE FROM meta WHERE key = 'pending_follow_up'", [])?;
@@ -2248,6 +2253,11 @@ pub const PROTOCOL: &str = "How you work:
    \"check_in\": {\"minutes\", \"what\"} to look again at something later,
    \"episode\": one line on what happened in this exchange}
   The app hides that block from the user.";
+
+fn follow_up_deadline(last: Option<String>) -> u64 {
+    last.and_then(|at| at.parse::<u64>().ok())
+        .map_or(0, |at| at.saturating_add(FOLLOW_UP_INTERVAL))
+}
 
 /// The worker may end its report with one short message. Keep that line out of the report.
 fn split_follow_up(text: &str) -> (&str, Option<&str>) {

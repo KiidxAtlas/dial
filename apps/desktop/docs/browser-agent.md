@@ -41,6 +41,14 @@ dial rpc (engine) ──stdio MCP──▶ dial-desktop --browser-mcp (bridge)
   `CapturePreview` on Windows. Both capture only the page, not the surrounding Desktop window.
   Browser, window and Type screenshots use the same output budget: oversized captures are downsampled before base64 encoding to fit both the model's 5 MiB image limit and the engine's MCP message limit. Sources over 64 MiB are refused.
 
+### Type inspection
+
+`types_screenshot` targets the Type frame on macOS, Windows and Linux, not the host desktop. Use `viewport: "narrow"` for a responsive preview. Inspection can use an isolated preview without changing chats; clicks and fills need the live app. Preview host calls cannot save changes, open links or send notifications. A hidden, covered or stale frame can prevent capture.
+
+After agent writes, a screenshot of the same Type must reach a vision request. Capturing a PNG alone does not satisfy review. Check the pixels and diagnostics, test changed controls, and repeat after fixes. If capture or vision is unavailable, report the gap rather than substituting Computer Use.
+
+### Browser bridge
+
 Why a stdio bridge and not a URL server: the engine clears the environment of MCP children and
 offers no per-launch config overlay, so a URL server would need its port and token written into
 the user's config on every start. The bridge's entry never changes (only the binary path), and

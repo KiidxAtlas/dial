@@ -2,6 +2,7 @@
 // A prompt you sent: its text, what was attached, and the actions under it (copy, fork, edit, undo).
 import { computed } from "vue";
 import { engine } from "../../bridge";
+import { sessionTreeView } from "../../commandRunner";
 import type { TextMatch } from "../../chatFind";
 import { viewAttachment } from "../../imageViewer";
 import { isLongPrompt } from "../../quote";
@@ -53,6 +54,7 @@ function fork() {
           <Icon name="copy" :size="14" />
         </button>
         <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
+        <button v-if="session && !running && live" class="act" title="Browse and compare conversation paths (files unchanged)" aria-label="Browse conversation paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
         <template v-if="last && undoable">
           <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snapshot())">
             <Icon name="pencil" :size="14" />

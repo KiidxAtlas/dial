@@ -111,6 +111,19 @@ test("settled filesystem receipts include shell-only changes and exclude reverte
   assert.deepEqual(turnSummary(review).files, [{ path: "nested/new", added: null, removed: null }]);
 });
 
+test('settlement replaces repeated edits, includes shell-only counts and excludes conflicts and binaries', () => {
+  const entries = [user, edit('1', '/p/a', 'a (+8)'), edit('2', '/p/a', 'a (-7)'), edit('3', '/p/b', 'b (+20)'), answer];
+  const receipt = { paths: ['a', 'b', 'shell', 'image'], incomplete: null };
+  const lineCounts = [{ path: 'a', added: 1, removed: 0 }, { path: 'b', overlap: 'conflict' },
+    { path: 'shell', added: 3, removed: 1 }, { path: 'image', binary: true }];
+  const before = turnReviews(entries, false, { 0: receipt }, '/p');
+  const after = keepReviews(before, turnReviews(entries, false, { 0: { ...receipt, lineCounts } }, '/p'));
+  const summary = turnSummary(after.get(4)[0]);
+  assert.deepEqual([summary.added, summary.removed], [4, 1]);
+  assert.equal(summary.files[1].overlap, 'conflict');
+  assert.equal(summary.files[3].binary, true);
+});
+
 test("only complete coverage permits saying no files changed", () => {
   const entries = [user, check("c", "succeeded"), answer];
   const label = (tracking) => turnFilesLabel(turnReviews(entries, false, tracking && { 0: tracking }).get(2)[0]);

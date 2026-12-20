@@ -2,7 +2,7 @@
 // The Files panel: the project as a lazily loaded tree beside a viewer for one file. A file can
 // be mentioned in the prompt so the agent reads it. Git-ignored entries are hidden unless asked for,
 // and changed files carry their Git status letter.
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { ask } from "../../confirmation";
 import { files as fileActions, showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { useFileTreeSearch } from "../../fileTreeSearch";
@@ -17,7 +17,8 @@ import type { DirEntry, FileView, OpenSnapshot } from "../../types";
 import CodeBlock from "../CodeBlock.vue";
 import Icon from "../Icon.vue";
 
-const props = defineProps<{ snap: OpenSnapshot }>();
+const props = defineProps<{ snap: OpenSnapshot; active: boolean }>();
+let deferredRefresh = false;
 
 /** Loaded folders' entries, by relative path (`""` is the root). */
 const children = reactive(new Map<string, GitDirEntry[]>());
@@ -199,9 +200,13 @@ async function openFile(path: string) {
   }
 }
 
-function startEdit() {
-  if (!file.value || file.value.text === null || file.value.truncated) return;
+const editor = ref<HTMLTextAreaElement | null>(null);
+async function startEdit(offset: number) {
+  if (!canEdit.value) return;
   editing.value = true;
+  await nextTick();
+  editor.value?.focus();
+  editor.value?.setSelectionRange(offset, offset);
 }
 
 async function cancelEdit() {
@@ -420,6 +425,9 @@ watch(
   () => props.snap.workspace.root,
   () => {
     filter.value = "";
+    deferredRefresh = false;
+    statusRequest++;
+    gitFiles.value = [];
     children.clear();
     loading.clear();
     fileRequest++;
@@ -429,6 +437,7 @@ watch(
     file.value = null;
     editing.value = false;
     ui.filePath = null;
+    if (!props.active) { deferredRefresh = true; return; }
     loadTree();
     void loadStatus();
   },
@@ -436,6 +445,7 @@ watch(
 
 // Each settled tool result advances its paths' revisions, including repeat edits.
 watch(() => props.snap.changes, (changes, previous) => {
+  if (!props.active) { deferredRefresh = true; return; }
   const old = new Map(previous.map(c => [c.path, c]));
   const affected = changes.filter(change => {
     const prior = old.get(change.path);
@@ -458,16 +468,25 @@ watch(() => props.snap.changes, (changes, previous) => {
 watch(() => ui.filePath, (path) => {
   if (path) void openFile(path);
 });
-watch(workspaceChange, ({ root }) => {
-  if (!root || root !== props.snap.workspace.root) return;
+function refreshTree() {
+  deferredRefresh = false;
   refreshSearch();
   void loadStatus();
   for (const dir of ["", ...expanded]) void load(dir, dir !== "");
   if (ui.filePath && !editing.value) void openFile(ui.filePath);
+}
+watch(() => props.active, active => {
+  if (active && deferredRefresh) refreshTree();
+});
+watch(workspaceChange, ({ root }) => {
+  if (!root || root !== props.snap.workspace.root) return;
+  if (props.active) refreshTree();
+  else deferredRefresh = true;
 });
 
 onMounted(() => {
   restoreExpanded();
+  if (!props.active) { deferredRefresh = true; return; }
   loadTree();
   void loadStatus();
   if (ui.filePath) void openFile(ui.filePath);
@@ -556,8 +575,7 @@ onMounted(() => {
         <button class="btn btn-secondary" @click="showPanel('files')">Browse files</button>
         <span class="mono truncate" :title="ui.filePath ?? ''">{{ ui.filePath }}</span>
         <span v-if="ui.fileLines" class="faint">{{ ui.fileLines.end === ui.fileLines.start ? `line ${ui.fileLines.start}` : `lines ${ui.fileLines.start}–${ui.fileLines.end}` }}</span>
-        <button v-if="canEdit && !editing" class="btn btn-secondary" @click="startEdit">Edit</button>
-        <template v-else-if="editing">
+        <template v-if="editing">
           <button class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Cancel</button>
           <button class="btn" :disabled="!dirty || saving" @click="saveEdit">{{ saving ? "Saving…" : "Save" }}</button>
         </template>
@@ -568,8 +586,7 @@ onMounted(() => {
         <div v-if="!reader" class="viewer-head">
           <span class="mono truncate" :title="file.path">{{ file.path }}</span>
           <span class="faint">{{ size(file.size) }}</span>
-          <button v-if="canEdit && !editing" class="btn btn-secondary" title="Edit this file inline" @click="startEdit">Edit</button>
-          <template v-else-if="editing">
+          <template v-if="editing">
             <button class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Cancel</button>
             <button class="btn" :disabled="!dirty || saving" @click="saveEdit">{{ saving ? "Saving…" : "Save" }}</button>
           </template>
@@ -596,6 +613,7 @@ onMounted(() => {
         </div>
         <div v-else-if="editing" class="code editing">
           <textarea
+            ref="editor"
             v-model="draft"
             class="editor mono"
             :aria-label="`Edit ${file.path}`"
@@ -604,7 +622,8 @@ onMounted(() => {
           />
         </div>
         <div v-else class="code">
-          <CodeBlock :caption="lang(file.path) || 'text'" :text="file.text" :lang="lang(file.path)" :max-height="100000" :lines="ui.fileLines" />
+          <CodeBlock :caption="lang(file.path) || 'text'" :text="file.text" :lang="lang(file.path)" :max-height="100000" :lines="ui.fileLines"
+            :edit-label="canEdit ? `Click to edit ${file.path}` : undefined" @edit="startEdit" />
           <div v-if="file.truncated" class="faint pad">Only the first 512 KB are shown.</div>
         </div>
       </template>

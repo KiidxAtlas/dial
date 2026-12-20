@@ -177,7 +177,7 @@ fn companion_closed(shared: &Shared, root: &str) {
 }
 
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(20);
-const FOLLOW_UP_QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+const FOLLOW_UP_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Republish at Unix time `at`, so a promised check-in happens while nobody types.
 pub(super) fn wake_at(app: &AppHandle, at: u64) {
@@ -264,6 +264,7 @@ pub(super) struct Chat {
     unspoken_status: VecDeque<(String, Vec<serde_json::Value>)>,
     /// The check-in a wake-up is already scheduled for.
     wake_for: Option<u64>,
+    wake_for_research_note: Option<u64>,
     wake_for_delegation_notice: Option<u64>,
     recheck_detached_delegations_at: Option<u64>,
     /// Sessions Companion started for itself: research workers, delegated work and earlier Companion
@@ -677,6 +678,7 @@ impl Chat {
         } else if let Some(command) = tab.model.voice.announce(text) {
             if tab.enqueue(command).is_err() {
                 tab.model.voice.announcement_speech(false);
+                return false;
             }
         } else {
             return false;
@@ -764,27 +766,30 @@ impl Chat {
         self.last_exchange = Some(std::time::Instant::now());
     }
 
-    fn follow_up(
-        &mut self,
-        allow_work: bool,
-        chat_busy: bool,
-        collab_on_screen: bool,
-        voice_busy: bool,
-    ) -> Option<String> {
-        if !allow_work || chat_busy || !(self.companion_open || collab_on_screen) {
-            return None;
+    fn research_due(&mut self, host: &Host) -> bool {
+        if !host.allow_work || !self.companion_open {
+            return false;
         }
-        let allow_research = self.companion_open
-            && !voice_busy
-            && !self.voice.retains_tab()
-            && !self.speech.retains_tab()
-            && self
-                .last_exchange
-                .is_none_or(|at| at.elapsed() >= FOLLOW_UP_QUIET);
-        if !allow_research {
-            return None;
+        let Some(at) = self
+            .mind()
+            .and_then(|mind| mind.research_follow_up_at().ok().flatten())
+        else {
+            return false;
+        };
+        let ts = now();
+        let quiet_in = self.last_exchange.map_or(std::time::Duration::ZERO, |at| {
+            FOLLOW_UP_QUIET.saturating_sub(at.elapsed())
+        });
+        if at <= ts && quiet_in.is_zero() {
+            return true;
         }
-        self.mind()?.take_research_follow_up(now()).ok().flatten()
+        // The widget heartbeat can be many seconds away. Wake once at the quiet boundary.
+        let due = at.max(ts + quiet_in.as_secs());
+        if self.wake_for_research_note.is_none_or(|wake| wake < ts) {
+            self.wake_for_research_note = Some(due);
+            (host.wake_at)(due);
+        }
+        false
     }
 
     fn has_delegation_follow_up(&mut self) -> bool {
@@ -892,7 +897,7 @@ impl Chat {
     }
 
     /// Reopen a retired conversation for a pending update, without touching the visible tab.
-    fn reopen_for_delegation(&mut self, tabs: &mut Tabs, host: &Host) {
+    fn reopen_for_notice(&mut self, tabs: &mut Tabs, host: &Host) {
         use crate::tabs::Route;
         let Some(session) = &self.session else { return };
         match tabs.route_resume(session) {
@@ -3995,7 +4000,7 @@ impl Chat {
         let pending_delegation = self.has_delegation_follow_up();
         let can_publish = pending_delegation && host.allow_work && !self.held();
         let can_wake = deliver_notices && can_publish;
-        let collab_on_screen = self.session.is_some() && self.matches(tabs.active());
+        let research_due = deliver_notices && !pending_delegation && self.research_due(host);
         let notice_at = can_publish
             .then(|| self.mind()?.delegation_notice_at().ok().flatten())
             .flatten();
@@ -4020,14 +4025,14 @@ impl Chat {
                         })
                 })
         };
-        if wants_speech
+        if (wants_speech || (research_due && self.voice.speak_replies))
             && self.pending.is_none()
             && self.delegation_wake.is_none()
             && ((!self.speech.retains_tab()
                 && tabs.iter().all(|tab| tab.model.voice.idle_for_notice()))
-                || actionable(self))
+                || (wants_speech && actionable(self)))
         {
-            self.reopen_for_delegation(tabs, host);
+            self.reopen_for_notice(tabs, host);
         }
         // Parked projects persist their own text. Only the foreground project may present
         // a delegation update through the widget or open a conversation to speak it.
@@ -4045,10 +4050,10 @@ impl Chat {
         let index = tabs
             .position(|tab| self.matches(tab))
             .or_else(|| tabs.position(|tab| tab.id == self.tab));
-        let other_mic_busy = tabs
-            .iter()
-            .enumerate()
-            .any(|(i, tab)| Some(i) != index && !tab.model.voice.idle_for_notice());
+        // Explicit read-aloud can be playing even on a tab with voice mode off.
+        let other_mic_busy = tabs.iter().enumerate().any(|(i, tab)| {
+            Some(i) != index && (tab.model.voice.reading || !tab.model.voice.idle_for_notice())
+        });
         let other_voice_busy = self.voice.wake_word
             && tabs.iter().enumerate().any(|(i, tab)| {
                 Some(i) != index
@@ -4137,6 +4142,11 @@ impl Chat {
             .model
             .observe(tab.as_deref_mut(), ready && host.allow_work);
         let chat_busy = chat_busy || tab.as_ref().is_some_and(|tab| tab.protects_work());
+        let capture_busy = other_mic_busy
+            || self.speech.retains_tab()
+            || tab
+                .as_ref()
+                .is_some_and(|tab| tab.model.voice.reading || !tab.model.voice.idle_for_notice());
         // Publish each durable transition once; speaking is an optional, separate step.
         if can_wake && notice_due && !had_wake && !chat_busy && reply.is_ok() {
             if matches!(&reply, Ok(Some(_))) {
@@ -4147,11 +4157,6 @@ impl Chat {
                         || matches!(tab.model.connection(), crate::model::Connection::Starting)
                         || (ready && !tab.model.can_send())
                 });
-                let capture_busy = other_mic_busy
-                    || self.speech.retains_tab()
-                    || tab.as_ref().is_some_and(|tab| {
-                        tab.model.voice.reading || !tab.model.voice.idle_for_notice()
-                    });
                 // Keep terminal notices out of the middle of speech. An actionable request can
                 // be shown immediately; its short local read-out still waits for silence.
                 if opening || (closing && wants_speech) || (capture_busy && !actionable(self)) {
@@ -4220,6 +4225,31 @@ impl Chat {
             // A simultaneous notice takes precedence; the handoff line is saved for the transcript.
             *shown = Some(text);
         }
+        // Taking a note records it as sent. Wait for a deliverable foreground update,
+        // then give the announcement queue sole ownership of its audio. Unlike a turn
+        // reply, an automatic note has no engine-generated speech during live voice.
+        if chat_busy || matches!(&reply, Ok(Some(_))) {
+            self.quiet_follow_up();
+        } else if research_due
+            && matches!(&reply, Ok(None))
+            && !had_wake
+            && !capture_busy
+            && self.unspoken_status.is_empty()
+            && (!self.voice.speak_replies || ready || self.session.is_none())
+            && (!self.voice.retains_tab()
+                || tab.as_ref().is_some_and(|tab| tab.model.voice.active()))
+            && let Some(note) = self
+                .mind()
+                .and_then(|mind| mind.take_research_follow_up(now()).ok().flatten())
+        {
+            if ready {
+                self.queue_status_speech(note.clone(), Vec::new());
+            } else if self.voice.speak_replies {
+                // With no saved conversation, only the widget can create one for playback.
+                widget_speech = Some(note.clone());
+            }
+            reply = Ok(Some(note));
+        }
         while self
             .unspoken_status
             .front()
@@ -4267,28 +4297,8 @@ impl Chat {
             ready,
             deliver_notices && host.allow_work && !other_mic_busy,
         );
-        let chat_busy = chat_busy || tab.as_ref().is_some_and(|tab| tab.protects_work());
-        let voice_busy = tab
-            .as_ref()
-            .is_some_and(|tab| tab.model.voice.prevents_restart());
         let outcome = match reply {
-            Ok(reply) => {
-                if reply.is_some() || chat_busy {
-                    self.quiet_follow_up();
-                }
-                let reply = reply.or_else(|| {
-                    let follow_up = (!pending_delegation)
-                        .then(|| {
-                            self.follow_up(host.allow_work, chat_busy, collab_on_screen, voice_busy)
-                        })
-                        .flatten();
-                    if !voice_reads_reply {
-                        widget_speech = follow_up.clone();
-                    }
-                    follow_up
-                });
-                Ok((reply, speech_problem))
-            }
+            Ok(reply) => Ok((reply, speech_problem)),
             Err(error) if voice.is_some() || speech_problem.is_some() => Ok((None, Some(error))),
             Err(error) => Err(error),
         };
@@ -5166,9 +5176,10 @@ done
         });
         let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
         tabs.add_background(worker_tab);
-        let host = super::Host {
+        let wakes = std::cell::RefCell::new(Vec::new());
+        let mut host = super::Host {
             spawn: &|_| panic!("research completion must not spawn a conversation"),
-            wake_at: &|_| {},
+            wake_at: &|at| wakes.borrow_mut().push(at),
             allow_work: true,
             identity_scope: None,
         };
@@ -5189,15 +5200,26 @@ done
         chat.companion_open = true;
         chat.user_spoke();
         assert!(chat.observe(&mut tabs, &host).unwrap().is_none());
+        assert!(chat.observe(&mut tabs, &host).unwrap().is_none());
+        assert_eq!(wakes.borrow().len(), 1, "schedule one quiet-time wake");
         chat.last_exchange = None;
+        chat.pending = Some(super::text_command("Busy".into()));
         assert!(
-            chat.follow_up(true, true, false, false).is_none(),
-            "don't interrupt an active exchange"
+            chat.observe(&mut tabs, &host)
+                .unwrap()
+                .and_then(|u| u.reply)
+                .is_none()
         );
+        chat.pending = None;
+        chat.last_exchange = None;
+        host.allow_work = false;
         assert!(
-            chat.follow_up(false, false, false, false).is_none(),
-            "don't send while work is paused"
+            chat.observe(&mut tabs, &host)
+                .unwrap()
+                .and_then(|u| u.reply)
+                .is_none()
         );
+        host.allow_work = true;
         let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
         assert_eq!(
             update.reply.as_deref(),

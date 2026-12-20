@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lastRequestLabel, needsModelSetup, welcomeSteps } from "./setupState.ts";
+import { classifyFailure, lastRequestLabel, needsModelSetup, setupAnswers, verifiedAlternatives, welcomeSteps } from "./setupState.ts";
 
 const model = (overrides) => ({ provider: "anthropic", modelId: "m", label: "M", configured: false, local: false, listed: false, ...overrides });
 
@@ -41,4 +41,49 @@ test('request evidence only describes the exact route that ran', () => {
   assert.match(lastRequestLabel(model({}), request), /succeeded/);
   assert.match(lastRequestLabel(model({}), { ...request, succeeded: false }), /did not complete/);
   for (const choice of [null, model({provider: 'other'}), model({modelId: 'other'})]) assert.match(lastRequestLabel(choice, request), /No matching/);
+});
+
+test('local diagnostics drop stale session and route evidence and prioritize user decisions', () => {
+  const snap = { connection: { state: 'live' }, sessionId: 'one', model: model({}), models: [model({ listed: true })],
+    approvals: [], localLoadFailure: { sessionId: 'one', provider: 'anthropic', modelId: 'm', error: 'private' },
+    context: { tokens: 10, window: 40 }, canSend: true };
+  assert.match(setupAnswers(snap)[0].answer, /failed to load/);
+  assert.match(setupAnswers(snap)[1].answer, /Listed by provider/);
+  assert.match(setupAnswers(snap)[2].answer, /25%/);
+  for (const different of [{ sessionId: 'two' }, { model: model({ provider: 'other' }) }]) {
+    assert.doesNotMatch(setupAnswers({ ...snap, ...different })[0].answer, /failed/);
+  }
+  assert.match(setupAnswers({ ...snap, approvals: [{}], turnRunning: true })[0].answer, /approval/);
+  assert.doesNotMatch(JSON.stringify(setupAnswers(snap)), /private/);
+  assert.equal(setupAnswers({ ...snap, historyLoading: true }).length, 1);
+  assert.equal(setupAnswers({ ...snap, connection: { state: 'ended' } }).length, 1);
+});
+
+test('failure diagnosis classifies common provider and local errors without echoing raw text', () => {
+  const cases = [
+    ['HTTP 401 unauthorized token sk-secret-123', false, 'auth'],
+    ['HTTP 404 model_not_found: bad-model', false, 'not-found'],
+    ['429 usage_limit_reached retry later', false, 'rate-limit'],
+    ['Metal out of memory loading model', true, 'local-oom'],
+    ['503 temporarily unavailable', false, 'unavailable'],
+    ['400 invalid config base_url', false, 'config'],
+    ['mystery error', false, 'unknown'],
+  ];
+  for (const [message, local, expected] of cases) {
+    const diag = classifyFailure(message, local);
+    assert.equal(diag.kind, expected, message);
+    assert.doesNotMatch(diag.summary, /sk-secret-123/);
+    assert.ok(diag.action.length > 0);
+  }
+});
+
+test('verified alternatives stay within the local boundary and skip unconfigured models', () => {
+  const localCurrent = model({ provider: 'mlx', modelId: 'big-local', local: true });
+  const localSmall = model({ provider: 'mlx', modelId: 'small-local', local: true });
+  const cloudListed = model({ provider: 'anthropic', modelId: 'claude', listed: true });
+  const unconfigured = model({ provider: 'openai', modelId: 'unconfigured' });
+  const all = [localCurrent, localSmall, cloudListed, unconfigured];
+
+  assert.deepEqual(verifiedAlternatives(localCurrent, all).map(m => m.modelId), ['small-local']);
+  assert.deepEqual(verifiedAlternatives(cloudListed, all).map(m => m.modelId), ['big-local', 'small-local']);
 });

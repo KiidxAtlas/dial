@@ -480,6 +480,9 @@ pub struct ToolView {
     pub retry_key: Option<String>,
     /// Live progress while running.
     pub progress: Option<String>,
+    /// Ephemeral preview, separate from the raw arguments and any committed diff.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_preview: Option<String>,
     /// The card preview, else pretty-printed arguments.
     pub input: Option<Block>,
     /// The result text, else live output.
@@ -612,6 +615,7 @@ impl ToolView {
             outcome,
             retry_key,
             progress: tool.progress.clone().filter(|_| tool.result.is_none()),
+            edit_preview: tool.edit_preview.clone(),
             input,
             output,
             images: shown_images(tool, workspace, activity, &args),
@@ -1033,6 +1037,7 @@ pub struct VoiceView {
     pub accepted_images: Vec<String>,
     pub hearing_id: Option<u64>,
     pub speech_preview: Option<String>,
+    pub held_token: Option<String>,
     pub push_to_talk: bool,
     pub utterance_images: bool,
     /// The microphone level, 0 to 100.
@@ -1262,6 +1267,7 @@ impl Snapshot {
                 accepted_images: model.accepted_voice_images.clone(),
                 hearing_id: model.voice.hearing_id(),
                 speech_preview: model.voice.speech_preview.clone(),
+                held_token: model.voice.held_token.clone(),
                 push_to_talk: model.voice.push_to_talk,
                 utterance_images: model.live_utterance_images_supported,
                 level: model.voice.level,

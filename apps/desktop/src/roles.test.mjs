@@ -90,8 +90,12 @@ test('one versioned inventory projects independent role states, including blocke
   assert.deepEqual(result.forRole, { embedding: [local], image: [] });
   assert.equal(result.notice, '');
   assert.equal(roleSelectable(chat, 'chat'), true);
-  assert.equal(roleSelectable(chat, 'decision'), false);
+  assert.equal(roleSelectable(chat, 'decision'), true);
   assert.equal(roleSelectable(chat, 'embedding'), false);
+  const scoped = { ...chat, role_selectable: { chat: false, decision: true } };
+  assert.equal(roleSelectable(scoped, 'chat'), false);
+  assert.equal(roleSelectable(scoped, 'decision'), true);
+  assert.equal(roleSelectable(scoped, 'image'), false);
   assert.equal(await assignListedRole('embedding', local, root), false);
   assert.equal(calls.length, 1);
 });
@@ -122,40 +126,62 @@ test('role pickers offer only compatible models reachable on configured provider
   assert.equal(roleOffered(row({ sources: ['catalog'], role_readiness: { embedding: { state: 'ready' } } }), 'embedding'), true);
 });
 
-test('Verify confirms the exact route and never assigns; a later opt-in selection is separate', async t => {
+test('image candidates save directly without a verification request or a fabricated ready state', async t => {
   const server = await bridgeServer(t);
   const { assignListedRole } = await server.ssrLoadModule('/src/roles.ts');
-  const { verifyModelRole, withReadiness } = await server.ssrLoadModule('/src/roleInventory.ts');
+  const { libraryRoleOffered, roleSelectable } = await server.ssrLoadModule('/src/roleInventory.ts');
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const root = '/fixture/project';
   const scope = { sessionId: 'original', engineId: 17 };
-  const row = { provider: 'served', model_id: 'shared', label: 'Shared', role_readiness: { image: { state: 'unverified' }, embedding: { state: 'unverified' } } };
-  const sibling = { ...row, provider: 'other' };
+  snapshot.value = roleSnapshot(root, scope);
   t.after(() => { snapshot.value = null; });
-  for (const accept of [false, true]) await t.test(accept ? 'accept' : 'cancel', async s => {
-    snapshot.value = roleSnapshot(root, scope);
-    const calls = [];
-    const readiness = { state: 'ready', evidence: 'probe', capabilities: { dimension: 768 } };
-    await answerConfirmation(s, server, prompt => { calls.push(['confirm', prompt]); return accept; });
-    fakeIpc(s, async (command, args) => {
-      calls.push([command, args]);
-      if (args.method === 'verify_model_role') return { role: 'embedding', readiness };
-      if (args.method === 'set_role_model') snapshot.value = { ...snapshot.value, engineId: 18 };
-    });
-    const result = await verifyModelRole('embedding', row, root);
-    assert.deepEqual(result, accept ? readiness : null);
-    assert.equal(calls[0][0], 'confirm');
-    assert.match(calls[0][1].message, /compute or provider credits/);
-    assert.deepEqual(calls.slice(1), accept ? [['engine_call', { workspaceRoot: root, expectSession: scope,
-      method: 'verify_model_role', params: { role: 'embedding', provider: 'served', model_id: 'shared' } }]] : []);
-    if (!result) return;
-    const [updated, untouched] = withReadiness([row, sibling], row, 'embedding', result);
-    assert.equal(updated.role_readiness.image, row.role_readiness.image);
-    assert.equal(untouched, sibling);
-    assert.equal(await assignListedRole('embedding', updated, root), true);
-    assert.deepEqual(calls[2], ['engine_call', { workspaceRoot: root, expectSession: scope, method: 'set_role_model',
-      params: { role: 'embedding', provider: 'served', model_id: 'shared', thinking: null, inventory: true } }]);
+  const calls = [];
+  fakeIpc(t, async (command, args) => {
+    if (command === 'engine_call') calls.push(args);
+    if (args.method === 'set_role_model') snapshot.value = { ...snapshot.value };
   });
+  const row = { provider: 'served', model_id: 'artist', label: 'Artist', sources: ['catalog'], enabled: false,
+    role_readiness: { image: { state: 'unverified', reason_code: 'image_probe_required' } } };
+  assert.equal(roleSelectable(row, 'image'), true);
+  assert.equal(libraryRoleOffered(row, 'image'), true);
+  assert.equal(await assignListedRole('image', row, root), true);
+  assert.deepEqual(calls, [{ workspaceRoot: root, expectSession: scope, method: 'set_role_model',
+    params: { role: 'image', provider: 'served', model_id: 'artist', thinking: null, inventory: true } }]);
+  assert.equal(row.role_readiness.image.state, 'unverified');
+  for (const image of [{ state: 'needs_setup' }, { state: 'unverified', reason_code: 'image_output_route_missing' }]) {
+    assert.equal(roleSelectable({ ...row, current: true, role_readiness: { image } }, 'image'), false);
+  }
+});
+
+test('listed roles save the exact route without probing or rediscovering providers', async t => {
+  const server = await bridgeServer(t);
+  const { assignListedRole, assignDecisionModel, assignChatRole } = await server.ssrLoadModule('/src/roles.ts');
+  const { roleSelectable, roleOptionLabel } = await server.ssrLoadModule('/src/roleInventory.ts');
+  const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
+  const root = '/fixture/project';
+  const scope = { sessionId: 'original', engineId: 17 };
+  snapshot.value = roleSnapshot(root, scope);
+  t.after(() => { snapshot.value = null; });
+  const calls = [];
+  fakeIpc(t, async (command, args) => { calls.push([command, args]); });
+  for (const [role, purpose, save] of [
+    ['embedding', 'embedding', row => assignListedRole('embedding', row, root)],
+    ['decision', 'decision', row => assignDecisionModel(row, null, root)],
+    ['small', 'chat', row => assignChatRole('small', row, null, root)],
+  ]) {
+    const row = { provider: 'served', model_id: 'shared', route_id: 'exact', kind: purpose,
+      role_readiness: { [purpose]: { state: 'unverified' } } };
+    assert.equal(roleOptionLabel(row, purpose, 'Shared'), 'Shared');
+    assert.equal(await save(row), true);
+    assert.deepEqual(calls.splice(0), [
+      ['engine_call', { workspaceRoot: root, expectSession: scope, method: 'set_role_model',
+        params: { role, provider: 'served', model_id: 'shared', thinking: null, inventory: true, route_id: 'exact' } }],
+      ['apply_saved_settings', { workspaceRoot: root, expectSession: scope }],
+    ]);
+    assert.equal(row.role_readiness[purpose].state, 'unverified');
+    row.role_readiness[purpose].reason_code = 'checkpoint_unavailable';
+    assert.equal(roleSelectable(row, purpose), false);
+  }
 });
 
 test('selecting a served embedding sends only its identity and scopes reload to the original session', async t => {
@@ -270,6 +296,31 @@ test('older decision listings mark the configured chat fallback without adopting
       ...(scenario === 'rejected purpose' ? [['list_models', { purpose: 'decision', refresh: true }], ['list_models', { refresh: true }]] : []),
     ]);
   });
+});
+
+test('Omni can be assigned before startup without bypassing route eligibility', async t => {
+  const server = await bridgeServer(t);
+  const { assignDecisionModel } = await server.ssrLoadModule('/src/roles.ts');
+  const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
+  const root = '/fixture/project';
+  const row = { provider: 'omni', model_id: 'd1-omni-2b', decision_service: true,
+    role_readiness: { decision: { state: 'unverified', reason_code: 'decision_probe_required' } } };
+  const writes = [];
+  fakeIpc(t, async (command, args) => {
+    if (command === 'engine_call') writes.push(args.params);
+    if (command === 'apply_saved_settings') { snapshot.value = null; return true; }
+  });
+  for (const [extra, expected] of [
+    [{}, {}],
+    [{ role_selectable: { decision: true } }, { inventory: true }],
+    [{ route_id: 'local' }, { inventory: true, route_id: 'local' }],
+    [{ role_selectable: { decision: false } }, null],
+  ]) {
+    snapshot.value = roleSnapshot(root, { sessionId: 'chat', engineId: 17 });
+    assert.equal(await assignDecisionModel({ ...row, ...extra }, null, root), !!expected);
+    assert.deepEqual(writes.splice(0), expected ? [{ role: 'decision', provider: 'omni', model_id: row.model_id, thinking: null, ...expected }] : []);
+  }
+  snapshot.value = null;
 });
 
 test('decision assignment sends a thinking level only for a chat model', async t => {

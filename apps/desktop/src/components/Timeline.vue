@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useDocumentVisible } from "../documentVisible";
 import { conversationFindOpen } from "../commands";
 import { focusComposer, runItemKey, ui } from "../ui";
 import { inspectActivity } from '../workspace';
@@ -49,6 +50,9 @@ const conversation = computed(() => display.value.rows);
 const copies = computed(() => earlierCopies(conversation.value));
 // Runs and reviews that did not change keep their objects, so a new entry redraws only its own.
 const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previous, turnReviews(conversation.value, running.value, turnFiles.value, root.value)));
+const documentVisible = useDocumentVisible();
+const needsGit = computed(() => documentVisible.value && !running.value &&
+  Array.from(reviews.value.values()).some(group => group.some(review => review.files.length)));
 /** Git status for the project, so each turn card can say which of its files no longer differ, as
  *  the Changes panel does. Refreshed when a turn ends and when files change; null outside git. */
 const gitView = ref<GitStatusView | null>(null);
@@ -58,16 +62,18 @@ function loadGitView() {
   const root = props.snap.workspace.root, id = ++gitRequest;
   const current = () => id === gitRequest && root === props.snap.workspace.root;
   return queueGitView(async () => {
-    if (!current() || props.snap.turnRunning) return;
+    if (!current() || !needsGit.value) return;
     const view = root ? await workspaceGitApi.status(root).catch(() => null) : null;
     if (current()) gitView.value = view?.repo || view?.nestedRepos?.length ? view : null;
   });
 }
-watch([() => props.snap.workspace.root, () => props.snap.turnRunning, () => (props.snap.changes ?? []).map((c) => c.revision).join()], ([, running]) => {
-  if (!running) void loadGitView();
+watch([root, session, needsGit, () => (props.snap.changes ?? []).map((c) => c.revision).join()], ([, , needed], previous) => {
+  if (previous[0] !== root.value || previous[1] !== session.value) gitView.value = null;
+  if (needed) void loadGitView();
+  else gitRequest++;
 }, { immediate: true });
 watch(workspaceChange, ({ root }) => {
-  if (!props.snap.turnRunning && root === props.snap.workspace.root) void loadGitView();
+  if (needsGit.value && root === props.snap.workspace.root) void loadGitView();
 });
 function evidence(index: number, key: string) {
   pinned.value = false;
@@ -271,7 +277,7 @@ watch([term, matches], ([q, list], [old]) => {
 const empty = computed(() => props.snap.entries.length === 0 && !props.snap.turnRunning);
 const progressState = computed(() => turnProgress(props.snap));
 const elapsedSecs = ref<number>();
-watch([() => props.snap.turnRunning && !progressState.value?.waiting, () => props.snap.turnStartedAtMs], ([show, started], _, onCleanup) => {
+watch([() => documentVisible.value && props.snap.turnRunning && !progressState.value?.waiting, () => props.snap.turnStartedAtMs], ([show, started], _, onCleanup) => {
   elapsedSecs.value = undefined;
   if (!show || started == null) return;
   const tick = () => { elapsedSecs.value = Math.max(0, (Date.now() - started) / 1000); };
@@ -583,7 +589,7 @@ async function wrapUpThinking() {
     showToast(String(error));
   }
 }
-const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversation.value, session.value)));
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(conversation.value, session.value, turnFiles.value, root.value)));
 /** Entries drawn by their run's line rather than as rows of their own. */
 const inRun = computed(() => {
   const out = new Set<number>();
@@ -780,7 +786,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
         <div v-if="runs.get(index)" v-anchor-row class="row k-run" :class="{ enter: index >= animateFrom }" :data-run="index">
           <button class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(index)"><Icon name="arrowUp" :size="14" /></button>
-          <ToolRun :run="runs.get(index)!" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
+          <ToolRun :run="runs.get(index)!" :root="root" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
         <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { closing: closingAnswers.has(index), 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
           <UserRow v-if="entry.kind === 'user'" :snapshot="snapshot" :session="snap.sessionId" :root="snap.workspace.root" :running="snap.turnRunning" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />

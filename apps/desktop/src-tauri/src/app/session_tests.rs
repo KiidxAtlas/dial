@@ -2,6 +2,38 @@ use super::*;
 use serde_json::json;
 use tauri::{WebviewWindowBuilder, ipc::InvokeBody, test, webview::InvokeRequest};
 
+#[test]
+fn replay_screen_and_sound_share_one_request_even_when_access_stays_denied() {
+    let requested = std::sync::Once::new();
+    let mut prompts = 0;
+    for (granted, expected) in [(true, 0), (false, 1), (false, 1), (true, 1)] {
+        request_missing_screen_access(&requested, granted, || prompts += 1);
+        assert_eq!(prompts, expected);
+    }
+}
+
+#[test]
+fn replay_permission_only_for_explicit_screen_or_sound_enable() {
+    for (key, expected) in [
+        ("replay.enabled", true),
+        ("replay.audio", true),
+        ("replay.microphone", false),
+        ("replay.seconds", false),
+    ] {
+        for value in [true, false] {
+            let write = engine::SettingsWrite::Set {
+                key: key.into(),
+                value: value.into(),
+                linked: Default::default(),
+            };
+            assert_eq!(requests_screen_access(&write), expected && value, "{key}");
+        }
+        assert!(!requests_screen_access(&engine::SettingsWrite::Reset {
+            key: key.into(),
+        }));
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "../../tests/fixtures/scripted_provider.rs"]
 mod provider;

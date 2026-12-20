@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Changed files as chips: the name, the lines added and removed when known, and a click that
 // opens the file's diff in the Changes panel.
+import { ref, watch } from 'vue';
 import type { FileChange } from "../toolFolds";
 import type { ChangesetFile } from "../types";
 import { relativeTo } from "../paths";
@@ -16,10 +17,16 @@ const props = defineProps<{
   inspect?: (path: string) => void;
 }>();
 
+const limit = 20;
+const expanded = ref(false);
+watch(() => props.files[0]?.path, () => { expanded.value = false; });
+
 function title(file: FileChange & ChangesetFile) {
   const parts = [props.turn != null ? `Review turn changes: ${file.path}` : `Show changes: ${file.path}`];
   if (props.settled?.has(file.path)) parts.push("no longer differs from the last commit");
-  if (file.sinceCommit) parts.push("lines differ from the last commit (the call that changed it did not report them)");
+  if (file.binary) parts.push('Binary file');
+  else if (file.added == null) parts.push('Line counts unavailable');
+  else parts.push(file.net ? 'Net line changes this turn' : 'Lines reported by tool calls');
   if (file.contract_rules?.length) parts.push(`Contract rules: ${file.contract_rules.join(', ')}`);
   if (file.overlap) parts.push(file.overlap);
   return parts.join(" · ");
@@ -30,7 +37,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 
 <template>
   <div class="files" :class="{ detailed: $slots.default }">
-    <template v-for="file in files" :key="file.path">
+    <template v-for="file in ($slots.default || expanded ? files : files.slice(0, limit))" :key="file.path">
       <button
         class="file file-pill"
         :class="{ settled: settled?.has(file.path), active: inspect && ui.inspectorOpen && ui.inspectorTab === 'changes' && ui.diffPath === file.path && ui.diffTurn === (turn ?? null) }"
@@ -39,12 +46,19 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
       >
         <Icon name="file" :size="12" />
         <span class="mono truncate">{{ root ? relativeTo(root, file.path) : name(file.path) }}</span>
-        <span v-if="file.added" class="added">+{{ file.added }}</span>
-        <span v-if="file.removed" class="removed">−{{ file.removed }}</span>
+        <span v-if="file.binary" class="unknown">Binary</span>
+        <span v-else-if="file.added == null || file.removed == null" class="unknown" aria-label="Line counts unavailable">—</span>
+        <template v-else>
+          <span class="added">+{{ file.added }}</span>
+          <span class="removed">−{{ file.removed }}</span>
+        </template>
         <span v-if="file.overlap" class="removed" :title="file.overlap">!</span>
       </button>
       <slot :path="file.path" />
     </template>
+    <button v-if="!$slots.default && files.length > limit" class="file" :aria-expanded="expanded" @click="expanded = !expanded">
+      {{ expanded ? 'Show fewer' : `Show ${files.length - limit} more files` }}
+    </button>
   </div>
 </template>
 
@@ -54,7 +68,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
   display: inline-flex;
   align-items: center;
   gap: var(--space-xs-sm);
-  max-width: 260px;
+  max-width: min(260px, 100%);
   height: 24px;
   padding: 0 9px 0 7px;
   border-radius: 999px;
@@ -70,6 +84,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 .file:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .file.settled { opacity: 0.6; }
 .file .mono { min-width: 0; font-size: 11.5px; }
+.unknown { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
 .added, .removed { flex: none; font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .added { color: var(--success); }
 .removed { color: var(--danger); }

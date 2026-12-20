@@ -28,7 +28,7 @@ const correcting = computed(() => props.voice.phase === 'thinking' && props.turn
 const preview = computed(() => {
   const v = props.voice;
   if (wake.value === 'active') return v.wakePreview;
-  if (!background.value && !v.wakeWord && v.listening && v.hearingId != null) return v.speechPreview;
+  if (!background.value && !v.wakeWord && v.listening && v.hearingId != null) return v.speechPreview?.trim();
   return null;
 });
 const status = computed(() => {
@@ -91,6 +91,10 @@ function editHeard() {
     <div v-else-if="!preview && hint && !correcting && (wake || background || !voice.heard)" class="detail">{{ hint }}</div>
     <div v-if="preview" class="transcript draft">
       <strong>Draft</strong><WakePreview :text="preview" :title="preview" />
+      <button v-if="!voice.wakeWord && !voice.pushToTalk && !waiting"
+        type="button" class="btn btn-primary send-now" :disabled="!voice.heldToken"
+        :title="voice.heldToken ? undefined : 'This voice engine has not provided a sendable draft'"
+        @click="voice.heldToken && engine.voiceTap({ heldToken: voice.heldToken })">Send Now</button>
     </div>
     <div v-if="correcting || (!preview && !wake && !background && voice.heard)" class="transcript">
       <strong>{{ correcting ? 'Working on' : 'Last sent' }}</strong>
@@ -142,6 +146,7 @@ function editHeard() {
 .transcript strong { flex: none; font-size: var(--text-sm); }
 .draft strong { color: var(--accent); }
 .draft .preview { min-width: 0; mask-image: linear-gradient(to right, transparent, black 6px); padding-left: 6px; }
+.send-now { flex: none; margin-left: auto; font-size: var(--text-sm); }
 .actions { flex-wrap: wrap; justify-content: flex-end; }
 .actions:not(:empty) { margin-top: var(--space-sm); }
 .actions .btn { font-size: inherit; padding: var(--space-xs) var(--space-sm-md); }
@@ -155,6 +160,8 @@ function editHeard() {
   .line .end { padding: 0; width: 36px; }
 }
 @container (max-width: 300px) {
+  .draft { flex-wrap: wrap; }
+  .draft .preview { order: 1; flex-basis: 100%; }
   .line { justify-content: space-between; }
   .text { flex-basis: 100%; order: 1; }
 }

@@ -1,4 +1,4 @@
-//! Capture only the Browser panel, using WebView2's asynchronous PNG encoder.
+//! Capture a webview using WebView2's asynchronous PNG encoder. Type captures are cropped before use.
 
 use std::{sync::mpsc, time::Duration};
 use tauri::{Runtime, Webview};

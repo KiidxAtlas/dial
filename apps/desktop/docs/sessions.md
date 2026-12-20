@@ -6,11 +6,38 @@ How the sidebar lists sessions and what happens when you open one.
 
 ## Reading and navigating a session
 
+**Active** groups ordinary chats that need you, are working or are queued, including chats
+inside collapsed folders. **Needs you** narrows the list to approvals and questions. Neither
+filter changes folder state. A background update produces at most one enabled alert per chat,
+preferring approval requests, then questions, then completion.
+
+After an interrupted or step-limited turn, review recorded progress and add a review request
+to the draft. This does not send it, repeat work or recheck old results. In **Turn results**,
+review a file against disk and optionally compare another retained checkpoint against disk
+as of its own preview. The second preview is read-only. Select reviewed files from one turn
+and confirm the list to restore them together without rewinding chat.
+
+**Turn results** distinguishes main-model attempts from observed outcomes. New receipts
+show successful and unsuccessful requests and, when available, the last successful model
+label for that turn. A later failure does not erase that success. Interrupted attempts may
+have no recorded outcome. The history follows the chat branch, not the current account or
+endpoint, and does not establish that the model is available now.
+
+In **Project understanding**, use **Needs review** to inspect evidence gaps. Select a source
+to see its citations and indexed outline, then return to the original filtered list. Reading
+the report does not regenerate it.
+
+In the work timeline, long paths and commands are shortened to keep tool names readable. Hover over a shortened target to see it in full.
+
+Changed files appear below tool calls, with **+added −removed** line counts. Select a file to review it. Larger lists show 20 files first. A finished turn uses recorded before-and-after counts where available, not the current Git diff. When several groups changed the same path, each group keeps its own tool counts. Hover for the source. **Binary** marks non-text changes, **—** means counts are unavailable, and **!** flags overlapping work. Partial totals omit unknown counts.
+
 In a mixed run, expand a summary to see individual routine successes. Find reveals matching calls, and Activity keeps the full log. Expand **Plan** to see all steps. Use **Stop** or Escape to request cancellation. While Dial works, the send button shows the primary action; its menu offers other available destinations.
 
 Use **+** to choose attachments directly. On macOS, right-click it or press Shift+F10 for clipboard options. Removing an attachment moves focus to the next removal button or back to the prompt.
 
 Hover over or focus a chat to pin it without switching chats. In **Files**, hover over or focus a row to mention it or copy its path. Select a file’s Git marker to review changes. **New file** goes straight to the filename prompt.
+
+Click text in a file preview to edit at that spot, or focus the preview and press Enter. Save with **Save** or Cmd/Ctrl+S. Binary files and truncated previews are read-only.
 
 Expand the +count on a notification to review earlier confirmations before they expire. Quick Open offers **Try again** after a failed file search and **Clear search** for an empty result. Confirmation dialogs focus Cancel first; Escape cancels.
 
@@ -46,10 +73,10 @@ Sessions are grouped, top to bottom. Filed chats appear in their folders instead
 
 | Group | What is in it |
 | --- | --- |
+| **Pinned** | Unfiled pinned chats, including those working or waiting for you. |
+| **Chat folders** | Chats you've filed, with pins first inside each folder. |
 | **Needs you** | Sessions waiting for an approval or answer, in any engine. |
 | **Working** | Sessions running a turn, in any engine. |
-| **Pinned** | Pinned sessions that are idle. |
-| **Chat folders** | Chats you've filed, including working, waiting and pinned chats. |
 | **Recents** | Every other session with messages or a saved draft, newest activity first. When they span more than one age, Recents splits into **Today**, **Yesterday**, **This week** and **Older**. |
 | **New chat** | The blank session on screen, until it has a message or a draft. |
 
@@ -152,6 +179,21 @@ files are unchanged. Desktop opens the copy only as a separate step, and only if
 the same source tab when the engine replies. If a fork is not confirmed, check the session list
 before trying again. Only a known older private engine that advertises the previous fork and
 rewind methods uses Desktop’s compatibility path.
+
+Use the list button beside a sent prompt or **Browse session branches** (`/tree`) to search
+prompt previews and labels, including paths you left. The browser shows 40 entries per page.
+**Compare** shows the selected turn beside the current point. Each file is compared with its
+own saved post-edit state, not Git. Unknown means a comparison was unavailable. Checks are
+historical: matching one file does not make a previous pass current. **Continue after answer**
+is offered when Dial can identify the answer. **Edit from here** puts the prompt back in the
+original draft. Neither action sends a message, deletes the old branch or restores files.
+
+**Explore current path in a new worktree** copies the active conversation after confirmation.
+Open the repository root and finish any running workers first. The new folder and branch start
+at Git HEAD, not the selected historical checkpoint. Uncommitted and untracked files stay in the
+original folder. The two checkouts share Git history; this is not a sandbox. Opening the new
+project is a separate choice. Dial refuses guarded checkouts with executable Git conversion
+filters (including globally configured Git LFS), even if this branch uses no filtered files.
 
 Right-click the sidebar background for **New chat** and **New chat folder…**. The folder icon also
 creates a folder. Creating an empty folder exits an active search so the new folder is visible.

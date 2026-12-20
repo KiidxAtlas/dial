@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onScopeDispose, ref } from 'vue';
+import { useDocumentVisible } from '../../documentVisible';
 import still from './rainy-day-kissa.png';
 import loop from './rainy-day-kissa.mp4';
 
 defineProps<{ animated: boolean }>();
+const visible = useDocumentVisible();
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const allowMotion = ref(!reduced.matches);
 const failed = ref(false);
@@ -14,7 +16,7 @@ onScopeDispose(() => reduced.removeEventListener('change', updateMotion));
 
 <template>
   <div class="cafe-art" aria-hidden="true">
-    <video v-if="animated && allowMotion && !failed" :src="loop" :poster="still" autoplay muted loop playsinline @error="failed = true" />
+    <video v-if="visible && animated && allowMotion && !failed" :src="loop" :poster="still" autoplay muted loop playsinline @error="failed = true" />
     <img v-else :src="still" alt="" />
   </div>
 </template>

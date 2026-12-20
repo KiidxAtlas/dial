@@ -51,6 +51,8 @@ const PROTECTED: &[&str] = &[
     "mcp",
     "provider",
     "providers",
+    "replay.enabled",
+    "replay.audio",
     "replay.microphone",
     "sandbox",
     "secrets",

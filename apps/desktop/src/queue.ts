@@ -5,6 +5,7 @@ import { draftFor, transferDraft, type Draft } from './drafts';
 import { draftReady, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
 import { QUEUES, localKeys, readLocal, writeLocal } from './localPrompts';
 import { canRetry } from "./sessionActions";
+import { stopSubmissions, submissionKey, turnShown } from "./submissions";
 import type { Attachment, OpenSnapshot } from "./types";
 import { focusComposer } from "./ui";
 import { typeIdFor } from "./savedTypes";
@@ -247,26 +248,72 @@ export async function sendQueuedNext(snap: OpenSnapshot): Promise<boolean> {
   }
 }
 
+// Stops pressed after a prompt was sent but before its turn showed as running, per session worker.
+const heldStops = new Map<string, { queue: SessionQueue; request: Promise<boolean>; abort: () => void }>();
+
+function workerKey(snap: Pick<OpenSnapshot, "workspace" | "sessionId" | "engineId">): string {
+  return submissionKey(snap.workspace.root, snap.sessionId, snap.engineId);
+}
+
+/** Hold Stop until the sent prompt's turn shows, then abort it once. If the send settles first,
+ * the turn never showed: report whether nothing ran (a prompt stopped before sending). */
+function stopOnStart(snap: OpenSnapshot, queue: SessionQueue, unsent: Promise<boolean>): Promise<boolean> {
+  const key = workerKey(snap);
+  let resolveStop!: (stopped: boolean) => void;
+  const request = new Promise<boolean>(resolve => { resolveStop = resolve; });
+  const held = {
+    queue,
+    request,
+    abort: () => engine.abort(snap).then(resolveStop, () => resolveStop(false)),
+  };
+  heldStops.set(key, held);
+  void unsent.then(accepted => {
+    if (heldStops.get(key) !== held) return;
+    heldStops.delete(key);
+    resolveStop(!accepted);
+  });
+  return request;
+}
+
 /** Pause before calling Stop: turn end can arrive before the engine's reply. An unconfirmed
- * Stop still leaves the user's follow-ups held for manual review. */
+ * Stop still leaves the user's follow-ups held for manual review. A Stop pressed after sending
+ * but before the turn shows is honored: the prompt is not sent, or its turn is aborted on start. */
 export function stopTurn(snap: OpenSnapshot): Promise<boolean> {
   const current = snapshot.value;
-  if (!sameSessionWorker(current, snap) || !current.turnRunning) return Promise.resolve(false);
+  if (!sameSessionWorker(current, snap)) return Promise.resolve(false);
+  const unsent = current.turnRunning ? undefined : stopSubmissions(snap);
+  if (!current.turnRunning && !unsent) return Promise.resolve(false);
   const queue = queueFor(snap);
   queue.paused = true;
   queue.pausedBySwitch = false;
   queue.pendingDispatch = false;
-  if (queue.stopping) return queue.stopping;
-  const request = engine.abort(snap).finally(() => {
+  const held = heldStops.get(workerKey(snap));
+  if (held) return held.queue.stopping ?? held.request;
+  if (queue.stopping && !unsent) return queue.stopping;
+  const request = (unsent ? stopOnStart(snap, queue, unsent) : engine.abort(snap)).finally(() => {
     if (queue.stopping === request) queue.stopping = undefined;
   });
   queue.stopping = request;
   return request;
 }
 
+function holdsStop(queue: SessionQueue): boolean {
+  for (const held of heldStops.values()) if (held.queue === queue) return true;
+  return false;
+}
+
 /** Observe snapshots so a finished turn advances the queue (or pauses on error/abort). */
 export function syncQueue(snap: OpenSnapshot) {
   const key = keyOf(snap);
+  if (snap.turnRunning) {
+    // The sent prompt's turn is running: a Stop held for it goes to the engine now, once.
+    const held = heldStops.get(workerKey(snap));
+    if (held) {
+      heldStops.delete(workerKey(snap));
+      held.abort();
+    }
+    turnShown(snap);
+  }
   const switched = observedKey !== undefined && key !== observedKey;
   const replaced = observedKey === key && observedWorker !== snap.engineId;
   const finished = !switched && !replaced && observedRunning && !snap.turnRunning;
@@ -286,7 +333,7 @@ export function syncQueue(snap: OpenSnapshot) {
   if (queue) {
     const changedWorker = queueWorkers.has(queue) && queueWorkers.get(queue) !== snap.engineId;
     queueWorkers.set(queue, snap.engineId);
-    if (changedWorker || !snap.turnRunning) queue.stopping = undefined;
+    if (changedWorker || (!snap.turnRunning && !holdsStop(queue))) queue.stopping = undefined;
     if (changedWorker && (queue.items.length || queue.saving)) {
       queue.paused = true;
       queue.pausedBySwitch = false;

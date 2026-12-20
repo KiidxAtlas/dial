@@ -8,7 +8,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 import { appearancePreference, resolveTheme, systemThemeQuery, ZOOM_STEPS } from "./appearancePrefs";
 
-export { ZOOM_STEPS, TRANSCRIPT_SIZE, PALETTES, type Theme } from "./appearancePrefs";
+export { ZOOM_STEPS, TRANSCRIPT_SIZE, PALETTES, type Theme, type PerformanceProfile } from "./appearancePrefs";
 
 export const appearance = reactive(appearancePreference.read());
 const darkQuery = systemThemeQuery();

@@ -1,5 +1,6 @@
 import type { ObjectDirective } from 'vue';
 import { revealGroups } from './streamPace';
+import { motionReduced } from './autoplay';
 
 const duration = 220;
 const maxFragment = 12_000;
@@ -9,7 +10,7 @@ const fragments = new WeakMap<HTMLElement, { text: string; reveals: Reveal[] }>(
 
 function reveal(el: HTMLElement, { value, oldValue }: { value: Fragment; oldValue?: Fragment | null }) {
   const previous = fragments.get(el);
-  if (!value.streaming || value.html.length > maxFragment || window.matchMedia('(prefers-reduced-motion: reduce)').matches || el.querySelector('pre, table')) {
+  if (!value.streaming || value.html.length > maxFragment || motionReduced.value || el.querySelector('pre, table')) {
     fragments.delete(el);
     // Keep the reader's selection intact when the live edge moves to a new block.
     if (previous && value.html === oldValue?.html) {

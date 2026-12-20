@@ -17,6 +17,7 @@ mod pump;
 mod session_host;
 #[cfg(test)]
 mod session_tests;
+mod type_generation;
 mod watch;
 mod window;
 
@@ -1444,6 +1445,44 @@ fn check_settings_destination(
     check_worker_scope(inner, root, session)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn requests_screen_access(write: &engine::SettingsWrite) -> bool {
+    let engine::SettingsWrite::Set { key, value, linked } = write else {
+        return false;
+    };
+    let enables = |key: &str, value: &serde_json::Value| {
+        matches!(key, "replay.enabled" | "replay.audio") && value == true
+    };
+    enables(key, value) || linked.iter().any(|(key, value)| enables(key, value))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn request_missing_screen_access(requested: &std::sync::Once, granted: bool, ask: impl FnOnce()) {
+    if !granted {
+        requested.call_once(ask);
+    }
+}
+
+// Only an explicit Desktop opt-in may prompt. Replay workers and status reads
+// must stay non-interactive, including when restoring a saved preference.
+#[cfg(target_os = "macos")]
+fn request_replay_screen_access() {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    // Screen and sound share one grant. A denial or a pending restart can
+    // leave preflight false across multiple settings writes and projects.
+    static REQUESTED: std::sync::Once = std::sync::Once::new();
+    // SAFETY: Both argument-free functions are available on supported macOS versions.
+    unsafe {
+        request_missing_screen_access(&REQUESTED, CGPreflightScreenCaptureAccess(), || {
+            CGRequestScreenCaptureAccess();
+        });
+    }
+}
+
 /// Await persistence, not the independent runtime reload that may have to wait for the turn.
 #[tauri::command]
 async fn write_setting(
@@ -1453,7 +1492,10 @@ async fn write_setting(
     workspace_root: String,
     expect_session: SessionScope,
 ) -> Result<serde_json::Value, engine::RpcFailure> {
-    let is_replay_capture_key = |key: &str| matches!(key, "replay.enabled" | "replay.microphone");
+    #[cfg(target_os = "macos")]
+    let request_screen = requests_screen_access(&write);
+    let is_replay_capture_key =
+        |key: &str| matches!(key, "replay.enabled" | "replay.audio" | "replay.microphone");
     let refresh_replay = match &write {
         engine::SettingsWrite::Set { key, linked, .. } => {
             is_replay_capture_key(key) || linked.keys().any(|key| is_replay_capture_key(key))
@@ -1475,6 +1517,12 @@ async fn write_setting(
     if refresh_replay
         && (saved["saved"].as_bool() == Some(true) || saved["removed"].as_bool() == Some(true))
     {
+        #[cfg(target_os = "macos")]
+        if request_screen {
+            // Persistence already succeeded. Replay status reports missing access
+            // even if the OS prompt cannot be shown.
+            let _ = tauri::async_runtime::spawn_blocking(request_replay_screen_access).await;
+        }
         // Each worker owns a recorder. Ask it to reconcile the saved config now, including
         // parked workers, instead of waiting for the Settings page or the end of its turn.
         let inner = shared.lock();
@@ -2475,6 +2523,7 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("list_hooks", 20),
     ("ssh_hosts", 20),
     ("list_worktrees", 20),
+    ("fork_worktree", 120),
     ("project_understanding", 60),
     ("project_experience", 30),
     ("import_candidates", 30),
@@ -2506,6 +2555,9 @@ fn engine_call_policy(method: &str, scoped: bool) -> Result<(&'static str, u64),
             | "label_session"
             | "save_session"
             | "branch_session"
+            | "session_tree"
+            | "tree_navigate"
+            | "fork_worktree"
             | "list_jobs"
             | "stop_job"
             | "contract"
@@ -2545,6 +2597,9 @@ mod engine_call_tests {
             "label_session",
             "save_session",
             "branch_session",
+            "session_tree",
+            "tree_navigate",
+            "fork_worktree",
             "list_jobs",
             "stop_job",
             "contract",
@@ -2569,12 +2624,14 @@ async fn engine_call(
     let (method, secs) = engine_call_policy(&method, expect_session.is_some())?;
     if matches!(
         method,
-        "list_jobs" | "stop_job" | "set_session_review_threshold"
+        "list_jobs" | "stop_job" | "set_session_review_threshold" | "fork_worktree"
     ) && !expect_session.as_ref().is_some_and(|scope| {
         scope.engine_id.is_some() && scope.session_id.as_deref().is_some_and(|id| !id.is_empty())
     }) {
         return Err(if method == "set_session_review_threshold" {
             "Nudge thresholds must name their exact engine and session"
+        } else if method == "fork_worktree" {
+            "Worktree forks must name their exact engine and session"
         } else {
             "Background jobs must name their exact engine and session"
         }
@@ -2604,6 +2661,7 @@ async fn engine_call(
         "runtime_update"
             | "set_role_model"
             | "move_saved_session"
+            | "fork_worktree"
             | "set_setting"
             | "reset_setting"
             | "apply_settings"
@@ -4265,6 +4323,7 @@ fn voice_tap(
     ui_focus: Option<UiFocus>,
     microphone: Option<bool>,
     stop_playback: Option<bool>,
+    held_token: Option<String>,
 ) {
     let mut inner = shared.lock();
     inner.last_ui_focus = ui_focus.clone();
@@ -4276,7 +4335,9 @@ fn voice_tap(
     );
     let collab_mode = collab::is_active(&inner);
     let tab = inner.sessions.tabs_mut().active_mut();
-    let command = if let Some(open) = microphone {
+    let command = if let Some(token) = held_token {
+        tab.model.voice.send_held(token)
+    } else if let Some(open) = microphone {
         tab.model.voice.microphone(open)
     } else if stop_playback == Some(true) {
         (tab.model.voice.phase == crate::voice::Phase::Speaking).then_some(Command::LiveSpeak(None))
@@ -5110,8 +5171,15 @@ fn run_app(
             notifications::set_notifications,
             notifications::type_reminders_allow,
             notifications::type_reminder,
+            type_generation::types_generate,
+            type_generation::types_cancel_generation,
             crate::types::types_list,
             crate::types::types_get,
+            crate::types::history::type_history,
+            crate::types::history::type_restore,
+            crate::types::types_originals,
+            crate::types::types_original,
+            crate::types::types_preserve,
             crate::types::types_location,
             crate::types::types_set_location,
             crate::types::types_create,
@@ -5133,6 +5201,7 @@ fn run_app(
             crate::identities::identities_turn_sources,
             crate::identities::identities_create,
             crate::identities::identities_duplicate,
+            crate::identities::identities_export,
             crate::identities::identities_update,
             crate::identities::identities_delete,
             crate::identities::identities_import_agents_md,
@@ -5329,6 +5398,7 @@ fn run_app(
         .setup(move |app| {
             let (wake_tx, wake_rx) = mpsc::channel();
             app.manage(Notifications::default());
+            app.manage(type_generation::Generation::default());
             // `DIAL_TYPES_DIR` keeps a separate set of types (design previews, tests).
             app.manage(match std::env::var_os("DIAL_TYPES_DIR") {
                 Some(dir) => crate::types::Store::new(Some(PathBuf::from(dir))),

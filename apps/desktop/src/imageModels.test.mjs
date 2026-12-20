@@ -63,7 +63,7 @@ test('cached image capabilities filter incapable models and annotate verified vs
   const picked = imageChoices([verified, candidate, incapable, metadata], []);
   assert.deepEqual(picked, [verified, candidate, metadata]);
   assert.equal(imageModelLabel(verified), 'GPT-6.2 Astra · verified');
-  assert.equal(imageModelLabel(candidate), 'GPT-5.4 · unverified');
+  assert.equal(imageModelLabel(candidate), 'GPT-5.4');
   assert.equal(imageModelLabel(metadata), 'Gemini 3.1 Flash Image');
 });
 

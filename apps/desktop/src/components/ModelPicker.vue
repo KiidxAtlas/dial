@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // The model switcher in the composer, like `/model` in a terminal agent: search, pick, and set
 // how hard the model thinks. The choice applies to this session.
-import { computed, nextTick, ref, toRef, useId, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, toRef, useId, watch } from "vue";
 import type { LocalModelRemoval, ModelOption, OpenSnapshot } from "../types";
-import { engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, showToast } from "../bridge";
+import { dismissToast, engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, showToast } from "../bridge";
 import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
-import { buildPickerGroups, isOnDeviceModel, pickerProviders, usableModels } from "../modelPicker";
+import { buildPickerGroups, isOnDeviceModel, modelDefaultHint, modelKey, pickerProviders, usableModels } from "../modelPicker";
 import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel } from "../modelPreferences";
 import { displayModelName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
@@ -295,15 +295,42 @@ async function changeEngine(m: ModelOption, event: Event) {
 async function chooseRole(option: RolePickerOption | null, level?: string) {
   if (!props.role || savingRole.value || props.role.disabled) return;
   savingRole.value = true;
-  // Close before any verification confirmation so it receives modal focus.
   if (level === undefined) close();
   try { await props.role.choose(option, level); }
   finally { savingRole.value = false; }
 }
+
+let suggestDefault = modelDefaultHint();
+let hintToast: number | undefined;
+let hintContext = 0;
+function clearHint() {
+  hintContext++;
+  if (hintToast !== undefined) dismissToast(hintToast);
+  hintToast = undefined;
+}
+watch(() => props.snap?.workspace.root, () => { suggestDefault = modelDefaultHint(); });
+watch([() => props.snap?.workspace.root, () => props.snap?.sessionId, () => props.snap?.engineId,
+  () => props.snap?.connection.state], clearHint);
+onUnmounted(clearHint);
+
+async function switchModel(m: ModelOption) {
+  const snap = props.snap;
+  const session = snap?.sessionId;
+  const initial = hintContext;
+  const eligible = session && snap.connection.state === 'live' && !snap.turnRunning && !snap.historyLoading &&
+    !ui.typeOpen && !snap.collabMind && !isCurrent(m);
+  if (!await chooseConversationModel(m, close) || !eligible || initial !== hintContext) return;
+  if (!settingsPage.value?.settings.some(s => s.key === 'model') || !suggestDefault(session, m, defaultModel.value)) return;
+  hintToast = showToast(`You chose ${modelKey(m)} in two sessions. To make it the default here, select “This project” in Settings, then Default model.`, {
+    ms: 12000,
+    action: { label: 'Open Settings', run: () => { if (hintContext === initial) openModelSettings(''); } },
+  });
+}
+
 function choose(m: ModelOption | null) {
   if (props.widget && m) { rememberRecentModel(m); props.widget.choose(m); close(); }
   else if (props.role) void chooseRole(m ? roleOption(m)! : null);
-  else if (m) void chooseConversationModel(m, close);
+  else if (m) void switchModel(m);
 }
 function toggleFavorite(m: ModelOption) {
   if (!canFavorite.value) return;
@@ -359,7 +386,7 @@ watch(dialog, (panel) => {
     return;
   }
   panel.showModal();
-  if (!props.role && !props.widget) void engine.discoverModels();
+  if (!props.role && !props.widget && !props.snap?.models.length) void engine.discoverModels();
   active.value = Math.max(0, (query.value || ui.modelPickerSort === 'newest'
     ? flat.value.findIndex(Boolean) : flat.value.findIndex(m => !!m && isCurrent(m))));
   search.value?.focus({ preventScroll: true });

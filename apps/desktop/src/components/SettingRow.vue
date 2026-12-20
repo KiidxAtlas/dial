@@ -5,9 +5,9 @@ import { computed, onMounted, ref, watch } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Choice, OpenSnapshot, Setting, SettingScope } from "../types";
 import { resetScope, resetTitle, sourceBadge } from "../settingScope";
-import { models, resetSettingRow, saveSettingRow } from "../bridge";
+import { models, resetSettingRow, saveSettingRow, settingsPage } from "../bridge";
 import { APPROVAL_MODES } from "../approvalModes";
-import { usableModels } from "../modelPicker";
+import { defaultModelOptions, textChoices, usableModels } from "../modelPicker";
 import { ROW_TEXT, settingFeedback, settingOwner, settingRowKey } from "../settingsFeedback";
 import { ui } from "../ui";
 import SettingValue from "./SettingValue.vue";
@@ -144,14 +144,29 @@ onMounted(async () => {
     /* The list stays empty; a typed name still works. */
   }
 });
-const textEmptyLabel = computed(() =>
-  hint.value === "microphone" ? (systemMicrophone.value ? `System default (${systemMicrophone.value})` : "System default") : emptyLabel.value,
-);
+const choices = computed(() => textChoices(imageChoices.value, emptyLabel.value));
+const mainOptions = computed(() => defaultModelOptions(models.value));
+const mainValue = computed(() => {
+  const matches = mainOptions.value.filter((m) => m.modelId === text.value);
+  const provider = settingsPage.value?.settings.find((s) => s.key === "provider")?.value;
+  return (provider ? matches.find((m) => m.provider === provider) : matches.length === 1 ? matches[0] : null)?.value ?? text.value;
+});
+function chooseText(value: string) {
+  const model = s.value.key === "model" && mainOptions.value.find((m) => m.value === value);
+  if (model) save(model.modelId, { provider: model.provider });
+  else save(value);
+}
+const textEmptyLabel = computed(() => {
+  if (hint.value === "microphone") return systemMicrophone.value ? `System default (${systemMicrophone.value})` : "System default";
+  if (s.value.key === "model") return "Automatic";
+  return choices.value.empty;
+});
 
 /** The list a text setting picks from, or `null` when it can only be typed. */
 const textOptions = computed<ComboOption[] | null>(() => {
   if (c.value.type !== "text") return null;
-  const given: ComboOption[] = c.value.suggestions.map((o) => ({ value: o.value, label: o.label, detail: o.label !== o.value ? o.value : undefined }));
+  if (s.value.key === "model") return mainOptions.value;
+  const given: ComboOption[] = choices.value.options.map((o) => ({ value: o.value, label: o.label, detail: o.label !== o.value ? o.value : undefined }));
   if (hint.value === "model") {
     const seen = new Set(given.map((o) => o.value));
     // The composer picker's list: catalog rows for providers that are not set up are left out.
@@ -316,12 +331,12 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
       />
       <SCombo
         v-else-if="textOptions"
-        :model-value="text"
+        :model-value="s.key === 'model' ? mainValue : text"
         :options="textOptions"
         :label="s.label"
         :empty-label="textEmptyLabel"
         custom
-        @update:model-value="save"
+        @update:model-value="chooseText"
       />
       <textarea
         v-else-if="multiline"

@@ -3,15 +3,20 @@
 // engine; engine pages come from its settings reference and save through `dial config`.
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ask } from "../confirmation";
+import { appRevealRequest, VM_PROVIDERS } from "../appRunner";
+import { BAUDS } from "../boardConsole";
+import { boardPrefs, vmPrefs } from "../panelPreferences";
+import { showPanel } from "../workspace";
 import { refreshReplay, replayStatus } from "../replay";
 import type { OpenSnapshot, Setting, SettingScope, Snapshot } from "../types";
-import { resetSettingRow, restartForSettings, settings, settingsPage } from "../bridge";
+import { resetSettingRow, restartForSettings, restoreSettingChange, settings, settingsPage } from "../bridge";
 import { appearance, type Theme } from "../appearance";
 import { notifications, setNotifications } from "../notifications";
-import { settingFeedback, settingOwner } from "../settingsFeedback";
+import { canRestore, settingFeedback, settingOwner } from "../settingsFeedback";
 import { changedCounts, changedTitle, hasSources, resetScope, saveScope } from "../settingScope";
 import { settingMatches } from "../settingSearch";
-import { navGroups as buildNav, pageInfo, pageOfSetting, resolvePage, type NavPage } from "../settingsNav";
+import { setupAnswers } from '../setupState';
+import { entryOf, navGroups as buildNav, pageInfo, pageOfSetting, resolvePage, type NavPage } from "../settingsNav";
 import { COMPACTION_GROUPS, compactionSection, isCompactionSetting, isCompactionThreshold, PERCENT_KEY, TOKENS_KEY } from "../compactionSettings";
 import { ui } from "../ui";
 import { engineUpdateAvailable, updates } from "../updates";
@@ -44,6 +49,7 @@ import SidebarSectionSetting from "./settings/SidebarSectionSetting.vue";
 import IdentitySettings from "./settings/IdentitySettings.vue";
 import CompanionWakeSetting from "./settings/CompanionWakeSetting.vue";
 import SSegmented from "./settings/SSegmented.vue";
+import RoutinesPanel from "./RoutinesPanel.vue";
 import "./settings/settings.css";
 
 type IconName = keyof typeof PATHS;
@@ -64,10 +70,10 @@ const scope = ref<SettingScope>("global");
 const scopeOptions = [{ value: 'global', label: 'Everywhere' }, { value: 'project', label: 'This project' }];
 const scopeDestination = computed(() => scope.value === 'global' ? 'every project' : `${props.snap.workspace?.name ?? 'this project'} only`);
 const scopeHelp = computed(() => `Saving for ${scopeDestination.value}. A value saved for this project overrides the everywhere value.${sourced.value ? " Resets apply where each value was saved." : ""} Changes apply right away${props.snap.turnRunning ? ", once the running turn ends" : ""}; those marked Restart on the next start.`);
-/** The cross-page list: settings changed from the default, or saved for this project. */
-const listing = ref<"" | "changed" | "project">("");
+type Listing = 'changed' | 'project' | 'restart';
+const listing = ref<Listing | ''>('');
 const changedOnly = computed(() => listing.value !== "");
-function toggleListing(which: "changed" | "project") {
+function toggleListing(which: Listing) {
   listing.value = listing.value === which ? "" : which;
   query.value = "";
 }
@@ -116,7 +122,12 @@ const piperSelected = computed(() => all.value.some(s => s.key === "voice.tts.ba
 /** The pages the engine's settings land on, or `null` until they load. */
 const engineIds = computed(() => (page.value ? new Set(all.value.map((s) => s.page)) : null));
 const nav = computed(() => buildNav({ project: !!project.value, engineIds: engineIds.value }));
-const collapsed = ref(new Set<string>(["advanced"]));
+/** The menu entry holding the current page, and the pages it shows as tabs. */
+const currentEntry = computed(() => nav.value.flatMap((g) => g.pages).find((e) => e.id === entryOf(current.value)));
+const tabs = computed(() => (!overlay.value && (currentEntry.value?.members.length ?? 0) > 1 ? currentEntry.value!.members : []));
+/** Changed engine settings across an entry's tabs, for its menu badge. */
+const entryChanged = (e: { members: NavPage[] }) => e.members.reduce((n, m) => n + (changedOn.value.get(m.id) ?? 0), 0);
+const collapsed = ref(new Set<string>());
 function toggleGroup(id: string) {
   if (!collapsed.value.delete(id)) collapsed.value.add(id);
 }
@@ -135,6 +146,8 @@ const sourced = computed(() => hasSources(all.value));
 const counts = computed(() => changedCounts(all.value));
 const changedTotal = computed(() => counts.value.total);
 const projectTotal = computed(() => all.value.filter((s) => s.source === "project").length);
+const answers = computed(() => setupAnswers(props.snap));
+const restartTotal = computed(() => all.value.filter(s => s.restart).length);
 
 /** A whole-table setting that other settings already show field by field. */
 function isRawTable(s: Setting) {
@@ -151,7 +164,7 @@ const pageLabel = (id: PageId) => pageInfo(id)?.label ?? id;
 
 const pageHits = computed(() => {
   if (!searching.value || changedOnly.value) return [];
-  return nav.value.flatMap((g) => g.pages.map(p => ({ ...p, category: g.title }))).filter((p) => has(`${p.category} ${p.label} ${p.about} ${p.words ?? ""}`) || (
+  return nav.value.flatMap((g) => g.pages.flatMap((e) => e.members.map((p) => ({ ...p, category: g.title })))).filter((p) => has(`${p.category} ${p.label} ${p.about} ${p.words ?? ""}`) || (
     p.id === "compaction" && hasTriggerPicker.value && [percentTrigger.value, tokenTrigger.value].some(s => s && settingMatches(terms.value, s, "Compaction"))
   ));
 });
@@ -165,6 +178,7 @@ const groups = computed(() => {
   for (const s of all.value) {
     if (listing.value === "project" && s.source !== "project") continue;
     if (listing.value === "changed" && !s.modified) continue;
+    if (listing.value === 'restart' && !s.restart) continue;
     if (searching.value) {
       if (!changedOnly.value && hasTriggerPicker.value && isCompactionThreshold(s.key)) continue;
       if (!settingMatches(terms.value, s, pageLabel(s.page))) continue;
@@ -202,7 +216,10 @@ watch([current, overlay], () => {
   nextTick(() => sheet.value?.querySelector('.nav .active')?.scrollIntoView({ block: 'nearest' }));
 }, { immediate: true });
 function go(id: string) {
-  current.value = allowed(id);
+  // A menu entry opens its first tab that is shown here (a hub has no page of its own).
+  const entry = nav.value.flatMap((g) => g.pages).find((e) => e.id === resolvePage(id) || e.id === id);
+  const target = entry && !entry.members.some((m) => m.id === entry.id) ? entry.members[0].id : id;
+  current.value = allowed(target);
   query.value = "";
   listing.value = "";
   nextTick(() => body.value?.scrollTo({ top: 0 }));
@@ -215,6 +232,12 @@ function jump(id: string) {
 function close() {
   ui.settingsOpen = false;
   ui.settingsTab = "";
+}
+function openFeature(panel: "boards" | "vm") {
+  if (!project.value) return;
+  if (panel === "vm") appRevealRequest.value = { workspaceRoot: project.value.workspace.root, guestTarget: "vm" };
+  close();
+  showPanel(panel === "vm" ? "app" : "boards");
 }
 
 // ── Overview ─────────────────────────────────────────────────────────────────
@@ -332,6 +355,15 @@ async function resetShown() {
 
 const restarting = ref(false);
 const restartLabels = computed(() => project.value ? [...settingFeedback.restart.get(settingOwner(project.value))?.values() ?? []] : []);
+const recent = computed(() => {
+  const owner = project.value && settingOwner(project.value);
+  return owner ? settingFeedback.history.filter(item => item.owner === owner).map(item => ({
+    item, undo: live.value && canRestore(item, owner, all.value.find(s => s.key === item.key)),
+    detail: [new Date(item.time).toLocaleTimeString(), item.scope === 'global' ? 'Everywhere' : 'This project',
+      item.delta ? `${item.delta.before} → ${item.delta.after}` : item.action === 'save' ? 'Saved' : 'Reset',
+      item.restart && 'Restart needed'].filter(Boolean).join(' · '),
+  })) : [];
+});
 /** Restart-tagged settings changed since this worker started. */
 async function restartEngine() {
   if (!project.value) return;
@@ -356,7 +388,7 @@ async function restartEngine() {
         <div class="nav-top">
           <label class="find">
             <Icon name="search" :size="13" />
-            <input ref="search" v-model="query" aria-label="Search settings" :placeholder="listing === 'changed' ? 'Search changed settings' : listing ? 'Search project settings' : 'Search settings'" spellcheck="false" @keydown.esc.stop="query = ''" />
+            <input ref="search" v-model="query" aria-label="Search settings" :placeholder="listing === 'changed' ? 'Search changed settings' : listing === 'project' ? 'Search project settings' : listing === 'restart' ? 'Search restart settings' : 'Search settings'" spellcheck="false" @keydown.esc.stop="query = ''" />
             <button v-if="query" class="clear" aria-label="Clear search" @click="query = ''"><Icon name="cross" :size="11" /></button>
           </label>
           <span v-if="changedTotal || (sourced && projectTotal)" class="filters">
@@ -384,8 +416,8 @@ async function restartEngine() {
         </div>
 
         <template v-for="g in nav" :key="g.id">
-          <button class="nav-label" :aria-expanded="!collapsed.has(g.id)" :title="g.id === 'project' && project ? project.workspace.root : undefined" @click="toggleGroup(g.id)">
-            <span class="truncate">{{ g.id === "project" && project ? `This project · ${project.workspace.name}` : g.title }}</span>
+          <button class="nav-label" :aria-expanded="!collapsed.has(g.id)" @click="toggleGroup(g.id)">
+            <span class="truncate">{{ g.title }}</span>
             <Icon :name="collapsed.has(g.id) ? 'chevronRight' : 'chevronDown'" :size="12" />
           </button>
           <button
@@ -393,18 +425,18 @@ async function restartEngine() {
             v-show="!collapsed.has(g.id)"
             :key="p.id"
             class="item"
-            :class="{ active: current === p.id && !overlay, off: !project && !p.noProject }"
-            :aria-current="current === p.id && !overlay ? 'page' : undefined"
+            :class="{ active: entryOf(current) === p.id && !overlay, off: !project && !p.noProject }"
+            :aria-current="entryOf(current) === p.id && !overlay ? 'page' : undefined"
             :aria-label="p.shortLabel ? p.label : undefined"
-            :title="!project && !p.noProject ? 'Open a project to change these settings' : p.about"
-            :aria-description="changedOn.has(p.id) ? `${changedOn.get(p.id)} changed from the default` : undefined"
+            :title="!project && !p.noProject ? 'Open a project to change these settings' : p.members.length > 1 ? p.members.map((m) => m.label).join(' · ') : p.about"
+            :aria-description="entryChanged(p) ? `${entryChanged(p)} changed from the default` : undefined"
             @click="go(p.id)"
           >
             <Icon :name="icon(p)" :size="15" />
             <span class="truncate" :class="{ 'full-name': p.shortLabel }">{{ p.label }}</span>
             <span v-if="p.shortLabel" class="short-name truncate">{{ p.shortLabel }}</span>
             <!-- Hidden from the button's name, so "Appearance" stays "Appearance"; described instead. -->
-            <i v-if="changedOn.has(p.id)" class="mark" aria-hidden="true" :title="`${changedOn.get(p.id)} changed from the default`">{{ changedOn.get(p.id) }}</i>
+            <i v-if="entryChanged(p)" class="mark" aria-hidden="true" :title="`${entryChanged(p)} changed from the default`">{{ entryChanged(p) }}</i>
           </button>
         </template>
         <p v-if="!project" class="nav-hint">Open a project for engine settings and project tools.</p>
@@ -424,6 +456,22 @@ async function restartEngine() {
             </button>
           </div>
         </div>
+        <!-- Pages that share a menu entry, as tabs (Features: Companion, Voice, Types…). -->
+        <nav v-if="tabs.length && currentEntry" class="subtabs" :aria-label="`${currentEntry.label} pages`">
+          <button
+            v-for="t in tabs"
+            :key="t.id"
+            type="button"
+            class="subtab"
+            :class="{ active: current === t.id, off: !project && !t.noProject }"
+            :aria-current="current === t.id ? 'page' : undefined"
+            :title="!project && !t.noProject ? 'Open a project to change these settings' : t.about"
+            @click="go(t.id)"
+          >
+            <Icon :name="icon(t)" :size="13" />{{ t.label }}
+            <i v-if="changedOn.get(t.id)" class="mark" aria-hidden="true">{{ changedOn.get(t.id) }}</i>
+          </button>
+        </nav>
         <!-- Sign-in may be awaiting a browser or code. Cache only this page, and only for
              this project's lifetime in Settings; unmounting still closes its auth process. -->
         <KeepAlive :key="project?.workspace.root ?? ''">
@@ -434,11 +482,11 @@ async function restartEngine() {
         <!-- Search results and the changed-settings list, across every page. -->
         <SPage
           v-if="overlay"
-          :title="searching ? `“${query.trim()}”` : listing === 'project' ? 'Saved for this project' : 'Changed settings'"
-          :description="listing === 'project' ? 'Project values override Everywhere, even when they match the default. Reset to inherit again.' : listing === 'changed' ? 'Engine settings that differ from their defaults. Reset removes the saved value; another layer may still apply.' : undefined"
+          :title="searching ? `“${query.trim()}”` : listing === 'project' ? 'Saved for this project' : listing === 'restart' ? 'Requires restart' : 'Changed settings'"
+          :description="listing === 'project' ? 'Project values override Everywhere, even when they match the default. Reset to inherit again.' : listing === 'changed' ? 'Engine settings that differ from their defaults. Reset removes the saved value; another layer may still apply.' : listing === 'restart' ? 'Edits here take effect after an engine restart. This is not a list of pending changes.' : undefined"
         >
           <template #actions>
-            <button v-if="!searching && shownChanged.length" class="btn btn-secondary" @click="resetShown">Reset all shown</button>
+            <button v-if="!searching && listing !== 'restart' && shownChanged.length" class="btn btn-secondary" @click="resetShown">Reset all shown</button>
             <button class="btn btn-secondary" @click="query = ''; listing = ''">Done</button>
           </template>
           <ComputerUseSettings v-if="computerHit && project" :key="project.workspace.root" :root="project.workspace.root" />
@@ -466,7 +514,7 @@ async function restartEngine() {
               <Icon name="external" :size="12" class="go" />
             </button>
           </SGroup>
-          <p v-if="!computerHit && !pageHits.length && !groups.length" class="nothing">{{ searching ? 'Nothing matches. Try a shorter word.' : listing === 'project' ? 'No project overrides remain.' : 'No settings differ from the default.' }}</p>
+          <p v-if="!computerHit && !pageHits.length && !groups.length" class="nothing">{{ searching ? 'Nothing matches. Try a shorter word.' : listing === 'project' ? 'No project overrides remain.' : listing === 'restart' ? 'No settings require a restart.' : 'No settings differ from the default.' }}</p>
           <p v-if="searching && project && !page" class="s-note">Engine settings are searchable once the engine is connected.</p>
           <p v-else-if="searching && !project" class="s-note">Open a project to search engine settings.</p>
         </SPage>
@@ -539,7 +587,24 @@ async function restartEngine() {
               <button v-if="changedTotal" class="btn btn-secondary" @click="toggleListing('changed')">Review</button>
               <button v-else-if="projectTotal" class="btn btn-secondary" @click="toggleListing('project')">Review project values</button>
             </SRow>
+            <SRow v-if="restartTotal" label="Requires restart" :description="`${restartTotal} settings take effect only after restarting the engine.`">
+              <button class="btn btn-secondary" @click="toggleListing('restart')">View settings</button>
+            </SRow>
           </SGroup>
+          <details v-if="project" class="recent-settings">
+            <summary>Ask about this chat</summary>
+            <SGroup title="Current status" description="From this window’s state. No model request or connection test.">
+              <SRow v-for="answer in answers" :key="answer.question" :label="answer.question" :description="answer.answer" />
+            </SGroup>
+          </details>
+          <details v-if="project && recent.length" class="recent-settings">
+            <summary>Recent settings changes ({{ recent.length }})</summary>
+            <SGroup title="This chat" description="Kept in this window while the engine is connected. Undo is available for supported single settings with a known previous value.">
+              <SRow v-for="{ item, detail, undo } in recent" :key="item.id" :label="item.label" :description="detail">
+                <button v-if="undo" class="btn btn-secondary" :aria-label="`Undo ${item.label}`" @click="restoreSettingChange(project, item)">Undo</button>
+              </SRow>
+            </SGroup>
+          </details>
           <p v-if="!project" class="s-note">Engine settings live with a project’s engine. Sign in to a provider, download local models, and check your setup here; open a project to change the rest.</p>
         </SPage>
 
@@ -584,6 +649,63 @@ async function restartEngine() {
           <template v-else-if="current === 'identities'">
             <SidebarSectionSetting section="identities" name="Identities" />
             <IdentitySettings />
+          </template>
+          <template v-else-if="current === 'boards'">
+            <SGroup title="On this device">
+              <SRow label="Show Boards in More panels" description="You can still open Boards here or from the command palette.">
+                <SSwitch v-model="boardPrefs.showShortcut" label="Show Boards in More panels" />
+              </SRow>
+              <SRow label="Show all serial ports" description="Include Bluetooth and built-in ports alongside USB devices.">
+                <SSwitch v-model="boardPrefs.allPorts" label="Show all serial ports" />
+              </SRow>
+            </SGroup>
+            <SGroup title="Defaults for boards without a profile">
+              <SRow label="Baud rate" description="Saved settings for individual boards take priority.">
+                <select class="s-select" aria-label="Default baud rate" v-model.number="boardPrefs.baud">
+                  <option v-for="rate in BAUDS" :key="rate" :value="rate">{{ rate }}</option>
+                </select>
+              </SRow>
+              <SRow label="Line ending" description="Appended to text commands in the console.">
+                <select class="s-select" aria-label="Default line ending" v-model="boardPrefs.ending">
+                  <option value="lf">LF (newline)</option><option value="crlf">CR + LF</option><option value="cr">CR</option><option value="none">None</option>
+                </select>
+              </SRow>
+            </SGroup>
+            <SGroup v-if="project">
+              <SRow label="Serial console" description="Opening Boards lists devices without connecting. Connecting can reset some boards.">
+                <button type="button" class="btn btn-secondary" @click="openFeature('boards')">Open Boards</button>
+              </SRow>
+            </SGroup>
+            <p v-else class="s-note">Open a project to view serial devices and configure sandbox access.</p>
+          </template>
+          <template v-else-if="current === 'vm'">
+            <SGroup title="On this device">
+              <SRow label="Show VM in the App panel" description="You can still open the picker here. Active sessions stay accessible.">
+                <SSwitch v-model="vmPrefs.showShortcut" label="Show VM in the App panel" />
+              </SRow>
+              <SRow label="List first" description="Changes the order of providers without selecting a machine.">
+                <select class="s-select" aria-label="List first" v-model="vmPrefs.firstProvider">
+                  <option v-for="provider in VM_PROVIDERS" :key="provider.value" :value="provider.value">{{ provider.label }}</option>
+                </select>
+              </SRow>
+              <SRow label="Expand provider checks" description="Show setup details by default, even when machines are available.">
+                <SSwitch v-model="vmPrefs.expandReadiness" label="Expand provider checks" />
+              </SRow>
+            </SGroup>
+            <SGroup v-if="project">
+              <SRow label="VM picker" description="Check setup and choose a machine. Opening the list does not start a VM or grant agent access.">
+                <button type="button" class="btn btn-secondary" @click="openFeature('vm')">Open VM picker</button>
+              </SRow>
+            </SGroup>
+            <p v-else class="s-note">Open a project to view registered virtual machines.</p>
+          </template>
+          <template v-else-if="current === 'routines'">
+            <SidebarSectionSetting section="routines" name="Routines" />
+            <SGroup v-if="project" title="Routines">
+              <div class="s-row routines-row"><RoutinesPanel :root="project.workspace.root" :live="live" :active="true" /></div>
+            </SGroup>
+            <p v-else class="s-note">Open a project to see, add and edit its routines.</p>
+            <p class="s-note">Routines are schedules that run at set times. The Schedules tab can also keep them running after Dial quits.</p>
           </template>
           <HealthSettings v-else-if="current === 'health'" />
           <MaintenanceSettings v-else-if="current === 'storage'" />
@@ -925,6 +1047,33 @@ h1 {
 .state span {
   font-size: var(--text-sm);
 }
+.subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 22px 40px 0;
+}
+.subtabs + :deep(.s-page), .subtabs + .s-page { padding-top: 18px; }
+.subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  background: transparent;
+}
+.subtab:hover { background: var(--hover); color: var(--text); }
+.subtab.active { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 500; }
+.subtab.active :deep(svg) { color: var(--accent); }
+.subtab.off { opacity: .6; }
+.subtab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.recent-settings summary { cursor: pointer; font-weight: 600; padding-block: 10px; }
 .restart-wrap {
   max-width: 760px;
   margin: 0 auto;
@@ -1051,4 +1200,5 @@ h1 {
   color: var(--text-faint);
 }
 .settings:focus { outline: none; }
+.routines-row { display: block; padding: var(--space-md, 12px) 16px; }
 </style>

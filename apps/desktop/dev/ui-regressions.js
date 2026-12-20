@@ -674,7 +674,12 @@ export async function permissionScenarios() {
   };
   try {
     if (!document.querySelector('.settings')) await openSettings();
-    await click(document, 'Safety & permissions');
+    // Menu entries and tabs carry change badges and compact labels, so match the label itself.
+    const labelled = (selector, text) => until(() => [...document.querySelectorAll(selector)]
+      .find(el => (el.getAttribute('aria-label') ?? el.querySelector('.truncate, :scope')?.firstChild?.textContent ?? '').trim() === text
+        || [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim() === text)), text);
+    (await labelled('.settings .nav .item', 'Tools')).click();
+    (await labelled('.settings .subtab', 'Safety & permissions')).click();
     const id = await until(() => document.querySelector('input[aria-label="Engine permission ID"]'), 'permission editor');
     const form = id.form;
     assert(id.value === 'bash' && document.querySelector('.settings').textContent.includes('bash git status'), 'The editor hid the persisted permission ID');

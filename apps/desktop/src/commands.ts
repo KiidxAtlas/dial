@@ -13,6 +13,7 @@ import { showPanel, showSidebar, sidebarShown, toggleSidebar, workspace } from "
 import { checkApp, checkEngine } from "./updates";
 import { canUseTaskRecipes, insertTaskRecipe, taskRecipes } from "./taskRecipes";
 import { stopTurn } from "./queue";
+import { awaitingTurn } from "./submissions";
 import {
   canCompact,
   canRetry,
@@ -172,7 +173,7 @@ export function commands(snap: OpenSnapshot, sessionLimit = Infinity): Command[]
     { id: "compact", group: "Session", label: "Compact conversation", icon: "compress", keywords: "context summarize free tokens", run: () => engine.compact(snap) },
     canCompact(snap),
   );
-  add({ id: "stop", group: "Session", label: "Stop the turn", icon: "stop", hint: "Esc", run: () => stopTurn(snap) }, snap.turnRunning);
+  add({ id: "stop", group: "Session", label: "Stop the turn", icon: "stop", hint: "Esc", run: () => stopTurn(snap) }, snap.turnRunning || awaitingTurn(snap));
   add({ id: "find", group: "Session", label: "Find in conversation", icon: "search", hint: "⌘F", run: openConversationFind }, snap.entries.length > 0);
   add({ id: "focus-composer", group: "Session", label: "Focus the message box", icon: "chat", hint: "⌘L", keywords: "type prompt input", run: () => { ui.settingsOpen = false; focusComposer(); } });
   const canStep = sessionOrder(snap).length > 1;

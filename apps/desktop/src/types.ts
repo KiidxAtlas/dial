@@ -78,6 +78,7 @@ export interface ToolEntry {
   outcome?: TranscriptOutcome | null;
   retryKey?: string | null;
   progress: string | null;
+  editPreview?: string;
   input: Block | null;
   output: Block | null;
   changedPaths: string[];
@@ -469,7 +470,17 @@ export interface TurnChangeset {
   uncheckpointed_extension_calls: number;
 }
 
-export interface TurnFiles { paths: string[]; incomplete: string | null; changeset?: TurnChangeset | null }
+export type TurnLineCount = { path: string } & (
+  | { added: number; removed: number }
+  | { binary: true }
+  | { overlap: string }
+);
+export interface TurnFiles {
+  paths: string[];
+  incomplete: string | null;
+  changeset?: TurnChangeset | null;
+  lineCounts?: TurnLineCount[];
+}
 
 export type VoicePhase = "off" | "starting" | "waiting" | "listening" | "thinking" | "speaking" | "paused";
 
@@ -492,6 +503,7 @@ export interface VoiceView {
   hearing: boolean;
   hearingId?: number | null;
   speechPreview?: string | null;
+  heldToken?: string | null;
   pushToTalk?: boolean;
   utteranceImages?: boolean;
   /** Something is being read aloud. */

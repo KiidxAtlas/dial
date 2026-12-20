@@ -71,10 +71,11 @@ export type SettingsTab =
   | "folders"
   | "memory"
   | "schedules"
+  | "routines"
   | "permissions"
   | "integrations";
 
-export const MODEL_LIBRARY_SECTIONS = ["Language models", "Image models", "Embedding models", "Decision models"] as const;
+export const MODEL_LIBRARY_SECTIONS = ["Language models", "Image models", "Embedding models", "Decision models", "Inference engines"] as const;
 
 export const ui = reactive({
   /** Bumped to move keyboard focus to the composer. */

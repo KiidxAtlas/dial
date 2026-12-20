@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "./confirmation";
 import { applySaved, engineCall, engineTooOld, readable, type SessionScope } from "./engineTools";
-import { engine, showToast, snapshot } from "./bridge";
+import { showToast, snapshot } from "./bridge";
 import { listLegacyEmbeddingModels } from "./embeddingModels";
 import { imageChoices, type ImageRoute, type RoleModel } from "./imageModels";
 import { inventoryRows, legacyInventoryNotice, requestInventory, roleSelectable, type ModelRole } from "./roleInventory";
@@ -78,21 +78,24 @@ async function saveListedRole(role: string, model: RoleModel, thinking: string |
   const snap = snapshot.value;
   if (!snap || snap.workspace?.root !== root) return false;
   const scope = { sessionId: snap.sessionId, engineId: snap.engineId };
+  // Older engines require a running server for inventory writes, but their dedicated
+  // Omni selector can save the preference before startup. Keep exact routes intact.
+  const legacyOmni = role === "decision" && model.provider === "omni" && !model.route_id
+    && !model.role_selectable && model.role_readiness?.decision?.reason_code === "decision_probe_required";
   try {
     await engineCall("set_role_model", { role, provider: model.provider, model_id: model.model_id, thinking,
-      ...(model.role_readiness !== undefined && { inventory: true }), ...(model.route_id && { route_id: model.route_id }) }, root, scope);
+      ...(model.role_readiness !== undefined && !legacyOmni && { inventory: true }), ...(model.route_id && { route_id: model.route_id }) }, root, scope);
   } catch (error) {
     showToast(engineTooOld(readable(error)) ? "Update the Dial engine to assign discovered role models." : `Could not assign the role: ${readable(error)}`);
     return false;
   }
-  await applyRoleSaved(root, scope, snap);
+  await applyRoleSaved(root, scope);
   return true;
 }
 
-async function applyRoleSaved(root: string, scope: SessionScope, snap: NonNullable<typeof snapshot.value>) {
+async function applyRoleSaved(root: string, scope: SessionScope) {
   try {
     await applySaved(root, scope);
-    if (snapshot.value === snap) void engine.refreshModels();
   } catch (error) {
     showToast(`Role saved, but the original session couldn't reload settings: ${readable(error)}`);
   }
@@ -230,12 +233,11 @@ async function remove(key: string, root?: string) {
   return (await engineCall<{ removed: boolean }>("reset_setting", { key, scope: "global" }, root)).removed;
 }
 
-/** Do `work`, then re-read and apply the saved settings once and refresh the model list. */
+/** Apply saved settings without forcing a new provider scan. */
 async function run(what: string, work: () => Promise<unknown>, done?: string, root = snapshot.value?.workspace?.root) {
   try {
     await work();
     await applySaved(root);
-    if (root === snapshot.value?.workspace?.root) void engine.refreshModels();
     if (done) showToast(done);
     return true;
   } catch (error) {
@@ -273,7 +275,7 @@ export async function unassignRole(role: string, root = snapshot.value?.workspac
     showToast(`Could not clear the role: ${readable(error)}`);
     return false;
   }
-  await applyRoleSaved(root, session, snap);
+  await applyRoleSaved(root, session);
   return true;
 }
 
@@ -299,7 +301,6 @@ export function renamePreset(preset: Preset, to: string) {
 export async function applyPreset(preset: Preset, workspaceRoot: string, sessionId: string, engineId: number) {
   try {
     await invoke("apply_model_preset", { workspaceRoot, expectSession: { sessionId, engineId }, roles: preset.roles, main: preset.main });
-    void engine.refreshModels();
     showToast(`Using preset ${preset.name}`);
     return true;
   } catch (error) {

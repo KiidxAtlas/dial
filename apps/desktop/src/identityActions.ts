@@ -48,6 +48,11 @@ export class ActionTiming {
     this.initialized = true;
   }
 
+  needsClock(actions: IdentityAction[]) {
+    return this.pending.size > 0 || this.next.size > 0 ||
+      actions.some(a => a.scheduledAt != null && !this.attempted.has(a.revision));
+  }
+
   take(actions: IdentityAction[], now: number): { action: IdentityAction; scheduled: boolean } | undefined {
     const startup = actions.find(a => this.pending.has(a.revision));
     const dated = !startup && actions.find(a => a.scheduledAt != null && a.scheduledAt <= now && !this.attempted.has(a.revision));
@@ -73,6 +78,16 @@ export function startIdentityActions() {
   let previous: readonly [string | undefined, string | null | undefined, number | null | undefined, string | null] | undefined;
   let loaded = false;
   let timing = new ActionTiming();
+  let timer: number | undefined;
+  // Keep checking wall time across sleep and clock changes, but only for automatic actions.
+  function updateClock() {
+    if (loaded && timing.needsClock(actions)) {
+      timer ??= window.setInterval(tick, 1000);
+    } else {
+      window.clearInterval(timer);
+      timer = undefined;
+    }
+  }
   const tick = () => {
     const id = activeIdentityId();
     const target = id && identityActionTarget(id);
@@ -80,17 +95,22 @@ export function startIdentityActions() {
         previous[0] !== target.workspace.root || previous[1] !== target.sessionId ||
         identitySwitchedByAgent(target.workspace.root, target.sessionId)) return;
     const due = timing.take(actions, Date.now());
-    if (due) void runIdentityAction(id, due.action, due.scheduled);
+    if (due) {
+      updateClock();
+      void runIdentityAction(id, due.action, due.scheduled);
+    }
   };
   async function refresh(id: string) {
     const token = ++request;
     loaded = false;
+    updateClock();
     try {
       const full = await identityApi.get(id);
       if (stopped || token !== request || activeIdentityId() !== id) return;
       actions = full.def.actions ?? [];
       timing.sync(actions, Date.now());
       loaded = true;
+      updateClock();
       tick();
     } catch (error) {
       if (!stopped && token === request) showToast(String(error));
@@ -116,6 +136,7 @@ export function startIdentityActions() {
         loaded = false;
         timing = new ActionTiming();
         if (id) void refresh(id);
+        else updateClock();
       });
     }, { immediate: true },
   );
@@ -123,7 +144,6 @@ export function startIdentityActions() {
     const id = activeIdentityId();
     if (id && (!payload || payload === id)) void refresh(id);
   }).catch(error => { if (!stopped) showToast(String(error)); });
-  const timer = window.setInterval(tick, 1000);
   return () => {
     stopped = true;
     stopScope();

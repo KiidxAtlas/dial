@@ -13,6 +13,7 @@ import { appearance, zoomBy } from "./appearance";
 import { openCollabChat, startNewSession } from "./commands";
 import { background, hasBackground, preset, restoreImage } from "./backgrounds";
 import { stopTurn, syncQueue } from "./queue";
+import { awaitingTurn } from "./submissions";
 import type { OpenSnapshot } from "./types";
 import { layoutName } from "./workspaceLayout";
 import { sidebarView, type SidebarView } from "./sidebarView";
@@ -38,6 +39,8 @@ import UpdateBanner from "./components/UpdateBanner.vue";
 import { CompanionTabs } from "./features/companion";
 import { startUpdateChecks } from "./updates";
 import TypeView from "./components/types/TypeView.vue";
+import TypePreview from "./components/types/TypePreview.vue";
+import { preview as typePreview } from "./typeHost";
 import Icon from "./components/Icon.vue";
 import { followTypeSession, typeScopedSnapshot } from "./savedTypes";
 const IdentityEditor = defineAsyncComponent(() => import("./components/identities/IdentityEditor.vue"));
@@ -441,7 +444,7 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !ui.menu && !ui.paletteOpen && !ui.shortcutsOpen && companionTabs.value?.close()) {
     event.preventDefault();
   } else if (
-    event.key === "Escape" && !event.isComposing && !event.repeat && !event.defaultPrevented && s.turnRunning &&
+    event.key === "Escape" && !event.isComposing && !event.repeat && !event.defaultPrevented && (s.turnRunning || awaitingTurn(s)) &&
     escapeStopsTurn(event.target, !!ui.menu || ui.paletteOpen || ui.shortcutsOpen)
   ) {
     event.preventDefault();
@@ -612,6 +615,7 @@ onBeforeUnmount(() => {
   <div v-else class="boot" data-tauri-drag-region>
     <Logo :size="40" />
   </div>
+  <TypePreview v-if="snap && typePreview" :key="typePreview.key" :request="typePreview" :platform="snap.platform" />
   <Toasts />
   <ConfirmationDialog />
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>

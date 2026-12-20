@@ -528,11 +528,15 @@ continues. Local builds without the release config do not contact Azure.
     and more): open your dev server, click through it, read console errors and look at it. The
     app registers the `mcp.dial_desktop` setting at start (this binary with `--browser-mcp`); set
     its `enabled = false` to turn it off. See `docs/browser-agent.md`.
+- **Interactive Types**: describe what each button should do. Custom apps can calculate, navigate, save records and use compatible HTTPS APIs. For example, “Mark ready” can update a record immediately, while “Research leads” can propose a message to the Type chat. Review it and choose **Send to Dial** or **Cancel**. Sending is not completion. Apps cannot read chat replies through this interface. See the [app guide](src-tauri/src/types/guide.md).
+- **Save to Type** preserves answer text and image references (not image files) privately before extraction. **Sources** shows the original for this workspace, its chat and digest, and headings and links not found literally in current items. It cannot verify paraphrases or recover earlier truncated saves.
+- **Templates** starts a blank Type with Growth plan, Metrics, Research, Roadmap or Cookbook. **Share template** copies only the built-in layout and field schema, never custom apps. Review labels before sharing. **History** restores a previous design, items and state after confirmation, keeping current chat links. History is bounded and local, not a backup.
+- **Custom actions** work without a template. A Type can stream a reviewed prompt’s answer from the default model, cancel generation, open a supported sign-in page in Dial’s Browser, request publication through the Type chat or propose a project routine. Check the chat for the outcome of external requests. Review the tools, prompt and time in Routines before saving.
+- **Refresh…** requests one update from an HTTPS page in the Type chat. It does not grant access or schedule future runs. Use **Insights** to compare dated measurements with matching titles, kinds and units.
 - **The agent's Type tools**: `types_guide`, `types_create`, `types_update` (or `htmlFile`),
   `types_edit` (exact find/replace), `types_source`, `types_open`, `types_screenshot` (a PNG of the
-  app plus its console errors; macOS), `types_run` (inspect, click or fill an element by CSS selector; no JavaScript evaluation), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
-  `types_state`. The open app reports to `src/typeHost.ts`, which `src-tauri/src/types/live.rs`
-  queries.
+  app plus console and layout diagnostics), `types_run` (inspect, click or fill by CSS selector; no JavaScript evaluation), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
+  `types_state`. Follow `offset` and `byteOffset` continuations for large items. See [Type inspection](docs/browser-agent.md#type-inspection).
 - **Reliability**: lost events trigger one `recovery_snapshot` reload once the turn is idle. A
   dropped engine is shown as stopped, and tool calls it left running are marked as having
   unknown outcomes, never as succeeded.

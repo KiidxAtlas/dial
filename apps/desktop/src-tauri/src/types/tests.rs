@@ -312,6 +312,25 @@ fn claiming_a_type_chat_preserves_other_projects_and_refuses_replacement() {
 }
 
 #[test]
+fn templates_do_not_replace_an_app_or_a_concurrent_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(Some(dir.path().to_path_buf()));
+    let patch = json!({"requireBlank":true,"fields":[{"key":"title"}], "layout":"tracker"});
+    let empty = || store.create(blueprint(json!({"name":"Plan"}))).unwrap().id;
+    let id = empty();
+    assert_eq!(
+        store.update(&id, &patch).unwrap().layout,
+        Some(Layout::Tracker)
+    );
+    assert!(store.update(&id, &patch).is_err());
+    let other = empty();
+    let fields = Map::from_iter([("note".into(), json!("keep"))]);
+    store.add_item(&other, fields.clone(), None).unwrap();
+    assert!(store.update(&other, &patch).is_err());
+    assert_eq!(store.get(&other).unwrap().items[0].fields, fields);
+}
+
+#[test]
 fn fields_build_a_live_app_without_overwriting_custom_html() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(Some(dir.path().to_path_buf()));
@@ -383,6 +402,25 @@ fn the_app_lives_in_its_own_file_and_is_served_with_the_runtime() {
     );
     assert_eq!(page.headers()["Content-Security-Policy"], CUSTOM_CSP);
     assert!(CUSTOM_CSP.contains("connect-src https:") && !CUSTOM_CSP.contains("ipc"));
+
+    let path = format!("/{}/preview/{}", app.id, full.app_version);
+    let preview = custom_page(&store, &path);
+    assert_eq!(preview.body(), page.body());
+    let policy = preview.headers()["Content-Security-Policy"]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("connect-src 'none'") && !policy.contains("https:"));
+    assert_eq!(custom_page(&store, &format!("{path}0")).status(), 404);
+
+    store.set_state(&app.id, &json!({"page": 1})).unwrap();
+    let changed = store.get(&app.id).unwrap();
+    assert_eq!(changed.app_version, full.app_version);
+    assert_ne!(changed.data_version, full.data_version);
+    assert_eq!(
+        changed.data_version,
+        store.get(&app.id).unwrap().data_version
+    );
+
     assert_eq!(custom_page(&store, &format!("/{}", bare.id)).status(), 404);
     assert_eq!(custom_page(&store, "/../x").status(), 404);
 
@@ -569,6 +607,15 @@ fn a_type_prompt_carries_what_the_type_is() {
     built.html = "<main>Board</main>".into();
     let existing = context(&built, 1, Scope::App);
     assert!(existing.contains("types_add_item") && !existing.contains("dial-items"));
+    for briefing in [
+        sent,
+        existing,
+        context(&blueprint(json!({"layout":"tracker"})), 1, Scope::App),
+    ] {
+        assert!(briefing.contains("types_screenshot") && briefing.contains("types_items"));
+        assert!(briefing.contains("dial.ask") && briefing.contains("Verify outcomes"));
+        assert!(briefing.contains("Never use Computer Use for Types"));
+    }
     // A modern engine gets the Type beside the user's own text.
     match type_scope(&store, Some(def.id.as_str()), true) {
         Some(crate::engine::TypeScope::Typed(context)) => {

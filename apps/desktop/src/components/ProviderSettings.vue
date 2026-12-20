@@ -28,6 +28,20 @@ const busyKey = computed(() => [...keys.value, ...(endpointKeys.value ?? [])].fi
 const accountId = ref(""), keyId = ref("");
 const account = computed(() => accounts.value.find(p => p.provider === accountId.value));
 const keyProvider = computed(() => keys.value.find(p => p.provider === keyId.value));
+const accountSelect = ref<HTMLSelectElement | null>(null), keySelect = ref<HTMLSelectElement | null>(null);
+const connected = computed(() => [
+  ...accounts.value.filter(p => p.signed_in),
+  ...keys.value.filter(p => p.key_saved),
+]);
+async function manage(p: ProviderAccount | KeyProvider) {
+  const isAccount = 'signed_in' in p;
+  if (isAccount) accountId.value = p.provider;
+  else keyId.value = p.provider;
+  await nextTick();
+  const control = isAccount ? accountSelect.value : keySelect.value;
+  control?.focus();
+  control?.scrollIntoView({ block: 'center' });
+}
 const loaded = ref(false), loading = ref(false), error = ref(""), notice = ref("");
 const busy = ref(""), signingOut = ref(false), cancelling = ref(false);
 const progress = ref(""), url = ref(""), answer = ref("");
@@ -147,7 +161,8 @@ let storedRun = 0;
 async function loadStored() {
   const run = ++storedRun, provider = accountId.value;
   storedError.value = "";
-  if (!provider || !account.value?.signed_in) { stored.value = []; return; }
+  stored.value = [];
+  if (!provider || !account.value?.signed_in) return;
   // Providers without stored accounts answer with an error; that is simply "none".
   const list = await setupApi.accounts(provider).catch(() => []);
   if (run === storedRun) stored.value = list;
@@ -354,9 +369,15 @@ async function removeEndpoint(p: { id: string; label: string }) {
 <template>
   <p v-if="unavailable" class="s-note">{{ unavailable }}</p>
   <template v-else>
+    <SGroup v-if="loaded" title="Connected providers" description="Accounts and API keys saved in Dial. CLI providers and custom endpoints are listed separately below.">
+      <SRow v-for="p in connected" :key="p.provider" :label="p.name" :status="{ text: 'signed_in' in p ? 'Signed in' : 'API key saved', kind: 'ok' }">
+        <button class="btn btn-secondary" :aria-label="`Manage ${p.name} ${'signed_in' in p ? 'account' : 'API key'}`" :disabled="!!busy || !!storedBusy" @click="manage(p)">Manage</button>
+      </SRow>
+      <SRow v-if="!connected.length" label="No signed-in accounts or saved API keys" description="Sign in or add an API key below." />
+    </SGroup>
     <SGroup title="Provider account" description="Connect a subscription or sign in with your provider.">
       <SRow v-if="loaded && account" label="Account" :description="[account.signed_in ? 'Signed in' : 'Not signed in', account.signed_in && testText(testProviderId(account.provider))].filter(Boolean).join(' · ')" :status="account.signed_in ? testStatus(testProviderId(account.provider)) : null">
-        <select v-model="accountId" class="s-select" aria-label="Account provider" :disabled="!!busy"><option v-for="p in accounts" :key="p.provider" :value="p.provider">{{ p.name }}</option></select>
+        <select ref="accountSelect" v-model="accountId" class="s-select" aria-label="Account provider" :disabled="!!busy || !!storedBusy"><option v-for="p in accounts" :key="p.provider" :value="p.provider">{{ p.name }}</option></select>
         <button v-if="account.signed_in && hasProject" class="btn btn-secondary" :disabled="!!busy || tests[testProviderId(account.provider)]?.busy" @click="testConnection(testProviderId(account.provider))">Test connection</button>
         <button class="btn btn-secondary" :disabled="!!busy" @click="start(accountId, account.signed_in)">{{ account.signed_in ? 'Sign out' : 'Sign in' }}</button>
       </SRow>
@@ -387,7 +408,7 @@ async function removeEndpoint(p: { id: string; label: string }) {
     </SGroup>
     <SGroup v-if="loaded" title="API key" description="Use a key instead of a subscription. Dial stores it on this computer.">
       <SRow v-if="keyProvider" label="Key provider" :description="[!keyProvider.key_saved ? 'No saved key' : canRemoveKey(keyProvider) ? 'Key saved' : 'Key saved. This engine does not support removing saved keys from Desktop.', keyProvider.key_saved && testText(testProviderId(keyProvider.provider))].filter(Boolean).join(' · ')" :status="keyProvider.key_saved ? testStatus(testProviderId(keyProvider.provider)) : null">
-        <select v-model="keyId" class="s-select" aria-label="API key provider" :disabled="!!busy"><option v-for="p in keys" :key="p.provider" :value="p.provider">{{ p.name }}</option></select>
+        <select ref="keySelect" v-model="keyId" class="s-select" aria-label="API key provider" :disabled="!!busy"><option v-for="p in keys" :key="p.provider" :value="p.provider">{{ p.name }}</option></select>
         <button class="btn btn-secondary" :disabled="!!busy" @click="start(keyId)">{{ keyProvider.key_saved ? 'Replace key' : 'Add key' }}</button>
         <button v-if="keyProvider.key_saved && hasProject" class="btn btn-secondary" :disabled="!!busy || tests[testProviderId(keyProvider.provider)]?.busy" @click="testConnection(testProviderId(keyProvider.provider))">Test connection</button>
         <button v-if="canRemoveKey(keyProvider)" class="btn btn-secondary" :disabled="!!busy" @click="removeKey()">Remove key</button>

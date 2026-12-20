@@ -233,6 +233,8 @@ pub enum Command {
     },
     /// Read the model, thinking level and approval mode in force.
     State,
+    /// Publish saved listings before the first live provider scan.
+    CachedModels,
     /// Load the models after the engine re-queries signed-in and configured providers
     /// (`list_models` with `refresh: true`), so account listings such as Antigravity's are current.
     DiscoverModels,
@@ -314,6 +316,7 @@ pub enum Command {
     },
     /// Replace attachments for the next accepted live listen, including engine-started barge-in.
     LiveImages(Vec<LiveImage>),
+    LiveSendHeld(String),
     /// Silence (or unsilence) spoken replies. The microphone keeps listening.
     LiveMute(bool),
     /// Close (`false`) or reopen the session microphone.
@@ -390,6 +393,7 @@ pub enum Purpose {
     Recover,
     MessagesPage,
     State,
+    CachedModels,
     Models,
     ManualModelRefresh,
     ImageModels,
@@ -408,6 +412,7 @@ pub enum Purpose {
     LiveStart,
     Listen,
     LiveImages,
+    LiveSendHeld,
     LiveMute,
     LiveMicOpen,
     LiveMicClose,
@@ -556,6 +561,7 @@ impl Command {
                 json!({ "offset": offset, "limit": MESSAGES_PAGE }),
             ),
             Self::State => (Purpose::State, "state", json!({})),
+            Self::CachedModels => (Purpose::CachedModels, "list_models", json!({})),
             Self::DiscoverModels => (Purpose::Models, "list_models", json!({ "refresh": true })),
             Self::RefreshModels => (
                 Purpose::ManualModelRefresh,
@@ -714,6 +720,11 @@ impl Command {
             Self::LiveImages(images) => {
                 (Purpose::LiveImages, "live_images", json!({"images":images}))
             }
+            Self::LiveSendHeld(token) => (
+                Purpose::LiveSendHeld,
+                "live_send_held",
+                json!({"token": token}),
+            ),
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
             Self::LiveMicrophone(open) => (
                 if *open {

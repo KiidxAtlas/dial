@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { createSSRApp, h } from 'vue';
@@ -9,7 +10,11 @@ async function server(t) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
   t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : delete globalThis.localStorage);
-  const vite = await createServer({ configFile: false, plugins: [vue()], server: { middlewareMode: true, ws: false, watch: null }, optimizeDeps: { noDiscovery: true } });
+  const vite = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    configFile: false, plugins: [vue()], server: { middlewareMode: true, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
   t.after(() => vite.close());
   return vite;
 }
@@ -53,4 +58,10 @@ test('the Companion sidebar counts requests separately from working and queued s
   };
   const html = await renderToString(createSSRApp({ render: () => h(Sidebar, { snap }) }));
   assert.match(html, /Needs you · 1 · Working · 1 · Queued · 1/);
+  assert.doesNotMatch(html, /aria-label="Chat activity"/);
+
+  // The ordinary chat filters count only chats they can open, not Companion's work.
+  snap.sessions = [...sessions, { id: 'ask', title: 'Review', waiting: true }, { id: 'task', title: 'Build', running: true }];
+  const mixed = await renderToString(createSSRApp({ render: () => h(Sidebar, { snap }) }));
+  assert.match(mixed, /aria-label="Chat activity"[^>]*>.*?Active · 2.*?Needs you · 1/s);
 });

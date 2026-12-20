@@ -208,6 +208,29 @@ test("the engine's per-file totals win, including whole-file writes and multi-fi
   ]);
 });
 
+test('replay recovers only matching multi-file headers and never treats shell output as counts', () => {
+  const text = `[src/a.ts#1234]\n[Source raw SHA256:${'a'.repeat(64)}]\nupdated (+4 -0 lines)\n5: note (+22)\n[b.ts#BEEF]\nupdated (+0 -2 lines)`;
+  const run = toolRuns([
+    tool('edit', 'edit', 'succeeded', { changedPaths: ['src/a.ts', 'b.ts', 'a.ts'], output: { caption: 'result', text } }),
+    tool('shell', 'run', 'succeeded', { changedPaths: ['other'], output: { caption: 'result', text } }),
+  ]).get(0);
+  assert.deepEqual(runFiles(run), [
+    { path: 'src/a.ts', added: 4, removed: 0 }, { path: 'b.ts', added: 0, removed: 2 },
+    { path: 'a.ts', added: null, removed: null }, { path: 'other', added: null, removed: null },
+  ]);
+});
+
+test('turn totals fill a single owner but are not repeated across runs or turns', () => {
+  const user = { kind: 'user', text: 'edit' };
+  const change = key => tool(key, 'edit', 'succeeded', { changedPaths: ['a'], lineCounts: [{ path: 'a', added: 3, removed: 2 }] });
+  const entries = [user, change('1'), change('2'), user, change('3'), { kind: 'assistant', text: 'Continue' }, change('4')];
+  const receipt = { paths: ['a'], incomplete: null, lineCounts: [{ path: 'a', added: 1, removed: 0 }] };
+  const initial = toolRuns(entries);
+  const runs = keepRuns(initial, toolRuns(entries, 'chat', { 0: receipt, 3: receipt }));
+  assert.deepEqual(runFiles(runs.get(1)), [{ path: 'a', added: 1, removed: 0, net: true }]);
+  for (const index of [4, 6]) assert.deepEqual(runFiles(runs.get(index)), [{ path: 'a', added: 3, removed: 2 }]);
+});
+
 test('live activities name the work without showing argument payloads or changing the evidence', () => {
   for (const [activity, target, subject, live] of [
     ['read', 'src/main.ts', 'src/main.ts', 'Reading · src/main.ts…'],

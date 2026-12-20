@@ -2,7 +2,7 @@
 import { computed } from "vue";
 // How the app looks on this computer: light, dark or the system's theme, zoom, and the
 // background behind sessions.
-import { appearance, PALETTES, resolvedTheme, TRANSCRIPT_SIZE, zoomBy, ZOOM_STEPS, type Theme } from "../appearance";
+import { appearance, PALETTES, resolvedTheme, TRANSCRIPT_SIZE, zoomBy, ZOOM_STEPS, type PerformanceProfile, type Theme } from "../appearance";
 import Icon from "./Icon.vue";
 import BackgroundSettings from "./BackgroundSettings.vue";
 import SSegmented from './settings/SSegmented.vue';
@@ -17,6 +17,20 @@ const THEMES: { id: Theme; name: string }[] = [
   { id: "light", name: "Light" },
   { id: "dark", name: "Dark" },
 ];
+const PROFILES: { value: PerformanceProfile; label: string }[] = [
+  { value: "economy", label: "Economy" },
+  { value: "balanced", label: "Balanced" },
+  { value: "performance", label: "Performance" },
+];
+const profileDescription = computed(() => {
+  if (appearance.performanceProfile === "economy") return "Hold chat backgrounds still, skip text fades and wait for a click before starting new GIFs, demos and walkthroughs. Running tasks are unaffected.";
+  if (appearance.performanceProfile === "performance") return "Keep animations, live previews and proactive interface updates active when the machine has headroom.";
+  return "Balanced motion and background responsiveness. Recommended default.";
+});
+function setProfile(profile: PerformanceProfile) {
+  appearance.performanceProfile = profile;
+  appearance.economy = profile === "economy";
+}
 /** The Light/Dark sketches show the chosen colour theme. */
 const current = computed(() => PALETTES.find((p) => p.id === appearance.palette) ?? PALETTES[0]);
 </script>
@@ -58,6 +72,9 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
     </SRow>
     <SRow label="Transcript text size" :description="`Messages only. Default: ${TRANSCRIPT_SIZE.default} px.`">
       <SNumber v-model="appearance.transcriptSize" label="Transcript text size" unit="px" integer :min="TRANSCRIPT_SIZE.min" :max="TRANSCRIPT_SIZE.max" />
+    </SRow>
+    <SRow label="Performance profile" :description="profileDescription">
+      <SSegmented :model-value="appearance.performanceProfile" :options="PROFILES" label="Performance profile" @update:model-value="setProfile($event as PerformanceProfile)" />
     </SRow>
   </SGroup>
   <SGroup title="Color theme">

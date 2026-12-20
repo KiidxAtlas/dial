@@ -1,12 +1,13 @@
 // Shared rules for motion that starts on its own in the transcript: only while the thing is on
 // screen, and never when the system asks to reduce motion.
-import { onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { appearance } from './appearance';
 
 const query = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 
-/** The system's "reduce motion" setting, kept current. */
-export const motionReduced = ref(!!query?.matches);
-query?.addEventListener("change", (event) => { motionReduced.value = event.matches; });
+const systemReduced = ref(!!query?.matches);
+query?.addEventListener('change', () => { systemReduced.value = query.matches; });
+export const motionReduced = computed(() => systemReduced.value || appearance.economy);
 
 /**
  * Whether `target` is on screen: at least partly inside the viewport, above its bottom fifth, so

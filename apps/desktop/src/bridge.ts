@@ -17,8 +17,9 @@ import { lastPrompt, sameSessionWorker } from './draftInput';
 import { draftFor, hasDraft } from './drafts';
 import type { KeyProvider } from './providerKeys';
 import { LastSubmission } from './promptEdit';
+import { beginSubmission, submissionKey } from './submissions';
 import { displayChatTitle } from './features/companion/liveInstructions';
-import { restartDone, settingOwner, trackSettingChange } from './settingsFeedback';
+import { canRestore, confirmReplayWrite, restartDone, settingOwner, trackSettingChange, type SettingChange } from './settingsFeedback';
 import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
@@ -490,30 +491,42 @@ export const engine = {
   }),
   async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } },
     live?: { frame: string; guide: boolean; instruction: string; current: () => boolean }) {
-    await settleIdentitySelection();
-    if (live && !live.current()) return false;
-    const current = snapshot.value;
-    if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
-      showToast('The conversation changed. The prompt was not sent.');
-      return false;
-    }
-    const settle = lastSubmission.start(current, scope, text, attachments);
-    const uiFocus = currentUiFocus();
-    const identityId = activeIdentityId(scope.workspaceRoot, scope.sessionId);
+    // Stop can reach this prompt before its turn shows as running.
+    const submission = beginSubmission(submissionKey(scope.workspaceRoot, scope.sessionId, scope.engineId));
+    let accepted = false;
     try {
-      const receipt = await invoke<{ displayed: string | null; identityId: string | null }>('send_prompt', {
-        workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
-        identityAction: scope.identityAction,
-        ...(live && { liveFrame: live.frame, liveGuide: live.guide, liveInstruction: live.instruction }),
-        ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
-      });
-      settle?.(receipt?.displayed ?? undefined);
-      if (receipt?.identityId) void recordIdentityTurn(scope.workspaceRoot, scope.sessionId, receipt.identityId, receipt.displayed ?? text);
-      return true;
-    } catch (error) {
-      settle?.();
-      showToast(String(error));
-      return false;
+      await settleIdentitySelection();
+      if (submission.stopped) {
+        showToast('Stopped before sending. The prompt was not sent.');
+        return false;
+      }
+      if (live && !live.current()) return false;
+      const current = snapshot.value;
+      if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
+        showToast('The conversation changed. The prompt was not sent.');
+        return false;
+      }
+      const settle = lastSubmission.start(current, scope, text, attachments);
+      const uiFocus = currentUiFocus();
+      const identityId = activeIdentityId(scope.workspaceRoot, scope.sessionId);
+      try {
+        const receipt = await invoke<{ displayed: string | null; identityId: string | null }>('send_prompt', {
+          workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
+          identityAction: scope.identityAction,
+          ...(live && { liveFrame: live.frame, liveGuide: live.guide, liveInstruction: live.instruction }),
+          ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
+        });
+        accepted = true;
+        settle?.(receipt?.displayed ?? undefined);
+        if (receipt?.identityId) void recordIdentityTurn(scope.workspaceRoot, scope.sessionId, receipt.identityId, receipt.displayed ?? text);
+        return true;
+      } catch (error) {
+        settle?.();
+        showToast(String(error));
+        return false;
+      }
+    } finally {
+      submission.finish(accepted);
     }
   },
   /** Run a prompt in a new independent background session without disturbing the current turn. */
@@ -715,7 +728,7 @@ export const engine = {
       : setVoiceImages(open, false);
   },
   voiceImages: (snap: OpenSnapshot) => setVoiceImages(snap, true),
-  voiceTap: (intent?: { microphone: boolean } | { stopPlayback: true }) =>
+  voiceTap: (intent?: { microphone: boolean } | { stopPlayback: true } | { heldToken: string }) =>
     call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus(), ...intent }),
   voiceCancel: () => call("voice_cancel"),
   voiceMute: (snap: OpenSnapshot, muted: boolean) => {
@@ -1055,15 +1068,36 @@ function writeSettingRow(snap: OpenSnapshot, s: Setting, scope: SettingScope, wr
       const reply = await invoke("write_setting", { ...destination, scope, write });
       if (s.key.startsWith('voice.')) voiceReadiness.invalidate();
       return reply;
-    }, showToast, write.action === "set" ? "save" : "reset");
+    }, showToast, write.action === "set" ? "save" : "reset",
+    write.action === 'set' && !write.linked ? write.value : undefined);
 }
 
-export function saveSettingRow(snap: OpenSnapshot, s: Setting, value: unknown, scope: SettingScope, linked?: Record<string, unknown>) {
-  return writeSettingRow(snap, s, scope, { action: "set", key: s.key, value, linked });
+export async function saveSettingRow(snap: OpenSnapshot, s: Setting, value: unknown, scope: SettingScope, linked?: Record<string, unknown>) {
+  const write: SettingWrite = { action: 'set', key: s.key, value, linked };
+  if (s.key.startsWith('replay.') || linked) {
+    if (!await confirmReplayWrite({ ...linked, [s.key]: value }, scope, ask)) return false;
+  }
+  return writeSettingRow(snap, s, scope, write);
 }
 
 export function resetSettingRow(snap: OpenSnapshot, s: Setting, scope: SettingScope) {
   return writeSettingRow(snap, s, scope, { action: "reset", key: s.key });
+}
+
+export async function restoreSettingChange(snap: OpenSnapshot, change: SettingChange) {
+  const { delta, scope, key } = change;
+  const owner = settingOwner(snap);
+  if (!delta || owner !== change.owner) return false;
+  const prompt = delta.inherited ? 'Remove this project override and use the global value again?'
+    : `Restore ${change.label} from ${delta.after} to ${delta.before} for ${scope === 'project' ? 'this project' : 'all projects'}?`;
+  if (!await ask(prompt, { title: `Undo ${change.label}?`, okLabel: 'Undo change' })) return false;
+  const refreshed = await settings.refresh(snap);
+  const row = settingsPage.value?.settings.find(s => s.key === key);
+  if (!refreshed || !row || !canRestore(change, owner, row)) {
+    showToast('Could not verify the saved value. Review settings before trying again.');
+    return false;
+  }
+  return delta.inherited ? resetSettingRow(snap, row, scope) : saveSettingRow(snap, row, delta.before, scope);
 }
 
 /** How the engine binary was chosen (`launcher::EngineOrigin`). */

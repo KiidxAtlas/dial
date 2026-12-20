@@ -168,7 +168,8 @@ const result = computed(() => {
   font-weight: 560;
 }
 .target {
-  flex: 0 1 auto;
+  /* Give the target only the space left after the label and status. */
+  flex: 1 1 0;
   min-width: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);

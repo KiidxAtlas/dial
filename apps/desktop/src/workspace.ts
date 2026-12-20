@@ -271,7 +271,8 @@ export async function followAgentBrowser(): Promise<() => void> {
         return;
       }
       if (event.kind !== "activity" || event.busy) workspace.agentBrowserUnseen = true;
-      if (event.kind === "open") openInBrowser(event.url);
+      // Out of sight: load the page in the background so it is ready when the user looks.
+      if (event.kind === "open") void browserApi.load(event.url).catch(() => { /* The panel shows its own load errors. */ });
     });
   } catch {
     // Outside Tauri there is no browser.

@@ -1,6 +1,7 @@
 // The App panel's picture of the guest's screen: frames are announced by sequence number, pulled as
 // raw bytes (whole, or only the rectangles that changed) and drawn onto the canvas, newest first.
-import { computed, onScopeDispose, ref, watch } from "vue";
+import { computed, watch } from "vue";
+import { useDocumentVisible } from "./documentVisible";
 import { appRunnerApi, appRunnerMessage, parseFramePacket, type AppFrame, type AppRunInfo, type FramePacket } from "./appRunner";
 
 type Read<T> = { readonly value: T };
@@ -18,11 +19,8 @@ export function useGuestFrames(pane: {
   error: { value: string | null };
 }) {
   const { run, live, frame, canvas, error } = pane;
-  const hidden = ref(document.hidden);
-  const visibility = () => { hidden.value = document.hidden; };
-  document.addEventListener("visibilitychange", visibility);
-  onScopeDispose(() => document.removeEventListener("visibilitychange", visibility));
-  const visible = computed(() => pane.active() && !hidden.value);
+  const shown = useDocumentVisible();
+  const visible = computed(() => pane.active() && shown.value);
   /** The newest frame Dial has announced, and whether a pull of the bytes is running. */
   let wanted = 0;
   let pulling = false;

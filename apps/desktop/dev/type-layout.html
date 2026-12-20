@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Type workspace fixture</title>
+<style>:root {color-scheme:light dark} body {margin:0} iframe {border:none;width:100%;height:100vh;display:block}</style>
+<iframe title="Workspace" sandbox="allow-scripts allow-forms"></iframe>
+<script type="module">
+import template from '../src-tauri/src/types/layout.html?raw';
+import runtime from '../src-tauri/src/types/runtime.js?raw';
+const frame = document.querySelector('iframe');
+const layout = new URL(location.href).searchParams.get('layout') || 'tracker';
+const type = {name:'Launch notebook', icon:'✦', accent:'#5276c4', description:'Experiments, evidence and next steps.', fields:[
+  ['title','Title','text'], ['status','Status','text'], ['date','Date','date'], ['value','Audience','number'], ['unit','Unit','text'],
+  ['related','Related','tags'], ['notes','Notes','markdown'], ['visits','Visits','number'], ['conversions','Conversions','number'],
+].map(([key,label,kind]) => ({key,label,kind}))};
+const items = [
+  {id:'a', done:false, fields:{title:'Interview new members', status:'Planned', related:['Interview guide','Newsletter'], notes:'Ask **five members** about their first week.'}},
+  {id:'b', done:true, fields:{title:'Interview guide', status:'Ready', notes:'# First impressions\n- Where did you find us?\n- What helped you get started?\n\n' + 'Ask for specific examples. Record answers in the participant’s own words.\n'.repeat(6) + '## Follow-up\nConfirm <contact> preferences.'}},
+  {id:'c', done:false, fields:{title:'Newsletter', date:'2026-03-08', value:120, unit:'people', visits:100, conversions:5}},
+  {id:'d', done:true, fields:{title:'Newsletter', date:'2026-03-01', value:100, unit:'people', visits:0, conversions:0}},
+  {id:'e', done:false, fields:{title:'Newsletter', date:'2026-03-12', value:14, unit:'teams'}},
+];
+addEventListener('message', ({source,data}) => {
+  if (source !== frame.contentWindow || data?.dial !== 1) return;
+  if (data.kind === 'ready') source.postMessage({dial:1, kind:'data', type, items}, '*');
+  if (data.kind === 'call') source.postMessage({dial:1, kind:'reply', id:data.id, ok:false, error:'Read-only preview'}, '*');
+});
+frame.srcdoc = template.replace('__DIAL_LAYOUT__', ['collection','cookbook'].includes(layout) ? layout : 'tracker')
+  .replace('<head>', () => `<head><script>${runtime}<\/script>`);
+</script>
+</html>

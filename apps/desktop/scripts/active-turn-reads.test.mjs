@@ -34,7 +34,8 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
         if (['goal', 'turns', 'model_request', 'checkpoint_diff', 'restore_checkpoint_files'].includes(kind)) {
           window.receiptReads.push({ kind, workspaceRoot, expectSession, running: turnRunning });
           if (kind === 'goal') return { goal: { goal: { id: 'goal', objective: 'Preserve the receipts', status: 'paused', token_budget: null, tokens_used: 100 } } };
-          if (kind === 'turns') return { session_id: sessionId, turns: turnRunning ? turns : [turn('next', 'Just finished', [], 'interrupted'), ...turns] };
+          if (kind === 'turns') return { session_id: sessionId, turns: turnRunning ? turns : [
+            { ...turn('next', 'Just finished', [], 'interrupted'), details: ['Changed: test.ts', 'Checks: stale', 'Blocked: private task', 'Effects: unknown'] }, ...turns] };
           if (kind === 'model_request') return { session_id: sessionId, last_request: { provider: model.provider, model: model.modelId, succeeded: true } };
           if (kind === 'checkpoint_diff') return { path: 'review.txt', turn: 2, diff: '@@ -1 +1 @@\n-before\n+after\n', token: 'file-token', safe_restore: true };
           return {};
@@ -66,6 +67,25 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
     await results.locator('summary').getByText(/interrupted/).waitFor();
     assert.equal(await selection.inputValue(), 'earlier');
     assert.equal(await file.isEnabled(), true);
+    const recovery = page.getByRole('region', { name: 'Resume interrupted work' });
+    assert.equal(await recovery.isVisible(), false, 'respect earlier selection');
+    await results.locator('summary').click();
+    await page.setViewportSize({ width: 480, height: 720 });
+    await recovery.getByText('Checks: stale').waitFor();
+    await recovery.getByText('Blocked: private task').waitFor();
+    await recovery.getByText('Effects: unknown').waitFor();
+    const prompt = page.locator('textarea[data-prompt]');
+    await prompt.fill('Keep my notes');
+    const add = recovery.getByRole('button', { name: 'Add recovery review to draft' });
+    assert.ok(await recovery.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await add.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.matches('textarea[data-prompt]'));
+    const draft = await prompt.inputValue();
+    assert.match(draft, /^Keep my notes\n\nReview/);
+    assert.ok(!draft.includes('private task'));
+    assert.equal(await add.isDisabled(), true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await results.locator('summary').click();
     await file.click();
     await results.getByRole('button', { name: 'Restore this file to before the turn…' }).click();
     const confirmation = page.getByRole('dialog', { name: 'Restore checkpointed file' });
@@ -74,6 +94,7 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
     await confirmation.getByRole('button', { name: 'Restore file' }).click();
     await confirmation.waitFor({ state: 'hidden' });
     assert.equal(await selection.inputValue(), 'earlier');
+    assert.equal(await page.locator('.recovery').count(), 0);
     assert.equal(await file.isDisabled(), true);
     assert.equal(await results.getByRole('button', { name: 'Undo hunk' }).count(), 0);
     assert.equal(await page.evaluate(() => window.receiptReads.some(call => call.kind === 'restore_checkpoint_files')), false);

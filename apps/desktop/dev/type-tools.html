@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Type tools fixture</title>
+<div id="app"></div>
+<script type="module">
+import { createApp, h, reactive } from 'vue';
+import '../src/styles.css';
+import TypeTools from '../src/components/types/TypeTools.vue';
+import { typeApi } from '../src/savedTypes';
+const def = { id:'plan', name:'Launch plan', fields:[] };
+const full = reactive({ def, hasApp:false, items:[] });
+const original = { sessionId:'example', text:'# Plan\nStart a pilot.\n## Results\nhttps://example.org/results', images:[] };
+typeApi.originals = async () => [{id:'first', bytes: new TextEncoder().encode(original.text).length, created:1797580800, imageCount:0, sessionId:'example', digest:'a'.repeat(64)}];
+typeApi.original = async () => original;
+typeApi.update = async (id, { requireBlank, ...layout }) => {
+  if (id !== def.id || !requireBlank || full.hasApp) throw Error('Expected a blank Type');
+  Object.assign(full.def, layout);
+  full.hasApp = true;
+  full.items.push({fields:{title:'Plan'}});
+};
+const app = createApp({render: () => h(TypeTools, {full, root:'/example', canSend:true, busy:false})});
+app.mount('#app');
+</script>
+</html>

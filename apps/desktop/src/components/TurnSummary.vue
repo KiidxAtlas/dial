@@ -6,7 +6,7 @@ import { computed, reactive, ref, useId } from "vue";
 import { toolTarget, turnSummary, type FileChange } from "../toolFolds";
 import { turnFilesLabel, verificationSummary, type Review } from "../turnReview";
 import type { ChangesetFile, ProofState } from "../types";
-import { changeRows, gitStatusOf, type GitStatusView } from "../workspaceGit";
+import { changeRows, type GitStatusView } from "../workspaceGit";
 import { relativeTo } from "../paths";
 import { reviewSelection, showDiff } from "../workspace";
 import CodeBlock from "./CodeBlock.vue";
@@ -40,6 +40,8 @@ function toggleReceipts() {
 }
 
 const summary = computed(() => turnSummary(props.review));
+// Shell-only changes may not have a tool row on which to show a chip.
+const unlisted = computed(() => summary.value.files.filter((_, index) => !props.review.files[index].calls.length));
 const changeset = computed(() => props.review.tracking?.changeset ?? null);
 // Plain replies already have Undo on the prompt. Keep tracking warnings and checks even without edits.
 const hasSummary = computed(() => props.review.files.length || props.review.checks.length
@@ -72,22 +74,10 @@ const settled = computed(() => {
   return new Set(rows.filter((row) => row.settled).map((row) => row.item.path));
 });
 const filesLabel = computed(() => turnFilesLabel(props.review, changeset.value?.checkpoint_turn == null ? settled.value.size : 0));
-/** Files no call reported lines for (a shell command or script changed them) take git's count
- *  against the last commit, so every pill still says how much differs. */
-const chipFiles = computed(() => {
-  const git = props.git;
-  if (!git?.repo) return summary.value.files;
-  return summary.value.files.map((file) => {
-    if (file.added !== null || file.removed !== null) return file;
-    const status = gitStatusOf(git.files, relative(file.path.replace(/\\/g, "/")));
-    if (status?.added === undefined && status?.removed === undefined) return file;
-    return { ...file, added: status.added ?? 0, removed: status.removed ?? 0, sinceCommit: true };
-  });
-});
 
 // Grouped changes carry contract metadata, but may not cover every recorded path.
 const groups = computed(() => {
-  const remaining = new Map(chipFiles.value.map(file => [relative(file.path), file]));
+  const remaining = new Map(summary.value.files.map(file => [relative(file.path), file]));
   const result: { label: string; files: (FileChange & ChangesetFile)[] }[] = [];
   const seen = new Set<string>();
   for (const group of changeset.value?.groups ?? []) {
@@ -129,8 +119,9 @@ function reviewChanges(path?: string) {
         <span class="headline">
           <strong :title="review.tracking?.incomplete ?? (review.tracking ? 'Net changes to tracked workspace files' : 'Only tool receipts are available for this turn')">{{ filesLabel }}</strong>
           <span class="meta">
-            <span v-if="summary.added" class="added">+{{ summary.added }}</span>
-            <span v-if="summary.removed" class="removed">−{{ summary.removed }}</span>
+            <span v-if="summary.added !== null" class="added">+{{ summary.added }}</span>
+            <span v-if="summary.removed !== null" class="removed">−{{ summary.removed }}</span>
+            <span v-if="summary.files.some(file => file.added === null && !file.binary)" title="Some files have no reliable line counts">Partial counts</span>
             <span v-if="!hasChecks">{{ verification.label }}</span>
           </span>
         </span>
@@ -146,6 +137,7 @@ function reviewChanges(path?: string) {
         </button>
       </div>
     </div>
+    <FileChips v-if="!receiptsOpen && unlisted.length" class="unlisted" :files="unlisted" :turn="turn" :inspect="reviewChanges" />
     <div v-if="hasChecks" v-show="checksOpen" :id="checksId" class="changeset">
       <template v-if="checksOpen">
         <p>{{ changeset ? 'Verification at turn end · not a live result' : 'Tool receipts only · no turn-end verification available' }}</p>
@@ -220,6 +212,7 @@ function reviewChanges(path?: string) {
   border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
   background: color-mix(in srgb, var(--danger) 4%, transparent);
 }
+.unlisted { padding: 0 var(--space-sm) var(--space-sm); }
 .head {
   display: flex;
   flex-wrap: wrap;

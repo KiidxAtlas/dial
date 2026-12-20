@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(not(target_os = "windows"))]
 const LIFETIME: Duration = Duration::from_secs(120);
 
@@ -106,6 +109,20 @@ pub async fn type_reminder(
     deliver(&app, &title, &body, Target::Type(type_id)).await
 }
 
+/// Tabs track individual request ids across polls. At delivery time, send just one alert
+/// per destination in this workspace update, preferring enabled requests over completion.
+fn session_alerts(mut notices: Vec<SessionNotice>, enabled: u8) -> Vec<SessionNotice> {
+    notices.retain(|notice| enabled & flag(notice.kind) != 0);
+    notices.sort_by_key(|notice| match notice.kind {
+        NoticeKind::Approval => 0,
+        NoticeKind::Question => 1,
+        NoticeKind::Finished => 2,
+    });
+    let mut seen = std::collections::HashSet::new();
+    notices.retain(|notice| seen.insert(notice.session_id.clone()));
+    notices
+}
+
 pub fn publish(app: &AppHandle, workspace_root: &str, notices: Vec<SessionNotice>) {
     if notices.is_empty() || app.state::<Notifications>().0.load(Ordering::Relaxed) == 0 {
         return;
@@ -119,14 +136,12 @@ pub fn publish(app: &AppHandle, workspace_root: &str, notices: Vec<SessionNotice
         if window.is_focused().unwrap_or(true) {
             return;
         }
-        for notice in notices {
-            if app.state::<Notifications>().0.load(Ordering::Relaxed) & flag(notice.kind) == 0 {
-                continue;
-            }
+        let enabled = app.state::<Notifications>().0.load(Ordering::Relaxed);
+        for notice in session_alerts(notices, enabled) {
             let body = match notice.kind {
-                NoticeKind::Approval => "A session needs your approval.",
-                NoticeKind::Question => "A session has a question for you.",
-                NoticeKind::Finished => "A session's turn ended.",
+                NoticeKind::Approval => "Open the session to review an approval request.",
+                NoticeKind::Question => "Open the session to answer a question.",
+                NoticeKind::Finished => "A turn finished. Open the session to see the result.",
             };
             let destination = Target::Session(Destination {
                 workspace_root: root.clone(),

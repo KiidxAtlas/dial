@@ -2,6 +2,8 @@
 
 Use **Identities** in the Desktop sidebar to create a reusable set of instructions and reference resources. Click an Identity row to turn it on for the current chat. Click it again to turn it off and return to **Default Dial**. Click the pencil to edit its `AGENTS.md`, files, site links, or documentation without changing which Identity is active. You can also switch Identities with the picker beside the prompt. Desktop remembers the choice across reopening and restarts. New chats start with **Default Dial** unless you start them in a [folder with a default Identity](sessions.md#the-sidebar).
 
+Right-click an Identity or open **More actions → Export Identity…** and choose where to save the ZIP. It contains the saved definition, actions, instructions, attached files, documentation and link snapshots, but not chats or the project visibility setting. Review the contents before sharing: the archive is not encrypted.
+
 Dial asks before removing a document, file, link or action in this editor. When an Identity refreshes, unsaved edits to document fields and file notes stay in place for items that still exist.
 
 In the pencil editor, **Identity title** is the label shown in Dial. Set **Identity name** separately if you want a shorter name to type after `@` or say after “Hey.” Leave the name blank to use the title. Press Enter or leave a field to save. Editing either field does not change which Identity is selected.

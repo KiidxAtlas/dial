@@ -5,7 +5,7 @@ import { isCurrentConversationModel, useConversationModelChoice } from "../conve
 import { readable } from "../engineTools";
 import { discoverImageModels } from "../imageModelDiscovery";
 import { imageModelLabel, type ImageRoute, type RoleModel } from "../imageModels";
-import { legacyInventoryNotice, libraryRoleOffered, prepareLibraryRole, readInventory, roleOptionLabel, roleSelectable, verifyModelRole, withReadiness } from "../roleInventory";
+import { legacyInventoryNotice, libraryRoleOffered, readInventory, roleOptionLabel, roleSelectable } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
 import { modelRowName } from "../modelName";
 import { buildPickerGroups, usableModels } from "../modelPicker";
@@ -30,7 +30,6 @@ const { choose, changingEngine, settingUpEngineLabel } = useConversationModelCho
 type ChatRow = RoleModel & { sources?: string[]; context_window?: number; reasoning?: boolean; vision?: boolean; local_engine?: ModelOption['localEngine'] };
 const chatInventory = ref<ChatRow[] | null>(null);
 const notice = ref('');
-const verifying = ref('');
 const imageRows = ref<RoleModel[]>([]);
 const imageRoute = ref<ImageRoute | null>(null);
 const selection = ref('');
@@ -61,7 +60,8 @@ async function load(refresh = false) {
       if (!stillHere()) return;
       chatInventory.value = rows?.filter(row => !!row.role_readiness?.chat) ?? null;
       notice.value = rows ? '' : legacyInventoryNotice;
-      if (!rows && !await (refresh ? engine.refreshModels() : engine.discoverModels()) && stillHere()) {
+      if (rows || (!refresh && models.value.length)) return;
+      if (!await (refresh ? engine.refreshModels() : engine.discoverModels()) && stillHere()) {
         error.value = 'Could not request chat model discovery.';
       }
     }
@@ -135,23 +135,6 @@ const statusRows = computed(() => image.value ? [] : chatGroups.value
   .flatMap(group => group.rows.flatMap(row => chatWire(key(row.provider, row.modelId)) ?? []))
   .filter(row => row.role_readiness?.chat || row.setup_hint));
 
-async function verify(row: RoleModel) {
-  const snap = live.value;
-  if (!snap || loading.value || busy.value || verifying.value) return;
-  const role = name.value;
-  const id = loadVersion;
-  verifying.value = key(row.provider, row.model_id);
-  error.value = '';
-  try {
-    const result = await verifyModelRole(role, row, snap.workspace.root);
-    if (!result || !mounted || id !== loadVersion) return;
-    if (chatInventory.value) chatInventory.value = withReadiness(chatInventory.value, row, role, result);
-  } catch (e) {
-    if (mounted && id === loadVersion) error.value = readable(e);
-  } finally {
-    verifying.value = '';
-  }
-}
 watch(groups, list => {
   if (!list.some(group => group.choices.some(row => row.key === selection.value))) selection.value = '';
 });
@@ -164,7 +147,7 @@ const hasModels = computed(() => image.value ? availableImages.value.length > 0 
 const canSelect = computed(() => image.value ? !!live.value : !!chatSession.value);
 
 async function useSelected() {
-  if (!selectedReady.value || !canSelect.value || busy.value || loading.value || verifying.value) return;
+  if (!selectedReady.value || !canSelect.value || busy.value || loading.value) return;
   if (!image.value) {
     const row = chatGroups.value.flatMap(group => group.rows).find(row => key(row.provider, row.modelId) === selection.value);
     if (row) await choose(row);
@@ -178,8 +161,7 @@ async function useSelected() {
   assigning.value = true;
   error.value = '';
   try {
-    const ready = await prepareLibraryRole('image', row, snap.workspace.root);
-    if (ready && here() && await assignListedRole('image', ready, snap.workspace.root) && here()) await load();
+    if (await assignListedRole('image', row, snap.workspace.root) && here()) await load();
   } catch (e) {
     if (here()) error.value = readable(e);
   } finally {
@@ -192,8 +174,8 @@ async function useSelected() {
   <section class="available-models" :aria-label="`Available ${name} models`">
     <div class="heading">
       <h3>Available {{ name }} models</h3>
-      <button v-if="live" class="btn btn-secondary" type="button" :aria-label="`Refresh ${name} models`" :disabled="loading || busy || !!verifying" @click="load(true)">
-        {{ loading ? 'Checking…' : 'Refresh' }}
+      <button v-if="live" class="btn btn-secondary" type="button" :aria-label="`Refresh ${name} models`" :disabled="loading || busy" @click="load(true)">
+        {{ loading ? 'Refreshing…' : 'Refresh' }}
       </button>
     </div>
     <p v-if="!live">Open a project with a connected Dial engine to discover and select {{ name }} models.</p>
@@ -204,17 +186,17 @@ async function useSelected() {
       <p v-if="notice">{{ notice }}</p>
       <p v-if="!image && runtimeSetup" role="status">Setting up {{ settingUpEngineLabel || runtimeSetup }}… {{ runtimeProgress }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-if="loading" role="status">{{ image ? 'Checking the image model catalog…' : 'Requesting chat model discovery…' }}</p>
+      <p v-if="loading" role="status">{{ image ? 'Loading image models…' : 'Loading chat models…' }}</p>
       <p v-else-if="!hasModels && !error">{{ image ? 'No usable image generators found. Refresh to check your connected providers and local models.' : 'No chat models listed yet. Start a configured provider or download a model below, then click Refresh.' }}</p>
       <template v-if="hasModels">
         <div class="controls">
-          <select v-model="selection" :aria-label="`Available ${name} model`" :disabled="!canSelect || loading || busy || !!verifying || !groups.length">
+          <select v-model="selection" :aria-label="`Available ${name} model`" :disabled="!canSelect || loading || busy || !groups.length">
             <option value="" disabled>Choose a model…</option>
             <optgroup v-for="group in groups" :key="group.title" :label="group.title">
               <option v-for="row in group.choices" :key="row.key" :value="row.key" :disabled="row.disabled">{{ row.label }}</option>
             </optgroup>
           </select>
-          <button class="btn btn-secondary" type="button" :disabled="!selectedReady || !canSelect || loading || busy || !!verifying" @click="useSelected">
+          <button class="btn btn-secondary" type="button" :disabled="!selectedReady || !canSelect || loading || busy" @click="useSelected">
             {{ settingUpEngineLabel ? `Setting up ${settingUpEngineLabel}…` : busy ? 'Applying…' : image ? 'Use for images' : 'Use in this chat' }}
           </button>
         </div>
@@ -224,8 +206,7 @@ async function useSelected() {
           <ul>
             <li v-for="row in statusRows" :key="key(row.provider, row.model_id)">
               <strong :title="row.model_id">{{ modelRowName(row) }}</strong> · {{ row.provider_label ?? row.provider }}
-              <ModelReadiness :model="row" :role="name" :disabled="busy || loading || !!verifying"
-                :verifying="verifying === key(row.provider, row.model_id)" @verify="verify(row)" />
+              <ModelReadiness :model="row" :role="name" />
             </li>
           </ul>
         </details>

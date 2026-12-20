@@ -25,7 +25,12 @@
       return String(value);
     }
   };
-  const log = (level, args) => send({ kind: "log", level, text: Array.from(args, show).join(" ").slice(0, 2000) });
+  const diagnostics = { errors: 0, warnings: 0 };
+  const log = (level, args) => {
+    if (level === 'error') diagnostics.errors++;
+    if (level === 'warn') diagnostics.warnings++;
+    send({ kind: 'log', level, text: Array.from(args, show).join(' ').slice(0, 2000) });
+  };
   for (const level of ["error", "warn", "info", "log"]) {
     const original = console[level];
     console[level] = function (...args) {
@@ -107,6 +112,34 @@
       return `data:image/${match[1]};base64,${match[2]}`;
     },
     notify: (title, body = "") => call("notify", { title: String(title), body: String(body) }),
+    /** Request a reviewed chat send. No chat contents are returned. */
+    ask: (text) => call('ask', { text }),
+    connect: (platform) => call('connect', { platform }),
+    publish: ({ platform, account, text }) => call('publish', { platform, account, text }),
+    schedule: (prompt) => call('schedule', { prompt }),
+    // Keep generated text on a private channel, even if the iframe navigates mid-request.
+    async generate(prompt, { signal, onDelta } = {}) {
+      signal?.throwIfAborted();
+      const { port1, port2 } = new MessageChannel();
+      const cancel = () => port1.postMessage({ cancel: true });
+      try {
+        return await new Promise((resolve, reject) => {
+          port1.onmessage = ({ data }) => {
+            if (data.delta !== undefined) {
+              try { onDelta?.(data.delta); } catch (error) { cancel(); reject(error); }
+            } else if (data.cancelled || signal?.aborted) {
+              reject(new DOMException('Generation cancelled', 'AbortError'));
+            } else if (data.error) reject(new Error(data.error));
+            else resolve(data.text);
+          };
+          host.postMessage({ dial: 1, kind: 'generate', prompt }, '*', [port2]);
+          signal?.addEventListener('abort', cancel, { once: true });
+        });
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+        port1.close();
+      }
+    },
     open: (url) => call("open", { url: String(url) }),
   };
   window.dial = dial;
@@ -181,8 +214,18 @@
     function row(template, id) {
       const root = template.content.firstElementChild.cloneNode(true);
       const updates = [];
-      for (const el of [root, ...root.querySelectorAll('[dial-field], [dial-done], [dial-remove]')]) {
-        if (el.hasAttribute('dial-done')) {
+      for (const el of [root, ...root.querySelectorAll('[dial-field], [dial-done], [dial-remove], button[dial-set]')]) {
+        if (el.matches('button[dial-set]')) {
+          const key = el.getAttribute('dial-set');
+          el.addEventListener('click', event => {
+            event.preventDefault();
+            save(el, () => {
+              if (!key || !el.hasAttribute('value')) throw new Error('dial-set needs a field key and value');
+              return dial.update(id, { fields: { [key]: el.value } });
+            });
+          });
+          updates.push(item => el.setAttribute('aria-pressed', String(item.fields[key] === el.value)));
+        } else if (el.hasAttribute('dial-done')) {
           const refresh = bindControl(el, done => dial.update(id, { done }));
           updates.push(item => refresh(item.done));
         } else if (el.hasAttribute('dial-remove')) {
@@ -207,6 +250,9 @@
       return { root, refresh: item => updates.forEach(update => update(item)) };
     }
 
+    // In a fragment starting with a template, HTML parsing puts it in the head.
+    // Move these anchors together so their generated rows are visible and ordered.
+    document.body.prepend(...templates.filter(template => template.parentNode === document.head));
     for (const template of templates) {
       if (template.content.childElementCount !== 1) {
         console.error('Use one root element inside <template dial-items>');
@@ -244,6 +290,70 @@
     }
   });
 
+  // No focus, scroll or synthetic events in live or custom apps. Probe only visible controls,
+  // capping layout reads even if an app has thousands of rows. A pointer hit is not a click.
+  function inspectPage() {
+    const root = document.scrollingElement ?? document.documentElement;
+    const width = root.clientWidth || innerWidth;
+    const height = root.clientHeight || innerHeight;
+    const content = { width: root.scrollWidth, height: root.scrollHeight };
+    const issues = [];
+    if (!width || !height) issues.push('No visible viewport');
+    if (content.width > width + 1) issues.push(`Horizontal overflow: ${content.width}px in ${width}px`);
+    const modal = CSS.supports('selector(:modal)') && document.querySelector('dialog:modal');
+    const scope = modal || document.body || document.documentElement;
+    const candidates = scope.querySelectorAll('button, input, select, textarea, summary, a[href], [role=button], [role=tab]');
+    let controls = 0, hits = 0, stops = 0;
+    for (let i = 0; i < Math.min(candidates.length, 128); i++) {
+      const el = candidates[i];
+      if (el.matches(':disabled, [aria-disabled=true]') || el.closest('[inert]')) continue;
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      if (rect.width <= 1 || rect.height <= 1 || x < 0 || x >= width || y < 0 || y >= height) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility !== 'visible' || style.opacity === '0') continue;
+      controls++;
+      if (el.tabIndex >= 0) stops++;
+      const hit = document.elementFromPoint(x, y);
+      if (el.contains(hit) || (hit?.closest('label')?.control === el)) hits++;
+      else if (issues.length < 8) {
+        const target = el.id ? `#${el.id.slice(0, 60)}` : `${el.localName} at ${Math.round(x)},${Math.round(y)}`;
+        issues.push(`Pointer cannot reach center of ${target}`);
+      }
+    }
+    if (controls && !stops) issues.push('No visible controls in the tab order');
+    if (!controls && !scope.innerText.trim() && !scope.querySelector('img, svg, canvas, video, audio')) {
+      issues.push('No visible text, controls or media detected');
+    }
+    const exercised = [`Pointer hit tests: ${hits}/${controls}`, `Tab stops: ${stops}/${controls}`];
+    if (searchCheck) {
+      exercised.push('Built-in preview: search and restore');
+      if (searchCheck.issue) issues.push(searchCheck.issue);
+    }
+    return { viewport: { width, height }, content, controls, issues, exercised, console: { ...diagnostics } };
+  }
+
+  // Only the host can designate a disposable built-in. A custom app with identical markup
+  // may run arbitrary code on input, so never infer permission from a selector or a URL.
+  let searchCheck;
+  function exerciseSearch() {
+    const search = document.querySelector('input[type=search]');
+    const empty = document.getElementById('empty');
+    if (searchCheck || !dial.items.length || !search || search.value || !empty?.hidden || document.querySelector('#reader:not([hidden])')) return;
+    const set = value => {
+      search.value = value;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    searchCheck = {};
+    try {
+      set('__dial_preview_unmatched_9bcacb28__');
+      if (empty.hidden) searchCheck.issue = 'Search did not show an empty result';
+    } finally {
+      set('');
+      if (!empty.hidden) searchCheck.issue = 'Clearing search did not restore results';
+    }
+  }
+
   // Host input is data, never a function body. Actions stay inside this document.
   function interact({ action, selector, value }) {
     const el = document.querySelector(selector);
@@ -251,7 +361,7 @@
     switch (action) {
       case "inspect": {
         const { x, y, width, height } = el.getBoundingClientRect();
-        return { tag: el.localName, text: el.innerText.slice(0, 4000), x, y, width, height };
+        return { tag: el.localName, text: el.innerText.slice(0, 4000), x, y, width, height, checks: inspectPage() };
       }
       case "click": el.click(); return null;
       case "fill":
@@ -276,6 +386,7 @@
       dial.images = message.images ?? {};
       dial.ready = true;
       notify();
+      scheduleChecks(message.revision, message.preview === true && message.builtIn === true);
     } else if (message.kind === "reply") {
       const pending = waiting.get(message.id);
       if (!pending) return;
@@ -291,10 +402,30 @@
     }
   });
 
-  send({ kind: "ready" });
-  // After load, plus a moment for first paint. Not requestAnimationFrame: WebKit throttles it in
-  // cross-origin frames the user has not interacted with yet.
-  const loaded = () => setTimeout(() => send({ kind: "loaded" }), 120);
-  if (document.readyState === "complete") loaded();
-  else addEventListener("load", loaded);
+  // Wait for both the app and its data (images may arrive after load), then allow first paint.
+  // WebKit throttles animation frames in cross-origin frames without user interaction.
+  let loaded = document.readyState === 'complete';
+  let timer, revision, builtInPreview;
+  function scheduleChecks(nextRevision, exercise) {
+    revision = nextRevision;
+    builtInPreview = exercise;
+    if (!loaded || !dial.ready) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      let checks;
+      try {
+        if (builtInPreview) exerciseSearch();
+        checks = inspectPage();
+        for (const issue of checks.issues) send({ kind: 'log', level: 'warn', text: `Type check: ${issue}` });
+      } catch (error) {
+        log('error', ['Type checks failed:', error]);
+      }
+      send({ kind: 'loaded', revision, checks });
+    }, 120);
+  }
+  if (!loaded) addEventListener('load', () => {
+    loaded = true;
+    scheduleChecks(revision, builtInPreview);
+  }, { once: true });
+  send({ kind: 'ready' });
 })();

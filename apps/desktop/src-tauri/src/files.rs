@@ -300,6 +300,10 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
         .arg(root);
     // Inspecting a child worktree must not start a monitor configured by that worktree.
     cmd.args(["-c", "core.fsmonitor=false"]);
+    // Read-only refreshes must not write the index and wake the workspace watcher.
+    if matches!(args.first().copied(), Some("status" | "diff")) {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     // Panel paths are filenames, never user-entered patterns. Do not inherit a shell's
     // pathspec mode (including case folding); check-ignore requires plain ./-prefixed names.
     if matches!(
@@ -423,13 +427,19 @@ fn with_input(command: &mut Command, input: Vec<u8>) -> std::io::Result<Output> 
 }
 
 /// Look for child worktrees, including submodules and linked worktrees (`.git` files).
-/// Never descend through links, Git metadata or common dependency/build folders.
+/// Prune ignored top-level output trees before they can exhaust the walk budget.
 fn nested_worktrees(root: &Path) -> Vec<PathBuf> {
     let mut queue = std::collections::VecDeque::from([root.to_owned()]);
+    let ignored = list_with(root, "", true)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.dir && entry.ignored)
+        .map(|entry| entry.name)
+        .collect::<HashSet<_>>();
     let mut repos = Vec::new();
     let mut visited = 0;
     while let Some(dir) = queue.pop_front() {
-        let Ok(entries) = fs::read_dir(dir) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -442,7 +452,10 @@ fn nested_worktrees(root: &Path) -> Vec<PathBuf> {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if name.eq_ignore_ascii_case(".git") || SKIP_DIRS.contains(&name.as_str()) {
+            if name.eq_ignore_ascii_case(".git")
+                || SKIP_DIRS.contains(&name.as_str())
+                || (dir == root && ignored.contains(&name))
+            {
                 continue;
             }
             if !entry
