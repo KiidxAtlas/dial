@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Changed files as chips: the name, the lines added and removed when known, and a click that
 // opens the file's diff in the Changes panel.
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { FileChange } from "../toolFolds";
 import type { ChangesetFile } from "../types";
 import { relativeTo } from "../paths";
@@ -17,15 +17,17 @@ const props = defineProps<{
   inspect?: (path: string) => void;
 }>();
 
-const limit = 20;
+// Keep the inline preview short. The detailed turn review always lists every file.
+const limit = 3;
 const expanded = ref(false);
+const hiddenOverlaps = computed(() => props.files.slice(limit).filter(file => file.overlap).length);
 watch(() => props.files[0]?.path, () => { expanded.value = false; });
 
 function title(file: FileChange & ChangesetFile) {
   const parts = [props.turn != null ? `Review turn changes: ${file.path}` : `Show changes: ${file.path}`];
   if (props.settled?.has(file.path)) parts.push("no longer differs from the last commit");
   if (file.binary) parts.push('Binary file');
-  else if (file.added == null) parts.push('Line counts unavailable');
+  else if (file.added == null || file.removed == null) parts.push('Line counts unavailable');
   else parts.push(file.net ? 'Net line changes this turn' : 'Lines reported by tool calls');
   if (file.contract_rules?.length) parts.push(`Contract rules: ${file.contract_rules.join(', ')}`);
   if (file.overlap) parts.push(file.overlap);
@@ -42,7 +44,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
         class="file file-pill"
         :class="{ settled: settled?.has(file.path), active: inspect && ui.inspectorOpen && ui.inspectorTab === 'changes' && ui.diffPath === file.path && ui.diffTurn === (turn ?? null) }"
         :title="title(file)"
-        @click="inspect ? inspect(file.path) : showDiff(file.path)"
+        @click="inspect ? inspect(file.path) : showDiff(file.path, turn)"
       >
         <Icon name="file" :size="12" />
         <span class="mono truncate">{{ root ? relativeTo(root, file.path) : name(file.path) }}</span>
@@ -57,13 +59,14 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
       <slot :path="file.path" />
     </template>
     <button v-if="!$slots.default && files.length > limit" class="file" :aria-expanded="expanded" @click="expanded = !expanded">
-      {{ expanded ? 'Show fewer' : `Show ${files.length - limit} more files` }}
+      {{ expanded ? 'Show fewer' : `Show ${files.length - limit} more ${files.length - limit === 1 ? 'file' : 'files'}` }}
+      <span v-if="!expanded && hiddenOverlaps" class="removed">{{ hiddenOverlaps }} overlapping</span>
     </button>
   </div>
 </template>
 
 <style scoped>
-.files { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
+.files { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); min-width: 0; }
 .file {
   display: inline-flex;
   align-items: center;
@@ -80,6 +83,9 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 }
 .detailed { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .detailed .file { max-width: 100%; justify-self: start; }
+.files:not(.detailed) .file:not(:hover, :focus-visible, .active) { background: transparent; box-shadow: none; }
+.files:not(.detailed) .file { border-radius: var(--radius-sm); }
+.files:not(.detailed) .file[aria-expanded] { color: var(--accent); flex-wrap: wrap; height: auto; min-height: 24px; }
 .file:hover, .file.active { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .file:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .file.settled { opacity: 0.6; }

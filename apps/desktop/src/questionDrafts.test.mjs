@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readingFiles } from './draftInput.ts';
-import { closeQuestionDraft, questionDraft, questionOwner } from './questionDrafts.ts';
+import { clearSuggestion, closeQuestionDraft, questionDraft, questionOwner } from './questionDrafts.ts';
 
 const question = { id: 'question', items: [
   { id: 'first', recommended: 0, options: [{ label: 'Suggested' }] },
@@ -15,7 +15,7 @@ test('answers and image reads follow the question across chat switches, not anot
   t.after(() => keys.forEach(k => closeQuestionDraft(k)));
   const form = questionDraft(key, question);
   assert.deepEqual(form.picks.first.selected, ['Suggested']);
-  form.picks.first.selected = [];
+  clearSuggestion(form.picks.first);
   form.picks.first.custom = 'alternative';
   form.step = 1;
   const read = readingFiles(form, async () => {
@@ -33,6 +33,7 @@ test('answers and image reads follow the question across chat switches, not anot
   assert.equal(restored.reading, 0);
   assert.equal(restored.step, 1);
   assert.deepEqual(restored.picks.first.selected, []);
+  assert.equal(restored.picks.first.preselected, false);
   assert.equal(restored.picks.first.custom, 'alternative');
   assert.equal(restored.picks.second.attachments[0].key, 'image');
   closeQuestionDraft(key);

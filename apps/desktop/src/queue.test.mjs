@@ -383,3 +383,68 @@ test('revisiting a cold draft keeps active owners and restores split records wit
   await setImmediate();
   assert.ok(!hasDraft(s.workspace.root, s.sessionId));
 });
+
+test('Send next handles one recovered prompt; Resume queue authorizes the remaining prompts', async t => {
+  const vite = await bridgeServer(t);
+  const bridge = await vite.ssrLoadModule('/src/bridge.ts');
+  const queue = await vite.ssrLoadModule('/src/queue.ts');
+  const sent = [];
+  bridge.engine.send = async text => { sent.push(text); return true; };
+  const idle = snap({ sessionId: 'recovered', engineId: 1 });
+  const show = turnRunning => {
+    bridge.snapshot.value = { ...idle, turnRunning, canSend: !turnRunning };
+    queue.syncQueue(bridge.snapshot.value);
+  };
+  const key = JSON.stringify([idle.workspace.root, idle.sessionId]);
+  stores.get('queues').set(key, ['first', 'second', 'third'].map(text => ({ text, attachments: [] })));
+  show(false);
+  const q = queue.queueFor(idle);
+  await setImmediate();
+  assert.ok(q.paused && q.recovered);
+  assert.ok(await queue.sendQueuedNext(idle));
+  show(true);
+  show(false);
+  await setImmediate();
+  assert.deepEqual(sent, ['first']);
+  assert.ok(q.paused && q.recovered);
+  queue.resumeQueue({ ...idle, engineId: 2 });
+  assert.deepEqual(sent, ['first']);
+  queue.resumeQueue(idle);
+  assert.equal(q.paused || q.recovered, false);
+  assert.deepEqual(sent, ['first', 'second']);
+  // The whole next turn arrives before the second send's acceptance/save settles.
+  show(true);
+  show(false);
+  await setImmediate();
+  assert.deepEqual(sent, ['first', 'second', 'third']);
+  assert.equal(q.items.length, 0);
+  assert.equal(stores.get('queues').has(key), false);
+});
+
+test('turn end during queue persistence advances the committed head without a new snapshot', async t => {
+  const vite = await bridgeServer(t);
+  const bridge = await vite.ssrLoadModule('/src/bridge.ts');
+  const queue = await vite.ssrLoadModule('/src/queue.ts');
+  const sent = [];
+  bridge.engine.send = async text => { sent.push(text); return true; };
+  for (const remove of [false, true]) {
+    const running = snap({ sessionId: `persist-${remove}`, turnRunning: true, canSend: false });
+    bridge.snapshot.value = running;
+    queue.syncQueue(running);
+    const q = queue.queueFor(running);
+    await setImmediate();
+    if (remove) {
+      await queue.enqueuePrompt(running, 'remove me', []);
+      await queue.enqueuePrompt(running, 'after removal', []);
+    }
+    const saving = remove ? queue.removeQueued(running, q.items[0].id) : queue.enqueuePrompt(running, 'first', []);
+    assert.ok(q.saving);
+    bridge.snapshot.value = { ...running, turnRunning: false, canSend: true };
+    queue.syncQueue(bridge.snapshot.value);
+    await saving;
+    await setImmediate();
+    assert.equal(q.items.length, 0);
+    assert.equal(q.pendingDispatch, false);
+  }
+  assert.deepEqual(sent, ['first', 'after removal']);
+});
