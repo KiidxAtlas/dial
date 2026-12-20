@@ -1323,6 +1323,18 @@ fn append_exit_note(text: &mut String, command: &str, code: i32, expected: &[i32
     }
 }
 
+struct ForegroundOnly;
+
+impl Adopter for ForegroundOnly {
+    fn available(&self) -> bool {
+        false
+    }
+
+    fn adopt(&self, _job: ForegroundJob) -> Result<String, String> {
+        Err("managed background adoption is unavailable".into())
+    }
+}
+
 /// Executes the platform-native shell with bounded live chunks, artifact capture, and cooperative cancellation.
 /// The callback runs before the final result, on the calling thread, with at most 16 KiB.
 /// Cancellation is checked at least once per wait slice (100 ms) and after every pipe-drain pass (at most 256 KiB).
@@ -1348,11 +1360,7 @@ pub fn bash_tool_streaming(
             0,
             on_output,
             cancel,
-            &|mut job: ForegroundJob| {
-                let _ = crate::platform::process::kill_group(job.child.id());
-                let _ = job.child.wait();
-                Err("managed background adoption is unavailable".into())
-            },
+            &ForegroundOnly,
         )
     })
 }
@@ -1791,9 +1799,11 @@ fn run_bash(
         return result;
     }
     // Steering and deadline hand-offs transfer an entire child process and its pipes.
-    // A shared worker cannot be transferred, even if no slot is available at launch.
+    // Sandboxed commands also need a per-call process group to reap descendants.
     if !asynchronous
-        && must_stay_foreground
+        && ws.unsandboxed
+        && !command.contains('&')
+        && (must_stay_foreground || (auto_background_secs == 0 && !on_adopt.available()))
         && session.is_none()
         && idle_timeout.is_none()
         && runner_for(ws)? == Runner::Embedded
