@@ -296,3 +296,25 @@ fn the_read_tool_decodes_rich_binaries_by_content_and_extension() {
     );
     assert!(out.text.contains("5041 5231"), "{}", out.text);
 }
+
+#[test]
+fn workspace_wal_warnings_reports_masked_wal_and_ignores_healthy_wal() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    wal_database(dir.path());
+    assert!(
+        workspace_wal_warnings(&ws).is_empty(),
+        "a valid WAL must not produce a warning"
+    );
+
+    let wal_path = dir.path().join("main.db-wal");
+    let masked: Vec<u8> = fs::read(&wal_path)
+        .unwrap()
+        .into_iter()
+        .map(|b| b ^ 0x55)
+        .collect();
+    fs::write(&wal_path, masked).unwrap();
+    let warnings = workspace_wal_warnings(&ws);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("main.db-wal"), "{}", warnings[0]);
+    assert!(warnings[0].contains("0x55"), "{}", warnings[0]);
+}

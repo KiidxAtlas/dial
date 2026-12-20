@@ -294,72 +294,168 @@ pub(in crate::agent) fn text_picture_hint(text: &str) -> Option<&'static str> {
     )
 }
 
+fn unquote_shell_word(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('\'') && trimmed.ends_with('\''))
+            || (trimmed.starts_with('"') && trimmed.ends_with('"')))
+    {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn is_git_push(args: &[String]) -> bool {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if matches!(
+            arg.as_str(),
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+        ) {
+            index += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        return arg.eq_ignore_ascii_case("push");
+    }
+    false
+}
+
+fn sql_client_writes(
+    command_node: &ast_grep_core::Node<
+        '_,
+        ast_grep_core::tree_sitter::StrDoc<ast_grep_language::SupportLang>,
+    >,
+    args: &[String],
+) -> bool {
+    let contains_write = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        ["insert into", "update ", "delete from", "drop table"]
+            .iter()
+            .any(|statement| lower.contains(statement))
+    };
+    if args.iter().any(|arg| contains_write(arg))
+        || command_node
+            .children()
+            .any(|child| child.kind() == "herestring_redirect" && contains_write(&child.text()))
+    {
+        return true;
+    }
+    // Check heredoc/herestring bodies only when attached to this SQL client statement, never
+    // across unrelated heredocs such as `python3 << 'EOF'`.
+    let mut current = command_node.parent();
+    while let Some(parent) = current {
+        match parent.kind().as_ref() {
+            "redirected_statement" => {
+                if parent.children().any(|child| match child.kind().as_ref() {
+                    "heredoc_redirect" => child
+                        .children()
+                        .any(|n| n.kind() == "heredoc_body" && contains_write(&n.text())),
+                    "herestring_redirect" => contains_write(&child.text()),
+                    _ => false,
+                }) {
+                    return true;
+                }
+                current = parent.parent();
+            }
+            "pipeline" | "list" | "compound_statement" | "program" | "command_substitution" => {
+                break;
+            }
+            _ => current = parent.parent(),
+        }
+    }
+    false
+}
+
 /// Whether a shell command writes to a service or repository through its client: `git push`,
 /// `curl`/`wget` sending data or a write method, or a database client running a write statement.
 /// A check that does this leaves its test data in the state a later caller starts from.
 pub(in crate::agent) fn writes_service_state(command: &str) -> bool {
-    let lower = command.to_ascii_lowercase();
-    let split = |text: &str| -> Vec<String> {
-        text.split(|c: char| {
-            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '"' | '\'')
-        })
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned)
-        .collect()
-    };
-    let words = split(&lower);
-    let has = |word: &str| words.iter().any(|w| w == word);
-    // `git push`, also with leading options (`git -C dir push`).
-    let git_push = words
-        .iter()
-        .enumerate()
-        .any(|(at, w)| w == "push" && words[at.saturating_sub(3)..at].iter().any(|w| w == "git"));
-    // Case matters for curl's short options (`-T` uploads, `-f` only fails on errors).
-    let cased = split(command);
+    use ast_grep_language::{LanguageExt, SupportLang};
+
+    let ast = SupportLang::Bash.ast_grep(command);
     let write_method = |w: &str| matches!(w, "post" | "put" | "patch" | "delete");
-    let http_write = (has("curl") || has("wget"))
-        && (cased.iter().any(|w| {
-            matches!(
-                w.as_str(),
-                "-d" | "--data"
-                    | "--data-raw"
-                    | "--data-binary"
-                    | "--data-urlencode"
-                    | "--json"
-                    | "-F"
-                    | "--form"
-                    | "-T"
-                    | "--upload-file"
-                    | "--post-data"
-                    | "--post-file"
-            ) || w.starts_with("--data=")
-                || w.starts_with("--post-data=")
-                || w.strip_prefix("-X")
-                    .is_some_and(|m| write_method(&m.to_ascii_lowercase()))
-                || w.strip_prefix("--method=")
-                    .is_some_and(|m| write_method(&m.to_ascii_lowercase()))
-        }) || words.windows(2).any(|pair| {
-            matches!(pair[0].as_str(), "-x" | "--request" | "--method") && write_method(&pair[1])
-        }));
-    let sql_write = ["psql", "mysql", "mariadb", "sqlite3", "mongosh"]
-        .iter()
-        .any(|client| has(client))
-        && ["insert into", "update ", "delete from", "drop table"]
-            .iter()
-            .any(|statement| lower.contains(statement));
-    // Only the words after `redis-cli` are its command: a shell `set -o pipefail` is not `SET`.
-    let redis_write = words
-        .iter()
-        .position(|w| w == "redis-cli")
-        .is_some_and(|at| {
-            words[at + 1..].iter().any(|w| {
-                matches!(
-                    w.as_str(),
-                    "set" | "hset" | "del" | "lpush" | "rpush" | "sadd" | "flushall" | "flushdb"
-                )
-            })
-        });
-    git_push || http_write || sql_write || redis_write
+    for node in ast.root().dfs() {
+        if node.kind() != "command" {
+            continue;
+        }
+        let Some(name_node) = node.field("name") else {
+            continue;
+        };
+        let raw_program = unquote_shell_word(&name_node.text());
+        let program = raw_program
+            .rsplit('/')
+            .next()
+            .unwrap_or(&raw_program)
+            .to_ascii_lowercase();
+        let args: Vec<String> = node
+            .field_children("argument")
+            .map(|arg| unquote_shell_word(&arg.text()))
+            .collect();
+        match program.as_str() {
+            "git" if is_git_push(&args) => return true,
+            "curl" | "wget" => {
+                let http_write = args.iter().any(|w| {
+                    matches!(
+                        w.as_str(),
+                        "-d" | "--data"
+                            | "--data-raw"
+                            | "--data-binary"
+                            | "--data-urlencode"
+                            | "--json"
+                            | "-F"
+                            | "--form"
+                            | "-T"
+                            | "--upload-file"
+                            | "--post-data"
+                            | "--post-file"
+                    ) || w.starts_with("--data=")
+                        || w.starts_with("--post-data=")
+                        || w.strip_prefix("-X")
+                            .is_some_and(|m| write_method(&m.to_ascii_lowercase()))
+                        || w.strip_prefix("--method=")
+                            .is_some_and(|m| write_method(&m.to_ascii_lowercase()))
+                }) || args.windows(2).any(|pair| {
+                    let flag = pair[0].as_str();
+                    (flag == "-X"
+                        || flag.eq_ignore_ascii_case("--request")
+                        || flag.eq_ignore_ascii_case("--method"))
+                        && write_method(&pair[1].to_ascii_lowercase())
+                });
+                if http_write {
+                    return true;
+                }
+            }
+            "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh"
+                if sql_client_writes(&node, &args) =>
+            {
+                return true;
+            }
+            "redis-cli"
+                if args.iter().any(|w| {
+                    matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "set"
+                            | "hset"
+                            | "del"
+                            | "lpush"
+                            | "rpush"
+                            | "sadd"
+                            | "flushall"
+                            | "flushdb"
+                    )
+                }) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Opening of the pointer that answers an identical re-read whose earlier full result is still shown.

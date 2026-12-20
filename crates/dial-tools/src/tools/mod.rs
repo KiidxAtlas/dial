@@ -48,6 +48,7 @@ pub mod vision;
 // External `dial::tools::*` paths used by src/main.rs, src/cmd and tests/integration.
 pub use edit::hashline;
 pub use exec::sandbox;
+pub use fs::binary::workspace_wal_warnings;
 pub use fs::delta::{CoveredRun, DeltaPlan};
 pub use fs::documents;
 pub use fs::files::NativeReadSelection;

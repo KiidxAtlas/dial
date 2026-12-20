@@ -551,6 +551,78 @@ pub(in crate::tools) fn wal_discard_report(bytes: &[u8]) -> Option<(String, Opti
     discards.then(|| (report, wal_recovery_hint(bytes)))
 }
 
+/// Bounded read-only scan of top-level `*-wal` files whose sibling database exists, returning
+/// concise warnings (and verified recovery hints) so the agent avoids tripping `sqlite_wal_guard`
+/// blindly on its first `sqlite3` call. Never opens files through SQLite.
+pub fn workspace_wal_warnings(ws: &Workspace) -> Vec<String> {
+    const MAX_ENTRIES: usize = 128;
+    const MAX_WARNINGS: usize = 4;
+    let Ok(entries) = fs::read_dir(ws.root()) else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    let mut wal_names: Vec<String> = entries
+        .take(MAX_ENTRIES)
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_owned();
+            name.ends_with("-wal").then_some(name)
+        })
+        .collect();
+    wal_names.sort();
+    for wal_name in wal_names {
+        if warnings.len() >= MAX_WARNINGS {
+            break;
+        }
+        let db_name = wal_name.strip_suffix("-wal").unwrap_or(&wal_name);
+        if db_name.is_empty() {
+            continue;
+        }
+        let Ok(db_path) = ws.resolve_read(db_name) else {
+            continue;
+        };
+        if !db_path.is_file() {
+            continue;
+        }
+        let Ok(wal_path) = ws.resolve_read(&wal_name) else {
+            continue;
+        };
+        if !wal_path.is_file() {
+            continue;
+        }
+        let Ok(file) = crate::tools::edit::edit_transaction::open_read(ws, &wal_path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_STRUCTURE + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_STRUCTURE
+        {
+            continue;
+        }
+        let Some((report, hint)) = wal_discard_report(&bytes) else {
+            continue;
+        };
+        let summary = report.lines().next().unwrap_or_default();
+        let summary = summary.split(". ").next().unwrap_or(summary);
+        let advice = match hint {
+            Some(hint) => format!(
+                "{hint} Query COPY read-only (e.g. `sqlite3 -readonly`, not immutable), export, and verify with `check:true`."
+            ),
+            None => format!(
+                "Preserve originals. Use `read {db_name}` or `read {wal_name}:bytes=0+64`, and run `sqlite3 -readonly` only on a disposable copy."
+            ),
+        };
+        warnings.push(format!(
+            "SQLite WAL warning before running sqlite3: `{wal_name}` ({} bytes; {summary}) will be discarded by a writable open. {advice}",
+            bytes.len()
+        ));
+    }
+    warnings
+}
+
 /// Recognize uniform byte masking on small WALs. Matching magic alone is not proof: validate
 /// the decoded format, exact frame boundaries, salts, checksums and final commit as well.
 fn wal_recovery_hint(bytes: &[u8]) -> Option<String> {

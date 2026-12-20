@@ -90,17 +90,18 @@ impl Agent<'_> {
             lightweight,
         } = self.resolve_request_policy(turn, backend, step, &mut request_control);
         let mut packet_cache = std::mem::take(&mut self.task_packet);
-        let mut superseded = std::mem::take(&mut self.superseded);
+        let mut projected_superseded = self.superseded.clone();
         let (sent_messages, draft_projection) = self.project_history(
             &mut messages,
             schemas,
             selection.context_bytes,
             &mut packet_cache,
-            &mut superseded,
+            &mut projected_superseded,
             Some(&mut turn.rule_state),
         )?;
         self.task_packet = packet_cache;
-        self.superseded = superseded;
+        // Hold new projection memos until compaction decides not to start a new epoch, so
+        // live-prefix handoff snapshots the previously sent prefix rather than unsent prunings.
         let research_capped = self.lean_recovery_route();
         // Harness notes for this request start here; they are coalesced into one message below.
         let notes_start = messages.len();
@@ -145,6 +146,24 @@ impl Agent<'_> {
                 crate::agent::run::guidance::Priority::Review,
                 crate::agent::prompts::system::RECORD_GROUNDING,
             ));
+        }
+        if step == 0
+            && !self.hermetic
+            && let Some(request) = request_control["current_instruction"].as_str()
+        {
+            let lower = request.to_ascii_lowercase();
+            if ["sqlite", ".db", "database", "-wal", "wal "]
+                .iter()
+                .any(|needle| lower.contains(needle))
+            {
+                let warnings = crate::tools::workspace_wal_warnings(&self.workspace);
+                if !warnings.is_empty() {
+                    messages.push(crate::agent::run::guidance::note(
+                        crate::agent::run::guidance::Priority::Review,
+                        warnings.join("\n"),
+                    ));
+                }
+            }
         }
         let mut artifact_guidance = None;
         if step == 0
@@ -435,6 +454,9 @@ impl Agent<'_> {
         request_overhead.guidance_priority = turn.notices.guidance_priority();
         request_overhead.artifact_guidance =
             artifact_note.and_then(|(id, note)| (!dropped.contains(&note)).then_some(id));
+        if request_overhead.artifact_guidance == Some("check_pending") {
+            self.step_checks.check_pending_noted = true;
+        }
         self.context_meter
             .record_breakdown(std::mem::take(&mut request_overhead.breakdown));
         let request_context = self
@@ -695,6 +717,7 @@ impl Agent<'_> {
             request_overhead.task_context_bytes,
             request_overhead.conversation_bytes
         );
+        self.superseded = projected_superseded;
         // Where the route keeps `tools` byte-stable, single-call simplification and mode
         // state change only which tools are callable, and
         // loads change no definition. Accounting, compaction and admission used the callable set.
