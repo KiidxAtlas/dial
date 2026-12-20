@@ -128,6 +128,7 @@ struct Registered {
 }
 
 pub struct AxRegistry {
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
     next_ref: u64,
     generations: HashMap<String, u64>,
     entries: HashMap<u64, Registered>,
@@ -139,6 +140,7 @@ pub struct AxRegistry {
 impl Default for AxRegistry {
     fn default() -> Self {
         Self {
+            #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
             next_ref: 1,
             generations: HashMap::new(),
             entries: HashMap::new(),
@@ -189,45 +191,53 @@ impl AxRegistry {
         handle: AxHandle,
         props: &AxProps,
     ) -> String {
-        let fingerprint = fingerprint(props);
-        let identified = handle.identified();
-        let known = if identified {
-            self.refs
-                .get(target)
-                .and_then(|refs| refs.get(&handle))
-                .copied()
-        } else {
-            None
-        };
-        if let Some(id) = known
-            && let Some(entry) = self.entries.get_mut(&id)
-            && entry.fingerprint == fingerprint
-            && backend.alive(&entry.handle)
+        #[cfg(not(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test)))]
         {
-            // Keep the target allocation and reverse index, but refresh the native handle.
-            entry.generation = generation;
-            entry.handle = handle;
-            return format!("e{id}");
+            let _ = (backend, target, generation, props);
+            match handle {}
         }
-        let id = self.next_ref;
-        self.next_ref = self.next_ref.saturating_add(1);
-        if identified {
-            self.refs
-                .entry(target.to_string())
-                .or_default()
-                .insert(handle.clone(), id);
+        #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
+        {
+            let fingerprint = fingerprint(props);
+            let identified = handle.identified();
+            let known = if identified {
+                self.refs
+                    .get(target)
+                    .and_then(|refs| refs.get(&handle))
+                    .copied()
+            } else {
+                None
+            };
+            if let Some(id) = known
+                && let Some(entry) = self.entries.get_mut(&id)
+                && entry.fingerprint == fingerprint
+                && backend.alive(&entry.handle)
+            {
+                // Keep the target allocation and reverse index, but refresh the native handle.
+                entry.generation = generation;
+                entry.handle = handle;
+                return format!("e{id}");
+            }
+            let id = self.next_ref;
+            self.next_ref = self.next_ref.saturating_add(1);
+            if identified {
+                self.refs
+                    .entry(target.to_string())
+                    .or_default()
+                    .insert(handle.clone(), id);
+            }
+            self.entries.insert(
+                id,
+                Registered {
+                    handle,
+                    target_key: target.to_string(),
+                    generation,
+                    fingerprint,
+                },
+            );
+            self.enforce_cap();
+            format!("e{id}")
         }
-        self.entries.insert(
-            id,
-            Registered {
-                handle,
-                target_key: target.to_string(),
-                generation,
-                fingerprint,
-            },
-        );
-        self.enforce_cap();
-        format!("e{id}")
     }
 
     pub(crate) fn validate_press(&self, reference: &str, props: &AxProps) -> CoreResult<()> {
@@ -277,6 +287,7 @@ impl AxRegistry {
         });
     }
 
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
     fn enforce_cap(&mut self) {
         while self.entries.len() > 5_000 {
             let mut target_sizes: HashMap<&str, usize> = HashMap::new();
