@@ -1790,7 +1790,10 @@ fn run_bash(
         }
         return result;
     }
+    // Steering and deadline hand-offs transfer an entire child process and its pipes.
+    // A shared worker cannot be transferred, even if no slot is available at launch.
     if !asynchronous
+        && must_stay_foreground
         && session.is_none()
         && idle_timeout.is_none()
         && runner_for(ws)? == Runner::Embedded
