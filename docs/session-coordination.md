@@ -81,7 +81,7 @@ replace the user's request, expand permissions, answer a human approval, or supp
 The message stays labelled untrusted peer context rather than becoming a typed prompt, slash
 command, attachment reference, or turn-drafter input.
 
-With `coordination.auto_wake = true` (the default), an open terminal session checks for mail once
+With `coordination.auto_wake = true` (off by default), an open terminal session checks for mail once
 per second while it is idle, **whatever its last turn did**: completed, answered, incomplete,
 blocked, failed or interrupted. A session that has no task yet (just opened) also starts a turn to
 answer the message. At most two fresh messages are admitted for each wake-up. Each user turn grants
@@ -100,11 +100,12 @@ starts. Queued human input, a nonempty composer, open panels and scheduled loop 
 priority. Esc at the idle composer, a new prompt, or a failed wake admission stands wake-ups down
 until the next fresh message arrives; reserved mail is kept for the next normal request.
 
-To keep guidance delivery but disable automatic inference, set:
+Automatic wake-ups are off by default: peer messages are still delivered as guidance on the next
+request you start. To let them start turns on their own, set:
 
 ```toml
 [coordination]
-auto_wake = false
+auto_wake = true
 ```
 
 This setting is also under Tools → Session coordination → Peer wake-ups in `/settings` and takes

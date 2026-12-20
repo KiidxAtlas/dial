@@ -1,0 +1,282 @@
+version = 1
+name = "context-features-v1"
+
+[[cases]]
+id = "trail-detours"
+project = "examples/benchmarks/context-features/trail"
+categories = ["multi_file", "implementation"]
+prompt = "Extend trails.route(graph, start, end, closed=()) to avoid closed vertices (including endpoints) and return a shortest directed path including endpoints, or None. Break ties by neighbor order. In kiosk.directions accept the same optional closures, render the whole route as A > B > C or No route. Handle cycles and zero hops."
+checks = [{kind="command", command='''python3 -EB -c '
+from trails import route
+from kiosk import directions
+g = {"A":"CBD", "C":"AE", "B":"E", "D":"F", "F":"E"}
+assert route(g,"A","C") == ["A","C"]
+assert directions(g,"A","E") == "A > C > E"
+for blocked, expected in [("", "ACE"), ("C","ABE"), ("BC","ADFE"), ("E",""), ("A",""), ("BCD","")]:
+    assert route(g,"A","E", closed=blocked) == (list(expected) or None)
+    assert directions(g,"A","E", blocked) == (" > ".join(expected) or "No route")
+assert directions(g,"E","E") == "E"
+assert route(g,"A","A",["A"]) is None
+assert directions(g,"E","A") == "No route"
+'
+'''}]
+
+[[cases]]
+id = "pantry-batches"
+project = "examples/benchmarks/context-features/pantry"
+categories = ["multi_file", "implementation"]
+prompt = "Add recipes.shortfall(menu, stock): menu is a list of (ingredient quantities dict, batch count) pairs. Pool demand before deducting stock once; return only positive missing quantities. All counts are nonnegative integers. Keep recipes.scale. Add cart.shopping(menu, stock, pack_sizes) returning sorted (ingredient, packs to buy) tuples, rounding up exactly, default pack size one. Preserve cart.ingredients and leave inputs untouched."
+checks = [{kind="command", command='''python3 -EB -c '
+from recipes import shortfall, scale
+from cart import shopping, ingredients
+r = {"tea":3,"milk":2}
+m = [(r,2), ({"tea":5,"ice":1},3), ({"jam":1},0)]
+s = {"tea":11,"milk":5,"salt":1}
+assert shortfall(m,s) == {"tea":10,"ice":3}
+assert shopping(m,s,{"tea":5}) == [("ice",3),("tea",2)]
+assert shopping(m,s,{"ice":9,"tea":3}) == [("ice",1),("tea",4)]
+assert shopping([],s,{}) == []
+assert shopping([({"x":10**20+1},1)],{},{"x":10}) == [("x",10**19+1)]
+assert scale(r,2) == {"tea":6,"milk":4} and ingredients(r) == [("milk",2),("tea",3)]
+assert s == {"tea":11,"milk":5,"salt":1}
+'
+'''}]
+
+[[cases]]
+id = "rota-overnight"
+project = "examples/benchmarks/context-features/rota"
+categories = ["multi_file", "implementation"]
+prompt = "Support shifts crossing midnight. Add shifts.split(start, end) returning minutes (today, tomorrow) for integer minute-of-day endpoints; equal means empty. Make shifts.duration consistent. Add rota.daily(shifts) summing (day number, start, end) rows into a day-to-minutes dict without zero days. Keep rota.total working for pairs including overnight."
+checks = [{kind="command", command='''python3 -EB -c '
+import shifts, rota
+for start, end, expected in [(0,1,(1,0)),(12,12,(0,0)),(1400,90,(40,90)),(1439,0,(1,0)),(90,700,(610,0))]:
+    assert shifts.split(start,end) == expected
+    assert shifts.duration(start,end) == sum(expected)
+assert rota.daily([(2,1400,90),(3,50,70),(8,42,42),(1,1439,0)]) == {1:1,2:40,3:110}
+assert rota.daily([]) == {}
+assert rota.total([(1400,90),(10,15)]) == 135
+'
+'''}]
+
+[[cases]]
+id = "gallery-crop"
+project = "examples/benchmarks/context-features/gallery"
+categories = ["multi_file", "implementation"]
+prompt = "Add geometry.crop(w,h,x,y) returning (left,top,size) for the largest square inside a positive integer image, centered as closely as possible on focus pixel (x,y). Use focus minus size//2 then clamp each origin. Keep geometry.square. Make gallery.thumbnail(image) return a square list of pixel rows (top-left crop by default); optional focus=(x,y) selects the new crop. Do not alias input rows."
+checks = [{kind="command", command='''python3 -EB -c '
+from geometry import crop, square
+from gallery import thumbnail
+assert square(5,7) == 5
+for w,h,x,y,expected in [(8,3,4,2,(3,0,3)),(2,5,0,4,(0,3,2)),(4,4,3,0,(0,0,4)),(6,2,0,0,(0,0,2)),(6,2,3,1,(2,0,2))]:
+    assert crop(w,h,x,y) == expected
+im = [[1,2,3,4],[5,6,7,8]]
+assert thumbnail(im) == [[1,2],[5,6]]
+assert thumbnail(im,focus=(3,0)) == [[3,4],[7,8]]
+tall = [[7],[8],[9]]
+r = thumbnail(tall, (0,1))
+assert r == [[8]]
+r[0][0] = 0
+assert tall[1] == [8]
+'
+'''}]
+
+[[cases]]
+id = "inbox-threading"
+project = "examples/benchmarks/context-features/inbox"
+categories = ["multi_file", "implementation"]
+prompt = "Implement subjects.key(text): strip repeated leading Re: or Fwd: markers case-insensitively (allow surrounding whitespace), collapse whitespace and casefold. Preserve subjects.display. Add inbox.threads(messages) for (id, subject) pairs: group by key, returning lists of ids in input order, with groups ordered by first appearance. Empty keys must each start a separate group. Keep inbox.labels."
+checks = [{kind="command", command='''python3 -EB -c '
+from subjects import display,key
+from inbox import labels,threads
+assert key("  RE:  FwD:Re: Straße   Team  ") == "strasse team"
+assert key("Care: re: X") == "care: re: x"
+assert key("re:") == ""
+rows = [(4,"Re: X"),(5," "),(2,"fwd:y"),(9,"x"),(6,"Re: "),(3,"Y")]
+assert threads(rows) == [[4,9],[5],[2,3],[6]]
+assert threads([]) == []
+assert labels(rows)[:2] == ["Re: X","(no subject)"] and display(" X ") == "X"
+'
+'''}]
+
+[[cases]]
+id = "relay-failover"
+project = "examples/benchmarks/context-features/relay"
+categories = ["multi_file", "implementation"]
+prompt = "Add relay.first(endpoints, send): call send(endpoint) in order, stopping at the first normal return (even falsy). Skip only TimeoutError. Return (winner, value, attempted_list); if exhausted use None for both winner and value. Endpoints are strings. Extend client.fetch with optional fallbacks=() after its existing arguments: try primary then fallbacks, return the value or raise TimeoutError on exhaustion. Preserve relay.call."
+checks = [{kind="command", command='''python3 -EB -c '
+from relay import first, call
+from client import fetch
+seen = []
+def send(e):
+    seen.append(e)
+    if e == "slow": raise TimeoutError
+    if e == "bad": raise ValueError
+    return {"zero":0,"null":None,"ok":12}[e]
+assert first([],send) == (None,None,[])
+assert first(["slow","zero","bad"],send) == ("zero",0,["slow","zero"])
+assert seen == ["slow","zero"]
+assert first(["slow"],send) == (None,None,["slow"])
+seen.clear()
+assert fetch("slow",send,fallbacks=["null","bad"]) is None
+assert seen == ["slow","null"]
+assert fetch("ok",send) == call("ok",send) == 12
+for e,error in [("slow",TimeoutError),("bad",ValueError)]:
+    try: fetch(e,send,["slow"])
+    except error: pass
+    else: raise AssertionError(e)
+'
+'''}]
+
+[[cases]]
+id = "forms-pointers"
+project = "examples/benchmarks/context-features/forms"
+categories = ["multi_file", "implementation"]
+prompt = "Add fields.resolve(doc, pointer) for JSON data. Empty pointer selects root. Otherwise require slash-prefixed segments, decoding ~1 as slash and ~0 as tilde once. List indices must be canonical nonnegative ASCII decimal (no leading zeros except 0). Raise KeyError for missing paths, malformed syntax or scalar traversal. Keep fields.read and form.title. Implement form.prefill(doc, bindings) mapping field names to values resolved from binding pointers; omit unresolved fields, preserve explicit null."
+checks = [{kind="command", command='''python3 -EB -c '
+from fields import resolve, read
+from form import prefill, title
+d = {"title":"Hi","a/b":[{"~1":None},0],"":"blank","01":"key"}
+assert resolve(d,"") == d and resolve(d,"/") == "blank"
+assert resolve(d,"/01") == "key" and resolve(d,"/a~1b/0/~01") is None
+assert title(d) == read(d,"title") == "Hi"
+for path in ["title","/a~1b/01","/a~1b/-1","/a~1b/2","/title/0","/a~1b/١","/~2","/~"]:
+    try: resolve(dict(d, **{"~2":1,"~":2}),path)
+    except KeyError: pass
+    else: raise AssertionError(path)
+assert prefill(d,{"x":"/a~1b/0/~01","y":"/a~1b/1","z":"/gone"}) == {"x":None,"y":0}
+'
+'''}]
+
+[[cases]]
+id = "scoreboard-ties"
+project = "examples/benchmarks/context-features/scoreboard"
+categories = ["multi_file", "implementation"]
+prompt = "Add scores.rank(rows) for (name, integer score) pairs, retaining each player\u2019s best score. Return (place, name, score) triples by descending score and then ascending name. Use competition ranking (1,1,3). Extend scoreboard.leaders(rows, limit=3) to return all names whose place is at most limit, in rank order. Preserve scores.best and do not mutate rows."
+checks = [{kind="command", command='''python3 -EB -c '
+from scores import rank, best
+from scoreboard import leaders
+rows = [("z",1),("b",-2),("a",-5),("z",0),("d",-3),("a",-2)]
+old = rows.copy()
+assert best(rows) == 1
+assert rank(rows) == [(1,"z",1),(2,"a",-2),(2,"b",-2),(4,"d",-3)]
+assert leaders(rows,limit=2) == leaders(rows) == ["z","a","b"]
+assert leaders(rows,0) == leaders([]) == []
+assert leaders([("a",0),("b",0),("c",0),("d",0)]) == list("abcd")
+assert rows == old
+'
+'''}]
+
+[[cases]]
+id = "captions-offset"
+project = "examples/benchmarks/context-features/captions"
+categories = ["multi_file", "implementation"]
+prompt = "Implement clock.stamp(ms) for nonnegative milliseconds as HH:MM:SS,mmm with at least two hour digits, no wrap. Keep clock.seconds. Add captions.srt(cues, offset=0) for (start_ms, end_ms, text) rows. Add signed offset to both endpoints, clamp at zero, drop nonpositive durations. Emit input order blocks numbered from 1: number, start --> end using stamps, then text on following line. Separate blocks by one blank line, no trailing newline. Preserve captions.transcript."
+checks = [{kind="command", command='''python3 -EB -c '
+from clock import stamp, seconds
+from captions import srt, transcript
+assert stamp(360000001) == "100:00:00,001"
+assert stamp(3599999) == "00:59:59,999" and seconds(1999) == 1
+rows = [(0,100,"a"),(10,105,"b"),(200,200,"c"),(60099,60100,"d\ne")]
+assert srt(rows,offset=-100) == "1\n00:00:00,000 --> 00:00:00,005\nb\n\n2\n00:00:59,999 --> 00:01:00,000\nd\ne"
+assert srt(rows[:1],-101) == ""
+assert srt(rows[:1],1) == "1\n00:00:00,001 --> 00:00:00,101\na"
+assert transcript(rows[:1]) == ["0 a"]
+'
+'''}]
+
+[[cases]]
+id = "library-renewal"
+project = "examples/benchmarks/context-features/library"
+categories = ["multi_file", "implementation"]
+prompt = "Extend loans with renew(due, today, count, held) using datetime.date objects. Return None if overdue, held or already renewed twice. Else add 14 calendar days to due date, rolling weekend results forward to Monday. Preserve overdue. Add desk.extend(record, today) returning False without mutation on refusal; on success update due and count in place, return True. Keep desk.late."
+checks = [{kind="command", command='''python3 -EB -c '
+from datetime import date
+from loans import renew, overdue
+from desk import extend, late
+d = date(2024,2,17)
+assert renew(d,d,0,False) == date(2024,3,4)
+assert renew(date(2024,2,18),d,1,False) == date(2024,3,4)
+assert renew(date(2024,2,19),d,1,False) == date(2024,3,4)
+for today,count,held in [(date(2024,2,18),0,False),(d,2,False),(d,0,True)]:
+    r = dict(due=d,count=count,held=held)
+    old = r.copy()
+    assert renew(d,today,count,held) is None
+    assert extend(r,today) is False and r == old
+    assert late(r,today) == overdue(d,today) == (today>d)
+r = dict(due=d,count=1,held=False,id=9)
+assert extend(r,d) is True and r == dict(due=date(2024,3,4),count=2,held=False,id=9)
+assert extend(r,d) is False
+'
+'''}]
+
+[[cases]]
+id = "board-dependencies"
+project = "examples/benchmarks/context-features/board"
+categories = ["multi_file", "implementation"]
+prompt = "Add jobs.ready(deps, done) for a dict mapping job names to prerequisite names lists and a set of completed names. Return sorted unfinished names with every prerequisite done. Implement board.waves(deps, done) returning (list of parallel ready batches, sorted list still blocked) assuming each batch completes before the next. Cycles and unknown unmet dependencies stay blocked. Do not mutate inputs. Preserve pending and remaining."
+checks = [{kind="command", command='''python3 -EB -c '
+from jobs import ready,pending
+from board import waves,remaining
+d = dict(z=[],a=["x"],b=["a","z"],c=["b"],q=["p"],p=["q"],r=["s"])
+f = {"x"}
+assert ready(d,f) == ["a","z"]
+assert waves(d,f) == ([["a","z"],["b"],["c"]],["p","q","r"])
+assert waves(d,{"p","z"}) == ([["q"]],["a","b","c","r"])
+assert waves({},set()) == ([],[])
+assert f == {"x"} and remaining(d,f) == 7 and pending(d,f) == set(d)
+'
+'''}]
+
+[[cases]]
+id = "radio-runs"
+project = "examples/benchmarks/context-features/radio"
+categories = ["multi_file", "implementation"]
+prompt = "Add tracks.runs(plays) grouping adjacent identical titles in (title, duration_seconds) pairs. Return (title, count, total_seconds) tuples without merging separated runs. Keep tracks.length. Add radio.playlist(plays) producing one string per run: title, optional space plus xCOUNT for repeats, then space and M:SS duration (minutes may exceed 59). Preserve radio.runtime."
+checks = [{kind="command", command='''python3 -EB -c '
+from tracks import runs,length
+from radio import playlist,runtime
+p = [("A",0),("A",60),("B",3601),("A",59),("a",0)]
+assert runs(p) == [("A",2,60),("B",1,3601),("A",1,59),("a",1,0)]
+assert playlist(p) == ["A x2 1:00","B 60:01","A 0:59","a 0:00"]
+assert runs([]) == playlist([]) == []
+assert playlist([("B",1)]*12) == ["B x12 0:12"]
+assert length(p) == 3720 and runtime(p) == "3720s"
+'
+'''}]
+
+[[cases]]
+id = "editor-redo"
+project = "examples/benchmarks/context-features/editor"
+categories = ["multi_file", "implementation"]
+prompt = "Extend history.History with redo(), returning the resulting text like undo. Undo and redo at boundaries are no-ops. A changed set after undo discards future states; setting identical text never changes history. Update editor.apply to support (\"redo\", None) alongside set and undo. Keep independent histories isolated."
+checks = [{kind="command", command='''python3 -EB -c '
+from history import History
+from editor import apply
+h = History()
+actions = []
+for op,text,expected in [("undo",None,""),("redo",None,""),("set","a","a"),("set","b","b"),("undo",None,"a"),("set","a","a"),("undo",None,""),("redo",None,"a"),("redo",None,"b"),("redo",None,"b"),("undo",None,"a"),("set","c","c"),("redo",None,"c"),("undo",None,"a")]:
+    actions.append((op,text))
+    assert (h.set(text) if op=="set" else getattr(h,op)()) == expected
+    assert apply(actions) == expected
+assert apply([]) == ""
+'
+'''}]
+
+[[cases]]
+id = "survey-quorum"
+project = "examples/benchmarks/context-features/survey"
+categories = ["multi_file", "implementation"]
+prompt = "Add votes.tally(members, ballots) for a set of eligible names and ordered (name, choice) rows. Count only the last vote per eligible member. Choices are yes, no or abstain. Return a dict with all three counts. Implement survey.result(members, ballots) returning pending unless strictly over half the members voted (including abstentions), then passed if yes exceeds no, otherwise rejected. Preserve votes.valid and survey.options."
+checks = [{kind="command", command='''python3 -EB -c '
+from votes import tally,valid
+from survey import result,options
+m = set("abcd")
+b = [("e","yes"),("a","yes"),("a","no"),("b","yes"),("d","abstain"),("a","yes")]
+assert options() == ["yes","no","abstain"] and valid("no") and not valid("xx")
+assert tally(m,b[:4]) == dict(yes=1,no=1,abstain=0)
+assert tally(m,b) == dict(yes=2,no=0,abstain=1)
+assert result(m,b[:4]) == result(set(),[]) == "pending"
+assert result(m,b[:5]) == result(set("a"),[("a","abstain")]) == "rejected"
+assert result(m,b) == result(set("abc"),[("a","yes"),("b","abstain")]) == "passed"
+'
+'''}]

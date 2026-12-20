@@ -164,6 +164,9 @@ When the retry barrier withholds an identical failed tool call, it prompts the m
 what the evidence rules out and choose a materially different diagnostic if the cause is unclear.
 That diagnostic does not replace required verification: rerun the required check after fixing the
 cause, or report the gap.
+For repeated command exits with known effects and no committed paths, the model can
+receive a shorter retry restriction after the first full notice in a turn. This only
+shortens identical generic guidance, not the diagnostic, stored result or retry rule.
 
 The bars use observations saved across the session: longest visible reasoning span (including the
 live span while it streams), read imbalance, unchanged repeat rate, and wandering rate. Recent
@@ -278,6 +281,10 @@ previews, operator instructions, custom templates/replacement prompts and projec
 preserved. Without search, the full MCP inventory remains. Disabling efficiency restores the
 full built-in prose and inventory. Prompt-byte savings alone do not prove a live-model speedup.
 
+In unattended sessions, compact guidance avoids repeating tool mechanics and asks for a brief
+answer unless the user requests detail. Exact response formats, evidence, skipped checks and
+blockers still take precedence.
+
 The compact built-in environment also refers to the supplied callable schemas instead of repeating
 their tool-name inventory. The schemas, deferred discovery catalog and capability-scoped rules are
 unchanged; custom templates and replacement prompts retain their existing environment inventory.
@@ -385,6 +392,16 @@ in a row each make one lookup (`read`, search or safe shell, ignoring a `todo` c
 the turn can advise batching independent lookups with known arguments. Reuse complete numbered
 source already returned. Collect known files and ranges into one `read` with `paths`, even on a
 one-call route; keep dependent lookups separate. The advice can repeat every three such rounds.
+Lookup, edit and shell batching tips are marked as Dial notices to apply silently. They yield
+to task and completion reminders; they are not new requests or evidence of completion.
+With verification enabled and `verification.completion_evidence` off, unattended completion
+requests one independent check for unchecked edits or work flagged for unread inputs. A hint
+on the write result counts; input-specific advice replaces the generic check request. Without
+current evidence after that prompt, delivery is `incomplete`, not another retry. If Dial observed
+inspection of the final output or a missing validation runner, it discloses the gap instead.
+Read-only answers, opaque commands alone and genuine stops for input or permission are exempt.
+On Unix, a read-only inspection ending in `2>/dev/null` preserves current evidence, including
+in a read-only pipeline. It does not itself count as a passing check or bypass approval.
 When a round whose only work call was a successful `edit` or
 `write` is followed by a round whose only work call is another edit or a `bash`/`verify` call, and
 that happens twice without a multi-call round between, the turn adds advice to send the next edit
@@ -488,6 +505,11 @@ end a turn with a stop report and keep completed work, instead of failing it:
   they neither consume nor erase recovery debt. Automatic continuation and context rewriting do
   not erase that debt. This is an execution-fact boundary, not proof that an observation is relevant
   or that the requested task is correct.
+  When independent evidence stalls, the next retry can carry a temporary suggestion to isolate
+  a failing prerequisite, verify an edit or change the source of an observation. This applies
+  to foreground and delegated turns without extending their budgets. During compaction the
+  bounded historical check summary favors unresolved checks over passes. An incomplete newer
+  receipt masks an older success for that command; retained receipts do not establish freshness.
 - `--max-time` and `[budget]` cost caps are checked when a step is admitted, between the calls of
   one tool round, before settlement makes further model calls and while a reply streams; a
   request's timeout is clamped to the time left. A running `bg` wait, including `timeout: 0`, ends
@@ -575,16 +597,42 @@ or nothing was examined after the last change.
 
 `verification.completion_evidence` (Settings → Verification → "Require verification evidence to
 finish") controls this requirement, and it is **off by default**: the rules above apply only once
-it is turned on. Off, a completion without a passing check on the final state is accepted,
-including after an unlaunched validation command or a new standalone output, and the one-time
-`[Dial]` hint is not shown. Failing checks still block completion while `verification.enabled` is
-on.
+it is turned on. Off, the narrower edit and unread-input review described above still applies.
+Failing checks still block completion while `verification.enabled` is on.
+
+`completion_evidence.checks.current_shell_pass` reports a passing shell check for the current
+revision. It contributes to `verification_coverage` without inflating ledger counts or proving
+named requirements. File-bound Eval receipts remain separate under `artifact_local_checks`.
 
 In an unattended run, the first successful `bash`, `eval`, `edit` or `write` result after which
 verification is owed carries a one-time `[Dial]` line saying that finishing is accepted only
 after a check passes on the final state (a foreground `bash` check:true without an unchecked
 pipe). The model can mark its own verification run as that check, instead of trying to finish,
 being deferred, and spending a request on a separate check.
+For a named data output, the first unattended request can point to the relevant instruction
+**line. It suggests inspecting unknown inputs first, then combining setup, creation and a
+**check of the saved result when safe, stopping on failure. Dial prefers an attached
+`acceptance` on `write` and also explains `check:true` when a foreground shell check is
+available alongside it. Without attached acceptance, it suggests Eval or a shell assertion.
+After the tool batch settles, Dial ties its pre-answer reminder to a changed file named on
+the output line, not an unrelated intermediate write. It suggests checking settled outputs
+against source data or explicit rules, or delivering if current checks and requirements are met.
+When source records and a check are both missing, the corrective prompt asks for a comparison
+with the saved result rather than just reading the input.
+This request-only advice yields to higher-priority notices and never grants verification credit.
+Unattended delivery rules live in the system context, not a repeated user message.
+If the model only acknowledges the run after making changes, Dial asks once for the result or
+a concrete blocker. If an earlier deferred answer was only a single-file receipt, Dial can
+resubmit it through normal completion checks after a fresh passing shell check and a matching
+file snapshot. It never replays a narrative or test count this way.
+With the stricter completion gate off, a standalone write of a named data output
+(including calendar and pattern files) or a foreground shell effect with a detected
+output can prompt for verification immediately, before the first delivery attempt.
+This early hint does not spend the single corrective request at completion. If a saved
+file still lacks a qualifying check, Dial can ask once to test the saved file rather than
+an in-memory draft. Ignoring that request does not earn verification credit. A missing
+runner or an examined result can still qualify for disclosure instead of another retry.
+
 In an unattended run, a passing shell check whose expected values (the numbers after `=`, `==`,
 `<`, `>` or `-eq`) were all printed earlier in the turn by the run's own commands, and none of
 which the request states, shows only that the output is reproducible. When it is the only current
@@ -709,8 +757,8 @@ trigger bounded recovery or an `Incomplete`/`Blocked` report; behavior scores do
 and recent triggers; tool-failure guidance stays with the result it explains, and research pacing
 keeps its own observation window. The capability-search reminder also belongs here: it is only
 offered for an otherwise deliverable plain draft on a lean route, when an eligible tool is not
-already offered. Research can stop an unproductive turn at its existing limit, but it cannot
-accept a delivery candidate. Neither system changes the rules for tool admission or approvals.
+already offered. Observation pacing is advisory-only: it never stops a turn or accepts a delivery
+candidate. Neither system changes the rules for tool admission or approvals.
 
 | Gate | Trigger | Extra model rounds | Routes |
 |---|---|---|---|
@@ -724,8 +772,7 @@ accept a delivery candidate. Neither system changes the rules for tool admission
 | Capability-search reminder | An otherwise deliverable plain answer denies a capability, with an eligible unoffered tool and no search since the budget was last reset | 1 per instruction or resumed round | Non-hermetic lean local and locally escalated routes, before a stop boundary |
 | Unverified-edit check run | Current edits with no passing applicable check (`automatic_checks` off) | 0, the controller runs the checks itself | All |
 | Missing validation runner | A directly invoked runner is observed missing, with no other binding completion blocker | Uses the existing completion nudge to try recovery. If still unavailable, accept the finished work and report that tests did not run; record no pass. | Routes with completion evidence enabled |
-| Research cue | At least two observation rounds with 60 s of cumulative model-request time and no progress; otherwise 24 rounds on capped lean routes or 60 elsewhere | 0, one request-tail cue per observation window | All |
-| Research limit | 27 observation rounds without progress | 0, ends `Incomplete` without removing tools from earlier requests | Lean local foreground turns and workers that may change files |
+| Research cue | At least two observation rounds with 60 s of cumulative model-request time and no progress; otherwise 24 rounds on lean routes or 60 elsewhere | 0, one request-tail cue per observation window (advisory-only; never stops the turn) | All |
 | Subagent step limit | A worker reaches its role's default or the task's `max_steps` | 1 reserved tool-free summary request | Workers |
 | Coach review | Configured coach review and a change with uncheckpointed effects, `min_changed_files`, a sensitive path or uncovered declared requirements | Up to `verification.review.max_rounds` | Where a coach route is usable |
 
@@ -1333,6 +1380,30 @@ It reuses current evidence, groups coherent edits, discourages repeated baseline
 routine narration, and verifies after the change rather than after each micro-edit. Dial retains
 its own approvals and untrusted-context boundaries.
 Custom operator guidance, fixed-prompt overrides and appended prompts remain supported.
+Dial favors clear names over comments that repeat the code. Document public contracts and
+explain non-obvious decisions where they matter. For example, “Read-only classification
+preserves evidence; it never grants approval” explains a boundary that a future edit could
+break. Keep comments current as code changes, preserving attribution, licenses and compatibility
+notes. Reviews flag comment issues only when they pose a concrete risk, not as style preferences.
+
+For unattended tasks with a permitted sample of a named record input, the first request asks
+the model to inspect representative records before parsing and independently check a saved
+result. The reminder itself is not evidence. When shell Python is missing, recovery guidance
+encourages reuse of existing Python Eval state for equivalent checks, not a substitute for a
+required shell command.
+
+Reading source records after writing an output does not verify that output. The completion
+record distinguishes inspection from a passing check. After a reminder, a claim to have
+recounted from unread inputs does not repair an unsupported shell check. After tool use,
+an unrelated acknowledgment of unattended mode gets one retry; repeating it stops the turn
+as incomplete.
+
+Efficiency diagnostics include visible tool-result bytes on the first 64 prepared requests
+that receive results within the detail window. Inference latency separately retains the first
+64 finished requests in completion order (wait, generation and total microseconds, plus failure
+status). Totals include later requests. Prepared and finished requests are different populations;
+do not assume matching indexes when requests are retried or interrupted.
+
 The built-in policy is shared across models, with no model-family prompt forks. Identical
 write, reporting and role-boundary rules are compile-time fragments in `prompts/system.rs`;
 engineering, trust and focused execution also have single shared sources. Existing lean,
@@ -1560,7 +1631,9 @@ selection preserves the previous reproduction, its observations and retained fai
 An empty `targets` array without an explicit `repro` is rejected: it cannot establish a passing
 result or prediction. Omit `targets` to select all applicable checks, or name a nonempty subset.
 Do not combine `repro` with the `failed` target: registration must run the initial attempt, whereas
-`failed` selects previously observed code failures. Register first, then rerun with `targets`
+`failed` selects previously observed code failures. A registered reproduction whose last
+verification run failed with a code error stays selected even if the same command later
+passed in a shell. A shell pass does not settle the reproduction. Register first, then rerun with `targets`
 (check names, test files or `file::test`, or `failed`). Unresolvable targets are errors even when
 no focused checks currently apply.
 Executable repair records use that same classified, typed execution evidence, not printed exit
@@ -1845,7 +1918,11 @@ limits, reasoning budgets, approvals or verification requirements:
 - Brief, non-complex tasks omit redundant tool-argument examples for the first few requests. An
   explicit plan, a tool error, debugging work or exhausting that allowance restores full guidance;
   todo enforcement and finish/verification gates do not change.
-- Calm history remains byte-stable. Under context pressure, older large artifact-backed observations
+- In efficiency mode, a successful single-file `write` can replace an earlier successful draft
+  of at least 1,024 bytes at the same path with an artifact pointer in the model request. The
+  latest body, receipts, failed writes, native replay and original session remain intact.
+  This requires rewritable history and artifact storage.
+- Under context pressure, older large artifact-backed observations
   repeated successfully later can now be reduced in batches by default; failures, mutations,
   unrelated ranges and the protected recent suffix stay intact. Pressure begins no later than the
   effective automatic-compaction threshold, so this reduction can avoid an unnecessary summary.
@@ -2250,7 +2327,7 @@ enabled = false # switch to a larger-window model before compacting or retrying 
 # Other values: responses-v1, responses-v1-v2, anthropic, none
 
 [compaction.snapcompact]
-shape = "auto" # model-aware OMP preset; wire family is the fallback
+shape = "auto" # model-aware preset; wire family is the fallback
 system_prompt = "none" # none | agents-md | all; protected instructions remain outside
 tool_results = true
 overlay = false # opt-in: one distinct 50%-opacity color layer per compaction
@@ -2280,7 +2357,7 @@ source keeps the original characters; escaped text consumes normal cell and fram
 overflow fails instead of truncating. Opaque native payloads and non-replayable image formats
 still produce errors, not silent source loss.
 
-Auto uses OMP's tuned black-ink layouts: **11on16-bw** (natural 8×13 glyphs, 11px
+Auto selects black-ink layouts by model: **11on16-bw** (natural 8×13 glyphs, 11px
 advance, 16px row pitch) for Claude; **8on22-bw** (8px advance, 22px pitch) for
 Gemini, GPT/Codex and Kimi; **8on16-bw** for GLM. Known model identities take
 precedence over the gateway's wire family. Unknown models fall back to 11on16-bw
@@ -2293,8 +2370,7 @@ when a gateway downsizes images; Dial does not infer host image limits.
 
 `image_detail = "auto"` uses `original` for GPT 5.4+ on OpenAI-family wires and
 `high` otherwise, including older GPT models and unknown compatible endpoints.
-This is deliberately more conservative than OMP's blanket OpenAI `original`
-hint. Explicit `high` always applies to new text frames; `original` still requires
+Explicit `high` always applies to new text frames; `original` still requires
 the supported reading-route tier above, not merely a configured override.
 Generated `original` hints are clamped to `high` with a notice in outbound request
 copies on unsupported reading routes (including after a model switch); retained
@@ -2305,12 +2381,10 @@ Size bounds apply to newly rasterized text, not preserved source PNGs or stored
 masks. A mixed-generation overlay keeps the largest retained page dimensions
 instead of resizing old glyphs to a new preset.
 
-Preset source: [OMP snapcompact](https://github.com/can1357/oh-my-pi/blob/aac9ffc1fe8f7a5cc9da905bc1f58e111faf440e/packages/snapcompact/src/snapcompact.ts).
-The bundled X.org bitmap fonts and Silver font match that upstream revision.
-Matching fonts/settings is **not** proof of equal efficiency or recall: Dial keeps
-its exact-source serialization, no-truncation guarantee, conservative image billing
-and full next-request fit gate. Upstream's reported recall and provider costs have
-not been reproduced here. No model-name-based billing discount is applied; use
+Dial uses the bundled X.org bitmap fonts and Silver font. Layout alone does not
+establish efficiency or recall. Dial keeps exact-source serialization, checks
+that the full next request fits without truncation and estimates image billing
+conservatively. No model-name-based billing discount is applied; use
 `snapcompact_models` only for a measured route's image-tokenization rule.
 `cargo run --locked --example snapcompact_demo` writes synthetic native-renderer
 previews to `scratch/snapcompact-tuned-preview/`; it makes no model requests.

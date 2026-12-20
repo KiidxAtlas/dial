@@ -8,6 +8,9 @@
       "$ref": "#/$defs/request"
     },
     {
+      "$ref": "#/$defs/textGenerationRequest"
+    },
+    {
       "$ref": "#/$defs/response"
     },
     {
@@ -15,6 +18,21 @@
     }
   ],
   "$defs": {
+    "textGenerationRequest": {
+      "description": "Only on dial rpc --text-generation, instead of the session method table. One isolated global-model completion at a time, without project settings, tools or chat. Emits text events, returns {text}, shutdown cancels.",
+      "type": "object",
+      "properties": {
+        "id": {"type": ["integer", "string"]},
+        "method": {"const": "generate_text"},
+        "params": {
+          "type": "object",
+          "properties": {"prompt": {"type": "string", "description": "Nonblank, at most 32768 UTF-8 bytes", "minLength": 1, "maxLength": 32768}},
+          "required": ["prompt"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "method", "params"]
+    },
     "wakeChats": {
       "type": "array",
       "description": "Named wake destinations with unique IDs. Longest whole-word match wins; ties favor built-ins, then Identities, then Companion titles. Ambiguous matches are ignored.",
@@ -938,6 +956,29 @@
         },
         {
           "type": "object",
+          "description": "Native RPC only. Atomically rewrite the active session JSONL journal to drop abandoned branches and superseded pre-compaction records while keeping normal writes strictly append-only. Returns {entries_before, entries_after, dropped_entries, bytes_before, bytes_after, repacked}.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "repack_session"
+            },
+            "params": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Native RPC only. Rewind conversation only through the session-change gate. Turns cannot exceed available branchable user messages. Returns {session_id, turns, dropped, note, files_restored:false}; does not restore workspace files.",
           "properties": {
             "id": {
@@ -1003,8 +1044,8 @@
           ],
           "additionalProperties": false
         },
-        {"type": "object", "description": "Native RPC only. The open session's navigable nodes, as /tree lists them: every real user message and labeled entry, abandoned branches included, in depth-first order. depth grows only where the conversation forks; current marks where the conversation stands and on_active_branch the path the model sees. Read-only; answered on the agent actor. Result: {session_id, nodes: [{id, parent?, depth, kind: user|assistant|summary|other, text, label?, ts, on_active_branch, current, children}]}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "session_tree"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
-{"type": "object", "description": "Native RPC only. Continue the open session from a session_tree node, as /tree does: the move appends a branch marker, so nothing is deleted and the branch being left stays in the tree. A user message is entered from just before it and its text returns as prefill for the client's composer; it is not sent. A node not in the tree is refused with not_found. Result: {session_id, moved, prefill?}; moved is false when the conversation already stands there.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "tree_navigate"}, "params": {"type": "object", "properties": {"entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["entry_id"]}}, "required": ["method", "params"], "additionalProperties": false},
+        {"type": "object", "description": "Native RPC only. The open session's navigable nodes, as /tree lists them: every real user message and labeled entry, abandoned branches included, in depth-first order. depth grows only where the conversation forks; current marks where the conversation stands and on_active_branch the path the model sees. Read-only; answered on the agent actor. Result: {session_id, nodes: [{id, parent?, depth, kind: user|assistant|summary|other, text, label?, ts, on_active_branch, current, children}]}. With compare_entry_id (not_found unless listed), adds comparison: {entry_id, common_ancestor_id?, active_only, selected_only, turn?, outcome?, answer?:{entry_id,text,truncated}, checks_current?, files?:[{path,workspace:matches|differs|unknown}], checks?:[{name,status}], truncated, active?}. Counts are navigable nodes beyond the shared path. active is the same turn detail for the current node, without ancestry fields. Each side reports one turn; answers are previews, checks_current is freshness at capture only, files compare sealed post-edit states to the current project. Null means unavailable; at most 12 files and 12 checks per side, truncated indicates filtered or omitted rows.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "session_tree"}, "params": {"type": "object", "properties": {"compare_entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Native RPC only. Continue the open session from a session_tree node or comparison answer.entry_id. The move appends a branch marker without restoring files, so nothing is deleted and the branch being left stays in the tree. A user message is entered from just before it and its text returns as prefill for the client's composer; it is not sent. Unknown targets are refused with not_found. Result: {session_id, moved, prefill?}; moved is false when the conversation already stands there.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "tree_navigate"}, "params": {"type": "object", "properties": {"entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["entry_id"]}}, "required": ["method", "params"], "additionalProperties": false},
         {
           "type": "object",
           "description": "Native RPC only. Transactionally relocate the active session and rebuild the actor in the destination.",
@@ -1179,7 +1220,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. List persisted definitions with access descriptions and last-run timestamps; returns {schedules}. Does not start a runner.",
+          "description": "Native RPC only. List persisted definitions with access descriptions, last-run timestamps and next_run (Unix seconds for interval and clock schedules, null for watch-only; a past value means due now); returns {schedules}. Each row includes session_ids from retained results in run order and last_session_id (null when the latest run has no available result ID). Does not start a runner.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1203,7 +1244,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Save a schedule with explicit user consent. Needs a non-null every interval or a nonempty watch list; prompt and trigger byte limits and syntax are validated by the owner. Read-only by default; allow and approve_all explicitly broaden unattended access. Returns {id,saved,access,requires_runner:true}; does not launch the runner.",
+          "description": "Native RPC only. Save a schedule with explicit user consent. Needs a non-null every interval, a nonempty at list or a nonempty watch list; prompt and trigger byte limits and syntax are validated by the owner. Read-only by default; allow and approve_all explicitly broaden unattended access. With replace:true and an id, the saved schedule with that id is replaced in place (edit, pause or resume; not_found when it does not exist) and its run history and log are kept; its times count from the replacement, so runs missed while paused are not replayed. paused:true saves it switched off: it is never due and list_schedules reports next_run null. Returns {id,saved,access,paused,requires_runner:true}; does not launch the runner.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1243,6 +1284,24 @@
                   },
                   "default": []
                 },
+                "at": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "description": "Local time of day such as 08:00, 8am or 6:30 pm, optionally comma-separated; saved as HH:MM and evaluated in the computer's time zone."
+                  },
+                  "default": []
+                },
+                "days": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "Weekdays for at: mon..sun, ranges such as mon-fri, weekdays, weekends or daily. Empty means every day; days without at are refused."
+                  },
+                  "default": []
+                },
                 "allow": {
                   "type": "array",
                   "items": {
@@ -1254,6 +1313,16 @@
                 "approve_all": {
                   "type": "boolean",
                   "default": false
+                },
+                "paused": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Save the schedule switched off; it does not run until saved again without paused."
+                },
+                "replace": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Replace the saved schedule with this id instead of adding one; requires id."
                 },
                 "confirm": {
                   "const": true,
@@ -1274,6 +1343,17 @@
                   },
                   "required": [
                     "every"
+                  ]
+                },
+                {
+                  "properties": {
+                    "at": {
+                      "type": "array",
+                      "minItems": 1
+                    }
+                  },
+                  "required": [
+                    "at"
                   ]
                 },
                 {
@@ -2483,6 +2563,22 @@
         {
           "type": "object",
           "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "live_send_held"},
+            "params": {
+              "type": "object",
+              "description": "Request a checked send of the current active or held local draft. Speech resuming during admission invalidates the request. Never accepts transcript text.",
+              "properties": {"token": {"type": "string", "minLength": 1}},
+              "required": ["token"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "id": {
               "$ref": "#/$defs/id"
             },
@@ -3088,6 +3184,26 @@
         },
         {
           "type": "object",
+          "description": "Fork the active conversation into a new sibling Git worktree at HEAD without switching. No local changes or additional workspace roots are carried. Returns workspace_root, branch, session_id and forked_from.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "fork_worktree"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "workspace_root": {"type": "string", "minLength": 1},
+                "session_id": {"type": "string", "minLength": 1},
+                "confirm": {"const": true}
+              },
+              "required": ["workspace_root", "session_id", "confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "delete_session"},
@@ -3134,7 +3250,7 @@
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_models"},
-            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding", "decision"]}, "refresh": {"type": "boolean"}, "inventory": {"type": "boolean", "description": "Opt into inventory_version: 1 and per-row role_readiness. Without a purpose, return the full inventory."}, "exact_routes": {"type": "boolean", "description": "With inventory, list distinct endpoints and accounts with engine-owned route_id values."}}, "additionalProperties": false}
+            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding", "decision"]}, "refresh": {"type": "boolean"}, "inventory": {"type": "boolean", "description": "Opt into inventory_version: 1 and per-row role_readiness and role_selectable maps. Without a purpose, return the full inventory. role_selectable reports whether a role can be assigned without probing, also available as enabled for a given purpose and image_selectable for image."}, "exact_routes": {"type": "boolean", "description": "With inventory, list distinct endpoints and accounts with engine-owned route_id values."}}, "additionalProperties": false}
           },
           "required": ["method"],
           "additionalProperties": false
@@ -3152,11 +3268,11 @@
         },
         {
           "type": "object",
-          "description": "Save a selectable role model from list_models. Saves globally unless the embedding, task or companion role already has a project override. Pass route_id from exact inventory to bind verification and assignment to the same engine-resolved endpoint and account. Result: {key, scope, saved, restart_required}. Does not apply settings to a session. Native RPC only.",
+          "description": "Save a selectable role model from list_models without a probe. Saves globally unless the image, embedding, decision, task or companion role already has a project override. Pass route_id from exact inventory to bind assignment to the listed endpoint and account. Result: {key, scope, saved, restart_required}. Does not apply settings to a session. Native RPC only.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "set_role_model"},
-            "params": {"type": "object", "properties": {"role": {"enum": ["image", "embedding", "decision", "small", "task", "companion", "coach", "tester", "memory"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "route_id": {"type": "string"}, "thinking": {"type": ["string", "null"]}, "inventory": {"type": "boolean", "description": "Require a ready inventory route. Required for chat helper roles."}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
+            "params": {"type": "object", "properties": {"role": {"enum": ["image", "embedding", "decision", "small", "task", "companion", "coach", "tester", "memory"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "route_id": {"type": "string"}, "thinking": {"type": ["string", "null"]}, "inventory": {"type": "boolean", "description": "Require an inventory route. Use role_selectable for eligibility. Task and companion do not require readiness. Other chat helper roles require inventory: true and use chat eligibility."}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
           },
           "required": ["method", "params"],
           "additionalProperties": false
@@ -3322,7 +3438,7 @@
         },
         {
           "type": "object",
-          "description": "Extension rows shown by /extensions: {mcp:[row],skills:[row],discovery_paths:[string]}. Only configured and curated MCP servers appear. Show discovery_paths before asking the user to discover or import a foreign server; listing the paths does not read them.",
+          "description": "Extension rows shown by /extensions: {mcp:[row],skills:[row],discovery_paths:[string]}. Only configured and curated MCP servers appear. Configured MCP rows include deny_selector, a tool-name prefix ending in * for deny rules. Show discovery_paths before asking the user to discover or import a foreign server; listing the paths does not read them.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_extensions"},
@@ -3344,7 +3460,7 @@
         },
         {
           "type": "object",
-          "description": "Run one /extensions action through the overlay's owner: install, import, enable, disable, remove or test an MCP server, Smithery steps, catalog browsing, or installing/removing a skill package. Answered when it finishes; progress arrives as extension_progress events. Actions that change files, run a downloaded command, or remove or disable something need confirm:true. Saved config changes apply on apply_settings. Result: {ok, message, action, saved_scope:'global'|'project'|null, apply_settings, form?, catalog?}; form is {submit, target, title, note, error, fields:[{key,label,hint,required,secret}]} and is answered by sending the intent named by submit. One action runs at a time (busy).",
+          "description": "Run one /extensions action through the overlay's owner: install, import, enable, disable, remove or test an MCP server, Smithery steps, catalog browsing, or installing/removing a skill package. Answered when it finishes; progress arrives as extension_progress events. Actions that change files, run a downloaded command, or remove or disable something need confirm:true. Saved config changes apply on apply_settings. Result: {ok, message, action, saved_scope:'global'|'project'|null, apply_settings, form?, catalog?, sign_in?}; sign_in is the configured server name when an install saved a server that needs OAuth (start mcp_login for it); form is {submit, target, title, note, error, fields:[{key,label,hint,required,secret}]} and is answered by sending the intent named by submit. One action runs at a time (busy).",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -3566,6 +3682,7 @@
                   ]
                 },
                 "tool": {
+                  "description": "Exact permission ID, or for deny only an MCP tool prefix such as mcp__work__* from list_extensions. A prefix may cover several normalized server names.",
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128
@@ -4242,7 +4359,7 @@
         },
         {
           "type": "object",
-          "description": "Read-only evidence workbench. turns returns retained active-branch turn summaries. model_request returns {session_id,last_request}, the last main-route request observed in this engine session (provider, model, succeeded), or null; never sends a request. checks lists checks recorded at turn completion (checks_current is relative to the final edits); check inspects one retained check by name. Shared controllers can use only checks and check, pinned with session_id and run_id to the latest run on the active branch, which must have settled. inspect shows one citation; lineage walks up to sixteen citations. Text is redacted.",
+          "description": "Read-only evidence workbench. turns returns retained active-branch turn summaries. Optional main_request_receipt.results contains observed succeeded and unsuccessful counts plus last_success (historical model label or null); attempts can lack outcomes. model_request returns {session_id,last_request}, the last main-route request observed in this engine session (provider, model, succeeded), or null; never sends a request. checks lists checks recorded at turn completion (checks_current is relative to the final edits); check inspects one retained check by name. Shared controllers can use only checks and check, pinned with session_id and run_id to the latest run on the active branch, which must have settled. inspect shows one citation; lineage walks up to sixteen citations. Text is redacted.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "evidence" },
@@ -4557,8 +4674,8 @@
           "required": ["method", "params"],
           "additionalProperties": false
         },
-        {"type": "object", "description": "Computer use as /computer status reports it: whether the saved configuration enables it (turn it on or off with set_setting key integrations, then apply_settings), the screenshot size limit, and the native backend's probe, capabilities {backend, capturePermission, inputPermission, axPermission, ...}, or unavailable with the reason. Read-only; runs off the agent. Result: {enabled, max_width, max_height, capabilities?, unavailable?}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "computer_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
-        {"type": "object", "description": "Screen replay (setting replay.enabled, off by default): applies the saved replay settings now, starting or stopping the in-memory recorder, and reports the buffer. Result: {enabled, recording, seconds, frames, span_secs, error, audio, audio_secs, audio_error, microphone, microphone_secs, microphone_error, capture_paused, hearing_role}. capture_paused indicates the Desktop privacy override; it does not change saved preferences. hearing_role is null when unassigned, otherwise {model, local} for the running Hearing fallback (local includes local-network endpoints); an audio-capable conversation route takes precedence. Capture errors are null when there is no current error.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Computer use as /computer status reports it: whether the saved configuration enables it (turn it on or off with set_setting key integrations, then apply_settings), background_only (computer_background_only, default false for background first with interactive fallback), the screenshot size limit, and the native backend's probe, capabilities {backend, capturePermission, inputPermission, axPermission, ...}, or unavailable with the reason. Read-only; runs off the agent. Result: {enabled, background_only, max_width, max_height, capabilities?, unavailable?}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "computer_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Screen replay (setting replay.enabled, off by default): applies the saved replay settings now, starting or stopping the in-memory recorder, and reports the buffer. Result: {enabled, recording, seconds, frames, span_secs, error, audio, audio_secs, audio_error, microphone, microphone_secs, microphone_error, capture_paused, hearing_role}. enabled is false for standalone clients when replay.desktop_only is set. capture_paused indicates the Desktop privacy override; it does not change saved preferences. hearing_role is null when unassigned, otherwise {model, local} for the running Hearing fallback (local includes local-network endpoints); an audio-capable conversation route takes precedence. Capture errors are null when there is no current error.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_status"}, "params": {"type": "object", "properties": {}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
         {"type": "object", "description": "Save the screen replay: a labelled contact sheet of distinct frames from the last seconds (default and maximum 600) of the replay buffer, for attaching to the next message. Nothing is written to disk by this RPC. Refused with not_found when replay is off or holds no frames. Result: {media_type: image/jpeg, data (base64), frames, span_secs, labels, audio?: {media_type: audio/wav, data (base64), secs}}. The optional WAV includes whichever audio sources were enabled and captured.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "replay_save"}, "params": {"type": "object", "properties": {"seconds": {"type": "integer", "minimum": 1, "maximum": 600}}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
         {
           "type": "object",
@@ -5560,6 +5677,21 @@
         },
         {
           "type": "object",
+          "description": "Optional draft diff for a preparing edit. Replace by index and id within this attempt; empty text clears it. Not an execution receipt or history entry.",
+          "properties": {
+            "event": {"const": "edit_preview"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "index": {"type": "integer"},
+            "id": {"type": "string"},
+            "text": {"type": "string", "maxLength": 4096}
+          },
+          "required": ["event", "index", "id", "text"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "properties": {
             "event": {
               "const": "tool_call"
@@ -6419,13 +6551,14 @@
         },
         {
           "type": "object",
-          "description": "Local Companion microphone draft. Show only during live_hearing for this utterance. Never submit it or execute actions from it.",
+          "description": "Local Desktop microphone draft. Show only during live_hearing for this utterance. Never submit preview text or execute actions from it.",
           "properties": {
             "event": {"const": "live_voice_preview"},
             "seq": {"type": "integer", "minimum": 1},
             "session_id": {"type": "string"},
             "request_id": {"type": ["string", "integer", "null"]},
             "utterance_id": {"type": "integer", "minimum": 1},
+            "held_token": {"type": ["string", "null"], "description": "Current active or held local draft: pass this token to live_send_held only on explicit user request."},
             "text": {"type": "string"}
           },
           "required": ["event", "utterance_id", "text"],

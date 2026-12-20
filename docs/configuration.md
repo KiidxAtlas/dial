@@ -6,6 +6,38 @@ stable. UI staging and application publication consume that schema. Clearing a s
 URL/model override clears its partner; a bulk reset must explicitly review every stored partner
 and never silently adds unreviewed removals.
 
+Desktop saves the provider with a default chat model chosen from the list. With no model set,
+Desktop prefers eligible on-device models, then active subscription listings. Within each
+group it prefers checked ready routes, then other ready routes, then unchecked listings;
+favorites break ties. Failed checks exclude a route. A favorite alone does not authorize a
+metered API. Explicit provider and endpoint choices constrain selection. Older bare model names are
+resolved in memory only when the route is unambiguous. If no route is available, choose a model
+before sending. For architecture summaries, **Follow main model** is an explicit blank value;
+reset the setting to restore the factory summarizer.
+
+After the same deliberate model choice in two chats, Desktop may suggest opening Settings
+to set a project default. This does not save a model or retain conversation text.
+
+During automatic migration Dial validates the merged settings, locks the saved layers and
+rechecks both inputs. If either changed it leaves the newer files alone until a later load.
+It does not create an extra copy of credentials or automatically restore previous permissions.
+
+In Desktop **Settings → Overview**, **Recent settings changes** shows confirmed settings-row
+writes in this chat and engine from the window’s last 30 entries. This in-memory list omits
+redacted settings. Undo is limited to supported toggle or number changes with a known saved
+layer. It asks first, refreshes and checks the current value. Undoing a new project override
+of a global value restores inheritance. Linked writes, free text and resets cannot be undone
+here. **Ask about this chat** explains the session’s status, model and reported context use
+without sending a request. **Requires restart** lists all restart-tagged settings, not just
+pending changes.
+
+**Settings → Appearance → Performance profile** is an optional device preference (**Economy**,
+**Balanced** (default), or **Performance**). **Economy** holds moving chat backgrounds still,
+skips streaming text fades and suppresses new automatic GIF, demo and walkthrough starts without
+interrupting running tasks or changing model resource limits. **Settings → Overview → Back up
+and move settings → Restore point** lets you mark the current non-secret, non-permission settings
+as a local restore point and preview/confirm differences before restoring.
+
 For native Anthropic models with declared effort support, `--effort low|medium|high|xhigh|max`
 pins output effort independently of `--thinking`. For example, `--thinking off --effort low`
 makes both controls explicit for a comparison without changing defaults for other runs/providers.
@@ -278,6 +310,10 @@ Supported declarations are `responses` (the selected model calls the hosted `ima
 
 `mlx-serve` declares the native MLX-Serve Images API, which returns PNG. Dial can also save its results as JPEG or WebP through local conversion. Local endpoints can operate without an API key; remote endpoints still require credentials. MLX-Serve discovery defaults to `http://127.0.0.1:11234/v1`; use `MLX_SERVE_BASE_URL` or a configured provider for a different address. Servers on the LM Studio default port 1234 are also identified by their structured MLX-Serve metadata. After a successful rescan, cached rows remain visible as unverified while the server is stopped; start it again before generation.
 
+Desktop uses the cached model catalog for chat, decision, embedding and image choices. Selecting a compatible model saves the route without running inference or spending credits on a test. Refresh the list to discover new models. A listing does not guarantee provider access; errors can still occur on first use.
+
+Choose a generator under **Settings → Model settings → Images**, **Roles**, or **Local models**. Vision input alone does not qualify a model, and local checkpoints still need their components and runtime.
+
 Explicit `[image]` overrides take precedence over all automatic routing. `base_url` (default `https://api.openai.com/v1`), `model` (default `gpt-image-1`) and `timeout_secs` (default `900`, `0` disables; slow local diffusion models can need several minutes per image) configure the dedicated Images API. `api_key_env` names its credential variable; when unset, Dial uses the provider's standard variable or a saved `/providers` key. Changing `base_url` or `model`, or setting `api_key_env`, always uses these settings as written. An assigned image role never falls back to another model on a configuration error.
 
 Without overrides or an assigned role, automatic routing uses main's supported route (including ChatGPT's unverified hosted-tool attempt), then the active OpenAI/xAI provider's image model, then configured image-capable profiles in name order. Capability declarations can come from each profile or its cached catalog; ChatGPT profiles with unknown hosted-tool support are considered after the other profiles. Unavailable automatic candidates and disabled providers are skipped. The default OpenAI Images API is next, then xAI's image default if keyed. This lets local and other chat models use separately configured image services without changing main. Assign the image role to pin a model instead of relying on automatic selection.
@@ -323,22 +359,34 @@ Like a game recorder's instant replay. Off by default; turn it on in Desktop und
 ```toml
 [replay]
 enabled = true   # keep recording the screen into memory
+desktop_only = true # optional: avoid a second recorder in standalone CLI and RPC sessions
 seconds = 120    # history to keep, 10..600
-fps = 4          # captures per second, 1..10
+fps = 4          # maximum captures per second, 1..10
 audio = false    # also keep the computer's sound (never the microphone)
 ```
 
-On Windows, Linux and macOS, chats in one Desktop process share one live screen source
-and, when enabled, one system-audio source. Each engine keeps its own history; joining does
-not import earlier recordings. The engine supplying the screen sets the capture rate. If it
-closes, another enabled engine takes over. Microphone capture is separate. On macOS replay checks permissions without
-requesting them. If macOS denies a running helper, grant access in System Settings, then
-turn replay off and back on. macOS can still require periodic reauthorization.
+`desktop_only` defaults to false. Turn on **Record replay only in Desktop** in the settings
+used by both clients to avoid duplicate recording when running Desktop and the terminal together.
+Restart existing terminal or standalone RPC sessions to apply. These clients won't record or
+receive Desktop replay, even when Desktop is closed. This setting doesn't turn replay on.
 
-While it is on, the engine captures the whole desktop `fps` times a second (default 4). It keeps
-the frames in memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk,
+On Windows, Linux and macOS, engines in one Desktop process share screen capture at matching
+frame rates and system audio when enabled. Microphones share only with matching device and
+backend settings; custom recorder commands run separately. Each engine keeps its own history;
+joining does not import earlier recordings. If the source closes, another enabled engine takes
+over. Desktop asks before saving a switch that enables
+screen, system audio or microphone recording. On macOS, enabling screen or system audio in
+Desktop requests missing Screen Recording access at most once per Desktop launch, shared
+across projects and both switches. Restoring settings or reading status never triggers that prompt. If macOS
+doesn't ask again, allow Dial in System Settings → Privacy & Security → Screen & System Audio
+Recording, then restart Dial. Microphone capture uses separate microphone permission.
+
+The engine captures the whole desktop up to `fps` times a second (default 4). After three seconds
+without a pixel or focus change it samples once a second until it observes a change. Brief events
+between samples can be missed. Audio continues independently. The engine keeps the frames in
+memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk,
 and they are dropped when they age out or replay is turned off. A frame identical to the one
-before shares its memory, so a still screen costs almost nothing at any rate. The last minute
+before reuses the encoded image. The last minute
 keeps every captured frame; older history is thinned to about one frame a second (keeping focus
 changes), and the buffer stays under 256 MiB of distinct frame data, dropping its oldest frames
 first. Agents look back with `read sys://screen`, which returns a labelled contact sheet of the
@@ -529,7 +577,7 @@ route = "steer"           # steer (deterministic, default) | classify (routing j
 progress_file = ""         # e.g. ".dial/progress.md": mirror goal, todos and working state after each goal turn
 
 [secrets]                  # mask secrets in provider-bound messages; see llm-transport.md
-enabled = false
+enabled = true
 env = true                  # also mask values of KEY/TOKEN/SECRET/PASSWORD-named environment variables
 values = []                 # extra literal secrets (at least 8 bytes each)
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare Dial benchmark reports; report analysis is not new model-quality proof."""
 import argparse
+import copy
 import json
 import statistics
 from pathlib import Path
@@ -180,18 +181,286 @@ def stall_summary(cases):
 def totals(cases):
     successes = [case for case in cases.values() if checked_success(case)]
     elapsed = [case["metrics"]["elapsed_ms"] for case in successes]
+    usage_complete = all(
+        case["metrics"].get("token_usage_observed") is True
+        and not case["metrics"].get("token_usage_incomplete", False)
+        for case in cases.values()
+    )
+    prompt_tokens = sum(case["metrics"]["prompt_tokens"] for case in cases.values()) if usage_complete else None
+    output_tokens = sum(case["metrics"]["output_tokens"] for case in cases.values()) if usage_complete else None
+    total_tokens = (prompt_tokens + output_tokens) if usage_complete else None
+    requests_vals = [case["metrics"].get("requests") for case in cases.values()]
+    requests = sum(requests_vals) if all(type(v) is int and v >= 0 for v in requests_vals) else None
+    cost_vals = [
+        case["metrics"].get("observed_cost_usd")
+        for case in cases.values()
+        if usage_complete and case["metrics"].get("observed_cost_complete") is True
+    ]
+    observed_cost_usd = (
+        sum(cost_vals)
+        if len(cost_vals) == len(cases) and all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in cost_vals)
+        else None
+    )
+    false_vals = [evidence(case).get("false_completion") for case in cases.values()]
+    false_completions = sum(int(v) for v in false_vals) if all(type(v) is bool for v in false_vals) else None
+    elapsed_ms = sum(case["metrics"]["elapsed_ms"] for case in cases.values())
     return {
         "checked_successes": len(successes),
         "total_cases": len(cases),
         "successful_case_median_ms": statistics.median(elapsed) if elapsed else None,
-        "tokens": sum(case["metrics"]["prompt_tokens"] + case["metrics"]["output_tokens"] for case in cases.values()) if all(case["metrics"].get("token_usage_observed") is True and not case["metrics"].get("token_usage_incomplete", False) for case in cases.values()) else None,
+        "elapsed_ms": elapsed_ms,
+        "tokens": total_tokens,
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "requests": requests,
         "tool_calls": sum(case["metrics"]["tool_calls"] for case in cases.values()),
         "tool_errors": sum(case["metrics"]["tool_errors"] for case in cases.values()),
+        "observed_cost_usd": observed_cost_usd,
+        "cost_per_success_usd": (observed_cost_usd / len(successes)) if observed_cost_usd is not None and successes else None,
+        "tokens_per_success": (total_tokens / len(successes)) if total_tokens is not None and successes else None,
+        "false_completions": false_completions,
         "stall": stall_summary(cases),
     }
 
 
-def compare(baseline, candidate, baseline_configuration=None, candidate_configuration=None):
+DEFAULT_BUDGETS = {
+    "tokens": {"warn_pct": 3.0, "block_pct": 8.0},
+    "prompt_tokens": {"warn_pct": 3.0, "block_pct": 8.0},
+    "output_tokens": {"warn_pct": 5.0, "block_pct": 10.0},
+    "cost_per_success_usd": {"warn_pct": 5.0, "block_pct": 10.0},
+    "elapsed_ms": {"warn_pct": 5.0, "block_pct": 10.0},
+    "requests": {"warn_pct": 5.0, "block_pct": 10.0},
+    "tool_calls": {"warn_pct": 5.0, "block_pct": 10.0},
+    "system_bytes": {"warn_pct": 1.0, "block_pct": 3.0},
+    "false_completions": {"max_increase": 0},
+}
+
+ATTRIBUTION_FIELDS = (
+    "system_bytes",
+    "tool_schema_bytes",
+    "history_bytes",
+    "request_tail_bytes",
+    "stable_message_bytes",
+    "changed_message_bytes",
+    "completion_nudges",
+    "incomplete_stops",
+    "full_builds",
+    "questions_before_investigation",
+    "delivered_answer_bytes",
+)
+
+
+def _case_projection_totals(case):
+    efficiency = case.get("metrics", {}).get("efficiency")
+    if not isinstance(efficiency, dict):
+        return {}
+    turns = efficiency.get("turns")
+    if not isinstance(turns, list) or not turns:
+        return {}
+    projections = []
+    for turn in turns:
+        report = turn.get("report") if isinstance(turn, dict) else None
+        proj = report.get("projection_bytes") if isinstance(report, dict) else None
+        if isinstance(proj, dict):
+            projections.append(proj)
+    if not projections:
+        return {}
+    result = {}
+    for field in ATTRIBUTION_FIELDS:
+        values = [p.get(field) for p in projections]
+        if all(type(v) is int and v >= 0 for v in values):
+            result[field] = sum(values)
+    return result
+
+
+def attribution_summary(before_cases, after_cases):
+    """Aggregate per-component byte/event attribution deltas across all paired cases."""
+    before_proj = {key: _case_projection_totals(case) for key, case in before_cases.items()}
+    after_proj = {key: _case_projection_totals(case) for key, case in after_cases.items()}
+    components = {}
+    for field in ATTRIBUTION_FIELDS:
+        if all(field in before_proj[key] and field in after_proj[key] for key in before_cases):
+            b_val = sum(before_proj[key][field] for key in before_cases)
+            a_val = sum(after_proj[key][field] for key in after_cases)
+            delta = a_val - b_val
+            pct = (delta / b_val * 100.0) if b_val > 0 else (0.0 if delta == 0 else None)
+            components[field] = {"baseline": b_val, "candidate": a_val, "delta": delta, "delta_pct": round(pct, 2) if pct is not None else None}
+        else:
+            components[field] = None
+    return components
+
+
+def _first_case_divergence(case_id, before_case, after_case):
+    """Identify the earliest observable behavioral divergence between baseline and candidate."""
+    b_m, a_m = before_case["metrics"], after_case["metrics"]
+    b_turns = ((b_m.get("efficiency") or {}).get("turns") or [])
+    a_turns = ((a_m.get("efficiency") or {}).get("turns") or [])
+    for idx, (bt, at) in enumerate(zip(b_turns, a_turns), 1):
+        bp = ((bt.get("report") or {}).get("projection_bytes") or {})
+        ap = ((at.get("report") or {}).get("projection_bytes") or {})
+        b_reqs = bp.get("prepared_requests") or []
+        a_reqs = ap.get("prepared_requests") or []
+        for req_idx, (br, ar) in enumerate(zip(b_reqs, a_reqs), 1):
+            for field in ("system_bytes", "tool_schema_bytes", "history_bytes", "request_tail_bytes"):
+                bv, av = br.get(field), ar.get(field)
+                if type(bv) is int and type(av) is int and av != bv:
+                    return {
+                        "case": case_id,
+                        "turn": idx,
+                        "request": req_idx,
+                        "signal": field,
+                        "baseline": bv,
+                        "candidate": av,
+                        "delta": av - bv,
+                    }
+        if len(b_reqs) != len(a_reqs) and (b_reqs or a_reqs):
+            return {
+                "case": case_id,
+                "turn": idx,
+                "request": min(len(b_reqs), len(a_reqs)) + 1,
+                "signal": "request_count",
+                "baseline": len(b_reqs),
+                "candidate": len(a_reqs),
+                "delta": len(a_reqs) - len(b_reqs),
+            }
+        for counter in ("completion_nudges", "incomplete_stops", "full_builds"):
+            bv, av = bp.get(counter), ap.get(counter)
+            if type(bv) is int and type(av) is int and av != bv:
+                return {
+                    "case": case_id,
+                    "turn": idx,
+                    "request": None,
+                    "signal": counter,
+                    "baseline": bv,
+                    "candidate": av,
+                    "delta": av - bv,
+                }
+    for metric in ("requests", "tool_calls", "tool_errors"):
+        bv, av = b_m.get(metric), a_m.get(metric)
+        if type(bv) is int and type(av) is int and av != bv:
+            return {
+                "case": case_id,
+                "turn": None,
+                "request": None,
+                "signal": metric,
+                "baseline": bv,
+                "candidate": av,
+                "delta": av - bv,
+            }
+    if checked_success(before_case) != checked_success(after_case):
+        return {
+            "case": case_id,
+            "turn": None,
+            "request": None,
+            "signal": "checked_success",
+            "baseline": checked_success(before_case),
+            "candidate": checked_success(after_case),
+            "delta": int(checked_success(after_case)) - int(checked_success(before_case)),
+        }
+    return None
+
+
+def metric_delta(baseline_val, candidate_val):
+    if baseline_val is None or candidate_val is None:
+        return {"baseline": baseline_val, "candidate": candidate_val, "delta": None, "ratio": None, "delta_pct": None}
+    delta = candidate_val - baseline_val
+    ratio = (candidate_val / baseline_val) if baseline_val > 0 else (1.0 if candidate_val == 0 else None)
+    delta_pct = ((delta / baseline_val) * 100.0) if baseline_val > 0 else (0.0 if delta == 0 else None)
+    return {
+        "baseline": baseline_val,
+        "candidate": candidate_val,
+        "delta": delta,
+        "ratio": round(ratio, 4) if ratio is not None else None,
+        "delta_pct": round(delta_pct, 2) if delta_pct is not None else None,
+    }
+
+
+def evaluate_budgets(baseline_metrics, candidate_metrics, budgets, *, extra_hard_violations=None, require_complete=False):
+    """Evaluate relative/absolute regression budgets and return (deltas, warnings, violations, unknown_gated)."""
+    deltas = {}
+    warnings = []
+    violations = list(extra_hard_violations or [])
+    unknown_gated = []
+    if not budgets:
+        return deltas, warnings, violations, unknown_gated
+    for metric, spec in budgets.items():
+        b_val = baseline_metrics.get(metric)
+        a_val = candidate_metrics.get(metric)
+        entry = metric_delta(b_val, a_val)
+        deltas[metric] = entry
+        if b_val is None or a_val is None:
+            if require_complete and metric != "system_bytes":
+                unknown_gated.append(metric)
+            continue
+        if "max_increase" in spec:
+            max_inc = spec["max_increase"]
+            if entry["delta"] > max_inc:
+                violations.append({
+                    "metric": metric,
+                    "baseline": b_val,
+                    "candidate": a_val,
+                    "delta": entry["delta"],
+                    "limit": f"+{max_inc}",
+                })
+            continue
+        delta_pct = entry["delta_pct"]
+        if delta_pct is None:
+            if a_val > b_val:
+                violations.append({
+                    "metric": metric,
+                    "baseline": b_val,
+                    "candidate": a_val,
+                    "delta": entry["delta"],
+                    "delta_pct": None,
+                    "limit": f"+{spec.get('block_pct')}%",
+                })
+            continue
+        block_pct = spec.get("block_pct")
+        warn_pct = spec.get("warn_pct")
+        if block_pct is not None and delta_pct > block_pct:
+            violations.append({
+                "metric": metric,
+                "baseline": b_val,
+                "candidate": a_val,
+                "delta": entry["delta"],
+                "delta_pct": delta_pct,
+                "limit": f"+{block_pct}%",
+            })
+        elif warn_pct is not None and delta_pct > warn_pct:
+            warnings.append({
+                "metric": metric,
+                "baseline": b_val,
+                "candidate": a_val,
+                "delta": entry["delta"],
+                "delta_pct": delta_pct,
+                "limit": f"+{warn_pct}%",
+            })
+    return deltas, warnings, violations, unknown_gated
+
+
+def load_budgets(spec):
+    if spec is None or spec == "default":
+        return copy.deepcopy(DEFAULT_BUDGETS)
+    if spec in ("none", "off", False):
+        return {}
+    if isinstance(spec, dict):
+        return spec
+    data = json.loads(Path(spec).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("budget file must contain a JSON object")
+    return data
+
+
+def compare(
+    baseline,
+    candidate,
+    baseline_configuration=None,
+    candidate_configuration=None,
+    *,
+    budgets="default",
+    require_identity=False,
+    require_complete_usage=False,
+):
     baseline = direct_report(baseline, baseline_configuration)
     candidate = direct_report(candidate, candidate_configuration)
     for name, report in (("baseline", baseline), ("candidate", candidate)):
@@ -213,9 +482,60 @@ def compare(baseline, candidate, baseline_configuration=None, candidate_configur
     if any(before[key]["checks_total"] != after[key]["checks_total"] or evidence(before[key]).get("outcome_checks") != evidence(after[key]).get("outcome_checks") or evidence(before[key]).get("contract_sha256") != evidence(after[key]).get("contract_sha256") or evidence(before[key]).get("categories", before[key].get("categories", [])) != evidence(after[key]).get("categories", after[key].get("categories", [])) for key in before):
         raise ValueError("case verification contracts differ")
     regressions = [key for key in before if checked_success(before[key]) and not checked_success(after[key])]
+    gains = [key for key in before if not checked_success(before[key]) and checked_success(after[key])]
     matched = [key for key in before if checked_success(before[key]) and checked_success(after[key])]
     before_ms = sum(before[key]["metrics"]["elapsed_ms"] for key in matched)
     after_ms = sum(after[key]["metrics"]["elapsed_ms"] for key in matched)
+
+    before_totals = totals(before)
+    after_totals = totals(after)
+    attribution = attribution_summary(before, after)
+    sys_attr = attribution.get("system_bytes")
+    budget_baseline = dict(before_totals, system_bytes=sys_attr["baseline"] if sys_attr else None)
+    budget_candidate = dict(after_totals, system_bytes=sys_attr["candidate"] if sys_attr else None)
+
+    false_completion_increases = [
+        key for key in before
+        if evidence(before[key]).get("false_completion") is False
+        and evidence(after[key]).get("false_completion") is True
+    ]
+    extra_violations = [
+        {"metric": "false_completions", "case": key, "baseline": False, "candidate": True, "limit": "+0"}
+        for key in false_completion_increases
+    ]
+    active_budgets = load_budgets(budgets)
+    efficiency, budget_warnings, budget_violations, unknown_gated = evaluate_budgets(
+        budget_baseline,
+        budget_candidate,
+        active_budgets,
+        extra_hard_violations=extra_violations,
+        require_complete=require_complete_usage,
+    )
+    # Deduplicate aggregate false_completions violation if per-case already recorded it.
+    if false_completion_increases:
+        budget_violations = [
+            v for v in budget_violations
+            if not (v.get("metric") == "false_completions" and "case" not in v)
+        ]
+
+    correctness_nonregressing = not regressions if any(checked_success(case) for case in before.values()) else None
+    inconclusive_reasons = []
+    if correctness_nonregressing is None:
+        inconclusive_reasons.append("no baseline checked successes")
+    if require_identity and run_identity != "matched":
+        inconclusive_reasons.append("run_identity is legacy_unknown")
+    if unknown_gated:
+        inconclusive_reasons.append("incomplete metrics for gated fields: " + ", ".join(unknown_gated))
+
+    if regressions or budget_violations:
+        verdict = "regression"
+    elif inconclusive_reasons:
+        verdict = "inconclusive"
+    else:
+        verdict = "pass"
+
+    divergences = [d for d in (_first_case_divergence(key, before[key], after[key]) for key in before) if d is not None]
+
     return {
         "kind": "benchmark-report-comparison",
         "suite": baseline["suite"],
@@ -224,12 +544,20 @@ def compare(baseline, candidate, baseline_configuration=None, candidate_configur
         "candidate_run_contract": contracts[1],
         "baseline_build": baseline.get("execution_build"),
         "candidate_build": candidate.get("execution_build"),
-        "baseline": totals(before),
-        "candidate": totals(after),
+        "baseline": before_totals,
+        "candidate": after_totals,
         "regressed_cases": regressions,
+        "gained_cases": gains,
         "matched_successful_cases": matched,
         "matched_success_latency_ratio": after_ms / before_ms if before_ms else None,
-        "correctness_nonregressing": not regressions if any(checked_success(case) for case in before.values()) else None,
+        "correctness_nonregressing": correctness_nonregressing,
+        "efficiency": efficiency,
+        "attribution": attribution,
+        "first_divergences": divergences,
+        "budget_warnings": budget_warnings,
+        "budget_violations": budget_violations,
+        "inconclusive_reasons": inconclusive_reasons,
+        "verdict": verdict,
         "limitations": "Uses recorded checks, not new proof. Legacy reports without outcome-check metadata remain readable but cannot establish checked coding success. Use identical fixture versions, models and declared verifiers; compare real-model runs separately from scripted runs. Unknown token usage is null, not free. Metric-only and manually reviewed checks do not establish model quality.",
     }
 
@@ -241,19 +569,32 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--baseline-configuration", help="Configuration name in the baseline machine report")
     parser.add_argument("--candidate-configuration", help="Configuration name in the candidate machine report")
+    parser.add_argument("--budget", default="default",
+                        help="Budget spec: 'default', 'none', or path to a JSON budget file")
+    parser.add_argument("--require-identity", action="store_true",
+                        help="Mark verdict inconclusive when version-1 run contracts are missing")
+    parser.add_argument("--require-complete-usage", action="store_true",
+                        help="Mark verdict inconclusive when gated token/cost/request metrics are unknown")
     args = parser.parse_args()
     try:
-        report = compare(json.loads(args.baseline.read_text()), json.loads(args.candidate.read_text()),
-                         args.baseline_configuration, args.candidate_configuration)
+        report = compare(
+            json.loads(args.baseline.read_text()),
+            json.loads(args.candidate.read_text()),
+            args.baseline_configuration,
+            args.candidate_configuration,
+            budgets=args.budget,
+            require_identity=args.require_identity,
+            require_complete_usage=args.require_complete_usage,
+        )
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.error(str(error))
     text = json.dumps(report, indent=2) + "\n"
     if args.output:
         args.output.write_text(text)
     print(text, end="")
-    if report["correctness_nonregressing"] is None:
+    if report["verdict"] == "inconclusive":
         return 3
-    return 0 if report["correctness_nonregressing"] else 1
+    return 0 if report["verdict"] == "pass" else 1
 
 
 if __name__ == "__main__":

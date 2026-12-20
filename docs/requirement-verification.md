@@ -6,6 +6,11 @@ For requests that ask for every qualifying result, Dial's built-in guidance asks
 
 In unattended runs, Dial can defer completion once when the only passing check compares a file's contents against a short value the run itself printed earlier. The follow-up asks for independent evidence, such as comparing the saved output with a separately enumerated result set. This heuristic does not certify completeness.
 
+Automatic verification counts checks that did not start separately from executions that
+failed. Refused launches are not evidence of a code failure. A skipped check still leaves a
+verification obligation. Completion receipts distinguish the observed result from its
+current relevance after later changes.
+
 ## Match the evidence to the claim
 
 - **File contents:** Read the current saved file to verify what it says. For generated data, assert
@@ -17,6 +22,12 @@ In unattended runs, Dial can defer completion once when the only passing check c
   verdicts must be explicit; exceptions aren't rejections. This is one optional local `dial.check`,
   not independent proof of the chosen rule. Implicit Eval assertions require an observed whole-file
   Dial read matching current bytes; native reads alone don't establish that binding.
+- **Shell checks:** A foreground command naming a changed file can count without `check:true`
+  when it fails on mismatch. Examples include `grep --quiet '^ok$' result.txt`,
+  `jq -e '.count == 4' result.json`, and direct Python or Node snippets that assert or choose
+  between zero and nonzero exit codes. Dial inspects literal inline code, not the contents of
+  external scripts. Printed assertions and `console.assert` aren't checks. Don't hide a failure
+  with `|| true` or a trailing display command.
 - **Live behavior:** Observe the real service response and check the status and fields that matter.
   An HTTP success alone does not prove the body or side effects are correct. To record a passing
   check, use a configured check or a foreground shell check that exits nonzero on a mismatch.
@@ -306,6 +317,15 @@ regenerated outputs, and asks for a brief final outcome/checks/gaps report. It d
 or certify the full patch. Findings remain unverified suggestions; local executable checks are
 authoritative, and unresolved findings stay disclosed. Self-review creates no passing evidence.
 This is bounded judgment, not measured proof of better real-model outcomes.
+
+## Explicit output endings
+
+For requests such as “Save the value to summary.csv, followed by a single newline.”
+the existing request review checks the first recognized output's saved text, not
+the input or the model's answer. One LF or CRLF counts; a literal `\n` does not.
+This is bounded advice, not a passing check or an authorization to write. Ambiguous
+wording, unavailable files and non-text or over-64-KiB outputs can go unchecked.
+Use an exact acceptance check for byte-specific formats or multiple outputs.
 
 ## Quality review before finishing
 

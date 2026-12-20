@@ -1,0 +1,10 @@
+transfer,revision,source,destination,units,status
+t1,2,P,Q,8,posted
+t2,1,R,P,3,posted
+t3,1,P,S,6,posted
+t1,1,P,Q,11,posted
+t4,1,Q,R,5,posted
+t2,3,R,P,4,cancelled
+t5,1,R,Q,2,pending
+t2,2,R,P,4,posted
+t6,1,P,R,3,posted

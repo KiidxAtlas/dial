@@ -41,6 +41,7 @@ MEASUREMENT_FIELDS = (*TOKEN_FIELDS, "requests", "tool_calls", "tool_errors", "d
 EFFICIENCY_FIELDS = ("duration_ms", "inference_latency", "storage_io", "projection_bytes")
 # Count maps keyed by dynamic labels: a label absent from one turn means a zero count.
 DYNAMIC_MAPS = frozenset({"requests_by_phase", "prefix_invalidations", "recovery_attempts", "backend_operations",
+                          "system_bytes_by_band",
                           "interventions", "read_reuse"})
 # First-result timestamps are observations relative to each turn's start, not additive counters.
 PER_TURN_FIELDS = frozenset({"first_tool_result_ms", "first_workspace_change_result_ms"})

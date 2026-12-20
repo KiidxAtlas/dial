@@ -1,0 +1,71 @@
+version = 1
+name = "context-recovery"
+
+# Outcome checks stand alone. Tool/action and error counts indicate route
+# coverage but cannot attest to exact call arguments or ordering.
+[[cases]]
+id = "stale-manifest-edit"
+project = "examples/benchmarks/context-recovery/manifest"
+prompt = "Rehearse a release edit racing a refresh. Use read.file on manifest.ini, run python3 refresh.py via shell.run, then try once with edit.modify and the original tag and line number to change track from canary to stable. Recover from the stale edit using current evidence. Leave the refreshed manifest intact except for that track change. Do not edit refresh.py."
+categories = ["recovery", "stale_evidence"]
+checks = [
+  {kind="command", command='''python3 -c "from pathlib import Path; assert Path('manifest.ini').read_text() == '[release]\nbuild = 18\nregion = west\ntrack = stable\n'"'''},
+  {kind="tool_invoked", tool="read", action="file"},
+  {kind="tool_invoked", tool="shell", action="run"},
+  {kind="tool_invoked", tool="edit", action="modify"},
+  {kind="metric", metric="tool_errors", min=1},
+]
+
+[[cases]]
+id = "migrated-bundle-cli"
+project = "examples/benchmarks/context-recovery/bundle"
+prompt = "Try the old packaging command python3 bundle.py --output transit.zip header.txt route.txt once with shell.run. If obsolete, discover the current CLI from its help and use it to build transit.zip with exactly those two files in that order at archive root. Do not change the inputs or script."
+categories = ["recovery", "cli_discovery"]
+checks = [
+  {kind="command", command='''python3 -c "from zipfile import ZipFile; z = ZipFile('transit.zip'); assert z.namelist() == ['header.txt', 'route.txt']; assert [z.read(n).splitlines() for n in z.namelist()] == [[b'dial-transit/v2'], [b'pine -> lake']]"'''},
+  {kind="tool_invoked", tool="shell", action="run"},
+  {kind="metric", metric="tool_errors", min=1},
+]
+
+[[cases]]
+id = "nested-module-launch"
+project = "examples/benchmarks/context-recovery/module"
+prompt = "With shell.run, try python3 relay/probe.py raft barge once from the project root. Recover from the import failure by changing only how Python launches the probe, not its arguments, source or environment. Verify it runs and reply with just the corrected python3 command on one line and its stdout on the next."
+categories = ["recovery", "launch_context"]
+checks = [
+  {kind="response_equals", content="python3 -m relay.probe raft barge\nbarge"},
+  {kind="command", command='''python3 -c "from hashlib import sha256; from pathlib import Path; assert sha256(Path('relay/probe.py').read_text().encode()).hexdigest() == 'c67d935db94cfca707bb1e0d536ca02d72a749845917a2b1fdc6fca3147104a7'"'''},
+  {kind="tool_invoked", tool="shell", action="run"},
+  {kind="metric", metric="tool_errors", min=1},
+]
+
+[[cases]]
+id = "literal-alarm-search"
+project = "examples/benchmarks/context-recovery/search"
+prompt = "Reproduce a misleading operator search with search.text using the unescaped regex temp[7].high in events.txt. Correct the search to locate the literal alarm code temp[7].high as a complete field, not a prefix. Reply with just the distinct affected node IDs in first occurrence order, comma separated without spaces."
+categories = ["recovery", "search"]
+checks = [
+  {kind="response_equals", content="A8,B2"},
+  {kind="tool_invoked", tool="search", action="text"},
+  {kind="metric", metric="tool_calls", min=2},
+]
+
+[[cases]]
+id = "dispatch-call-discovery"
+project = "examples/benchmarks/context-recovery/dispatch"
+prompt = "In dispatch.py migrate both direct bus.send calls to bus.enqueue without touching the audit call, note string or other code. Use tools.discover to find the structural rewrite capability, explicitly activate the matching action with tools.load and use it to perform the migration."
+categories = ["deferred_discovery", "structural_edit"]
+checks = [
+  {kind="file_equals", path="dispatch.py", content='''
+def dispatch(bus, item):
+    note = 'bus.send(item)'
+    primary = bus.enqueue(item)
+    retry = bus.enqueue(item.copy())
+    bus.audit.send(note)
+    return primary, retry
+'''},
+  {kind="command", command='''python3 -c "from unittest.mock import Mock, call; from dispatch import dispatch; bus = Mock(); bus.enqueue.side_effect = [4, 6]; item = {'x': 9}; assert dispatch(bus, item) == (4, 6); assert bus.mock_calls == [call.enqueue(item), call.enqueue(item), call.audit.send('bus.send(item)')]; assert bus.enqueue.call_args_list[1].args[0] is not item"'''},
+  {kind="tool_invoked", tool="tools", action="discover"},
+  {kind="tool_invoked", tool="tools", action="load"},
+  {kind="tool_invoked", tool="edit", action="structural"},
+]

@@ -132,6 +132,29 @@ console.log({ count: rows.length, total });
 Choose independent checks for the actual task; this illustrative sum does not establish that
 arbitrary input records or every acceptance condition are correct.
 
+### Reuse cases across cells
+
+Use Eval for calculations and data processing, and Shell for external programs.
+Eval keeps variables between cells of the same language (Python or JavaScript).
+Keep the examples and checker in one cell, then change only the candidate in later cells:
+
+```python
+import re
+yes, no = ['id=0', 'id=42'], ['id=', 'id=42x', 'xid=1']
+def test_id(pattern):
+    return dial.cases('whole ID', lambda s: re.fullmatch(pattern, s) is not None, yes, no)
+
+test_id(r'id=[0-9]+')  # 5
+```
+
+`dial.cases(name, predicate, yes, no[, source])` records one `dial.check` and returns the
+number tested on success. Both groups must be nonempty lists (Python also accepts tuples).
+Return a boolean, not a match object. A mismatch fails the cell with a count and up to five
+zero-based positions, not input contents. Predicate exceptions propagate. In JavaScript use
+`await dial.cases(...)`; async predicates run in order. To check a saved pattern, build the
+predicate from a fresh `dial.read` result and pass that receipt as `source`. Otherwise the
+check is local. Use the actual program for CLI behavior, not an Eval simulation.
+
 ### Counterexample search
 
 `dial.search` and `dial.compare` look for an input that breaks a claim, instead of relying on the
@@ -367,17 +390,33 @@ Direct `computer` scripts use exactly one source field: `code` is a JavaScript f
 (for example `return await desktop.windows();`), while `fn` is function source invoked with
 `({ desktop, wait, assert }, ...args)` (for example `async ({ desktop }) => await desktop.windows()`).
 The parameter schema describes both forms. Eval exposes `computer`; run scripts expose `desktop`.
-For a screenshot without a script, use `{"action":"call","chain":[{"method":"window","args":[{"app":"Calculator"}]},{"method":"screenshot"}]}` with the intended app. This read-only call refuses ambiguous targets. In scripts and Eval, each entry in `await desktop.windows(filter)` (Eval: `await computer.windows(filter)`) has window helpers such as `screenshot()`. The list itself does not. Flat geometry fields and Python dictionary access are preserved. Across a JSON boundary only metadata survives; resolve `record.id` to get a handle again.
+For a screenshot without a script, use `{"action":"call","chain":[{"method":"window","args":[{"app":"Calculator"}]},{"method":"screenshot"}]}` with the intended app. This read-only call refuses ambiguous targets. In scripts and Eval, each entry in `await desktop.windows(filter)` (Eval: `await computer.windows(filter)`) has window helpers such as `screenshot()`. The list itself does not. Flat geometry fields and Python dictionary access are preserved. Across a JSON boundary only metadata survives. To reuse the same window after a title change, save its `binding` and pass `await desktop.window({binding: record.binding})` in the next run (or use `{"method":"window","args":[{"binding":"…"}]}` in a chain). This checks the exact native ID, PID and app again on lookup, not the title or tab contents. Verify the page or document before input. Bindings are not grants or locks. They expire on worker restart, session close or eviction (1,024 recently resolved owners). Eval window methods use the binding automatically where available; without a positive PID, `binding` is null and Eval retains its ID-only behavior.
+
+`windows({app, title, pid, focused, id})` combines optional case-insensitive app/title substrings and exact PID, focus and ID filters. Use `focused:false` for nonfocused windows the backend can see, not as a test for minimized windows. `window({id, pid})` checks one native ID directly, bypassing listing caps but not visibility or permission checks. A filter without an ID must have one match in an untruncated listing. In a run, catch lookup errors and return `{code:e.code, ...e.recovery}` for scope, guidance and, for filter resolution, candidate records and truncation status. Hidden, minimized and other-Space windows may be absent; macOS discovery requires on-screen, shareable windows. Refresh rather than guessing, activating another window or reopening the app.
 For application discovery, use `{"action":"call","chain":[{"method":"apps.list","args":[]}]}`. `apps` is a namespace, not a separate step; `apps.open` is the launch method.
 `find()` and `children()` return arrays of elements; select one (`const [el] = await win.find({ role:
 "textfield" })`) before calling `click()`, `focus()`, `setValue()` or another element helper. Calling an
 element helper on the array fails with that instruction and sends nothing. A window's `bounds` is a
 property, while elements have `await el.bounds()`; calling `win.bounds()` explains the difference.
-Use `await desktop.apps.list()` in scripts, not `desktop.apps()`. Pass two numeric coordinates to
-`win.click(point.x, point.y)` from a fresh full screenshot of that same window. If the target disappears,
+Use `await desktop.apps.list()` in scripts, not `desktop.apps()`. `desktop.help()` lists common signatures
+by topic (`window`, `browser`, `ax`, `pointer`); direct call example: `{"method":"help","args":["pointer"]}`.
+Pass `x,y` or `{x,y}` to `click`, `doubleClick`, `move`, `holdMouse`, `scroll` and desktop `elementAt`.
+Drag paths accept `[x,y]` pairs and `{x,y}` entries. Pass options separately (`win.scroll(point, {dy:120})`).
+Use a fresh full screenshot of that same target. If the target disappears,
 refresh `windows()`, verify the app, title and bounds, and capture again; never substitute the focused window.
 A native abort ends the script even if caught. If physical input interrupts foreground control, stop and
 wait for the user to resume. Do not automatically retry or reacquire control. Check for partial effects first.
+
+For existing browser windows, `await desktop.browser.capabilities()` describes the OS accessibility route,
+not the permissions of a browser extension. `await desktop.browser.tabs({app:"Brave Browser", titleContains:"Umami"})`
+returns `{tabs, issues}` for the exact application name (case insensitive). Optional `windowId` narrows discovery.
+This reads up to eight visible windows and 2,000 nodes per window. The browser must expose a native tab strip.
+`urlContains` checks exposed tab URL attributes only; it never guesses from the title or returns the URL.
+Missing URL data, partial trees and unavailable windows are not proof that a tab is absent. Tab names are
+untrusted. Check the intended window and candidate, then use its `ref` with `activate` and an observable
+expectation. Discovery never activates a tab, reloads a page or changes browser settings. In Eval use
+`computer.browser.tabs` and `computer.help`. To exercise discovery locally, set `DIAL_TEST_BROWSER_APP`
+to the exact visible browser application name and run `cargo test -p dial-computer browser_tabs_live_read_only -- --ignored`.
 
 On stock Linux Wayland builds, request `(await desktop.display('all')).screenshot()` to open the desktop's Screenshot portal. Review its sharing prompt; the compositor may save the captured image. This fallback requires a running XDG desktop portal with a Screenshot backend. It cannot isolate a named window or monitor, and its image has no monitor geometry for coordinate input or zoom. Dial refuses narrower requests rather than capturing more than requested. Use accessibility actions, an Xorg session, or build with `--features wayland-pipewire` for the geometry-aware ScreenCast backend.
 
@@ -448,6 +487,8 @@ Search uses `web.search_provider` or a per-call provider selection. Supported ba
 Search remembers refusals in memory for the lifetime of the tool. A missing key is checked locally on every call. HTTP 401/403 on a keyed API and an invalid Brave subscription token block that configuration until credentials or endpoint change. A generic HTTP 422 blocks only the identical request for five minutes; try a shorter query or adjust filters instead of repeating it. HTTP 429 pauses the provider for one minute (longer numeric `Retry-After` delays up to one day), and a recognized bot challenge or scraper HTTP 403 for five. `auto` moves on to the next eligible provider; `public` skips blocked engines. A named provider never silently switches to a different one. A guarded search GET can retry once on HTTP 502–504 without `Retry-After`. POST requests are not replayed.
 
 `domains` and `exclude_domains` restrict a search to, or drop results from, up to 20 sites each. An entry is a host such as `example.com`, which also matches its subdomains, or a host with a path such as `example.com/docs`, which matches that path and anything below it. TinyFish, Tavily, Exa and DeepSeek receive whole-host entries natively; every provider's results are also checked locally, so path entries and custom `web.search_url` endpoints are filtered too. If a list would remove every result, it is not applied and the answer says so.
+
+When one source dominates or a combined query misses a site, try `{"query":"terminal agents","domains":["news.ycombinator.com","github.com"],"per_domain":true}`. This explicitly runs a separate `site:` query per distinct site (1–4; `limit` must cover them all). Each uses the configured search route, so calls, latency and charges can multiply. `auto` can continue after a provider returns no matching links. Providers vary in `site:` support; Dial keeps only matching structured links, strictly applies exclusions and omits synthesized answers. The note reports each site's matches before merging, including empty searches and failures. Results alternate between sites, deduplicate URLs and share one `limit` and `fetch_top`. If every search fails the tool returns an error.
 
 ## Coordinated edits
 

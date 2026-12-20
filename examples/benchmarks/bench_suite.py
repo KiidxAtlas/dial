@@ -98,8 +98,14 @@ def git(*args):
 
 def checkout_identity():
     status = git("status", "--porcelain", "--untracked-files=no")
+    dirty = None if status is None else bool(status)
+    worktree_sha256 = None
+    if dirty:
+        diff = git("diff", "HEAD")
+        if diff is not None:
+            worktree_sha256 = hashlib.sha256(diff.encode("utf-8")).hexdigest()
     return {"root": str(ROOT), "branch": git("branch", "--show-current"), "commit": git("rev-parse", "HEAD"),
-            "dirty": None if status is None else bool(status)}
+            "dirty": dirty, "worktree_sha256": worktree_sha256}
 
 
 def elf_is_linux_aarch64(path):
@@ -260,12 +266,18 @@ def summarize_harbor_job(job_dir):
         reward = ((record.get("verifier_result") or {}).get("rewards") or {}).get("reward")
         pair = (agent.get("n_input_tokens"), agent.get("n_output_tokens"))
         usage_complete = meta.get("usage_complete") is True and all(isinstance(v, int) for v in pair) and any(pair)
+        cost_usd = agent.get("cost_usd")
+        if not (isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd >= 0):
+            cost_usd = None
         rows.append({
             "trial": path.parent.name,
             "task": str(record.get("task_name") or path.parent.name.split("__")[0]).split("/")[-1],
             "reward": reward, "exception": (record.get("exception_info") or {}).get("exception_type"),
             "elapsed_sec": meta.get("elapsed_sec"), "requests": meta.get("requests"),
+            "input_tokens": pair[0] if usage_complete else None,
+            "output_tokens": pair[1] if usage_complete else None,
             "tokens": sum(pair) if usage_complete else None,
+            "cost_usd": cost_usd,
             "tool_calls": meta.get("tool_calls"), "tool_errors": meta.get("tool_errors"),
             "completed": meta.get("exit_code") == 0 if "exit_code" in meta else None,
         })
@@ -276,6 +288,8 @@ def summarize_harbor_job(job_dir):
     def total(field):
         return _known_sum([row.get(field) for row in rows]) if rows else None
 
+    total_tokens = total("tokens")
+    total_cost = total("cost_usd")
     metrics = {
         "cases": len(rows), "outcome_checked_cases": len(scored), "checked_successes": len(passed),
         "correctness": _ratio(len(passed), len(scored)),
@@ -284,7 +298,12 @@ def summarize_harbor_job(job_dir):
         "completion": _ratio(sum(completion), len(completion)) if rows and None not in completion else None,
         "elapsed_ms_total": None if total("elapsed_sec") is None else round(total("elapsed_sec") * 1000),
         "elapsed_ms_median": None,
-        "tokens": total("tokens"), "tokens_known_cases": sum(row.get("tokens") is not None for row in rows),
+        "tokens": total_tokens, "tokens_known_cases": sum(row.get("tokens") is not None for row in rows),
+        "prompt_tokens": total("input_tokens"),
+        "output_tokens": total("output_tokens"),
+        "observed_cost_usd": total_cost,
+        "cost_per_success_usd": _ratio(total_cost, len(passed)) if passed else None,
+        "tokens_per_success": _ratio(total_tokens, len(passed)) if passed else None,
         "requests": total("requests"), "tool_calls": total("tool_calls"), "tool_errors": total("tool_errors"),
         "invalid_run": None if rows else "no Harbor trial results",
         "exceptions": sum(bool(row.get("exception")) for row in rows),
@@ -320,7 +339,8 @@ def _baseline_report(baseline, name):
     return json.loads((baseline["root"] / entry["report"]).read_text())
 
 
-def compare_suite(baseline, name, report_payload, configurations):
+def compare_suite(baseline, name, report_payload, configurations, *, budgets="default",
+                  require_identity=False, require_complete_usage=False):
     if baseline is None:
         return None
     try:
@@ -342,21 +362,50 @@ def compare_suite(baseline, name, report_payload, configurations):
                                     "reason": "configuration absent from baseline"})
                     continue
                 pair = (config["name"], config["name"])
-            result = compare.compare(before, report_payload, *pair)
+            result = compare.compare(
+                before, report_payload, *pair,
+                budgets=budgets,
+                require_identity=require_identity,
+                require_complete_usage=require_complete_usage,
+            )
             results.append({"configuration": config["name"], "status": "compared",
+                            "verdict": result["verdict"],
                             "correctness_nonregressing": result["correctness_nonregressing"],
                             "regressed_cases": result["regressed_cases"],
+                            "gained_cases": result["gained_cases"],
                             "matched_success_latency_ratio": result["matched_success_latency_ratio"],
                             "run_identity": result["run_identity"],
-                            "baseline": {k: result["baseline"][k] for k in ("checked_successes", "total_cases", "tokens", "tool_calls", "tool_errors")},
-                            "candidate": {k: result["candidate"][k] for k in ("checked_successes", "total_cases", "tokens", "tool_calls", "tool_errors")},
+                            "efficiency": result["efficiency"],
+                            "budget_warnings": result["budget_warnings"],
+                            "budget_violations": result["budget_violations"],
+                            "inconclusive_reasons": result["inconclusive_reasons"],
+                            "attribution": result["attribution"],
+                            "first_divergences": result["first_divergences"],
+                            "baseline": {k: result["baseline"][k] for k in ("checked_successes", "total_cases", "tokens", "output_tokens", "requests", "tool_calls", "tool_errors", "elapsed_ms")},
+                            "candidate": {k: result["candidate"][k] for k in ("checked_successes", "total_cases", "tokens", "output_tokens", "requests", "tool_calls", "tool_errors", "elapsed_ms")},
                             "baseline_build": result["baseline_build"]})
         return {"status": "compared", "configurations": results}
     except (ValueError, KeyError, TypeError) as error:
         return {"status": "not_comparable", "reason": str(error)}
 
 
-def compare_harbor(baseline, configurations):
+def _harbor_task_pass_rates(config):
+    by_task = {}
+    for row in config.get("trials", []):
+        task = row.get("task")
+        if task is None:
+            continue
+        by_task.setdefault(task, []).append(row)
+    rates = {}
+    for task, trials in by_task.items():
+        scored = [row for row in trials if row.get("reward") in (0, 1, 0.0, 1.0)]
+        passed = sum(1 for row in scored if row["reward"] == 1)
+        rates[task] = {"trials": len(trials), "scored": len(scored), "passed": passed,
+                       "rate": (passed / len(scored)) if scored else None}
+    return rates
+
+
+def compare_harbor(baseline, configurations, *, budgets="default", require_complete_usage=False):
     if baseline is None:
         return None
     if baseline["kind"] != "suite":
@@ -366,17 +415,72 @@ def compare_harbor(baseline, configurations):
     if not old:
         return {"status": "unavailable", "reason": "baseline has no Harbor result"}
     before, after = old[0], configurations[0]
-    tasks = lambda config: sorted(row.get("task") for row in config.get("trials", []))  # noqa: E731
-    if tasks(before) != tasks(after):
+    before_tasks = _harbor_task_pass_rates(before)
+    after_tasks = _harbor_task_pass_rates(after)
+    if set(before_tasks) != set(after_tasks) or not before_tasks:
         return {"status": "not_comparable", "reason": "Harbor task sets differ"}
-    fields = ("checked_successes", "outcome_checked_cases", "elapsed_ms_total", "tokens", "tool_calls", "tool_errors")
-    return {"status": "compared", "baseline": {k: before["metrics"].get(k) for k in fields},
-            "candidate": {k: after["metrics"].get(k) for k in fields},
-            "correctness_nonregressing": after["metrics"]["checked_successes"] >= before["metrics"]["checked_successes"]
-            if before["metrics"]["checked_successes"] else None}
+
+    regressed_cases = []
+    gained_cases = []
+    per_task = {}
+    for task in sorted(before_tasks):
+        b_info, a_info = before_tasks[task], after_tasks[task]
+        b_rate, a_rate = b_info["rate"], a_info["rate"]
+        per_task[task] = {"baseline": b_info, "candidate": a_info}
+        if b_rate is not None and a_rate is not None:
+            if b_rate > 0 and a_rate < b_rate:
+                regressed_cases.append(task)
+            elif a_rate > b_rate:
+                gained_cases.append(task)
+        elif b_rate is not None and b_rate > 0 and a_rate is None:
+            regressed_cases.append(task)
+
+    fields = ("checked_successes", "outcome_checked_cases", "elapsed_ms_total", "tokens",
+              "prompt_tokens", "output_tokens", "requests", "tool_calls", "tool_errors",
+              "observed_cost_usd", "cost_per_success_usd")
+    b_metrics = {k: before["metrics"].get(k) for k in fields}
+    a_metrics = {k: after["metrics"].get(k) for k in fields}
+    budget_base = dict(b_metrics, elapsed_ms=b_metrics.get("elapsed_ms_total"))
+    budget_cand = dict(a_metrics, elapsed_ms=a_metrics.get("elapsed_ms_total"))
+    active_budgets = compare.load_budgets(budgets)
+    efficiency, budget_warnings, budget_violations, unknown_gated = compare.evaluate_budgets(
+        budget_base, budget_cand, active_budgets, require_complete=require_complete_usage,
+    )
+
+    has_baseline_success = bool(before["metrics"].get("checked_successes"))
+    correctness_nonregressing = (not regressed_cases) if has_baseline_success else None
+    inconclusive_reasons = []
+    if correctness_nonregressing is None:
+        inconclusive_reasons.append("no baseline checked successes")
+    if unknown_gated:
+        inconclusive_reasons.append("incomplete metrics for gated fields: " + ", ".join(unknown_gated))
+
+    if regressed_cases or budget_violations:
+        verdict = "regression"
+    elif inconclusive_reasons:
+        verdict = "inconclusive"
+    else:
+        verdict = "pass"
+
+    return {"status": "compared", "verdict": verdict,
+            "baseline": b_metrics, "candidate": a_metrics,
+            "regressed_cases": regressed_cases, "gained_cases": gained_cases,
+            "per_task": per_task,
+            "efficiency": efficiency,
+            "budget_warnings": budget_warnings,
+            "budget_violations": budget_violations,
+            "inconclusive_reasons": inconclusive_reasons,
+            "correctness_nonregressing": correctness_nonregressing}
 
 
 # ---------------------------------------------------------------- merge + render
+
+
+def _comparison_entries(suite):
+    comp = suite.get("baseline_comparison")
+    if not comp:
+        return []
+    return comp.get("configurations") or [comp]
 
 
 def merge_summary(context, suites):
@@ -384,10 +488,24 @@ def merge_summary(context, suites):
     models = sorted({config.get("model") for suite in suites for config in suite.get("configurations") or []
                      if config.get("model")} | set(context.get("profile_models") or []))
     failed = [suite["name"] for suite in suites if suite["status"] in ("failed", "skipped")]
+    require_baseline = bool(context.get("require_baseline"))
+    missing_baseline = require_baseline and not context.get("baseline")
     regressions = [suite["name"] for suite in suites
-                   if any(entry.get("correctness_nonregressing") is False
-                          for entry in ((suite.get("baseline_comparison") or {}).get("configurations")
-                                        or [suite.get("baseline_comparison") or {}]))]
+                   if any(entry.get("correctness_nonregressing") is False or entry.get("verdict") == "regression"
+                          for entry in _comparison_entries(suite))]
+    efficiency_regressions = [suite["name"] for suite in suites
+                              if any(entry.get("budget_violations") for entry in _comparison_entries(suite))]
+    inconclusive = []
+    if require_baseline:
+        for suite in suites:
+            if suite["status"] not in ("completed", "reused"):
+                continue
+            comp = suite.get("baseline_comparison")
+            if not comp or comp.get("status") != "compared":
+                inconclusive.append(suite["name"])
+            elif any(entry.get("verdict") == "inconclusive" or entry.get("status") != "compared"
+                     for entry in _comparison_entries(suite)):
+                inconclusive.append(suite["name"])
     return {
         "schema_version": SCHEMA_VERSION, "kind": "dial-bench-suite",
         "created_at": context.get("created_at"), "dry_run": bool(context.get("dry_run")),
@@ -398,11 +516,16 @@ def merge_summary(context, suites):
                   "provider": (context.get("target") or {}).get("provider")},
         "target": context.get("target"),
         "repetitions": context.get("reps"), "baseline": context.get("baseline"),
+        "require_baseline": require_baseline,
+        "budget": context.get("budget"),
         "notes": context.get("notes") or [],
         "suites": suites,
         "outcome": {"failed_or_skipped": failed, "baseline_regressions": regressions,
-                    "ok": not failed and not regressions},
-        "interpretation": "Correctness first; tokens/time only for matched successes. Null means unknown, not zero. "
+                    "efficiency_regressions": efficiency_regressions,
+                    "inconclusive_suites": inconclusive,
+                    "missing_baseline": missing_baseline,
+                    "ok": not failed and not regressions and not missing_baseline and not inconclusive},
+        "interpretation": "Correctness first; efficiency budgets enforced on comparable baselines. Null means unknown, not zero. "
                           "A dry run or scripted provider is not a model measurement.",
     }
 
@@ -427,10 +550,33 @@ def _vs_baseline(comparison):
     entries = comparison.get("configurations") or [comparison]
     parts = []
     for entry in entries:
-        verdict = entry.get("correctness_nonregressing")
-        label = {True: "no regression", False: "REGRESSION", None: "inconclusive"}.get(verdict, entry.get("status"))
-        if entry.get("regressed_cases"):
-            label += " (" + ", ".join(entry["regressed_cases"]) + ")"
+        verdict = entry.get("verdict")
+        if verdict == "regression":
+            if entry.get("regressed_cases"):
+                label = "REGRESSION (" + ", ".join(entry["regressed_cases"]) + ")"
+            else:
+                label = "EFFICIENCY REGRESSION"
+        elif verdict == "inconclusive":
+            label = "inconclusive"
+        elif verdict == "pass":
+            label = "no regression"
+        else:
+            legacy = entry.get("correctness_nonregressing")
+            label = {True: "no regression", False: "REGRESSION", None: "inconclusive"}.get(legacy, entry.get("status"))
+            if entry.get("regressed_cases"):
+                label += " (" + ", ".join(entry["regressed_cases"]) + ")"
+        violations = entry.get("budget_violations") or []
+        if violations:
+            v_str = ", ".join(
+                f"{v['metric']} +{v['delta_pct']}%" if v.get("delta_pct") is not None else v["metric"]
+                for v in violations
+            )
+            label += f" [budget exceeded: {v_str}]"
+        warnings = entry.get("budget_warnings") or []
+        if warnings and not violations:
+            w_str = ", ".join(f"{w['metric']} +{w['delta_pct']}%" for w in warnings if w.get("delta_pct") is not None)
+            if w_str:
+                label += f" [warn: {w_str}]"
         ratio = entry.get("matched_success_latency_ratio")
         if ratio is not None:
             label += f", latency ×{ratio:.2f}"
@@ -492,7 +638,10 @@ def render_markdown(summary):
     verdict = {True: "ok", False: "NOT OK", None: "not measured (dry run)"}[outcome["ok"]]
     lines += ["", f"Outcome: {verdict}"
               + (f"; failed/skipped: {', '.join(outcome['failed_or_skipped'])}" if outcome["failed_or_skipped"] else "")
-              + (f"; baseline regressions: {', '.join(outcome['baseline_regressions'])}" if outcome["baseline_regressions"] else ""),
+              + (f"; baseline regressions: {', '.join(outcome['baseline_regressions'])}" if outcome["baseline_regressions"] else "")
+              + (f"; efficiency regressions: {', '.join(outcome.get('efficiency_regressions') or [])}" if outcome.get("efficiency_regressions") else "")
+              + (f"; inconclusive: {', '.join(outcome.get('inconclusive_suites') or [])}" if outcome.get("inconclusive_suites") else "")
+              + ("; missing required baseline" if outcome.get("missing_baseline") else ""),
               "", summary["interpretation"], ""]
     return "\n".join(lines)
 
@@ -672,12 +821,13 @@ def run_harbor(args, out_dir, checkout, dry_run):
     for name in ("dial_harbor.py", "sandbox-compose.yaml"):
         if (site / name).is_file():
             shutil.copy2(site / name, staging / name)
+    shutil.copy2(HERE / "harbor_capture.py", staging / "harbor_capture.py")
     (staging / "revision").write_text(identity["revision"] + "\n")
     tasks = sorted(path for path in (site / "dataset").iterdir() if path.is_dir())
     job_name = out_dir.name
     config = {"job_name": job_name, "jobs_dir": str(harbor_dir / "jobs"), "n_attempts": args.reps or 1,
               "n_concurrent_trials": 1, "quiet": True, "retry": {"max_retries": 0},
-              "agents": [{"import_path": "dial_harbor:DialAgent", "model_name": HARBOR_MODEL, "override_timeout_sec": 300}],
+              "agents": [{"import_path": "harbor_capture:DialAgent", "model_name": HARBOR_MODEL, "override_timeout_sec": 300}],
               "environment": {"type": "docker", **({"extra_docker_compose": [str(staging / "sandbox-compose.yaml")]}
                                                    if (staging / "sandbox-compose.yaml").is_file() else {})},
               "tasks": [{"path": str(task)} for task in tasks]}
@@ -724,6 +874,10 @@ def parse_args(argv=None):
     parser.add_argument("--reps", type=int, default=int(environ["REPS"]) if environ.get("REPS") else None)
     parser.add_argument("--baseline", default=environ.get("BASELINE") or None,
                         help="earlier suite directory/summary.json, or a single dial benchmark report")
+    parser.add_argument("--require-baseline", action="store_true", default=environ.get("REQUIRE_BASELINE") == "1",
+                        help="promotion gate: require a comparable baseline and fail on inconclusive or missing comparisons")
+    parser.add_argument("--budget", default=environ.get("BENCH_BUDGET") or "default",
+                        help="efficiency regression budget: 'default', 'none', or path to JSON budget file")
     parser.add_argument("--allow-remote", action="store_true", default=environ.get("ALLOW_REMOTE") == "1",
                         help="accept a profile with allow_remote = true")
     parser.add_argument("--lmstudio-url", default=bench_targets.lmstudio_root(environ))
@@ -817,6 +971,9 @@ def main(argv=None):
         except (OSError, ValueError) as error:
             print(f"bench-suite: BASELINE unreadable: {error}", file=sys.stderr)
             return 2
+    elif args.require_baseline and not args.dry_run:
+        print("bench-suite: --require-baseline set but no --baseline / BASELINE provided", file=sys.stderr)
+        return 2
 
     plan = plan_suites(args, written["profile"][0], written["headline"][0])
     results, payloads = [], {}
@@ -831,7 +988,12 @@ def main(argv=None):
             print(f"bench-suite: {'planning' if args.dry_run else 'running'} {entry['name']}", file=sys.stderr)
             result, payloads[entry["name"]] = run_benchmark_suite(entry, out_dir, args.dry_run)
         if payloads.get(entry["name"]) is not None:
-            result["baseline_comparison"] = compare_suite(baseline, entry["name"], payloads[entry["name"]], result["configurations"])
+            result["baseline_comparison"] = compare_suite(
+                baseline, entry["name"], payloads[entry["name"]], result["configurations"],
+                budgets=args.budget,
+                require_identity=args.require_baseline,
+                require_complete_usage=args.require_baseline,
+            )
         results.append(result)
 
     harbor_identity = None
@@ -839,7 +1001,11 @@ def main(argv=None):
         result, _ = run_harbor(args, out_dir, checkout, args.dry_run)
         harbor_identity = result.pop("harbor_binary", None)
         if result.get("configurations"):
-            result["baseline_comparison"] = compare_harbor(baseline, result["configurations"])
+            result["baseline_comparison"] = compare_harbor(
+                baseline, result["configurations"],
+                budgets=args.budget,
+                require_complete_usage=args.require_baseline,
+            )
         if result["status"] == "skipped":
             print(f"bench-suite: harbor SKIPPED: {result['reason']}", file=sys.stderr)
         results.append(result)
@@ -855,7 +1021,10 @@ def main(argv=None):
         "target": target,
         "allow_remote": written["profile"][1]["allow_remote"] or written["headline"][1]["allow_remote"],
         "reps": args.reps or written["profile"][1]["repetitions"],
-        "baseline": baseline and baseline["path"], "notes": notes,
+        "baseline": baseline and baseline["path"],
+        "require_baseline": args.require_baseline,
+        "budget": args.budget,
+        "notes": notes,
     }
     summary = merge_summary(context, results)
     if args.dry_run:

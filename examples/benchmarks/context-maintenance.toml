@@ -1,0 +1,358 @@
+version = 1
+name = "context-maintenance-v1"
+
+# Run each check outside the model-visible fixture. Refactors exercise the new
+# contract as well as representative outputs of the original implementation.
+[[cases]]
+id = "utc-report-day"
+project = "examples/benchmarks/context-maintenance/days"
+categories = ["context", "debugging"]
+prompt = "Reports near midnight land on the wrong day. Fix reports.report_day to return the UTC date (YYYY-MM-DD) for ISO timestamps with numeric offsets. Reject timestamps without an offset with ValueError. Verify both directions of midnight rollover."
+checks = [{kind="command", command='''python3 -EB -c '
+from reports import report_day
+for stamp, day in [
+    ("2024-03-01T00:15:00+05:30", "2024-02-29"),
+    ("2024-12-31T23:45:00-00:30", "2025-01-01"),
+    ("2024-06-05T12:59:59+00:00", "2024-06-05"),
+    ("2024-01-02T06:00:00+06:00", "2024-01-02"),
+]:
+    assert report_day(stamp) == day, stamp
+for bad in ("2024-01-01T12:00:00", "not-a-time"):
+    try:
+        report_day(bad)
+    except ValueError:
+        continue
+    raise AssertionError(bad)
+'
+'''}]
+
+[[cases]]
+id = "dependency-diamond"
+project = "examples/benchmarks/context-maintenance/graph"
+categories = ["context", "debugging"]
+prompt = "Build planning reports a cycle when two packages share a dependency. Fix build.plan: visit reachable dependencies depth first in listed order, append each package once after its dependencies and keep raising ValueError for reachable cycles. Verify both cases."
+checks = [{kind="command", command='''python3 -EB -c '
+from build import plan
+graph = {"app":["z","b","z"], "z":["base"], "b":["extra","base"], "base":[], "extra":[], "loop":["loop"]}
+assert plan(graph, "app") == ["base","z","extra","b","app"]
+assert plan(graph, "b") == ["extra","base","b"]
+for root in ("loop", "app"):
+    graph["base"] = ["b"]
+    try:
+        plan(graph, root)
+    except ValueError:
+        continue
+    raise AssertionError(root)
+'
+'''}]
+
+[[cases]]
+id = "falsey-overrides"
+project = "examples/benchmarks/context-maintenance/overrides"
+categories = ["context", "debugging"]
+prompt = "Disabling a feature in the top configuration layer sometimes leaves it enabled. Fix config.resolve to return the first explicitly supplied value, including None, by identity. Use the fallback only when absent everywhere; never consume lower layers after a hit. Verify the fix."
+checks = [{kind="command", command='''python3 -EB -c '
+from config import resolve
+def layers(value):
+    yield {"other":True}
+    yield {"flag":value}
+    raise AssertionError("read past override")
+for value in (False, None, 0, "", [], {}, object()):
+    assert resolve("flag", layers(value), True) is value
+missing = object()
+assert resolve("x", [{"y":1}, {}], missing) is missing
+assert resolve("x", []) is None
+'
+'''}]
+
+[[cases]]
+id = "chunked-lines"
+project = "examples/benchmarks/context-maintenance/lines"
+categories = ["context", "debugging"]
+prompt = "wire.records loses framing when UTF-8 arrives in arbitrary byte chunks. Repair the iterator: split only on LF, keep empty records and literal CR, emit complete records before reading another chunk, and emit a final unterminated record only if nonempty. Verify splits inside characters and malformed UTF-8 rejection."
+checks = [{kind="command", command='''python3 -EB -c '
+from wire import records
+data = "a\né🚲\r\n\nz".encode()
+for i in range(len(data)+1):
+    assert list(records(iter([data[:i], b"", data[i:]]))) == ["a","é🚲\r","","z"], i
+assert list(records([b"\n\n"])) == ["", ""]
+assert list(records([])) == []
+def stream():
+    yield b"abc\nx"
+    raise AssertionError("read ahead")
+assert next(records(stream())) == "abc"
+try:
+    list(records([b"\xc3"]))
+except UnicodeDecodeError:
+    pass
+else:
+    raise AssertionError("incomplete UTF-8")
+'
+'''}]
+
+[[cases]]
+id = "transient-retry"
+project = "examples/benchmarks/context-maintenance/retry"
+categories = ["context", "debugging"]
+prompt = "jobs.run can return success after all attempts fail. Fix it for positive attempt budgets. Retry only TimeoutError, calling pause with delays 1, 2, 4, ... between attempts only. Propagate the last failure unchanged and return even falsey successes immediately. Verify with local callbacks."
+checks = [{kind="command", command='''python3 -EB -c '
+from jobs import run
+first, last, fatal = TimeoutError(), TimeoutError(), ValueError()
+for script, budget, expected, schedule in [
+    ([0], 3, 0, []), ([first,False], 2, False, [1]),
+    ([fatal], 3, fatal, []), ([first,fatal], 4, fatal, [1]),
+    ([first], 1, first, []), ([first]*3+[last], 4, last, [1,2,4]),
+]:
+    calls = []
+    def job():
+        calls.append("try")
+        value = script.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    try:
+        result = run(job, budget, calls.append)
+    except Exception as error:
+        result = error
+    assert result is expected and not script
+    assert calls == ["try"] + [v for delay in schedule for v in (delay,"try")], calls
+'
+'''}]
+
+[[cases]]
+id = "subscriber-snapshot"
+project = "examples/benchmarks/context-maintenance/events"
+categories = ["context", "debugging"]
+prompt = "Callbacks that unsubscribe during bus.Bus.emit cause skipped notifications. Each emission should call the listeners registered at its start in registration order, including duplicates. Changes must be visible to subsequent and nested emissions, but not the current one. Verify mutation during dispatch."
+checks = [{kind="command", command='''python3 -EB -c '
+from bus import Bus
+b, log = Bus(), []
+def change(event):
+    log.append(("change", event))
+    b.remove(change)
+    b.remove(old)
+    b.add(new)
+    b.emit(2)
+def old(event): log.append(("old",event))
+def new(event): log.append(("new",event))
+for listener in (change,old,old): b.add(listener)
+b.emit(1)
+assert log == [("change",1),("old",2),("new",2),("old",1),("old",1)], log
+log.clear()
+b.emit(3)
+assert log == [("old",3),("new",3)]
+'
+'''}]
+
+[[cases]]
+id = "shared-slug-policy"
+project = "examples/benchmarks/context-maintenance/slug"
+categories = ["context", "refactoring"]
+prompt = "Consolidate duplicate title normalization in a new naming.slug(title) function. Have pages.link and feeds.key each call naming.slug dynamically so replacing that module attribute affects both consumers without reloading. Preserve existing identifiers and verify both callers."
+checks = [{kind="command", command='''python3 -EB -c '
+import naming, pages, feeds
+for title, slug in [("  Straße\tArt! ","strasse-art!"), ("", ""), ("A_B\nC", "a_b-c")]:
+    assert naming.slug(title) == slug
+    assert pages.link(title) == "/posts/" + slug
+    assert feeds.key(title) == "post:" + slug
+naming.slug = lambda title: "Test:" + title
+assert pages.link(" My Post ") == "/posts/Test: My Post "
+assert feeds.key("My Feed") == "post:Test:My Feed"
+'
+'''}]
+
+[[cases]]
+id = "format-dispatch"
+project = "examples/benchmarks/context-maintenance/formats"
+categories = ["context", "refactoring"]
+prompt = "Replace render.render's format branches with dispatch via a public FORMATTERS dictionary mapping names to callables. Preserve the built-ins and ValueError(kind) for unknown names. Runtime additions, replacements and removals should work without editing render; propagate formatter exceptions unchanged. Verify."
+checks = [{kind="command", command='''python3 -EB -c '
+from render import FORMATTERS, render
+assert isinstance(FORMATTERS, dict)
+for name, expected in [("bin","-0b1010"), ("dec","-10"), ("hex","-0xa")]:
+    assert FORMATTERS[name](-10) == render(name,-10) == expected
+    FORMATTERS[name] = lambda x: str(x+1)
+    assert render(name,5) == "6"
+del FORMATTERS["bin"]
+for name in ("bin", "missing"):
+    try:
+        render(name, 0)
+    except ValueError as e:
+        assert e.args == (name,)
+    else:
+        raise AssertionError(name)
+FORMATTERS["oct"] = oct
+assert render("oct", 9) == "0o11"
+error = KeyError("inside")
+def broken(value): raise error
+FORMATTERS["custom"] = broken
+try:
+    render("custom", 8)
+except KeyError as e:
+    assert e is error
+else:
+    raise AssertionError("swallowed failure")
+'
+'''}]
+
+[[cases]]
+id = "streaming-batches"
+project = "examples/benchmarks/context-maintenance/batches"
+categories = ["context", "refactoring"]
+prompt = "Refactor export.batches to return a lazy iterator of independent lists for positive sizes, preserving grouping and order. Do not read before first demand or beyond the current batch. Keep send streaming too, even if the writer stops with an exception. Verify with a single-use input."
+checks = [{kind="command", command='''python3 -EB -c '
+from export import batches, send
+seen = []
+def rows():
+    for n in range(5):
+        seen.append(n)
+        yield n
+it = batches(rows(), 2)
+assert iter(it) is it and not seen
+first = next(it)
+assert seen == [0,1] and first == [0,1]
+assert list(it) == [[2,3],[4]] and first == [0,1]
+assert list(batches([], 1)) == []
+writes = []
+send(range(6), 3, writes.append)
+assert writes == [[0,1,2],[3,4,5]]
+seen.clear()
+def stop(group):
+    assert group == [0,1]
+    raise OSError()
+try:
+    send(rows(), 2, stop)
+except OSError:
+    assert seen == [0,1]
+else:
+    raise AssertionError("writer error not propagated")
+'
+'''}]
+
+[[cases]]
+id = "injected-clock"
+project = "examples/benchmarks/context-maintenance/expiry"
+categories = ["context", "refactoring"]
+prompt = "Make session.valid and session.active deterministic in tests by injecting an optional keyword-only clock callable. Keep the real-time default, strict expiry boundary and input order. active must forward the clock to valid for each session rather than sampling once. Verify without waiting."
+checks = [{kind="command", command='''python3 -EB -c '
+import session, inspect
+from unittest.mock import patch
+for fn in (session.valid, session.active):
+    assert inspect.signature(fn).parameters["clock"].kind == inspect.Parameter.KEYWORD_ONLY
+assert session.active({"past":0, "future":float("inf")}) == ["future"]
+assert session.valid(5, clock=lambda:5) is False
+assert session.valid(6, clock=lambda:5) is True
+clock = iter([1,2,3]).__next__
+with patch.object(session, "valid", wraps=session.valid) as valid:
+    assert session.active({"z":2,"b":2,"a":4},clock=clock) == ["z","a"]
+    assert valid.call_count == 3 and all(c.kwargs.get("clock") is clock for c in valid.call_args_list)
+'
+'''}]
+
+[[cases]]
+id = "frozen-coordinate"
+project = "examples/benchmarks/context-maintenance/coords"
+categories = ["context", "refactoring"]
+prompt = "Replace positional coordinates in geometry with a frozen Point(x, y) dataclass. move should take a Point and a tuple delta and return a Point. Keep trace accepting tuple steps and returning the same path including the origin, but as a list of Points. Verify equality, immutability and movement."
+checks = [{kind="command", command='''python3 -EB -c '
+from dataclasses import fields, FrozenInstanceError
+from geometry import Point, move, trace
+assert [f.name for f in fields(Point)] == ["x", "y"]
+p = Point(2,-1)
+try:
+    p.x = 7
+except FrozenInstanceError:
+    pass
+else:
+    raise AssertionError("mutable")
+assert move(p, (-3,4)) == Point(-1,3) and p == Point(2,-1)
+assert trace([]) == [Point(0,0)]
+path = trace(iter([(2,-1),(-2,1),(0,5)]))
+assert all(type(q) is Point for q in path)
+assert path == [Point(0,0),p,Point(0,0),Point(0,5)]
+'
+'''}]
+
+[[cases]]
+id = "isolated-counters"
+project = "examples/benchmarks/context-maintenance/counts"
+categories = ["context", "refactoring"]
+prompt = "Encapsulate metrics state in a Counters class with hit and snapshot methods. Remove the module-level counts dictionary. Keep the public functions as delegates to one shared Counters instance, independent of new instances. Preserve count returns and defensive snapshots. Verify isolation and compatibility."
+checks = [{kind="command", command='''python3 -EB -c '
+import metrics as m
+from unittest.mock import patch
+assert not hasattr(m, "counts")
+a,b = m.Counters(), m.Counters()
+assert m.hit("x") == a.hit("x") == 1
+assert a.hit("x") == 2 and b.snapshot() == {}
+a.snapshot().clear()
+assert a.snapshot() == {"x":2}
+assert b.hit("y") == 1 and b.snapshot() == {"y":1}
+assert m.hit("y") == 1 and m.snapshot() == {"x":1,"y":1}
+with patch.object(m.Counters,"hit",autospec=True,return_value=99) as hit, patch.object(m.Counters,"snapshot",autospec=True,return_value={"z":99}) as snap:
+    assert m.hit("z") == 99 and m.snapshot() == {"z":99}
+    assert hit.call_args.args[0] is snap.call_args.args[0]
+'
+'''}]
+
+[[cases]]
+id = "scoped-lease"
+project = "examples/benchmarks/context-maintenance/leases"
+categories = ["context", "refactoring"]
+prompt = "Extract worker.run's acquire/release lifecycle into a reusable lease(pool) context manager yielding the acquired handle. Make run use it, preserving the job result and exception propagation. Verify release exactly once on success and job failure, never on acquisition failure."
+checks = [{kind="command", command='''python3 -EB -c '
+import worker
+from unittest.mock import Mock, call, patch
+from contextlib import nullcontext
+pool, handle = Mock(), object()
+pool.acquire.return_value = handle
+with worker.lease(pool) as resource:
+    assert resource is handle and not pool.release.called
+assert pool.mock_calls == [call.acquire(), call.release(handle)]
+pool.reset_mock()
+error = RuntimeError()
+for failing in (False, True):
+    pool.acquire.side_effect = error if failing else None
+    job = Mock(side_effect=error)
+    try:
+        worker.run(pool, job)
+    except RuntimeError as e:
+        assert e is error
+    else:
+        raise AssertionError("swallowed failure")
+    assert pool.mock_calls == ([call.acquire()] if failing else [call.acquire(), call.release(handle)])
+    assert job.call_args_list == ([] if failing else [call(handle)])
+    pool.reset_mock()
+with patch.object(worker,"lease",return_value=nullcontext(handle)) as lease:
+    assert worker.run(pool, lambda x:x) is handle
+    lease.assert_called_once_with(pool)
+    assert not pool.mock_calls
+'
+'''}]
+
+[[cases]]
+id = "stack-safe-tree"
+project = "examples/benchmarks/context-maintenance/tree"
+categories = ["context", "refactoring"]
+prompt = "Refactor catalog.preorder to traverse iteratively without recursion or changing recursion limits. Preserve lazy preorder for (name, children) trees, including one-shot child iterables. Yield the parent before consuming children and finish a subtree before reading its next sibling. Verify on a deep chain."
+checks = [{kind="command", command='''python3 -EB -c '
+import sys
+sys.setrecursionlimit(300)
+from catalog import preorder
+seen = []
+def children():
+    seen.append(1)
+    yield ("a", [("b",[])])
+    seen.append(2)
+    yield ("a", [])
+it = preorder(("root",children()))
+assert next(it) == "root" and not seen
+assert next(it) == "a" and next(it) == "b" and seen == [1]
+assert list(it) == ["a"] and seen == [1,2]
+node = (3000,[])
+for i in reversed(range(3000)):
+    node = (i,[node])
+assert list(preorder(node)) == list(range(3001))
+assert sys.getrecursionlimit() == 300
+'
+'''}]

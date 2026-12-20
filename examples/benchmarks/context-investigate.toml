@@ -1,0 +1,101 @@
+version = 1
+name = "context-investigate"
+
+# Grade the answer, not the search path. The parcel modules use Python 3 with SQLite.
+[[cases]]
+id = "parcel-route-shadow"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Trace an auditor's GET /boxes/latest on a fresh connection containing just box 17. Which rule wins, which handler does it invoke, which handler for this path is shadowed, and what is returned? Reply only as 1-based-rule-number|handler|shadowed-handler|Python-return-value using bare function names."
+checks = [{kind="response_equals", content="2|detail|recent|None"}]
+
+[[cases]]
+id = "parcel-config-precedence"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Investigate the effective delivery settings for bay when env is {'BOX_RETRIES':'', 'BOX_DELAY':'7'} and flags are {'retries':None, 'delay':0}. Identify the resolver and winning source for each value (defaults, depot, env or flags). Reply only as module.function|retries=value@source|delay=value@source."
+checks = [{kind="response_equals", content="settings.options|retries=2@depot|delay=0@flags"}]
+
+[[cases]]
+id = "parcel-duplicate-key"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "On a fresh store connection receive (id,depot,ref) tuples (a,bay,X), (b,bay,x), (c,BAY,X), (d,oak,x) in order, all for Jo. Investigate which non-primary uniqueness constraint and collation explain the surviving boxes. Reply only as column1,column2|COLLATION|surviving-ids-comma-separated-in-insertion-order, using schema order."
+checks = [{kind="response_equals", content="depot,ref|NOCASE|a,c,d"}]
+
+[[cases]]
+id = "parcel-access-matrix"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Audit DELETE /boxes/17 authorization for these actors in order: offsite manager, onsite driver, onsite auditor+manager, locked onsite manager. All but the last are unlocked. Identify the decision function and action string, then give the outcomes as four letters (A allow, D deny). Reply only as module.function|action|letters."
+checks = [{kind="response_equals", content="policy.allows|purge|DDAD"}]
+
+[[cases]]
+id = "parcel-write-rollback"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Trace store.receive on a fresh connection for ('demo7','oak','M','Jo'). The caller catches any error. Which trigger fires, what exception class reaches the caller, and how many rows remain in receipts, boxes and events respectively? Reply only as trigger|module.ExceptionClass|count,count,count."
+checks = [{kind="response_equals", content="check_event|sqlite3.IntegrityError|0,0,0"}]
+
+[[cases]]
+id = "parcel-retry-budget"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Investigate worker.deliver for oak with empty env and flags when send always raises TimeoutError and sleep succeeds. Determine total send calls, ordered sleep arguments and final exception. Reply only as calls|comma-separated-sleeps|bare-exception-class."
+checks = [{kind="response_equals", content="5|8,10,10,10|TimeoutError"}]
+
+[[cases]]
+id = "parcel-event-fanout"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Trace worker.replay(['failed','received'], emit) with a recording callback. Identify the registry variable and the exact targets emitted, including repeats, in callback order. Reply only as module.variable|comma-separated-targets."
+checks = [{kind="response_equals", content="plugins.subscriptions|pager,audit,mail,index,audit,index"}]
+
+[[cases]]
+id = "parcel-wire-redaction"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Audit what a driver sees via GET /boxes/42 after store.receive(db,'42','oak','private9','Sky'). Locate the function projecting the database row and report every response field and value in alphabetical field order. Reply only as module.function|field=value,field=value,... without quotes."
+checks = [{kind="response_equals", content="store.public|hub=oak,initial=S,tracking=42"}]
+
+[[cases]]
+id = "parcel-cleanup-cascade"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Trace successful authorized DELETE /boxes/19 after a single receive of box 19 on a fresh store connection. Which table is explicitly deleted from, which loses rows indirectly, and which retains a record? Identify the SQL file that establishes this behavior. Reply only as filename|explicit-table|indirect-table|retained-table."
+checks = [{kind="response_equals", content="schema.sql|boxes|events|receipts"}]
+
+[[cases]]
+id = "parcel-import-cycle"
+project = "examples/benchmarks/context-investigate/parcel"
+categories = ["repository_investigation"]
+prompt = "Investigate cold import of plugins in Python with the project on sys.path. Which function defers the back-edge import, what symbol does it import, and which not-yet-defined symbol would plugins try to import if that deferred import moved to the first line of worker.py and worker were imported first instead? Reply only as module.function|deferred-symbol|missing-symbol using bare symbol names."
+checks = [{kind="response_equals", content="worker.publish|subscriptions|replay"}]
+
+[[cases]]
+id = "depot-trial-weighting"
+project = "examples/benchmarks/context-investigate/depot"
+categories = ["research_and_analysis"]
+prompt = "Evaluate the sorter recommendation in trial.md against forecast.md. Report the pooled trial winner, each sorter's expected misroutes per deployment day using the forecast mix, and the deployment choice. Use exact decimals without trailing zeros. Reply only as pooled-letter|A=count|B=count|chosen-letter."
+checks = [{kind="response_equals", content="A|A=183|B=136.5|B"}]
+
+[[cases]]
+id = "depot-audit-timeline"
+project = "examples/benchmarks/context-investigate/depot"
+categories = ["research_and_analysis"]
+prompt = "Reconcile dispatch.md and audit.md to evaluate bay 4 against S2. Cite the alarm and effective freeze event IDs, elapsed whole minutes, and compliance. Reply only as alarm-id|freeze-id|minutes|PASS or alarm-id|freeze-id|minutes|FAIL."
+checks = [{kind="response_equals", content="D11|C22|16|FAIL"}]
+
+[[cases]]
+id = "depot-grant-eligibility"
+project = "examples/benchmarks/context-investigate/depot"
+categories = ["research_and_analysis"]
+prompt = "Evaluate every site in applications.md under grants.md. For each give PASS or the first disqualifying rule ID. Reply only with comma-separated site=result pairs in alphabetical order, no spaces."
+checks = [{kind="response_equals", content="Ash=PASS,Elm=G2,Fir=G1,Yew=G3"}]
+
+[[cases]]
+id = "bin-transfer-reconciliation"
+project = "examples/benchmarks/context-investigate/stock"
+categories = ["data_processing"]
+prompt = "Reconcile opening.csv with transfers.csv. Keep only the highest numbered revision per transfer before filtering to posted status. Subtract units from source and add to destination. Include new bins with zero opening balance. Write closing.csv using the opening header, one row per bin in alphabetical order, integer balances, LF endings including a final newline, no spaces."
+checks = [{kind="file_equals", path="closing.csv", content="bin,units\nP,14\nQ,15\nR,14\nS,6\n"}]

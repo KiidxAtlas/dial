@@ -261,6 +261,78 @@ class ComparisonTests(unittest.TestCase):
         self.assertIsNone(stall_summary({"legacy": {"metrics": {}}})["loop_hits"]["exact_cycle"])
         self.assertIn("stall", compare(report(), report())["candidate"])
 
+    def test_efficiency_budgets_warn_block_and_respect_opt_out(self):
+        base = report(elapsed=1000)
+        base["cases"][0]["metrics"].update(
+            prompt_tokens=1000, output_tokens=200, requests=10, tool_calls=10,
+            token_usage_observed=True, token_usage_incomplete=False,
+        )
+        # +5% tokens -> warning only (warn 3%, block 8%), verdict still pass
+        warn_cand = copy.deepcopy(base)
+        warn_cand["cases"][0]["metrics"]["prompt_tokens"] = 1060  # total 1260 vs 1200 (+5.0%)
+        warn_result = compare(base, warn_cand)
+        self.assertEqual(warn_result["verdict"], "pass")
+        self.assertEqual(warn_result["budget_violations"], [])
+        self.assertTrue(any(w["metric"] == "tokens" for w in warn_result["budget_warnings"]))
+
+        # +30% tokens -> efficiency regression even though correctness is unchanged
+        reg_cand = copy.deepcopy(base)
+        reg_cand["cases"][0]["metrics"].update(prompt_tokens=1300, output_tokens=260)
+        reg_result = compare(base, reg_cand)
+        self.assertTrue(reg_result["correctness_nonregressing"])
+        self.assertEqual(reg_result["verdict"], "regression")
+        violated = {v["metric"] for v in reg_result["budget_violations"]}
+        self.assertIn("tokens", violated)
+        self.assertIn("output_tokens", violated)
+
+        # Opting out of budgets keeps correctness-only verdict
+        disabled = compare(base, reg_cand, budgets="none")
+        self.assertEqual(disabled["verdict"], "pass")
+        self.assertEqual(disabled["budget_violations"], [])
+
+    def test_false_completion_increase_blocks_and_complete_usage_enforces_inconclusive(self):
+        base = report(passed=False)
+        base["cases"][0]["evidence"]["false_completion"] = False
+        cand = copy.deepcopy(base)
+        cand["cases"][0]["evidence"]["false_completion"] = True
+        result = compare(base, cand)
+        self.assertEqual(result["verdict"], "regression")
+        self.assertTrue(any(v["metric"] == "false_completions" for v in result["budget_violations"]))
+
+        # Missing token usage + require_complete_usage -> inconclusive
+        unobserved = report()
+        inc = compare(unobserved, unobserved, require_complete_usage=True, require_identity=True)
+        self.assertEqual(inc["verdict"], "inconclusive")
+        self.assertTrue(any("legacy_unknown" in r for r in inc["inconclusive_reasons"]))
+        self.assertTrue(any("tokens" in r for r in inc["inconclusive_reasons"]))
+
+    def test_attribution_and_first_divergence_detect_prompt_growth_and_extra_requests(self):
+        base = report(elapsed=1000)
+        base["cases"][0]["metrics"].update(
+            token_usage_observed=True, token_usage_incomplete=False, requests=2,
+            efficiency={"turns": [{"send": 1, "report": {"projection_bytes": {
+                "system_bytes": 2000, "tool_schema_bytes": 1000, "history_bytes": 500,
+                "request_tail_bytes": 100, "stable_message_bytes": 400, "changed_message_bytes": 100,
+                "completion_nudges": 0, "incomplete_stops": 0, "full_builds": 0,
+                "questions_before_investigation": 0, "delivered_answer_bytes": 50,
+                "prepared_requests": [
+                    {"system_bytes": 1000, "tool_schema_bytes": 500, "history_bytes": 200, "request_tail_bytes": 50},
+                    {"system_bytes": 1000, "tool_schema_bytes": 500, "history_bytes": 300, "request_tail_bytes": 50},
+                ],
+            }}}]},
+        )
+        cand = copy.deepcopy(base)
+        proj = cand["cases"][0]["metrics"]["efficiency"]["turns"][0]["report"]["projection_bytes"]
+        proj["system_bytes"] = 2200  # +10% permanent prompt growth (block is +3%)
+        proj["prepared_requests"][0]["system_bytes"] = 1100
+        proj["prepared_requests"][1]["system_bytes"] = 1100
+        result = compare(base, cand)
+        self.assertEqual(result["verdict"], "regression")
+        self.assertEqual(result["attribution"]["system_bytes"]["delta"], 200)
+        self.assertTrue(any(v["metric"] == "system_bytes" for v in result["budget_violations"]))
+        self.assertEqual(result["first_divergences"][0]["signal"], "system_bytes")
+        self.assertEqual(result["first_divergences"][0]["request"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,483 @@
+{
+  "order": [
+    "control1",
+    "short1",
+    "short2",
+    "control2"
+  ],
+  "runs": {
+    "control1": {
+      "contract": {
+        "configuration_sha256": "e8d1943a890c511236cca5adc1359b5686753f97cca806605359e38f83ba5517",
+        "executable_sha256": "a00e42d7e581421461ab7605a60d48224b5bab584d43873984125ce4de19c405",
+        "schema_version": 1,
+        "source_sha256": "0be9769cc4cf7f1faf30fa7fae0b29bab639d5058241690da312130bac1ba06e",
+        "suite_sha256": "c08cdc259cb903e540f2e6e06f02708fd643e9e50dfbef752ee3ea2a3517a568"
+      },
+      "cases": [
+        {
+          "id": "failing-test-repair",
+          "passed": true,
+          "requests": 4,
+          "system_per_request": 8563,
+          "prompt_tokens": 21829,
+          "output_tokens": 556,
+          "elapsed_ms": 6286,
+          "tool_calls": 4,
+          "tool_contract_errors": 0,
+          "system_bytes": 34252,
+          "tool_schema_bytes": 41896,
+          "history_bytes": 4801,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "multi-file-change",
+          "passed": true,
+          "requests": 5,
+          "system_per_request": 8563,
+          "prompt_tokens": 29340,
+          "output_tokens": 535,
+          "elapsed_ms": 6457,
+          "tool_calls": 8,
+          "tool_contract_errors": 0,
+          "system_bytes": 42815,
+          "tool_schema_bytes": 52370,
+          "history_bytes": 12169,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "continued-session",
+          "passed": true,
+          "requests": 9,
+          "system_per_request": 8563,
+          "prompt_tokens": 72250,
+          "output_tokens": 1854,
+          "elapsed_ms": 21746,
+          "tool_calls": 6,
+          "tool_contract_errors": 0,
+          "system_bytes": 77067,
+          "tool_schema_bytes": 94266,
+          "history_bytes": 93582,
+          "request_tail_bytes": 1501
+        },
+        {
+          "id": "typescript-boundary-javascript-caller",
+          "passed": true,
+          "requests": 6,
+          "system_per_request": 8524,
+          "prompt_tokens": 39317,
+          "output_tokens": 1531,
+          "elapsed_ms": 13067,
+          "tool_calls": 9,
+          "tool_contract_errors": 0,
+          "system_bytes": 51144,
+          "tool_schema_bytes": 62844,
+          "history_bytes": 31950,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "research-cited-comparison",
+          "passed": true,
+          "requests": 3,
+          "system_per_request": 8614,
+          "prompt_tokens": 16449,
+          "output_tokens": 354,
+          "elapsed_ms": 4146,
+          "tool_calls": 3,
+          "tool_contract_errors": 0,
+          "system_bytes": 25842,
+          "tool_schema_bytes": 31422,
+          "history_bytes": 3745,
+          "request_tail_bytes": 242
+        }
+      ],
+      "invoked": {
+        "bash": 9,
+        "edit": 5,
+        "read": 10,
+        "grep": 2,
+        "write": 1
+      },
+      "function_bytes": {
+        "edit": 44550,
+        "plan": 22005,
+        "read": 35559,
+        "search": 41823,
+        "shell": 52839,
+        "tools": 27864,
+        "verify": 35073,
+        "write": 48681
+      },
+      "prefix": {
+        "history_changed": 9,
+        "initial": 5,
+        "none": 13
+      },
+      "offered_native": {
+        "bash": 27,
+        "edit": 27,
+        "finish": 27,
+        "grep": 27,
+        "read": 27,
+        "tool_search": 27,
+        "verify": 27,
+        "write": 27
+      }
+    },
+    "short1": {
+      "contract": {
+        "configuration_sha256": "e8d1943a890c511236cca5adc1359b5686753f97cca806605359e38f83ba5517",
+        "executable_sha256": "bdc158b3fafb20b372bb5cb2282b75494f0cd0429c837be923c42e0fb66912e7",
+        "schema_version": 1,
+        "source_sha256": "0be9769cc4cf7f1faf30fa7fae0b29bab639d5058241690da312130bac1ba06e",
+        "suite_sha256": "c08cdc259cb903e540f2e6e06f02708fd643e9e50dfbef752ee3ea2a3517a568"
+      },
+      "cases": [
+        {
+          "id": "failing-test-repair",
+          "passed": true,
+          "requests": 4,
+          "system_per_request": 8524,
+          "prompt_tokens": 21812,
+          "output_tokens": 546,
+          "elapsed_ms": 6855,
+          "tool_calls": 4,
+          "tool_contract_errors": 0,
+          "system_bytes": 34096,
+          "tool_schema_bytes": 41896,
+          "history_bytes": 4786,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "multi-file-change",
+          "passed": true,
+          "requests": 6,
+          "system_per_request": 8524,
+          "prompt_tokens": 35874,
+          "output_tokens": 661,
+          "elapsed_ms": 8367,
+          "tool_calls": 9,
+          "tool_contract_errors": 1,
+          "system_bytes": 51144,
+          "tool_schema_bytes": 62844,
+          "history_bytes": 18569,
+          "request_tail_bytes": 715
+        },
+        {
+          "id": "continued-session",
+          "passed": true,
+          "requests": 11,
+          "system_per_request": 8524,
+          "prompt_tokens": 96463,
+          "output_tokens": 2046,
+          "elapsed_ms": 27366,
+          "tool_calls": 13,
+          "tool_contract_errors": 0,
+          "system_bytes": 93764,
+          "tool_schema_bytes": 115214,
+          "history_bytes": 136740,
+          "request_tail_bytes": 1923
+        },
+        {
+          "id": "typescript-boundary-javascript-caller",
+          "passed": true,
+          "requests": 4,
+          "system_per_request": 8485,
+          "prompt_tokens": 23784,
+          "output_tokens": 1103,
+          "elapsed_ms": 9833,
+          "tool_calls": 6,
+          "tool_contract_errors": 0,
+          "system_bytes": 33940,
+          "tool_schema_bytes": 41896,
+          "history_bytes": 12468,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "research-cited-comparison",
+          "passed": true,
+          "requests": 3,
+          "system_per_request": 8575,
+          "prompt_tokens": 16447,
+          "output_tokens": 312,
+          "elapsed_ms": 4358,
+          "tool_calls": 3,
+          "tool_contract_errors": 0,
+          "system_bytes": 25725,
+          "tool_schema_bytes": 31422,
+          "history_bytes": 3875,
+          "request_tail_bytes": 242
+        }
+      ],
+      "invoked": {
+        "bash": 8,
+        "edit": 3,
+        "read": 14,
+        "grep": 1,
+        "finish": 1,
+        "write": 4
+      },
+      "function_bytes": {
+        "edit": 46200,
+        "plan": 22820,
+        "read": 36876,
+        "search": 43372,
+        "shell": 54796,
+        "tools": 28896,
+        "verify": 36372,
+        "write": 50484
+      },
+      "prefix": {
+        "history_changed": 11,
+        "initial": 5,
+        "none": 12
+      },
+      "offered_native": {
+        "bash": 28,
+        "edit": 28,
+        "finish": 28,
+        "grep": 28,
+        "read": 28,
+        "tool_search": 28,
+        "verify": 28,
+        "write": 28
+      }
+    },
+    "short2": {
+      "contract": {
+        "configuration_sha256": "e8d1943a890c511236cca5adc1359b5686753f97cca806605359e38f83ba5517",
+        "executable_sha256": "bdc158b3fafb20b372bb5cb2282b75494f0cd0429c837be923c42e0fb66912e7",
+        "schema_version": 1,
+        "source_sha256": "0be9769cc4cf7f1faf30fa7fae0b29bab639d5058241690da312130bac1ba06e",
+        "suite_sha256": "c08cdc259cb903e540f2e6e06f02708fd643e9e50dfbef752ee3ea2a3517a568"
+      },
+      "cases": [
+        {
+          "id": "failing-test-repair",
+          "passed": true,
+          "requests": 5,
+          "system_per_request": 8524,
+          "prompt_tokens": 30019,
+          "output_tokens": 1037,
+          "elapsed_ms": 10552,
+          "tool_calls": 7,
+          "tool_contract_errors": 0,
+          "system_bytes": 42620,
+          "tool_schema_bytes": 52370,
+          "history_bytes": 15354,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "multi-file-change",
+          "passed": true,
+          "requests": 5,
+          "system_per_request": 8524,
+          "prompt_tokens": 29402,
+          "output_tokens": 535,
+          "elapsed_ms": 6536,
+          "tool_calls": 8,
+          "tool_contract_errors": 0,
+          "system_bytes": 42620,
+          "tool_schema_bytes": 52370,
+          "history_bytes": 12703,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "continued-session",
+          "passed": true,
+          "requests": 10,
+          "system_per_request": 8524,
+          "prompt_tokens": 84503,
+          "output_tokens": 2102,
+          "elapsed_ms": 24759,
+          "tool_calls": 6,
+          "tool_contract_errors": 0,
+          "system_bytes": 85240,
+          "tool_schema_bytes": 104740,
+          "history_bytes": 114573,
+          "request_tail_bytes": 1923
+        },
+        {
+          "id": "typescript-boundary-javascript-caller",
+          "passed": true,
+          "requests": 5,
+          "system_per_request": 8485,
+          "prompt_tokens": 30977,
+          "output_tokens": 1450,
+          "elapsed_ms": 13749,
+          "tool_calls": 7,
+          "tool_contract_errors": 0,
+          "system_bytes": 42425,
+          "tool_schema_bytes": 52370,
+          "history_bytes": 19700,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "research-cited-comparison",
+          "passed": true,
+          "requests": 3,
+          "system_per_request": 8575,
+          "prompt_tokens": 16483,
+          "output_tokens": 367,
+          "elapsed_ms": 4658,
+          "tool_calls": 3,
+          "tool_contract_errors": 0,
+          "system_bytes": 25725,
+          "tool_schema_bytes": 31422,
+          "history_bytes": 3960,
+          "request_tail_bytes": 242
+        }
+      ],
+      "invoked": {
+        "bash": 10,
+        "edit": 5,
+        "grep": 2,
+        "read": 10,
+        "write": 1
+      },
+      "function_bytes": {
+        "edit": 46200,
+        "plan": 22820,
+        "read": 36876,
+        "search": 43372,
+        "shell": 54796,
+        "tools": 28896,
+        "verify": 36372,
+        "write": 50484
+      },
+      "prefix": {
+        "history_changed": 9,
+        "initial": 5,
+        "none": 14
+      },
+      "offered_native": {
+        "bash": 28,
+        "edit": 28,
+        "finish": 28,
+        "grep": 28,
+        "read": 28,
+        "tool_search": 28,
+        "verify": 28,
+        "write": 28
+      }
+    },
+    "control2": {
+      "contract": {
+        "configuration_sha256": "e8d1943a890c511236cca5adc1359b5686753f97cca806605359e38f83ba5517",
+        "executable_sha256": "a00e42d7e581421461ab7605a60d48224b5bab584d43873984125ce4de19c405",
+        "schema_version": 1,
+        "source_sha256": "0be9769cc4cf7f1faf30fa7fae0b29bab639d5058241690da312130bac1ba06e",
+        "suite_sha256": "c08cdc259cb903e540f2e6e06f02708fd643e9e50dfbef752ee3ea2a3517a568"
+      },
+      "cases": [
+        {
+          "id": "failing-test-repair",
+          "passed": true,
+          "requests": 5,
+          "system_per_request": 8563,
+          "prompt_tokens": 27845,
+          "output_tokens": 656,
+          "elapsed_ms": 7781,
+          "tool_calls": 5,
+          "tool_contract_errors": 0,
+          "system_bytes": 42815,
+          "tool_schema_bytes": 52370,
+          "history_bytes": 7944,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "multi-file-change",
+          "passed": true,
+          "requests": 6,
+          "system_per_request": 8563,
+          "prompt_tokens": 36174,
+          "output_tokens": 666,
+          "elapsed_ms": 7869,
+          "tool_calls": 9,
+          "tool_contract_errors": 1,
+          "system_bytes": 51378,
+          "tool_schema_bytes": 62844,
+          "history_bytes": 19152,
+          "request_tail_bytes": 715
+        },
+        {
+          "id": "continued-session",
+          "passed": true,
+          "requests": 8,
+          "system_per_request": 8563,
+          "prompt_tokens": 62652,
+          "output_tokens": 1553,
+          "elapsed_ms": 22625,
+          "tool_calls": 4,
+          "tool_contract_errors": 0,
+          "system_bytes": 68504,
+          "tool_schema_bytes": 83792,
+          "history_bytes": 77147,
+          "request_tail_bytes": 1923
+        },
+        {
+          "id": "typescript-boundary-javascript-caller",
+          "passed": true,
+          "requests": 4,
+          "system_per_request": 8524,
+          "prompt_tokens": 24824,
+          "output_tokens": 1174,
+          "elapsed_ms": 11785,
+          "tool_calls": 7,
+          "tool_contract_errors": 0,
+          "system_bytes": 34096,
+          "tool_schema_bytes": 41896,
+          "history_bytes": 15954,
+          "request_tail_bytes": 242
+        },
+        {
+          "id": "research-cited-comparison",
+          "passed": true,
+          "requests": 3,
+          "system_per_request": 8614,
+          "prompt_tokens": 16467,
+          "output_tokens": 307,
+          "elapsed_ms": 5797,
+          "tool_calls": 3,
+          "tool_contract_errors": 0,
+          "system_bytes": 25842,
+          "tool_schema_bytes": 31422,
+          "history_bytes": 3912,
+          "request_tail_bytes": 242
+        }
+      ],
+      "invoked": {
+        "bash": 7,
+        "edit": 5,
+        "grep": 2,
+        "read": 9,
+        "write": 1
+      },
+      "function_bytes": {
+        "edit": 42900,
+        "plan": 21190,
+        "read": 34242,
+        "search": 40274,
+        "shell": 50882,
+        "tools": 26832,
+        "verify": 33774,
+        "write": 46878
+      },
+      "prefix": {
+        "history_changed": 10,
+        "initial": 5,
+        "none": 11
+      },
+      "offered_native": {
+        "bash": 26,
+        "edit": 26,
+        "finish": 26,
+        "grep": 26,
+        "read": 26,
+        "tool_search": 26,
+        "verify": 26,
+        "write": 26
+      }
+    }
+  }
+}

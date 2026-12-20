@@ -1272,8 +1272,13 @@ Diagnostics recorded per run:
 - Dial's per-turn `efficiency` object is parsed as emitted into `efficiency` with four fields: `duration_ms`,
   `inference_latency` (request timer counters plus an `attribution` string), `storage_io` (inclusive
   SessionIoMetrics counters) and `projection_bytes`. The count maps `requests_by_phase`,
-  `prefix_invalidations`, `recovery_attempts` and `backend_operations` are nested inside
-  `projection_bytes`, not at the root. Phase keys are `adaptive::Phase` labels (`auto`, `investigation`,
+  `prefix_invalidations`, `displaced_messages`, `recovery_attempts` and `backend_operations`
+  are nested inside `projection_bytes`, not at the root. For each `history_changed`,
+  `displaced_messages` counts the first nonmatching message **in the previous request**
+  by role or note type, including when the new history is shorter. A coalesced note
+  uses the surviving marker. Model, system and tool changes take precedence and
+  are not counted again. This measures post-hook message differences, not provider
+  cache misses. Phase keys are `adaptive::Phase` labels (`auto`, `investigation`,
   `editing`, `verification`, `recovery`, `exploration`, `general`). A trial's `efficiency` sums turns only
   when every turn reported each field; additive numeric leaves add, strings and first-result latencies
   stay per turn, and absent dynamic-map labels count as zero. Otherwise that field is `null` (unknown),
@@ -1282,6 +1287,26 @@ Diagnostics recorded per run:
   and per-turn first-result latencies are excluded rather than summed. Dial token observations
   with unreported or partial attempts remain lower bounds, not complete token totals, while
   independently known request/tool counts remain measurable.
+  For per-request analysis, inspect `projection_bytes.prepared_requests` in the original
+  turn report. Rows are ordered before provider hooks and contain only phase and byte
+  counts for system, schemas, history and transient tail. After 64 rows per turn,
+  `omitted_prepared_requests` counts additional preparations; totals still include them.
+  `system_bytes_by_band` partitions prepared system/developer bytes by Dial's prompt
+  bands (frozen, stable, dynamic, volatile). These are assembly labels, not cache hits.
+  `metrics.tool_trace.function_bytes` instead sums serialized public function objects
+  per name on main-agent replies, after hooks and grouping, excluding routing metadata,
+  array framing and transport failures. Duplicate definitions cost bytes even though
+  `offered` counts a name only once per reply. Compare `offered_native` with `invoked`
+  for native owners, not public families. Missing maps on older reports are unknown;
+  a partial trace cannot establish non-use. Deferred definitions may not cost input tokens.
+  The paired preview scorecard sums these four aggregate categories as `prepared_bytes`.
+  Its separate `message_bytes` counts stable plus changed message bytes after hooks
+  only with matching prefix observation counts. Do not add the views, infer provider
+  cache hits, or equate preparations with transport attempts or billed tokens.
+  The scorecard also reports nearest-rank p95, median, coverage and per-case increases
+  in contract errors and false completions. A zero-loss upper limit assumes independent
+  identically distributed pairs. It is not a promotion decision. See the
+  [evaluation protocol](measurements/context-selection-replay.md#protocol-for-further-paired-evaluation).
   Request phases are policy labels, not error counts: a recovery phase can persist across later
   successful shell observations. `recovery_attempts` counts separately instrumented recovery paths;
   an empty map does not establish that no tool failed. Use `failed_tool_results` and individual
@@ -1543,6 +1568,27 @@ make bench-suite HARBOR=1                        # adds Harbor: uses a Claude su
 | `HARBOR=1` | off | Opt-in Harbor run; see below. |
 | `REPS` | the profile's `repetitions` | 1–10; written into the copied profiles and used as Harbor `n_attempts`. |
 | `BASELINE` | none | An earlier suite directory (or its `summary.json`), compared suite by suite; or one `dial benchmark` report, compared with the matching suite. |
+| `REQUIRE_BASELINE=1` | off | Promotion gate: refuses to pass without a comparable baseline, complete usage for gated metrics, and version-1 run identity; fails on `inconclusive` suites. |
+| `BENCH_BUDGET` | `default` | Efficiency regression budget (`default`, `none`, or path to a JSON budget file). Default blocks on >8% token growth, >10% output/time/request/tool-call/cost-per-success growth, >3% permanent `system_bytes` growth, or any new `false_completions`. |
+
+### Regression gate and automatic benchmark selection
+
+`examples/benchmarks/regression_gate.py` pairs `compare.py` and `bench_suite.py` with two
+workflows:
+
+- **`select`** (`make bench-select` or `python3 examples/benchmarks/regression_gate.py select --json`):
+  maps changed files (`git diff --name-only HEAD` or `--files ...`) to behavioral impact areas
+  (system prompts, tool schemas, edit engine, context/compaction, agent loop, model transport,
+  benchmark infrastructure, desktop UI, docs) and prints the required deterministic, offline-replay,
+  and live-canary commands.
+- **`gate`** (`python3 examples/benchmarks/regression_gate.py gate --baseline <r1>... --candidate <r1>...`):
+  evaluates single or multi-repetition paired benchmark reports (or Harbor job directories) with
+  per-task paired regressions (never masked by aggregate swaps), exact two-sided McNemar p-values,
+  paired bootstrap 95% confidence intervals for token and latency ratios, context/byte attribution
+  (`system_bytes`, `tool_schema_bytes`, `history_bytes`, `completion_nudges`), first-divergence
+  detection, and three-state exit codes (`0` pass, `1` regression, `3` inconclusive, `2` invalid input).
+
+Offline contracts: `python3 -m unittest discover -s examples/benchmarks -p 'test_regression_gate.py'`.
 
 A profile with `allow_remote = true` is refused unless `ALLOW_REMOTE=1`. Profiles are copied
 into the output with the model and repetitions filled in; the source files are not modified.
@@ -1572,6 +1618,35 @@ prerequisite marks Harbor `skipped` with the reason in both summaries and on std
 command. The adapter fixes its own model (Sonnet 4.6 via the existing Claude subscription grant),
 not `MODEL`, and the Harbor binary is built from the checkout, not `DIAL_BIN`; both identities are
 recorded. The offline runtime check does not authenticate to the provider or run any model trials.
+The staged `harbor_capture:DialAgent` inherits the retained five-task site's `dial_harbor:DialAgent`
+setup and reads its `MODEL` and `ENV`. To use the same capture outside the suite, put
+`examples/benchmarks` and the retained adapter directory on `PYTHONPATH` and select
+`harbor_capture:DialAgent` in a **new** Harbor job. No historical logs are rewritten.
+
+Each trial's private `agent/dial.json` is newline-delimited JSON. It keeps public assistant text
+(up to 128 excerpts of 2,048 characters), completion deferral notices (same character limit),
+streamed argument byte counts and selected field **names**, ordered `usage` and `cached_usage`
+observations, and a filtered result ledger. Read the following diagnostics separately when reported:
+
+- `dispatch.errors` records failed main-agent dispatches by ordinal, tool and known error class.
+  `calls_omitted` counts calls beyond the trace cap. Ordinals are not indexes into `tool_calls`.
+  An `attached_verification` event reports the check's error flag, **not** a failed mutation:
+  an edit or write can remain applied even when its check fails.
+- `efficiency.completion_evidence` separates work acceptance from verification coverage. `checks`
+  retains the unattended reason, current and stale counts, current inspection kind and shell pass
+  flag. A shell pass need not add a named check; stale checks aren't current evidence.
+- `efficiency.projection_bytes` distinguishes `completion_nudges` (deferred completion attempts)
+  from `mode_acknowledgments` (acknowledging the run mode instead of reporting results). Use the
+  result outcome for actual delivery. Prepared requests show phase, selected guidance priority,
+  `artifact_guidance` when present (`artifact_plan`, `check_pending` or `check_passed`),
+  component bytes and token estimates, and superseded draft projections and net bytes saved. These
+  are request preparation measurements, not provider billing or proof that a retry was avoidable.
+
+Missing usage isn't evidence of zero cost. No reasoning events, tool argument values, summaries,
+outputs, check commands, trace digests or stderr are copied. Suspect text is redacted
+before clipping; this is best effort, not permission to publish private messages. These logs are
+separate from the offline decision-journal report, and cannot reconstruct private reasoning.
+Offline contract: `python3 -m unittest discover -s examples/benchmarks -p 'test_harbor_capture.py'`.
 
 `--dry-run` (`DRY_RUN=1`) still probes the binary identity and the Harbor prerequisites and writes
 the effective profiles plus a summary whose suites are `planned`; it runs no benchmark, build or
