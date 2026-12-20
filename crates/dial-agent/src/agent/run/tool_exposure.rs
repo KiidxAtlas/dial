@@ -27,9 +27,9 @@ impl<'a> Agent<'a> {
     /// Unattended/headless runs use a tighter core schema budget so every hop stays lean.
     const UNATTENDED_CORE_SCHEMA_BYTES: usize = 11 * 1024;
     /// Hosted routes ([`Self::hosted_route`]) have room for delegation, job control and repository
-    /// `git` up front. Raised from 27 KiB to 30 KiB so auto-offered repository `git` fits alongside
-    /// `task`+`message` without crowding them out, then to 31 KiB for the `acceptance` check on
-    /// `edit` and `write` (about 245 bytes each).
+    /// `git` up front (currently 36 KiB). Raised from 27 KiB to 30 KiB so auto-offered repository
+    /// `git` fits alongside `task`+`message` without crowding them out, then to 31 KiB for the
+    /// `acceptance` check on `edit` and `write`, and subsequently to 36 KiB.
     const HOSTED_CORE_SCHEMA_BYTES: usize = 36 * 1024;
     /// The stable first-request offer, in priority order: each tool joins while it fits the route's
     /// budget. `bg` is the only way to wait for or stop a command that became a background job.
@@ -167,6 +167,15 @@ impl<'a> Agent<'a> {
         "glob",
         "todo",
     ];
+
+    /// Tools kept when `lean_tools` narrows the offer after a context overflow and `tool_search`
+    /// remains available to restore anything else on demand.
+    fn keep_on_overflow(name: &str) -> bool {
+        matches!(
+            name,
+            "tool_search" | "finish" | "read" | "edit" | "bash" | "todo" | "verify"
+        )
+    }
 
     /// Initial tool budget under the lean local profile. A configured 0 (unlimited) becomes this bound.
     const LEAN_INITIAL_TOOL_LIMIT: usize = 8;
@@ -1185,6 +1194,13 @@ impl<'a> Agent<'a> {
                     || loaded.contains(name)
                     || memory_core.contains(name)
             });
+            if self.lean_tools && names.iter().any(|name| name == "tool_search") {
+                names.retain(|name| {
+                    Self::keep_on_overflow(name)
+                        || loaded.contains(name)
+                        || memory_core.contains(name)
+                });
+            }
         }
         names.extend(self.context_recovery_tools(&catalog));
         if !selection_only && self.can_offer_live_speech() {
@@ -1315,12 +1331,7 @@ impl<'a> Agent<'a> {
         // eligible explicit loads and active mode controls independently of this cut. Never hide
         // a selected capability when the mode/allowlist forbids the loader that could restore it.
         if self.lean_tools && core.iter().any(|name| name == "tool_search") {
-            core.retain(|name| {
-                matches!(
-                    name.as_str(),
-                    "tool_search" | "finish" | "read" | "edit" | "bash" | "todo" | "verify"
-                )
-            });
+            core.retain(|name| Self::keep_on_overflow(name));
         }
         core.extend(recovery);
         // Vibe mode forbids `tool_search` while permitting read-only `skill` and `session_search`;

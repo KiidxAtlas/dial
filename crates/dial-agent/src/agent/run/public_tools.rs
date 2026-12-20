@@ -117,6 +117,39 @@ pub(in crate::agent) fn resolve_deferred_call(
     (call.name == owner).then_some((call, schema))
 }
 
+/// Snapshot eligible unloaded catalog tools so `streaming_dispatch` can decode and prefetch
+/// direct deferred read-only calls instead of sealing the stream on the first unloaded tool.
+pub(in crate::agent) fn deferred_read_tools(
+    agent: &crate::agent::Agent<'_>,
+    active: &[Value],
+) -> Option<crate::agent::run::streaming_dispatch::DeferredTools> {
+    let active_names: BTreeSet<&str> = active.iter().filter_map(name).collect();
+    let names: Vec<String> = agent
+        .catalog()
+        .into_iter()
+        .filter(|owner| {
+            !active_names.contains(owner.as_str())
+                && agent.tool_eligible(owner)
+                && !agent.tool_routing.is_suppressed(owner)
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let schemas = agent.schemas(&names).ok()?;
+    let mut wire_tools = schemas.clone();
+    project_with(
+        &mut wire_tools,
+        |route| route_eligible(agent, route),
+        Some(&agent.ext),
+    );
+    Some(crate::agent::run::streaming_dispatch::DeferredTools {
+        wire_tools,
+        schemas,
+        names,
+    })
+}
+
 // Private request-local selector subset derived from a provider hook's rewritten native offer.
 const SUPPRESSED_ROUTES: &str = "dial_suppressed_public_routes";
 

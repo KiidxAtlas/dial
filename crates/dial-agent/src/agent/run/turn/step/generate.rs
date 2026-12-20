@@ -320,6 +320,16 @@ impl Agent<'_> {
                     engine.reusable_reads(|id| full_ids.contains(id))
                 })
                 .with_wire_tools(provider_request.tools.clone())
+                .with_deferred_tools(
+                    (self.direct_deferred_calls()
+                        && !repairing
+                        && provider_request
+                            .tools
+                            .iter()
+                            .any(|schema| crate::llm::tool_offer::mark_of(schema).callable))
+                    .then(|| public_tools::deferred_read_tools(self, &offer))
+                    .flatten(),
+                )
             });
         // With a configured fallback still untried, failures it accepts come back after a brief
         // retry so the turn fails over instead of waiting out every provider retry first.
