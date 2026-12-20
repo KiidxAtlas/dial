@@ -296,3 +296,16 @@ fn an_active_tab_redirect_counts_by_the_address_it_started_with() {
             .is_some()
     );
 }
+
+#[test]
+fn restoring_tabs_requires_the_original_active_blank() {
+    let mut tabs = tabs_with(&[BLANK, BLANK]);
+    assert!(tabs.load_target(Some(1)).is_err());
+    assert_eq!(tabs.load_target(Some(2)).unwrap(), 2);
+    tabs.get_mut(2).unwrap().url = "https://example.test/".into();
+    assert!(tabs.load_target(Some(2)).is_err());
+    assert_eq!(tabs.load_target(None).unwrap(), 2);
+    tabs.remove(2).unwrap();
+    assert!(tabs.load_target(Some(2)).is_err());
+    assert_eq!(tabs.load_target(Some(1)).unwrap(), 1);
+}

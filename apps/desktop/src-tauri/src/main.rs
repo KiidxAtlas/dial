@@ -7,6 +7,20 @@ use dial_desktop::launcher::{self, Recents};
 use dial_desktop::{agent_browser, browser_mcp};
 
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(dial_desktop::engine::supervisor::FLAG))
+    {
+        std::process::exit(dial_desktop::engine::supervisor::serve());
+    }
+
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(dial_desktop::terminal::HOST_FLAG))
+    {
+        std::process::exit(dial_desktop::terminal::run_host());
+    }
+
     // The engine starts this binary as the Browser panel's MCP server; it needs nothing else.
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(agent_browser::BRIDGE_FLAG))

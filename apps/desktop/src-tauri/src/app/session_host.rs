@@ -125,6 +125,12 @@ impl SessionHost {
         self.projects().map(Tabs::active_session_count).sum()
     }
 
+    pub(super) fn voice_busy(&self) -> bool {
+        self.projects()
+            .flat_map(Tabs::iter)
+            .any(|tab| tab.model.voice.prevents_restart())
+    }
+
     pub(super) fn check_model_removal(&self, model: &str) -> Result<(), String> {
         self.projects()
             .try_for_each(|tabs| tabs.check_model_removal(model))

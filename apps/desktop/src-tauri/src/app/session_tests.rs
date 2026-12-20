@@ -35,8 +35,7 @@ fn replay_permission_only_for_explicit_screen_or_sound_enable() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-#[path = "../../tests/fixtures/scripted_provider.rs"]
-mod provider;
+use crate::provider;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]

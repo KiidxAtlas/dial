@@ -550,7 +550,17 @@ impl Shared {
         if !inner.sessions.select(workspace, || match &self.source {
             Source::Preview(kind) => Tab::new(preview::model(*kind, &root), None),
             Source::Engine { .. } => {
-                Tab::new(Model::starting(), self.spawn_after(path, None, true))
+                let engine = self.launch(path).map(|launch| {
+                    Engine::spawn_primary(
+                        move || {
+                            launch()
+                                .env("DIAL_COMPANION_SESSION", "chat")
+                                .env("DIAL_DEFER_SESSION", "1")
+                        },
+                        self.engine_waker(),
+                    )
+                });
+                Tab::new(Model::starting(), engine)
             }
         })? {
             return Ok(false);
@@ -4318,13 +4328,13 @@ async fn voice_start(
 fn voice_tap(
     app: AppHandle,
     shared: State<'_, Shared>,
-    identities: State<'_, crate::identities::Store>,
     identity_id: Option<String>,
     ui_focus: Option<UiFocus>,
     microphone: Option<bool>,
     stop_playback: Option<bool>,
     held_token: Option<String>,
 ) {
+    let identities = app.state::<crate::identities::Store>();
     let mut inner = shared.lock();
     inner.last_ui_focus = ui_focus.clone();
     let identity_id = session_identity(
@@ -4874,9 +4884,37 @@ async fn terminal_open(
     cols: u16,
     rows: u16,
     task: Option<terminal::Task>,
+    persistent: Option<bool>,
     output: tauri::ipc::Channel<terminal::TerminalEvent>,
 ) -> Result<u32, String> {
     let root = PathBuf::from(&workspace_root);
+    let checked_project = || {
+        let inner = shared.lock();
+        inner.sessions.allow_work()?;
+        if inner.sessions.root() != Some(&workspace_root) {
+            return Err("The project changed before the terminal could open".to_string());
+        }
+        Ok(inner)
+    };
+    let sink = move |event| {
+        let _ = output.send(event);
+    };
+    if persistent == Some(true) {
+        if task.is_some() {
+            return Err("Only a login shell can be persistent".into());
+        }
+        #[cfg(not(unix))]
+        return Err("Persistent shells require macOS or Linux".into());
+        #[cfg(unix)]
+        {
+            drop(checked_project()?);
+            let connection = tauri::async_runtime::spawn_blocking(move || terminal::connect(&root))
+                .await
+                .map_err(|error| error.to_string())??;
+            let _project = checked_project()?;
+            return shared.terminals().attach(connection, cols, rows, sink);
+        }
+    }
     let child = if let Some(task) = task {
         let program = engine_program(&shared)?;
         tauri::async_runtime::spawn_blocking(move || {
@@ -4890,14 +4928,8 @@ async fn terminal_open(
     } else {
         terminal::login_shell(&root)
     };
-    let inner = shared.lock();
-    inner.sessions.allow_work()?;
-    if inner.sessions.root() != Some(&workspace_root) {
-        return Err("The project changed before the terminal could open".into());
-    }
-    shared.terminals().open(child, cols, rows, move |event| {
-        let _ = output.send(event);
-    })
+    let _project = checked_project()?;
+    shared.terminals().open(child, cols, rows, sink)
 }
 
 #[tauri::command]
@@ -4911,8 +4943,12 @@ fn terminal_resize(shared: State<'_, Shared>, id: u32, cols: u16, rows: u16) -> 
 }
 
 #[tauri::command]
-fn terminal_close(shared: State<'_, Shared>, id: u32) {
-    shared.terminals().close(id);
+fn terminal_close(shared: State<'_, Shared>, id: u32, detach: Option<bool>) {
+    if detach == Some(true) {
+        shared.terminals().detach(id);
+    } else {
+        shared.terminals().close(id);
+    }
 }
 
 /// The open project changed: stop another project's scheduler, start this one's if chosen.
@@ -5549,7 +5585,7 @@ fn run_app(
                 if let Some(w) = app.get_window(label) {
                     match event {
                         WindowEvent::CloseRequested { api, .. } => {
-                            if quit.prevent(&w) {
+                            if quit.prevent(&w, window::Request::Close) {
                                 api.prevent_close();
                             } else {
                                 placement.observe(&w);
@@ -5563,11 +5599,15 @@ fn run_app(
             RunEvent::WindowEvent { label, event, .. } if label == collab::web::LABEL => {
                 collab::web::window_event(app, event);
             }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => {
+                let _ = window::focus_desktop(app);
+            }
             RunEvent::ExitRequested { code, api, .. } => {
                 if let Some(w) = app.get_window("main") {
                     if !is_review_smoke
                         && *code != Some(tauri::RESTART_EXIT_CODE)
-                        && quit.prevent(&w)
+                        && quit.prevent(&w, window::Request::Quit)
                     {
                         api.prevent_exit();
                     } else {
@@ -5594,6 +5634,7 @@ fn run_app(
             // Shut every engine down gracefully (bounded, in parallel) before the process ends.
             let (tabs, previews) = {
                 let mut inner = shared.lock();
+                quit.detach_if_confirmed(&inner.sessions);
                 (
                     inner.sessions.take_workers(),
                     std::mem::take(&mut inner.previews),

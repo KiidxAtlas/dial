@@ -45,6 +45,10 @@ Settings categories collapse and show changed counts. A saved override can equal
 
 ## The sidebar
 
+In a narrow window, **Show sidebar** or **⌘/Ctrl+B** opens a temporary drawer. Use
+**⌘/Ctrl+Shift+F** to open it directly in search. Press **Escape** to return to the chat
+without stopping a running turn. The drawer doesn't change your wider layout.
+
 The sidebar follows **Settings → Appearance → Theme** (Light, Dark, or Match system) and the
 selected color theme.
 
@@ -55,10 +59,27 @@ In conversation Find, use **Jump to a request** to move to an earlier prompt wit
 
 Select the check status in a turn summary to review stale, skipped or failed checks. **Show receipt** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
 
+**Couldn’t load recorded turn results** means Desktop could not read the chat’s history, not that a check failed. Expand it and choose **Reload results** to retry the read without rerunning work.
+
+Long prompts show **Show full prompt** only when text is hidden at the current width. **Speech interrupted** refers to audio playback, not to whether the written answer finished.
+
+Tab to a wide reply table, code block or **Usage & stats** table and use **Left** and **Right** to scroll. A faded edge indicates more content on that side. When a card or diagram cannot render, its source stays available under the disclosure.
+
+If a flowchart preview drops a connection that Desktop detects, Desktop shows the source instead. In an interactive diagram with no preview, choose a part by title or ID to read its explanation without starting playback.
+
+In the image viewer, **Esc** closes the preview. For project images, **Enter** on the viewer itself opens the file in the default app. When a button has focus, **Enter** activates that button instead. In a narrow window, **Open** and **Show in folder** use icons.
+
 The composer’s approval control explains when Dial asks first, separately from sandbox restrictions. Open the context meter to see remaining capacity and compaction options. Settings groups specialized pages under **Advanced tools**; search still reaches them.
 
+In the Companion widget, **Add to draft** appends the report without sending it and folds Research results. Expand the results again to review the report. Switching to another chat or closing the widget asks before discarding unsent work.
+
+An open routine form stays available when narrowing the window hides the sidebar. Enter a valid time before saving. Changing projects resets the form and cancels any pending removal confirmation.
 
 Desktop keeps up to eight unanswered question forms in memory across chat switches, including attached images. Answering or skipping clears the form. These drafts do not survive quitting Desktop.
+
+When a permission and a question appear together, scroll inside each card for more details. **Always allow…** previews the matching session or project scope without granting it. Return to **Fewer options** to review queued requests before a batch decision. If a confirmation is replaced, focus returns to **Cancel**.
+
+An automatic reconnect countdown stops if you switch chats or the engine changes. A late refusal from that outage won’t appear in the new chat. In **Capture privacy**, an older status read cannot undo the displayed result of a confirmed pause.
 
 In **Changes**, focus the Git comparison tabs and use Left or Right to switch views, or Home and End to jump to the first or last view. **More file actions → Copy relative path** copies the project-relative file path.
 

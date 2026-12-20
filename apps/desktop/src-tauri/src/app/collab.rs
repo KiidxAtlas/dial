@@ -1,5 +1,6 @@
 //! The companion belongs to the open project, never to the selected chat or its engine.
 
+use super::window::focus_desktop;
 use super::{Command, Inner, Model, PREVIEW_NOTICE, Shared, Tab, Tabs, launcher};
 use crate::identities::Store;
 use crate::view::EntryView;
@@ -3695,17 +3696,6 @@ fn open_in_desktop(app: &AppHandle, root: &str) -> Result<(), String> {
     focus_desktop(app)
 }
 
-fn focus_desktop(app: &AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or("The project window is closed")?;
-    window
-        .show()
-        .and_then(|_| window.unminimize())
-        .and_then(|_| window.set_focus())
-        .map_err(|error| error.to_string())
-}
-
 fn route(shared: &Shared, root: &str, request: Request) -> Result<(), String> {
     route_with_browser(shared, root, request, None, || Ok(()))
 }
@@ -4293,7 +4283,7 @@ impl Chat {
         self.voice = voice_state;
         self.mark_delivered(&delivered);
         let speech_problem = self.speech.observe(
-            tab.as_deref_mut(),
+            tab,
             ready,
             deliver_notices && host.allow_work && !other_mic_busy,
         );

@@ -200,6 +200,18 @@ impl Tabs {
         }
     }
 
+    /// Restore only into the blank tab the UI prepared. An agent or popup can change the
+    /// active tab between IPC calls; check under the same lock that assigns the address.
+    fn load_target(&mut self, blank_tab: Option<u64>) -> Result<u64, String> {
+        if let Some(id) = blank_tab {
+            if self.active != id || self.active_tab().is_none_or(|tab| tab.url != BLANK) {
+                return Err("Browser tab changed; stopped reopening pages".into());
+            }
+            return Ok(id);
+        }
+        Ok(self.ensure().0)
+    }
+
     fn select(&mut self, id: u64) -> Result<(), String> {
         if !self.list.iter().any(|t| t.id == id) {
             return Err(format!("No browser tab {id}"));
@@ -700,14 +712,17 @@ const UNPLACED: Bounds = Bounds {
 /// Open `url` in the active tab without showing the browser: the agent's pages load while the
 /// user stays in whatever view they chose, and the panel shows the page when it next opens.
 #[tauri::command]
-pub async fn browser_load(app: AppHandle, url: String) -> Result<BrowserState, String> {
+pub async fn browser_load(
+    app: AppHandle,
+    url: String,
+    blank_tab: Option<u64>,
+) -> Result<BrowserState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let browser = app.state::<Browser>();
         let url = normalize_url_with(&url, browser.search().as_deref())?;
         let (id, bounds) = {
             let mut tabs = browser.tabs();
-            tabs.ensure();
-            let id = tabs.active;
+            let id = tabs.load_target(blank_tab)?;
             if let Some(tab) = tabs.get_mut(id) {
                 tab.url = url.clone();
             }

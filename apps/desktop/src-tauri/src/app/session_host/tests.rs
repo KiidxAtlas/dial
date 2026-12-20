@@ -139,11 +139,18 @@ fn parked_settings_apply_keeps_its_owner_and_blocks_restart_and_removal_until_se
         host.reserve_restart(vec![2], &[1]),
         Ok(ConfirmTerminals { ids: vec![2] })
     );
+    assert!(!host.voice_busy());
     host.tabs_mut().active_mut().model.voice.start(None);
+    assert!(host.voice_busy());
     assert_eq!(host.reserve_restart(vec![2], &[2]), Ok(Busy));
+    select(&mut host, "/a", || panic!("must reuse the parked project"));
+    assert!(host.voice_busy());
+    select(&mut host, "/b", || panic!("must reuse the parked project"));
     host.tabs_mut().active_mut().model.voice.stop();
+    assert!(host.voice_busy());
     assert_eq!(host.reserve_restart(vec![2], &[2]), Ok(Busy));
     host.tabs_mut().active_mut().model.voice.stopped();
+    assert!(!host.voice_busy());
     assert_eq!(host.reserve_restart(vec![2], &[2]), Ok(Reserved));
     assert!(host.allow_work().is_err());
     assert!(

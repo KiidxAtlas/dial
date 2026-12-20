@@ -1259,6 +1259,11 @@ impl Model {
             Update::Connected(ready) => {
                 self.connect(&ready);
                 self.session_cache_ready = false;
+                if let Some(snapshot) = ready.raw.get("desktop_continuation") {
+                    self.load_recovery_snapshot(snapshot);
+                    follow.push(Command::Recover);
+                    self.toast = Some("Reconnected to the background chat. Check any unfinished actions before retrying.".into());
+                }
                 self.session_review = None;
                 if self.spoken_replies_supported && self.spoken_replies() {
                     follow.push(Command::LiveMute(false));
