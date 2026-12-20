@@ -20,16 +20,22 @@ const MAX_FRAME: usize = 16 * 1024 * 1024;
 const MAX_HEADERS: usize = 128 * 1024;
 const MAX_STREAM: usize = 64 * 1024 * 1024;
 const MAX_BLOCKS: u64 = 4096;
+/// Placeholder tool for no-tool turns whose history holds tool blocks.
+const NO_TOOLS_PLACEHOLDER: &str = "__no_tools__";
 
 fn endpoint(route: &Route<'_>) -> Result<(String, String)> {
     super::provider::endpoint_url(route.base_url, route.allow_insecure)?;
     let uri: ureq::http::Uri = route.base_url.parse().context("invalid Bedrock endpoint")?;
     let host = uri.host().context("Bedrock endpoint has no host")?;
-    let region = endpoint_region(host)
-        .map(str::to_owned)
-        .or_else(|| std::env::var("AWS_REGION").ok().filter(|value| !value.trim().is_empty()))
-        .or_else(|| std::env::var("AWS_DEFAULT_REGION").ok().filter(|value| !value.trim().is_empty()))
-        .context("Bedrock region must be in an AWS endpoint hostname or AWS_REGION (required for gateways)")?;
+    let ambient = std::env::var("AWS_REGION")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("AWS_DEFAULT_REGION")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    let region = signing_region(host, route.model, ambient)?;
     Ok((
         format!(
             "{}/model/{}/converse-stream",
@@ -38,6 +44,131 @@ fn endpoint(route: &Route<'_>) -> Result<(String, String)> {
         ),
         region,
     ))
+}
+
+/// Default source region of each cross-region inference-profile geo prefix. A geo profile is
+/// served only from its own geo; `global.` profiles have no single home and are absent.
+const GEO_DEFAULT_REGION: &[(&str, &str)] = &[
+    ("us", "us-east-1"),
+    ("us-gov", "us-gov-west-1"),
+    ("eu", "eu-west-1"),
+    ("apac", "ap-southeast-1"),
+    ("au", "ap-southeast-2"),
+    ("jp", "ap-northeast-1"),
+];
+/// Cross-region profile prefixes in front of a foundation-model id (`eu.anthropic.claude-…`).
+const PROFILE_PREFIXES: &[&str] = &[
+    "us", "us-gov", "eu", "apac", "au", "jp", "ca", "in", "global",
+];
+
+/// Signing region: an AWS service host names it (an ARN model must then agree); a gateway uses
+/// the ARN's region, then `AWS_REGION`/`AWS_DEFAULT_REGION`, then a geo profile's home region.
+fn signing_region(host: &str, model: &str, ambient: Option<String>) -> Result<String> {
+    let arn = arn_region(model);
+    if let Some(region) = endpoint_region(host) {
+        if let Some(arn) = arn {
+            ensure!(
+                arn == region,
+                "Bedrock model ARN is in {arn} but the endpoint is in {region}; use the {arn} endpoint"
+            );
+        }
+        return Ok(region.to_owned());
+    }
+    arn.map(str::to_owned)
+        .or(ambient)
+        .or_else(|| {
+            let (geo, _) = model.split_once('.')?;
+            GEO_DEFAULT_REGION
+                .iter()
+                .find(|(prefix, _)| *prefix == geo)
+                .map(|(_, region)| (*region).to_owned())
+        })
+        .context("Bedrock region must be in an AWS endpoint hostname, a model ARN or AWS_REGION (required for gateways)")
+}
+/// `arn:<partition>:bedrock:<region>:…` model ids (inference profiles, provisioned models).
+fn arn_region(model: &str) -> Option<&str> {
+    let mut parts = model.splitn(5, ':');
+    (parts.next()? == "arn").then_some(())?;
+    parts.next()?;
+    (parts.next()? == "bedrock").then_some(())?;
+    parts.next().filter(|region| !region.is_empty())
+}
+/// The foundation-model id behind a profile prefix or a model/profile ARN. Application
+/// inference-profile ARNs carry no vendor and stay opaque.
+fn base_model(model: &str) -> &str {
+    let model = if model.starts_with("arn:") {
+        model.rsplit('/').next().unwrap_or(model)
+    } else {
+        model
+    };
+    match model.split_once('.') {
+        Some((prefix, rest)) if PROFILE_PREFIXES.contains(&prefix) && rest.contains('.') => rest,
+        _ => model,
+    }
+}
+/// First-party Claude id (`claude-opus-4-7`) for a Bedrock Claude id, without Bedrock's
+/// `-v1` revision suffix.
+fn claude_id(model: &str) -> Option<String> {
+    let id = super::identity::Identity::new(base_model(model)).anthropic_catalog_id()?;
+    Some(
+        id.rsplit_once("-v")
+            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(id.clone(), |(id, _)| id.to_owned()),
+    )
+}
+/// Adaptive thinking text is omitted unless `display: "summarized"` asks for it on this model.
+fn summarized_thinking(model: &str) -> bool {
+    claude_id(model)
+        .and_then(|id| super::catalog::bundled_model("anthropic", &id))
+        .is_some_and(|record| record.has(super::catalog::ModelFact::SummarizedThinking))
+}
+/// Claude 4.5 and later accept `cachePoint.ttl: "1h"`; other models reject the field.
+fn supports_hour_cache(model: &str) -> bool {
+    let Some(id) = claude_id(model) else {
+        return false;
+    };
+    let mut parts = id.trim_start_matches("claude-").split('-');
+    match parts.next() {
+        Some("fable" | "mythos") => true,
+        Some("opus" | "sonnet" | "haiku") => {
+            let major = parts.next().and_then(|p| p.parse::<u32>().ok());
+            let minor = parts
+                .next()
+                .filter(|p| p.len() <= 2)
+                .and_then(|p| p.parse::<u32>().ok())
+                .unwrap_or(0);
+            major.is_some_and(|major| (major, minor) >= (4, 5))
+        }
+        _ => false,
+    }
+}
+/// Claude takes images nested in `toolResult`; OpenAI-class models reject them there, and opaque
+/// ids (application inference-profile ARNs) get the hoisted shape every Converse model accepts.
+fn nests_tool_result_images(model: &str) -> bool {
+    base_model(model).starts_with("anthropic.") || claude_id(model).is_some()
+}
+/// Effort-mode (OpenAI-schema) models take `reasoning.effort` in place of Anthropic's
+/// `output_config.effort`: OpenAI models, catalog effort-mode rows, and uncatalogued models
+/// whose profile declares an OpenAI reasoning API.
+fn reasoning_effort_field(model: &str, profile: &ModelProfile) -> bool {
+    match profile.capabilities.reasoning {
+        ReasoningApi::AnthropicAdaptive | ReasoningApi::AnthropicBudget => false,
+        api => {
+            base_model(model).starts_with("openai.")
+                || match super::catalog::bundled_model("amazon-bedrock", model) {
+                    Some(record) => record.thinking == Some(super::catalog::ThinkingMode::Effort),
+                    None => matches!(
+                        api,
+                        ReasoningApi::OpenaiEffort | ReasoningApi::OpenaiResponses
+                    ),
+                }
+        }
+    }
+}
+/// The configured key wins; otherwise Bedrock API keys come from `AWS_BEARER_TOKEN_BEDROCK`
+/// before the SigV4 credential chain is consulted.
+fn bearer_token<'a>(configured: Option<&'a str>, ambient: Option<&'a str>) -> Option<&'a str> {
+    configured.or(ambient.filter(|token| !token.trim().is_empty()))
 }
 // Infer only from AWS service names. A gateway's region-looking DNS label says nothing about
 // its upstream signing region; the operator must supply AWS_REGION in that case.
@@ -62,12 +193,12 @@ fn endpoint_region(host: &str) -> Option<&str> {
     })
 }
 
-fn scope(route: &Route<'_>, credentials: Option<&Credentials>) -> String {
+fn scope(route: &Route<'_>, bearer: Option<&str>, credentials: Option<&Credentials>) -> String {
     let identity = route
         .account_id
         .or_else(|| credentials.and_then(|c| c.account_id()))
         .or_else(|| credentials.map(|c| c.access_key_id()))
-        .or(route.auth)
+        .or(bearer)
         .unwrap_or("");
     let mut hash = Sha256::new();
     for part in [route.base_url.trim_end_matches('/'), route.model, identity] {
@@ -193,6 +324,17 @@ fn request(
 ) -> Result<Value> {
     let mut system = Vec::new();
     let mut messages: Vec<Value> = Vec::new();
+    let hoist_images = !nests_tool_result_images(model);
+    // Images lifted out of `toolResult` content follow the run of tool results they came from.
+    let mut hoisted: Vec<Value> = Vec::new();
+    let flush = |messages: &mut Vec<Value>, hoisted: &mut Vec<Value>| {
+        if let Some(last) = messages.last_mut().filter(|_| !hoisted.is_empty()) {
+            last["content"]
+                .as_array_mut()
+                .expect("constructed content")
+                .append(hoisted);
+        }
+    };
     for message in &chat.messages {
         let role = message["role"]
             .as_str()
@@ -211,9 +353,22 @@ fn request(
             "assistant" => "assistant",
             _ => bail!("unsupported Bedrock message role: {role}"),
         };
+        if role != "tool" {
+            flush(&mut messages, &mut hoisted);
+        }
         if role == "tool" {
             if blocks.is_empty() {
                 blocks.push(json!({"json":""}));
+            }
+            if hoist_images {
+                for block in &mut blocks {
+                    if block.get("image").is_some() {
+                        hoisted.push(std::mem::replace(
+                            block,
+                            json!({"text":"(see attached image)"}),
+                        ));
+                    }
+                }
             }
             let failed = message["is_error"] == true
                 || message["dial_evidence"]["is_error"] == true
@@ -274,6 +429,11 @@ fn request(
             messages.push(json!({"role":wire_role,"content":blocks}));
         }
     }
+    flush(&mut messages, &mut hoisted);
+    let tool_history = messages
+        .iter()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .any(|block| block.get("toolUse").is_some() || block.get("toolResult").is_some());
     let max_tokens = profile
         .and_then(|p| p.max_tokens)
         .filter(|n| *n > 0)
@@ -311,18 +471,28 @@ fn request(
                 p.capabilities.reasoning,
                 ReasoningApi::AnthropicBudget | ReasoningApi::AnthropicAdaptive
             );
+            // Effort-mode models think through `reasoning.effort`, not a `thinking` block.
             ensure!(
-                !thinking || anthropic,
-                "Bedrock thinking requires a declared Anthropic reasoning API"
+                !thinking || anthropic || reasoning_effort_field(model, p),
+                "Bedrock thinking requires a declared Anthropic reasoning API or an effort-mode model"
             );
             if anthropic {
                 body["additionalModelRequestFields"] = json!({"thinking":if !thinking { json!({"type":"disabled"}) } else if p.capabilities.reasoning == ReasoningApi::AnthropicAdaptive { json!({"type":"adaptive"}) } else { json!({"type":"enabled","budget_tokens":p.thinking_budget}) }});
             }
         }
         if let Some(effort) = p.reasoning_effort {
-            body["additionalModelRequestFields"]["output_config"] =
-                json!({"effort":p.reasoning_effort_wire(effort)});
+            let wire = p.reasoning_effort_wire(effort);
+            if reasoning_effort_field(model, p) {
+                body["additionalModelRequestFields"]["reasoning"] = json!({"effort":wire});
+            } else {
+                body["additionalModelRequestFields"]["output_config"] = json!({"effort":wire});
+            }
         }
+    }
+    if body["additionalModelRequestFields"]["thinking"]["type"] == "adaptive"
+        && summarized_thinking(model)
+    {
+        body["additionalModelRequestFields"]["thinking"]["display"] = json!("summarized");
     }
     // Budget-mode thinking needs a larger, paired output allowance. Other requests can
     // leave maxTokens unset without losing their planning budget.
@@ -343,11 +513,24 @@ fn request(
             tools.push(json!({"toolSpec":spec}));
         }
         body["toolConfig"] = json!({"tools":tools});
+    } else if tool_history {
+        // Bedrock rejects `toolUse`/`toolResult` history without a `toolConfig`; a no-tool turn
+        // (such as `/btw`) offers a placeholder the model is told not to call.
+        body["toolConfig"] = json!({"tools":[{"toolSpec":{
+            "name":NO_TOOLS_PLACEHOLDER,
+            "description":"Placeholder required by Bedrock validation. Do not call; answer with text.",
+            "inputSchema":{"json":{"type":"object","properties":{}}}
+        }}],"toolChoice":{"auto":{}}});
     }
     if let Some(p) =
         profile.filter(|p| p.capabilities.prompt_cache && p.prompt_cache != Some(false))
     {
-        let checkpoint = json!({"cachePoint":{"type":"default","ttl":if p.cache_retention == CacheRetention::Long { "1h" } else { "5m" }}});
+        // Omitting `ttl` means the default five minutes; models without the hour tier reject it.
+        let mut point = json!({"type":"default"});
+        if p.cache_retention == CacheRetention::Long && supports_hour_cache(model) {
+            point["ttl"] = json!("1h");
+        }
+        let checkpoint = json!({ "cachePoint": point });
         if !system.is_empty() {
             system.push(checkpoint.clone());
         }
@@ -471,6 +654,8 @@ enum Content {
         name: String,
         input: String,
     },
+    /// A tool call on a no-tool turn: there is nothing to dispatch, so it is dropped.
+    Discarded,
 }
 struct Block {
     content: Content,
@@ -481,6 +666,8 @@ struct Accumulator {
     blocks: BTreeMap<u64, Block>,
     started: bool,
     stopped: bool,
+    /// The request offered no tools (at most the placeholder), so tool calls are not real.
+    no_tools: bool,
     reply: Reply,
 }
 impl Accumulator {
@@ -537,13 +724,20 @@ impl Accumulator {
                 self.blocks.values().all(|b| b.closed),
                 "Bedrock messageStop before content blocks closed"
             );
-            self.reply.finish_reason = match value["stopReason"]
+            let reason = value["stopReason"]
                 .as_str()
-                .context("Bedrock messageStop missing stop reason")?
-            {
+                .context("Bedrock messageStop missing stop reason")?;
+            self.reply.finish_reason = match reason {
                 "end_turn" | "stop_sequence" => "stop",
+                "tool_use" if self.no_tools => "stop",
                 "tool_use" => "tool_calls",
-                "max_tokens" => "length",
+                "max_tokens" | "model_context_window_exceeded" => "length",
+                // A guardrail or content filter ends the turn, often with no content; report a
+                // provider decline rather than an empty completion.
+                "guardrail_intervened" | "content_filtered" => {
+                    self.reply.refusal_category = Some(reason.to_owned());
+                    "content_filter"
+                }
                 other => other,
             }
             .into();
@@ -576,6 +770,16 @@ impl Accumulator {
                 !id.is_empty() && !name.is_empty() && !self.blocks.contains_key(&index),
                 "invalid or duplicate Bedrock tool start"
             );
+            if self.no_tools {
+                self.blocks.insert(
+                    index,
+                    Block {
+                        content: Content::Discarded,
+                        closed: false,
+                    },
+                );
+                return Ok(true);
+            }
             self.blocks.insert(
                 index,
                 Block {
@@ -675,7 +879,11 @@ impl Accumulator {
                 input: arguments,
             } = &mut block.content
             else {
-                bail!("Bedrock tool delta on non-tool block");
+                ensure!(
+                    matches!(block.content, Content::Discarded),
+                    "Bedrock tool delta on non-tool block"
+                );
+                return Ok(true);
             };
             arguments.push_str(input);
             ensure!(
@@ -699,9 +907,13 @@ impl Accumulator {
                 super::stream::IncompleteStream("Bedrock stream ended before messageStop").into(),
             );
         }
+        // A declined turn has no calls to run, as for Chat Completions `content_filter`.
+        let drop_tools = self.reply.finish_reason == "content_filter";
         let mut native = Vec::with_capacity(self.blocks.len());
         for block in self.blocks.into_values() {
             match block.content {
+                Content::Discarded => {}
+                Content::Tool { .. } if drop_tools => {}
                 Content::Text(text) => {
                     self.reply.text.push_str(&text);
                     native.push(json!({"text":text}));
@@ -763,7 +975,13 @@ pub(super) fn exchange(
         return Err(Interrupted.into());
     }
     let (url, region) = endpoint(route)?;
-    let credentials = if route.auth.is_none() {
+    let ambient_token = route
+        .auth
+        .is_none()
+        .then(|| std::env::var("AWS_BEARER_TOKEN_BEDROCK").ok())
+        .flatten();
+    let bearer = bearer_token(route.auth, ambient_token.as_deref());
+    let credentials = if bearer.is_none() {
         Some(super::aws_credentials::resolve(
             &region,
             timeout,
@@ -772,7 +990,7 @@ pub(super) fn exchange(
     } else {
         None
     };
-    let replay_scope = scope(route, credentials.as_ref());
+    let replay_scope = scope(route, bearer, credentials.as_ref());
     let bytes = serde_json::to_vec(&request(route.model, chat, profile, &replay_scope)?)?;
     let mut headers = route.headers.to_vec();
     ensure!(
@@ -794,7 +1012,7 @@ pub(super) fn exchange(
     ]);
     let authorization;
     let signed;
-    if let Some(token) = route.auth {
+    if let Some(token) = bearer {
         authorization = format!("Bearer {token}");
         headers.push(("authorization", &authorization));
     } else {
@@ -818,10 +1036,13 @@ pub(super) fn exchange(
         Some(interrupt.clone()),
         &headers,
     )?;
-    super::check_http_status(&mut response, route.auth, None)?;
+    super::check_http_status(&mut response, bearer, None)?;
     let mut reader = response.body_mut().as_reader();
     let mut consumed = 0;
-    let mut state = Accumulator::default();
+    let mut state = Accumulator {
+        no_tools: chat.tools.is_empty(),
+        ..Accumulator::default()
+    };
     loop {
         if interrupt.load(Ordering::SeqCst) {
             return Err(Interrupted.into());
@@ -883,7 +1104,7 @@ pub(super) fn exchange(
                 _ => 400,
             };
             let body = super::read_bounded(payload, super::ERROR_EXCERPT_BYTES)?;
-            return Err(super::http_error(status, &body, route.auth, None))
+            return Err(super::http_error(status, &body, bearer, None))
                 .with_context(|| format!("Bedrock stream {name}"));
         }
         ensure!(

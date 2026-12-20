@@ -42,7 +42,7 @@ pub fn search(
 
 /// A host without `www.`, the path without a trailing slash, and the query string. Two URLs with the
 /// same key are the same page for ranking purposes.
-fn dedup_key(url: &str) -> String {
+pub(in crate::tools::net::web) fn dedup_key(url: &str) -> String {
     let Ok(parsed) = url::Url::parse(url) else {
         return url.to_owned();
     };

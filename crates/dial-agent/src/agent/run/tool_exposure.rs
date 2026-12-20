@@ -116,6 +116,19 @@ impl<'a> Agent<'a> {
         let Some(endpoint) = &config.endpoint else {
             return;
         };
+        // Hosted API protocols do not expose local server metadata routes.
+        if matches!(
+            endpoint.protocol,
+            Some(
+                crate::llm::model_config::ApiProtocol::Anthropic
+                    | crate::llm::model_config::ApiProtocol::Gemini
+                    | crate::llm::model_config::ApiProtocol::Bedrock
+                    | crate::llm::model_config::ApiProtocol::Vertex
+                    | crate::llm::model_config::ApiProtocol::VertexAnthropic
+            )
+        ) {
+            return;
+        }
         let token = crate::llm::catalog::resolve_credential(
             &config.user_dir,
             &endpoint.base_url,
@@ -178,10 +191,11 @@ impl<'a> Agent<'a> {
     /// server probe reports a loaded size or the session switches; `probe_context` re-renders the system
     /// prompt when such a change flips the profile, so the prefix stays byte-stable within a turn.
     pub(in crate::agent) fn lean_local(&self) -> bool {
-        if self.hermetic || !self.config.local_main_model() {
+        let config = &self.auth_config;
+        if self.hermetic || !config.local_main_model() {
             return false;
         }
-        match self.config.assistance.lean_local {
+        match config.assistance.lean_local {
             LeanLocal::Off => false,
             LeanLocal::On => true,
             LeanLocal::Auto => self.context_window() <= LEAN_AUTO_MAX_WINDOW,
@@ -191,10 +205,11 @@ impl<'a> Agent<'a> {
     /// Whether the selected provider serves one request at a time: `task.provider_concurrency` is unset
     /// or at most 1 (the slot limit `provider_slots` applies to a local server).
     fn single_request_server(&self) -> bool {
-        self.config
+        let config = &self.auth_config;
+        config
             .task
             .provider_concurrency
-            .get(&self.config.selection().provider)
+            .get(&config.selection().provider)
             .copied()
             .is_none_or(|limit| limit <= 1)
     }
@@ -1391,6 +1406,24 @@ impl<'a> Agent<'a> {
             self.compact_search_schema_parameters(),
             Some(&self.enabled_tools),
         );
+        if self.config.efficiency.enabled
+            && self.modes.launch.unattended
+            && !self.hermetic
+            && self.edit_mode() == crate::config::types::EditMode::Hashline
+        {
+            for schema in &mut schemas {
+                let description = match schema["function"]["name"].as_str() {
+                    Some("read") if !foreign_tool("read", self.config, &self.ext) => {
+                        "File/dir: path or 16 paths max. Text/docs/data/DB/archive/media/binary. Large: :outline, :sym=NAME or search. 48 KiB; page offset/limit. :50-100 :50+20 :-30 :80~10 :outline=NAME :bytes=O+N :raw :member :table :profile :rows=O+N :sheet=N ?q=<jq> :img :page=N:img. ssh:// http(s):// pr://N issue://N conflict:// artifact://H sys://procs|ports|host. [PATH#TAG] LINE:TEXT; rereads diff."
+                    }
+                    Some("edit") if !foreign_tool("edit", self.config, &self.ext) => {
+                        "Existing files: input starts each file with [PATH#TAG] from read/search/edit/write. Complete numbered snapshot rows only (1-based; no clips/outlines).\nPUT N.=M: replace inclusive (N.=N single); CUT N.=M deletes. PUT <N: before; PUT >N: after; PUT >$: end.\nPUT N*: replace block; PUT >N*: append after block; CUT N* deletes block. REM deletes file; MV new/path after edits.\nPrefix PUT lines with + before indentation (blank +, signs ++x/+-x); no - rows or empty PUT. Move: CUT 3.=5 @tmp then PUT >9 @tmp or PUT N.=M @tmp (omit @tmp for unnamed).\nEx:\n[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;\nOn conflict reuse complete rows, read gaps, retry with fresh header."
+                    }
+                    _ => continue,
+                };
+                schema["function"]["description"] = json!(description);
+            }
+        }
         Ok(schemas)
     }
 
@@ -1784,6 +1817,7 @@ impl<'a> Agent<'a> {
 pub(in crate::agent) enum CapabilityGap {
     /// A required visual check has no rendered evidence yet.
     MissingVisualEvidence,
+    MissingTypePreview,
     /// A check or command failed and its diagnostic is not yet inspected.
     DiagnosticFailure,
 }
@@ -1792,6 +1826,7 @@ impl CapabilityGap {
     fn query(self) -> &'static str {
         match self {
             Self::MissingVisualEvidence => "browser rendered screenshot",
+            Self::MissingTypePreview => "mcp__dial_desktop__types_screenshot",
             Self::DiagnosticFailure => "debugger runtime diagnostics",
         }
     }
@@ -1894,6 +1929,8 @@ impl Agent<'_> {
         .into_iter()
         .filter(|entry| entry.2)
         .map(|entry| entry.0)
+        // A similarly named screenshot tool cannot inspect the Type's isolated preview.
+        .filter(|name| gap != CapabilityGap::MissingTypePreview || name == gap.query())
         .collect();
         if activated.is_empty() {
             return Ok(Vec::new());
@@ -2062,10 +2099,22 @@ fn bare_schemas_for(
                 .into_iter()
                 .flatten()
                 .filter_map(|(key, property)| {
-                    // Bound the local shell offer while retaining full argument help.
+                    // Bound the compact shell offer while retaining full argument help (`parameter_help`).
                     if compact_search
                         && name == "bash"
-                        && matches!(key.as_str(), "cwd" | "background" | "trace" | "session")
+                        && matches!(
+                            key.as_str(),
+                            "cwd"
+                                | "background"
+                                | "trace"
+                                | "session"
+                                | "command"
+                                | "timeout"
+                                | "idle_timeout"
+                                | "pty"
+                                | "expected_exit_codes"
+                                | "output"
+                        )
                     {
                         return None;
                     }

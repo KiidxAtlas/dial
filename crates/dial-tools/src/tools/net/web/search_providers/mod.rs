@@ -28,6 +28,7 @@ mod tinyfish;
 mod xai;
 pub use domains::DomainFilter;
 pub use grounded::saved_key;
+pub(super) use public::dedup_key;
 
 use super::content;
 use super::fetch::{Client, Response, percent_encode};
@@ -458,7 +459,8 @@ fn run_chain(
                     .into_iter()
                     .filter(|result| !result.url.is_empty())
                     .collect();
-                let nothing = present.is_empty() && parsed.answer.is_none();
+                let empty_scrape =
+                    is_scraper(provider) && present.is_empty() && parsed.answer.is_none();
                 let (mut results, domain_note) = query.filter.apply(present);
                 results.truncate(query.limit);
                 let found = Found {
@@ -467,7 +469,9 @@ fn run_chain(
                     results,
                     domain_note,
                 };
-                if nothing && is_scraper(provider) && position + 1 < chain.len() {
+                if (empty_scrape || (query.filter.targeted() && found.results.is_empty()))
+                    && position + 1 < chain.len()
+                {
                     failures.push(format!(
                         "{}: no results (the page may have changed or blocked the request)",
                         provider.name()

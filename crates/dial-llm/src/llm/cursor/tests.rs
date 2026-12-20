@@ -127,28 +127,111 @@ fn trailing_tool_result_resumes_with_every_message_in_the_root() {
 }
 
 #[test]
-fn runs_that_cannot_be_resumed_or_carry_images_are_rejected() {
-    assert!(
-        run_request(
-            &chat(vec![json!({"role": "assistant", "content": "done"})]),
-            "m",
-            "c"
-        )
-        .is_err()
+fn runs_that_cannot_be_resumed_are_rejected() {
+    let cases = [
+        (
+            "trailing assistant message",
+            json!({"role": "assistant", "content": "done"}),
+        ),
+        (
+            "blank user message",
+            json!({"role": "user", "content": "   "}),
+        ),
+        (
+            "unsupported part",
+            json!({"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "x"}}]}),
+        ),
+    ];
+    for (label, message) in cases {
+        assert!(
+            run_request(&chat(vec![message]), "m", "c").is_err(),
+            "{label}"
+        );
+    }
+}
+
+type DecodedRun = (Vec<Value>, String, Vec<(String, Vec<u8>)>);
+
+/// Roots and the user action of an encoded run request.
+fn decode_run(bytes: &[u8]) -> DecodedRun {
+    let client = Fields::parse(bytes).unwrap();
+    let run = client.message(CLIENT_RUN_REQUEST).unwrap().unwrap();
+    let roots = run
+        .message(1)
+        .unwrap()
+        .unwrap()
+        .bytes_all(1)
+        .map(|bytes| serde_json::from_slice::<Value>(bytes).unwrap())
+        .collect();
+    let user = run
+        .message(2)
+        .unwrap()
+        .unwrap()
+        .message(1)
+        .unwrap()
+        .unwrap()
+        .message(1)
+        .unwrap()
+        .unwrap();
+    let images = match user.message(3).unwrap() {
+        Some(context) => context
+            .messages(1)
+            .unwrap()
+            .into_iter()
+            .map(|image| (image.string(7), image.bytes(8).unwrap().to_vec()))
+            .collect(),
+        None => Vec::new(),
+    };
+    (roots, user.string(1), images)
+}
+
+#[test]
+fn history_images_become_placeholders_and_current_images_are_selected() {
+    let data = STANDARD.encode(b"png-bytes");
+    let inline =
+        json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}});
+    let bytes = run_request(
+        &chat(vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "look"}, inline.clone()]}),
+            json!({"role": "assistant", "content": "a cat"}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "and this?"},
+                inline,
+                {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}},
+            ]}),
+        ]),
+        "m",
+        "c",
+    )
+    .unwrap();
+    let (roots, text, images) = decode_run(&bytes);
+    assert_eq!(roots.len(), 2);
+    assert_eq!(
+        roots[0]["content"],
+        json!([{"type": "text", "text": "look"}, {"type": "text", "text": IMAGE_PLACEHOLDER}]),
+        "history image is replaced by text"
     );
-    assert!(
-        run_request(
-            &chat(vec![json!({"role": "user", "content": "   "})]),
-            "m",
-            "c"
-        )
-        .is_err()
+    assert_eq!(
+        text,
+        format!("and this?\n{IMAGE_PLACEHOLDER}"),
+        "an image held only by URL stays a placeholder"
     );
-    let image = chat(vec![
-        json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}),
-    ]);
-    let error = run_request(&image, "m", "c").unwrap_err();
-    assert!(error.to_string().contains("image_url"));
+    assert_eq!(
+        images,
+        vec![("image/png".to_owned(), b"png-bytes".to_vec())]
+    );
+
+    let image_only = run_request(
+        &chat(vec![json!({"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{data}")}},
+        ]})]),
+        "m",
+        "c",
+    )
+    .unwrap();
+    let (_, text, images) = decode_run(&image_only);
+    assert_eq!(text, "", "an image-only turn is still a valid user action");
+    assert_eq!(images.len(), 1);
 }
 
 #[test]
@@ -342,13 +425,14 @@ fn trailer_errors_are_classified_and_malformed_trailers_fail() {
     assert!(trailer_error(b"not json").is_err());
 }
 
-/// Reads one HTTP/1.1 request and returns its path and body.
-fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+/// Reads one HTTP/1.1 request and returns its path, `Authorization` header and body.
+fn read_request(stream: &mut TcpStream) -> (String, String, Vec<u8>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let path = line.split_whitespace().nth(1).unwrap().to_owned();
     let mut length = 0usize;
+    let mut auth = String::new();
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
@@ -356,44 +440,83 @@ fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
         if header.is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap();
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            } else if name.eq_ignore_ascii_case("authorization") {
+                value.trim().clone_into(&mut auth);
+            }
         }
     }
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body).unwrap();
-    (path, body)
+    (path, auth, body)
 }
 
-/// Fake Cursor server: BidiAppend bodies are reported on the returned channel. RunSSE waits
-/// for the first append (so the run request is proven uploaded) and then streams `frames`.
-fn spawn_fake_server(frames: Vec<u8>) -> (String, mpsc::Receiver<Vec<u8>>) {
+/// A JWT-shaped access token, so the transport uses it without an API-key exchange.
+fn jwt(subject: &str) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let payload = URL_SAFE_NO_PAD.encode(json!({"sub": subject}).to_string());
+    format!("h.{payload}.s")
+}
+
+/// What the fake server saw: every run request's conversation id, every RunSSE
+/// `Authorization` header, and every API-key exchange `Authorization` header, in order.
+#[derive(Default)]
+struct Seen {
+    conversations: Vec<String>,
+    run_auth: Vec<String>,
+    exchanges: Vec<String>,
+}
+
+/// Fake Cursor server. Each RunSSE waits for its run request to arrive through BidiAppend (so
+/// the upload is proven) and then streams the next entry of `runs`; the last entry repeats.
+/// `/auth/exchange_user_api_key` answers with `exchanged` as the access token.
+fn spawn_fake_server(runs: Vec<Vec<u8>>, exchanged: String) -> (String, Arc<Mutex<Seen>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let (appends_tx, appends_rx) = mpsc::channel::<Vec<u8>>();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let runs = Arc::new(Mutex::new(std::collections::VecDeque::from(runs)));
     let (ready_tx, ready_rx) = mpsc::channel::<()>();
     let ready_rx = Arc::new(Mutex::new(ready_rx));
+    let server_seen = Arc::clone(&seen);
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let appends_tx = appends_tx.clone();
+            let seen = Arc::clone(&server_seen);
             let ready_tx = ready_tx.clone();
             let ready_rx = Arc::clone(&ready_rx);
-            let frames = frames.clone();
+            let runs = Arc::clone(&runs);
+            let exchanged = exchanged.clone();
             thread::spawn(move || {
-                let (path, body) = read_request(&mut stream);
+                let (path, auth, body) = read_request(&mut stream);
                 let response = if path.ends_with("BidiAppend") {
-                    let _ = appends_tx.send(body);
-                    let _ = ready_tx.send(());
+                    let envelope = Fields::parse(&body).unwrap();
+                    let data = envelope.bytes(4).unwrap_or(&[]);
+                    if let Some(run) = Fields::parse(data)
+                        .unwrap()
+                        .message(CLIENT_RUN_REQUEST)
+                        .unwrap()
+                    {
+                        seen.lock().unwrap().conversations.push(run.string(5));
+                        let _ = ready_tx.send(());
+                    }
                     Vec::new()
+                } else if path.ends_with(API_KEY_EXCHANGE_PATH) {
+                    seen.lock().unwrap().exchanges.push(auth);
+                    json!({"accessToken": exchanged}).to_string().into_bytes()
                 } else {
+                    seen.lock().unwrap().run_auth.push(auth);
                     let _ = ready_rx
                         .lock()
                         .unwrap()
                         .recv_timeout(Duration::from_secs(5));
-                    frames
+                    let mut runs = runs.lock().unwrap();
+                    if runs.len() > 1 {
+                        runs.pop_front().unwrap()
+                    } else {
+                        runs.front().cloned().unwrap_or_default()
+                    }
                 };
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/connect+proto\r\nConnection: close\r\n\r\n",
@@ -404,29 +527,45 @@ fn spawn_fake_server(frames: Vec<u8>) -> (String, mpsc::Receiver<Vec<u8>>) {
             });
         }
     });
-    (format!("http://{addr}"), appends_rx)
+    (format!("http://{addr}"), seen)
 }
 
-#[test]
-fn fake_server_receives_the_run_request_and_streams_the_reply() {
-    let mut frames = frame(0, &text_delta(1, "hello")).unwrap();
+fn reply_frames(text: &str) -> Vec<u8> {
+    let mut frames = frame(0, &text_delta(1, text)).unwrap();
     frames.extend(frame(0, &turn_ended(7, 3)).unwrap());
     frames.extend(frame(FLAG_END_STREAM, b"{}").unwrap());
-    let (base, appends) = spawn_fake_server(frames);
+    frames
+}
+
+fn exhausted_frames(text_first: Option<&str>) -> Vec<u8> {
+    let mut frames = text_first
+        .map(|text| frame(0, &text_delta(1, text)).unwrap())
+        .unwrap_or_default();
+    frames.extend(
+        frame(
+            FLAG_END_STREAM,
+            br#"{"error":{"code":"resource_exhausted","message":"quota"}}"#,
+        )
+        .unwrap(),
+    );
+    frames
+}
+
+fn run_once(base: &str, auth: &str, session_id: Option<&str>) -> Result<Reply> {
     let route = Route {
         cwd: None,
         protocol: ApiProtocol::Cursor,
-        base_url: &base,
+        base_url: base,
         model: "model-x",
-        auth: Some("test-token"),
+        auth: Some(auth),
         account_id: None,
         headers: &[],
         project_id: None,
         allow_insecure: true,
-        session_id: None,
+        session_id,
         request_id: None,
     };
-    let reply = exchange(
+    exchange(
         &route,
         &chat(vec![json!({"role": "user", "content": "hi"})]),
         30,
@@ -435,21 +574,88 @@ fn fake_server_receives_the_run_request_and_streams_the_reply() {
         None,
         &mut |_| true,
     )
-    .unwrap();
+}
+
+#[test]
+fn fake_server_receives_the_run_request_and_streams_the_reply() {
+    let (base, seen) = spawn_fake_server(vec![reply_frames("hello")], String::new());
+    let token = jwt("fake-server");
+    let reply = run_once(&base, &token, Some("conv-plain")).unwrap();
     assert_eq!(reply.text, "hello");
     assert_eq!(reply.finish_reason, "stop");
     assert_eq!(reply.prompt_tokens, Some(7));
-    let first = appends.recv_timeout(Duration::from_secs(5)).unwrap();
-    let envelope = Fields::parse(&first).unwrap();
-    assert_eq!(envelope.uint(3), 0);
-    let data = envelope.bytes(4).unwrap();
-    assert!(
-        Fields::parse(data)
-            .unwrap()
-            .message(CLIENT_RUN_REQUEST)
-            .unwrap()
-            .is_some()
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.conversations, ["conv-plain"]);
+    assert_eq!(seen.run_auth, [format!("Bearer {token}")]);
+    assert!(seen.exchanges.is_empty(), "a JWT is used as is");
+}
+
+#[test]
+fn api_keys_are_exchanged_once_and_the_access_token_reused() {
+    let access = jwt("exchanged");
+    let (base, seen) = spawn_fake_server(vec![reply_frames("ok")], access.clone());
+    for _ in 0..2 {
+        assert_eq!(
+            run_once(&base, "key_opaque_api_key", None).unwrap().text,
+            "ok"
+        );
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.exchanges, ["Bearer key_opaque_api_key"]);
+    assert_eq!(
+        seen.run_auth,
+        [format!("Bearer {access}"), format!("Bearer {access}")]
     );
+}
+
+#[test]
+fn resource_exhausted_before_output_retries_once_on_a_fresh_conversation() {
+    let token = jwt("rotation");
+
+    // Exhausted, then served on a fresh id; the next turn keeps the fresh id.
+    let (base, seen) = spawn_fake_server(
+        vec![
+            exhausted_frames(None),
+            reply_frames("one"),
+            reply_frames("two"),
+        ],
+        String::new(),
+    );
+    assert_eq!(
+        run_once(&base, &token, Some("conv-rotate-ok"))
+            .unwrap()
+            .text,
+        "one"
+    );
+    assert_eq!(
+        run_once(&base, &token, Some("conv-rotate-ok"))
+            .unwrap()
+            .text,
+        "two"
+    );
+    let ids = seen.lock().unwrap().conversations.clone();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert_eq!(ids[0], "conv-rotate-ok");
+    assert_ne!(ids[1], ids[0], "the retry uses a fresh conversation id");
+    assert_eq!(ids[2], ids[1], "later turns stay on the rotated id");
+
+    // Exhausted again on the fresh id: surfaced, and the next turn does not rotate again.
+    let (base, seen) = spawn_fake_server(vec![exhausted_frames(None)], String::new());
+    for _ in 0..2 {
+        let error = run_once(&base, &token, Some("conv-rotate-fail")).unwrap_err();
+        assert!(is_resource_exhausted(&error), "{error:#}");
+    }
+    let ids = seen.lock().unwrap().conversations.clone();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert_eq!(ids[0], "conv-rotate-fail");
+    assert_ne!(ids[1], ids[0]);
+    assert_eq!(ids[2], ids[1], "a failing rotation is not rotated again");
+
+    // Output already reached the caller: no retry.
+    let (base, seen) = spawn_fake_server(vec![exhausted_frames(Some("partial"))], String::new());
+    let error = run_once(&base, &token, Some("conv-rotate-emitted")).unwrap_err();
+    assert!(is_resource_exhausted(&error), "{error:#}");
+    assert_eq!(seen.lock().unwrap().conversations, ["conv-rotate-emitted"]);
 }
 
 /// Appends and heartbeats in one exchange share the uplink agent, so a keep-alive server sees
@@ -474,7 +680,7 @@ fn uplink_appends_reuse_one_connection() {
             stream.set_nonblocking(false).unwrap();
             connections += 1;
             while requests < 3 {
-                let (path, _) = read_request(&mut stream);
+                let (path, _, _) = read_request(&mut stream);
                 assert!(path.ends_with("BidiAppend"), "{path}");
                 requests += 1;
                 stream

@@ -28,11 +28,15 @@ fn curated_ids_are_unique_and_run_through_a_known_runtime() {
     ids.dedup();
     assert_eq!(ids.len(), total);
     for item in CURATED {
-        assert!(
-            matches!(item.runtime, "npx" | "uvx" | "docker"),
-            "{}",
-            item.id
-        );
+        match item.launch {
+            Launch::Stdio { runtime, .. } => {
+                assert!(matches!(runtime, "npx" | "uvx" | "docker"), "{}", item.id)
+            }
+            Launch::Remote { url } => {
+                assert!(url.starts_with("https://"), "{}", item.id);
+                assert!(item.env.is_empty() && item.project == ProjectRoot::Unused);
+            }
+        }
         assert_eq!(
             item.id,
             config_name(item.id),
@@ -106,6 +110,17 @@ fn graphify_runs_its_local_server_in_the_project_root_without_root_arguments() {
     let candidate = curated_candidate(filesystem, Path::new("/u"), Path::new("/work"));
     let server = candidate.server(&BTreeMap::new()).unwrap();
     assert_eq!(server.cwd, None);
+}
+
+#[test]
+fn remote_curated_entries_install_as_url_servers_without_inputs() {
+    let item = CURATED.iter().find(|c| c.id == "linear").unwrap();
+    let candidate = curated_candidate(item, Path::new("/u"), Path::new("/work"));
+    let server = candidate.server(&BTreeMap::new()).unwrap();
+    assert_eq!(server.url.as_deref(), Some("https://mcp.linear.app/mcp"));
+    assert!(server.program.as_os_str().is_empty() && server.args.is_empty());
+    assert!(server.env.is_empty() && candidate.inputs.is_empty());
+    assert!(server.oauth.client_id.is_none() && server.bearer_env.is_none());
 }
 
 #[test]

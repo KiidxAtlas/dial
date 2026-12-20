@@ -2038,3 +2038,71 @@ fn native_export_snapshots_the_active_branch_while_a_reply_is_streaming() {
     );
     assert!(client.shutdown(WAIT).unwrap().success());
 }
+
+#[test]
+fn isolated_text_generation_has_no_session_tools_or_project_inputs() {
+    let env = Env::new();
+    let server = Server::new(vec![text("Only a draft")]);
+    std::fs::write(
+        env.home.path().join("config.toml"),
+        format!(
+            "provider='endpoint'\nmodel='scripted'\n[endpoint]\nbase_url='{}'\n",
+            server.url
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.project.path().join("AGENTS.md"),
+        "private project context",
+    )
+    .unwrap();
+    let launch = Launch::new(env!("CARGO_BIN_EXE_dial"))
+        .arg("--text-generation")
+        .env("DIAL_HOME", env.home.path())
+        .current_dir(env.project.path());
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    assert!(client.ready().session_id.is_empty());
+    for method in ["send", "new_session", "auth_providers", "login"] {
+        assert!(!client.supports(method));
+    }
+    for invalid in [
+        json!({"prompt":" "}),
+        json!({"prompt":"a".repeat(32769)}),
+        json!({"prompt":"ok", "tools":[]}),
+    ] {
+        assert_eq!(
+            code(client.call("generate_text", invalid, WAIT).unwrap_err()),
+            "invalid_params"
+        );
+    }
+    let id = client
+        .request("generate_text", json!({"prompt":"Write a draft"}))
+        .unwrap();
+    let mut streamed = String::new();
+    loop {
+        match next(&mut client) {
+            Message::Event(event) if event.kind == "text" => {
+                streamed.push_str(event.body["delta"].as_str().unwrap())
+            }
+            Message::Response {
+                id: response,
+                result,
+                ..
+            } => {
+                assert_eq!(response, id);
+                assert_eq!(result.unwrap()["text"], "Only a draft");
+                break;
+            }
+            other => panic!("unexpected generation event {other:?}"),
+        }
+    }
+    assert_eq!(streamed, "Only a draft");
+    assert!(client.shutdown(WAIT).unwrap().success());
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["messages"],
+        json!([{"role":"user", "content":"Write a draft"}])
+    );
+    assert_eq!(requests[0]["tools"], json!([]));
+}

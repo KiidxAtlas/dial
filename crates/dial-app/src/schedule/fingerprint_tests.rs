@@ -88,9 +88,12 @@ fn selection_keeps_clean_entries_cached_but_checks_dirty_pending_and_missing_bas
         prompt: "inspect".into(),
         every_secs: None,
         watch: vec!["*.rs".into()],
+        at: vec![],
+        days: vec![],
         allow: vec![],
         approval: "readonly".into(),
         created: 0,
+        paused: false,
     };
     let mut scheduler = Scheduler::default();
     let errors = EntryErrors::default();
@@ -121,9 +124,12 @@ fn failing_watch_waits_for_error_retry_even_with_events_or_missing_baseline() {
         prompt: "inspect".into(),
         every_secs: None,
         watch: vec!["*.rs".into()],
+        at: vec![],
+        days: vec![],
         allow: vec![],
         approval: "readonly".into(),
         created: 0,
+        paused: false,
     };
     let scheduler = Scheduler::default();
     let mut errors = EntryErrors::default();
@@ -150,9 +156,12 @@ fn post_run_events_mark_the_entry_that_just_ran() {
         prompt: "inspect".into(),
         every_secs: None,
         watch: vec!["*.rs".into()],
+        at: vec![],
+        days: vec![],
         allow: vec![],
         approval: "readonly".into(),
         created: 0,
+        paused: false,
     };
     let globs = HashMap::from([(e.id.clone(), set(&["*.rs"]))]);
     let mut dirty = HashSet::new();

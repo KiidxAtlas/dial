@@ -171,7 +171,7 @@ pub(crate) fn missing_program(
     {
         match eval_language() {
             Some("py") => return format!(
-                "\n<dial-notice kind=\"missing_program\">`{name}` missing in this shell. Prefer offered `eval` language=py for equivalent checks: use Python on saved bytes, bind dial.check to dial.read. Versions/packages may differ; rerun any required shell check or report it unverified.</dial-notice>"
+                "\n<dial-notice kind=\"missing_program\">`{name}` missing in this shell. Use offered `eval` language=py for equivalent checks. Reuse existing variables; check saved bytes with dial.check bound to dial.read. Versions/packages may differ; rerun any required shell check or report it unverified.</dial-notice>"
             ),
             Some("js") => " No Python eval resolved. Offered `eval` (language `js`) checks only portable logic; don't change the solution for JS-only discrepancies." ,
             _ => " No launcher-backed eval is offered; loading a schema won't install Python. Report alternatives as partial coverage.",

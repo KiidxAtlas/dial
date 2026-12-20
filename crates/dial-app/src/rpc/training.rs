@@ -40,6 +40,7 @@ fn compatibility(config: &Config) -> (Option<LocalFormat>, Option<&'static str>)
         Some(LocalFormat::Exl3) => Some(
             "EXL3 quantized checkpoints serve PEFT LoRA adapters via ExLlamaV3/TabbyAPI, but training requires an unquantized HuggingFace safetensors base checkpoint (then export PEFT or EXL3).",
         ),
+        Some(LocalFormat::Muse) => Some("Muse Glimmer ExecuTorch exports are inference-only."),
         Some(LocalFormat::Splash) => Some(
             "Splash bundles run in LM Studio. Choose the original model’s compatible MLX checkpoint to train it.",
         ),

@@ -233,6 +233,8 @@ struct Block {
     breaks_run: bool,
     /// When a tool call started, for the live elapsed time of a running card.
     started: Option<Instant>,
+    /// The preparing card is showing an authorized draft instead of partial JSON.
+    draft_edit: bool,
     /// The call is held at the approval prompt: it shows that, not a running clock.
     awaiting_approval: bool,
     /// The user approved this call at the prompt; the settled card says so on its facts edge.
@@ -273,6 +275,7 @@ impl Block {
             reveal: None,
             breaks_run: false,
             started: None,
+            draft_edit: false,
             awaiting_approval: false,
             approved: false,
             repeats: 0,
@@ -1675,6 +1678,7 @@ impl Transcript {
             let block = &mut self.blocks[index];
             // The call itself starts now, not when its arguments began streaming.
             block.started = Some(Instant::now());
+            block.draft_edit = false;
             if let Kind::Tool(tool) = &mut block.kind {
                 tool.name = name.to_owned();
                 tool.summary = summary.to_owned();
@@ -1715,7 +1719,9 @@ impl Transcript {
             let block = &mut self.blocks[index];
             if let Kind::Tool(tool) = &mut block.kind {
                 Self::append_partial(&mut tool.input, delta);
-                Self::show_partial(tool);
+                if !block.draft_edit {
+                    Self::show_partial(tool);
+                }
             }
             block.bump_revision();
             return;
@@ -1745,11 +1751,33 @@ impl Transcript {
         }
     }
 
+    /// Only a still-preparing card can own a speculative diff. Never create a
+    /// transcript row or update an executing tool from a late preview.
+    pub fn edit_preview(&mut self, id: &str, text: &str) {
+        let Some(index) = self.live_running_index(id) else {
+            return;
+        };
+        let block = &mut self.blocks[index];
+        if block.started.is_none()
+            && let Kind::Tool(tool) = &mut block.kind
+        {
+            block.draft_edit = !text.is_empty();
+            if text.is_empty() {
+                Self::show_partial(tool);
+            } else {
+                tool.progress = Some(format!("Draft edit · not applied\n{text}"));
+            }
+            block.bump_revision();
+        }
+    }
+
     /// What a card whose arguments are still arriving shows. Once they parse, the card reads like
     /// the call it will be (`$ cargo test`, not `$ bash` over raw JSON) and says it has not
     /// started; until then the newest partial text is its body.
     fn show_partial(tool: &mut Tool) {
-        if serde_json::from_str::<serde_json::Value>(&tool.input).is_ok_and(|v| v.is_object()) {
+        if tool.input.ends_with('}')
+            && serde_json::from_str::<serde_json::Value>(&tool.input).is_ok_and(|v| v.is_object())
+        {
             tool.presentation =
                 crate::agent::legacy_tool_presentation(&tool.name, &tool.name, &tool.input);
             tool.summary = tool.presentation.target.clone();

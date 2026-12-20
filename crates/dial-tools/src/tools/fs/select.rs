@@ -246,6 +246,9 @@ pub(in crate::tools) fn split_target<'a>(
     if ws.resolve_read(input).is_ok_and(|p| p.exists()) {
         return Ok((input, Selector::default()));
     }
+    if let Some(path) = crate::llm::images::raster_selector(input) {
+        return Ok((path, Selector::default()));
+    }
     split_selector(input)
 }
 

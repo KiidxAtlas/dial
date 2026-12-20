@@ -80,13 +80,13 @@ pub(super) const ROUTES: &[Route] = &[
 pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.action) {
         ("jobs", "start") => Some(
-            "For jobs that must outlive Dial, use a unique name and persist=true without ready or until. Keep persist=true on follow-ups; check readiness with wait until=<log regex>.",
+            "Start a background job. To survive Dial exit, set a unique name and persist=true without ready or until. Keep persist=true on follow-ups. Test readiness with wait until=<log regex>.",
         ),
         ("tools", "discover") => Some(
-            "Find specialist tools by query (* lists, select:a,b matches names); load:true activates matches next request.",
+            "Find tools by query. * lists tools; select:a,b matches names. load:true activates matches next request.",
         ),
-        ("tools", "load") => Some("Activate names next request; optionally unload others."),
-        ("tools", "unload") => Some("Unpin names."),
+        ("tools", "load") => Some("Activate named tools next request; optionally unload others."),
+        ("tools", "unload") => Some("Unpin named tools."),
         _ => None,
     }
 }

@@ -58,7 +58,7 @@ fn install_dir_lives_under_user_dir() {
 }
 
 #[test]
-fn locate_prefers_dial_install_then_path() {
+fn locate_prefers_path_then_dial_install() {
     let tmp = tempfile::tempdir().unwrap();
     let user = tmp.path().join("user");
     let path_dir = tmp.path().join("path");
@@ -88,12 +88,28 @@ fn locate_prefers_dial_install_then_path() {
         assert_eq!(from_path(), path_dir.join(program).canonicalize().unwrap());
         fake_bin(&private.join("node_modules/bun/bin"), "bun.exe");
         assert_eq!(
-            candidates(bun, &env).next(),
+            candidates(bun, &env).next().unwrap().canonicalize().unwrap(),
+            path_dir.join(program).canonicalize().unwrap()
+        );
+        let no_path = Env {
+            path: Vec::new(),
+            user_dir: user.clone(),
+        };
+        assert_eq!(
+            candidates(bun, &no_path).next(),
             Some(private.join("node_modules/bun/bin/bun.exe"))
         );
     } else {
         assert_eq!(
-            locate(bun, &env),
+            locate(bun, &env).unwrap().canonicalize().unwrap(),
+            path_dir.join(program).canonicalize().unwrap()
+        );
+        let no_path = Env {
+            path: Vec::new(),
+            user_dir: user,
+        };
+        assert_eq!(
+            locate(bun, &no_path),
             Some(private.join("node_modules/.bin/bun"))
         );
     }
@@ -144,6 +160,7 @@ fn every_local_engine_recipe_is_registered() {
         LocalEngine::Mlx,
         LocalEngine::MlxServe,
         LocalEngine::VllmMlx,
+        LocalEngine::MuseInference,
         LocalEngine::LlamaCpp,
         LocalEngine::Atomic,
         LocalEngine::IkLlama,
@@ -201,6 +218,10 @@ fn node_probe_skips_project_aliases_and_uses_a_compatible_fallback() {
     fake_bin(managed.parent().unwrap(), "node");
     assert_eq!(locate(recipe, &env), Some(system.join("node")));
     std::fs::write(&managed, "#!/bin/sh\necho v24.0.0\n").unwrap();
+    // A compatible system node stays preferred over a managed copy.
+    assert_eq!(locate(recipe, &env), Some(system.join("node")));
+    // An incompatible system node falls back to the compatible managed copy.
+    std::fs::write(system.join("node"), "#!/bin/sh\necho v18.0.0\n").unwrap();
     assert_eq!(locate(recipe, &env), Some(managed));
 }
 

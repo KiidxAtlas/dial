@@ -51,9 +51,12 @@ pub(super) fn exchange(
     let assistant_id = route
         .request_id
         .context("Factory Droid requires a request id")?;
+    // Factory's gateway authenticates LLM traffic with `Authorization: Bearer`, the same scheme
+    // the usage report sends; a bare token is refused as a missing authorization token.
+    let bearer = format!("Bearer {token}");
     let mut headers = route.headers.to_vec();
     headers.extend([
-        ("Authorization", token),
+        ("Authorization", bearer.as_str()),
         ("User-Agent", "factory-cli/0.230.0"),
         ("X-Client-Version", "0.230.0"),
         ("X-Factory-Client", "cli"),

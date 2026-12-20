@@ -217,16 +217,18 @@ fn glob_history_before_previews_remains_compatible() {
     let registry = Registry::new();
     let current = crate::tools::schema("glob", crate::config::types::EditMode::Hashline).unwrap();
     let mut before = current.clone();
-    before["function"]["parameters"]["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("preview");
-    let identity = identities(&[before], &registry)["glob"].clone();
-    let history = vec![json!({"role":"assistant", "dial_tool_contracts":{"call":identity}})];
-    validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
-    let mut changed = current;
+    let mut changed = current.clone();
     changed["function"]["parameters"]["properties"]["pattern"]["type"] = json!("integer");
-    assert!(validate_history(&history, &[changed], &registry).is_err());
+    for property in ["ignore_case", "preview"] {
+        let properties = before["function"]["parameters"]["properties"]
+            .as_object_mut()
+            .unwrap();
+        assert!(properties.remove(property).is_some());
+        let identity = identities(std::slice::from_ref(&before), &registry)["glob"].clone();
+        let history = vec![json!({"role":"assistant", "dial_tool_contracts":{"call":identity}})];
+        validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
+        assert!(validate_history(&history, std::slice::from_ref(&changed), &registry).is_err());
+    }
 }
 
 #[test]
@@ -748,7 +750,12 @@ fn web_search_history_recorded_before_added_providers_stays_valid() {
     before["function"]["parameters"]["properties"]
         .as_object_mut()
         .unwrap()
-        .retain(|name, _| !matches!(name.as_str(), "domains" | "exclude_domains" | "fetch_top"));
+        .retain(|name, _| {
+            !matches!(
+                name.as_str(),
+                "domains" | "exclude_domains" | "fetch_top" | "per_domain"
+            )
+        });
     let mut registry = Registry::new();
     registry.register(std::sync::Arc::new(tool));
     let old = identities(&[before.clone()], &Registry::new())["web_search"].clone();
@@ -1065,14 +1072,31 @@ fn data_additions_preserve_prior_table_history() {
 #[test]
 fn session_search_layer_views_preserve_pre_overlay_contracts() {
     let registry = Registry::new();
-    for before in [
+    for mut before in [
         crate::storage::session::session_search_tool::schema(),
         crate::storage::session::session_search_tool::schema_owned(),
     ] {
         let mut current = before.clone();
         crate::storage::snapcompact::schema(&mut current["function"]["parameters"]);
+        let properties = before["function"]["parameters"]["properties"]
+            .as_object_mut()
+            .unwrap();
+        for field in [
+            "roles",
+            "exclude_tools",
+            "exclude_current",
+            "session_id",
+            "group_by_session",
+            "context",
+        ] {
+            assert!(properties.remove(field).is_some());
+        }
+        let mut with_layers = before.clone();
+        crate::storage::snapcompact::schema(&mut with_layers["function"]["parameters"]);
         let old = identities(&[before], &registry)["session_search"].clone();
-        let history = vec![json!({"role":"assistant","dial_tool_contracts":{"id":old}})];
+        let layered = identities(&[with_layers], &registry)["session_search"].clone();
+        let history =
+            vec![json!({"role":"assistant","dial_tool_contracts":{"id":old,"layered":layered}})];
         validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
         assert!(
             project_history(&history, std::slice::from_ref(&current), &registry)
@@ -1389,33 +1413,35 @@ fn optional_tool_bundles_preserve_prior_history_and_validate_shapes() {
     let registry = Registry::new();
     for current in schemas {
         let name = current["function"]["name"].as_str().unwrap();
-        let property = match name {
-            "write" => "verify",
-            "grep" => "preview",
-            "web_search" => "fetch_top",
-            "browser" => "observe",
+        let properties: &[&str] = match name {
+            "write" => &["verify"],
+            "grep" => &["preview"],
+            "web_search" => &["per_domain", "fetch_top"],
+            "browser" => &["observe"],
             _ => panic!("unexpected schema {name}"),
         };
         let mut before = current.clone();
-        assert!(
-            before["function"]["parameters"]["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove(property)
-                .is_some(),
-            "{name}.{property}"
-        );
-        let old = identities(&[before], &registry)[name].clone();
-        let history = vec![json!({"role":"assistant","dial_tool_contracts":{name:old}})];
-        validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
-        let mut changed = current.clone();
-        changed["function"]["parameters"]["properties"][property]["type"] = json!("null");
-        let malformed = identities(&[changed], &registry)[name].clone();
-        let history = vec![json!({"role":"assistant","dial_tool_contracts":{name:malformed}})];
-        assert!(
-            validate_history(&history, std::slice::from_ref(&current), &registry).is_err(),
-            "changed {name}.{property} is not additive"
-        );
+        for &property in properties {
+            assert!(
+                before["function"]["parameters"]["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(property)
+                    .is_some(),
+                "{name}.{property}"
+            );
+            let old = identities(std::slice::from_ref(&before), &registry)[name].clone();
+            let history = vec![json!({"role":"assistant","dial_tool_contracts":{name:old}})];
+            validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
+            let mut changed = current.clone();
+            changed["function"]["parameters"]["properties"][property]["type"] = json!("null");
+            let malformed = identities(&[changed], &registry)[name].clone();
+            let history = vec![json!({"role":"assistant","dial_tool_contracts":{name:malformed}})];
+            assert!(
+                validate_history(&history, std::slice::from_ref(&current), &registry).is_err(),
+                "changed {name}.{property} is not additive"
+            );
+        }
     }
 }
 

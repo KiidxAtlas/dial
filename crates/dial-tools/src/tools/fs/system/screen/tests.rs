@@ -390,7 +390,12 @@ fn identical_frames_share_bytes_and_old_history_is_thinned() {
         frames.iter().all(|f| Arc::ptr_eq(&f.jpeg, &frames[0].jpeg)),
         "a still screen is stored once"
     );
-    assert_eq!(stored_bytes(frames), frames[0].jpeg.len());
+    assert!(
+        frames
+            .iter()
+            .all(|f| Arc::ptr_eq(&f.thumb, &frames[0].thumb))
+    );
+    assert_eq!(state.frame_bytes, frames[0].jpeg.len());
     let newest = frames.back().unwrap().at;
     let dense = frames
         .iter()
@@ -413,6 +418,32 @@ fn identical_frames_share_bytes_and_old_history_is_thinned() {
 }
 
 #[test]
+fn jpeg_budget_tracks_shared_runs_across_thinning_expiry_and_restart() {
+    let buffer = local(61);
+    let a = frame(0, 10);
+    let mut b = frame(0, 90);
+    let mut repeated = a.clone();
+    b.at += Duration::from_millis(250);
+    repeated.at += Duration::from_secs(1);
+    buffer.push(a.clone());
+    buffer.push(b.clone());
+    buffer.push(repeated);
+    assert_eq!(buffer.lock().frame_bytes, 2 * a.jpeg.len() + b.jpeg.len());
+
+    // Thinning drops B between two samples backed by the same allocation.
+    buffer.push(frame(61, 10));
+    assert_eq!(buffer.lock().frame_bytes, a.jpeg.len());
+    buffer.push(frame(62, 90));
+    assert_eq!(buffer.lock().frame_bytes, a.jpeg.len() + b.jpeg.len());
+    buffer.set_recording(true, 0);
+    assert_eq!(buffer.lock().frame_bytes, b.jpeg.len());
+    buffer.set_recording(false, 0);
+    buffer.set_recording(true, 61);
+    buffer.push(a.clone());
+    assert_eq!(buffer.lock().frame_bytes, a.jpeg.len());
+}
+
+#[test]
 fn thinning_keeps_focus_changes() {
     let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
     let mut frames: VecDeque<Frame> = (0..8u64)
@@ -424,8 +455,14 @@ fn thinning_keeps_focus_changes() {
         .collect();
     frames[2].focus = FocusContext::new(Some("Mail"), None, None);
     frames[3].focus = frames[2].focus.clone();
-    thin(&mut frames, Some(start + Duration::from_secs(10)));
-    let kept: Vec<u128> = frames
+    let buffer = local(120);
+    for frame in frames {
+        buffer.push(frame);
+    }
+    let mut state = buffer.lock();
+    thin(&mut state, Some(start + Duration::from_secs(10)));
+    let kept: Vec<u128> = state
+        .frames
         .iter()
         .map(|f| timestamp(f.at) - timestamp(start))
         .collect();

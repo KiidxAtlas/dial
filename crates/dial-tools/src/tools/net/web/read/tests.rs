@@ -66,6 +66,15 @@ fn open_workspace() -> (tempfile::TempDir, Workspace) {
     (dir, ws.with_web_network_block(None))
 }
 
+fn read_with(
+    client: &Client,
+    ws: &Workspace,
+    args: &Value,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    window(client, ws, args, cancel, 4096, None).map(|(text, _)| text)
+}
+
 fn read_url(client: &Client, ws: &Workspace, path: &str) -> Result<String, String> {
     let args = serde_json::json!({ "path": path });
     read_with(client, ws, &args, &AtomicBool::new(false))
@@ -200,4 +209,131 @@ fn session_network_block_reason_is_reported() {
     let ws = ws.with_web_network_block(Some("sandbox.allow_network is false"));
     let err = read_url(&Client::allowing_loopback(), &ws, &format!("{base}/n.txt")).unwrap_err();
     assert!(err.contains("sandbox.allow_network is false"), "{err}");
+}
+
+#[test]
+fn discovery_windows_reuse_the_exact_query_and_respect_refresh_mode_and_policy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let base = serve(move |path| {
+        let rev = seen.fetch_add(1, Ordering::Relaxed);
+        page("text/plain", &format!("{path}\nsecond-{rev}\nthird-{rev}"))
+    });
+    let (_dir, ws) = open_workspace();
+    let config = WebConfig::default();
+    let cancel = AtomicBool::new(false);
+    let run = |ws: &Workspace, args: &Value| {
+        window(
+            &Client::allowing_loopback(),
+            ws,
+            args,
+            &cancel,
+            1024,
+            Some(&config),
+        )
+    };
+    let mut args = serde_json::json!({"path":format!("{base}/a?id=123:77-111"), "limit":1});
+    let (first, receipt) = run(&ws, &args).unwrap();
+    assert!(first.contains("\n/a?id=123:77-111\n"));
+    assert_eq!(receipt["next_offset"], 2);
+    args["offset"] = 2.into();
+    let (second, receipt) = run(&ws, &args).unwrap();
+    assert!(second.contains("second-0") && !second.contains("third-0"));
+    assert_eq!(receipt["cached"], true);
+    assert!(run(&ws.clone().with_web_network_block(Some("locked")), &args).is_err());
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    args["fresh"] = true.into();
+    assert!(run(&ws, &args).unwrap().0.contains("second-1"));
+    args["fresh"] = false.into();
+    args["raw"] = true.into();
+    assert!(run(&ws, &args).unwrap().0.contains("second-2"));
+    args["raw"] = false.into();
+    assert!(run(&ws, &args).unwrap().0.contains("second-1"));
+    args["path"] = format!("{base}/a:2-3").into();
+    assert!(run(&ws, &args).is_err());
+    args["offset"] = Value::Null;
+    assert!(run(&ws, &args).unwrap().0.contains("second-3"));
+}
+
+#[test]
+fn private_responses_have_neither_cache_hits_nor_artifacts_and_rate_limits_report_delay() {
+    let base = serve(|path| match path {
+        "/busy" => Served {
+            status: 429,
+            content_type: "text/plain\r\nRetry-After: 37",
+            body: vec![],
+        },
+        "/private" => page("text/plain\r\nCache-Control: private", "sensitive"),
+        _ => page("text/plain\r\nCache-Control: public, NO-STORE", "sensitive"),
+    });
+    let (dir, ws) = open_workspace();
+    let ws = ws.with_artifacts(crate::storage::artifact::ArtifactStore::new(dir.path()).unwrap());
+    for path in ["private", "no-store"] {
+        for _ in 0..2 {
+            let args = serde_json::json!({"path":format!("{base}/{path}")});
+            let (_, receipt) = window(
+                &Client::allowing_loopback(),
+                &ws,
+                &args,
+                &AtomicBool::new(false),
+                1024,
+                None,
+            )
+            .unwrap();
+            assert_eq!(receipt["cached"], false);
+            assert!(receipt["artifact"].is_null());
+        }
+    }
+    let err = read_url(&Client::allowing_loopback(), &ws, &format!("{base}/busy")).unwrap_err();
+    assert!(err.contains("HTTP 429") && err.contains("Retry-After: 37"));
+}
+
+#[test]
+fn batch_shares_room_deduplicates_and_preserves_per_page_recovery() {
+    let base = serve(|path| page("text/plain", &format!("{path} λ\n").repeat(4000)));
+    let (dir, ws) = open_workspace();
+    let ws = ws.with_artifacts(crate::storage::artifact::ArtifactStore::new(dir.path()).unwrap());
+    let a = format!("{base}/alpha");
+    let b = format!("{base}/bravo");
+    for path in [&a, &b] {
+        read_url(&Client::allowing_loopback(), &ws, path).unwrap();
+    }
+    let args = serde_json::json!({"paths":[a,b,a,"http://127.0.0.1:1/x:0"]});
+    let out = crate::tools::read_tool_streaming(&ws, &args, &AtomicBool::new(false), 8192);
+    assert!(!out.is_error && out.text.len() <= 8192);
+    assert_eq!(
+        out.text.matches("[End of untrusted web content]").count(),
+        2
+    );
+    let data = out.data.unwrap();
+    for i in [0, 1] {
+        let receipt = &data["targets"][i]["coverage"];
+        assert_eq!(receipt["status"], "partial");
+        assert!(receipt["next_offset"].as_u64().unwrap() > 100);
+        assert!(
+            receipt["artifact"]
+                .as_str()
+                .unwrap()
+                .starts_with("artifact://")
+        );
+    }
+    assert_eq!(data["targets"][2]["coverage"]["duplicate_of"], 1);
+    assert!(data["targets"][3]["coverage"]["error"].is_string());
+    assert_eq!(data["failed"], 1);
+
+    let mut config = crate::config::types::Config::default();
+    config.sandbox.mode = crate::config::types::SandboxMode::Strict;
+    let context = crate::tools::integrations::ext::ToolContext {
+        workspace: &ws,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    std::fs::write(dir.path().join("local.txt"), "local-only").unwrap();
+    let mixed = serde_json::json!({"paths":[a, "local.txt"]});
+    let out = crate::tools::read_with_context(&context, &mixed, &AtomicBool::new(false), 8192);
+    assert!(!out.is_error && out.text.contains("local-only"));
+    assert!(!out.text.contains("λ"));
+    assert_eq!(out.data.unwrap()["targets"][0]["status"], "failed");
 }

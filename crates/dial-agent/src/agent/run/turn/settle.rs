@@ -290,21 +290,51 @@ impl Agent<'_> {
             && boundary.is_none()
             && finished.is_none()
             && turn.budget.has_remaining();
-        if continuing
+        // The previous round's triage choice is judged by whether this round failed.
+        if let Some(choice) = self.step_checks.auto_escalation.take_pending() {
+            self.record_decision_outcome(
+                &crate::agent::verify::auto_escalation::triage_question(""),
+                &choice,
+                !tool_round_failed,
+            );
+        }
+        let triaged = if continuing
             && tool_round_failed
             && !turn.final_step
             && let Some(triage) = self
                 .step_checks
                 .auto_escalation
                 .triage(&self.config.escalation, role_configured)
-            && let Some(hint) = triage.local_hint(
+        {
+            let revision = self.step_checks.revision();
+            let probes = crate::agent::verify::auto_escalation::triage_probes(
+                self.current_check_paths().len(),
+                self.step_checks.shell_check_passed == Some(revision)
+                    || self
+                        .step_checks
+                        .evidence
+                        .current_focused_behavior_pass(revision),
+                self.step_checks.failed_checks.len(),
+                self.step_checks.has_uncheckpointed_operations(),
+            );
+            triage.local_hint(
                 schema_contract_failed,
                 edit_failed,
                 observed_check_failure,
                 execution_failed,
-                |question| self.decision_advice(question),
+                &probes,
+                |question, probes| self.decision_advice_probed(question, probes),
             )
-        {
+        } else {
+            None
+        };
+        let hint = triaged.and_then(|triaged| {
+            self.step_checks
+                .auto_escalation
+                .await_outcome(triaged.choice);
+            triaged.hint
+        });
+        if let Some(hint) = hint {
             // Hold the streak one round without charging a coach attempt.
             turn.notices.push_advisory(
                 crate::agent::run::guidance::Priority::Failure,

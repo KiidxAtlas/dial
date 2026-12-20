@@ -116,6 +116,7 @@ struct Criteria<'a> {
     rules: Vec<(usize, Position, Vec<&'a str>)>,
     checklist: bool,
     output: Option<usize>,
+    single_newline: Option<(usize, &'a str)>,
     constraints: Vec<usize>,
 }
 
@@ -132,8 +133,15 @@ fn criteria(request: &str) -> Criteria<'_> {
             continue;
         }
         let line = line.trim_start_matches(['-', '+', '*', '#', ' ']);
-        if result.output.is_none() && super::targets::names_data_output(line) {
-            result.output = Some(index + 1);
+        if (result.output.is_none() || result.single_newline.is_none())
+            && super::targets::names_data_output(line)
+        {
+            result.output.get_or_insert(index + 1);
+            if result.single_newline.is_none()
+                && let Some(path) = single_newline_output(line)
+            {
+                result.single_newline = Some((index + 1, path));
+            }
         }
         if result.constraints.len() < 8
             && line.split_whitespace().any(|word| {
@@ -170,10 +178,35 @@ fn criteria(request: &str) -> Criteria<'_> {
     result
 }
 
+// Bind the suffix to an explicit output token, never to another file on the same line.
+fn single_newline_output(line: &str) -> Option<&str> {
+    static OUTPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[.!?;]\s+)(?:please\s+)?(?:write|save|create|export|generate)\s+",
+            r"(?:[^.!?;]{1,256}?\s+(?:to|in|as|into)\s+)?",
+            r#"[`'"]?([^\s,`'"]+\.[a-z0-9]+)[`'"]?,?\s+"#,
+            r"(?:followed by|ending with|with)\s+(?:a single|exactly one|one)\s+",
+            r"(?:trailing |final )?newline(?:[.!?;]|$)"
+        ))
+        .expect("valid output newline constraint")
+    });
+    Some(OUTPUT.captures(line)?.get(1)?.as_str())
+}
+
+/// Refer to a delivery by request line, never by copying untrusted text into a notice.
+pub(in crate::agent) fn output_line(request: &str) -> Option<usize> {
+    criteria(request).output
+}
+
 /// Reference the admitted request by line, not by replaying its contents as guidance.
-pub(in crate::agent) fn artifact_plan(request: &str) -> Option<String> {
+pub(in crate::agent) fn artifact_plan(request: &str, method: Option<&str>) -> Option<String> {
     let criteria = criteria(request);
     let output = criteria.output?;
+    if let Some(method) = method {
+        return Some(format!(
+            "Save and check the output at request line {output} together: {method}. Inspect unknown inputs first. Once inputs are known, combine setup, creation and verification in one fail-fast operation where safe. Reread the saved result; assert source-derived values, valid variations and isolated near misses. After required checks pass, report the result briefly unless asked for detail."
+        ));
+    }
     let constraints = criteria.constraints;
     let literals: Vec<_> = criteria.rules.iter().map(|rule| rule.0).collect();
     Some(format!(
@@ -189,10 +222,24 @@ pub(in crate::agent) fn request_review(
     unattended: bool,
 ) -> Option<String> {
     let Criteria {
-        rules, checklist, ..
+        rules,
+        checklist,
+        single_newline,
+        ..
     } = criteria(request);
     let review = "Compare the saved result with each requirement in the original request, not your paraphrase. Check exact alternatives and punctuation separately from runtime behavior. Fix mismatches and rerun checks, or disclose what remains unverified.";
     let fallback = || (unattended && checklist).then(|| review.to_owned());
+    if let Some((number, path)) = single_newline
+        && let Some(text) = workspace.verification_text(std::path::Path::new(path))
+        && !text
+            .strip_suffix("\r\n")
+            .or_else(|| text.strip_suffix('\n'))
+            .is_some_and(|body| !body.ends_with(['\r', '\n']))
+    {
+        return Some(format!(
+            "The saved output at request line {number} does not end with exactly one newline. Check the final bytes (a literal backslash and n is not a newline). {review}"
+        ));
+    }
     if rules.is_empty() {
         return fallback();
     }

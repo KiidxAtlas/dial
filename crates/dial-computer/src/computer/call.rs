@@ -40,6 +40,9 @@ use ComputerCallPolicy::{Exec, Read};
 /// Helpers callable on the `desktop` root; `window`, `display` and `ref` also anchor one-hop handle chains.
 pub const DESKTOP_METHODS: MethodPolicies = &[
     ("capabilities", Read),
+    ("help", Read),
+    ("browser.capabilities", Read),
+    ("browser.tabs", Read),
     ("displays", Read),
     ("display", Read),
     ("apps.list", Read),
@@ -112,10 +115,12 @@ pub const WINDOW_METHODS: MethodPolicies = &[
     ("press", Exec),
     ("raise", Exec),
     ("ax", Read),
+    ("axQuery", Read),
     ("find", Read),
     ("ref", Read),
     ("act.press", Exec),
     ("act.fill", Exec),
+    ("act.background", Exec),
     ("act.saveExport", Exec),
 ];
 
@@ -127,6 +132,7 @@ pub const ELEMENT_METHODS: MethodPolicies = &[
     ("attributes", Read),
     ("actions", Read),
     ("perform", Exec),
+    ("activate", Exec),
     ("press", Exec),
     ("click", Exec),
     ("focus", Exec),

@@ -316,6 +316,10 @@ impl Agent<'_> {
                 )
             {
                 output.text.push_str(&note);
+            } else if passed && self.input_only_check(call) {
+                output.text.push_str(
+                    "\n[Dial check] Only the input was checked. Compare it with the saved result.",
+                );
             } else if passed {
                 turn.reliability.passing_checks += 1;
                 shell_check_passed = true;
@@ -486,14 +490,14 @@ impl Agent<'_> {
             },
         );
         // A call the controller refused (retry barrier, contract or preflight) never ran.
-        if call.name == "bash" && !controller_blocked {
-            if call.arguments["command"]
+        let shell_effect = call.name == "bash"
+            && !controller_blocked
+            && call.arguments["command"]
                 .as_str()
-                .is_some_and(crate::agent::safety::approval::opaque_shell_effect)
-            {
-                self.step_checks.uncheckpointed_shell_commands += 1;
-                self.record_shell_changes(ui);
-            }
+                .is_some_and(crate::agent::safety::approval::opaque_shell_effect);
+        if shell_effect {
+            self.step_checks.uncheckpointed_shell_commands += 1;
+            self.record_shell_changes(ui);
         } else if !controller_blocked
             && call.name != "bash"
             && let Some(tool) = self.ext.get(&call.name)
@@ -553,33 +557,15 @@ impl Agent<'_> {
         }
         // Bound after this call's own shell effect, like the ledger's observations.
         if shell_receipt && check_ran {
-            self.step_checks.shell_check_passed =
-                shell_check_passed.then(|| self.step_checks.revision());
-            if shell_check_passed {
-                // A passing check after a validation command could not launch is its substitute.
-                self.step_checks.validation_launch_gap = false;
-            }
-            if self.modes.launch.unattended
-                && !self.hermetic
-                && !self.plan_mode
-                && let Some(values) = self_confirming.as_deref()
-            {
-                output
-                    .text
-                    .push_str(&crate::agent::verify::checks::self_confirming_tool_note(
-                        values,
-                    ));
-            } else if shell_check_passed && let Some(paths) = &implicit {
-                output
-                    .text
-                    .push_str(&crate::agent::verify::checks::implicit_check_note(paths));
-            }
-            self.step_checks.self_confirming_check =
-                self_confirming.map(|values| (self.step_checks.revision(), values));
+            apply_shell_check_outcome(
+                &mut self.step_checks,
+                shell_check_run,
+                self_confirming,
+                self.modes.launch.unattended && !self.hermetic && !self.plan_mode,
+                implicit.as_deref(),
+                &mut output.text,
+            );
         }
-        // The model examined the result on the current state, by whatever means suited it: a
-        // successful command or cell that showed output and named a changed file, a read of one,
-        // a browser inspection, or, when no file changed, any probe that showed output.
         if !output.is_error
             && !controller_blocked
             && matches!(call.name.as_str(), "bash" | "eval" | "read" | "browser")
@@ -588,37 +574,7 @@ impl Agent<'_> {
                 .process_outcome()
                 .is_none_or(|process| process.exit_code == Some(0))
         {
-            let source = match call.name.as_str() {
-                "bash" => call.arguments["command"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                "eval" => call.arguments["code"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                _ => std::iter::once(&call.arguments["path"])
-                    .chain(call.arguments["paths"].as_array().into_iter().flatten())
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            };
-            // With no recorded file change, only an inspection that cannot itself change
-            // anything examines the environment; a writing command is not its own evidence.
-            let inspection = match call.name.as_str() {
-                "bash" => !crate::agent::safety::approval::opaque_shell_effect(&source),
-                "eval" => false,
-                _ => true,
-            };
-            let examined = call.name == "browser"
-                || !self.changed_paths_named(&source).is_empty()
-                || (inspection
-                    && self
-                        .verifiable_changed_files()
-                        .is_some_and(|changed| changed.is_empty()));
-            if examined {
-                self.step_checks.output_examined = Some(self.step_checks.revision());
-            }
+            self.note_inspection(call, &output);
         }
         if committed && self.adaptive_artifact_checks() {
             let control = self.session.control_state();
@@ -637,41 +593,62 @@ impl Agent<'_> {
             output.text.push('\n');
             output.text.push_str(reminder);
             // The artifact-specific reminder already explains how to qualify.
-            self.step_checks.unattended_check_noted |= self.modes.launch.unattended;
+            self.step_checks.unattended_check_hint_sent |= self.modes.launch.unattended;
         }
         // Say once, as soon as an unattended run owes verification, what finishing will require,
         // so the model marks its own verification run as the check instead of being sent back.
-        if !self.step_checks.unattended_check_noted
+        if !self.step_checks.unattended_check_hint_sent
+            && !self.step_checks.unattended_check_noted
             && !output.is_error
             && matches!(call.name.as_str(), "bash" | "eval" | "edit" | "write")
             && self.unattended_verification_gap().is_some()
         {
-            self.step_checks.unattended_check_noted = true;
+            self.step_checks.unattended_check_hint_sent = true;
             output.text.push('\n');
             output
                 .text
                 .push_str(crate::agent::verify::checks::UNATTENDED_CHECK_HINT);
         }
-        // Use the existing write result, never a completion retry. Leave batched checks alone.
-        if committed
-            && call.name == "write"
+        // Guide the next action without preempting a check already in the batch.
+        if ((committed && call.name == "write") || (foreground_bash && shell_effect && !is_check))
             && !output.is_error
             && reply.tool_calls.len() == 1
             && !has_attached_check
             && self.modes.launch.unattended
+            && !self.step_checks.unattended_check_hint_sent
             && !self.step_checks.unattended_check_noted
             && self.config.verification.enabled
             && !self.config.verification.completion_evidence
-            && crate::agent::verify::targets::standalone_data_write(
-                &self.workspace,
-                self.session.control_state()["current_instruction"]
-                    .as_str()
-                    .unwrap_or_default(),
-                &output.execution.changed_paths,
-            )
+            && if call.name == "write" {
+                crate::agent::verify::targets::standalone_data_write(
+                    &self.workspace,
+                    self.session.control_state()["current_instruction"]
+                        .as_str()
+                        .unwrap_or_default(),
+                    &output.execution.changed_paths,
+                )
+            } else {
+                !self.evidence_files().is_empty() && self.unattended_evidence_gap().is_some()
+            }
         {
-            self.step_checks.unattended_check_noted = true;
-            output.text.push_str("\nIf unchecked, compare saved values on an input where plausible rules disagree; matching totals can hide wrong assignments.");
+            self.step_checks.unattended_check_hint_sent = true;
+            output.text.push('\n');
+            output
+                .text
+                .push_str(crate::agent::verify::checks::STANDALONE_WRITE_HINT);
+        }
+        // A tool receipt can be clipped, and a later call in this batch can supply or
+        // invalidate evidence. Schedule a decision, not a precomputed verdict.
+        if self.modes.launch.unattended && !self.hermetic && !self.plan_mode {
+            if output.is_error
+                || controller_blocked
+                || check_failed
+                || attached_verify_failed.is_some()
+            {
+                turn.artifact_decision_due = false;
+            } else if committed || (foreground_bash && shell_effect) || check_ran || verify_ran {
+                turn.artifact_decision_due = true;
+            }
         }
         // Warn immediately when an unattended run launches a session-scoped background job so the
         // model does not spend minutes configuring state inside a process Dial will kill on exit.
@@ -1241,6 +1218,38 @@ pub(in crate::agent) fn unattended_session_job_note(
     Some(format!(
         "\n[Dial] Session job `{job_id}` stops when this unattended run exits. If the task needs it to stay running afterwards, use `jobs` action=kill name={job_id}, then action=start persist=true name=<name> (without `ready`), and verify it."
     ))
+}
+
+/// Apply a settled shell check result without letting an uncounted exit-0 probe
+/// (for example `display_only`, masked pipeline, or input-only check) erase an
+/// earlier passing receipt on the same revision. Real failures still clear it.
+fn apply_shell_check_outcome(
+    checks: &mut crate::agent::StepChecks,
+    outcome: Option<bool>,
+    self_confirming: Option<Vec<String>>,
+    warn_self_confirming: bool,
+    implicit_paths: Option<&[String]>,
+    output_text: &mut String,
+) {
+    let Some(passed) = outcome else {
+        return;
+    };
+    let revision = checks.revision();
+    checks.shell_check_passed = passed.then_some(revision);
+    if passed {
+        // A passing check after a validation command could not launch is its substitute.
+        checks.validation_launch_gap = false;
+        if warn_self_confirming && let Some(values) = self_confirming.as_deref() {
+            output_text.push_str(&crate::agent::verify::checks::self_confirming_tool_note(
+                values,
+            ));
+        } else if let Some(paths) = implicit_paths {
+            output_text.push_str(&crate::agent::verify::checks::implicit_check_note(paths));
+        }
+        checks.self_confirming_check = self_confirming.map(|values| (revision, values));
+    } else {
+        checks.self_confirming_check = None;
+    }
 }
 
 #[cfg(test)]

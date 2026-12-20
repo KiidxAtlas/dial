@@ -2,6 +2,22 @@ use image::Rgba;
 
 use super::*;
 
+#[test]
+fn observation_keeps_snapshot_on_owner_and_preserves_pixels_and_snapshot_errors() {
+    let pixels = RgbaImage::from_pixel(3, 2, Rgba([30, 40, 50, 200]));
+    let owner = std::thread::current().id();
+    let (png, snapshot) = encode_png_during(pixels.clone(), || {
+        assert_eq!(std::thread::current().id(), owner);
+        Err::<(), _>(DesktopError::ax_unsupported())
+    })
+    .unwrap();
+    assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8(), pixels);
+    assert_eq!(
+        snapshot.unwrap_err().code,
+        DesktopError::ax_unsupported().code
+    );
+}
+
 fn display(scale: f64) -> DesktopDisplay {
     DesktopDisplay {
         id: "1".into(),

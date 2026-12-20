@@ -173,6 +173,7 @@ fn local_engine_ids_labels_recipes_and_gguf_loaders_cover_all_runtimes() {
         LocalEngine::Mlx,
         LocalEngine::MlxServe,
         LocalEngine::VllmMlx,
+        LocalEngine::MuseInference,
         LocalEngine::LlamaCpp,
         LocalEngine::Atomic,
         LocalEngine::IkLlama,

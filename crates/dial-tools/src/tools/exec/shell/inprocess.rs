@@ -157,6 +157,7 @@ pub(super) fn run(
     if !cancelled && let Some(note) = super::created_entries_note(entries_before.as_ref(), cwd) {
         text.push_str(&note);
     }
+    let notes_start = text.len();
     let artifact = append_output_notes(&mut text, spool, &capture_error, &mut artifact_error);
     let complete_capture = eof && capture_error.is_none();
     let successful_zero = success && code == Some(0) && !termination.uncertain();
@@ -211,6 +212,9 @@ pub(super) fn run(
         complete_capture,
         minimized,
     );
+    if successful_zero {
+        super::omit_inline_link(&mut text, notes_start, &integrity);
+    }
     let output = ToolOutput {
         execution: Default::default(),
         data: None,

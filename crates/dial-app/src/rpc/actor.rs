@@ -274,6 +274,9 @@ impl Actor {
                         store.as_ref(),
                         flag.clone(),
                     )?;
+                    if let Some(endpoint) = &config.endpoint {
+                        crate::llm::prewarm_origin(&endpoint.base_url);
+                    }
                     agent.set_launch(launch.clone())?;
                     if let Some(print) = &print {
                         print::apply_launch(&mut agent, print)?;
@@ -761,8 +764,13 @@ impl ActorRuntime<'_> {
         let next = crate::config::settings_store::load_config(self.layout, self.overlay)
             .map_err(|error| coded(ErrorCode::InvalidParams, error))?
             .for_coding();
-        next.require_model()
-            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+        let next = models::desktop_default(self.layout, next, self.overlay, Some(&self.scan));
+        next.require_model().map_err(|_| {
+            coded(
+                ErrorCode::InvalidParams,
+                "No chat model selected. Refresh the model picker and choose a model before applying settings. If none are listed, connect a provider or download a local model.",
+            )
+        })?;
         if next.approval != self.config.approval {
             self.agent.set_approval(next.approval);
         }
@@ -1401,6 +1409,7 @@ impl ActorRuntime<'_> {
             "side_promote" => self.sides.promote(&self.agent, self.layout, params),
             "archive" => maintenance::archive(self.layout, params),
             "pack_session" => maintenance::pack(&self.agent, params),
+            "repack_session" => maintenance::repack(&mut self.agent, params),
             "branch_session" => {
                 maintenance::branch(self.config, &self.flag, &mut self.agent, params)
             }
@@ -1429,7 +1438,7 @@ impl ActorRuntime<'_> {
                 self.agent
                     .set_session_review_threshold(signal, value, &mut self.ui)
             }
-            "session_tree" => Ok(super::tree::tree(&self.agent)),
+            "session_tree" => super::tree::tree(&self.agent, params),
             "tree_navigate" => super::tree::navigate(&mut self.agent, params),
             "list_schedules" => maintenance::schedule_list(self.layout, params),
             "add_schedule" => maintenance::schedule_add(self.layout, params),
@@ -1936,6 +1945,7 @@ impl ActorRuntime<'_> {
             "resume" => self.resume(params),
             "fork_session" => self.fork_session(params),
             "fork_before" if !self.acp => self.fork_before(params),
+            "fork_worktree" if !self.acp => self.fork_worktree(params),
             "close_session" if self.acp => self.close_session(params),
             "list_sessions" if self.acp => self.list_sessions(params),
             "messages" => Ok(json!({"messages":self.agent.session().client_messages()})),
@@ -2377,6 +2387,12 @@ impl ActorRuntime<'_> {
         submission: Option<&crate::storage::session::RunSubmission>,
         print: Option<print::Request<'_>>,
     ) -> Result<Value> {
+        if self.agent.effective_config().model.trim().is_empty() && print.is_none() {
+            return Err(coded(
+                ErrorCode::Refused,
+                "Choose a chat model before sending. If none are listed, connect a provider or download a local model.",
+            ));
+        }
         let started = Instant::now();
         let goal = spoken.clone();
         let companion_notice = params["companion_notice"] == true;

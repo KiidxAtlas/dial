@@ -3,10 +3,10 @@
 use super::{
     catalog::ModelMetadata,
     model_config::ApiProtocol,
-    profiles::{ModelProfile, StructuredOutput},
+    profiles::{ModelProfile, OutputLimit, StructuredOutput, ThinkingFormat},
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -15,6 +15,21 @@ struct ProviderPolicy {
     service_tiers: Vec<String>,
     fast_tier: Option<String>,
     structured_output: Option<StructuredOutput>,
+    /// Chat Completions thinking controls; unset is OpenAI `reasoning_effort`.
+    thinking_format: Option<ThinkingFormat>,
+    /// Exact model ids on this provider whose thinking controls differ from `thinking_format`.
+    model_thinking_formats: BTreeMap<String, ThinkingFormat>,
+    /// `false` when the host serves streamed usage without, and does not document,
+    /// `stream_options.include_usage`.
+    stream_usage: Option<bool>,
+    /// `false` when the host rejects an assistant `reasoning_content` field in history.
+    replay_reasoning_content: Option<bool>,
+    /// The host requires tool-call ids of exactly nine ASCII letters and digits (Mistral).
+    nine_char_tool_ids: bool,
+    /// How the host names a bare catalog model id on the wire; unset sends it unchanged.
+    wire_model_id: Option<WireModelId>,
+    /// The output allowance field the host documents; unset is `max_tokens`.
+    output_limit: Option<OutputLimit>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +79,117 @@ pub fn structured_output(provider: &str) -> StructuredOutput {
 }
 pub fn image_edge() -> u32 {
     POLICIES.default_image_edge
+}
+/// Chat Completions thinking controls for an exact provider model: an exact-model entry, else the
+/// provider's format, else OpenAI `reasoning_effort`.
+pub fn thinking_format(provider: &str, model: &str) -> ThinkingFormat {
+    POLICIES
+        .providers
+        .get(provider)
+        .and_then(|policy| {
+            policy
+                .model_thinking_formats
+                .get(model)
+                .copied()
+                .or(policy.thinking_format)
+        })
+        .unwrap_or_default()
+}
+
+/// How a host names a bare catalog model id on the wire, when its public id is not the wire id.
+/// Ids that already carry a namespace (`/`) are the host's own names and are sent unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WireModelId {
+    #[default]
+    Raw,
+    /// Fireworks resource names: `accounts/fireworks/models/<id>` with version dots spelled `p`
+    /// (`kimi-k2.6` is `kimi-k2p6`); a `-fast` id is its serving-path router under
+    /// `accounts/fireworks/routers/`.
+    Fireworks,
+    /// ClinePass subscription models live in the gateway's `cline-pass/` namespace.
+    ClinePass,
+}
+impl WireModelId {
+    pub fn apply(self, model: &str) -> Cow<'_, str> {
+        if self == Self::Raw || model.is_empty() || model.contains('/') {
+            return Cow::Borrowed(model);
+        }
+        match self {
+            Self::Raw => Cow::Borrowed(model),
+            Self::ClinePass => Cow::Owned(format!("cline-pass/{model}")),
+            Self::Fireworks => {
+                let bytes = model.as_bytes();
+                let digit =
+                    |i: Option<usize>| i.and_then(|i| bytes.get(i)).is_some_and(u8::is_ascii_digit);
+                let id: String = model
+                    .char_indices()
+                    .map(|(i, c)| {
+                        if c == '.' && digit(i.checked_sub(1)) && digit(Some(i + 1)) {
+                            'p'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let namespace = if id.ends_with("-fast") {
+                    "routers"
+                } else {
+                    "models"
+                };
+                Cow::Owned(format!("accounts/fireworks/{namespace}/{id}"))
+            }
+        }
+    }
+}
+
+/// Chat Completions wire rules for one route, resolved from provider policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatWire {
+    /// Send `stream_options.include_usage` on streamed requests.
+    pub stream_usage: bool,
+    /// Keep `reasoning_content` on replayed assistant messages.
+    pub replay_reasoning_content: bool,
+    /// Rewrite tool-call ids to nine ASCII letters and digits.
+    pub nine_char_tool_ids: bool,
+    /// The wire spelling of a bare catalog model id.
+    pub wire_model_id: WireModelId,
+    /// The field that carries the output allowance.
+    pub output_limit: OutputLimit,
+}
+impl Default for ChatWire {
+    fn default() -> Self {
+        Self {
+            stream_usage: true,
+            replay_reasoning_content: true,
+            nine_char_tool_ids: false,
+            wire_model_id: WireModelId::Raw,
+            output_limit: OutputLimit::MaxTokens,
+        }
+    }
+}
+impl ChatWire {
+    /// The rules for the profiled provider when policy records it, else for the built-in
+    /// provider whose endpoint serves `url` (so an unprofiled request to a known host still
+    /// follows that host's rules). Unknown hosts keep the OpenAI defaults.
+    pub fn for_route(provider: Option<&str>, url: &str) -> Self {
+        let recorded = provider.and_then(|id| POLICIES.providers.get(id));
+        let policy = recorded.or_else(|| {
+            super::catalog::providers_for_url(url)
+                .into_iter()
+                .find_map(|builtin| POLICIES.providers.get(builtin.id.as_str()))
+        });
+        let Some(policy) = policy else {
+            return Self::default();
+        };
+        Self {
+            stream_usage: policy.stream_usage.unwrap_or(true),
+            replay_reasoning_content: policy.replay_reasoning_content.unwrap_or(true),
+            nine_char_tool_ids: policy.nine_char_tool_ids,
+            wire_model_id: policy.wire_model_id.unwrap_or_default(),
+            output_limit: policy.output_limit.unwrap_or_default(),
+        }
+    }
 }
 
 /// One resolution used by request budgeting and capability consumers. Operator profiles take

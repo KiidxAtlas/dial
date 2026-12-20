@@ -537,7 +537,7 @@ pub(in crate::tools) fn wal(bytes: &[u8]) -> String {
     let (mut report, _) = wal_analysis(bytes);
     if let Some(hint) = wal_recovery_hint(bytes) {
         report.push_str(&hint);
-        report.push('\n');
+        report.push_str(" Read COPY for schema or COPY:TABLE for rows.\n");
     }
     report
 }
@@ -578,7 +578,7 @@ fn wal_recovery_hint(bytes: &[u8]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Verified in memory: XOR with 0x{key:02x} yields a WAL with a valid header and all frames committed and checksum-valid. Preserve originals; place decoded bytes at COPY-wal beside a database copy COPY, then read COPY for schema or COPY:TABLE for rows."
+        "Verified in memory: per-byte XOR with 0x{key:02x} yields a checksum-valid WAL committed through the last frame. Preserve originals. In a fresh workspace temp directory (under `$TMPDIR` in Bash, not `/tmp`), copy the database to COPY and decode the WAL to COPY-wal."
     ))
 }
 

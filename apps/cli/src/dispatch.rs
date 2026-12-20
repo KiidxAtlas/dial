@@ -251,6 +251,15 @@ pub(crate) fn real_main(
     if matches!(
         cli.command,
         Some(Command::Rpc {
+            text_generation: true,
+            ..
+        })
+    ) {
+        return dial::rpc::run_text_generation(&cwd);
+    }
+    if matches!(
+        cli.command,
+        Some(Command::Rpc {
             provider_admin: true,
             ..
         })

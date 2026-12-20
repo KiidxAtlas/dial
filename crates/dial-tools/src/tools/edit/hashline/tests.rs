@@ -826,6 +826,25 @@ fn an_oversized_first_line_is_clipped_instead_of_reported_as_an_empty_range() {
 }
 
 #[test]
+fn excerpt_boundary_read_targets_only_unseen_neighbors_without_witnessing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let path = ws.root().join("a.txt");
+    let source = "one\ntwo\nthree\nfour\nfive\n";
+    fs::write(&path, source).unwrap();
+    let read = |path| crate::tools::execute(&ws, "read", &serde_json::json!({"path":path}), 20);
+    let excerpt = read("a.txt:2-3");
+    assert!(excerpt.text.contains("`a.txt:1-1,4-4`"), "{}", excerpt.text);
+    let seen = |n| super::super::editing::seen_guard(&ws, &path, source, &[(n, n)]).is_ok();
+    assert!(!seen(1) && seen(2) && seen(3) && !seen(4));
+    let next = read("a.txt:4-4");
+    assert!(next.text.contains("`a.txt:5-5`"), "{}", next.text);
+    assert!(!seen(1) && seen(4) && !seen(5));
+    assert!(!read("a.txt:1-1,4-4").is_error);
+    assert!(seen(1) && seen(4) && !seen(5));
+}
+
+#[test]
 fn a_budget_cut_inside_a_span_reports_the_rows_already_shown() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::new(dir.path()).unwrap();

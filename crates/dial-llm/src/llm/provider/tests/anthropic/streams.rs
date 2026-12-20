@@ -129,13 +129,9 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
     Patience::with_test_idle_limit(Duration::from_millis(200));
     let events = thinking_tool_events();
     let ping = anthropic_sse(&[json!({"type":"ping"})]);
-    for first in [None, Some(anthropic_sse(&events[..1]))] {
-        let phase = if first.is_some() {
-            "after message start"
-        } else {
-            "before message start"
-        };
-        let mut pieces = vec![first.unwrap_or_default()];
+    {
+        // Pings before message_start are not liveness; after it they are (see the next test).
+        let mut pieces = vec![String::new()];
         // Long enough to outlast the setup budget, so a ping-only stream ends by the idle limit, not EOF.
         pieces.extend(std::iter::repeat_n(ping.clone(), 250));
         let server = fake::serve(vec![
@@ -165,7 +161,7 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
         assert!(
             notices
                 .iter()
-                .any(|n| n.contains(phase) && n.contains("ping received")),
+                .any(|n| n.contains("before message start") && n.contains("ping received")),
             "{notices:?}"
         );
         assert_eq!(server.requests().len(), 2);
@@ -192,66 +188,71 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
 }
 
 #[test]
-fn native_anthropic_keepalives_hold_an_open_tool_call_past_the_idle_limit() {
-    // Anthropic may buffer a large tool call's input and send only pings until it is complete.
-    // Advance the request's clock only after the parser acknowledges the previous event: scheduler
-    // delays and TCP packet coalescing must not compete with a 200 ms wall-clock idle deadline.
+fn native_anthropic_keepalives_hold_a_started_message_past_the_idle_limit() {
+    // After message_start, Anthropic may send only pings before the first block, or while it
+    // buffers a large tool call's input. Advance the request's clock only after the parser
+    // acknowledges the previous event: scheduler delays and TCP packet coalescing must not compete
+    // with a 200 ms wall-clock idle deadline.
     let idle = Duration::from_millis(200);
-    let (clock, progress) = llm::cancel::TestClock::new();
-    let (send, pieces) = std::sync::mpsc::channel();
-    let server = fake::serve(vec![Script::SseControlled(pieces)]);
-    let url = server.url.clone();
-    let (reply, notices) = std::thread::scope(move |scope| {
-        let request_clock = clock.clone();
-        let call = scope.spawn(move || {
-            Patience::with_test_idle_limit(idle);
-            request_clock.install();
-            let mut remote = backend(anthropic_endpoint(&url));
-            let mut notices = Vec::new();
-            let reply = remote.chat_with_control(
-                None,
-                &request(),
-                1,
-                Some(&mut |_| true),
-                &mut |n| notices.push(n.to_owned()),
-                Arc::new(AtomicBool::new(false)),
+    // Pings right after message_start, and pings while a tool call is open.
+    for prefix in [1, 11] {
+        let (clock, progress) = llm::cancel::TestClock::new();
+        let (send, pieces) = std::sync::mpsc::channel();
+        let server = fake::serve(vec![Script::SseControlled(pieces)]);
+        let url = server.url.clone();
+        let (reply, notices) = std::thread::scope(move |scope| {
+            let request_clock = clock.clone();
+            let call = scope.spawn(move || {
+                Patience::with_test_idle_limit(idle);
+                request_clock.install();
+                let mut remote = backend(anthropic_endpoint(&url));
+                let mut notices = Vec::new();
+                let reply = remote.chat_with_control(
+                    None,
+                    &request(),
+                    1,
+                    Some(&mut |_| true),
+                    &mut |n| notices.push(n.to_owned()),
+                    Arc::new(AtomicBool::new(false)),
+                );
+                (reply, notices)
+            });
+            let events = thinking_tool_events();
+            let acknowledge = || {
+                progress.recv_timeout(Duration::from_secs(10)).expect(
+                    "the stream parser must acknowledge progress before the next clock step",
+                );
+            };
+            for event in &events[..prefix] {
+                send.send(anthropic_sse(std::slice::from_ref(event)))
+                    .unwrap();
+                acknowledge();
+            }
+            let step = Duration::from_millis(100);
+            let pings = 12;
+            assert!(
+                step * pings > idle,
+                "ping-only silence must cross the idle limit"
             );
-            (reply, notices)
+            for _ in 0..pings {
+                clock.advance(step);
+                send.send(anthropic_sse(&[json!({"type":"ping"})])).unwrap();
+                acknowledge();
+            }
+            send.send(anthropic_sse(&events[prefix..])).unwrap();
+            drop(send);
+            call.join().expect("provider call thread")
         });
-        let events = thinking_tool_events();
-        let acknowledge = || {
-            progress
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the stream parser must acknowledge progress before the next clock step");
-        };
-        for event in &events[..11] {
-            send.send(anthropic_sse(std::slice::from_ref(event)))
-                .unwrap();
-            acknowledge();
-        }
-        let step = Duration::from_millis(100);
-        let pings = 12;
-        assert!(
-            step * pings > idle,
-            "ping-only silence must cross the idle limit"
+        let reply = reply
+            .unwrap_or_else(|error| panic!("prefix {prefix}: {error:#}; notices: {notices:?}"));
+        assert_eq!(reply.tool_calls[0].arguments, json!({"path":"a.rs"}));
+        assert!(notices.is_empty(), "prefix {prefix}: {notices:?}");
+        assert_eq!(
+            server.requests().len(),
+            1,
+            "prefix {prefix}: a live message is not retried"
         );
-        for _ in 0..pings {
-            clock.advance(step);
-            send.send(anthropic_sse(&[json!({"type":"ping"})])).unwrap();
-            acknowledge();
-        }
-        send.send(anthropic_sse(&events[11..])).unwrap();
-        drop(send);
-        call.join().expect("provider call thread")
-    });
-    let reply = reply.unwrap_or_else(|error| panic!("{error:#}; notices: {notices:?}"));
-    assert_eq!(reply.tool_calls[0].arguments, json!({"path":"a.rs"}));
-    assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(
-        server.requests().len(),
-        1,
-        "an open tool call is not retried"
-    );
+    }
 }
 
 #[test]

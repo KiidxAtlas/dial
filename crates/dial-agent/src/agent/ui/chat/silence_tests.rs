@@ -637,6 +637,63 @@ fn user_cancellation_does_not_retry_or_disable_codex_websocket() {
 }
 
 #[test]
+fn anthropic_buffered_thinking_reports_generation_and_stops_before_output() {
+    struct StopOnGeneration(Arc<AtomicBool>);
+    impl Ui for StopOnGeneration {
+        fn model_progress(&mut self, progress: &llm::ModelProgress) {
+            if progress.phase == llm::InferencePhase::Generating {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    let server = llm::fake::serve(vec![llm::fake::Script::StallAfter {
+        first: concat!(
+            "data: {\"type\":\"message_start\",\"message\":{}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,",
+            "\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "data: {\"type\":\"ping\"}\n\n"
+        )
+        .into(),
+        silence: Duration::from_secs(3),
+    }]);
+    let mut backend = Backend::new(
+        ProviderKind::AnthropicEndpoint {
+            base_url: server.url.clone(),
+            model: "claude-opus-5-5".into(),
+            api_key: None,
+        },
+        PathBuf::new(),
+        10,
+    );
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    let error = chat_with_ui(
+        &mut backend,
+        None,
+        &Chat {
+            messages: vec![json!({"role":"user","content":"hello"})],
+            tools: vec![],
+            temperature: 0.0,
+            max_tokens: 64,
+            seed: None,
+        },
+        ChatOptions {
+            timeout: 10,
+            render_text: true,
+            context_tokens: None,
+            recovery: None,
+        },
+        interrupt.clone(),
+        &mut StopOnGeneration(interrupt),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(error.is::<llm::Interrupted>(), "{error:#}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
 fn anthropic_signed_thinking_activity_prevents_false_silence_retries() {
     struct QuietUi;
     impl Ui for QuietUi {}

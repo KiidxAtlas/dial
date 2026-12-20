@@ -599,7 +599,7 @@ fn expand_braces(pattern: &str, out: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn match_segment(pattern: &[char], name: &[char]) -> bool {
+fn match_segment(pattern: &[char], name: &[char], ignore_case: bool) -> bool {
     let (mut p, mut n) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while n < name.len() {
@@ -610,8 +610,8 @@ fn match_segment(pattern: &[char], name: &[char]) -> bool {
                 continue;
             }
             Some('?') => Some(1),
-            Some('[') => match_class(&pattern[p..], name[n]),
-            Some(&c) if c == name[n] => Some(1),
+            Some('[') => match_class(&pattern[p..], name[n], ignore_case),
+            Some(&c) if matches_range(name[n], c, c, ignore_case) => Some(1),
             _ => None,
         };
         match step {
@@ -632,9 +632,24 @@ fn match_segment(pattern: &[char], name: &[char]) -> bool {
     pattern[p..].iter().all(|&c| c == '*')
 }
 
+// Keep `?` and classes one character wide; don't match part of a case expansion.
+fn matches_range(c: char, start: char, end: char, ignore_case: bool) -> bool {
+    let range = start..=end;
+    if range.contains(&c) {
+        return true;
+    }
+    if !ignore_case {
+        return false;
+    }
+    let mut lower = c.to_lowercase();
+    let mut upper = c.to_uppercase();
+    (lower.next().is_some_and(|v| range.contains(&v)) && lower.next().is_none())
+        || (upper.next().is_some_and(|v| range.contains(&v)) && upper.next().is_none())
+}
+
 /// Match `[...]` at the start of `pattern` against `c`; returns the pattern
 /// length consumed on a match. A malformed class matches nothing.
-fn match_class(pattern: &[char], c: char) -> Option<usize> {
+fn match_class(pattern: &[char], c: char, ignore_case: bool) -> Option<usize> {
     let mut i = 1;
     let negate = matches!(pattern.get(i), Some('!' | '^'));
     if negate {
@@ -648,10 +663,10 @@ fn match_class(pattern: &[char], c: char) -> Option<usize> {
         }
         first = false;
         if pattern.get(i + 1) == Some(&'-') && pattern.get(i + 2).is_some_and(|&e| e != ']') {
-            matched |= current <= c && c <= pattern[i + 2];
+            matched |= matches_range(c, current, pattern[i + 2], ignore_case);
             i += 3;
         } else {
-            matched |= current == c;
+            matched |= matches_range(c, current, current, ignore_case);
             i += 1;
         }
     }
@@ -661,7 +676,7 @@ fn match_class(pattern: &[char], c: char) -> Option<usize> {
 /// Matches path segments against pattern segments in O(pattern × path): `reach[i]` says the
 /// pattern prefix seen so far can end before path segment `i`. Recursing over every `**` skip
 /// was exponential in the number of `**` segments on a failing match.
-fn match_segments(pattern: &[Vec<char>], path: &[Vec<char>]) -> bool {
+fn match_segments(pattern: &[Vec<char>], path: &[Vec<char>], ignore_case: bool) -> bool {
     let mut reach = vec![false; path.len() + 1];
     reach[0] = true;
     for segment in pattern {
@@ -675,7 +690,7 @@ fn match_segments(pattern: &[Vec<char>], path: &[Vec<char>]) -> bool {
             }
         } else {
             for (i, name) in path.iter().enumerate() {
-                if reach[i] && match_segment(segment, name) {
+                if reach[i] && match_segment(segment, name, ignore_case) {
                     next[i + 1] = true;
                 }
             }
@@ -696,6 +711,7 @@ struct Glob {
     anchor: Option<PathBuf>,
     /// Common literal directory prefix; an empty prefix leaves the walk unpruned.
     prefix: PathBuf,
+    ignore_case: bool,
 }
 
 impl Glob {
@@ -859,6 +875,7 @@ impl Glob {
             excludes: Vec::new(),
             anchor,
             prefix,
+            ignore_case: false,
         })
     }
 
@@ -884,8 +901,11 @@ impl Glob {
         let path: Vec<Vec<char>> = relative.split('/').map(|s| s.chars().collect()).collect();
         self.alternatives
             .iter()
-            .any(|alt| match_segments(alt, &path))
-            && !self.excludes.iter().any(|ex| match_segments(ex, &path))
+            .any(|alt| match_segments(alt, &path, self.ignore_case))
+            && !self
+                .excludes
+                .iter()
+                .any(|ex| match_segments(ex, &path, self.ignore_case))
     }
 }
 
@@ -932,7 +952,12 @@ fn native_pattern(input: &str) -> std::borrow::Cow<'_, str> {
 
 pub(in crate::tools) fn glob_tool(ws: &Workspace, args: &Value) -> Result<String, String> {
     let pattern = req_str(args, "pattern")?;
-    let glob = Glob::new(ws, pattern)?;
+    let mut glob = Glob::new(ws, pattern)?;
+    glob.ignore_case = opt_bool(args, "ignore_case")?;
+    if glob.ignore_case {
+        // A literal prefix can prune a differently cased directory before matching.
+        glob.prefix.clear();
+    }
     let entry_type = match opt_str(args, "type")? {
         None | Some("file") => "file",
         Some("dir") => "dir",

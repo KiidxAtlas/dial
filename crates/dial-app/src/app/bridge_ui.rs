@@ -608,6 +608,10 @@ impl Ui for Bridge<'_> {
         });
         self.repaint(false);
     }
+    fn edit_preview(&mut self, _: u64, id: &str, text: &str) {
+        self.shell.transcript.edit_preview(id, text);
+        self.repaint(false);
+    }
 
     fn tool_output(&mut self, name: &str, text: &str) {
         if let Some(call) = self.pending.iter().rev().find(|call| call.name == name) {

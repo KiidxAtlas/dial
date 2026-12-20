@@ -165,6 +165,8 @@ pub struct Config {
     /// Every tool schema costs the model context and attention; trim this list for small models.
     /// MCP tools follow `[mcp.*]` instead.
     pub integrations: Vec<String>,
+    /// Limit the computer tool to inspection and semantic accessibility actions.
+    pub computer_background_only: bool,
     /// `[bash_interceptor]`: points bash commands that duplicate a dedicated tool at it. On by
     /// default in `hint` mode (the command runs and gains a one-line pointer); `block` refuses it.
     pub bash_interceptor: crate::config::tools::bash_interceptor::BashInterceptorConfig,
@@ -320,6 +322,7 @@ impl Default for Config {
             subagents: BTreeMap::new(),
             subagent_max_live_jobs: 32,
             integrations: crate::config::tools::integrations::default_integrations(),
+            computer_background_only: false,
             bash_interceptor: Default::default(),
             ssh: Default::default(),
             ssh_hosts: BTreeMap::new(),

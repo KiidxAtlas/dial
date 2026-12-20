@@ -29,6 +29,8 @@ fn trace_round_trips_with_per_tool_counts() {
         scope: ToolTraceScope::MainAgent,
         complete: true,
         successful_requests: 2,
+        function_bytes: Some([("read".into(), 240), ("find".into(), 80)].into()),
+        offered_native: Some([("read".into(), 2), ("find".into(), 1)].into()),
         offered: [("read".to_owned(), 2), ("find".to_owned(), 1)]
             .into_iter()
             .collect(),
@@ -60,6 +62,11 @@ fn trace_round_trips_with_per_tool_counts() {
     assert_eq!(parsed.tool_trace.as_ref(), Some(&trace));
     let snapshot = &value["tool_trace"];
     assert_eq!(ToolTrace::from_snapshot(snapshot, true), Some(trace));
+    for invalid in [json!({"read": 240}), json!({"read": 240, "find": 0})] {
+        let mut bad = snapshot.clone();
+        bad["function_bytes"] = invalid;
+        assert!(ToolTrace::from_snapshot(&bad, true).is_none());
+    }
     let mut bad = snapshot.clone();
     bad["recovery"]["local_corrections"] = json!(-1);
     assert!(ToolTrace::from_snapshot(&bad, true).is_none());
@@ -70,6 +77,8 @@ fn snapshot_parsing_accepts_only_complete_counter_shapes() {
     let snapshot =
         json!({"successful_requests": 3, "offered": {"read": 3}, "invoked": {"read": 2}});
     let parsed = ToolTrace::from_snapshot(&snapshot, false).unwrap();
+    assert_eq!(parsed.function_bytes, None);
+    assert_eq!(parsed.offered_native, None);
     assert!(
         !parsed.complete,
         "completeness is decided by the caller, not the snapshot"

@@ -66,25 +66,29 @@ fn computer_partial_held_key_delivery_still_releases_every_attempted_key() {
 #[test]
 fn computer_cancelling_text_releases_current_grapheme_and_stops() {
     let source = source().expect("event source");
-    let cancellation = control::CancellationSource::default();
-    let token = cancellation.token();
-    let mut events = Vec::new();
-    let result = control::with_token_for_test(&token, || {
-        type_text(&source, "e\u{301}later", |event| {
-            events.push(CGEvent::r#type(Some(event)));
-            if matches!(CGEvent::r#type(Some(event)), CGEventType::KeyDown) {
-                cancellation.cancel();
-            }
-            Ok(())
-        })
-    });
-    assert!(result.is_err());
-    assert!(matches!(
-        events.as_slice(),
-        [CGEventType::KeyDown, CGEventType::KeyUp]
-    ));
-    assert!(cancellation.token().check().is_ok());
-    assert!(token.check().is_err());
+    for (text, cancel_on) in [
+        ("e\u{301}later", CGEventType::KeyDown),
+        ("e\u{301}later", CGEventType::KeyUp),
+        ("e\u{301}", CGEventType::KeyUp),
+    ] {
+        let cancellation = control::CancellationSource::default();
+        let token = cancellation.token();
+        let mut events = Vec::new();
+        let result = control::with_token_for_test(&token, || {
+            type_text(&source, text, |event| {
+                let kind = CGEvent::r#type(Some(event));
+                events.push(kind);
+                if kind == cancel_on {
+                    cancellation.cancel();
+                }
+                Ok(())
+            })
+        });
+        assert!(result.is_err(), "{text:?} cancel on {cancel_on:?}");
+        assert_eq!(events, [CGEventType::KeyDown, CGEventType::KeyUp]);
+        assert!(cancellation.token().check().is_ok());
+        assert!(token.check().is_err());
+    }
 }
 
 #[test]

@@ -116,7 +116,7 @@ fn any_sweep_flag_selects_only_flagged_sweeps() {
 }
 
 #[test]
-fn default_settings_match_omp() {
+fn default_archive_retention_and_pruning_settings() {
     let s = applied_settings(&args());
     assert_eq!(s.cold_archive_after_days, 30);
     assert_eq!(s.retain_newest_global, 20);

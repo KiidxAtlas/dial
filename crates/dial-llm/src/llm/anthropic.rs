@@ -153,20 +153,18 @@ fn advances_event(event: &Value) -> bool {
     }
 }
 
-/// Longest span after the last real progress that keep-alives may cover while a tool call or
-/// thinking block is open.
-pub(super) const OPEN_TOOL_CALL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(600);
+/// Longest span after the last real progress that keep-alives may cover once the message started.
+pub(super) const PING_PATIENCE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The transport idle clock's progress policy for one Anthropic stream. Anthropic may buffer a tool
 /// call's input while the model writes it, sending only `ping` keep-alives (every 30 s) for minutes
 /// before the arguments arrive in one burst. A thinking block whose text is omitted streams the
-/// same way: keep-alives, then a signature. While a tool call or thinking block is open those
-/// keep-alives show the generation is alive, bounded by [`OPEN_TOOL_CALL_PATIENCE`] since the last
-/// real progress; otherwise only [`advances_reply`] events count, so keep-alives cannot hold an
-/// idle reply open.
+/// same way, and so can the gap before the first content block. Once `message_start` arrived, those
+/// keep-alives show the generation is alive, bounded by [`PING_PATIENCE`] since the last
+/// real progress, so keep-alives alone cannot hold a reply open indefinitely. Before
+/// `message_start` only [`advances_reply`] events count.
 #[derive(Default)]
 pub(super) struct ReplyProgress {
-    open_blocks: std::collections::BTreeSet<u64>,
     last_progress: Option<std::time::Instant>,
     message_started: bool,
     ping_since_progress: bool,
@@ -197,20 +195,6 @@ impl ReplyProgress {
             return false;
         };
         self.message_started |= event["type"] == "message_start";
-        match (event["type"].as_str(), event["index"].as_u64()) {
-            (Some("content_block_start"), Some(index))
-                if matches!(
-                    event["content_block"]["type"].as_str(),
-                    Some("tool_use" | "server_tool_use" | "thinking")
-                ) =>
-            {
-                self.open_blocks.insert(index);
-            }
-            (Some("content_block_stop"), Some(index)) => {
-                self.open_blocks.remove(&index);
-            }
-            _ => {}
-        }
         if advances_event(&event) {
             self.ping_since_progress = false;
             self.last_progress = Some(now);
@@ -218,10 +202,10 @@ impl ReplyProgress {
         }
         self.ping_since_progress |= event["type"] == "ping";
         event["type"] == "ping"
-            && !self.open_blocks.is_empty()
+            && self.message_started
             && self
                 .last_progress
-                .is_some_and(|last| now.duration_since(last) < OPEN_TOOL_CALL_PATIENCE)
+                .is_some_and(|last| now.duration_since(last) < PING_PATIENCE)
     }
 }
 
@@ -296,12 +280,15 @@ pub(super) const BILLING_SALT: &str = "59cf53e54c78";
 
 /// Claude OAuth requests use Anthropic's native CLI authentication headers.
 /// Never forward subscription credentials to a proxy or custom endpoint.
+/// Gateways that front the Messages API take their own credential header instead of `x-api-key`:
+/// Cloudflare AI Gateway reads `cf-aig-authorization` and Snowflake Cortex a bearer token.
+/// The result always carries `anthropic-version` once; callers must not add another.
 pub(crate) fn auth_headers(url: &str, token: &str) -> Result<Vec<(&'static str, String)>> {
     ensure!(
         !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
         "invalid Anthropic credential"
     );
-    let mut headers = vec![("anthropic-version", "2023-06-01".into())];
+    let mut headers = vec![version_header()];
     if subscription_token(token) {
         let uri: ureq::http::Uri = url
             .parse()
@@ -328,9 +315,35 @@ pub(crate) fn auth_headers(url: &str, token: &str) -> Result<Vec<(&'static str, 
         headers.push(("x-app", "cli".into()));
         headers.push(("Connection", "keep-alive".into()));
     } else {
-        headers.push(("x-api-key", token.into()));
+        headers.push(match gateway_auth(url) {
+            // developers.cloudflare.com/ai-gateway/usage/providers/anthropic/
+            GatewayAuth::Cloudflare => ("cf-aig-authorization", format!("Bearer {token}")),
+            // docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-rest-api: Snowflake
+            // expects a bearer token (PAT or OAuth), not the SDK's default `x-api-key`.
+            GatewayAuth::Bearer => ("Authorization", format!("Bearer {token}")),
+            GatewayAuth::ApiKey => ("x-api-key", token.into()),
+        });
     }
     Ok(headers)
+}
+
+/// The Messages API version header, for requests that send no credential.
+pub(crate) fn version_header() -> (&'static str, String) {
+    ("anthropic-version", "2023-06-01".into())
+}
+
+enum GatewayAuth {
+    Cloudflare,
+    Bearer,
+    ApiKey,
+}
+
+fn gateway_auth(url: &str) -> GatewayAuth {
+    match super::host_of(url).as_deref() {
+        Some("gateway.ai.cloudflare.com") => GatewayAuth::Cloudflare,
+        Some(host) if host.ends_with(".snowflakecomputing.com") => GatewayAuth::Bearer,
+        _ => GatewayAuth::ApiKey,
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +426,15 @@ impl Accumulator {
                     block.is_object(),
                     "Anthropic content block is not an object"
                 );
+                // Thinking and tool input can be buffered for minutes after the
+                // first block opens. Report generation without inventing tokens.
+                if self.blocks.is_empty()
+                    && !on_event(&StreamEvent::Progress(super::ModelProgress::new(
+                        super::InferencePhase::Generating,
+                    )))
+                {
+                    return Err(Interrupted.into());
+                }
                 if let Some(text) = block
                     .get("text")
                     .and_then(Value::as_str)

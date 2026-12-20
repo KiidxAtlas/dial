@@ -451,7 +451,10 @@ fn request(
     if !system.is_empty() {
         body["systemInstruction"] = json!({"parts":system});
     }
+    // Vertex ignores a body `serviceTier`; its priority tier travels as a request header
+    // (`X-Vertex-AI-LLM-Shared-Request-Type`, added by `vertex.rs`).
     if let Some(profile) = profile
+        && !vertex_host(endpoint.url)
         && let Some(tier) = profile.request_tiers.service_tier_for(&profile.provider)
     {
         body["serviceTier"] = json!(tier);
@@ -864,9 +867,48 @@ pub(super) fn throttle_error(
     )
 }
 
-/// GenerateContent stream against an explicit provider URL and headers (e.g. Vertex ADC).
+/// Whether `url` addresses a Vertex AI host (global, regional or multi-region), whose request
+/// controls and resource paths differ from the Gemini API.
+fn vertex_host(url: &str) -> bool {
+    super::host_of(url).is_some_and(|host| super::vertex::host_location(&host).is_some())
+}
+
+/// Native-history ownership for one Gemini endpoint. With a `stable_account`, a rotating
+/// `Authorization` bearer (Vertex ADC/OAuth) is excluded so refreshes keep replay intact.
+pub(super) fn replay_scope(endpoint: &Endpoint<'_>, stable_account: Option<&str>) -> String {
+    let headers: Vec<(&str, &str)> = endpoint
+        .headers
+        .iter()
+        .copied()
+        .filter(|(name, _)| stable_account.is_none() || !name.eq_ignore_ascii_case("authorization"))
+        .collect();
+    super::model_config::native_replay_scope(
+        "gemini",
+        endpoint.url,
+        Some(endpoint.model),
+        stable_account,
+        endpoint.auth,
+        &headers,
+    )
+}
+
+/// GenerateContent stream against an explicit provider URL and headers.
 pub(super) fn exchange_at(
     endpoint: Endpoint<'_>,
+    req: &Chat,
+    limits: super::Limits,
+    on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
+    profile: Option<&ModelProfile>,
+    on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+) -> Result<Reply> {
+    exchange_owned(endpoint, None, req, limits, on_text, profile, on_event)
+}
+
+/// [`exchange_at`] for endpoints whose bearer rotates (Vertex ADC): `stable_account` is a
+/// non-secret credential identity that owns native replay instead of the bearer value.
+pub(super) fn exchange_owned(
+    endpoint: Endpoint<'_>,
+    stable_account: Option<&str>,
     req: &Chat,
     limits: super::Limits,
     on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
@@ -877,18 +919,10 @@ pub(super) fn exchange_at(
         timeout_secs,
         interrupt,
     } = limits;
-    let url = endpoint.url;
     if interrupt.load(Ordering::SeqCst) {
         return Err(Interrupted.into());
     }
-    let scope = super::model_config::native_replay_scope(
-        "gemini",
-        url,
-        Some(endpoint.model),
-        None,
-        endpoint.auth,
-        endpoint.headers,
-    );
+    let scope = replay_scope(&endpoint, stable_account);
     let mut body = request(&endpoint, req, profile, &scope)?;
     if let Some(key) = endpoint.auth {
         ensure!(
@@ -896,14 +930,23 @@ pub(super) fn exchange_at(
             "invalid Gemini API key"
         );
     }
-    let cached = cache::prepare(
+    // The explicit cache is an optimization: a countTokens/create failure is a cache miss and
+    // the turn proceeds uncached (`prepare` only rewrites the body on success). Cancellation
+    // still stops the turn.
+    let cached = match cache::prepare(
         &endpoint,
         &mut body,
         profile.and_then(|profile| profile.gemini_cache.as_ref()),
         &scope,
         &interrupt,
         timeout_secs,
-    )?;
+    ) {
+        Ok(cached) => cached,
+        Err(error) if error.is::<Interrupted>() || interrupt.load(Ordering::SeqCst) => {
+            return Err(error);
+        }
+        Err(_) => None,
+    };
     let result = exchange_stream(
         &endpoint,
         body,

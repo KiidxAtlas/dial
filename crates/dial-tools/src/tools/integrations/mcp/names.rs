@@ -25,7 +25,7 @@ fn namespace(server: &str) -> String {
 /// Prefix guaranteed to survive *every* name allocation, even with a hash and a decimal
 /// collision counter. Overlapping prefixes must settle together before the registry allocates
 /// names; disjoint prefixes cannot affect one another's released identities.
-pub(super) fn namespace_prefix(server: &str) -> String {
+pub fn namespace_prefix(server: &str) -> String {
     truncate(
         &namespace(server),
         MAX_NAME - "_ffffff_18446744073709551615".len(),

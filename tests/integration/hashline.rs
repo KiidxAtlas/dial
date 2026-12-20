@@ -304,21 +304,18 @@ fn ranged_read_returns_only_those_rows_and_records_only_them_as_seen() {
 fn ranged_reads_clip_at_eof_and_tail_reads_the_end() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("f.txt"), numbered(10)).unwrap();
-    assert!(
-        read(&ws, "f.txt:8-99")
-            .text
-            .ends_with("8:l8\n9:l9\n10:l10\n[lines 8-10 of 10]\n")
-    );
+    // Row 7 stays unseen, so both reads name the one-row read that unlocks replacing it.
+    let clipped = "8:l8\n9:l9\n10:l10\n[lines 8-10 of 10]\n[Insert: PUT <8 or PUT >10. \
+                   Before replacing/cutting unread neighbors, read `f.txt:7-7`.]\n";
+    let ranged = read(&ws, "f.txt:8-99").text;
+    assert!(ranged.ends_with(clipped), "{ranged}");
     assert!(
         read(&ws, "f.txt:11-20")
             .text
             .contains("(no lines in that range; file has 10 lines)")
     );
-    assert!(
-        read(&ws, "f.txt:-3")
-            .text
-            .ends_with("8:l8\n9:l9\n10:l10\n[lines 8-10 of 10]\n")
-    );
+    let tail = read(&ws, "f.txt:-3").text;
+    assert!(tail.ends_with(clipped), "{tail}");
     assert!(read(&ws, "f.txt:-99").text.contains("[lines 1-10 of 10]"));
     // Offset/limit and a selector are alternatives, not a combination.
     let both = run(&ws, "read", json!({"path": "f.txt:2-3", "offset": 2}));

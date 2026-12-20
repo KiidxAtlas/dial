@@ -268,7 +268,9 @@ struct StepChecks {
     /// (capped so finishing again on the same revision is accepted and loops cannot occur).
     self_confirming_noted_at: Option<verify::evidence::Revision>,
     self_confirming_nudges: u8,
-    /// The unattended-check hint was appended to a tool result this turn.
+    /// Early tool guidance must not spend the one corrective completion review.
+    unattended_check_hint_sent: bool,
+    /// Completion already asked for current evidence this turn.
     unattended_check_noted: bool,
     /// The request-asks-for-speed deferral already fired this turn.
     performance_noted: bool,
@@ -278,6 +280,8 @@ struct StepChecks {
     reference_tool_noted: bool,
     /// Named inputs present before dispatch, with an optional pre-existing record to sample.
     requested_inputs: BTreeMap<String, Option<(PathBuf, std::time::SystemTime, u64)>>,
+    /// Named inputs observed through shell or Eval, not caller-file read receipts.
+    inspected_inputs: std::collections::BTreeSet<String>,
     /// The check-never-read-the-named-input deferral already fired this turn.
     unread_input_noted: bool,
     /// The original request's explicit constraints have already prompted a final review.
@@ -290,9 +294,8 @@ struct StepChecks {
     validation_launch_gap: bool,
     /// A validation attempt could not start its directly invoked runner.
     validation_runner_missing: bool,
-    /// Revision at which a successful foreground `bash`, Eval or `read` call last named a file
-    /// changed this turn: the model examined its saved output on the current state.
-    output_examined: Option<verify::evidence::Revision>,
+    /// Strongest current inspection, distinct from a behavioral check.
+    inspection: Option<(verify::evidence::Revision, verify::checks::Inspection)>,
     /// Evidence gap accepted at completion and disclosed without recording a pass.
     accepted_evidence_gap: Option<String>,
     /// `bash` calls marked `check` that ran to an exit this turn, as `(command, passed, revision)`,

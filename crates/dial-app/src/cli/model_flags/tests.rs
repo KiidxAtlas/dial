@@ -215,7 +215,9 @@ fn openrouter_thinking_off_reaches_request_without_manual_profile() {
         .active_model_profile()
         .unwrap()
         .apply_openai(&mut wire);
-    assert_eq!(wire["reasoning_effort"], "none");
+    // OpenRouter switches thinking off with its unified `reasoning` object, not a `none` effort.
+    assert_eq!(wire["reasoning"], serde_json::json!({"enabled": false}));
+    assert!(wire.get("reasoning_effort").is_none(), "{wire}");
     assert!(original.model_profiles.is_empty());
     assert!(apply_thinking(original, CliThinking::High).is_err());
 }
@@ -266,7 +268,7 @@ fn disk_reload_keeps_launch_selection_and_thinking_without_freezing_other_settin
     assert_eq!(same.service_tier, "priority");
     let mut wire = serde_json::json!({});
     same.active_model_profile().unwrap().apply_openai(&mut wire);
-    assert_eq!(wire["reasoning_effort"], "none");
+    assert_eq!(wire["reasoning"], serde_json::json!({"enabled": false}));
     std::fs::write(&path, "model = 'anthropic/claude-haiku-5.5'\nprovider = 'openrouter'\n[harness]\nmax_tokens = 8192\ntemperature = 0.4\n").unwrap();
     let (changed, errors) = reload.reload(&layout, &overlay, None);
     assert!(errors.is_empty(), "{errors:?}");

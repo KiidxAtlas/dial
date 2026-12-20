@@ -478,6 +478,9 @@ impl Ui for StateUi<'_> {
         self.note_delta();
         self.inner.tool_arguments_delta(i, id, n, d)
     }
+    fn edit_preview(&mut self, index: u64, id: &str, text: &str) {
+        self.inner.edit_preview(index, id, text);
+    }
     fn cached_usage(&mut self, r: Option<u64>, w: Option<u64>) {
         self.inner.cached_usage(r, w)
     }

@@ -168,16 +168,20 @@ fn authorized_user(
         cancel,
     )
 }
+/// A Vertex bearer token plus a stable, non-secret label of the credential that produced it.
+/// The label (env variable name, ADC file path and type, or `metadata`) survives token
+/// refreshes, so callers can key native-history ownership on it instead of the rotating token.
 pub(super) fn access_token(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<String> {
-    if let Some(token) = std::env::var("GOOGLE_CLOUD_ACCESS_TOKEN")
-        .or_else(|_| std::env::var("CLOUDSDK_AUTH_ACCESS_TOKEN"))
-        .or_else(|_| std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN"))
-        .ok()
-        .filter(|v| !v.is_empty())
-    {
-        return Ok(token);
+) -> Result<(String, String)> {
+    for name in [
+        "GOOGLE_CLOUD_ACCESS_TOKEN",
+        "CLOUDSDK_AUTH_ACCESS_TOKEN",
+        "GOOGLE_OAUTH_ACCESS_TOKEN",
+    ] {
+        if let Some(token) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
+            return Ok((token, format!("env:{name}")));
+        }
     }
     let source = if let Some(path) = adc_path()? {
         let creds = read(&path)?;
@@ -185,6 +189,13 @@ pub(super) fn access_token(
     } else {
         "metadata".into()
     };
+    Ok((cached_or_fetch(&source, cancel)?, source))
+}
+fn cached_or_fetch(
+    source: &str,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<String> {
+    let source = source.to_owned();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Some((key, token, expiry)) = cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && key == &source

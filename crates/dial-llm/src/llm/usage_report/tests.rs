@@ -28,7 +28,7 @@ fn limit(label: &str, used: f64, resets_at_ms: Option<u64>) -> UsageLimit {
 }
 
 #[test]
-fn fraction_precedence_matches_omp() {
+fn explicit_used_fraction_takes_precedence_over_derived_usage() {
     let mut l = limit("5h", 50.0, None);
     assert_eq!(resolve_used_fraction(&l), Some(0.5));
     l.amount.used_fraction = Some(0.9);

@@ -269,6 +269,27 @@ fn long_speech_allows_a_sentence_break_before_checking() {
 
 #[cfg(feature = "voice")]
 #[test]
+fn steady_hum_after_speech_allows_a_pause_but_not_a_soft_restart() {
+    let mut p = pipeline();
+    p.defer_endpoint();
+    run(&mut p, &silence(600), Gate::Open);
+    run(&mut p, &voiced(9600, 0.1), Gate::Open);
+    assert!(p.speaking());
+    p.endpointer.enable_speech_gate();
+    let hum: Vec<_> = (0..16 * 1800)
+        .map(|i| 0.012 * (i as f32 * std::f32::consts::TAU * 100.0 / 16000.0).sin())
+        .collect();
+    run(&mut p, &hum, Gate::Open);
+    assert!(!p.speaking());
+    assert!(p.ready());
+    let revision = p.endpointer.revision();
+    run(&mut p, &voiced(FRAME, 0.015), Gate::Open);
+    assert_ne!(revision, p.endpointer.revision());
+    assert!(!p.ready());
+}
+
+#[cfg(feature = "voice")]
+#[test]
 fn native_onset_rejects_a_tone_even_after_talk_over() {
     let mut p = pipeline();
     p.endpointer.enable_speech_gate();
@@ -778,35 +799,20 @@ fn one_capture_hears_consecutive_utterances_and_closes_on_stop() {
     env.voice.stt.whisper_cpp_program = whisper;
     env.voice.stt.whisper_cpp_model = Some(speech.clone());
     env.voice.stt.capture = CaptureChoice::Command;
+    // Bound the wait for the first transcript (the test's own 20 s deadline), so a failed run
+    // cannot leave this recorder polling a deleted temp directory forever.
     env.voice.stt.capture_command = vec![
         "/bin/sh".into(),
         "-c".into(),
-        "echo x >> \"$1\"; dd if=\"$2\" bs=99200 count=1 2>/dev/null; while [ ! -s \"$3\" ]; do sleep .02; done; sleep .2; dd if=\"$2\" bs=99200 skip=1 2>/dev/null; exec sleep 30".into(),
+        "echo x >> \"$1\"; dd if=\"$2\" bs=99200 count=1 2>/dev/null; i=0; while [ ! -s \"$3\" ] && [ $i -lt 1000 ]; do i=$((i+1)); sleep .02; done; sleep .2; dd if=\"$2\" bs=99200 skip=1 2>/dev/null; exec sleep 30".into(),
         "mic".into(),
         opened.display().to_string(),
         speech.display().to_string(),
         count.display().to_string(),
     ];
+    install_turn_worker(dir.path(), "0.99");
+    let root = dir.path().join("voice/turn-v3.2");
     env.user_dir = dir.path().to_owned();
-    let root = env.user_dir.join("voice/turn-v3.2");
-    let python = root.join("runtime/bin/python");
-    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-    for name in ["vad.onnx", "turn.onnx", "text.onnx", "tokenizer.json"] {
-        std::fs::write(root.join(name), []).unwrap();
-    }
-    std::fs::write(
-        &python,
-        r#"#!/bin/sh
-echo started >> "$4/starts"
-id=0
-while IFS= read -r request; do
-    id=$((id+1))
-    printf '{"id":%s,"result":0.99}\n' "$id"
-done
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (send, events) = mpsc::channel();
     let send = Mutex::new(send);
     let listener = Listener::start(
@@ -841,6 +847,194 @@ done
         std::fs::read_to_string(root.join("starts")).unwrap(),
         "started\n"
     );
+}
+
+#[cfg(unix)]
+fn install_turn_worker(dir: &std::path::Path, score: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir.join("voice/turn-v3.2");
+    let python = root.join("runtime/bin/python");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    for name in ["vad.onnx", "turn.onnx", "text.onnx", "tokenizer.json"] {
+        std::fs::write(root.join(name), []).unwrap();
+    }
+    std::fs::write(
+        &python,
+        r#"#!/bin/sh
+echo started >> "$4/starts"
+id=0
+while IFS= read -r request; do
+    id=$((id+1))
+    printf '{"id":%s,"result":0.99}\n' "$id"
+done
+"#
+        .replace("0.99", score),
+    )
+    .unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn grace_respects_continuation_and_revision_bound_send_now() {
+    let mut p = pipeline();
+    p.defer_endpoint();
+    run(&mut p, &silence(600), Gate::Open);
+    run(&mut p, &voiced(9600, 0.1), Gate::Open);
+    run(&mut p, &silence(2000), Gate::Open);
+    let revision = p.endpointer.revision();
+    let sentence = Held::new(1, revision, "Open the window.".into());
+    assert!(sentence.matches(Some(1), &p));
+    assert!(!sentence.matches(Some(2), &p));
+    assert!(!sentence.ready(&p, None));
+    assert!(sentence.ready(&p, Some(&sentence.token)));
+    run(&mut p, &silence(4000), Gate::Open);
+    assert!(sentence.ready(&p, None));
+    for text in [
+        "I would like you to.",
+        "Um…",
+        "Open this and.",
+        "Because?",
+        "I mean—",
+        "Open the",
+        "Wait...",
+    ] {
+        let pause = Held::new(1, revision, text.into());
+        assert!(!pause.ready(&p, None), "{text}");
+        assert!(!pause.ready(&p, Some(&sentence.token)), "{text}");
+    }
+    run(&mut p, &voiced(9600, 0.011), Gate::Open);
+    assert!(!sentence.ready(&p, Some(&sentence.token)));
+    run(&mut p, &silence(4000), Gate::Open);
+    assert!(!sentence.matches(Some(1), &p));
+    assert!(!sentence.ready(&p, Some(&sentence.token)));
+    assert!(!sentence.ready(&p, None));
+}
+
+#[cfg(unix)]
+#[test]
+fn held_sentence_recovers_without_a_new_revision() {
+    exercise_hold("Open the window.", Release::Automatic);
+}
+
+#[cfg(unix)]
+#[test]
+fn held_continuation_requires_explicit_release() {
+    exercise_hold("I would like you to.", Release::Held);
+}
+
+#[cfg(unix)]
+#[test]
+fn send_now_checks_active_preview_without_waiting_for_silence() {
+    exercise_hold("Open the window.", Release::Active);
+}
+
+#[test]
+fn manual_check_does_not_admit_changed_words_or_noise() {
+    let draft = Held::new(1, 2, "Open it.".into());
+    assert!(
+        matches!(draft.checked_answer(Answer::Final(Ok("Open it now.".into()))),
+        Answer::Draft(text) if text == "Open it now.")
+    );
+    assert!(
+        matches!(draft.checked_answer(Answer::Final(Ok(String::new()))),
+        Answer::Final(Ok(text)) if text.is_empty())
+    );
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Release {
+    Automatic,
+    Held,
+    Active,
+}
+
+#[cfg(unix)]
+fn exercise_hold(transcript: &str, release: Release) {
+    let active = matches!(release, Release::Active);
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    install_turn_worker(dir.path(), "0.2");
+    let speech = dir.path().join("mic.pcm");
+    let pcm: Vec<_> = silence(600)
+        .into_iter()
+        .chain(voiced(9600, 0.2))
+        .chain(silence(if active { 0 } else { 6000 }))
+        .flat_map(|s| ((s * 32767.0) as i16).to_le_bytes())
+        .collect();
+    std::fs::write(&speech, pcm).unwrap();
+    let whisper = dir.path().join("whisper");
+    std::fs::write(&whisper, format!("#!/bin/sh\necho '{transcript}'\n")).unwrap();
+    std::fs::set_permissions(&whisper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = VoiceEnv {
+        user_dir: dir.path().to_owned(),
+        ..Default::default()
+    };
+    let stt = &mut env.voice.stt;
+    stt.enabled = true;
+    stt.backend = crate::config::voice::SttBackendChoice::WhisperCpp;
+    stt.whisper_cpp_program = whisper;
+    stt.whisper_cpp_model = Some(speech.clone());
+    stt.capture = CaptureChoice::Command;
+    stt.capture_command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "cat \"$1\"; exec sleep 30".into(),
+        "mic".into(),
+        speech.display().to_string(),
+    ];
+    let (send, events) = mpsc::channel();
+    let listener = Listener::start_preview(
+        &env,
+        Arc::default(),
+        Arc::new(move |event| {
+            if !matches!(event, ListenEvent::Level(_) | ListenEvent::Opened { .. })
+                && (active || !matches!(event, ListenEvent::Preview { .. }))
+            {
+                let _ = send.send(event);
+            }
+        }),
+    )
+    .unwrap();
+    let next = || {
+        events
+            .recv_timeout(Duration::from_secs(4))
+            .expect("speech settles before capture stalls")
+    };
+    assert!(matches!(next(), ListenEvent::Hearing { id: 1, .. }));
+    let (token, text) = match (release, next()) {
+        (
+            Release::Active,
+            ListenEvent::Preview {
+                id: 1,
+                token: Some(token),
+                text,
+            },
+        ) => (token, text),
+        (
+            Release::Held | Release::Automatic,
+            ListenEvent::Held {
+                id: 1,
+                draft: Some(pair),
+            },
+        ) => pair,
+        _ => panic!("expected a token for the displayed draft"),
+    };
+    assert_eq!(text, transcript);
+    if !matches!(release, Release::Automatic) {
+        assert!(listener.send_held(token.clone()));
+        let _ = listener.send_held(token);
+    }
+    assert_eq!(next(), ListenEvent::Heard { id: 1 });
+    assert_eq!(
+        next(),
+        ListenEvent::Transcript {
+            id: 1,
+            text: Ok(transcript.into())
+        }
+    );
+    listener.stop();
+    assert_eq!(next(), ListenEvent::Closed { error: None });
 }
 
 /// DIAL_KWS_FIXTURE contains the pinned lib/ and model/ plus mono 16 kHz

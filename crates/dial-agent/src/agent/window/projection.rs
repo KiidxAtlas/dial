@@ -1,5 +1,6 @@
 //! Request projection: history shaping, token estimates and context usage.
 
+use crate::agent::workflow::evidence::DraftProjection;
 use crate::agent::*;
 
 struct ProjectionScope<'a> {
@@ -30,7 +31,7 @@ impl<'a> Agent<'a> {
         packet_cache: &mut crate::agent::workers::task_packet::PacketCache,
         superseded: &mut crate::agent::workflow::evidence::Supersession,
         rule_state: Option<&mut crate::agent::safety::rules::State>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, DraftProjection)> {
         self.project_history_scoped(
             messages,
             schemas,
@@ -52,7 +53,7 @@ impl<'a> Agent<'a> {
         packet_cache: &mut crate::agent::workers::task_packet::PacketCache,
         superseded: &mut crate::agent::workflow::evidence::Supersession,
         scope: ProjectionScope<'_>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, DraftProjection)> {
         crate::agent::compact::snapcompact::views::project(messages);
         let local_route = self.local_profile_active() && !self.hermetic;
         if local_route {
@@ -155,7 +156,8 @@ impl<'a> Agent<'a> {
             &policy,
             economy && projection_mode.allows_history_rewrite(),
         );
-        if !self.hermetic
+        let draft_projection = if !self.hermetic
+            && projection_mode.allows_history_rewrite()
             && let Some(artifacts) = self.workspace.artifacts()
         {
             crate::agent::workflow::evidence::project_arguments(
@@ -164,8 +166,11 @@ impl<'a> Agent<'a> {
                 artifacts,
                 self.config.compaction.argument_projection_tokens,
                 raw_estimate,
-            );
-        }
+                economy,
+            )
+        } else {
+            DraftProjection::default()
+        };
         let sent_messages = messages
             .iter()
             .filter(|message| crate::storage::transcript::is_history(message))
@@ -217,7 +222,7 @@ impl<'a> Agent<'a> {
             let notice = crate::agent::window::identity::format_identity_context(identity);
             messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_identity_context":true}));
         }
-        Ok(sent_messages)
+        Ok((sent_messages, draft_projection))
     }
 
     /// Include immutable system/tool bytes even before any billed request. In-loop previews

@@ -1,5 +1,5 @@
 //! `[replay]`: the opt-in screen replay buffer, like a game recorder's instant replay. While it
-//! is on, the engine keeps the last `seconds` of the main screen in memory only, at `fps` frames
+//! is on, the engine keeps the last `seconds` of the screen in memory only, at up to `fps` frames
 //! a second, so an agent can look back at something that already happened.
 
 use serde::{Deserialize, Serialize};
@@ -17,9 +17,11 @@ pub struct ReplayConfig {
     /// Keep recording the screen into the in-memory buffer. Off by default: it needs screen
     /// recording permission and sees everything on the screen.
     pub enabled: bool,
+    /// Avoid starting another recorder in standalone terminal and RPC processes.
+    pub desktop_only: bool,
     /// How much history to keep.
     pub seconds: u64,
-    /// Frames captured per second. Unchanged frames share storage, and frames older than the
+    /// Maximum frames per second. Unchanged frames share storage, and frames older than the
     /// most recent minute are thinned to about one a second, so a still screen stays cheap.
     pub fps: u32,
     /// Keep what the computer played (system audio) alongside the screen.
@@ -32,11 +34,18 @@ impl Default for ReplayConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            desktop_only: false,
             seconds: 120,
             fps: 4,
             audio: false,
             microphone: false,
         }
+    }
+}
+
+impl ReplayConfig {
+    pub fn enabled_for(&self, desktop: bool) -> bool {
+        self.enabled && (desktop || !self.desktop_only)
     }
 }
 

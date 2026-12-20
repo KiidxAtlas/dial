@@ -146,6 +146,29 @@ pub(in crate::agent) fn acquire_checked<E>(
     acquire_key_checked_notify(key, limit, check, on_queued)
 }
 
+/// [`acquire_checked`] for a wait on the thread that services the terminal. The queued notice goes
+/// to `ui`, and every poll beats `ui.heartbeat()` so a frontend that reads keys only from agent
+/// callbacks still sees the stop key while the request is queued; `check` then observes the
+/// interrupt that key raised within one poll.
+pub(in crate::agent) fn acquire_for_ui<E>(
+    config: &Config,
+    ui: &mut dyn crate::agent::Ui,
+    check: impl FnMut() -> Result<(), E>,
+    on_queued: impl FnOnce(),
+) -> Result<Slot, E> {
+    let (key, limit) = route(config);
+    let mut on_queued = Some(on_queued);
+    acquire_key_waiting(key, limit, check, |wait| match wait {
+        Wait::Queued => {
+            if let Some(on_queued) = on_queued.take() {
+                on_queued();
+            }
+            ui.notice(QUEUED_NOTICE);
+        }
+        Wait::Poll => ui.heartbeat(),
+    })
+}
+
 /// Nonblocking admission for whole workers. A controller waiting for a worker must
 /// remain free to service approvals from already-running background workers.
 pub(in crate::agent) fn try_acquire_key(key: String, limit: usize) -> Option<Slot> {
@@ -189,8 +212,36 @@ fn acquire_key_checked<E>(
 fn acquire_key_checked_notify<E>(
     key: String,
     limit: usize,
-    mut check: impl FnMut() -> Result<(), E>,
+    check: impl FnMut() -> Result<(), E>,
     on_queued: impl FnOnce(),
+) -> Result<Slot, E> {
+    let mut on_queued = Some(on_queued);
+    acquire_key_waiting(key, limit, check, |wait| {
+        if wait == Wait::Queued
+            && let Some(on_queued) = on_queued.take()
+        {
+            on_queued();
+        }
+    })
+}
+
+/// What a queued request reports to its owner while it waits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wait {
+    /// Once, when the request first finds the slot taken.
+    Queued,
+    /// After every poll interval without a grant, before `check` runs again.
+    Poll,
+}
+
+/// How long a queued request sleeps between cancellation checks.
+const POLL: Duration = Duration::from_millis(50);
+
+fn acquire_key_waiting<E>(
+    key: String,
+    limit: usize,
+    mut check: impl FnMut() -> Result<(), E>,
+    mut waiting: impl FnMut(Wait),
 ) -> Result<Slot, E> {
     check()?;
     if limit == 0 {
@@ -213,16 +264,16 @@ fn acquire_key_checked_notify<E>(
         ticket: Some(ticket),
     };
     drop(routes);
-    on_queued();
+    waiting(Wait::Queued);
     loop {
         check()?;
-        match granted.recv_timeout(Duration::from_millis(50)) {
+        match granted.recv_timeout(POLL) {
             Ok(()) => {
                 check()?;
                 slot.ticket = None;
                 return Ok(slot);
             }
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => waiting(Wait::Poll),
             Err(RecvTimeoutError::Disconnected) => unreachable!("registered waiter lost its grant"),
         }
     }

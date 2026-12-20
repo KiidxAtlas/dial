@@ -12,7 +12,7 @@ use std::time::Duration;
 pub const FLOW: Flow = Flow {
     id: "snowflake",
     name: "Snowflake Cortex",
-    base_url: "https://snowflake-account.invalid/api/v2/cortex",
+    base_url: "https://snowflake-account.invalid/api/v2/cortex/v1",
     protocol: ApiProtocol::Anthropic,
     needs_terminal: true,
     subscription: false,
@@ -170,7 +170,7 @@ fn refresh(c: &Credentials, cancel: &Arc<AtomicBool>) -> Result<Credentials> {
             return Ok(c.clone());
         }
         bail!(
-            "Snowflake did not issue a refresh token; run /login snowflake again or use SNOWFLAKE_ACCOUNT and SNOWFLAKE_PAT"
+            "Snowflake did not issue a refresh token; run /login snowflake again or set SNOWFLAKE_ACCOUNT and SNOWFLAKE_PAT"
         );
     }
     let account_url = c
@@ -204,7 +204,8 @@ fn access(c: &Credentials) -> Result<Access> {
     let account_url = normalize_account_url(url)
         .context("Invalid Snowflake account; run /login snowflake again")?;
     let mut access = super::bearer(c)?;
-    access.base_url = Some(format!("{account_url}/api/v2/cortex"));
+    // Same route as the catalog row: `.../api/v2/cortex/v1/messages`, bearer-authenticated.
+    access.base_url = Some(format!("{account_url}/api/v2/cortex/v1"));
     Ok(access)
 }
 

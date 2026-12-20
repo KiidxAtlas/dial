@@ -962,11 +962,16 @@ fn verified_artifact_completion_adds_no_self_review_to_either_surface() {
                     "delivered\n"
                 );
                 let history = agent.session.client_messages();
+                let tool = history.iter().find(|m| m["role"] == "tool").unwrap();
+                let counts = &tool["dial_line_counts"][0];
+                assert_eq!(counts["added"], 1);
+                assert_eq!(counts["removed"], 0);
                 let receipt = history.last().expect("settled turn receipt");
                 assert_eq!(receipt["role"], "dial_turn_files");
                 assert_eq!(
                     receipt["file_changes"],
-                    json!({"paths":["result.txt"],"incomplete":null})
+                    json!({"paths":["result.txt"],"incomplete":null,
+                           "line_counts":[{"path":"result.txt","added":1,"removed":0}]})
                 );
             });
             let requests = completion_requests(&server);
@@ -1186,21 +1191,86 @@ fn saved_contrast_settles_in_one_cell_without_generic_reminders() {
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 2);
     let text = requests[1]["messages"].to_string();
-    assert!(!text.contains("Unattended completion needs") && !text.contains("If unchecked,"));
+    assert_eq!(agent_hint_count(&text), 0);
+}
+
+fn agent_hint_count(text: &str) -> usize {
+    use crate::agent::verify::checks::{STANDALONE_WRITE_HINT, UNATTENDED_CHECK_HINT};
+    text.matches(UNATTENDED_CHECK_HINT).count() + text.matches(STANDALONE_WRITE_HINT).count()
 }
 
 #[test]
-fn standalone_write_advice_rides_the_result_without_a_completion_retry() {
-    for (unattended, checked) in [(true, false), (true, true), (false, false)] {
-        let mut args = json!({"path":"price.tsv","content":"net\t6\n"});
-        if checked {
-            args["acceptance"] = json!({"name":"price","command":"test \"$(cat price.tsv)\" = \"$(printf 'net\\t6')\""});
+fn completion_reviews_saved_line_ending_before_accepting_a_write() {
+    for correct in [false, true] {
+        let write = |content: &str| {
+            response(
+                "",
+                Some(("write", json!({"path":"answer.txt","content":content}))),
+            )
+        };
+        let mut replies = vec![
+            write(if correct { "42\n" } else { "42" }),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response("Saved answer.txt.", None),
+        ];
+        if !correct {
+            replies.extend([write("42\n"), response("Corrected answer.txt.", None)]);
         }
-        let server = llm::fake::serve(vec![
+        let server = llm::fake::serve(replies);
+        with_launch(false, |agent| {
+            connect(agent, &server.url);
+            let report = agent
+                .turn(
+                    "Write the sum of 20 and 22 to answer.txt, followed by a single newline.",
+                    &mut NullUi,
+                )
+                .unwrap();
+            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            assert_eq!(
+                std::fs::read(agent.workspace.root().join("answer.txt")).unwrap(),
+                b"42\n"
+            );
+        });
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), if correct { 2 } else { 4 });
+        if !correct {
+            assert!(
+                requests[2]["messages"]
+                    .to_string()
+                    .contains("exactly one newline")
+            );
+        }
+    }
+}
+
+#[test]
+fn standalone_write_advice_preserves_one_corrective_request() {
+    for (unattended, attached, recover, requests_expected) in [
+        (true, false, false, 3),
+        (true, false, true, 4),
+        (true, true, false, 2),
+        (false, false, false, 2),
+    ] {
+        let mut args = json!({"path":"price.tsv","content":"net\t6\n"});
+        let command = "test \"$(cat price.tsv)\" = \"$(printf 'net\\t6')\"";
+        if attached {
+            args["acceptance"] = json!({"name":"price","command":command});
+        }
+        let mut replies = vec![
             response("", Some(("write", args))),
             llm::fake::json(200, &json!({"total_slots":1})),
             response("Saved price.tsv.", None),
-        ]);
+        ];
+        if unattended && !attached {
+            if recover {
+                replies.push(response(
+                    "",
+                    Some(("bash", json!({"command":command,"check":true}))),
+                ));
+            }
+            replies.push(response("Saved price.tsv.", None));
+        }
+        let server = llm::fake::serve(replies);
         with_agent("[compaction]\nenabled=false", |agent| {
             agent.modes.launch.unattended = unattended;
             agent.set_approval(crate::config::types::Approval::Auto);
@@ -1208,16 +1278,95 @@ fn standalone_write_advice_rides_the_result_without_a_completion_retry() {
             let report = agent
                 .turn("Write net price 8 minus 2 to price.tsv", &mut NullUi)
                 .unwrap();
-            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            let expected = if unattended && !attached && !recover {
+                TurnOutcome::Incomplete
+            } else {
+                TurnOutcome::Completed
+            };
+            assert_eq!(report.outcome, expected, "{}", report.text);
+            if recover {
+                assert_eq!(
+                    agent.completion_evidence(report.outcome)["checks"]["current_shell_pass"],
+                    true
+                );
+            }
             assert_eq!(
                 std::fs::read_to_string(agent.workspace.root().join("price.tsv")).unwrap(),
                 "net\t6\n"
             );
         });
         let requests = completion_requests(&server);
-        assert_eq!(requests.len(), 2);
-        let messages = requests[1]["messages"].to_string();
-        assert_eq!(messages.contains("If unchecked"), unattended && !checked);
+        assert_eq!(requests.len(), requests_expected);
+        let first = requests[0]["messages"].to_string();
+        assert_eq!(
+            first.contains("Save and check the output at request line 1"),
+            unattended
+        );
+        if unattended {
+            assert!(first.contains("attach acceptance {name, command}"));
+            assert!(first.contains("if using shell, set check:true"));
+            assert!(!first.contains("mode acknowledgment"));
+            let next = &requests[1]["messages"];
+            let tail = next.as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert_eq!(tail.contains("Check pending"), !attached, "{tail}");
+            assert_eq!(tail.contains("Current check passed"), attached, "{tail}");
+            if recover {
+                let last = requests.last().unwrap()["messages"].to_string();
+                assert!(last.contains("Current check passed"));
+                assert!(!last.contains("Check pending"));
+            }
+        }
+        if unattended && !attached {
+            assert!(
+                requests[2]["messages"]
+                    .to_string()
+                    .contains("Verify the saved result at request line 1")
+            );
+        }
+        let messages = requests.last().unwrap()["messages"].to_string();
+        assert_eq!(
+            agent_hint_count(&messages),
+            usize::from(unattended && !attached)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn quiet_inspection_preserves_but_never_creates_a_shell_pass() {
+    for checked in [true, false] {
+        let probe = if checked {
+            "test \"$(cat result.csv)\" = \"$(printf 'value\\n5')\""
+        } else {
+            "cat result.csv"
+        };
+        let inspect = "head -1 data 2>/dev/null | cat";
+        let mut replies = vec![
+            response("", Some(("bash", json!({"command":WRITE_RESULT})))),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response("", Some(("bash", json!({"command":probe})))),
+            response("", Some(("bash", json!({"command":inspect})))),
+            response("Saved result.csv.", None),
+        ];
+        if !checked {
+            replies.push(response("No further checks.", None));
+        }
+        let server = llm::fake::serve(replies);
+        with_launch(true, |agent| {
+            connect(agent, &server.url);
+            std::fs::write(agent.workspace.root().join("data"), "2,3\n").unwrap();
+            let report = agent
+                .turn("Write 2 + 3 to result.csv with header value.", &mut NullUi)
+                .unwrap();
+            let evidence = agent.completion_evidence(report.outcome);
+            assert_eq!(evidence["checks"]["current_shell_pass"], checked);
+            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            assert_eq!(agent.disclosed_gaps().is_empty(), checked);
+        });
+        let expected_requests = if checked { 4 } else { 5 };
+        assert_eq!(completion_requests(&server).len(), expected_requests);
     }
 }
 
@@ -1294,6 +1443,7 @@ fn an_unattended_snapshot_of_one_result_prompts_an_independent_check() {
     assert_eq!(requests.len(), 4, "expected a completion deferral");
     let receipt = requests[2]["messages"].to_string();
     assert_eq!(receipt.matches("Matched literals").count(), 1);
+    assert!(!receipt.contains("Current check passed"));
     assert!(!receipt.contains("Implicit check passed"));
     let messages = requests[3]["messages"].to_string();
     assert!(messages.contains("independent evidence"));
@@ -1338,10 +1488,13 @@ fn an_unattended_check_that_never_reads_the_named_input_prompts_a_recount() {
                 &mut NullUi,
             )
             .unwrap();
-        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
     });
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 4, "expected one completion deferral");
+    let grounding = "Inspect representative records before choosing a parsing rule";
+    assert!(requests[0]["messages"].to_string().contains(grounding));
+    assert!(!requests[1]["messages"].to_string().contains(grounding));
     let messages = requests[3]["messages"].to_string();
     assert!(messages.contains("never reads `./logs`"), "{messages}");
     assert!(
@@ -1404,7 +1557,9 @@ fn a_repeated_unverified_unattended_completion_ends_incomplete() {
             .unwrap();
         assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
         assert!(
-            report.text.starts_with("Incomplete: This unattended run"),
+            report
+                .text
+                .starts_with("Incomplete: The latest changes lack a passing check."),
             "{}",
             report.text
         );

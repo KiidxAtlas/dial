@@ -234,6 +234,39 @@ pub(super) fn advances_reply_event(event: &Value) -> bool {
     }
 }
 
+/// Whether a Responses body asks the model to reason (an effort other than `none`).
+pub(super) fn requests_reasoning(body: &Value) -> bool {
+    body["reasoning"]["effort"]
+        .as_str()
+        .is_some_and(|effort| effort != "none")
+}
+
+/// Move the transport idle clock between reasoning and answering. Reasoning models stream
+/// nothing while they think: after `response.created` (for a request that asked for reasoning)
+/// or a reasoning output item, silence is bounded by the reasoning patience
+/// ([`Patience::reasoning`]); answer output returns it to the ordinary idle limit. Call after
+/// [`advances_reply_event`] marked progress, for events the server sent.
+pub(super) fn track_reasoning(event: &Value, reasoning_requested: bool, patience: &Patience) {
+    match event["type"].as_str() {
+        Some("response.created" | "response.in_progress") if reasoning_requested => {
+            patience.reasoning();
+        }
+        Some("response.output_item.added") => {
+            if event["item"]["type"] == "reasoning" {
+                patience.reasoning();
+            } else {
+                patience.answering();
+            }
+        }
+        Some(
+            "response.output_text.delta"
+            | "response.refusal.delta"
+            | "response.function_call_arguments.delta",
+        ) if event["delta"].as_str().is_some_and(|s| !s.is_empty()) => patience.answering(),
+        _ => {}
+    }
+}
+
 fn request_api(
     model: &str,
     chat: &Chat,
@@ -287,6 +320,222 @@ pub(super) fn first_party(url: &str) -> bool {
         return true;
     }
     super::host_of(url).as_deref() == Some("api.openai.com")
+}
+
+/// Whether `url`'s host is `domain` or one of its subdomains.
+fn host_within(url: &str, domain: &str) -> bool {
+    super::host_of(url).is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|rest| rest.ends_with('.'))
+    })
+}
+
+/// Responses wire differences between hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Dialect {
+    /// `reasoning.summary: "auto"` beside a reasoning effort. Without it the OpenAI backends stream
+    /// no `response.reasoning_summary_text.*` events. Sent only to OpenAI's own hosts: api.x.ai
+    /// rejects the field, and Codex models before gpt-5.4 reject it.
+    pub reasoning_summary: bool,
+    /// `include: ["reasoning.encrypted_content"]`; abliteration.ai and sakana.ai never return it.
+    pub encrypted_reasoning: bool,
+    /// api.meta.ai accepts only `tool_choice: "auto"` and rejects the field otherwise.
+    pub tool_choice: bool,
+    /// The stream idle limit. abliteration.ai and sakana.ai stream long reasoning turns without
+    /// keepalives, so they wait until cancelled instead.
+    pub idle_limit: bool,
+    /// x.ai routes prompt-cache affinity by the `x-grok-conv-id` header.
+    pub grok_conversation: bool,
+}
+
+pub(super) fn dialect(url: &str, codex: bool, model: &str) -> Dialect {
+    let azure = [
+        "openai.azure.com",
+        "cognitiveservices.azure.com",
+        "services.ai.azure.com",
+    ]
+    .iter()
+    .any(|domain| host_within(url, domain));
+    let quiet = host_within(url, "abliteration.ai") || host_within(url, "sakana.ai");
+    Dialect {
+        reasoning_summary: if codex {
+            codex_reasoning_summary(model)
+        } else {
+            first_party(url) || azure
+        },
+        encrypted_reasoning: !quiet,
+        tool_choice: !host_within(url, "meta.ai"),
+        idle_limit: !quiet,
+        grok_conversation: !codex && host_within(url, "x.ai"),
+    }
+}
+
+/// Codex accepts `reasoning.summary` from the gpt-5.4 wire generation on.
+fn codex_reasoning_summary(model: &str) -> bool {
+    let Some(version) = model.to_ascii_lowercase().strip_prefix("gpt-").map(|rest| {
+        rest.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }) else {
+        return false;
+    };
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), minor) => (major, minor.and_then(Result::ok).unwrap_or(0)) >= (5, 4),
+        _ => false,
+    }
+}
+
+/// Applies a host's [`Dialect`] to a built Responses body.
+pub(super) fn apply_dialect(body: &mut Value, dialect: Dialect) {
+    if dialect.reasoning_summary
+        && body["reasoning"]["effort"]
+            .as_str()
+            .is_some_and(|effort| effort != "none")
+    {
+        body["reasoning"]["summary"] = json!("auto");
+    }
+    let Some(object) = body.as_object_mut() else {
+        return;
+    };
+    if !dialect.encrypted_reasoning {
+        object.remove("include");
+    }
+    if !dialect.tool_choice
+        && let Some(choice) = object.remove("tool_choice")
+        && choice == "none"
+    {
+        // A forced text-only turn (handoff) withholds the tools instead.
+        object.insert("tools".into(), json!([]));
+        object.remove("parallel_tool_calls");
+    }
+}
+
+/// Stream patience for a Responses request to `url`; a request that asks for reasoning may stay
+/// silent until its first event for the reasoning patience.
+fn stream_patience(url: &str, timeout: u64, dialect: Dialect, reasoning: bool) -> Patience {
+    if dialect.idle_limit {
+        Patience::for_stream(
+            timeout,
+            super::host_of(url).is_some_and(|h| super::is_local_host(&h)),
+        )
+        .expecting_reasoning(reasoning)
+    } else {
+        Patience::new(None, std::time::Duration::ZERO)
+    }
+}
+
+/// Header names of the Codex turn-state token (codex-rs `X_CODEX_TURN_STATE_HEADER`).
+pub(super) const TURN_STATE_HEADER: &str = "x-codex-turn-state";
+
+/// The first `x-codex-turn-state` the backend issued in each session's current turn, echoed on
+/// later requests of that turn for sticky routing.
+static TURN_STATES: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Starts or continues a turn for `session`: a request whose newest non-tool message is not the
+/// assistant's begins a new turn and forgets the previous turn's state.
+pub(super) fn begin_codex_turn(session: &str, chat: &Chat) {
+    let continuing = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] != "tool")
+        .is_some_and(|message| message["role"] == "assistant");
+    if !continuing {
+        TURN_STATES.lock().remove(session);
+    }
+}
+
+pub(super) fn codex_turn_state(session: &str) -> Option<String> {
+    TURN_STATES.lock().get(session).cloned()
+}
+
+/// Keeps the first non-empty turn state the backend sent for this turn.
+pub(super) fn record_codex_turn_state(session: &str, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()) {
+        TURN_STATES
+            .lock()
+            .entry(session.to_owned())
+            .or_insert_with(|| value.to_owned());
+    }
+}
+
+/// Identity of one ChatGPT Codex request.
+pub(super) struct CodexIdentity<'a> {
+    pub account_id: &'a str,
+    pub token: &'a str,
+    pub model: &'a str,
+    pub service_tier: Option<&'a str>,
+    pub session: Option<&'a str>,
+    pub websocket: bool,
+}
+
+/// Identity headers shared by SSE, WebSocket and compaction requests:
+/// account, beta, originator, version, routing hint, the workspace's
+/// data residency from the access token, session ids and this turn's state.
+pub(super) fn codex_headers(identity: &CodexIdentity<'_>) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
+        ("chatgpt-account-id", identity.account_id.to_owned()),
+        (
+            "OpenAI-Beta",
+            if identity.websocket {
+                "responses_websockets=2026-02-06"
+            } else {
+                "responses=experimental"
+            }
+            .to_owned(),
+        ),
+        ("originator", super::chatgpt::ORIGINATOR.to_owned()),
+        ("version", super::chatgpt::client_version()),
+        (
+            "x-codex-routing-hint",
+            match identity.service_tier {
+                Some(tier) => format!("model={};tier={tier}", identity.model),
+                None => format!("model={}", identity.model),
+            },
+        ),
+    ];
+    if let Some(residency) = codex_residency(identity.token) {
+        headers.push(("x-openai-internal-codex-residency", residency));
+    }
+    // The backend derives prompt-cache affinity from the session headers, not `prompt_cache_key`;
+    // without them a WebSocket-to-SSE fallback lands on arbitrary replicas and rarely hits cache.
+    if let Some(session) = identity.session {
+        headers.extend([
+            ("session_id", session.to_owned()),
+            ("conversation_id", session.to_owned()),
+        ]);
+        if identity.websocket {
+            headers.extend([
+                ("x-session-id", session.to_owned()),
+                ("x-client-request-id", session.to_owned()),
+            ]);
+        }
+        if let Some(state) = codex_turn_state(session) {
+            headers.push((TURN_STATE_HEADER, state));
+        }
+    }
+    headers
+}
+
+/// A region-pinned workspace's residency, read from the access token's claims
+/// (`chatgpt_data_residency`, else `chatgpt_compute_residency`). Unverified hints only.
+fn codex_residency(token: &str) -> Option<String> {
+    let claims = super::oauth::util::jwt_claims(token)?;
+    let auth = &claims["https://api.openai.com/auth"];
+    ["chatgpt_data_residency", "chatgpt_compute_residency"]
+        .iter()
+        .filter_map(|claim| auth[claim].as_str())
+        .map(str::trim)
+        .find(|value| identifier(value).is_some())
+        .map(str::to_owned)
 }
 
 /// Narrow a request whose surface holds sent but uncallable tools with
@@ -1163,8 +1412,25 @@ fn exchange_inner(
     if codex_account_id.is_none() {
         apply_api_prompt_cache(&mut body, profile, url);
     }
+    let dialect = dialect(url, codex_account_id.is_some(), model);
+    apply_dialect(&mut body, dialect);
+    if let (Some(_), Some(session)) = (codex_account_id, session_key) {
+        begin_codex_turn(session, chat);
+    }
+    let mut headers = endpoint.headers.to_vec();
+    if dialect.grok_conversation
+        && let Some(key) = cache_key
+        && !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("x-grok-conv-id"))
+    {
+        headers.push(("x-grok-conv-id", key));
+    }
     let mut reply = stream_body(
-        endpoint,
+        Endpoint {
+            headers: &headers,
+            ..endpoint
+        },
         &body,
         timeout,
         on_text,
@@ -1259,32 +1525,33 @@ fn stream_body_inner(
         model,
         headers: custom_headers,
     } = endpoint;
-    let patience = Patience::for_stream(
+    let reasoning_requested = requests_reasoning(body);
+    let patience = stream_patience(
+        url,
         timeout,
-        super::host_of(url).is_some_and(|h| super::is_local_host(&h)),
+        dialect(url, codex_account_id.is_some(), model),
+        reasoning_requested,
     );
-    let routing_hint = format!("model={model}");
-    let version = super::chatgpt::client_version();
     ensure!(
         codex_account_id.is_none() || custom_headers.is_empty(),
         "ChatGPT subscription does not permit custom request headers"
     );
-    let mut headers = codex_account_id
-        .map(|id| {
-            vec![
-                ("chatgpt-account-id", id),
-                ("OpenAI-Beta", "responses=experimental"),
-                ("originator", super::chatgpt::ORIGINATOR),
-                ("version", version.as_str()),
-                ("x-codex-routing-hint", routing_hint.as_str()),
-            ]
+    let identity = codex_account_id
+        .map(|account_id| {
+            codex_headers(&CodexIdentity {
+                account_id,
+                token,
+                model,
+                service_tier: body["service_tier"].as_str(),
+                session: session_key,
+                websocket: false,
+            })
         })
         .unwrap_or_default();
-    // The backend derives prompt-cache affinity from the session headers, not `prompt_cache_key`;
-    // without them a WebSocket-to-SSE fallback lands on arbitrary replicas and rarely hits cache.
-    if let (Some(_), Some(session)) = (codex_account_id, session_key) {
-        headers.extend([("session_id", session), ("conversation_id", session)]);
-    }
+    let mut headers: Vec<(&str, &str)> = identity
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     headers.extend_from_slice(custom_headers);
     let mut response = super::send_with_headers(
         url,
@@ -1296,6 +1563,14 @@ fn stream_body_inner(
         &headers,
     )?;
     let status = response.status().as_u16();
+    if let (Some(_), Some(session), true) = (codex_account_id, session_key, status < 300)
+        && let Some(state) = response
+            .headers()
+            .get(TURN_STATE_HEADER)
+            .and_then(|value| value.to_str().ok())
+    {
+        record_codex_turn_state(session, state);
+    }
     if !(200..300).contains(&status) {
         // Authorization and plan-usage failures never fall back to separately billed API credentials.
         let bytes = super::read_bounded(response.body_mut().as_reader(), 512)?;
@@ -1383,6 +1658,7 @@ fn stream_body_inner(
             if advances_reply_event(&event) || (image_generation && event["type"].as_str().is_some_and(|kind| kind.starts_with("response.image_generation_call."))) {
                 patience.mark_event();
             }
+            track_reasoning(&event, reasoning_requested, &patience);
             accumulator.feed_event(
                 &event,
                 &mut |s| on_text.as_deref_mut().is_none_or(|cb| cb(s)),
@@ -1472,6 +1748,8 @@ pub(super) fn compact(
     {
         body["prompt_cache_key"] = json!(key);
     }
+    let dialect = dialect(endpoint.url, endpoint.account_id.is_some(), endpoint.model);
+    apply_dialect(&mut body, dialect);
     let original_instructions = body["instructions"].as_str().unwrap_or("");
     body["instructions"] = json!(if original_instructions.is_empty() {
         instructions.to_owned()
@@ -1542,21 +1820,28 @@ pub(super) fn compact(
     } else {
         Vec::new()
     };
-    let mut headers = Vec::new();
-    let routing = format!("model={}", endpoint.model);
-    let version = super::chatgpt::client_version();
-    if let Some(account) = endpoint.account_id {
+    let identity = endpoint
+        .account_id
+        .map(|account_id| {
+            codex_headers(&CodexIdentity {
+                account_id,
+                token: endpoint.token,
+                model: endpoint.model,
+                service_tier: body["service_tier"].as_str(),
+                session: None,
+                websocket: false,
+            })
+        })
+        .unwrap_or_default();
+    let mut headers: Vec<(&str, &str)> = identity
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    if endpoint.account_id.is_some() {
         ensure!(
             endpoint.headers.is_empty(),
             "ChatGPT compaction does not permit custom headers"
         );
-        headers.extend([
-            ("chatgpt-account-id", account),
-            ("OpenAI-Beta", "responses=experimental"),
-            ("originator", super::chatgpt::ORIGINATOR),
-            ("version", version.as_str()),
-            ("x-codex-routing-hint", routing.as_str()),
-        ]);
         if v2 {
             headers.push(("x-codex-beta-features", "remote_compaction_v2"));
         }
@@ -1571,7 +1856,12 @@ pub(super) fn compact(
             .push(json!({"type":"compaction_trigger"}));
         body["stream"] = json!(true);
         body["store"] = json!(false);
-        let patience = Patience::for_stream(timeout, false);
+        let reasoning = requests_reasoning(&body);
+        let patience = if dialect.idle_limit {
+            Patience::for_stream(timeout, false).expecting_reasoning(reasoning)
+        } else {
+            stream_patience(endpoint.url, timeout, dialect, reasoning)
+        };
         let mut response = super::send_with_headers(
             endpoint.url,
             (!endpoint.token.is_empty()).then_some(endpoint.token),

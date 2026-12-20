@@ -30,8 +30,17 @@ fn net_changes_include_plain_and_nested_workspaces_without_git_queries() {
         &Snapshot::capture(&ws, None),
         ws.root(),
         &["restored".into()],
+        &[],
     );
     assert_eq!(result.paths, ["delete.txt", "nested/edit.txt", "new.txt"]);
+    assert_eq!(
+        json!(result.line_counts),
+        json!([
+            {"path":"delete.txt","added":0,"removed":1},
+            {"path":"nested/edit.txt","added":1,"removed":1},
+            {"path":"new.txt","added":1,"removed":0}
+        ])
+    );
     assert_eq!(result.incomplete, None);
 }
 
@@ -44,7 +53,8 @@ fn incomplete_comparison_keeps_evidence_without_inventing_deletions() {
     let mut after = Snapshot::capture(&ws, None);
     after.complete = false;
     after.files.clear();
-    let result = before.changes(&after, ws.root(), &["checkpointed".into()]);
+    let result = before.changes(&after, ws.root(), &["checkpointed".into()], &[]);
+    assert!(result.line_counts.is_empty());
     assert_eq!(result.paths, ["checkpointed"]);
     assert!(result.incomplete.is_some());
 }
@@ -65,7 +75,7 @@ fn repository_ignored_directories_are_skipped_but_ignored_files_still_count() {
     fs::write(generated.join("output.bin"), "two").unwrap();
     fs::write(root.path().join("session.log"), "two").unwrap();
     fs::write(root.path().join("benchmarks/README.md"), "edited").unwrap();
-    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[]);
+    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[], &[]);
     assert_eq!(result.paths, ["benchmarks/README.md", "session.log"]);
     assert_eq!(result.incomplete, None);
 }
@@ -83,7 +93,7 @@ fn a_workspace_below_the_repository_root_uses_the_repository_ignore_rules() {
     let before = Snapshot::capture(&ws, None);
     fs::write(app.join("generated/output.bin"), "two").unwrap();
     fs::write(app.join("source.rs"), "two").unwrap();
-    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[]);
+    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[], &[]);
     assert_eq!(result.paths, ["source.rs"]);
     assert_eq!(result.incomplete, None);
 }
@@ -140,8 +150,9 @@ fn a_scan_with_an_earlier_snapshot_reports_the_same_changes_as_one_without() {
     } else {
         &["created", "deleted", "edited"]
     };
-    let reread = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[]);
-    let reused = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[]);
+    let reread = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[], &[]);
+    let reused = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[], &[]);
+    assert_eq!(reread.line_counts, reused.line_counts);
     assert_eq!(reread.paths, expected);
     assert_eq!(reused.paths, expected);
     assert_eq!(reused.incomplete, None);
@@ -166,7 +177,7 @@ fn a_rewrite_that_restores_the_modification_time_is_still_read_again() {
     handle.set_modified(modified).unwrap();
     drop(handle);
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
-    let result = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[]);
+    let result = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[], &[]);
     assert_eq!(result.paths, ["file"]);
 }
 
@@ -177,11 +188,48 @@ fn the_byte_budget_is_charged_for_files_taken_from_an_earlier_scan() {
     fs::write(&file, "four").unwrap();
     age(&file, Duration::from_secs(60));
     let started = SystemTime::now();
-    let first = track(&file, None, started, &mut 4).unwrap();
+    let first = track(&file, None, started, &mut 4, &mut 4).unwrap();
     assert!(first.stamp.is_some());
     let mut remaining = 10;
-    let again = track(&file, Some(&first), started, &mut remaining).unwrap();
+    let again = track(&file, Some(&first), started, &mut remaining, &mut 3).unwrap();
+    assert!(again.content.is_none());
     assert_eq!(again.fingerprint, first.fingerprint);
     assert_eq!(remaining, 6);
-    assert!(track(&file, Some(&first), started, &mut 3).is_err());
+    assert!(track(&file, Some(&first), started, &mut 3, &mut 4).is_err());
+}
+
+#[test]
+fn checkpoint_counts_require_matching_turn_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    let path = ws.root().join("file");
+    fs::write(&path, "old\nsame\n").unwrap();
+    let mut before = Snapshot::capture(&ws, None);
+    before.files.get_mut(&path).unwrap().content = None;
+    fs::write(&path, "intermediate").unwrap();
+    fs::write(&path, "same\nnew\nmore").unwrap();
+    fs::write(ws.root().join("bin"), [0, 1]).unwrap();
+    let after = Snapshot::capture(&ws, Some(&before));
+    let mut version = TurnVersion {
+        path: "file".into(),
+        in_project: true,
+        before: Some(b"old\nsame\n".to_vec()),
+        after: Some(b"same\nnew\nmore".to_vec()),
+    };
+    let counts = |v: &TurnVersion| {
+        before
+            .changes(&after, ws.root(), &[], std::slice::from_ref(v))
+            .line_counts
+    };
+    assert_eq!(
+        json!(counts(&version)),
+        json!([
+            {"path":"bin","binary":true}, {"path":"file","added":2,"removed":1}
+        ])
+    );
+    version.before = Some(b"intermediate".to_vec());
+    assert!(counts(&version)[1]["overlap"].is_string());
+    version.before = Some(b"old\nsame\n".to_vec());
+    version.after = None;
+    assert!(counts(&version)[1]["overlap"].is_string());
 }

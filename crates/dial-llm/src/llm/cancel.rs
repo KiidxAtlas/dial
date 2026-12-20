@@ -29,6 +29,27 @@ type Bound = Arc<parking_lot::Mutex<Binding>>;
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_IDLE_LIMIT_MILLIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_REASONING_LIMIT_MILLIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Longest silence while a reasoning request may be thinking without streaming it. OpenAI
+/// reasoning models stream nothing while they think: chat completions sends at most its role
+/// preamble (some gateways send nothing at all) and the Responses API only `response.created`
+/// and the reasoning item, so the ordinary idle limit would fail a healthy turn. It bounds the
+/// first event of a request that asked for reasoning and silence after the server accepted it
+/// into a reasoning phase, always measured since the last real progress, so a dead connection
+/// still ends.
+pub(crate) const REASONING_PATIENCE: Duration = Duration::from_secs(300);
+
+fn reasoning_limit() -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let millis = TEST_REASONING_LIMIT_MILLIS.with(std::cell::Cell::get);
+        if millis != 0 {
+            return Duration::from_millis(millis);
+        }
+    }
+    REASONING_PATIENCE
 }
 
 // Captured by each Patience, so a controlled stream can cross idle deadlines without wall-clock
@@ -110,6 +131,8 @@ pub struct Patience {
     pub first_event: Option<Duration>,
     /// Longest silence once the reply has started.
     pub idle: Duration,
+    /// Longest silence while the accepted request is in a reasoning phase (see [`REASONING_PATIENCE`]).
+    reasoning: Duration,
     pub(super) seen: Arc<AtomicBool>,
     clock: Arc<parking_lot::Mutex<ProgressClock>>,
     #[cfg(test)]
@@ -120,6 +143,9 @@ pub struct Patience {
 struct ProgressClock {
     last_event: Instant,
     terminal_deadline: Option<Instant>,
+    /// The server accepted the request and is reasoning without streaming it; silence is
+    /// bounded by `Patience::reasoning` instead of `idle` until answer content arrives.
+    reasoning: bool,
 }
 
 impl Patience {
@@ -135,10 +161,12 @@ impl Patience {
         Patience {
             first_event,
             idle,
+            reasoning: reasoning_limit(),
             seen: Arc::new(AtomicBool::new(false)),
             clock: Arc::new(parking_lot::Mutex::new(ProgressClock {
                 last_event: now,
                 terminal_deadline: None,
+                reasoning: false,
             })),
             #[cfg(test)]
             test_clock,
@@ -157,9 +185,26 @@ impl Patience {
         )
     }
 
+    /// A request that asked the model to reason may stay silent until its hidden reasoning ends,
+    /// so its first event waits for the reasoning patience (never less than the configured
+    /// limit). An unlimited first event (local server or opted-out idle limit) stays unlimited.
+    pub(crate) fn expecting_reasoning(mut self, requested: bool) -> Self {
+        if requested {
+            self.first_event = self.first_event.map(|limit| limit.max(self.reasoning));
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn with_test_idle_limit(limit: Duration) {
         TEST_IDLE_LIMIT_MILLIS.with(|millis| millis.set(limit.as_millis() as u64));
+    }
+
+    /// Test-only: the reasoning patience of streams created later on this thread; zero restores
+    /// [`REASONING_PATIENCE`].
+    #[cfg(test)]
+    pub(crate) fn with_test_reasoning_limit(limit: Duration) {
+        TEST_REASONING_LIMIT_MILLIS.with(|millis| millis.set(limit.as_millis() as u64));
     }
 
     fn now(&self) -> Instant {
@@ -182,6 +227,19 @@ impl Patience {
         }
     }
 
+    /// The server accepted the request and entered a reasoning phase: this is progress, and
+    /// later silence is bounded by the reasoning patience (never shorter than `idle`) until
+    /// [`Self::answering`]. Call only on evidence the server sent, never on keep-alives.
+    pub(super) fn reasoning(&self) {
+        self.clock.lock().reasoning = true;
+        self.mark_event();
+    }
+
+    /// Answer content arrived: later silence is bounded by the ordinary idle limit again.
+    pub(super) fn answering(&self) {
+        self.clock.lock().reasoning = false;
+    }
+
     /// Bound draining optional trailing usage after the provider commits a reply.
     /// A later call may shorten this terminal grace window but never extend it.
     pub(super) fn finish_within(&self, grace: Duration) {
@@ -197,7 +255,13 @@ impl Patience {
     pub(super) fn remaining(&self) -> Option<Duration> {
         let clock = self.clock.lock();
         let limit = if self.first_event_seen() {
-            (!self.idle.is_zero()).then_some(self.idle)
+            (!self.idle.is_zero()).then(|| {
+                if clock.reasoning {
+                    self.idle.max(self.reasoning)
+                } else {
+                    self.idle
+                }
+            })
         } else {
             self.first_event
         };
@@ -246,6 +310,8 @@ impl Drop for TestIdleLimitScope {
         TEST_IDLE_LIMIT_MILLIS.with(|millis| millis.set(self.previous));
     }
 }
+
+pub(super) use reuse::prewarm_origin;
 
 pub(super) fn agent(config: ureq::config::Config, interrupt: Arc<AtomicBool>) -> ureq::Agent {
     build(config, interrupt, DefaultResolver::default(), None, true)
@@ -297,7 +363,7 @@ fn build(
         config,
         connector,
         CancelResolver {
-            inner: resolver,
+            inner: Arc::new(resolver),
             interrupt,
         },
     )
@@ -305,7 +371,7 @@ fn build(
 
 #[derive(Debug)]
 struct CancelResolver<R> {
-    inner: R,
+    inner: Arc<R>,
     interrupt: Arc<AtomicBool>,
 }
 impl<R: Resolver> Resolver for CancelResolver<R> {
@@ -316,9 +382,28 @@ impl<R: Resolver> Resolver for CancelResolver<R> {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         check(&self.interrupt)?;
-        let result = self.inner.resolve(uri, config, timeout);
-        check(&self.interrupt)?;
-        result
+        // Only the lookup may outlive Stop. The request stays on the caller, so a
+        // late DNS result cannot initiate a connection or replay a prompt.
+        let resolver = self.inner.clone();
+        let uri = uri.clone();
+        let config = config.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new().spawn(move || {
+            let _ = tx.send(resolver.resolve(&uri, &config, timeout));
+        })?;
+        loop {
+            let result = rx.recv_timeout(Duration::from_millis(100));
+            check(&self.interrupt)?;
+            match result {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(
+                        std::io::Error::other("DNS resolver exited without a result").into(),
+                    );
+                }
+            }
+        }
     }
 }
 

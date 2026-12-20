@@ -13,6 +13,38 @@ impl Agent<'_> {
         })
     }
 
+    /// [`Self::decision_advice`] where the decision model may first read `probes` and the
+    /// precedent of recorded outcomes for this question.
+    pub(in crate::agent) fn decision_advice_probed(
+        &self,
+        question: &crate::judgment::Question<'_>,
+        probes: &[crate::judgment::probe::Probe<'_>],
+    ) -> Option<String> {
+        self.bounded_advice(question.context, |config, cancel| {
+            crate::judgment::advice_probed(config, question, probes, &self.usage_scope, cancel)
+        })
+    }
+
+    /// Record whether the step after an advised `choice` went well, for later precedent. Only
+    /// advice from an assigned decision role is recorded; failures to store are traced, not raised.
+    pub(in crate::agent) fn record_decision_outcome(
+        &self,
+        question: &crate::judgment::Question<'_>,
+        choice: &str,
+        helped: bool,
+    ) {
+        if self.hermetic || self.auth_config.role_selection("decision").is_none() {
+            return;
+        }
+        let stored =
+            crate::judgment::record_outcome(&self.auth_config.user_dir, question, choice, helped);
+        let _ = self.record(
+            self.cur_step,
+            "decision_outcome",
+            json!({"choice": choice, "helped": helped, "stored": stored.is_ok()}),
+        );
+    }
+
     pub(in crate::agent) fn bounded_advice(
         &self,
         context: &str,
@@ -43,6 +75,7 @@ impl Agent<'_> {
                 "choice": result.as_ref().map(|r| &r.choice),
                 "cached": result.as_ref().map(|r| r.cached),
                 "cost_usd": result.as_ref().and_then(|r| r.cost_usd),
+                "facts": result.as_ref().map(|r| &r.facts),
             }),
         );
         result.map(|r| r.choice)
@@ -172,12 +205,13 @@ impl<'a> Agent<'a> {
         &self,
         role: &str,
     ) -> Option<&llm::model_config::ModelSelection> {
-        self.config.model_roles.get(role).filter(|selection| {
+        let config = &self.auth_config;
+        config.model_roles.get(role).filter(|selection| {
             !(selection.base_url.is_none()
-                && self.config.endpoint.is_none()
-                && selection.model == self.config.model
+                && config.endpoint.is_none()
+                && selection.model == config.model
                 && selection.provider == "mlx"
-                && self.config.provider.as_deref().is_none_or(|p| p == "mlx"))
+                && config.provider.as_deref().is_none_or(|p| p == "mlx"))
                 // `assistance.local.side_models = "reuse_main"`: stay on the loaded main model.
                 && !self.local_side_reuses_main(role)
         })
@@ -301,6 +335,7 @@ impl<'a> Agent<'a> {
             "edit repair span exceeds the coach model window; no repair was requested"
         );
         repair.chat.max_tokens = output_budget
+            .min(crate::agent::run::edit_runtime::MAX_REPAIR_TOKENS)
             .min(u32::try_from(u64::from(window) - estimate).unwrap_or(u32::MAX))
             .max(1);
         let text = self.role_chat(main, "coach", llm::usage::Purpose::Repair, &repair.chat, ui)?;
@@ -543,18 +578,17 @@ impl<'a> Agent<'a> {
         };
         let provider_slot = if wait_for_slot {
             let mut queued_at = None;
-            let acquired = crate::agent::model::provider_slots::acquire_checked(
+            // The wait beats the UI so the stop key is read while this request is queued.
+            let acquired = crate::agent::model::provider_slots::acquire_for_ui(
                 &route,
+                ui,
                 || -> Result<()> {
                     if cancel.load(Ordering::SeqCst) {
                         return Err(llm::Interrupted.into());
                     }
                     Ok(())
                 },
-                || {
-                    queued_at = Some(Instant::now());
-                    ui.notice(crate::agent::model::provider_slots::QUEUED_NOTICE);
-                },
+                || queued_at = Some(Instant::now()),
             );
             if let Some(queued_at) = queued_at {
                 self.efficiency_metrics
@@ -691,7 +725,7 @@ impl<'a> Agent<'a> {
         backend.restore_cache_namespace(previous_cache);
         let _ = backend.swap_request_profile(previous_profile);
         self.role_backends.insert(role.to_owned(), backend);
-        ui.role("main", &self.config.selection().display_label());
+        ui.role("main", &self.auth_config.selection().display_label());
         result
     }
 }

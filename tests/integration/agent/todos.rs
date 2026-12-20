@@ -366,7 +366,8 @@ fn unfinished_todos_continue_into_real_edits_and_completion() {
     );
     assert_eq!(
         status["reliability"]["verification"],
-        "no automatic focused check available; behavior unverified"
+        "automatic checks disabled; review any manual verification separately",
+        "automatic checks are off by default, so the report names that instead of a missing check"
     );
     assert_eq!(a.metrics().turns_completed, 1);
 }

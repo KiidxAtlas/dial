@@ -117,7 +117,7 @@ pub struct Access {
     /// Extra request headers required by the provider (non-secret identity/routing values,
     /// or provider-issued gateway headers).
     pub headers: Vec<(String, String)>,
-    /// Google Cloud project for Cloud Code Assist.
+    /// Google Cloud project from the grant (Vertex project fallback).
     pub project_id: Option<String>,
     pub account_id: Option<String>,
 }

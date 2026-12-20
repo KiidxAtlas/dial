@@ -12,6 +12,15 @@ pub(super) static APPROVAL_POLICY: &[SettingDef] = &[field!(
 
 pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
     field!(
+        "computer_background_only",
+        computer_background_only,
+        TO,
+        "Computer use",
+        "Background only",
+        "Off by default: try background actions first, then request control if needed. Turn on to restrict computer use to inspection and accessibility actions without interactive fallback. Apps can still open dialogs or activate themselves.",
+        Kind::Bool,
+    ),
+    field!(
         "sandbox.mode",
         sandbox.mode,
         TO,
@@ -352,7 +361,7 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         TO,
         "Editing",
         "Repair parse regressions",
-        "Try one local delimiter restoration only before a syntax refusal. Does not enable syntax checking or require a model.",
+        "Try one local punctuation repair on new syntax errors across model tiers. Requires syntax checking. Does not enable blocking or call a model.",
         Kind::Bool,
     ),
     field!(
@@ -361,7 +370,7 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         TO,
         "Editing",
         "Allow coach fallback for edit repair",
-        "When automatic repair is enabled but cannot restore a delimiter locally, allow the configured coach to propose a bounded repair.",
+        "On blocking tiers only, let the configured coach propose missing punctuation once per transaction if local repair abstains. Requires automatic repair.",
         Kind::Bool,
     ),
     field!(

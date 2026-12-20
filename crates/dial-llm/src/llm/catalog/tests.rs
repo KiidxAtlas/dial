@@ -83,6 +83,60 @@ fn bundled_providers_are_listed_without_a_key_and_probed_with_one() {
     );
 }
 #[test]
+fn sign_in_providers_list_models_from_an_environment_token_or_saved_key() {
+    let root = tempfile::tempdir().unwrap();
+    let none = BTreeSet::new();
+    let find = |rows: &[(ProviderStatus, Vec<ModelEntry>)], id: &str| {
+        rows.iter()
+            .find(|(status, _)| status.id == id)
+            .map(|(status, models)| (status.clone(), models.clone()))
+            .unwrap_or_else(|| panic!("{id} listed"))
+    };
+    let unset = oauth_catalog(root.path(), &[], &none, |_| false);
+    for id in ["copilot", "cursor", "gitlab-duo", "gitlab-duo-agent"] {
+        let (status, models) = find(&unset, id);
+        assert_eq!(status.state, "auth-required", "{id}");
+        assert!(models.is_empty(), "{id}");
+    }
+    // Each variable the request path resolves for these providers lists their bundled rows at
+    // the endpoint `Config::selection_endpoint` pairs with that variable.
+    for (variable, id) in [
+        ("COPILOT_GITHUB_TOKEN", "copilot"),
+        ("CURSOR_ACCESS_TOKEN", "cursor"),
+        ("CURSOR_API_KEY", "cursor"),
+        ("GITLAB_TOKEN", "gitlab-duo"),
+        ("GITLAB_TOKEN", "gitlab-duo-agent"),
+    ] {
+        let rows = oauth_catalog(root.path(), &[], &none, |key| key == variable);
+        let (status, models) = find(&rows, id);
+        assert_eq!(status.state, "cached", "{variable} {id}");
+        assert!(status.detail.contains(variable), "{}", status.detail);
+        assert!(!models.is_empty(), "{variable} {id} lists bundled models");
+        let base = bundled::builtin_provider(id).unwrap().base_url.as_str();
+        assert!(
+            models.iter().all(|entry| entry.selection.provider == id
+                && entry.selection.base_url.as_deref() == Some(base)),
+            "{id}"
+        );
+    }
+    let saved = BTreeSet::from(["https://api.githubcopilot.com".to_owned()]);
+    let (status, models) = find(
+        &oauth_catalog(root.path(), &[], &saved, |_| false),
+        "copilot",
+    );
+    assert_eq!(status.state, "cached");
+    assert!(status.detail.contains("saved key"), "{}", status.detail);
+    assert!(!models.is_empty());
+
+    // A configured provider is probed instead; a templated URL needs its account first.
+    let probed = [("copilot".to_owned(), ProviderSpec::default())];
+    let rows = oauth_catalog(root.path(), &probed, &none, |_| true);
+    assert!(!rows.iter().any(|(status, _)| status.id == "copilot"));
+    let (status, models) = find(&rows, "snowflake");
+    assert_eq!(status.state, "auth-required");
+    assert!(models.is_empty());
+}
+#[test]
 fn saved_anthropic_route_reuses_builtin_probe_but_keeps_overrides() {
     let base = crate::llm::anthropic::BASE_URL;
     let builtin = ProviderSpec {
@@ -191,6 +245,54 @@ fn contradictory_cache_write_buckets_leave_cost_unknown() {
             assert_eq!(cost.is_some(), valid, "{short} + {long} of {writes} writes");
         }
     }
+}
+
+#[test]
+fn snowflake_account_setting_wins_over_snowflake_account_environment() {
+    let base = "https://<account>.snowflakecomputing.com/api/v2/cortex/v1";
+    let setting = EndpointSettings {
+        snowflake_account: Some("from-setting"),
+        ..Default::default()
+    };
+    for (settings, env, expected) in [
+        (
+            setting,
+            Some("from-env"),
+            "https://from-setting.snowflakecomputing.com",
+        ),
+        (
+            EndpointSettings::default(),
+            Some("org-acct"),
+            "https://org-acct.snowflakecomputing.com",
+        ),
+        (
+            EndpointSettings::default(),
+            Some(" https://org-acct.snowflakecomputing.com/ "),
+            "https://org-acct.snowflakecomputing.com",
+        ),
+        (
+            EndpointSettings::default(),
+            None,
+            "https://<account>.snowflakecomputing.com",
+        ),
+    ] {
+        assert_eq!(
+            super::credentials::fill_template("snowflake", base, settings, env),
+            format!("{expected}/api/v2/cortex/v1"),
+            "{env:?}"
+        );
+    }
+    // Other providers never read the Snowflake account.
+    let gateway = "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic/v1";
+    assert_eq!(
+        super::credentials::fill_template(
+            "cloudflare-ai-gateway",
+            gateway,
+            EndpointSettings::default(),
+            Some("org-acct")
+        ),
+        gateway
+    );
 }
 use std::{
     io::{BufRead, BufReader, Write},
@@ -2892,6 +2994,60 @@ fn local_server_table_has_unique_ids_and_valid_default_urls() {
         assert!(ids.insert(id), "duplicate local server {id}");
         assert!(crate::url::parse_url(default).is_ok(), "{id}: {default}");
     }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn muse_cache_requires_complete_export_and_preserves_snapshot_path() {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = cache.path().join("models--meta-models--Muse-Glimmer-1.5-30B-ExecuTorch/snapshots/714575d0b22c7d1b8a2afe35830c648fa6157bb5/metal-int4-text");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("model.pte");
+    let blob = cache.path().join("blob");
+    let handle = std::fs::File::create(&blob).unwrap();
+    std::os::unix::fs::symlink(&blob, &file).unwrap();
+    assert!(local_models(cache.path(), None).is_empty());
+    handle.set_len(16_239_454_976).unwrap();
+    let rows = local_models(cache.path(), None);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata.kind, ModelKind::Chat);
+    assert_eq!(rows[0].selection.provider, "mlx");
+    assert_eq!(
+        resolve_local_model_in(&rows[0].selection.model, Some(cache.path()), None).unwrap(),
+        file.to_str().unwrap()
+    );
+}
+
+#[test]
+fn muse_inference_lists_only_compatible_served_chat_ids() {
+    let id = "muse-inference";
+    assert!(is_local_provider(id));
+    assert!(local_server_endpoint(id).is_some());
+    for model in ["glimmer_1_5", "muse-glimmer-30B"] {
+        let (url, job) = server(
+            200,
+            format!(r#"{{"data":[{{"id":"{model}"}},{{"id":"glimmer"}}]}}"#),
+        );
+        let (status, models) = probe_models(&test_probe(url.clone(), id));
+        assert!(job.join().unwrap().starts_with("GET /v1/models "));
+        assert_eq!(status.state, "reachable");
+        assert_eq!(models.len(), 1);
+        let entry = &models[0];
+        assert!(entry.available);
+        assert_eq!(entry.metadata.kind, ModelKind::Chat);
+        assert_eq!(entry.selection.provider, id);
+        assert_eq!(entry.selection.model, model);
+        assert_eq!(entry.selection.base_url.as_ref(), Some(&url));
+        assert_eq!(entry.selection.protocol, Some(ApiProtocol::ChatCompletions));
+    }
+    let (url, job) = server(
+        200,
+        r#"{"data":[{"id":"glimmer_1_5-other"},{"id":"glimmer_1_5","type":"embedding"}]}"#.into(),
+    );
+    let (status, models) = probe_models(&test_probe(url, id));
+    job.join().unwrap();
+    assert_eq!(status.state, "unavailable");
+    assert!(models.is_empty());
 }
 
 #[test]

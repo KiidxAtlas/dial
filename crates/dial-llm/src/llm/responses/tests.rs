@@ -181,6 +181,290 @@ fn sse_codex_requests_carry_session_affinity_headers() {
     assert!(keyed.contains("\"prompt_cache_key\":\"cache-key\""));
     assert!(!unkeyed.contains("session_id:") && !unkeyed.contains("conversation_id:"));
 }
+
+#[test]
+fn dialects_follow_the_provider_host() {
+    let on = Dialect {
+        reasoning_summary: true,
+        encrypted_reasoning: true,
+        tool_choice: true,
+        idle_limit: true,
+        grok_conversation: false,
+    };
+    let plain = Dialect {
+        reasoning_summary: false,
+        ..on
+    };
+    let quiet = Dialect {
+        encrypted_reasoning: false,
+        idle_limit: false,
+        ..plain
+    };
+    for (label, url, codex, model, expected) in [
+        (
+            "openai",
+            "https://api.openai.com/v1/responses",
+            false,
+            "gpt-5",
+            on,
+        ),
+        (
+            "azure",
+            "https://r.openai.azure.com/openai/v1/responses?api-version=v1",
+            false,
+            "gpt-5",
+            on,
+        ),
+        (
+            "azure foundry",
+            "https://r.services.ai.azure.com/openai/v1/responses",
+            false,
+            "gpt-5",
+            on,
+        ),
+        (
+            "xai",
+            "https://api.x.ai/v1/responses",
+            false,
+            "grok-4",
+            Dialect {
+                grok_conversation: true,
+                ..plain
+            },
+        ),
+        (
+            "abliteration",
+            "https://api.abliteration.ai/v1/responses",
+            false,
+            "m",
+            quiet,
+        ),
+        (
+            "sakana",
+            "https://api.sakana.ai/v1/responses",
+            false,
+            "fugu",
+            quiet,
+        ),
+        (
+            "meta",
+            "https://api.meta.ai/v1/responses",
+            false,
+            "m",
+            Dialect {
+                tool_choice: false,
+                ..plain
+            },
+        ),
+        (
+            "lookalike",
+            "https://notx.ai/v1/responses",
+            false,
+            "m",
+            plain,
+        ),
+        (
+            "gateway",
+            "https://example.com/v1/responses",
+            false,
+            "gpt-5",
+            plain,
+        ),
+        (
+            "codex 5.5",
+            "https://chatgpt.com/backend-api/codex/responses",
+            true,
+            "gpt-5.5",
+            on,
+        ),
+        (
+            "codex 5.4",
+            "https://chatgpt.com/backend-api/codex/responses",
+            true,
+            "gpt-5.4-mini",
+            on,
+        ),
+        (
+            "codex 6",
+            "https://chatgpt.com/backend-api/codex/responses",
+            true,
+            "gpt-6",
+            on,
+        ),
+        (
+            "codex 5.3",
+            "https://chatgpt.com/backend-api/codex/responses",
+            true,
+            "gpt-5.3-codex",
+            plain,
+        ),
+        (
+            "codex 5",
+            "https://chatgpt.com/backend-api/codex/responses",
+            true,
+            "gpt-5-codex",
+            plain,
+        ),
+        (
+            "codex other",
+            "https://chatgpt.com/backend-api/codex/responses",
+            true,
+            "codex-mini",
+            plain,
+        ),
+    ] {
+        assert_eq!(dialect(url, codex, model), expected, "{label}");
+    }
+}
+
+#[test]
+fn dialects_shape_reasoning_include_and_forced_tool_choice() {
+    use super::super::profiles::{ModelCapabilities, ModelProfile, ReasoningApi, ReasoningEffort};
+    let profile = |effort| ModelProfile {
+        provider: "openai".into(),
+        model: "gpt".into(),
+        reasoning_effort: Some(effort),
+        force_tool_choice_none: true,
+        capabilities: ModelCapabilities {
+            reasoning: ReasoningApi::OpenaiResponses,
+            reasoning_efforts: vec![ReasoningEffort::None, ReasoningEffort::High],
+            parallel_tool_calls: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let body = |effort, url| {
+        let mut body = request_api("gpt", &chat(), Some(&profile(effort))).unwrap();
+        apply_dialect(&mut body, dialect(url, false, "gpt"));
+        body
+    };
+    let openai = body(ReasoningEffort::High, "https://api.openai.com/v1/responses");
+    assert_eq!(
+        openai["reasoning"],
+        json!({"effort":"high","summary":"auto"})
+    );
+    assert_eq!(openai["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(openai["tool_choice"], "none");
+    assert_eq!(openai["tools"].as_array().unwrap().len(), 1);
+    // Effort `none` asks for no reasoning, so no summary either.
+    let none = body(ReasoningEffort::None, "https://api.openai.com/v1/responses");
+    assert_eq!(none["reasoning"], json!({"effort":"none"}));
+    let xai = body(ReasoningEffort::High, "https://api.x.ai/v1/responses");
+    assert_eq!(xai["reasoning"], json!({"effort":"high"}));
+    let sakana = body(ReasoningEffort::High, "https://api.sakana.ai/v1/responses");
+    assert!(sakana.get("include").is_none());
+    // api.meta.ai rejects `tool_choice`: a forced text-only turn withholds the tools instead.
+    let meta = body(ReasoningEffort::High, "https://api.meta.ai/v1/responses");
+    assert!(meta.get("tool_choice").is_none() && meta.get("parallel_tool_calls").is_none());
+    assert_eq!(meta["tools"], json!([]));
+}
+
+#[test]
+fn quiet_gateways_wait_without_an_idle_limit() {
+    let quiet = "https://api.abliteration.ai/v1/responses";
+    let patience = stream_patience(quiet, 300, dialect(quiet, false, "m"), true);
+    assert_eq!(patience.first_event, None);
+    assert!(patience.idle.is_zero());
+    let openai = "https://api.openai.com/v1/responses";
+    let patience = stream_patience(openai, 300, dialect(openai, false, "m"), false);
+    assert!(patience.first_event.is_some() && !patience.idle.is_zero());
+}
+
+#[test]
+fn sse_codex_requests_share_identity_and_echo_turn_state_within_a_turn() {
+    use base64::Engine;
+    let encode =
+        |value: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+    let token = format!(
+        "{}.{}.sig",
+        encode(json!({"alg":"none"})),
+        encode(json!({"https://api.openai.com/auth":{"chatgpt_data_residency":"eu"}}))
+    );
+    let done = sse(vec![
+        json!({"type":"response.completed","response":response(vec![])}),
+    ]);
+    let with_turn_state = Script::HttpHeaders {
+        status: 200,
+        headers: vec![("x-codex-turn-state", "turn-1".into())],
+        body: done.clone().into_bytes(),
+    };
+    let server = fake::serve(vec![
+        with_turn_state,
+        Script::Sse(done.clone()),
+        Script::Sse(done),
+    ]);
+    let user = json!({"role":"user","content":"write marker"});
+    let call = json!({"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"write","arguments":"{}"}}]});
+    let result = json!({"role":"tool","tool_call_id":"c1","content":"done"});
+    let session = format!("turn-state-{}", server.url);
+    for (index, messages) in [
+        vec![user.clone()],
+        vec![user.clone(), call.clone(), result.clone()],
+        vec![
+            user.clone(),
+            call,
+            result,
+            json!({"role":"assistant","content":"ok"}),
+            user,
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = exchange_codex(
+            Endpoint {
+                headers: &[],
+                url: &server.url,
+                token: &token,
+                account_id: Some("acct"),
+                model: "gpt-5.5",
+            },
+            &Chat { messages, ..chat() },
+            Limits {
+                timeout_secs: 5,
+                interrupt: Arc::new(AtomicBool::new(false)),
+            },
+            &mut None,
+            Some(&super::super::profiles::ModelProfile {
+                provider: "chatgpt".into(),
+                model: "gpt-5.5".into(),
+                reasoning_effort: Some(super::super::profiles::ReasoningEffort::High),
+                capabilities: super::super::profiles::ModelCapabilities {
+                    reasoning: super::super::profiles::ReasoningApi::OpenaiResponses,
+                    reasoning_efforts: vec![super::super::profiles::ReasoningEffort::High],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            &mut |_| true,
+            CacheKeys {
+                prompt_cache_key: None,
+                session_key: Some(&session),
+            },
+        );
+        // The fixture serves custom headers only with a JSON media type, which the first
+        // exchange refuses after reading the turn state from the accepted status.
+        assert_eq!(result.is_ok(), index > 0, "{index}: {result:?}");
+    }
+    let requests = server.requests();
+    let head = |raw: &[u8]| String::from_utf8_lossy(raw).to_ascii_lowercase();
+    let first = head(&requests[0]);
+    assert!(
+        first.contains("\r\nx-codex-routing-hint: model=gpt-5.5\r\n"),
+        "{first}"
+    );
+    assert!(
+        first.contains("\r\nx-openai-internal-codex-residency: eu\r\n"),
+        "{first}"
+    );
+    assert!(
+        first.contains("\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"}"),
+        "{first}"
+    );
+    assert!(!first.contains("x-codex-turn-state:"));
+    assert!(head(&requests[1]).contains("\r\nx-codex-turn-state: turn-1\r\n"));
+    assert!(!head(&requests[2]).contains("x-codex-turn-state:"));
+}
 /// The bytes the backend tokenizes, in order: instructions, tools, then each input item.
 fn prompt_stream(body: &Value) -> String {
     let mut stream = format!("{}{}", body["instructions"], body["tools"]);
@@ -726,6 +1010,132 @@ fn stream_callbacks_and_transport_are_cancellable() {
     flag.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(job.join().unwrap().is_err());
     assert!(start.elapsed() < std::time::Duration::from_millis(250));
+}
+
+fn reasoning_exchange(
+    script: Script,
+    interrupt: Arc<AtomicBool>,
+) -> (Result<Reply>, std::time::Instant, Vec<Vec<u8>>) {
+    use super::super::profiles::{ModelCapabilities, ModelProfile, ReasoningApi, ReasoningEffort};
+    let profile = ModelProfile {
+        provider: "chatgpt".into(),
+        model: "account-model".into(),
+        reasoning_effort: Some(ReasoningEffort::High),
+        capabilities: ModelCapabilities {
+            reasoning: ReasoningApi::OpenaiResponses,
+            reasoning_efforts: vec![ReasoningEffort::High],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let server = fake::serve(vec![script]);
+    let reply = exchange(
+        Endpoint {
+            headers: &[],
+            url: &server.url,
+            token: "test-access",
+            account_id: None,
+            model: "account-model",
+        },
+        &chat(),
+        1,
+        &mut None,
+        interrupt,
+        Some(&profile),
+        &mut |_| true,
+    );
+    // Taken before the fake server finishes its script, which may outlast the call.
+    let returned = std::time::Instant::now();
+    (reply, returned, server.requests())
+}
+
+fn reasoning_started() -> String {
+    sse(vec![
+        json!({"type":"response.created","response":{"id":"resp","status":"in_progress"}}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}),
+    ])
+}
+
+fn reasoned_answer() -> String {
+    let message = json!({"type":"message","id":"msg","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]});
+    sse(vec![
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg","role":"assistant","status":"in_progress","content":[]}}),
+        json!({"type":"response.output_text.delta","delta":"ok"}),
+        json!({"type":"response.completed","response":response(vec![message])}),
+    ])
+}
+
+#[test]
+fn silent_responses_reasoning_waits_for_reasoning_patience_only() {
+    // Test limits: 200 ms idle (timeout 1 under the seam), 1200 ms reasoning.
+    Patience::with_test_idle_limit(std::time::Duration::from_millis(200));
+    Patience::with_test_reasoning_limit(std::time::Duration::from_millis(1200));
+    let answered = sse(vec![
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","role":"assistant","status":"in_progress","content":[]}}),
+        json!({"type":"response.output_text.delta","delta":"partial"}),
+    ]);
+    // (label, first piece, silence, completes)
+    for (label, first, silence, completes) in [
+        ("reasoning outlives idle", reasoning_started(), 600, true),
+        (
+            "silence beyond reasoning patience",
+            reasoning_started(),
+            2500,
+            false,
+        ),
+        ("silence after answer content", answered, 600, false),
+    ] {
+        let (reply, _, requests) = reasoning_exchange(
+            Script::SseSlow {
+                pieces: vec![first, reasoned_answer()],
+                pause: std::time::Duration::from_millis(silence),
+            },
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(requests.len(), 1, "{label}");
+        if completes {
+            assert_eq!(reply.unwrap().text, "ok", "{label}");
+        } else {
+            let error = reply.unwrap_err();
+            assert!(
+                error
+                    .downcast_ref::<super::super::stream::IncompleteStream>()
+                    .is_some(),
+                "{label}: {error:#}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stop_during_silent_responses_reasoning_returns_promptly() {
+    // The production reasoning patience (minutes) holds the stream; only Stop ends it.
+    Patience::with_test_idle_limit(std::time::Duration::from_millis(200));
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&interrupt);
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::time::Instant::now()
+    });
+    let (reply, returned, requests) = reasoning_exchange(
+        Script::SseSlow {
+            pieces: vec![reasoning_started(), reasoned_answer()],
+            pause: std::time::Duration::from_secs(3),
+        },
+        interrupt,
+    );
+    let stopped = returned.duration_since(trigger.join().unwrap());
+    let error = reply.unwrap_err();
+    assert!(
+        error.downcast_ref::<Interrupted>().is_some() || error.to_string().contains("interrupted"),
+        "silent reasoning must not time out before Stop: {error:#}"
+    );
+    assert!(
+        stopped < std::time::Duration::from_millis(500),
+        "{stopped:?}"
+    );
+    assert_eq!(requests.len(), 1);
 }
 #[test]
 fn malformed_arguments_reach_the_existing_repair_path_but_unfinished_calls_fail() {

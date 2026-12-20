@@ -367,3 +367,35 @@ fn an_empty_scraper_page_falls_through_to_the_next_provider() {
     .unwrap();
     assert_eq!((found.provider, calls), (Provider::Brave, 1));
 }
+
+#[test]
+fn per_domain_continues_after_unrelated_keyed_results() {
+    let filter = DomainFilter::new(&["github.com".into()], &[]).unwrap();
+    let targets = filter.targets();
+    let request = Query {
+        filter: &targets[0].1,
+        ..query()
+    };
+    let found = run_chain(
+        &[Provider::Brave, Provider::DuckDuckGo],
+        &request,
+        |provider| {
+            let url = if provider == Provider::Brave {
+                "https://other.org"
+            } else {
+                "https://github.com/a"
+            };
+            Ok(Parsed {
+                answer: None,
+                results: vec![SearchResult {
+                    title: "hit".into(),
+                    url: url.into(),
+                    snippet: String::new(),
+                }],
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(found.provider, Provider::DuckDuckGo);
+    assert_eq!(found.results[0].url, "https://github.com/a");
+}

@@ -456,6 +456,11 @@ fn servers_that_ask_for_an_oauth_sign_in_are_saved_and_point_to_mcp_login() {
         "{}",
         outcome.message
     );
+    assert_eq!(
+        progress.lock().expect("progress").sign_in.as_deref(),
+        Some("notes"),
+        "clients can start the sign-in without parsing the message"
+    );
     assert_eq!(outcome.changes.len(), 1);
     let scope = intent_scope(&layout, &intent, Scope::Global).expect("scope");
     finish(

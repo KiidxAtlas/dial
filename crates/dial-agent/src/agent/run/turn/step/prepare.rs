@@ -1,6 +1,30 @@
 //! Build the exact request and enforce context headroom before any inference.
 use super::*;
 
+fn artifact_method(schemas: &[Value]) -> Option<&'static str> {
+    let offers = |name: &str, field: &str| {
+        schemas.iter().any(|schema| {
+            let tool = &schema["function"];
+            tool["name"] == name && !tool["parameters"]["properties"][field].is_null()
+        })
+    };
+    if offers("write", "acceptance") {
+        if offers("bash", "check") {
+            Some(
+                "attach acceptance {name, command} to write; if using shell, set check:true on the foreground command that saves and asserts the result",
+            )
+        } else {
+            Some("attach acceptance {name, command} to write")
+        }
+    } else if offers("eval", "code") {
+        Some("in one Eval cell write, reread and dial.check against the read receipt")
+    } else if offers("bash", "check") {
+        Some("use foreground shell check:true to write, reread and fail on mismatch")
+    } else {
+        None
+    }
+}
+
 impl Agent<'_> {
     pub(super) fn prepare_step_request(
         &mut self,
@@ -67,7 +91,7 @@ impl Agent<'_> {
         } = self.resolve_request_policy(turn, backend, step, &mut request_control);
         let mut packet_cache = std::mem::take(&mut self.task_packet);
         let mut superseded = std::mem::take(&mut self.superseded);
-        let sent_messages = self.project_history(
+        let (sent_messages, draft_projection) = self.project_history(
             &mut messages,
             schemas,
             selection.context_bytes,
@@ -78,16 +102,6 @@ impl Agent<'_> {
         self.task_packet = packet_cache;
         self.superseded = superseded;
         let research_capped = self.lean_recovery_route();
-        if engine.research_exhausted(research_capped) {
-            return self
-                .stop_turn(
-                    ui,
-                    crate::agent::behavior::research::LIMIT_REASON.into(),
-                    step,
-                )
-                .map(crate::agent::run::engine::Tick::Finished)
-                .map(ControlFlow::Break);
-        }
         // Harness notes for this request start here; they are coalesced into one message below.
         let notes_start = messages.len();
         let repair_note = self
@@ -121,21 +135,54 @@ impl Agent<'_> {
         }
         turn.names = contract.names.clone();
         if step == 0
-            && backend.local_inference()
-            && self.adaptive_artifact_checks()
-            && turn
-                .names
-                .iter()
-                .any(|name| matches!(name.as_str(), "bash" | "eval" | "verify"))
-            && let Some(plan) = request_control["current_instruction"]
-                .as_str()
-                .and_then(crate::agent::verify::requirements::artifact_plan)
+            && self
+                .step_checks
+                .requested_inputs
+                .values()
+                .any(Option::is_some)
         {
             messages.push(crate::agent::run::guidance::note(
                 crate::agent::run::guidance::Priority::Review,
-                plan,
+                crate::agent::prompts::system::RECORD_GROUNDING,
             ));
         }
+        let mut artifact_guidance = None;
+        if step == 0
+            && let Some(request) = request_control["current_instruction"].as_str()
+        {
+            let method = (self.modes.launch.unattended
+                && !self.hermetic
+                && !self.plan_mode
+                && self.config.verification.enabled)
+                .then(|| artifact_method(&contract.schemas))
+                .flatten();
+            let adaptive = backend.local_inference()
+                && self.adaptive_artifact_checks()
+                && turn
+                    .names
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "bash" | "eval" | "verify"));
+            if (adaptive || method.is_some())
+                && let Some(plan) =
+                    crate::agent::verify::requirements::artifact_plan(request, method)
+            {
+                artifact_guidance = Some(("artifact_plan", plan));
+            }
+        }
+        if std::mem::take(&mut turn.artifact_decision_due)
+            && !turn.final_step
+            && let Some(request) = request_control["current_instruction"].as_str()
+        {
+            artifact_guidance = self.artifact_decision(request);
+        }
+        let artifact_note = artifact_guidance.map(|(id, text)| {
+            let note = crate::agent::run::guidance::note(
+                crate::agent::run::guidance::Priority::Review,
+                text,
+            );
+            messages.push(note.clone());
+            (id, note)
+        });
         // Restate the tool contract only when running single-call recovery or after the model
         // just broke the contract; render from the projected public surface so names and examples
         // match the wire tools sent to the provider.
@@ -384,6 +431,10 @@ impl Agent<'_> {
         }
         let mut request_overhead =
             crate::agent::window::context_meter::overhead(&request, &accounting);
+        request_overhead.draft_projection = draft_projection;
+        request_overhead.guidance_priority = turn.notices.guidance_priority();
+        request_overhead.artifact_guidance =
+            artifact_note.and_then(|(id, note)| (!dropped.contains(&note)).then_some(id));
         self.context_meter
             .record_breakdown(std::mem::take(&mut request_overhead.breakdown));
         let request_context = self

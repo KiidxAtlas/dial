@@ -15,7 +15,7 @@
 //! - the caller applies it only when the complete raw output is recoverable from an artifact.
 //!
 //! Terminal escape sequences and carriage-return redraws are stripped for every command. After a
-//! command filter, long runs of identical lines fold to one copy and a count ([`fold_repeats`]);
+//! command filter, repeated lines or short identical blocks fold to one copy and a count ([`fold_repeats`]);
 //! lines that differ only in their numbers are not folded, and unrecognized commands are never
 //! folded, so file content, diffs and listings stay intact.
 
@@ -143,6 +143,31 @@ fn shape(line: &str) -> Option<&str> {
     (!line.is_empty()).then_some(line)
 }
 
+/// Bound lookahead and compare whole blocks, never templates: a changing path, number
+/// or even whitespace ends a run.
+fn repeated_block(text: &str) -> Option<(&str, usize)> {
+    for (end, _) in text.match_indices('\n').take(8).skip(1) {
+        let block = &text[..=end];
+        if !text[block.len()..].starts_with(block) {
+            continue;
+        }
+        if block.lines().any(|line| {
+            line.trim().is_empty() || is_diagnostic(line) || line.contains("output filter")
+        }) {
+            return None;
+        }
+        let count = text
+            .as_bytes()
+            .chunks_exact(block.len())
+            .take_while(|chunk| *chunk == block.as_bytes())
+            .count();
+        if count >= FOLD_RUN && (count - 1) * block.len() >= MIN_SAVED_BYTES {
+            return Some((block, count));
+        }
+    }
+    None
+}
+
 /// Folds each run of at least [`FOLD_RUN`] consecutive identical lines to one copy followed by a
 /// count of the rest. Diagnostic lines are never folded.
 fn fold_repeats(text: &str) -> String {
@@ -165,7 +190,25 @@ fn fold_repeats(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
     let mut run_shape: Option<&str> = None;
-    for line in text.split_inclusive('\n') {
+    let mut remaining = text;
+    while let Some(line) = remaining.split_inclusive('\n').next() {
+        let rest = &remaining[line.len()..];
+        if !rest.starts_with(line)
+            && !line.trim().is_empty()
+            && let Some((block, count)) = repeated_block(remaining)
+        {
+            flush(&mut out, &mut run);
+            run_shape = None;
+            out.push_str(block);
+            out.push_str(&format!(
+                "[... {} more identical {}-line blocks folded by the output filter ...]\n",
+                count - 1,
+                block.lines().count()
+            ));
+            remaining = &remaining[block.len() * count..];
+            continue;
+        }
+        remaining = rest;
         let body = line.trim_end_matches('\n');
         let line_shape = if is_diagnostic(body) {
             None
@@ -658,17 +701,19 @@ const DIGEST_LINE_CHARS: usize = 200;
 const DIGEST_TESTS: usize = 10;
 /// Detail lines kept under each failing test's header.
 const DIGEST_TEST_LINES: usize = 8;
+/// A failure heading, assertion and two values can straddle the initial detail limit.
+const DIAGNOSTIC_LINES: usize = 4;
 
 pattern!(
     FAILURE_HEAD,
-    r"^(error(\[E\d+\])?:|thread '.*' panicked at |test \S.* \.\.\. FAILED$|FAILED |E {3}|--- FAIL: |FAIL\s+\S+|npm (ERR!|error) |\S+\.\w+:\d+(:\d+)?: (fatal )?error)"
+    r"^(error(\[E\d+\])?:|thread '.*'(?: \([0-9]+\))? panicked at |test \S.* \.\.\. FAILED$|FAILED |E {3}|--- FAIL: |FAIL\s+\S+|npm (ERR!|error) |\S+\.\w+:\d+(:\d+)?: (fatal )?error)"
 );
 pattern!(LOCATION, r"^\s*--> \S+:\d+(:\d+)?\s*$");
 // One failing test's report: libtest's captured-output block, pytest's section rule, Go's
-// `--- FAIL:` (subtests indented) and Jest/Vitest's bullet.
+// `--- FAIL:` (subtests indented), Jest's bullet and Vitest's suite > case report.
 pattern!(
     TEST_BLOCK,
-    r"^(---- \S.* std(out|err) ----$|_{3,} \S.* _{3,}$|\s*--- FAIL: \S|\s*● \S)"
+    r"^(---- \S.* std(out|err) ----$|_{3,} \S.* _{3,}$|\s*--- FAIL: \S|\s*● \S|\s*FAIL\s+\S.* > \S)"
 );
 pattern!(
     TEST_NOISE,
@@ -688,10 +733,18 @@ fn failing_test_blocks(text: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut summaries = Vec::new();
     let (mut tests, mut detail, mut inside) = (0usize, 0usize, false);
+    let mut detail_limit = DIGEST_TEST_LINES;
+    let mut found_cause = false;
+    let mut libtest = false;
+    let mut omitted_summaries = 0usize;
     for line in text.lines() {
         let trimmed = line.trim_end();
         if TEST_RESULT_FAILED.is_match(trimmed) {
-            summaries.push(clip(trimmed));
+            if summaries.len() < DIGEST_TESTS {
+                summaries.push(clip(trimmed));
+            } else {
+                omitted_summaries += 1;
+            }
             inside = false;
             continue;
         }
@@ -699,6 +752,9 @@ fn failing_test_blocks(text: &str) -> Option<Vec<String>> {
             tests += 1;
             inside = tests <= DIGEST_TESTS;
             detail = 0;
+            detail_limit = DIGEST_TEST_LINES;
+            found_cause = false;
+            libtest = trimmed.starts_with("---- ");
             if inside {
                 out.push(clip(trimmed));
             }
@@ -711,9 +767,35 @@ fn failing_test_blocks(text: &str) -> Option<Vec<String>> {
         if !inside || trimmed.is_empty() || TEST_NOISE.is_match(trimmed) {
             continue;
         }
-        if detail < DIGEST_TEST_LINES {
+        // A retry can print `error:` long before the actual panic or assertion.
+        // Keep scanning even after filling the preview, replacing only its overflow
+        // with the first structural cause and its adjacent detail lines.
+        let body = trimmed.trim_start();
+        if !found_cause {
+            let head = FAILURE_HEAD.is_match(body);
+            let assertion = body.strip_prefix("E   ").unwrap_or(body).trim_start();
+            let cause = if libtest {
+                head && body.starts_with("thread '")
+            } else {
+                assertion.starts_with("AssertionError:") || assertion == "AssertionError"
+            };
+            if cause {
+                found_cause = true;
+                let overflow = detail.saturating_sub(DIGEST_TEST_LINES);
+                out.truncate(out.len() - overflow);
+                detail -= overflow;
+                detail_limit = DIGEST_TEST_LINES.max(detail + DIAGNOSTIC_LINES);
+            } else if head || body.starts_with("AssertionError:") {
+                detail_limit = detail_limit
+                    .max((detail + DIAGNOSTIC_LINES).min(DIGEST_TEST_LINES + DIAGNOSTIC_LINES));
+            }
+        }
+        if detail < detail_limit {
             out.push(clip(trimmed));
             detail += 1;
+            if found_cause && detail == detail_limit {
+                inside = false;
+            }
         }
     }
     if tests == 0 {
@@ -726,6 +808,11 @@ fn failing_test_blocks(text: &str) -> Option<Vec<String>> {
         ));
     }
     out.extend(summaries);
+    if omitted_summaries != 0 {
+        out.push(format!(
+            "[{omitted_summaries} more failed summaries not shown]"
+        ));
+    }
     Some(out)
 }
 
@@ -739,13 +826,28 @@ fn error_lines(text: &str) -> Option<(Vec<String>, usize)> {
     let mut offset = 0;
     let mut first = None;
     let mut after_head = false;
+    let mut panic_detail = 0usize;
     for line in text.lines() {
         let start = offset;
         offset += line.len() + 1;
         let head = FAILURE_HEAD.is_match(line);
         let location = after_head && LOCATION.is_match(line);
         after_head = head;
-        if !head && !location {
+        // With --nocapture there is no test block. Keep the panic's own message
+        // and values together, but never cross a runner or backtrace boundary.
+        if panic_detail > 0
+            && (head
+                || line.trim().is_empty()
+                || TEST_NOISE.is_match(line)
+                || TEST_END.is_match(line))
+        {
+            panic_detail = 0;
+        }
+        if head && line.starts_with("thread '") {
+            panic_detail = DIAGNOSTIC_LINES - 1;
+        } else if panic_detail > 0 {
+            panic_detail -= 1;
+        } else if !head && !location {
             continue;
         }
         first.get_or_insert(start);

@@ -51,6 +51,15 @@ pub struct TreeNode {
     pub children: usize,
 }
 
+/// A turn's unambiguous answer and optional same-session terminal receipt.
+#[derive(Default)]
+pub struct TreeTurn<'a> {
+    pub answer: Option<(&'a str, String)>,
+    pub answer_truncated: bool,
+    pub summary: Option<&'a Value>,
+    settled: Option<&'a str>,
+}
+
 /// What a leaf move did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Navigation {
@@ -207,6 +216,93 @@ impl Session {
         out
     }
 
+    /// Until the next admitted prompt, history is from a conversation-only move.
+    pub fn after_tree_navigation(&self) -> bool {
+        for &i in self.branch().iter().rev() {
+            match &self.entries[i].kind {
+                Kind::Meta { kind, .. } if kind == "navigate" => return true,
+                Kind::Message(m) if m["dial_checkpoint"].is_object() => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Follow actual parent links, never journal adjacency. Stop at a fork rather than picking
+    /// a sibling's answer. A labeled answer pins the path from its own prompt.
+    pub fn tree_turn(&self, target: &str) -> TreeTurn<'_> {
+        let mut result = TreeTurn::default();
+        let Some(&index) = self.by_id.get(target) else {
+            return result;
+        };
+        let mut path = self.ancestry(Some(target));
+        let Some(start) = path.iter().rposition(
+            |&i| matches!(&self.entries[i].kind, Kind::Message(m) if Self::is_user_turn(m)),
+        ) else {
+            return result;
+        };
+        let Kind::Message(prompt) = &self.entries[path[start]].kind else {
+            return result;
+        };
+        let link = &prompt["dial_checkpoint"];
+        let mut next = HashMap::new();
+        for (i, entry) in self.entries.iter().enumerate().skip(index + 1) {
+            if let Some(parent) = entry.parent.as_deref() {
+                next.entry(parent)
+                    .and_modify(|child| *child = None)
+                    .or_insert(Some(i));
+            }
+        }
+        let mut cursor = index;
+        while let Some(&Some(i)) = next.get(self.entries[cursor].id.as_str()) {
+            if i <= cursor {
+                break;
+            }
+            path.push(i);
+            cursor = i;
+        }
+        for &i in &path[start + 1..] {
+            let entry = &self.entries[i];
+            let Kind::Message(m) = &entry.kind else {
+                continue;
+            };
+            match role_of(m) {
+                "user" if Self::is_user_turn(m) || m["dial_checkpoint"].is_object() => break,
+                "assistant" if Self::is_safe_cut(m) && is_original_record(m) => {
+                    let text = content_text(m);
+                    let preview = truncate_chars(&text, 1200);
+                    result.answer_truncated = text != preview;
+                    result.answer = Some((&entry.id, preview));
+                }
+                "dial_state" => {
+                    let Some(summary) = run::settled_summary(m) else {
+                        continue;
+                    };
+                    if link["session"] == self.id()
+                        && link.get("turn").is_some()
+                        && summary["checkpoint_turn"] == link["turn"]
+                        && summary["outcome"].is_string()
+                        && (!self.uncertain_run_sync
+                            || summary["run_id"].as_str() != self.live_run.as_deref())
+                    {
+                        result.summary = Some(summary);
+                        result.settled = Some(&entry.id);
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    /// In addition to listed nodes, a comparison can offer the final answer itself.
+    pub fn is_tree_answer(&self, target: &str) -> bool {
+        self.tree_turn(target)
+            .answer
+            .is_some_and(|(id, _)| id == target)
+    }
+
     /// The stored messages on the path from the root down to entry `target`, oldest first, shaped
     /// as the transcript replays them on resume: user, assistant and tool messages, with a
     /// compaction shown as its summary frame. Only the newest `limit` are returned. Abandoned
@@ -255,6 +351,13 @@ impl Session {
             }
             Kind::Message(m) if role_of(m) == "dial_state" => {
                 bail!("entry {target} is internal state, not a conversation turn")
+            }
+            Kind::Message(m) if role_of(m) == "assistant" && Self::is_safe_cut(m) => {
+                let turn = self.tree_turn(target);
+                let end = turn
+                    .settled
+                    .filter(|_| turn.answer.is_some_and(|(id, _)| id == target));
+                (Some(end.unwrap_or(target).to_owned()), None)
             }
             Kind::Message(m) if Self::is_safe_cut(m) => (Some(target.to_owned()), None),
             Kind::Compaction { .. } => (Some(target.to_owned()), None),

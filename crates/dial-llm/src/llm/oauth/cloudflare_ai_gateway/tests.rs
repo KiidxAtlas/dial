@@ -62,7 +62,7 @@ fn flow_invariants() {
     const { assert!(FLOW.needs_terminal) };
     const { assert!(!FLOW.subscription) };
     assert!(FLOW.refresh.is_none());
-    assert!(FLOW.base_url.contains("<account>") && FLOW.base_url.ends_with("/anthropic"));
+    assert!(FLOW.base_url.contains("<account>") && FLOW.base_url.ends_with("/anthropic/v1"));
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn access_substitutes_account_and_gateway_into_anthropic_route() {
     assert_eq!(access.token.as_str(), "cfut_secret");
     assert_eq!(
         access.base_url.as_deref(),
-        Some("https://gateway.ai.cloudflare.com/v1/acct123/default/anthropic")
+        Some("https://gateway.ai.cloudflare.com/v1/acct123/default/anthropic/v1")
     );
     assert!(access.headers.is_empty());
 }

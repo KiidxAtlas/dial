@@ -1,5 +1,6 @@
 //! Provider-neutral request economy measurements. Bytes are projections, never billed tokens.
-use crate::agent::window::context_meter::RequestOverhead;
+use crate::agent::window::context_meter::{RequestOverhead, TokenEstimates};
+use crate::agent::workflow::evidence::DraftProjection;
 use crate::{config::types::EfficiencyConfig, tools};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +23,10 @@ impl Inspections {
         if !matches!(call.name.as_str(), "read" | "grep" | "glob" | "find") {
             return None;
         }
+        Self::call_digest(call)
+    }
+
+    fn call_digest(call: &crate::llm::ToolCall) -> Option<String> {
         use sha2::Digest;
         let bytes = serde_json::to_vec(&(&call.name, &call.arguments)).ok()?;
         Some(crate::hex(&sha2::Sha256::digest(bytes)))
@@ -47,6 +52,45 @@ impl Inspections {
             self.insert(signature);
         }
     }
+}
+
+/// Lexical hints only: a different range may be unrelated, and even an identical
+/// command can be intentional. Never resolve paths or use these keys for reuse.
+fn possible_followup_keys(call: &crate::llm::ToolCall) -> impl Iterator<Item = String> + '_ {
+    use sha2::Digest;
+    let args = &call.arguments;
+    let repeat = match call.name.as_str() {
+        "bash" | "grep" | "glob" | "find" => Inspections::call_digest(call),
+        _ => None,
+    };
+    let paths = args["path"].as_str().into_iter().chain(
+        args["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    repeat.into_iter().chain(paths.filter_map(|path| {
+        if call.name != "read" || path.contains("://") || path.is_empty() {
+            return None;
+        }
+        let base = match path.rsplit_once(':') {
+            Some((base, range))
+                if !base.is_empty()
+                    && range.bytes().any(|b| b.is_ascii_digit())
+                    && range
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b"-+~.".contains(&b)) =>
+            {
+                base
+            }
+            _ => path,
+        };
+        Some(format!(
+            "read:{}",
+            crate::hex(&sha2::Sha256::digest(base.as_bytes()))
+        ))
+    }))
 }
 
 /// Inclusive operation costs. Nested operations overlap and must not be summed as wall time.
@@ -186,6 +230,28 @@ impl Scheduling {
     }
 }
 
+/// Prepared requests, before provider hooks. Keep totals even past the detail cap.
+const REQUEST_DETAIL_LIMIT: usize = 64;
+
+#[derive(Serialize)]
+struct RequestBytes {
+    phase: &'static str,
+    system_bytes: usize,
+    tool_schema_bytes: usize,
+    history_bytes: usize,
+    request_tail_bytes: usize,
+    #[serde(flatten)]
+    estimates: TokenEstimates,
+    #[serde(flatten)]
+    draft_projection: DraftProjection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guidance_priority: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_guidance: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible_result_bytes: Option<usize>,
+}
+
 #[derive(Default, Serialize)]
 pub(in crate::agent) struct Metrics {
     #[serde(skip)]
@@ -194,15 +260,22 @@ pub(in crate::agent) struct Metrics {
     pub worker_scheduling: Scheduling,
     pub questions_before_investigation: u64,
     pub completion_nudges: u64,
+    pub mode_acknowledgments: u64,
+    #[serde(flatten)]
+    draft_projection: DraftProjection,
     pub incomplete_stops: u64,
     pub full_builds: u64,
     pub delivered_answer_bytes: u64,
     pub requests: u64,
+    prepared_requests: Vec<RequestBytes>,
+    omitted_prepared_requests: u64,
+    system_bytes_by_band: BTreeMap<crate::llm::prompt::Band, u64>,
     pub lightweight_requests: u64,
     /// Observed controller phases, not a judgment that a request was avoidable.
     pub requests_by_phase: BTreeMap<String, u64>,
     pub requests_before_first_workspace_change_result: u64,
     pub prefix_invalidations: BTreeMap<String, u64>,
+    pub displaced_messages: BTreeMap<&'static str, u64>,
     pub stable_message_bytes: u64,
     pub changed_message_bytes: u64,
     pub observed_reply_text_bytes: u64,
@@ -224,6 +297,35 @@ pub(in crate::agent) struct Metrics {
     pub full_result_bytes: u64,
     pub visible_result_bytes: u64,
     pub reduced_results: u64,
+    /// Within-turn paired comparison: retained raw text vs published preview (including
+    /// notices), less the entire visible cost of later reads of those artifacts.
+    pub preview_saved_bytes: u64,
+    pub preview_recovery_bytes: u64,
+    pub preview_recovery_calls: u64,
+    pub preview_net_bytes: i64,
+    /// Compact argument JSON, not provider wire bytes or additional requests.
+    pub preview_recovery_argument_bytes: u64,
+    /// Later-round overlaps only, not evidence that clipping caused another call.
+    pub preview_possible_recovery_calls: u64,
+    pub preview_possible_recovery_bytes: u64,
+    pub preview_possible_recovery_argument_bytes: u64,
+    pub preview_possible_tracking_truncated: bool,
+    #[serde(skip)]
+    preview_possible_sources: BTreeMap<String, u64>,
+    /// Sensitivity scenario: all retained presentation deltas (including expansions),
+    /// replacing each explicit or possible recovery delta with its full visible and
+    /// argument cost. Not additive with preview_net_bytes or a causal estimate.
+    pub preview_sensitivity_net_bytes: i64,
+    /// Observation-only alternative projections. A read of their URI does not
+    /// establish how the model would have reacted to an unpublished alternative.
+    pub preview_shadow_candidates: u64,
+    pub preview_shadow_recoveries: u64,
+    pub preview_shadow_tracking_truncated: bool,
+    #[serde(skip)]
+    preview_shadow_artifacts: BTreeSet<String>,
+    pub preview_tracking_truncated: bool,
+    #[serde(skip)]
+    preview_artifacts: BTreeSet<String>,
     pub failed_tool_results: u64,
     pub delivered_worker_results: u64,
     pub parent_inspections_matching_delivered_workers: u64,
@@ -260,6 +362,7 @@ impl Metrics {
         self.first_tool_result_ms.get_or_insert(ms);
         if changed {
             self.first_workspace_change_result_ms.get_or_insert(ms);
+            self.preview_possible_sources.clear();
         }
         self.inspection(call);
     }
@@ -320,6 +423,26 @@ impl Metrics {
         phase: crate::config::adaptive::Phase,
     ) {
         self.requests += 1;
+        self.draft_projection.superseded_draft_projections +=
+            overhead.draft_projection.superseded_draft_projections;
+        self.draft_projection.superseded_draft_saved_bytes +=
+            overhead.draft_projection.superseded_draft_saved_bytes;
+        if self.prepared_requests.len() < REQUEST_DETAIL_LIMIT {
+            self.prepared_requests.push(RequestBytes {
+                phase: phase.label(),
+                system_bytes: overhead.economy_system_bytes,
+                tool_schema_bytes: overhead.tool_schema_bytes,
+                history_bytes: overhead.history_bytes,
+                request_tail_bytes: overhead.request_tail_bytes,
+                estimates: overhead.estimates,
+                draft_projection: overhead.draft_projection,
+                guidance_priority: overhead.guidance_priority,
+                artifact_guidance: overhead.artifact_guidance,
+                visible_result_bytes: None,
+            });
+        } else {
+            self.omitted_prepared_requests += 1;
+        }
         self.lightweight_requests += u64::from(lightweight);
         *self
             .requests_by_phase
@@ -330,6 +453,9 @@ impl Metrics {
         }
         self.tool_schema_bytes += overhead.tool_schema_bytes as u64;
         self.system_bytes += overhead.economy_system_bytes as u64;
+        for (&band, &bytes) in &overhead.system_by_band {
+            *self.system_bytes_by_band.entry(band).or_default() += bytes as u64;
+        }
         self.request_tail_bytes += overhead.request_tail_bytes as u64;
         self.history_bytes += overhead.history_bytes as u64;
     }
@@ -342,6 +468,9 @@ impl Metrics {
             .prefix_invalidations
             .entry(prefix.invalidation.as_str().to_owned())
             .or_default() += 1;
+        if let Some(origin) = prefix.displaced_message {
+            *self.displaced_messages.entry(origin).or_default() += 1;
+        }
         self.stable_message_bytes += prefix.stable_message_bytes as u64;
         self.changed_message_bytes += prefix.changed_message_bytes as u64;
     }
@@ -375,10 +504,97 @@ impl Metrics {
         let count = self.interventions.entry(event).or_default();
         *count = count.saturating_add(1);
     }
-    pub fn result(&mut self, full: &str, visible: &str) {
+    pub(in crate::agent) fn shadow_candidate(&mut self, uri: &str) {
+        self.preview_shadow_candidates += 1;
+        if self.preview_shadow_artifacts.len() >= Inspections::LIMIT {
+            self.preview_shadow_tracking_truncated |= !self.preview_shadow_artifacts.contains(uri);
+        } else {
+            self.preview_shadow_artifacts.insert(uri.to_owned());
+        }
+    }
+    pub fn result(
+        &mut self,
+        call: &crate::llm::ToolCall,
+        artifact: Option<&str>,
+        full: &str,
+        visible: &str,
+    ) {
         self.full_result_bytes += full.len() as u64;
         self.visible_result_bytes += visible.len() as u64;
+        if self.omitted_prepared_requests == 0
+            && let Some(request) = self.prepared_requests.last_mut()
+        {
+            *request.visible_result_bytes.get_or_insert(0) += visible.len();
+        }
         self.reduced_results += u64::from(visible.len() < full.len());
+        if call.name == "read"
+            && !self.preview_shadow_artifacts.is_empty()
+            && super::evidence::artifact_reads(&call.arguments)
+                .any(|uri| self.preview_shadow_artifacts.contains(uri))
+        {
+            self.preview_shadow_recoveries += 1;
+        }
+        // Mixed batches are charged once in full. Never also credit a reduction
+        // on a recovery in the scenario where it is treated as additional work.
+        let direct = call.name == "read"
+            && super::evidence::artifact_reads(&call.arguments)
+                .any(|uri| self.preview_artifacts.contains(uri));
+        let possible = !direct
+            && !self.preview_possible_sources.is_empty()
+            && possible_followup_keys(call).any(|key| {
+                self.preview_possible_sources
+                    .get(&key)
+                    .is_some_and(|round| *round < self.tool_rounds)
+            });
+        if direct || possible {
+            let arguments = crate::llm::wire::json_bytes(&call.arguments) as u64;
+            self.preview_sensitivity_net_bytes = self
+                .preview_sensitivity_net_bytes
+                .saturating_sub(visible.len() as i64)
+                .saturating_sub(arguments as i64);
+            if direct {
+                self.preview_recovery_calls += 1;
+                self.preview_recovery_bytes += visible.len() as u64;
+                self.preview_recovery_argument_bytes += arguments;
+                self.preview_net_bytes =
+                    self.preview_net_bytes.saturating_sub(visible.len() as i64);
+            } else {
+                self.preview_possible_recovery_calls += 1;
+                self.preview_possible_recovery_bytes += visible.len() as u64;
+                self.preview_possible_recovery_argument_bytes += arguments;
+            }
+        }
+        let Some(uri) = artifact else { return };
+        let delta = full.len() as i64 - visible.len() as i64;
+        if !direct && !possible {
+            self.preview_sensitivity_net_bytes =
+                self.preview_sensitivity_net_bytes.saturating_add(delta);
+        }
+        if delta <= 0 {
+            return;
+        }
+        // Follow clipped fetches too: the next read can name their new artifact.
+        if self.preview_artifacts.len() >= Inspections::LIMIT
+            && !self.preview_artifacts.contains(uri)
+        {
+            self.preview_tracking_truncated = true;
+        } else {
+            self.preview_artifacts.insert(uri.to_owned());
+            if !direct {
+                self.preview_saved_bytes += delta as u64;
+                self.preview_net_bytes = self.preview_net_bytes.saturating_add(delta);
+            }
+        }
+        for key in possible_followup_keys(call) {
+            if self.preview_possible_sources.len() >= Inspections::LIMIT {
+                self.preview_possible_tracking_truncated |=
+                    !self.preview_possible_sources.contains_key(&key);
+            } else {
+                self.preview_possible_sources
+                    .entry(key)
+                    .or_insert(self.tool_rounds);
+            }
+        }
     }
     /// One read answered (wholly or partly) from rows the model already held.
     pub fn read_reuse(&mut self, kind: &str, covered_lines: u64, saved_bytes: u64) {
@@ -558,8 +774,15 @@ pub(in crate::agent) fn preview_limit(
 /// keeping per-step prefill fast while preserving lossless `artifact://` retrieval via `read`.
 pub(in crate::agent) const LOCAL_TOOL_PREVIEW_BYTES: usize = 16 * 1024;
 
+/// Publication-time cap for successful, retained `bash` output on hosted efficiency-enabled runs.
+/// Across 85 retained benchmark executions, 423/424 results fit under 8 KiB while the single
+/// 16.5 KiB outlier shell dump replayed into 4 requests (~33 KiB exposure). Errors, non-zero
+/// exits, incomplete captures, unretained outputs, and `read`/`edit`/`write` stay uncapped.
+pub(in crate::agent) const HOSTED_SHELL_PREVIEW_BYTES: usize = 8 * 1024;
+
 /// Same as [`preview_limit`], additionally capping non-error, non-mutation retained outputs to
-/// [`LOCAL_TOOL_PREVIEW_BYTES`] on local routes so huge reads/logs do not slow every future step.
+/// [`LOCAL_TOOL_PREVIEW_BYTES`] on local routes, and capping retained successful `bash` output to
+/// [`HOSTED_SHELL_PREVIEW_BYTES`] on hosted efficiency-enabled routes.
 pub(in crate::agent) fn local_preview_limit(
     config: &EfficiencyConfig,
     window: u32,
@@ -569,24 +792,29 @@ pub(in crate::agent) fn local_preview_limit(
     local: bool,
 ) -> usize {
     let base = preview_limit(config, window, tool, failed, retained);
-    if !local
-        || failed
-        || !retained
-        || matches!(
-            tool,
-            "edit"
-                | "write"
-                | "ast_edit"
-                | "edit_preview"
-                | "revert_edit"
-                | "tool_load"
-                | "tool_search"
-                | "todo"
-                | "finish"
-                | "ask"
-                | "codebase_memory"
-        )
-    {
+    if failed || !retained {
+        return base;
+    }
+    if !local {
+        if config.enabled && tool == "bash" {
+            return base.min(HOSTED_SHELL_PREVIEW_BYTES);
+        }
+        return base;
+    }
+    if matches!(
+        tool,
+        "edit"
+            | "write"
+            | "ast_edit"
+            | "edit_preview"
+            | "revert_edit"
+            | "tool_load"
+            | "tool_search"
+            | "todo"
+            | "finish"
+            | "ask"
+            | "codebase_memory"
+    ) {
         base
     } else {
         base.min(LOCAL_TOOL_PREVIEW_BYTES)

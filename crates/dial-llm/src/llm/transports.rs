@@ -1,4 +1,4 @@
-//! Dispatch for provider-specific transports (Bedrock, Vertex, Azure, Copilot, Cloud Code Assist,
+//! Dispatch for provider-specific transports (Bedrock, Vertex, Azure, Copilot,
 //! GitLab Duo, Factory Droid) and a shared entry to Dial's standard wire protocols for transports
 //! that proxy them with different URLs, headers or body shaping.
 use super::model_config::ApiProtocol;
@@ -20,7 +20,7 @@ pub(super) struct Route<'a> {
     pub account_id: Option<&'a str>,
     /// Operator custom headers followed by OAuth-provided headers.
     pub headers: &'a [(&'a str, &'a str)],
-    /// Cloud project from an OAuth grant (Cloud Code Assist).
+    /// Google Cloud project from an OAuth grant (Vertex project fallback).
     pub project_id: Option<&'a str>,
     /// Whether operator policy allows HTTP endpoints.
     pub allow_insecure: bool,

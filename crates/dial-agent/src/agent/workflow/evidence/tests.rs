@@ -993,3 +993,136 @@ fn summarizer_view_preserves_compact_file_and_range_locations_for_reads_and_sear
     );
     assert!(g1.contains("artifact://g1"), "{g1}");
 }
+
+#[test]
+fn summarizer_adds_only_dense_turn_local_match_locations_in_spare_space() {
+    let mut history = vec![json!({"role":"user","content":"investigate reconnect timeout"})];
+    history.extend(exchange("hits", "grep", 10_000));
+    history[2]["content"] = json!(format!(
+        "{}a.rs:2:verbose reconnect timeout details\na.rs:3:reconnect_timeout\na.rs-4-reconnect timeout\na.rs:5:timeout timeout\n",
+        "a.rs:1:unrelated\n".repeat(800)
+    ));
+    let view = summarizer_view(&history);
+    let hint = content(&view, "hits");
+    assert!(hint.contains("a.rs (804); query match: a.rs:3"), "{hint}");
+    assert!(hint.contains("artifact://hits") && !hint.contains("reconnect_timeout"));
+    history.insert(1, json!({"role":"user","content":"timeout"}));
+    assert!(!content(&summarizer_view(&history), "hits").contains("query match"));
+}
+
+#[test]
+fn location_queries_keep_short_identifiers_and_both_ends_of_requests() {
+    let request = format!("OAuth API {} 用户 登录", "context ".repeat(100));
+    let query = LineQuery::new(&request);
+    for row in ["oauth_api", "用户:登录", "API 登录"] {
+        assert!(query.score(row).is_some(), "{row}");
+    }
+    assert!(query.score("api API api").is_none());
+    assert!(query.score("api 1234").is_none());
+    assert!(
+        query
+            .score(&format!("{}oauth_api", " ".repeat(4096)))
+            .is_none()
+    );
+    let distinct = (0..200).map(|i| format!("term{i} ")).collect::<String>();
+    assert!(LineQuery::new(&distinct).score("term0 term199").is_some());
+}
+
+#[test]
+fn shadow_groups_are_bounded_contiguous_and_do_not_displace_diagnostics() {
+    let noise = "🦀 unrelated\n".repeat(500);
+    let group = "pending\npayment_retry\naccepted\n";
+    let log = format!("{noise}{group}{noise}");
+    let request = "Payment Retry";
+    assert_eq!(shadow_preview(request, &log, 4096), Some(group));
+    let already_visible = format!("payment retry scheduled\n{log}");
+    assert!(shadow_preview(request, &already_visible, 4096).is_none());
+    assert!(shadow_preview(request, &log, log.len()).is_none());
+    assert!(shadow_preview("retry retry", &log, 4096).is_none());
+    let error = log.replace("accepted", "error: declined");
+    assert!(shadow_preview(request, &error, 4096).is_none());
+    let wide = log.replace("pending", &"x".repeat(600));
+    assert!(shadow_preview(request, &wide, 4096).is_none());
+    assert!(shadow_preview(request, &wide, 8192).is_some());
+}
+
+#[test]
+fn shadow_sizing_falls_back_before_trimming_task_evidence() {
+    let limit = 4096;
+    let group = "pending\npayment_retry\naccepted\n";
+    let request = "payment retry ledger";
+    // Baseline head ends at 1365; tail starts at 5461. Put a single
+    // task term at either edge, not enough to outscore the middle hit.
+    for (at, expected) in [
+        (100, Some(limit - group.len() - 32 - limit / 8)),
+        (1250, Some(limit - group.len() - 32)),
+        (5650, Some(limit - group.len() - 32)),
+        (1350, None),
+        (5470, None),
+    ] {
+        let mut text = "x\n".repeat(4096);
+        text.replace_range(4000..4000 + group.len(), group);
+        text.replace_range(at..at + 7, "ledger ");
+        assert_eq!(
+            shadow_preview_plan(request, &text, limit),
+            expected.map(|budget| (group, budget)),
+            "term at {at}"
+        );
+        text.replace_range(at..at + 6, "error:");
+        assert!(shadow_preview(request, &text, limit).is_none());
+    }
+}
+
+/// Replay real test discovery output with known target rows. This is an offline
+/// lookup proxy, not a claim about which evidence a model would have needed.
+#[test]
+#[ignore = "set DIAL_TEST_LIST to cargo test -p dial-agent --lib -- --list output"]
+fn preview_discovery_replay() {
+    let raw = std::fs::read_to_string(std::env::var("DIAL_TEST_LIST").unwrap()).unwrap();
+    let rows: Vec<_> = raw.lines().filter(|s| s.ends_with(": test")).collect();
+    assert!(rows.len() >= 500);
+    for limit in [4096, 8192, 16384] {
+        let mut trials = 0;
+        let mut baseline = 0;
+        let mut lost = 0;
+        let mut recovered = 0;
+        let mut candidates = 0;
+        let mut bytes = 0;
+        let mut saved = 0;
+        let mut downsized = 0;
+        for batch in rows.chunks_exact(400) {
+            let text = batch.join("\n");
+            let shown = crate::agent::safety::guard::clip_evidence(&text, limit);
+            for target in batch.iter().step_by(19) {
+                let name = target
+                    .trim_end_matches(": test")
+                    .rsplit("::")
+                    .next()
+                    .unwrap();
+                let request = name.replace('_', " ");
+                trials += 1;
+                let visible = shown.contains(target);
+                baseline += usize::from(visible);
+                if let Some((group, budget)) = shadow_preview_plan(&request, &text, limit) {
+                    assert!(text.contains(group) && group.len() <= limit / 8);
+                    candidates += 1;
+                    bytes += group.len();
+                    // Pay for the group and separators out of the same head/tail
+                    // budget. Count losses too, even when a candidate looks good.
+                    let reduced = crate::agent::safety::guard::clip_evidence(&text, budget);
+                    assert!(reduced.len() + group.len() + 2 <= shown.len());
+                    saved += shown.len() - reduced.len() - group.len() - 2;
+                    downsized += usize::from(budget < limit - group.len() - 32);
+                    let found =
+                        reduced.contains(target) || group.lines().any(|line| line == *target);
+                    recovered += usize::from(!visible && found);
+                    lost += usize::from(visible && !found);
+                }
+            }
+        }
+        eprintln!(
+            "limit={limit} trials={trials} baseline={baseline} proposed={candidates} extra_targets={recovered} lost={lost} group_bytes={bytes} downsized={downsized} preview_bytes_saved={saved}"
+        );
+        assert!(recovered > lost && recovered + baseline <= trials);
+    }
+}

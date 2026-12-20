@@ -89,7 +89,7 @@ pub enum QuestionOutcome {
 }
 
 pub fn schema() -> Value {
-    let mut schema = json!({"type":"function","function":{"name":"ask","description":"Ask the user questions with answer options, or ask for access to a directory (action=directory, path, reason). Answers grant no permission and change no approval, sandbox or protected-storage rule. sensitive=true needs a second approval and allows native file access only, never shell or credentials. Must be the only call in its batch; unavailable in unattended runs.","parameters":{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":MAX_QUESTIONS,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":256},"question":{"type":"string","minLength":1,"maxLength":MAX_TEXT},"header":{"type":"string","maxLength":256},"options":{"type":"array","maxItems":MAX_OPTIONS,"items":{"type":"object","properties":{"label":{"type":"string","minLength":1,"maxLength":1024},"description":{"type":"string","maxLength":MAX_TEXT},"preview":{"type":"string","maxLength":MAX_TEXT}},"required":["label"],"additionalProperties":false}},"multi":{"type":"boolean"},"recommended":{"type":"integer","minimum":0,"maximum":MAX_OPTIONS-1}},"required":["id","question","options"],"additionalProperties":false}}},"additionalProperties":false}}});
+    let mut schema = json!({"type":"function","function":{"name":"ask","description":"Ask the user when a decision or directory access is needed. Call alone; unavailable unattended. Answers grant no permission and never change approvals, sandbox or protected storage. sensitive=true requires a second approval for native file access only, never shell or credentials.","parameters":{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":MAX_QUESTIONS,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":256},"question":{"type":"string","minLength":1,"maxLength":MAX_TEXT},"header":{"type":"string","maxLength":256},"options":{"type":"array","maxItems":MAX_OPTIONS,"items":{"type":"object","properties":{"label":{"type":"string","minLength":1,"maxLength":1024},"description":{"type":"string","maxLength":MAX_TEXT},"preview":{"type":"string","maxLength":MAX_TEXT}},"required":["label"],"additionalProperties":false}},"multi":{"type":"boolean"},"recommended":{"type":"integer","minimum":0,"maximum":MAX_OPTIONS-1}},"required":["id","question","options"],"additionalProperties":false}}},"additionalProperties":false}}});
     let properties = schema["function"]["parameters"]["properties"]
         .as_object_mut()
         .expect("ask properties");
@@ -119,7 +119,7 @@ pub(in crate::agent) fn child_schema() -> Value {
     );
     schema["function"]["parameters"]["required"] = json!(["questions"]);
     schema["function"]["description"] = json!(
-        "Ask the actual user clarifying questions with choices, custom input, notes and previews. Questions never grant permission. Unattended surfaces abort honestly."
+        "Ask the user for a missing decision. Offer choices or allow custom input. Call alone. Answers grant no permission. Unavailable unattended."
     );
     schema
 }

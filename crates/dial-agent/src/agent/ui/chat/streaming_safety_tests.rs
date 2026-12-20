@@ -90,6 +90,7 @@ fn run(rule: &str, arguments: &str, prefix: Option<&str>, external_cancel: bool)
             on_idle: &mut |_| {},
         },
         ChatMonitors {
+            previews: None,
             rules: Some(&mut monitor),
             stream: Some(&mut observed),
             wrap_up: None,

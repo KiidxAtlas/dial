@@ -6,6 +6,23 @@ mod post_edit;
 mod scope;
 
 #[test]
+fn diagnostics_keeps_node_exception_instead_of_vite_stack_metadata() {
+    for (prefix, cause) in [
+        ("", "Error: Failed to load url ./missing.ts"),
+        ("# ", "Error: Failed to load url ./missing.ts"),
+        (
+            "",
+            "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'missing'",
+        ),
+    ] {
+        let output = format!(
+            "{prefix}{cause}\n{prefix}    at load (runner.js:1:2) {{\n{prefix}  runnerError: Error: RunnerError\n{prefix}}}\n"
+        );
+        assert_eq!(diagnostics(&output), format!("{prefix}{cause}"));
+    }
+}
+
+#[test]
 fn diagnostics_puts_reported_assertion_values_first() {
     let rust = "thread 'values' panicked at src/lib.rs:2:5:\nassertion `left == right` failed\n  left: 414\n right: 370\n";
     let pytest = "E   assert 414 == 370\n\ntests/test_values.py:2: AssertionError\n";
@@ -608,6 +625,58 @@ fn repro_args(name: &str, command: &str) -> Value {
 }
 
 #[test]
+fn failed_selector_reruns_a_reproduction_even_after_a_matching_shell_pass() {
+    for repaired in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.verification.automatic_checks = false;
+        let mut agent = hermetic_agent(&config, root.path());
+        agent.step_checks.mutations = 1;
+        let first = agent.verify_tool(&repro_args("bug", REPRO), &mut NullUi);
+        assert!(
+            first.text.contains("code_failed: repro: bug"),
+            "{}",
+            first.text
+        );
+
+        let fixed = root.path().join("fixed");
+        std::fs::write(&fixed, "").unwrap();
+        agent.step_checks.mutations += 1;
+        agent.step_checks.evidence.observe(
+            REPRO,
+            "shell-run",
+            CheckStatus::Passed,
+            agent.step_checks.revision(),
+            false,
+        );
+        if !repaired {
+            std::fs::remove_file(fixed).unwrap();
+        }
+        agent.step_checks.mutations += 1;
+        agent.hermetic = false;
+        let blocker = agent.completion_blockers().unwrap_err();
+        assert!(blocker.contains("repro: bug"), "{blocker}");
+        agent.hermetic = true;
+
+        let rerun = agent.verify_tool(&json!({"targets":["failed"]}), &mut NullUi);
+        assert_eq!(
+            rerun.data.as_ref().map(|data| &data["results"][0]["name"]),
+            Some(&json!("repro: bug")),
+            "{}",
+            rerun.text
+        );
+        assert_eq!(rerun.is_error, !repaired, "{}", rerun.text);
+        agent.hermetic = false;
+        assert_eq!(agent.completion_blockers().is_ok(), repaired);
+        let revision = agent.step_checks.revision();
+        assert_eq!(
+            agent.step_checks.evidence.passing_behavioral(revision),
+            usize::from(repaired)
+        );
+    }
+}
+
+#[test]
 fn a_registered_reproduction_earns_behavioral_credit_only_after_fail_then_fix() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
@@ -985,6 +1054,9 @@ fn reproductions_take_the_shell_approval_path_not_the_generated_check_boundary()
     agent.set_approval(Approval::Ask);
     let asked = agent.verify_tool(&repro_args("bug", "touch ran"), &mut NullUi);
     assert!(asked.is_error);
+    assert_eq!(asked.data.as_ref().unwrap()["results"][0]["ran"], false);
+    assert_eq!(asked.data.as_ref().unwrap()["counts"]["failed"], 0);
+    assert_eq!(asked.data.as_ref().unwrap()["counts"]["unverified"], 1);
     assert!(
         asked.text.contains("permission_denied: repro: bug"),
         "{}",
@@ -995,6 +1067,7 @@ fn reproductions_take_the_shell_approval_path_not_the_generated_check_boundary()
     agent.set_approval(Approval::Write);
     let ran = agent.verify_tool(&json!({"targets":["repro: bug"]}), &mut NullUi);
     assert!(!ran.is_error, "{}", ran.text);
+    assert_eq!(ran.data.as_ref().unwrap()["results"][0]["ran"], true);
     assert!(marker.exists());
     // Its run is an opaque, disclosed shell effect and stales earlier evidence.
     assert_eq!(agent.step_checks.uncheckpointed_shell_commands, 1);

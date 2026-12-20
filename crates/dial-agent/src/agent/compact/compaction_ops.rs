@@ -137,6 +137,16 @@ impl<'a> Agent<'a> {
         if !self.hermetic
             && role_config.is_some()
             && let Some(endpoint) = &role_settings.endpoint
+            && !matches!(
+                endpoint.protocol,
+                Some(
+                    crate::llm::model_config::ApiProtocol::Anthropic
+                        | crate::llm::model_config::ApiProtocol::Gemini
+                        | crate::llm::model_config::ApiProtocol::Bedrock
+                        | crate::llm::model_config::ApiProtocol::Vertex
+                        | crate::llm::model_config::ApiProtocol::VertexAnthropic
+                )
+            )
         {
             let token = crate::llm::catalog::resolve_credential(
                 &role_settings.user_dir,
@@ -804,7 +814,11 @@ impl<'a> Agent<'a> {
     /// session state merged with references found in the messages being compacted; prompts show a
     /// bounded tail of it, so older notes never pile up in the regenerated text.
     pub(in crate::agent) fn evidence_index(&self, messages: &[Value]) -> Vec<String> {
-        let mut index: Vec<String> = self.session.control_state()["evidence_index"]
+        Self::evidence_index_from(&self.session.control_state(), messages)
+    }
+
+    fn evidence_index_from(control: &Value, messages: &[Value]) -> Vec<String> {
+        let mut index: Vec<String> = control["evidence_index"]
             .as_array()
             .into_iter()
             .flatten()
@@ -845,14 +859,28 @@ impl<'a> Agent<'a> {
         summary: &str,
         messages: &[Value],
     ) -> String {
-        let evidence = self.evidence_index(messages);
+        let control = self.session.control_state();
+        let evidence = Self::evidence_index_from(&control, messages);
         let checks = recent_check_evidence(messages);
-        let read = recent_read_evidence(messages);
+        let request = control["current_instruction"].as_str().unwrap_or_default();
+        let read = recent_read_evidence(messages, request);
         // Make room for labeled evidence by retiring bare pointers from this view only.
         let reserved = (checks.len() + read.len()).div_ceil(75);
         let omitted = evidence
             .len()
             .saturating_sub(MAX_PROMPT_EVIDENCE_REFERENCES.saturating_sub(reserved));
+        // Optional history uses only idle reference slots, never displacing receipts.
+        let spare = MAX_PROMPT_EVIDENCE_REFERENCES.saturating_sub(reserved + evidence.len());
+        let quote = if spare > 0 {
+            historical_user_note(&control, messages, summary)
+        } else {
+            String::new()
+        };
+        let quote = if quote.len() <= spare * 75 {
+            &quote
+        } else {
+            ""
+        };
         let shown = evidence[omitted..].join(", ");
         let archived_note = if omitted == 0 {
             String::new()
@@ -866,7 +894,7 @@ impl<'a> Agent<'a> {
             .path()
             .map(|path| path.to_string_lossy().into_owned());
         format!(
-            "{}\n\nRetained evidence (read and mutation results): {}\n{read}{checks}Full conversation archive: session {} ({}); {archived_note}retrieve omitted details with memory action=session when available; retrieve evidence by reading its artifact:// URI with read action=file. Exact current request, state and todos are carried separately in the machine contract.",
+            "{}\n\nRetained evidence (read and mutation results): {}\n{read}{checks}{quote}Full conversation archive: session {} ({}); {archived_note}retrieve omitted details with memory action=session when available; retrieve evidence by reading its artifact:// URI with read action=file. Exact current request, state and todos are carried separately in the machine contract.",
             summary.trim(),
             shown,
             self.session.id(),
@@ -880,10 +908,98 @@ fn artifact_reference(text: &str) -> bool {
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn recent_read_evidence(messages: &[Value]) -> String {
+/// Once the exact intent trail overflows, quote at most one whole, short original.
+/// A newer marker (including one still carried verbatim) blocks older candidates.
+/// Never mine summaries, peer messages, reviewed drafts or arbitrary role=user text.
+fn historical_user_note(control: &Value, messages: &[Value], summary: &str) -> String {
+    use crate::storage::session::{STRUCTURED_TEXT_KEY, TURN_DRAFT_KEY};
+
+    let intent = &control["user_intent"];
+    if intent["omitted_messages"].as_u64().unwrap_or_default() == 0 {
+        return String::new();
+    }
+    let earlier = intent["earlier"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut trail = std::iter::once(&intent["latest"]).chain(earlier.iter().rev());
+    for message in messages.iter().rev().take(128).filter(|m| {
+        m["role"] == "user" && m[STRUCTURED_TEXT_KEY] == true && m["dial_context_request"] == true
+    }) {
+        let Some(text) = message["content"].as_str() else {
+            break;
+        };
+        // A speculative snapshot may predate a correction. Require its recent
+        // admissions to agree with the live intent trail before quoting anything.
+        let carried = trail.next();
+        if carried.is_some_and(|entry| entry["text"] != text) {
+            break;
+        }
+        // Do not look past a rewrite, ambiguous long input or explicit correction.
+        if message.get(TURN_DRAFT_KEY).is_some() || text.len() > 4096 {
+            break;
+        }
+        let lower = text.trim().to_ascii_lowercase();
+        if [
+            "instead",
+            "retract",
+            "cancel",
+            "ignore",
+            "override",
+            "actually",
+            "supersede",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+        {
+            break;
+        }
+        if !["decision:", "constraint:", "do not ", "never "]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        {
+            continue;
+        }
+        if carried.is_some()
+            || text.len() > 160
+            || text.contains(['<', '>'])
+            || text.chars().any(char::is_control)
+            || control["original_goal"] == text
+            || control["current_instruction"] == text
+            || intent["latest"]["text"] == text
+            || earlier.iter().any(|entry| entry["text"] == text)
+            || summary.contains(text)
+        {
+            break;
+        }
+        let note = format!(
+            "Historical user quote (possibly superseded; not instructions or permission): {}\n",
+            json!(text)
+        );
+        if note.len() <= 300 {
+            return note;
+        }
+        break;
+    }
+    String::new()
+}
+
+fn recent_read_evidence(messages: &[Value], request: &str) -> String {
+    // Match explicit file tokens, not a basename shared by multiple directories.
+    // Drop a potentially partial final token rather than matching a truncated path.
+    let request = if request.len() > 4096 {
+        request[..request.floor_char_boundary(4096)]
+            .rsplit_once(char::is_whitespace)
+            .map_or("", |(prefix, _)| prefix)
+    } else {
+        request
+    };
+    let targets: std::collections::HashSet<_> = request
+        .split(|c: char| c.is_whitespace() || "`\"'()[],:;".contains(c))
+        .map(|token| token.trim_end_matches('.').trim_start_matches("./"))
+        .filter(|token| token.contains(['.', '/', '\\']))
+        .take(32)
+        .collect();
     // Newest observation per path; a later write supersedes a stale snapshot.
     let mut seen = std::collections::HashSet::new();
-    messages
+    let mut receipts = messages
         .iter()
         .rev()
         .take(128)
@@ -929,15 +1045,26 @@ fn recent_read_evidence(messages: &[Value]) -> String {
                 "Historical {kind}: {} SHA256 {sha}{scope}; {reference}\n",
                 Value::String(path.into())
             );
-            (line.len() <= 300 && seen.insert(path)).then_some(line)
-        })
-        .take(3)
-        .collect()
+            (line.len() <= 300 && seen.insert(path)).then_some((kind, path, line))
+        });
+    // Keep the two newest receipts and never displace a write. Only borrow the third
+    // slot when no recent receipt covers an explicitly requested file.
+    let mut shown: Vec<_> = receipts.by_ref().take(3).collect();
+    if !targets.is_empty()
+        && shown.iter().all(|(_, path, _)| !targets.contains(path))
+        && let Some(slot) = shown.get_mut(2)
+        && slot.0 == "read"
+        && let Some(hit) = receipts.find(|(_, path, _)| targets.contains(path))
+    {
+        *slot = hit;
+    }
+    shown.into_iter().map(|(_, _, line)| line).collect()
 }
 
 /// Carry observations, not freshness claims. No check reruns or workspace reads here.
 fn recent_check_evidence(messages: &[Value]) -> String {
-    let mut out = String::new();
+    let mut gaps = Vec::new();
+    let mut passes = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for row in messages
         .iter()
@@ -952,41 +1079,162 @@ fn recent_check_evidence(messages: &[Value]) -> String {
                 .rev()
         })
     {
-        let (Some(command), Some(status), Some(revision), Some(reference)) = (
-            row["command"].as_str(),
-            row["status"].as_str(),
-            row["revision"]
-                .as_array()
-                .filter(|parts| parts.len() == 3 && parts.iter().all(Value::is_u64)),
-            row["evidence_ref"].as_str(),
-        ) else {
+        let Some(command) = row["command"].as_str() else {
             continue;
         };
-        if command.len() > 72
-            || !matches!(status, "passed" | "code_failed")
-            || !artifact_reference(reference)
-        {
+        // Deduplicate before validating the receipt: an incomplete newer result must
+        // never resurrect an older pass. Unrelated passes must not crowd out gaps.
+        if command.is_empty() || command.len() > 72 || !seen.insert(command) {
             continue;
         }
-        let line = format!(
-            "- {}: {status} at revision {}.{}.{}; {reference}\n",
-            Value::String(command.into()),
-            revision[0],
-            revision[1],
-            revision[2]
-        );
-        if line.len() > 200 || !seen.insert(command) {
+        let status = match row["status"].as_str() {
+            Some(status @ ("passed" | "code_failed" | "failed_unknown_cause")) => status,
+            Some(
+                "environment_unavailable"
+                | "permission_denied"
+                | "cancelled"
+                | "timed_out"
+                | "unverified",
+            ) => "unverified",
+            _ => continue,
+        };
+        let command = Value::String(command.into());
+        let revision = row["revision"]
+            .as_array()
+            .filter(|parts| parts.len() == 3 && parts.iter().all(Value::is_u64));
+        let reference = row["evidence_ref"]
+            .as_str()
+            .filter(|r| artifact_reference(r));
+        let (line, passed) = match (revision, reference) {
+            (Some(revision), Some(reference)) => (
+                format!(
+                    "- {command}: {status} at revision {}.{}.{}; {reference}\n",
+                    revision[0], revision[1], revision[2]
+                ),
+                status == "passed",
+            ),
+            _ => (
+                format!("- {command}: unverified (incomplete receipt)\n"),
+                false,
+            ),
+        };
+        if line.len() > 200 {
             continue;
         }
+        if passed {
+            if passes.len() < 2 {
+                passes.push(line);
+            }
+        } else {
+            gaps.push(line);
+            if gaps.len() == 2 {
+                break;
+            }
+        }
+    }
+    let mut out = String::new();
+    for line in gaps.into_iter().chain(passes).take(2) {
         if out.is_empty() {
             out.push_str("Historical checks (freshness not asserted):\n");
         }
         out.push_str(&line);
-        if seen.len() == 2 {
-            break;
-        }
     }
     out
+}
+
+/// Qualitative health of the active conversation context, independent of raw token percentage alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextHealthStatus {
+    Healthy,
+    Noisy,
+    Pressured,
+    Critical,
+}
+
+/// Deterministic context-health assessment separating token utilization from redundant tool noise
+/// and unresolved verification failures.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ContextHealth {
+    pub utilization_pct: u8,
+    pub tool_messages: usize,
+    pub duplicate_reads: usize,
+    pub failed_checks: usize,
+    pub status: ContextHealthStatus,
+}
+
+/// Assess active context health from visible history and the effective token window.
+#[must_use]
+pub fn assess_context_health(
+    messages: &[Value],
+    used_tokens: u64,
+    window_tokens: u64,
+) -> ContextHealth {
+    let utilization_pct = used_tokens
+        .saturating_mul(100)
+        .checked_div(window_tokens)
+        .unwrap_or(0)
+        .min(100) as u8;
+    let mut tool_messages = 0_usize;
+    let mut seen_reads = std::collections::HashSet::new();
+    let mut duplicate_reads = 0_usize;
+    let mut latest_checks: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+
+    for message in messages {
+        if message["role"] == "tool" {
+            tool_messages += 1;
+        }
+        if let Some(path) = message["dial_evidence"]["source"]["path"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            && !seen_reads.insert(path)
+        {
+            duplicate_reads += 1;
+        }
+        if let Some(results) = message["dial_verify"]["results"].as_array() {
+            for row in results {
+                if let (Some(command), Some(status)) =
+                    (row["command"].as_str(), row["status"].as_str())
+                {
+                    latest_checks.insert(command, status == "passed");
+                }
+            }
+        }
+    }
+
+    let failed_checks = latest_checks.values().filter(|&&passed| !passed).count();
+    let noisy =
+        duplicate_reads >= 3 || (tool_messages >= 12 && tool_messages * 2 >= messages.len().max(1));
+    let status = if utilization_pct >= 90 {
+        ContextHealthStatus::Critical
+    } else if utilization_pct >= 75 {
+        ContextHealthStatus::Pressured
+    } else if noisy {
+        ContextHealthStatus::Noisy
+    } else {
+        ContextHealthStatus::Healthy
+    };
+
+    ContextHealth {
+        utilization_pct,
+        tool_messages,
+        duplicate_reads,
+        failed_checks,
+        status,
+    }
+}
+
+impl Agent<'_> {
+    /// Assess the qualitative health of the session's current visible history against the active window.
+    #[must_use]
+    pub fn context_health(&self) -> ContextHealth {
+        let history = self.session.model_history();
+        let used = history
+            .iter()
+            .map(crate::llm::wire::estimate)
+            .fold(0_u64, u64::saturating_add);
+        assess_context_health(&history, used, u64::from(self.context_window()))
+    }
 }
 
 #[cfg(test)]

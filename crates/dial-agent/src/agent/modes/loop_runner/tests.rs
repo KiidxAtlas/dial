@@ -63,7 +63,7 @@ fn grammar_rejects_malformed_limits_and_flags() {
 }
 
 #[test]
-fn enable_message_matches_omp_wording() {
+fn enable_message_reports_remaining_iterations_and_controls() {
     let mut mode = LoopMode::default();
     let message = mode.enable(&parsed("2 fix"), Instant::now());
     assert_eq!(

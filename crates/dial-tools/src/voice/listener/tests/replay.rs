@@ -412,7 +412,7 @@ fn local_turn_streams_mlx_before_capture_finishes() {
     .unwrap();
     let expected = "Please open the window.";
     let recv = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    let ListenEvent::Preview { id: 1, text } = recv() else {
+    let ListenEvent::Preview { id: 1, text, .. } = recv() else {
         panic!("expected a draft before the last word");
     };
     let first_draft = started.elapsed();

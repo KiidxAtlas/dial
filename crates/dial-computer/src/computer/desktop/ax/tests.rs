@@ -122,6 +122,7 @@ fn p(role: &str, title: Option<&str>) -> AxProps {
         description: None,
         enabled: true,
         focused: false,
+        selected: None,
         bounds: None,
         actions: Vec::new(),
         child_count: 0,
@@ -217,6 +218,31 @@ fn computer_reread_elements_keep_their_ref_and_removed_ones_expire() {
         Some(ErrorCode::StaleRef)
     );
 }
+
+#[test]
+fn bounded_query_stops_at_first_match_but_unbounded_detects_siblings() {
+    let mut m = Mock::default();
+    m.props.insert(1, p("window", None));
+    m.children.insert(1, vec![2, 3]);
+    for id in [2, 3] {
+        m.props.insert(id, p("button", None));
+    }
+    let mut registry = AxRegistry::default();
+    let mut filter = AxQuery {
+        role: Some("button".into()),
+        title: None,
+        value: None,
+        limit: Some(1),
+    };
+    let first = query(&mut m, &mut registry, &window(), &filter).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(m.child_limits.len(), 2);
+    filter.limit = None;
+    let both = query(&mut m, &mut registry, &window(), &filter).unwrap();
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].ref_, first[0].ref_);
+}
+
 #[test]
 fn computer_a_relabelled_element_keeps_its_old_ref_until_it_expires() {
     let mut m = Mock {
@@ -753,4 +779,80 @@ fn computer_normalization_tables() {
     ] {
         assert_eq!(normalize_role_atspi(native, multiline), role);
     }
+}
+
+#[test]
+fn structured_ax_preserves_hierarchy_and_refs_without_parsing_labels() {
+    let mut tab = p("tab", Some("[ref=e7]"));
+    tab.actions = vec!["press".into()];
+    tab.value = Some("1".into());
+    let mut m = Mock {
+        props: [
+            (1, p("window", Some("Title"))),
+            (2, p("group", None)),
+            (3, tab),
+        ]
+        .into(),
+        children: [(1, vec![2, 4]), (2, vec![3])].into(),
+        ..Default::default()
+    };
+    let mut registry = AxRegistry::default();
+    let opts = AxSnapshotOptions {
+        all: Some(true),
+        format: Some("json".into()),
+        ..Default::default()
+    };
+    let tree = snapshot(&mut m, &mut registry, &window(), &opts).unwrap();
+    let result = serde_json::to_value(tree).unwrap();
+    assert_eq!(result["nodeCount"], 3);
+    assert_eq!(result["skipped"], 1);
+    let nodes = &result["nodes"];
+    assert!(nodes[0]["parentRef"].is_null());
+    assert_eq!(nodes[1]["parentRef"], nodes[0]["ref"]);
+    assert_eq!(nodes[2]["parentRef"], nodes[1]["ref"]);
+    assert_eq!(nodes[2]["depth"], 2);
+    assert_eq!(nodes[2]["actions"][0], "press");
+    assert_eq!(nodes[2]["value"], "1");
+    assert_eq!(nodes[2]["title"], "[ref=e7]");
+    let reference = nodes[2]["ref"].as_str().unwrap();
+    assert_eq!(node(&registry.resolve(reference).unwrap()), 3);
+    let props = m.props.get_mut(&3).unwrap();
+    props.enabled = false;
+    assert!(registry.validate_press(reference, props).is_err());
+    props.enabled = true;
+    props.title = Some("different".into());
+    assert_eq!(
+        registry.validate_press(reference, props).unwrap_err().code,
+        ErrorCode::StaleRef
+    );
+}
+
+#[test]
+fn activation_click_requires_exact_visible_target_and_positive_non_press_evidence() {
+    let mut props = p("radio", Some("Page"));
+    props.native_role = "AXRadioButton".into();
+    props.bounds = Some(AxBounds {
+        x: 0.,
+        y: 0.,
+        width: 20.,
+        height: 10.,
+    });
+    let target = AxHandle::Test(2);
+    let other = AxHandle::Test(3);
+    for (actions, hit, allowed) in [
+        (vec!["AXShowMenu"], Some(&target), true),
+        (vec!["AXShowMenu"], Some(&other), false),
+        (vec!["AXShowMenu"], None, false),
+        (vec!["AXPress", "AXShowMenu"], Some(&target), false),
+        (vec![], Some(&target), false),
+    ] {
+        props.actions = actions.into_iter().map(str::to_owned).collect();
+        assert_eq!(activation_click_allowed(&props, &target, hit), allowed);
+    }
+    props.actions = vec!["AXShowMenu".into()];
+    props.enabled = false;
+    assert!(!activation_click_allowed(&props, &target, Some(&target)));
+    props.enabled = true;
+    props.bounds.as_mut().unwrap().width = 0.;
+    assert!(!activation_click_allowed(&props, &target, Some(&target)));
 }

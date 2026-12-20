@@ -73,6 +73,22 @@ fn embedded_contrast_requires_rejection_of_a_distinct_near_miss() {
 }
 
 #[test]
+fn embedded_cases_reuse_examples_after_a_failed_check() {
+    let frames = drive(&[
+        json!({"id":0,"code":include_str!("../portable.js")}),
+        json!({"id":1,"code":"var yes = ['ab'], no = ['abc']; await dial.cases('prefix', s => /^ab/.test(s), yes, no)"}),
+        json!({"callback_id":1,"operation_id":1,"result":{"is_error":true,"text":"check failed"}}),
+        json!({"id":2,"code":"await dial.cases('exact', s => /^ab$/.test(s), yes, no)"}),
+        json!({"callback_id":2,"operation_id":2,"result":{"is_error":false,"data":null}}),
+    ]);
+    let checks: Vec<_> = frames.iter().filter(|f| f["callback"] == "check").collect();
+    assert_eq!(checks.len(), 2, "{frames:?}");
+    assert_eq!(checks[0]["passed"], false);
+    assert_eq!(checks[1]["passed"], true);
+    assert_eq!(frames.last().unwrap()["result"]["value"], "2");
+}
+
+#[test]
 fn embedded_binary_helpers_preserve_endian_and_full_width_integers() {
     let source = format!(
         "{}\n{}\ndial.unpack('>Qh', dial.pack('>Qh', [18446744073709551615n, -2])).map(String).join(',')",

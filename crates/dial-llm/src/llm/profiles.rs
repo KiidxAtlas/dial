@@ -148,6 +148,102 @@ pub enum StructuredOutput {
     /// Ollama native `format` field carrying a JSON schema.
     OllamaFormat,
 }
+
+/// How a Chat Completions host switches thinking on and off and carries the effort. A provider
+/// property recorded in `policy.json` (never inferred from a model name); unrecorded providers use
+/// OpenAI's `reasoning_effort`. Field shapes follow each host's documented request extension.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThinkingFormat {
+    /// `reasoning_effort: <effort>`; off is `reasoning_effort: "none"`.
+    #[default]
+    Openai,
+    /// OpenRouter's unified `reasoning: {effort}`; off is `reasoning: {enabled: false}`.
+    Openrouter,
+    /// Z.AI / Zhipu / Xiaomi `thinking: {type: "enabled" | "disabled"}`; the effort is not sent.
+    Zai,
+    /// Moonshot Kimi: `thinking: {type: "enabled"}` plus `reasoning_effort`; off is
+    /// `thinking: {type: "disabled"}`.
+    ZaiEffort,
+    /// Alibaba DashScope top-level `enable_thinking: true | false`; the effort is not sent.
+    Qwen,
+    /// `enable_thinking: true` plus `reasoning_effort`; off is `enable_thinking: false`.
+    QwenEffort,
+    /// `chat_template_kwargs: {enable_thinking}` (NVIDIA NIM Qwen, vLLM templates).
+    QwenChatTemplate,
+    /// `reasoning_effort`; off is `venice_parameters: {disable_thinking: true}`.
+    Venice,
+    /// `reasoning_effort`; off is `reasoning: {enabled: false}` (Cline).
+    Cline,
+}
+
+impl ThinkingFormat {
+    /// Whether the host has a documented off switch other than a `none` effort value.
+    pub fn disables_natively(self) -> bool {
+        !matches!(self, Self::Openai)
+    }
+
+    /// Write the thinking controls for one request. `effort` is the Dial effort (`None` means
+    /// off) and `wire` its provider spelling.
+    fn encode(
+        self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        effort: ReasoningEffort,
+        wire: &str,
+    ) {
+        use serde_json::{Map, Value, json};
+        // Merge one field into a nested extension object, keeping its other fields.
+        fn merge(object: &mut Map<String, Value>, key: &str, field: &str, value: Value) {
+            let entry = object.entry(key).or_insert_with(|| json!({}));
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            if let Some(fields) = entry.as_object_mut() {
+                fields.insert(field.into(), value);
+            }
+        }
+        let off = effort == ReasoningEffort::None;
+        match self {
+            Self::Openai => {
+                object.insert("reasoning_effort".into(), json!(wire));
+            }
+            Self::Openrouter | Self::Cline if off => {
+                object.insert("reasoning".into(), json!({ "enabled": false }));
+            }
+            Self::Openrouter => {
+                object.insert("reasoning".into(), json!({ "effort": wire }));
+            }
+            Self::Zai | Self::ZaiEffort => {
+                let state = if off { "disabled" } else { "enabled" };
+                object.insert("thinking".into(), json!({ "type": state }));
+                if self == Self::ZaiEffort && !off {
+                    object.insert("reasoning_effort".into(), json!(wire));
+                }
+            }
+            Self::Qwen | Self::QwenEffort => {
+                object.insert("enable_thinking".into(), json!(!off));
+                if self == Self::QwenEffort && !off {
+                    object.insert("reasoning_effort".into(), json!(wire));
+                }
+            }
+            Self::QwenChatTemplate => {
+                merge(
+                    object,
+                    "chat_template_kwargs",
+                    "enable_thinking",
+                    json!(!off),
+                );
+            }
+            Self::Venice if off => {
+                merge(object, "venice_parameters", "disable_thinking", json!(true));
+            }
+            Self::Venice | Self::Cline => {
+                object.insert("reasoning_effort".into(), json!(wire));
+            }
+        }
+    }
+}
+
 /// Anthropic cache lifetime. Auto uses 1h for official subscription OAuth and 5m otherwise.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -571,16 +667,10 @@ impl ModelProfile {
                     "Gemini thinking level must be none, minimal, low, medium or high"
                 );
             } else if self.capabilities.reasoning == ReasoningApi::OllamaThink {
+                // Minimal and xhigh fold to Ollama's low and high levels on the wire.
                 ensure!(
-                    matches!(
-                        effort,
-                        ReasoningEffort::None
-                            | ReasoningEffort::Low
-                            | ReasoningEffort::Medium
-                            | ReasoningEffort::High
-                            | ReasoningEffort::Max
-                    ),
-                    "Ollama think level must be none, low, medium, high or max"
+                    !matches!(effort, ReasoningEffort::Ultra),
+                    "Ollama think level must be none, minimal, low, medium, high, xhigh or max"
                 );
             }
         }
@@ -595,10 +685,15 @@ impl ModelProfile {
                     "OpenAI effort does not accept a thinking budget"
                 );
                 if self.thinking == Some(false) {
+                    // A host with its own off switch does not need a `none` effort value.
+                    let off_switch = super::policy::thinking_format(&self.provider, &self.model)
+                        .disables_natively();
                     ensure!(
-                        self.capabilities
-                            .reasoning_efforts
-                            .contains(&ReasoningEffort::None)
+                        (off_switch
+                            || self
+                                .capabilities
+                                .reasoning_efforts
+                                .contains(&ReasoningEffort::None))
                             && self
                                 .reasoning_effort
                                 .is_none_or(|e| e == ReasoningEffort::None),
@@ -818,7 +913,7 @@ impl ModelProfile {
             .or_else(|| (self.thinking == Some(false)).then_some(ReasoningEffort::None))
         {
             let wire = self.reasoning_effort_wire(e);
-            object.insert("reasoning_effort".into(), json!(wire));
+            super::policy::thinking_format(&self.provider, &self.model).encode(object, e, wire);
         }
         if let Some(tier) = self.request_tiers.service_tier_for(&self.provider) {
             object.insert("service_tier".into(), json!(tier));

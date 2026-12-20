@@ -8,6 +8,11 @@ fn start_task(agent: &mut Agent<'_>) {
     set_instruction(agent, TASK);
 }
 
+/// Peer wake-ups are opt-in; these tests exercise them, so they turn them on.
+fn waking(overlay: &str, f: impl FnOnce(&mut Agent<'_>)) {
+    with_agent(&format!("[coordination]\nauto_wake=true\n{overlay}"), f);
+}
+
 // Match the user-turn journal/control-state boundary without spending a provider request.
 fn set_instruction(agent: &mut Agent<'_>, text: &str) {
     let entry = agent
@@ -64,7 +69,7 @@ fn fake_backend(agent: &mut Agent<'_>, url: &str) {
 
 #[test]
 fn fresh_and_settled_sessions_wake_for_mail_whatever_their_last_outcome() {
-    with_agent("", |agent| {
+    waking("", |agent| {
         assert!(agent.peer_wakeup_interval().is_some());
         let now = Instant::now();
         assert!(!agent.peer_wake_pending_at(now).unwrap());
@@ -81,7 +86,8 @@ fn fresh_and_settled_sessions_wake_for_mail_whatever_their_last_outcome() {
 #[test]
 fn disabled_opt_out_hermetic_and_interrupt_refuse_wakes() {
     for overlay in [
-        "[coordination]\nenabled=false",
+        "",
+        "[coordination]\nauto_wake=true\nenabled=false",
         "[coordination]\nauto_wake=false",
     ] {
         with_agent(overlay, |agent| {
@@ -91,7 +97,7 @@ fn disabled_opt_out_hermetic_and_interrupt_refuse_wakes() {
             assert!(agent.resume_from_peer(&mut NullUi).is_err());
         });
     }
-    with_agent("", |agent| {
+    waking("", |agent| {
         start_task(agent);
         let peer = send(agent, "finding");
         agent.hermetic = true;
@@ -107,7 +113,7 @@ fn disabled_opt_out_hermetic_and_interrupt_refuse_wakes() {
 
 #[test]
 fn budget_and_cooldown_bound_model_ping_pong_until_the_user_returns() {
-    with_agent("", |agent| {
+    waking("", |agent| {
         start_task(agent);
         let peer = join(agent);
         let id = own_id(agent);
@@ -140,7 +146,7 @@ fn budget_and_cooldown_bound_model_ping_pong_until_the_user_returns() {
 
 #[test]
 fn a_letter_the_human_typed_refills_the_budget_and_skips_the_cooldown() {
-    with_agent("", |agent| {
+    waking("", |agent| {
         let peer = join(agent);
         let id = own_id(agent);
         let now = Instant::now();
@@ -164,7 +170,7 @@ fn a_letter_the_human_typed_refills_the_budget_and_skips_the_cooldown() {
 
 #[test]
 fn reserved_letters_deliver_once_without_changing_instruction_and_duplicates_do_not_wake() {
-    with_agent("", |agent| {
+    waking("", |agent| {
         start_task(agent);
         let peer = send(agent, "one unique finding");
         let now = Instant::now();
@@ -196,7 +202,7 @@ fn reserved_letters_deliver_once_without_changing_instruction_and_duplicates_do_
 
 #[test]
 fn standing_down_keeps_reserved_mail_and_fresh_mail_wakes_again() {
-    with_agent("", |agent| {
+    waking("", |agent| {
         start_task(agent);
         let peer = send(agent, "reserved finding survives cancellation");
         let now = Instant::now();
@@ -222,7 +228,7 @@ fn peer_resume_calls_provider_without_drafting_expanding_files_or_replacing_user
     let server = llm::fake::serve(vec![llm::fake::Script::Sse(format!(
         "data: {event}\n\ndata: [DONE]\n\n"
     ))]);
-    with_agent("[experimental]\nturn_optimizer=true", |agent| {
+    waking("[experimental]\nturn_optimizer=true", |agent| {
         start_task(agent);
         agent.modes.skillful = Some(false);
         std::fs::write(
@@ -278,7 +284,7 @@ fn a_session_without_a_task_starts_a_reply_turn_without_recording_a_user_instruc
     let server = llm::fake::serve(vec![llm::fake::Script::Sse(format!(
         "data: {event}\n\ndata: [DONE]\n\n"
     ))]);
-    with_agent("", |agent| {
+    waking("", |agent| {
         agent.modes.skillful = Some(false);
         let peer = send(agent, "can you confirm the API shape?");
         assert!(agent.peer_wake_pending().unwrap());

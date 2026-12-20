@@ -96,7 +96,71 @@ fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<St
     before.next().is_none().then_some(output)
 }
 
-pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, enabled: bool) {
+// Different commands can fail with different diagnostics but identical generic coaching.
+// Shorten only that fixed suffix on newly appended results, never the execution evidence.
+fn project_advice(messages: &mut [Value], memo: &mut Supersession, enabled: bool) {
+    use crate::agent::{prompts::recovery::TOOL_FAILURE, run::engine::RETRY_BARRIER_NOTICE};
+
+    let mut seen = false;
+    for message in messages {
+        if message["role"] == "user" {
+            seen = false;
+        }
+        if message["role"] != "tool"
+            || message["dial_evidence"]["error_class"] != "nonzero_exit"
+            || message["dial_evidence"]["is_error"] != true
+            || message["dial_recovery"]["retry"] != "after_correction"
+            || message["dial_recovery"]["status"] != "error"
+            || message["dial_recovery"]["committed_paths"] != 0
+            || message["dial_effects"] != "known"
+            || message["dial_execution"]["effects"] != "known"
+            || message["dial_recovery"]["effects"] != "known"
+            || !message["dial_result_origin"].is_null()
+        {
+            continue;
+        }
+        let Some(id) = message["tool_call_id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(text) = message["content"].as_str() else {
+            continue;
+        };
+        let Some(before) = text
+            .strip_suffix(RETRY_BARRIER_NOTICE)
+            .and_then(|s| s.strip_suffix("</dial-notice>"))
+            .and_then(|s| s.strip_suffix(TOOL_FAILURE))
+        else {
+            continue;
+        };
+        if !before.lines().next_back().is_some_and(|line| {
+            line.starts_with("<dial-notice kind=\"tool_failure\">")
+                && !line.contains("</dial-notice>")
+        }) {
+            continue;
+        }
+        let fresh = enabled && seen && !memo.seen_results.contains(id);
+        if !fresh && !memo.short_advice.contains_key(id) {
+            seen = true;
+            continue;
+        }
+        let fingerprint = dial_core::sha256_hex(text.as_bytes());
+        if fresh {
+            memo.short_advice.insert(id.to_owned(), fingerprint.clone());
+        }
+        if memo.short_advice.get(id) == Some(&fingerprint) {
+            message["content"] = json!(format!(
+                "{before}Exact retry withheld until arguments or inputs change.</dial-notice>"
+            ));
+        } else {
+            seen = true;
+        }
+    }
+}
+
+pub(super) fn project_duplicates(messages: &mut [Value], memo: &mut Supersession, enabled: bool) {
+    if enabled || !memo.short_advice.is_empty() {
+        project_advice(messages, memo, enabled);
+    }
     if !enabled && memo.duplicates.is_empty() {
         memo.seen_results.extend(
             messages
@@ -105,10 +169,16 @@ pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, en
         );
         return;
     }
-    let mut calls = observation_calls(messages);
+    let mut recoveries = HashMap::new();
+    let mut calls = observation_calls_with_recovery(messages, |id, uri| {
+        recoveries
+            .entry(id)
+            .or_insert_with(Vec::new)
+            .push(uri.to_owned());
+    });
     let mut ids = HashSet::new();
     let mut results = HashMap::new();
-    for message in messages {
+    for message in messages.iter() {
         for call in message["tool_calls"].as_array().into_iter().flatten() {
             if let Some(id) = call["id"].as_str()
                 && (!ids.insert(id)
@@ -125,9 +195,17 @@ pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, en
         }
     }
     let mut retained: HashMap<&Value, (&str, &Value)> = HashMap::new();
-    for message in messages {
+    // A model that fetched a hidden result needed it. Do not make it repay that
+    // retrieval cost for the same artifact in this turn. Never thaw a sent pointer.
+    let mut recovered = HashSet::new();
+    for message in messages.iter() {
         if message["role"] == "user" {
             retained.clear();
+            recovered.clear();
+        } else if let Some(id) = message["tool_call_id"].as_str()
+            && let Some(uris) = recoveries.remove(id)
+        {
+            recovered.extend(uris);
         }
         let Some(id) = message["tool_call_id"].as_str().filter(|id| !id.is_empty()) else {
             continue;
@@ -182,10 +260,13 @@ pub(super) fn project_duplicates(messages: &[Value], memo: &mut Supersession, en
         }
         let old = prior["content"].as_str().unwrap();
         let artifact = message["dial_evidence"]["artifact"].as_str().unwrap();
+        if recovered.contains(artifact) {
+            continue;
+        }
         let exact = old == text;
         let replacement = if exact {
             format!(
-                "[Exact repeat of successful observation {first}: identical arguments and output. Full result: {artifact}; retrieve with read. Not a new verification claim.]"
+                "[Exact repeat of {first} (same arguments and output; not verification). Read {artifact} for full result.]"
             )
         } else if call[0] == "grep"
             && old.len().min(text.len()) >= MIN_DELTA_BYTES

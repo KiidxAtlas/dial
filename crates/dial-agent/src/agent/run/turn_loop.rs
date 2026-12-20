@@ -330,34 +330,50 @@ impl<'a> Agent<'a> {
             })
             .unwrap_or_default();
         let after_files = file_changes::Snapshot::capture(&self.workspace, Some(&before_files));
-        let file_changes =
-            before_files.changes(&after_files, self.workspace.root(), &changed_files);
-        drop(before_files);
-        self.file_snapshot = Some(after_files);
         if let (Some(cp), Some(turn)) = (&self.checkpoints, self.step_checks.turn)
             && let Err(error) = cp.seal_review(turn)
         {
             observed.diagnostic(&format!("Checkpoint review not sealed: {error:#}"));
         }
-        if let (Some(history), Some(checkpoints), Some(turn)) =
-            (&self.history, &self.checkpoints, self.step_checks.turn)
+        let mut versions = Vec::new();
+        if let (Some(checkpoints), Some(turn)) = (&self.checkpoints, self.step_checks.turn)
             && !changed_files.is_empty()
         {
-            let recorded = checkpoints.turn_versions(turn).and_then(|versions| {
-                let branch =
-                    crate::tools::knowledge::history::current_branch(self.workspace.root());
-                history.record(
-                    self.session.id(),
-                    turn,
-                    &history_label(origin, user_text, 200),
-                    branch.as_deref(),
-                    &versions,
-                )
-            });
-            if let Err(error) = recorded {
-                observed.diagnostic(&format!("Code history not recorded: {error:#}"));
+            if let Some(history) = &self.history {
+                let recorded = checkpoints.turn_versions(turn).and_then(|saved| {
+                    versions = saved;
+                    let branch =
+                        crate::tools::knowledge::history::current_branch(self.workspace.root());
+                    history.record(
+                        self.session.id(),
+                        turn,
+                        &history_label(origin, user_text, 200),
+                        branch.as_deref(),
+                        &versions,
+                    )
+                });
+                if let Err(error) = recorded {
+                    observed.diagnostic(&format!("Code history not recorded: {error:#}"));
+                }
+            } else {
+                versions = checkpoints
+                    .turn_versions_bounded(
+                        turn,
+                        file_changes::MAX_REPORTED_PATHS,
+                        file_changes::CACHE_BYTES,
+                    )
+                    .unwrap_or_default();
             }
         }
+        let file_changes = before_files.changes(
+            &after_files,
+            self.workspace.root(),
+            &changed_files,
+            &versions,
+        );
+        drop(versions);
+        drop(before_files);
+        self.file_snapshot = Some(after_files);
         observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
         let result = match (result, self.session.flush_runtime()) {
             (Err(error), Err(journal)) => {

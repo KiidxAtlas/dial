@@ -324,12 +324,41 @@ impl<R: Read> BufRead for IndexReader<R> {
 
 // ---------------------------------------------------------------- session_search tool
 
+#[derive(Default)]
+pub(super) struct Filters<'a> {
+    pub session: Option<&'a str>,
+    pub exclude: Option<&'a str>,
+    pub roles: Option<Vec<&'a str>>,
+    pub group: bool,
+    pub context: usize,
+}
+
+pub(super) struct Match {
+    pub hit: SearchHit,
+    pub count: i64,
+    pub nearby: Vec<(bool, String, String)>,
+}
+
 impl Session {
     /// Full-text search over every session of the project, best match first.
     ///
     /// `limit` is clamped to `1..=1001`; callers can request one lookahead hit beyond a
     /// 1000-hit display window without an unbounded query or allocation.
     pub fn search(layout: &Layout, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        Ok(
+            Self::search_filtered(layout, query, limit, &search::Filters::default())?
+                .into_iter()
+                .map(|found| found.hit)
+                .collect(),
+        )
+    }
+
+    pub(super) fn search_filtered(
+        layout: &Layout,
+        query: &str,
+        limit: usize,
+        filters: &Filters<'_>,
+    ) -> Result<Vec<Match>> {
         let dir = layout.sessions_dir();
         let terms = query_terms(query);
         if terms.is_empty() || !dir.is_dir() {
@@ -338,6 +367,27 @@ impl Session {
         let limit = limit.clamp(1, MAX_SEARCH_HITS);
         let mut conn = open_index(layout)?;
         sync_index(&mut conn, &dir)?;
+        // Keep neighboring rows and matches in one snapshot even if another process reindexes.
+        let tx = conn.transaction()?;
+        let roles = filters
+            .roles
+            .as_deref()
+            .unwrap_or(&["user", "assistant", "tool"]);
+        let predicate = "msgs MATCH ?1 AND role IN (?2,?3,?4)
+            AND (?5 IS NULL OR session_id = ?5) AND (?6 IS NULL OR session_id != ?6)";
+        let columns =
+            "msgs.rowid, session_id, role, snippet(msgs, 0, '', '', '…', 24), ts, entry_id, text";
+        // Only rank row IDs in the window. FTS5 snippet() needs the live MATCH cursor.
+        let sql = if filters.group {
+            format!("WITH ranked AS (
+                SELECT rowid AS rid, row_number() OVER (PARTITION BY session_id ORDER BY rank, rowid) AS pos,
+                       count(*) OVER (PARTITION BY session_id) AS total FROM msgs WHERE {predicate})
+                SELECT {columns}, total FROM msgs JOIN ranked ON msgs.rowid = ranked.rid
+                WHERE msgs MATCH ?1 AND pos = 1 ORDER BY rank, msgs.rowid LIMIT ?7")
+        } else {
+            format!("SELECT {columns}, 1 FROM msgs WHERE {predicate} ORDER BY rank LIMIT ?7")
+        };
+        let mut stmt = tx.prepare(&sql)?;
         // Every term is a quoted FTS string, so no query syntax from the caller reaches the parser.
         // Prefer sessions containing all terms; fall back to any term.
         for joiner in [" ", " OR "] {
@@ -346,21 +396,55 @@ impl Session {
                 .map(|t| format!("\"{t}\""))
                 .collect::<Vec<_>>()
                 .join(joiner);
-            let mut stmt = conn.prepare(
-                "SELECT session_id, role, snippet(msgs, 0, '', '', '…', 24), ts, entry_id, text FROM msgs WHERE msgs MATCH ?1 ORDER BY rank LIMIT ?2",
-            )?;
-            let hits = stmt
-                .query_map(params![q, limit as i64], |r| {
-                    Ok(SearchHit {
-                        session_id: r.get(0)?,
-                        role: r.get(1)?,
-                        snippet: r.get(2)?,
-                        when: r.get(3)?,
-                        entry_id: r.get(4)?,
-                        preview: r.get(5)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut hits = Vec::new();
+            let mut rows = stmt.query(params![
+                q,
+                roles.first(),
+                roles.get(1),
+                roles.get(2),
+                filters.session,
+                filters.exclude,
+                limit as i64
+            ])?;
+            while let Some(row) = rows.next()? {
+                let hit = SearchHit {
+                    session_id: row.get(1)?,
+                    role: row.get(2)?,
+                    snippet: row.get(3)?,
+                    when: row.get(4)?,
+                    entry_id: row.get(5)?,
+                    preview: row.get(6)?,
+                };
+                let mut nearby = Vec::new();
+                if filters.context > 0 {
+                    // Append order within one indexed journal, not branch ancestry or raw messages.
+                    let id: i64 = row.get(0)?;
+                    for (before, cmp, order) in [(true, "<", "DESC"), (false, ">", "ASC")] {
+                        let mut neighbors = tx.prepare_cached(&format!(
+                            "SELECT role, substr(text,1,320) FROM msgs WHERE session_id = ?1
+                             AND role IN (?2,?3,?4) AND rowid {cmp} ?5 ORDER BY rowid {order} LIMIT ?6"))?;
+                        let mut context = neighbors.query(params![
+                            hit.session_id,
+                            roles.first(),
+                            roles.get(1),
+                            roles.get(2),
+                            id,
+                            filters.context as i64
+                        ])?;
+                        while let Some(other) = context.next()? {
+                            nearby.push((before, other.get(0)?, other.get(1)?));
+                        }
+                        if before {
+                            nearby.reverse();
+                        }
+                    }
+                }
+                hits.push(Match {
+                    hit,
+                    count: row.get(7)?,
+                    nearby,
+                });
+            }
             if !hits.is_empty() || terms.len() == 1 {
                 return Ok(hits);
             }

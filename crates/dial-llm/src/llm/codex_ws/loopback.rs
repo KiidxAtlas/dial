@@ -82,7 +82,13 @@ fn cached_socket_broken_pipe_replays_on_a_fresh_socket_without_pinning_sse() {
         model: "gpt-test",
         headers: &[],
     };
-    let socket = connect(endpoint, &key, 5, &Arc::new(AtomicBool::new(false))).unwrap();
+    let socket = connect(
+        endpoint,
+        &identity(endpoint, &key, None),
+        5,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
     let MaybeTlsStream::Plain(tcp) = socket.get_ref() else {
         panic!("loopback connection should not use TLS");
     };
@@ -114,14 +120,123 @@ fn idle_cached_socket_is_replaced_before_sending() {
         model: "gpt-test",
         headers: &[],
     };
-    let mut idle =
-        Session::new(connect(endpoint, &key, 5, &Arc::new(AtomicBool::new(false))).unwrap());
+    let mut idle = Session::new(
+        connect(
+            endpoint,
+            &identity(endpoint, &key, None),
+            5,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap(),
+    );
     idle.idle_since = Instant::now() - MAX_IDLE_REUSE - Duration::from_secs(1);
     SESSIONS.lock().insert(socket_key.clone(), idle);
     assert_eq!(run_exchange(endpoint, &key).unwrap().text, "ok");
     assert!(server.join().unwrap()["previous_response_id"].is_null());
     assert!(!SSE_ONLY.lock().contains(&socket_key));
     assert!(SESSIONS.lock().remove(&socket_key).is_some());
+}
+
+/// Handshake callback that keeps the request headers. A named `Callback` rather than a closure,
+/// because the trait fixes the large `ErrorResponse` error type.
+struct HeaderRecorder {
+    headers: Arc<std::sync::Mutex<Option<tungstenite::http::HeaderMap>>>,
+}
+impl tungstenite::handshake::server::Callback for HeaderRecorder {
+    fn on_request(
+        self,
+        request: &tungstenite::handshake::server::Request,
+        response: tungstenite::handshake::server::Response,
+    ) -> std::result::Result<
+        tungstenite::handshake::server::Response,
+        tungstenite::handshake::server::ErrorResponse,
+    > {
+        *self.headers.lock().unwrap() = Some(request.headers().clone());
+        Ok(response)
+    }
+}
+
+#[test]
+fn websocket_handshake_carries_codex_identity_and_echoes_turn_state_within_a_turn() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/codex/responses");
+    let key = format!("loopback-turn-state-{addr}");
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let handshake = Arc::new(std::sync::Mutex::new(None));
+        let mut socket = tungstenite::accept_hdr(
+            stream,
+            HeaderRecorder {
+                headers: handshake.clone(),
+            },
+        )
+        .unwrap();
+        let mut requests = Vec::new();
+        for id in ["r1", "r2", "r3"] {
+            requests.push(text(&mut socket));
+            if id == "r1" {
+                send(
+                    &mut socket,
+                    json!({"type":"response.metadata","headers":{"x-codex-turn-state":"ws-turn"}}),
+                );
+            }
+            send(&mut socket, completed(id, "ok"));
+        }
+        let headers = handshake.lock().unwrap().take().unwrap();
+        (headers, requests)
+    });
+    let endpoint = super::super::responses::Endpoint {
+        url: &url,
+        token: "test-token",
+        account_id: Some("acct"),
+        model: "gpt-test",
+        headers: &[],
+    };
+    let send_chat = |messages: Vec<Value>| {
+        let chat = Chat { messages, ..chat() };
+        exchange(
+            endpoint,
+            &chat,
+            5,
+            &mut None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+            &mut |_| true,
+            &key,
+        )
+        .unwrap()
+        .expect("served over WebSocket")
+    };
+    let user = json!({"role":"user","content":"hello"});
+    let call = json!({"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"write","arguments":"{}"}}]});
+    let result = json!({"role":"tool","tool_call_id":"c1","content":"done"});
+    send_chat(vec![user.clone()]);
+    // A tool result continues the turn; a new user message starts the next one.
+    send_chat(vec![user.clone(), call.clone(), result.clone()]);
+    send_chat(vec![
+        user,
+        call,
+        result,
+        json!({"role":"assistant","content":"ok"}),
+        json!({"role":"user","content":"next"}),
+    ]);
+    let (handshake, requests) = server.join().unwrap();
+    let header = |name: &str| handshake.get(name).and_then(|v| v.to_str().ok());
+    assert_eq!(header("x-codex-routing-hint"), Some("model=gpt-test"));
+    assert_eq!(header("chatgpt-account-id"), Some("acct"));
+    assert_eq!(
+        header("openai-beta"),
+        Some("responses_websockets=2026-02-06")
+    );
+    assert_eq!(header("session_id"), Some(key.as_str()));
+    assert_eq!(header("x-session-id"), Some(key.as_str()));
+    let turn_state = |request: &Value| request["client_metadata"]["x-codex-turn-state"].clone();
+    assert_eq!(turn_state(&requests[0]), Value::Null);
+    assert_eq!(turn_state(&requests[1]), "ws-turn");
+    assert_eq!(turn_state(&requests[2]), Value::Null);
+    forget(&key);
 }
 
 #[test]
@@ -522,8 +637,15 @@ fn failed_steering_commit_replays_on_fresh_websocket_without_disabling_it() {
         headers: &[],
     };
     let mut chat = chat();
-    let mut session =
-        Session::new(connect(endpoint, &key, 5, &Arc::new(AtomicBool::new(false))).unwrap());
+    let mut session = Session::new(
+        connect(
+            endpoint,
+            &identity(endpoint, &key, None),
+            5,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap(),
+    );
     session.last_request =
         Some(super::super::responses::request_codex(endpoint.model, &chat, None).unwrap());
     session.last_response_id = Some("r1".into());

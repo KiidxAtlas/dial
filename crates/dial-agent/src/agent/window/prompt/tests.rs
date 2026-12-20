@@ -2,7 +2,7 @@ use super::*;
 use crate::config::types::Harness;
 
 #[test]
-fn template_data_exposes_every_omp_system_prompt_variable() {
+fn template_data_exposes_every_system_prompt_variable() {
     let harness: Harness = serde_json::from_str("{}").unwrap();
     let tools = vec!["read".to_owned(), "browser".to_owned()];
     let mut inputs = Inputs {
@@ -170,6 +170,9 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
     let tools = names(&["read", "edit", "bash"]);
     for (lean, one_call) in [(false, false), (true, false), (true, true)] {
         let policy = guidance_for(&tools, lean, one_call);
+        for rule in [CODE_COMMENTS, COMMENT_REVIEW] {
+            assert_eq!(policy.matches(rule).count(), 1);
+        }
         assert!(policy.len() <= 4096, "base policy {} bytes", policy.len());
         for phrase in [
             "requested scope",
@@ -184,6 +187,7 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
             "Dial enforces approvals, the sandbox and budgets",
             "investigation leaves an ambiguity",
             "Do the requested work and check the result",
+            "check the result before drafting a reply",
             "narrowest useful check first",
             "optional follow-ups separate",
             "path:line",
@@ -326,6 +330,12 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
                 build(None, true),
             ] {
                 assert!(!messages[0]["content"].as_str().unwrap().contains(grounding));
+                assert_eq!(
+                    messages.iter().any(|m| m["content"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(UNATTENDED_DELIVERY))),
+                    unattended
+                );
             }
         }
     }
@@ -519,6 +529,29 @@ fn tool_specific_rules_follow_the_offered_tools() {
         guidance(true).contains(LSP_RULE),
         "unscoped guidance keeps every rule"
     );
+}
+
+#[test]
+fn concise_unattended_guidance_keeps_routing_and_reporting_without_repetition() {
+    let tools = names(&["read", "grep", "bash", "eval", "write", "verify"]);
+    let offer = Offer {
+        tools: &tools,
+        lean: false,
+        one_call: false,
+    };
+    let guidance =
+        |concise, unattended| scoped_guidance_for(&offer, &[], concise, false, unattended);
+    let short = guidance(true, true);
+    assert_eq!(short.matches("`search` action=text").count(), 1);
+    assert!(short.contains("builds, tests and pipelines"));
+    assert!(short.contains("Batch known ranges"));
+    assert!(short.contains("unless more detail is requested"));
+    assert!(short.contains("failed/unverified check or safety gap"));
+    assert!(short.contains("Cite evidence (path:line), checks and gaps"));
+    for original in [guidance(true, false), guidance(false, true)] {
+        assert!(original.contains(SEARCH_SHELL_RULE));
+        assert!(original.contains(DELIVERY_SUFFIX));
+    }
 }
 
 /// Cross-tool habits name only offered tools; `eval`/`bash` routing needs both.
@@ -2062,6 +2095,19 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
 }
 
 #[test]
+fn railway_preflight_is_scoped_to_its_catalog() {
+    for render in [mcp_catalog_summary, lean_mcp_catalog_summary] {
+        let mut servers = std::collections::BTreeMap::from([("desktop", (1, "Open"))]);
+        assert!(!render(&servers).contains("railway status"));
+        servers.insert("railway", (3, "List services"));
+        let prompt = render(&servers);
+        for check in ["railway whoami", "railway status", "railway ssh keys"] {
+            assert!(prompt.contains(check), "{prompt}");
+        }
+    }
+}
+
+#[test]
 fn desktop_browser_is_the_default_when_offered_or_loadable() {
     let harness = Harness::default();
     let panel = "mcp__dial_desktop__browser_open";
@@ -2090,4 +2136,50 @@ fn desktop_browser_is_the_default_when_offered_or_loadable() {
             assert_eq!(prompt.contains(&format!("names:[\"{panel}\"]")), load);
         }
     }
+}
+
+#[test]
+fn unattended_hosted_system_prompt_budget_ratchet() {
+    let harness = Harness::default();
+    let tools = names(&["read", "grep", "bash", "write", "edit", "tool_search"]);
+    let discoverable: Vec<(String, String)> = [
+        "browser",
+        "code_intel.language_server",
+        "debugger.dap",
+        "git.native",
+        "skill",
+        "ssh",
+        "web_search",
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), "desc".to_owned()))
+    .collect();
+    let mut inputs = template_inputs_without_template(&harness, &[]);
+    inputs.tools = &tools;
+    inputs.discoverable = &discoverable;
+    inputs.concise_guidance = true;
+    inputs.unattended = true;
+    inputs.direct_calls = true;
+
+    let prompt = system_prompt(&inputs, &[], None).unwrap();
+    let env = environment_prompt(&inputs, None, TurnNotes::Inline);
+    let guidance_bytes = prompt.len() - env.len();
+    eprintln!(
+        "unattended prompt ratchet: total={}B (guidance={guidance_bytes}B + env={}B)",
+        prompt.len(),
+        env.len()
+    );
+    assert!(
+        guidance_bytes <= 4_700,
+        "unattended concise guidance regressed: {guidance_bytes}B > 4700B"
+    );
+    assert!(
+        env.len() <= 1_100,
+        "unattended concise environment regressed: {}B > 1100B",
+        env.len()
+    );
+    // Essential rules stay intact inside the tightened environment block.
+    assert!(env.contains("@fN") && env.contains("not @fN(path)"));
+    assert!(env.contains("`tools` action=discover"));
+    assert!(env.contains("Loading grants no permission."));
 }

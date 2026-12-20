@@ -572,11 +572,56 @@ pub(crate) fn block_ends(
 
 pub(crate) type RepairCallback<'a> =
     &'a dyn Fn(&crate::tools::EditRepairRequest) -> Result<String, String>;
+/// A single-use coach slot shared by every file in a transaction. Native editor
+/// callbacks carry the owner authorization check and take precedence over the workspace.
+pub(crate) struct Coach<'a> {
+    callback: Option<RepairCallback<'a>>,
+    attempted: bool,
+}
+
+impl<'a> Coach<'a> {
+    pub(crate) fn new(callback: Option<RepairCallback<'a>>) -> Self {
+        Self {
+            callback,
+            attempted: false,
+        }
+    }
+
+    fn request(
+        &mut self,
+        ws: &crate::tools::Workspace,
+        request: &crate::tools::EditRepairRequest,
+    ) -> Option<String> {
+        if std::mem::replace(&mut self.attempted, true) {
+            return None;
+        }
+        match self.callback {
+            Some(callback) => callback(request).ok(),
+            None => ws.edit_repair.0.as_ref()?.repair(request).ok(),
+        }
+    }
+}
+
 pub(crate) struct PreparedSource {
     pub text: String,
     pub warnings: Vec<String>,
     pub blackbox: Option<Value>,
 }
+/// An explicit bypass keeps diagnostics but never rewrites the submitted bytes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SyntaxGate {
+    #[default]
+    AdvisoryOnly,
+    LocalRepair,
+    Block,
+}
+
+impl SyntaxGate {
+    pub(crate) fn blocks(self) -> bool {
+        self == Self::Block
+    }
+}
+
 /// Validate local and explicitly enabled coach repairs before anything is committed.
 /// On abstention the original syntax refusal/advisory policy remains authoritative.
 pub(crate) fn prepare_edit(
@@ -585,8 +630,8 @@ pub(crate) fn prepare_edit(
     before: &str,
     proposed: &str,
     proposed_seen: Option<&[bool]>,
-    repair: Option<RepairCallback<'_>>,
-    refuse: bool,
+    coach: &mut Coach<'_>,
+    gate: SyntaxGate,
 ) -> Result<PreparedSource, String> {
     let settings = &ws.edit_settings;
     if settings.blackbox.enabled && ws.edit_blackbox_dir.is_none() {
@@ -597,7 +642,7 @@ pub(crate) fn prepare_edit(
         warnings: Vec::new(),
         blackbox: None,
     };
-    if !settings.blackbox.enabled && !ws.syntax_guard_enabled() && !refuse {
+    if !settings.blackbox.enabled && !ws.syntax_guard_enabled() && !gate.blocks() {
         return Ok(output);
     }
     // Most proposals are valid. Neither the prior tree nor any repair work is needed then.
@@ -617,13 +662,21 @@ pub(crate) fn prepare_edit(
             json!({"path":ws.rel(path),"before":before,"after":proposed,"diagnostics":parsed.report()}),
         );
     }
-    let Some(prior) = prior.as_ref().filter(|p| refuse && parsed.would_refuse(p)) else {
+    let Some(prior) = prior
+        .as_ref()
+        .filter(|p| gate != SyntaxGate::AdvisoryOnly && parsed.would_refuse(p))
+    else {
         output
             .warnings
             .extend(advisory_from(path, prior.as_ref(), &parsed));
         return Ok(output);
     };
-    if regression && settings.auto_repair.enabled {
+    // Expanding local repair must not expand access to the model callback.
+    let allow_coach = gate.blocks() && settings.auto_repair.coach;
+    if regression
+        && settings.auto_repair.enabled
+        && (allow_coach || before.len().max(proposed.len()) <= delimiter::MAX_SOURCE_BYTES)
+    {
         let after = parsed.report();
         let allowed = settings.enforce_seen_lines.then(|| {
             proposed_seen.map_or_else(
@@ -646,13 +699,22 @@ pub(crate) fn prepare_edit(
                     .as_ref()
                     .is_none_or(|flags| repair_seen(proposed, fixed, flags))
         };
+        let mut repaired = |fixed: String, route: &str| {
+            let line = 1 + proposed
+                .lines()
+                .zip(fixed.lines())
+                .take_while(|(a, b)| a == b)
+                .count();
+            output.warnings.push(format!("Auto-repair ({route}) restored punctuation at {}:{line}; reparsed, not type-checked or tested", ws.rel(path)));
+            output.text = fixed;
+        };
         if let Some(fixed) =
             delimiter::restore(path, before, proposed, prior).filter(|fixed| valid(fixed))
         {
-            output.text = fixed;
+            repaired(fixed, "local");
             return Ok(output);
         }
-        if settings.auto_repair.coach {
+        if allow_coach {
             let mut diagnostics = after.clone();
             if let Some(flags) = &allowed {
                 diagnostics["repair_allowed_lines"] =
@@ -664,24 +726,29 @@ pub(crate) fn prepare_edit(
                 proposed: proposed.to_owned(),
                 diagnostics,
             };
-            let result = match repair {
-                Some(callback) => callback(&request),
-                None => ws
-                    .edit_repair
-                    .0
-                    .as_ref()
-                    .ok_or_else(|| "no current-owner coach callback".to_owned())
-                    .and_then(|callback| callback.repair(&request)),
-            };
-            if let Ok(fixed) = result
+            if let Some(fixed) = coach.request(ws, &request)
                 && valid(&fixed)
-                && Parsed::parse(path, &fixed).is_ok_and(|p| p.errors.is_empty())
+                && Parsed::parse(path, &fixed).is_ok_and(|p| {
+                    p.errors.is_empty()
+                        && delimiter::coach_insertions(
+                            path,
+                            proposed,
+                            &parsed.tree,
+                            &fixed,
+                            &p.tree,
+                        )
+                })
             {
-                output.text = fixed;
-                output.warnings.push(format!("Auto-repair fixed the parse regression in {} (validated by reparse; not a type or behavior check)", ws.rel(path)));
+                repaired(fixed, "coach");
                 return Ok(output);
             }
         }
+    }
+    if !gate.blocks() {
+        output
+            .warnings
+            .extend(advisory_from(path, Some(prior), &parsed));
+        return Ok(output);
     }
     Err(refusal_message(
         &ws.rel(path),

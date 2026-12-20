@@ -697,6 +697,85 @@ fn efficiency_projects_new_exact_repeats_before_pressure_but_preserves_opt_outs(
 }
 
 #[test]
+fn efficiency_folds_only_superseded_plain_write_bodies() {
+    for mode in [
+        "on",
+        "off",
+        "hermetic",
+        "preserved",
+        "native",
+        "failed",
+        "pending",
+        "ambiguous",
+        "other path",
+        "small",
+    ] {
+        let routing = if mode == "preserved" {
+            "provider='anthropic'\nmodel='claude-opus-5-5'\n"
+        } else {
+            ""
+        };
+        with_agent(
+            &format!("{routing}[efficiency]\nenabled={}", mode != "off"),
+            |agent| {
+                agent.hermetic = mode == "hermetic";
+                let args = json!({"path":"pattern.txt", "content":"β".repeat(if mode == "small" {511} else {512})});
+                let path = if mode == "other path" {
+                    "dir/pattern.txt"
+                } else {
+                    "pattern.txt"
+                };
+                let mut history = vec![
+                    json!({"role":"assistant","tool_calls":[{"id":"old","function":{"name":"write","arguments":args.to_string()}}]}),
+                    json!({"role":"tool","tool_call_id":"old","content":"old receipt","is_error":false}),
+                    json!({"role":"assistant","tool_calls":[{"id":"new","function":{"name":"write","arguments":{"path":path,"content":"short"}}}]}),
+                    json!({"role":"tool","tool_call_id":"new","content":"new receipt","is_error":mode == "failed"}),
+                ];
+                match mode {
+                    "native" => {
+                        history[0]["dial_provider_content"] =
+                            json!([{"type":"thinking","signature":"signed"}])
+                    }
+                    "pending" => {
+                        history.pop();
+                    }
+                    "ambiguous" => history.push(history[3].clone()),
+                    _ => {}
+                }
+                let mut projected = history.clone();
+                project(agent, &mut projected);
+                if mode == "on" {
+                    let raw = projected[0]["tool_calls"][0]["function"]["arguments"]
+                        .as_str()
+                        .unwrap();
+                    let pointer: Value = serde_json::from_str(raw).unwrap();
+                    assert_eq!(pointer["path"], args["path"]);
+                    assert!(raw.len() < args.to_string().len());
+                    let uri = pointer["content"]
+                        .as_str()
+                        .unwrap()
+                        .split_whitespace()
+                        .find(|part| part.starts_with("artifact://"))
+                        .unwrap()
+                        .trim_end_matches('.');
+                    let retained = agent
+                        .workspace
+                        .artifacts()
+                        .unwrap()
+                        .read_text(uri, 4096)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&retained).unwrap(), args);
+                    projected[0]["tool_calls"][0]["function"]["arguments"] =
+                        json!(args.to_string());
+                }
+                assert_eq!(projected[..history.len()], history, "{mode}");
+            },
+        );
+    }
+}
+
+#[test]
 fn history_projection_mode_append_only_disables_all_sent_history_rewrites() {
     let base = crate::agent::workflow::evidence::Policy {
         warm_tokens: 4096,
@@ -882,13 +961,19 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
         assert!(text.contains("src/lib.rs"));
         assert!(text.contains("http://localhost:1420"));
 
-        // Approval::Ask and unattended mode surface in mode_notice without mutating system band.
+        // Approval remains transient. Unattended delivery belongs to the turn's stable prefix.
         agent.set_approval(crate::config::types::Approval::Ask);
-        agent.modes.launch.unattended = true;
-        let mode_text = agent.mode_notice().expect("ask + unattended notice");
+        agent.set_shared_unattended(true);
+        agent.rebuild_system();
+        let mode_text = agent.mode_notice().expect("ask notice");
         assert!(mode_text.contains("Ask approval"));
-        assert!(mode_text.contains("no human approvals or answers"));
-        agent.modes.launch.unattended = false;
+        let delivery = crate::agent::prompts::system::UNATTENDED_DELIVERY.trim();
+        assert!(!mode_text.contains(delivery));
+        assert!(agent.system_messages().iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|text| text.contains(delivery))
+        }));
 
         // Ephemeral orientation deduplication caches clear on context rewrite/compaction.
         agent.last_vcs_notice = Some("vcs".into());
@@ -899,7 +984,7 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
         assert!(agent.last_jobs_notice.is_none());
         assert!(agent.last_route_notice.is_none());
 
-        // Clearing both returns to no transient notices.
+        // Unattended alone must not add a transient message.
         agent.set_approval(crate::config::types::Approval::Auto);
         agent.set_client_context(None);
         let mut messages = vec![json!({"role":"user","content":"next"})];
@@ -909,6 +994,13 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
                 .iter()
                 .all(|m| m["dial_mode_notice"] != true && m["dial_client_context"] != true)
         );
+        agent.set_shared_unattended(false);
+        agent.rebuild_system();
+        assert!(agent.system_messages().iter().all(|m| {
+            !m["content"]
+                .as_str()
+                .is_some_and(|text| text.contains(delivery))
+        }));
     });
 }
 

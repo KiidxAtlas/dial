@@ -28,6 +28,7 @@ pub enum LocalEngine {
     Mlx,
     MlxServe,
     VllmMlx,
+    MuseInference,
     LlamaCpp,
     Atomic,
     IkLlama,
@@ -49,6 +50,7 @@ impl LocalEngine {
             Self::Mlx => "mlx",
             Self::MlxServe => "mlx-serve",
             Self::VllmMlx => "vllm-mlx",
+            Self::MuseInference => "muse-inference",
             Self::LlamaCpp => "llama-cpp",
             Self::Atomic => "atomic",
             Self::IkLlama => "ik-llama",
@@ -66,6 +68,7 @@ impl LocalEngine {
             Self::Mlx => "MLX",
             Self::MlxServe => "MLX-Serve",
             Self::VllmMlx => "vLLM-MLX",
+            Self::MuseInference => "Muse Inference",
             Self::LlamaCpp => "llama.cpp",
             Self::Atomic => "Atomic Engine",
             Self::IkLlama => "ik_llama.cpp",
@@ -83,6 +86,7 @@ impl LocalEngine {
             Self::Mlx => Some("mlx-runtime"),
             Self::MlxServe => Some("mlx-serve"),
             Self::VllmMlx => Some("vllm-mlx"),
+            Self::MuseInference => Some("muse-inference"),
             Self::LlamaCpp => Some("llama-cpp"),
             Self::Atomic => Some("atomic-engine"),
             Self::IkLlama => Some("ik-llama"),
@@ -101,6 +105,7 @@ impl LocalEngine {
         use super::local_format::LocalFormat;
         let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         match (format, gguf) {
+            (LocalFormat::Muse, _) => Some(Self::MuseInference),
             (LocalFormat::Mlx, _) if apple => Some(Self::Mlx),
             (LocalFormat::Mlx, _) if cfg!(target_os = "linux") => {
                 if super::local_format::vllm_server().is_some() {
@@ -129,6 +134,7 @@ impl LocalEngine {
             Self::Mlx => local_format::mlx_python_ready(user_dir),
             Self::MlxServe => local_format::mlx_serve().is_some(),
             Self::VllmMlx => local_format::vllm_mlx_server().is_some(),
+            Self::MuseInference => local_format::muse_server().is_some(),
             Self::LlamaCpp => local_format::llama_server().is_some(),
             Self::Atomic => local_format::atomic_server().is_some(),
             Self::IkLlama => local_format::ik_llama_server().is_some(),
@@ -143,6 +149,7 @@ impl LocalEngine {
         use super::local_format::LocalFormat;
         let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         match (format, gguf) {
+            (LocalFormat::Muse, _) => &[Self::Auto, Self::MuseInference],
             (LocalFormat::Mlx, _) if apple => &[
                 Self::Auto,
                 Self::Mlx,

@@ -77,3 +77,31 @@ fn failed_batches_and_bookkeeping_cannot_hide_alternating_recovery_debt() {
     let kind = ledger.tool_round(RoundProgress::Stalled).unwrap();
     assert_eq!(ledger.setback(kind), Rung::Retry);
 }
+
+#[test]
+fn continuation_policy_respects_user_cancellation_and_approvals() {
+    assert_eq!(
+        continuation_policy(PauseCause::UserCancelled, 3),
+        ContinuationPolicy::NeverAutoResume
+    );
+    assert_eq!(
+        continuation_policy(PauseCause::AwaitingApproval, 2),
+        ContinuationPolicy::WaitForUser
+    );
+    assert_eq!(
+        continuation_policy(PauseCause::TransientInterruption, 2),
+        ContinuationPolicy::AutoRetryWithinBudget
+    );
+    assert_eq!(
+        continuation_policy(PauseCause::TransientInterruption, 0),
+        ContinuationPolicy::OfferResume
+    );
+    assert_eq!(
+        continuation_policy(PauseCause::Compaction, 1),
+        ContinuationPolicy::OfferResume
+    );
+    assert_eq!(
+        continuation_policy(PauseCause::RecoveryLimit, 1),
+        ContinuationPolicy::OfferResume
+    );
+}

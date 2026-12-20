@@ -29,20 +29,55 @@ fn call_id() -> String {
     )
 }
 
+/// Ollama Cloud rejects `num_predict` above this with HTTP 400. Raised from 65,536 on 2026-12-02:
+/// "The cap is now 393,216, and num_predict/max_tokens values up to that limit are accepted"
+/// (Ollama, https://github.com/ollama/ollama/issues/16890#issuecomment-7361722139).
+const CLOUD_MAX_PREDICT: u32 = 393_216;
+
+/// Ollama server root for a configured base. The OpenAI-compatible `/v1`, `/api` and
+/// `/api/chat` suffixes name the same server, so native chat and model discovery (`/api/tags`)
+/// resolve one root.
+pub(crate) fn server_root(base: &str) -> &str {
+    let base = base.trim_end_matches('/');
+    ["/api/chat", "/v1", "/api"]
+        .into_iter()
+        .find_map(|suffix| base.strip_suffix(suffix))
+        .unwrap_or(base)
+        .trim_end_matches('/')
+}
+
 fn request_url(base: &str) -> Result<String> {
     super::provider::endpoint_url(base, true)?;
     ensure!(
         !base.contains('#'),
         "Ollama endpoint base must not contain a fragment"
     );
-    let base = base.trim_end_matches('/');
-    if base.ends_with("/api/chat") {
-        return Ok(base.to_owned());
+    Ok(format!("{}/api/chat", server_root(base)))
+}
+
+/// Hosted Ollama Cloud (`ollama.com`) has stricter request rules than a local server.
+fn is_cloud(url: &str) -> bool {
+    super::host_of(url).is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "ollama.com" || host.ends_with(".ollama.com")
+    })
+}
+
+/// Ollama's `think` levels are low/medium/high/max; a declared wire mapping wins, otherwise
+/// minimal and xhigh fold to the nearest level instead of being rejected.
+fn think_level(profile: &ModelProfile, effort: ReasoningEffort) -> String {
+    if profile
+        .capabilities
+        .reasoning_effort_wire
+        .contains_key(&effort)
+    {
+        return profile.reasoning_effort_wire(effort).to_owned();
     }
-    if base.ends_with("/api") {
-        return Ok(format!("{base}/chat"));
+    match effort {
+        ReasoningEffort::Minimal => "low".to_owned(),
+        ReasoningEffort::Xhigh => "high".to_owned(),
+        effort => effort.as_str().to_owned(),
     }
-    Ok(format!("{base}/api/chat"))
 }
 
 fn content(value: &Value, vision: bool) -> Result<(String, Vec<String>)> {
@@ -143,6 +178,7 @@ fn request(
         }
     }
     let vision = !profile.is_some_and(|profile| profile.capabilities.vision == Some(false));
+    let cloud = is_cloud(endpoint.url);
     let mut calls = HashMap::new();
     let mut results = HashSet::new();
     let mut messages = Vec::with_capacity(req.messages.len());
@@ -178,7 +214,13 @@ fn request(
                     native.is_object() && native["role"] == "assistant",
                     "invalid persisted Ollama assistant message"
                 );
-                messages.push(native.clone());
+                let mut native = native.clone();
+                // Ollama Cloud rejects `thinking` on history messages (HTTP 400); local
+                // servers accept and use it.
+                if cloud && let Some(object) = native.as_object_mut() {
+                    object.remove("thinking");
+                }
+                messages.push(native);
                 continue;
             }
             // Unsigned ordinary Ollama tool history is portable, but opaque thinking
@@ -244,12 +286,30 @@ fn request(
         !messages.is_empty(),
         "Ollama requires conversation messages"
     );
+    // Without a user-role turn Ollama only loads the model (done_reason "load") and generates
+    // nothing. Demote the last system turn after the leading system prefix so the request can
+    // produce output; the prefix itself stays on `system` for prefix caching.
+    if !messages.iter().any(|message| message["role"] == "user") {
+        let prefix = messages
+            .iter()
+            .take_while(|message| message["role"] == "system")
+            .count();
+        if let Some(message) = messages[prefix..]
+            .iter_mut()
+            .rev()
+            .find(|message| message["role"] == "system")
+        {
+            message["role"] = json!("user");
+        }
+    }
     let mut options = json!({});
     // num_predict:-1 explicitly means unlimited, rather than 0 (no generation). A host-inherited
     // allowance (`inherit_output_limit` with no profile max) sends no num_predict at all.
     if !profile.is_some_and(ModelProfile::inherits_output_limit) {
         options["num_predict"] = if req.max_tokens == 0 {
             json!(-1)
+        } else if cloud {
+            json!(req.max_tokens.min(CLOUD_MAX_PREDICT))
         } else {
             json!(req.max_tokens)
         };
@@ -299,7 +359,7 @@ fn request(
             body["think"] = if effort == ReasoningEffort::None {
                 json!(false)
             } else {
-                json!(profile.reasoning_effort_wire(effort))
+                json!(think_level(profile, effort))
             };
         } else if let Some(thinking) = profile.thinking {
             body["think"] = json!(thinking);
@@ -396,10 +456,23 @@ impl Accumulator {
             self.reply.completion_tokens = event["eval_count"].as_u64();
             super::usage::capture_reply(&self.reply);
         }
-        if event.get("error").is_some_and(|error| !error.is_null()) {
-            // Native Ollama error strings are not a reliable retry classification.
-            // Keep them nonretryable rather than replaying an unknown failure.
-            bail!("Ollama stream reported a provider error; no tool calls were accepted");
+        if let Some(error) = event.get("error").filter(|error| !error.is_null()) {
+            let message = error
+                .as_str()
+                .or_else(|| error.get("message").and_then(Value::as_str))
+                .map_or_else(|| error.to_string(), str::to_owned);
+            // Classify the full text before the display excerpt is bounded.
+            let class = super::errors::classify_stream_error(&[], &message);
+            let mut excerpt = super::excerpt(message.as_bytes(), false);
+            if excerpt.len() > super::DISPLAY_EXCERPT_BYTES {
+                excerpt.truncate(excerpt.floor_char_boundary(super::DISPLAY_EXCERPT_BYTES));
+                excerpt.push('…');
+            }
+            return Err(super::errors::Classified::new(
+                class,
+                format!("Ollama stream reported a provider error: {excerpt}; no tool calls were accepted"),
+            )
+            .into());
         }
         let mut advanced = false;
         let can_signal_early = event["done"] == false;
@@ -565,6 +638,18 @@ impl Accumulator {
                 self.reply.finish_reason = match reason {
                     None | Some("stop") => if self.calls.is_empty() { "stop" } else { "tool_calls" },
                     Some("tool_calls") => "tool_calls",
+                    Some("length")
+                        if self.calls.is_empty()
+                            && self.reply.text.trim().is_empty()
+                            && self.reply.reasoning.trim().is_empty() =>
+                    {
+                        // Nothing was generated: the prompt alone filled num_ctx.
+                        return Err(super::errors::Classified::new(
+                            super::errors::ErrorClass::ContextOverflow,
+                            "Ollama returned no content: the prompt filled the context window; raise the context window (num_ctx) or shorten the prompt",
+                        )
+                        .into());
+                    }
                     Some("length") => {
                         // Calls cut off by the output limit never run; `length` lets the agent
                         // raise the output budget and retry, as on the other transports.

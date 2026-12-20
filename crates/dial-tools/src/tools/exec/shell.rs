@@ -15,6 +15,7 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 pub mod session;
+pub(in crate::tools) mod worker;
 use session::{SessionClaim, admit, read_published};
 
 const DEFAULT_BASH_TIMEOUT_SECS: u64 = 300;
@@ -202,14 +203,18 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<(Path
             };
             let summary = report.lines().next().unwrap_or_default();
             let summary = summary.split(". ").next().unwrap_or(summary);
-            let mut message = format!(
-                "Blocked before running: `{wal_name}` ({} bytes) holds data SQLite would discard ({summary}). A writable open can destroy it. Use `read {database}` for schema and WAL status or `read {wal_name}:bytes=0+64`. Preserve originals; use `sqlite3 -readonly` on a consistent disposable copy with matching sidecars. Invalid frames may be ignored; immutable mode skips WAL.",
+            let advice = match hint {
+                Some(hint) => format!(
+                    "{hint} Query COPY read-only (e.g. `sqlite3 -readonly`, not immutable) and export directly from rows in the same step."
+                ),
+                None => format!(
+                    "Preserve originals. Use `read {database}` for schema and WAL status or `read {wal_name}:bytes=0+64`. Use `sqlite3 -readonly` only on a consistent disposable copy with matching sidecars. Invalid frames may be ignored; immutable mode skips WAL."
+                ),
+            };
+            let message = format!(
+                "Blocked before running: a writable open can destroy `{wal_name}` ({} bytes; {summary}). {advice}",
                 bytes.len()
             );
-            if let Some(hint) = hint {
-                message.push('\n');
-                message.push_str(&hint);
-            }
             return Some((wal_path, message));
         }
     }
@@ -1020,6 +1025,26 @@ fn output_integrity(
     }
 }
 
+/// Drop only the generated trailer, never a lookalike printed by the command.
+/// The raw artifact stays available through the structured integrity record.
+fn omit_inline_link(
+    text: &mut String,
+    notes_start: usize,
+    integrity: &crate::runtime::execution::OutputIntegrity,
+) {
+    use crate::runtime::execution::Completeness;
+    if integrity.capture == Completeness::Complete
+        && integrity.retention == Completeness::Complete
+        && integrity.presentation == Completeness::Complete
+        && let Some(uri) = &integrity.artifact
+        && let Some(notes) = text.get(notes_start..)
+        && notes == format!("[complete output: {uri}]\n")
+        && !text.contains('\u{fffd}')
+    {
+        text.truncate(notes_start);
+    }
+}
+
 // Only a full volume allows running without the requested spool. Reuse the bounded
 // inline capture and normal delivery-error path; never redirect private output elsewhere.
 pub(super) fn command_spool(
@@ -1765,6 +1790,27 @@ fn run_bash(
         }
         return result;
     }
+    if !asynchronous
+        && session.is_none()
+        && idle_timeout.is_none()
+        && runner_for(ws)? == Runner::Embedded
+        && std::env::var_os("DIAL_NO_SHELL_WORKER").is_none()
+    {
+        let result = worker::run(
+            ws,
+            &command,
+            &cwd,
+            timeout_secs,
+            expected_codes,
+            on_output,
+            cancel,
+            focus,
+        );
+        if let Some(snapshot) = &command_observations {
+            ws.acknowledge_command_observations(snapshot);
+        }
+        return result;
+    }
     if asynchronous && !on_adopt.available() {
         return Err(
             "cannot run command in background: background job slots are unavailable or disabled; wait for or kill an existing job first".into(),
@@ -1779,9 +1825,12 @@ fn run_bash(
         ws.artifacts().map(|store| store.spool()).transpose(),
         "creating command output artifact",
     )?;
-    let mut spawn = shell_command_with_state(
+    let ShellCommand {
+        mut spawn,
+        diagnostics,
+    } = shell_command_with_state(
         ws,
-        &command,
+        ShellInput::Script(&command),
         &cwd,
         None,
         exchange.as_ref().map(|exchange| exchange.path()),
@@ -2132,7 +2181,7 @@ fn run_bash(
     }
     let mut output = ToolOutput {
         execution: Default::default(),
-        data: None,
+        data: Some(diagnostics.data()),
         text,
         is_error: !success
             || capture_error.is_some()
@@ -2191,7 +2240,16 @@ pub(super) fn shell_command_fenced(
     cwd: &Path,
     bundle: Option<&crate::setup::deps::bundled_python::Runtime>,
 ) -> Result<std::process::Command, String> {
-    shell_command_with_state(ws, script, cwd, None, None, true, bundle)
+    shell_command_with_state(
+        ws,
+        ShellInput::Script(script),
+        cwd,
+        None,
+        None,
+        true,
+        bundle,
+    )
+    .map(|command| command.spawn)
 }
 
 /// Whether approval may use the Bash parser for this trusted backend selection.
@@ -2426,6 +2484,29 @@ pub fn host_script_command(script: &str) -> Result<std::process::Command, String
     }
 }
 
+enum ShellInput<'a> {
+    Script(&'a str),
+    Worker,
+}
+
+struct ShellCommand {
+    spawn: std::process::Command,
+    diagnostics: LaunchDiagnostics,
+}
+
+/// Initial resolution only: a script can subsequently change its own PATH.
+#[derive(Debug, Clone, Copy)]
+struct LaunchDiagnostics {
+    backend: &'static str,
+    python3_source: &'static str,
+}
+
+impl LaunchDiagnostics {
+    fn data(self) -> Value {
+        serde_json::json!({"shell_backend": self.backend, "python3_source": self.python3_source})
+    }
+}
+
 /// Writes `script` for the built-in shell and returns the host program and its arguments.
 fn embedded_invocation(
     scratch: &Path,
@@ -2491,7 +2572,16 @@ pub(in crate::tools) fn shell_command_mode(
     cwd: &Path,
     owned_terminal: Option<i32>,
 ) -> Result<std::process::Command, String> {
-    shell_command_with_state(ws, script, cwd, owned_terminal, None, false, None)
+    shell_command_with_state(
+        ws,
+        ShellInput::Script(script),
+        cwd,
+        owned_terminal,
+        None,
+        false,
+        None,
+    )
+    .map(|command| command.spawn)
 }
 
 /// Command that runs `script` in `ws`'s root through the workspace's configured shell backend (the
@@ -2506,22 +2596,84 @@ pub fn verifier_command(ws: &Workspace, script: &str) -> Result<std::process::Co
 }
 fn shell_command_with_state(
     ws: &Workspace,
-    script: &str,
+    input: ShellInput<'_>,
     cwd: &Path,
     owned_terminal: Option<i32>,
     state: Option<&Path>,
     fork_fence: bool,
     bundle: Option<&crate::setup::deps::bundled_python::Runtime>,
-) -> Result<std::process::Command, String> {
-    let runner = runner_for(ws)?;
-    #[cfg(windows)]
-    let _ = (fork_fence, bundle);
-    // Background jobs and tool helpers need a child process; they run the same shell in a child
-    // host (only reachable with the sandbox off, which `runner_for` verified).
-    let runner = if runner == Runner::InProcess {
-        Runner::Embedded
+) -> Result<ShellCommand, String> {
+    // Workers receive cwd and script over the pipe; all other launch policy is shared.
+    let (runner, script) = match input {
+        ShellInput::Worker => (Runner::Embedded, None),
+        ShellInput::Script(script) => (runner_for(ws)?, Some(script)),
+    };
+    let backend = match &runner {
+        Runner::Bash(_) => "system",
+        Runner::PowerShell => "powershell",
+        Runner::Embedded if script.is_none() => "embedded_worker",
+        Runner::Embedded | Runner::InProcess => "embedded",
+    };
+    #[cfg(not(windows))]
+    let strict = !ws.unsandboxed && matches!(ws.policy, None | Some(Policy::Strict { .. }));
+    #[cfg(not(windows))]
+    let shell_path = if strict {
+        Some(std::ffi::OsString::from(bash_path_for(ws)))
     } else {
-        runner
+        std::env::var_os("PATH")
+    };
+    #[cfg(windows)]
+    let shell_path = std::env::var_os("PATH");
+    // Fenced eval carries its own exact interpreter, never a shell fallback.
+    let python = if bundle.is_none() && !fork_fence {
+        bundled_path::fallback(ws, shell_path.as_deref())
+    } else {
+        None
+    };
+    let diagnostics = LaunchDiagnostics {
+        backend,
+        python3_source: if python.is_some() {
+            "bundled"
+        } else if bundle.is_some() || fork_fence {
+            "fenced"
+        } else if bundled_path::resolves(ws, shell_path.as_deref(), "python3") {
+            "path"
+        } else {
+            "unavailable"
+        },
+    };
+    let scratch = ws.root.join(SCRATCH_DIR);
+    fs::create_dir_all(&scratch).map_err(|e| format!("creating scratch directory: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let entered;
+    #[cfg(target_os = "linux")]
+    let script = if let Some(script) = script
+        && !ws.unsandboxed
+        && cwd != ws.root.as_path()
+    {
+        // bubblewrap starts scripts in the workspace root, not the requested cwd.
+        let cwd_str = cwd.to_str().ok_or("working directory is not UTF-8")?;
+        entered = format!(
+            "cd {} || exit 1\n{script}",
+            crate::tools::exec::kernel::shell_quote(cwd_str)
+        );
+        Some(entered.as_str())
+    } else {
+        script
+    };
+    let embedded = || match script {
+        Some(script) => embedded_invocation(&scratch, script, state),
+        None => {
+            let (program, args) = crate::embedded_shell::worker_invocation()
+                .map_err(|e| format!("preparing persistent embedded shell worker: {e}"))?;
+            Ok((
+                program
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "Dial executable path is not UTF-8")?,
+                args,
+            ))
+        }
     };
     #[cfg(windows)]
     {
@@ -2531,22 +2683,24 @@ fn shell_command_with_state(
         if owned_terminal.is_some() {
             return Err("Windows PTY commands require the ConPTY process interface".into());
         }
-        let scratch = ws.root.join(SCRATCH_DIR);
-        fs::create_dir_all(&scratch).map_err(|e| format!("creating scratch directory: {e}"))?;
         let mut spawn = match runner {
             Runner::Bash(bash) => {
                 let mut spawn = std::process::Command::new(bash);
-                spawn.args(["-c", &missing_program::decorate(script)]);
+                spawn.args([
+                    "-c",
+                    &missing_program::decorate(script.ok_or("bash requires a script")?),
+                ]);
                 spawn
             }
-            // `InProcess` was mapped to `Embedded` above; both run the child shell host here.
             Runner::Embedded | Runner::InProcess => {
-                let (program, args) = embedded_invocation(&scratch, script, state)?;
+                let (program, args) = embedded()?;
                 let mut spawn = std::process::Command::new(program);
                 spawn.args(args);
                 spawn
             }
-            Runner::PowerShell => powershell_command(script)?,
+            Runner::PowerShell => {
+                powershell_command(script.ok_or("PowerShell requires a script")?)?
+            }
         };
         let mut spawn = if ws.unsandboxed {
             inherit_allowed_env(&mut spawn);
@@ -2570,9 +2724,7 @@ fn shell_command_with_state(
                 }
             }
         };
-        if bundle.is_none()
-            && let Some((_, path)) = bundled_path::fallback(ws, std::env::var_os("PATH").as_deref())
-        {
+        if let Some((_, path)) = python {
             spawn.env("PATH", path);
         }
         crate::tools::exec::cargo_target::apply(&mut spawn, ws.cargo_target_dir());
@@ -2582,61 +2734,36 @@ fn shell_command_with_state(
             .env("TMP", &scratch)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
-        Ok(spawn)
+        Ok(ShellCommand { spawn, diagnostics })
     }
     #[cfg(not(windows))]
     {
         let root = ws.root.to_str().ok_or("workspace path is not UTF-8")?;
         let cwd_str = cwd.to_str().ok_or("working directory is not UTF-8")?;
-        let scratch = ws.root.join(SCRATCH_DIR);
-        fs::create_dir_all(&scratch).map_err(|e| format!("creating scratch directory: {e}"))?;
         let scratch_str = scratch
             .to_str()
             .ok_or("scratch path is not UTF-8")?
             .to_owned();
-        let strict = matches!(ws.policy, None | Some(Policy::Strict { .. }));
-        // bubblewrap starts every sandboxed program in the workspace root (`--chdir`), so the
-        // process working directory set below does not reach the shell; enter `cwd` explicitly.
-        #[cfg(target_os = "linux")]
-        let entered;
-        #[cfg(target_os = "linux")]
-        let script = if !ws.unsandboxed && cwd != ws.root.as_path() {
-            entered = format!(
-                "cd {} || exit 1\n{script}",
-                crate::tools::exec::kernel::shell_quote(cwd_str)
-            );
-            entered.as_str()
-        } else {
-            script
-        };
-        // Without a resolvable `python3`, bash falls back to Dial's bundled CPython (eval
-        // launches carry their own bundle and keep their exact interpreter).
-        let shell_path: Option<std::ffi::OsString> = if !ws.unsandboxed && strict {
-            Some(bash_path_for(ws).into())
-        } else {
-            std::env::var_os("PATH")
-        };
-        let python = match bundle {
-            None if !fork_fence => bundled_path::fallback(ws, shell_path.as_deref()),
-            _ => None,
-        };
         let bundle = bundle.or(python.as_ref().map(|(runtime, _)| *runtime));
         let (program, args) = match runner {
-            Runner::Bash(bash) => (
-                bash.to_str().ok_or("bash path is not UTF-8")?.to_owned(),
-                // Missing-program hints are for model commands. A fenced launch script is
-                // controller-owned, and the hint prelude forks (`$(…)` on Bash 3), which the
-                // macOS in-profile fork fence refuses before the interpreter is exec'd.
-                vec![
-                    "-c".to_owned(),
-                    if fork_fence {
-                        script.to_owned()
-                    } else {
-                        missing_program::decorate(script)
-                    },
-                ],
-            ),
-            Runner::Embedded | Runner::InProcess => embedded_invocation(&scratch, script, state)?,
+            Runner::Bash(bash) => {
+                let script = script.ok_or("bash requires a script")?;
+                (
+                    bash.to_str().ok_or("bash path is not UTF-8")?.to_owned(),
+                    // Missing-program hints are for model commands. A fenced launch script is
+                    // controller-owned, and the hint prelude forks (`$(…)` on Bash 3), which the
+                    // macOS in-profile fork fence refuses before the interpreter is exec'd.
+                    vec![
+                        "-c".to_owned(),
+                        if fork_fence {
+                            script.to_owned()
+                        } else {
+                            missing_program::decorate(script)
+                        },
+                    ],
+                )
+            }
+            Runner::Embedded | Runner::InProcess => embedded()?,
             Runner::PowerShell => return Err("PowerShell is only available on Windows".into()),
         };
         let mut spawn;
@@ -2690,7 +2817,7 @@ fn shell_command_with_state(
             if strict {
                 spawn
                     .env_clear()
-                    .env("PATH", bash_path_for(ws))
+                    .env("PATH", shell_path.as_deref().unwrap_or_default())
                     .env("HOME", root)
                     .env("TMPDIR", &scratch_str)
                     .env("PWD", cwd_str)
@@ -2720,7 +2847,7 @@ fn shell_command_with_state(
             .env("GCM_INTERACTIVE", "never")
             .env("GIT_ASKPASS", "/usr/bin/false")
             .env("SSH_ASKPASS", "/usr/bin/false");
-        Ok(spawn)
+        Ok(ShellCommand { spawn, diagnostics })
     }
 }
 

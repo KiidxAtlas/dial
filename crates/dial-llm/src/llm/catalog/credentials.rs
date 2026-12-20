@@ -273,13 +273,34 @@ pub struct EndpointSettings<'a> {
 }
 /// Substitutes the account/gateway placeholders of a built-in base URL. A missing setting leaves its
 /// placeholder in place; `provider::endpoint_url` then refuses the URL and names the setting.
+/// Snowflake also reads `SNOWFLAKE_ACCOUNT`, the variable Snowflake's own clients use, when the
+/// `snowflake_account` setting is unset.
 pub fn fill_endpoint_template(
     provider_id: &str,
     base: &str,
     settings: EndpointSettings<'_>,
 ) -> String {
+    let env_account = (provider_id == "snowflake"
+        && settings.snowflake_account.is_none_or(str::is_empty))
+    .then(|| std::env::var("SNOWFLAKE_ACCOUNT").ok())
+    .flatten();
+    fill_template(provider_id, base, settings, env_account.as_deref())
+}
+/// [`fill_endpoint_template`] with the Snowflake account environment value passed in.
+pub(super) fn fill_template(
+    provider_id: &str,
+    base: &str,
+    settings: EndpointSettings<'_>,
+    snowflake_env_account: Option<&str>,
+) -> String {
     let (account, gateway) = match provider_id {
-        "snowflake" => (settings.snowflake_account, None),
+        "snowflake" => (
+            settings
+                .snowflake_account
+                .filter(|value| !value.is_empty())
+                .or_else(|| snowflake_env_account.map(snowflake_account_label)),
+            None,
+        ),
         "cloudflare-ai-gateway" => (
             settings.cloudflare_account_id,
             settings.cloudflare_gateway_id,
@@ -294,6 +315,15 @@ pub fn fill_endpoint_template(
         filled = filled.replace("<gateway>", gateway);
     }
     filled
+}
+/// `SNOWFLAKE_ACCOUNT` may hold the identifier, its host, or the account URL; keep the identifier.
+fn snowflake_account_label(value: &str) -> &str {
+    let value = value.trim();
+    let value = value.strip_prefix("https://").unwrap_or(value);
+    let value = value.trim_end_matches('/');
+    value
+        .strip_suffix(".snowflakecomputing.com")
+        .unwrap_or(value)
 }
 /// Shared inference/discovery credential precedence, with provider-origin checks for known env keys.
 pub fn resolve_credential(

@@ -255,3 +255,369 @@ fn signing_region_is_inferred_only_from_aws_service_hosts() {
         assert_eq!(endpoint_region(host), expected, "{host}");
     }
 }
+
+fn chat(messages: Vec<Value>, tools: Vec<Value>) -> Chat {
+    Chat {
+        messages,
+        tools,
+        temperature: 0.2,
+        max_tokens: 4096,
+        seed: None,
+    }
+}
+
+fn tool_history() -> Vec<Value> {
+    vec![
+        json!({"role":"user","content":"look"}),
+        json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"c1","content":[
+            {"type":"text","text":"shot"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}
+        ]}),
+        json!({"role":"user","content":"what is it?"}),
+    ]
+}
+
+#[test]
+fn no_tool_turn_with_tool_history_offers_placeholder_and_drops_its_calls() {
+    let read = json!({"type":"function","function":{"name":"read","parameters":{"type":"object"}}});
+    let model = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+    for (label, tools, history, placeholder) in [
+        ("tool history without tools", vec![], tool_history(), true),
+        ("real tools", vec![read], tool_history(), false),
+        (
+            "no tool history",
+            vec![],
+            vec![json!({"role":"user","content":"hi"})],
+            false,
+        ),
+    ] {
+        let body = request(model, &chat(history, tools), None, "s").unwrap();
+        let config = &body["toolConfig"];
+        assert_eq!(
+            config["tools"][0]["toolSpec"]["name"] == NO_TOOLS_PLACEHOLDER,
+            placeholder,
+            "{label}"
+        );
+        if placeholder {
+            assert_eq!(config["toolChoice"], json!({"auto":{}}), "{label}");
+        }
+    }
+
+    let mut state = Accumulator {
+        no_tools: true,
+        ..Accumulator::default()
+    };
+    let mut text = None;
+    let mut events = Vec::new();
+    for (event, value) in [
+        ("messageStart", json!({"role":"assistant"})),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":0,"delta":{"text":"answer"}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":0})),
+        (
+            "contentBlockStart",
+            json!({"contentBlockIndex":1,"start":{"toolUse":{"toolUseId":"t","name":NO_TOOLS_PLACEHOLDER}}}),
+        ),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":1,"delta":{"toolUse":{"input":"{}"}}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":1})),
+        ("messageStop", json!({"stopReason":"tool_use"})),
+    ] {
+        state
+            .feed(event, value, &mut text, &mut |e| {
+                events.push(e.clone());
+                true
+            })
+            .unwrap();
+    }
+    assert!(events.is_empty(), "no tool events on a no-tool turn");
+    let reply = state.finish("s").unwrap();
+    assert_eq!(reply.finish_reason, "stop");
+    assert!(reply.tool_calls.is_empty());
+    assert_eq!(reply.text, "answer");
+    assert_eq!(
+        reply.provider_content[0]["blocks"],
+        json!([{"text":"answer"}])
+    );
+}
+
+#[test]
+fn stop_reasons_map_to_dial_finish_reasons() {
+    for (reason, finish, refusal) in [
+        ("end_turn", "stop", None),
+        ("stop_sequence", "stop", None),
+        ("tool_use", "tool_calls", None),
+        ("max_tokens", "length", None),
+        ("model_context_window_exceeded", "length", None),
+        (
+            "guardrail_intervened",
+            "content_filter",
+            Some("guardrail_intervened"),
+        ),
+        (
+            "content_filtered",
+            "content_filter",
+            Some("content_filtered"),
+        ),
+    ] {
+        let mut state = Accumulator::default();
+        let mut text = None;
+        let mut events = |_: &StreamEvent| true;
+        for (event, value) in [
+            ("messageStart", json!({"role":"assistant"})),
+            (
+                "contentBlockStart",
+                json!({"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"c","name":"read"}}}),
+            ),
+            ("contentBlockStop", json!({"contentBlockIndex":0})),
+            ("messageStop", json!({"stopReason":reason})),
+        ] {
+            state.feed(event, value, &mut text, &mut events).unwrap();
+        }
+        let reply = state.finish("s").unwrap();
+        assert_eq!(reply.finish_reason, finish, "{reason}");
+        assert_eq!(reply.refusal_category.as_deref(), refusal, "{reason}");
+        assert_eq!(reply.tool_calls.is_empty(), refusal.is_some(), "{reason}");
+        assert_eq!(
+            reply.provider_stop().is_some(),
+            refusal.is_some(),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn adaptive_thinking_requests_summaries_only_where_the_model_omits_them() {
+    let request_for = |model: &str| {
+        request(
+            model,
+            &chat(vec![json!({"role":"user","content":"hi"})], vec![]),
+            None,
+            "s",
+        )
+        .unwrap()["additionalModelRequestFields"]["thinking"]
+            .clone()
+    };
+    for (model, display) in [
+        ("anthropic.claude-opus-4-7", Some("summarized")),
+        ("eu.anthropic.claude-opus-4-7", Some("summarized")),
+        ("jp.anthropic.claude-opus-4-7", Some("summarized")),
+        ("anthropic.claude-opus-4-6-v1", None),
+    ] {
+        let thinking = request_for(model);
+        assert_eq!(thinking["type"], "adaptive", "{model}");
+        assert_eq!(thinking["display"].as_str(), display, "{model}");
+    }
+    let mut profile = ModelProfile::minimal("bedrock", "anthropic.claude-opus-4-7");
+    profile.capabilities.reasoning = ReasoningApi::AnthropicAdaptive;
+    profile.thinking = Some(true);
+    let body = request(
+        "anthropic.claude-opus-4-7",
+        &chat(vec![json!({"role":"user","content":"hi"})], vec![]),
+        Some(&profile),
+        "s",
+    )
+    .unwrap();
+    assert_eq!(
+        body["additionalModelRequestFields"]["thinking"],
+        json!({"type":"adaptive","display":"summarized"})
+    );
+}
+
+#[test]
+fn effort_uses_the_model_family_field_and_effort_models_may_think() {
+    use crate::llm::profiles::ReasoningEffort;
+    // Profiles as config/thinking.rs derives them: thinking on at the documented effort.
+    for (model, api, field) in [
+        (
+            "anthropic.claude-opus-4-8",
+            ReasoningApi::AnthropicAdaptive,
+            "output_config",
+        ),
+        ("openai.gpt-6-sol", ReasoningApi::OpenaiEffort, "reasoning"),
+        (
+            "us.openai.gpt-oss-120b-1:0",
+            ReasoningApi::OpenaiEffort,
+            "reasoning",
+        ),
+        ("xai.grok-4.6", ReasoningApi::OpenaiEffort, "reasoning"),
+        ("custom-model", ReasoningApi::OpenaiResponses, "reasoning"),
+    ] {
+        let mut profile = ModelProfile::minimal("bedrock", model);
+        profile.capabilities.reasoning = api;
+        profile.capabilities.reasoning_efforts = vec![ReasoningEffort::High];
+        profile.reasoning_effort = Some(ReasoningEffort::High);
+        profile.thinking = Some(true);
+        let body = request(
+            model,
+            &chat(vec![json!({"role":"user","content":"hi"})], vec![]),
+            Some(&profile),
+            "s",
+        )
+        .unwrap();
+        let fields = &body["additionalModelRequestFields"];
+        assert_eq!(fields[field]["effort"], "high", "{model}");
+        let other = if field == "reasoning" {
+            "output_config"
+        } else {
+            "reasoning"
+        };
+        assert!(fields.get(other).is_none(), "{model}");
+    }
+}
+
+#[test]
+fn tool_result_images_are_hoisted_except_for_claude() {
+    for (model, hoisted) in [
+        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", false),
+        ("openai.gpt-6-sol", true),
+        (
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc",
+            true,
+        ),
+    ] {
+        let body = request(model, &chat(tool_history(), vec![]), None, "s").unwrap();
+        let user = &body["messages"][2]["content"];
+        let result = &user[0]["toolResult"]["content"];
+        if hoisted {
+            assert_eq!(
+                result,
+                &json!([{"text":"shot"},{"text":"(see attached image)"}]),
+                "{model}"
+            );
+            assert_eq!(user[1]["image"]["format"], "png", "{model}");
+            assert_eq!(user[2]["text"], "what is it?", "{model}");
+        } else {
+            assert_eq!(result[1]["image"]["format"], "png", "{model}");
+            assert_eq!(user[1]["text"], "what is it?", "{model}");
+        }
+    }
+}
+
+#[test]
+fn signing_region_follows_arn_host_and_geo_profile() {
+    let arn = "arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc";
+    let host = "bedrock-runtime.us-east-1.amazonaws.com";
+    let gateway = "llm.example.com";
+    for (label, host, model, ambient, expected) in [
+        (
+            "aws host",
+            host,
+            "anthropic.claude-opus-4-8",
+            None,
+            Ok("us-east-1"),
+        ),
+        (
+            "arn on gateway",
+            gateway,
+            arn,
+            Some("us-west-2"),
+            Ok("eu-central-1"),
+        ),
+        ("arn on mismatched host", host, arn, None, Err(())),
+        (
+            "matching arn host",
+            "bedrock-runtime.eu-central-1.amazonaws.com",
+            arn,
+            None,
+            Ok("eu-central-1"),
+        ),
+        (
+            "ambient on gateway",
+            gateway,
+            "eu.anthropic.claude-opus-4-8",
+            Some("eu-west-3"),
+            Ok("eu-west-3"),
+        ),
+        (
+            "geo default",
+            gateway,
+            "jp.anthropic.claude-opus-4-8",
+            None,
+            Ok("ap-northeast-1"),
+        ),
+        (
+            "us-gov default",
+            gateway,
+            "us-gov.anthropic.claude-opus-4-8",
+            None,
+            Ok("us-gov-west-1"),
+        ),
+        (
+            "no region",
+            gateway,
+            "global.anthropic.claude-opus-4-8",
+            None,
+            Err(()),
+        ),
+    ] {
+        let got = signing_region(host, model, ambient.map(str::to_owned));
+        assert_eq!(got.as_deref().map_err(|_| ()), expected, "{label}");
+    }
+}
+
+#[test]
+fn cache_point_sends_hour_ttl_only_for_long_retention_on_supporting_models() {
+    for (model, retention, ttl) in [
+        (
+            "anthropic.claude-opus-4-8",
+            CacheRetention::Long,
+            Some("1h"),
+        ),
+        (
+            "anthropic.claude-haiku-4-5-20251001-v1:0",
+            CacheRetention::Long,
+            Some("1h"),
+        ),
+        ("anthropic.claude-opus-4-8", CacheRetention::Short, None),
+        (
+            "anthropic.claude-3-5-haiku-20241022-v1:0",
+            CacheRetention::Long,
+            None,
+        ),
+        ("amazon.nova-pro-v1:0", CacheRetention::Long, None),
+    ] {
+        let mut profile = ModelProfile::minimal("bedrock", model);
+        profile.capabilities.prompt_cache = true;
+        profile.cache_retention = retention;
+        let body = request(
+            model,
+            &chat(
+                vec![
+                    json!({"role":"system","content":"rules"}),
+                    json!({"role":"user","content":"hi"}),
+                ],
+                vec![],
+            ),
+            Some(&profile),
+            "s",
+        )
+        .unwrap();
+        let mut expected = json!({"type":"default"});
+        if let Some(ttl) = ttl {
+            expected["ttl"] = json!(ttl);
+        }
+        assert_eq!(body["system"][1]["cachePoint"], expected, "{model}");
+        assert_eq!(
+            body["messages"][0]["content"][1]["cachePoint"], expected,
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn configured_key_then_ambient_bedrock_token_then_sigv4() {
+    for (configured, ambient, expected) in [
+        (Some("key"), Some("env"), Some("key")),
+        (None, Some("env"), Some("env")),
+        (None, Some(" "), None),
+        (None, None, None),
+    ] {
+        assert_eq!(bearer_token(configured, ambient), expected);
+    }
+}

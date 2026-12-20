@@ -390,14 +390,14 @@ pub struct RequestAccounting {
     pub tokens: u64,
     /// Tokens of non-history messages (system, developer, transient) plus tool schemas.
     pub fixed_tokens: u64,
+    /// System and developer estimates included in `fixed_tokens`.
+    pub system_tokens: u64,
+    /// Tool schema estimates included in `fixed_tokens`.
+    pub tool_schema_tokens: u64,
     /// Wire parts of each message, index-aligned with `request.messages`.
     pub messages: Vec<WireParts>,
     /// Serialized JSON bytes of each tool schema, index-aligned with `request.tools`.
     pub tool_bytes: Vec<usize>,
-}
-
-fn is_fixed_message(message: &Value) -> bool {
-    matches!(message["role"].as_str(), Some("system" | "developer")) || !is_history(message)
 }
 
 pub fn request_accounting_with_policy(
@@ -407,29 +407,37 @@ pub fn request_accounting_with_policy(
 ) -> RequestAccounting {
     let billing = billing_for(policy, identity);
     let mut out = RequestAccounting {
-        tokens: 0,
-        fixed_tokens: 0,
         messages: Vec::with_capacity(request.messages.len()),
         tool_bytes: Vec::with_capacity(request.tools.len()),
+        ..Default::default()
     };
     for message in &request.messages {
         let (tokens, parts) = message_accounting(message, billing, identity);
-        out.tokens = out.tokens.saturating_add(tokens);
-        if is_fixed_message(message) {
-            out.fixed_tokens = out.fixed_tokens.saturating_add(tokens);
-        }
-        out.messages.push(parts);
+        out.record_message(message, tokens, parts);
     }
     for tool in &request.tools {
         let tokens = schema_tokens(tool, identity);
         out.tokens = out.tokens.saturating_add(tokens);
         out.fixed_tokens = out.fixed_tokens.saturating_add(tokens);
+        out.tool_schema_tokens = out.tool_schema_tokens.saturating_add(tokens);
         out.tool_bytes.push(json_bytes(tool));
     }
     out
 }
 
 impl RequestAccounting {
+    fn record_message(&mut self, message: &Value, tokens: u64, parts: WireParts) {
+        self.tokens = self.tokens.saturating_add(tokens);
+        let system = matches!(message["role"].as_str(), Some("system" | "developer"));
+        if system {
+            self.system_tokens = self.system_tokens.saturating_add(tokens);
+        }
+        if system || !is_history(message) {
+            self.fixed_tokens = self.fixed_tokens.saturating_add(tokens);
+        }
+        self.messages.push(parts);
+    }
+
     /// Accounts one message appended after measurement (for example pressure guidance) and returns
     /// the updated token estimate. Only the appended message is traversed.
     pub fn push_message(
@@ -439,11 +447,7 @@ impl RequestAccounting {
         identity: CompactionIdentity<'_>,
     ) -> u64 {
         let (tokens, parts) = message_accounting(message, billing_for(policy, identity), identity);
-        self.tokens = self.tokens.saturating_add(tokens);
-        if is_fixed_message(message) {
-            self.fixed_tokens = self.fixed_tokens.saturating_add(tokens);
-        }
-        self.messages.push(parts);
+        self.record_message(message, tokens, parts);
         self.tokens
     }
 }

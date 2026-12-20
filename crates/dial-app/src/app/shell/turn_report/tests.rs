@@ -25,6 +25,24 @@ fn plain_answer_has_no_report() {
 }
 
 #[test]
+fn attempts_alone_do_not_imply_a_successful_request() {
+    let mut summary =
+        json!({"outcome":"completed", "main_request_receipt":{"attempts":{"remote":2}}});
+    assert!(
+        !render(&summary, &no_timing())
+            .unwrap()
+            .contains("successful")
+    );
+    summary["main_request_receipt"]["results"] =
+        json!({"succeeded":1,"unsuccessful":1,"last_success":"provider/model"});
+    let report = render(&summary, &no_timing()).unwrap();
+    assert_eq!(
+        line(&report, "Observed main requests:"),
+        "Observed main requests: 1 successful, 1 unsuccessful · last success: provider/model"
+    );
+}
+
+#[test]
 fn missing_summary_has_no_report() {
     assert_eq!(render(&serde_json::Value::Null, &no_timing()), None);
 }

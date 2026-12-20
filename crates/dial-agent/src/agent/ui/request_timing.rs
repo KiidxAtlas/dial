@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 const PHASES: usize = 6;
+const REQUEST_LIMIT: usize = 64;
 
 fn index(phase: RequestPhase) -> usize {
     match phase {
@@ -29,11 +30,14 @@ pub(super) struct Timing {
     requests: u64,
     failed: u64,
     retries: u64,
+    per_request: Vec<Value>,
 }
 impl Timing {
     pub(super) fn snapshot(&self) -> Value {
         json!({
             "requests": self.requests,
+            "per_request": self.per_request,
+            "omitted_requests": self.requests.saturating_sub(REQUEST_LIMIT as u64),
             "failed_requests": self.failed,
             "retry_backoffs": self.retries,
             "response_wait_ms": self.phases[0].as_millis(),
@@ -48,6 +52,14 @@ impl Timing {
         })
     }
     pub(super) fn add(&mut self, other: &Self) {
+        if self.per_request.len() < REQUEST_LIMIT {
+            self.per_request.push(json!({
+                "failed": other.failed != 0,
+                "response_wait_us": other.phases[0].as_micros(),
+                "generation_us": other.phases[3].as_micros(),
+                "total_us": other.phases.iter().sum::<Duration>().as_micros(),
+            }));
+        }
         for (total, value) in self.phases.iter_mut().zip(other.phases) {
             *total += value;
         }

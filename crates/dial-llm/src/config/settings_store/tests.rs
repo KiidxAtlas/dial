@@ -8,6 +8,26 @@ fn fixture() -> (tempfile::TempDir, tempfile::TempDir, Layout) {
 }
 
 #[test]
+fn migration_defers_if_either_layer_changed_after_validation() {
+    for edited in [0, 1] {
+        let (_home, _project, layout) = fixture();
+        let files = layout.config_files();
+        private_dir(files[1].parent().unwrap()).unwrap();
+        let orphan = b"[memory.semantic]\nembedding_model='example'\n";
+        write_private(&files[0], orphan).unwrap();
+        let originals = [Some(orphan.to_vec()), None];
+        let partner = b"[memory.semantic]\nembedding_base_url='https://example.org'\n";
+        write_private(&files[edited], partner).unwrap();
+        let layers = Default::default();
+        assert!(!publish_migrations(&layout, &originals, &layers, [true, false]).unwrap());
+        assert_eq!(fs::read(&files[edited]).unwrap(), partner);
+        if edited == 1 {
+            assert_eq!(fs::read(&files[0]).unwrap(), orphan);
+        }
+    }
+}
+
+#[test]
 fn home_workspace_loads_and_saves_existing_user_configuration() {
     let home = tempfile::tempdir().unwrap();
     let layout = Layout::with_user_dir(home.path(), home.path().join(".dial")).unwrap();

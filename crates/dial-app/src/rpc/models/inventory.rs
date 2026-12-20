@@ -5,6 +5,7 @@ use crate::llm::catalog::readiness::{
     Capabilities, Evidence, Readiness, ReadinessState, Role, RoleReadiness, RoleVerifiers,
     VerifyContext,
 };
+use crate::llm::profiles::ImageGenerationApi;
 use anyhow::Result;
 use dial_protocol::ErrorCode;
 use std::{
@@ -20,6 +21,16 @@ const UNPINNED_TTL_SECONDS: u64 = 600;
 pub(super) struct Observations {
     results: BTreeMap<String, Readiness>,
     pending: BTreeSet<String>,
+}
+
+impl ModelScan {
+    fn observations(&self) -> BTreeMap<String, Readiness> {
+        self.1
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .results
+            .clone()
+    }
 }
 
 fn preference(config: &Config, selection: &ModelSelection) -> String {
@@ -215,6 +226,24 @@ fn candidates(
             false,
         );
     }
+    // A provider may list a profile-backed generator as a chat model. Resolve the same
+    // profile as generation, including its ambiguity rules, without defeating a refusal.
+    for row in rows.values_mut() {
+        let entry = &mut row.entry;
+        if entry.metadata.image_generation != Some(ImageGenerationApi::Disabled)
+            && config.model_profiles.values().any(|p| {
+                p.provider == entry.selection.provider
+                    && p.model == entry.selection.model
+                    && p.capabilities.image_generation.is_some()
+            })
+            && let Some(api) = config
+                .with_selection(&entry.selection)
+                .active_model_profile()
+                .and_then(|profile| profile.capabilities.image_generation)
+        {
+            entry.metadata.image_generation = Some(api);
+        }
+    }
     rows
 }
 
@@ -229,6 +258,10 @@ fn preflight(config: &Config, row: &Candidate, role: Role) -> Option<Readiness> 
     let kind = entry.metadata.kind;
     let dedicated = service(&entry.selection.provider);
     let local = entry_source(entry) == "local";
+    if role == Role::Image && entry.metadata.image_generation == Some(ImageGenerationApi::Disabled)
+    {
+        return None;
+    }
     let applies = if dedicated {
         role == Role::Decision
     } else if explicit_role(entry, role) {
@@ -239,12 +272,7 @@ fn preflight(config: &Config, row: &Candidate, role: Role) -> Option<Readiness> 
                 matches!(kind, Unknown | Chat)
                     && !entry.metadata.declared_operations.excludes_chat()
             }
-            Role::Image => {
-                entry.accepts_image_role()
-                    || (kind == Unknown
-                        && entry.metadata.image_generation
-                            != Some(crate::llm::profiles::ImageGenerationApi::Disabled))
-            }
+            Role::Image => entry.accepts_image_role() || kind == Unknown,
             Role::Embedding => {
                 matches!(kind, Unknown | Embedding)
                     && !entry.metadata.declared_operations.excludes_embedding()
@@ -265,7 +293,9 @@ fn preflight(config: &Config, row: &Candidate, role: Role) -> Option<Readiness> 
             "embedding_override", "Clear the explicit semantic-memory endpoint and model overrides; they take precedence over the embedding role.",
         ));
     }
+    // The image adapter checks local components too, plus any explicit [image] override.
     if local
+        && role != Role::Image
         && let Some(readiness) = catalog::local_checkpoint_readiness(config, entry).remove(&role)
     {
         return Some(readiness);
@@ -309,7 +339,9 @@ fn preflight(config: &Config, row: &Candidate, role: Role) -> Option<Readiness> 
         Role::Decision => Some(dial_agent::judgment::decision_role_readiness(config, entry)),
         _ => None,
     };
-    if adapter.as_ref().is_some_and(|r| r.state == NeedsSetup) {
+    if adapter.as_ref().is_some_and(|r| {
+        r.state == NeedsSetup || r.reason_code.as_deref() == Some("image_output_route_missing")
+    }) {
         return adapter;
     }
     if entry.available && explicit_role(entry, role) && (role != Role::Decision || dedicated) {
@@ -336,12 +368,12 @@ fn preflight(config: &Config, row: &Candidate, role: Role) -> Option<Readiness> 
         } else if kind == Image && local {
             (
                 "checkpoint_unavailable",
-                "Install the required checkpoint components, then verify this role.",
+                "Install the required checkpoint components.",
             )
         } else {
             (
                 "listing_unverified",
-                "The model was discovered or configured. Verify this role on its actual route.",
+                "This model is configured or cached, but its availability is unknown.",
             )
         };
         Some(Readiness::new(Unverified, Evidence::Metadata).reason(code, detail))
@@ -510,6 +542,122 @@ fn resolve_readiness(
         .or(Some(base))
 }
 
+/// Only real listings and installed chat models can become defaults. A configured
+/// name or a static catalog entry alone is not evidence of availability.
+pub(super) fn chat_default(
+    layout: &Layout,
+    config: &Config,
+    scan: Option<&ModelScan>,
+) -> Option<Config> {
+    let current = config.selection();
+    let named = !config.model.trim().is_empty();
+    let saved = cached(layout);
+    let discovered = scan.and_then(ModelScan::snapshot);
+    let observations = scan.map(ModelScan::observations).unwrap_or_default();
+    let options: Vec<_> = candidates(
+        config,
+        &current,
+        &layout.user_dir,
+        config.provider.as_deref(),
+        discovered.as_deref(),
+        false,
+    )
+    .into_values()
+    .filter(|row| {
+        let s = &row.entry.selection;
+        row.entry.available
+            && row.entry.supports_chat()
+            && (!named || s.model == config.model)
+            && (config.endpoint.is_none() || config.selection_endpoint(s) == config.endpoint)
+    })
+    .collect();
+    if named && options.len() != 1 {
+        return None;
+    }
+    // Resolve ambiguity before applying the fallback policy. A favorite or an old
+    // API listing is not permission to start using a metered endpoint.
+    let mut ranked = Vec::new();
+    let mut subscription = None;
+    for row in options {
+        let s = &row.entry.selection;
+        let endpoint = config.selection_endpoint(s);
+        let on_device =
+            endpoint.is_none() && (entry_source(&row.entry) == "local" || s.provider == "apple");
+        if is_account_scoped_provider(&s.provider) {
+            // An old general-purpose catalog row isn't proof of active account access.
+            let active = subscription.get_or_insert_with(|| {
+                catalog::saved_subscription_models(&layout.user_dir)
+                    .into_iter()
+                    .filter(|entry| entry.available && entry.supports_chat())
+                    .map(|entry| preference(config, &entry.selection))
+                    .collect::<BTreeSet<_>>()
+            });
+            if !active.contains(&preference(config, s)) {
+                continue;
+            }
+        } else if !on_device
+            && config.endpoint.is_none()
+            && (config.provider.is_none()
+                || endpoint
+                    != config.selection_endpoint(&ModelSelection::new(&s.provider, &s.model)))
+        {
+            // A provider-specific default must not follow a role or favorite to a
+            // different endpoint, even when that route has a recent successful check.
+            continue;
+        }
+        let Some(readiness) =
+            resolve_readiness(config, layout, &row, Role::Chat, &observations, &saved)
+        else {
+            continue;
+        };
+        // A failed explicit check also reports Unverified. Only a listing that
+        // hasn't been checked may fall back to metadata alone.
+        let tier = match (readiness.state, readiness.checked_at) {
+            (ReadinessState::Ready, Some(_)) => 0,
+            (ReadinessState::Ready, None) => 1,
+            (ReadinessState::Unverified, None) => 2,
+            _ => continue,
+        };
+        let favorite = row.sources.iter().any(|source| source == "favorite");
+        ranked.push(((!on_device, tier, !favorite), row.entry.selection));
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    for (_, selection) in ranked {
+        if let Ok(next) = config.with_runtime_selection(&selection)
+            && crate::agent::make_backend(&next).is_ok()
+        {
+            return Some(next);
+        }
+    }
+    None
+}
+
+// Selection is not proof of successful inference. Only relax preflight results,
+// never an explicit failure or a missing prerequisite.
+fn selectable(entry: &catalog::ModelEntry, role: Role, readiness: &Readiness) -> bool {
+    match readiness.state {
+        ReadinessState::Ready => true,
+        ReadinessState::NeedsSetup => false,
+        ReadinessState::Unverified if readiness.checked_at.is_some() => false,
+        ReadinessState::Unverified => {
+            if !entry.available && is_account_scoped_provider(&entry.selection.provider) {
+                return false;
+            }
+            let reason = readiness.reason_code.as_deref();
+            match role {
+                Role::Image => reason == Some("image_probe_required"),
+                Role::Decision => reason == Some("decision_probe_required"),
+                Role::Chat | Role::Embedding => {
+                    matches!(
+                        reason,
+                        Some("operation_unverified" | "listing_unverified" | "probe_required")
+                    ) && (role == Role::Chat || entry.is_embedding() || explicit_role(entry, role))
+                }
+            }
+        }
+    }
+}
+
 pub(in crate::rpc) fn inventory_list(
     layout: &Layout,
     config: &Config,
@@ -520,12 +668,7 @@ pub(in crate::rpc) fn inventory_list(
     exact: bool,
 ) -> Vec<Value> {
     let discovered = scan.snapshot();
-    let observations = scan
-        .1
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .results
-        .clone();
+    let observations = scan.observations();
     let saved = cached(layout);
     candidates(
         config,
@@ -546,8 +689,12 @@ pub(in crate::rpc) fn inventory_list(
                 ))
             })
             .collect();
+        let eligible: BTreeMap<_, _> = map
+            .iter()
+            .map(|(&role, readiness)| (role, selectable(&row.entry, role, readiness)))
+            .collect();
         let projected = match role {
-            Some(role) => Some(map.get(&role)?),
+            Some(role) => Some((role, map.get(&role)?)),
             None => None,
         };
         let selection = &row.entry.selection;
@@ -555,9 +702,12 @@ pub(in crate::rpc) fn inventory_list(
             |s: &ModelSelection| s.provider == selection.provider && s.model == selection.model;
         let is_current = match role {
             Some(Role::Chat) => matched(current),
-            Some(Role::Image) => config
-                .role_selection("image")
-                .map_or_else(|| selection.model == config.image.model, matched),
+            Some(Role::Image) => config.role_selection("image").map_or_else(
+                || selection.model == config.image.model,
+                |s| {
+                    matched(s) && (!exact || preference(config, selection) == preference(config, s))
+                },
+            ),
             Some(Role::Decision) => config.role_selection("decision").is_some_and(matched),
             Some(Role::Embedding) => config.role_selection("embedding").is_some_and(matched),
             None => matched(current),
@@ -597,15 +747,18 @@ pub(in crate::rpc) fn inventory_list(
         if let Some(insert) = row.entry.metadata.insert {
             value["insert"] = json!(insert);
         }
-        if map.contains_key(&Role::Image) {
+        if let Some(image) = eligible.get(&Role::Image) {
+            value["image_selectable"] = json!(image);
             value["image_api"] = json!(row.entry.metadata.image_generation);
         }
-        if let Some(ready) = projected {
-            value["enabled"] = json!(ready.state == ReadinessState::Ready);
-            if let Some(detail) = &ready.detail {
+        if let Some((role, ready)) = projected {
+            let enabled = eligible[&role];
+            value["enabled"] = json!(enabled);
+            if !enabled && let Some(detail) = &ready.detail {
                 value["setup_hint"] = json!(detail);
             }
         }
+        value["role_selectable"] = json!(eligible);
         value["role_readiness"] = json!(map);
         Some(value)
     })
@@ -684,13 +837,13 @@ pub(super) fn select_on_route(
             .clone();
         let ready = resolve_readiness(config, layout, &row, role, &observations, &cached(layout))
             .expect("lookup checks applicability");
-        if ready.state != ReadinessState::Ready {
+        if !selectable(&row.entry, role, &ready) {
             return Err(crate::rpc::coded(
                 ErrorCode::Refused,
                 ready
                     .detail
                     .as_deref()
-                    .unwrap_or("Verify this model for the requested role first."),
+                    .unwrap_or("This model is not available for the requested role."),
             ));
         }
     }

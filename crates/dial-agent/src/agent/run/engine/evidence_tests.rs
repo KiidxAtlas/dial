@@ -446,3 +446,68 @@ fn lexical_find_rounds_credit_new_evidence_without_withholding_a_paraphrased_res
         RoundProgress::Productive
     );
 }
+
+#[test]
+fn evidence_pivot_precedes_the_shared_stop_and_never_changes_the_budget() {
+    use super::super::turn::progress::{Rung, STOP_AT};
+    for (limit, expected) in [(32, Some(STOP_AT / 2)), (0, None)] {
+        let mut engine = Engine::default();
+        engine.set_evidence_stall_limit(limit);
+        for round in 1..=STOP_AT {
+            let rung = engine.record_progress(RoundProgress::Stalled);
+            assert_eq!(matches!(rung, Rung::Stop(_)), round == STOP_AT);
+            assert_eq!(
+                engine.take_convergence_notice().is_some(),
+                Some(round) == expected
+            );
+            assert!(engine.take_convergence_notice().is_none());
+            if round < STOP_AT {
+                assert_eq!(engine.record_progress(RoundProgress::Neutral), Rung::Retry);
+                assert!(engine.take_convergence_notice().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn evidence_pivot_uses_the_settled_round_and_resets_after_new_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    engine.set_evidence_stall_limit(2);
+    let failure = |engine: &mut Engine, id| {
+        let mut result = ToolOutput::err("bad input");
+        engine.settle(
+            &workspace,
+            &read(id, "bad"),
+            &mut result,
+            Default::default(),
+            |_| false,
+        );
+    };
+    failure(&mut engine, "first");
+    engine.finish_tool_round().unwrap();
+    let failed = engine.take_convergence_notice().unwrap();
+    failure(&mut engine, "second");
+    let mut result = output(&"alpha body ".repeat(32));
+    engine.settle(
+        &workspace,
+        &read("fresh", "a.txt"),
+        &mut result,
+        Default::default(),
+        |_| true,
+    );
+    engine.finish_tool_round().unwrap();
+    assert!(engine.take_convergence_notice().is_none());
+    let before = result.text.clone();
+    engine.settle(
+        &workspace,
+        &read("again", "a.txt"),
+        &mut result,
+        Default::default(),
+        |_| true,
+    );
+    engine.finish_tool_round().unwrap();
+    assert_eq!(result.text, before);
+    assert_ne!(engine.take_convergence_notice().unwrap(), failed);
+}

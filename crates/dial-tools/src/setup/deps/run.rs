@@ -266,7 +266,7 @@ pub(in crate::setup) fn health_with_cancel(
         // These CLIs expose --help (or non-standard --version output). A version probe rejects a
         // healthy installation before the picker can start serving models or voices.
         "piper" | "mlx-whisper" | "vllm-mlx" | "vllm" | "sglang" | "exl3" | "mistral-rs"
-        | "ik-llama" | "atomic-engine" => {
+        | "ik-llama" | "atomic-engine" | "muse-inference" => {
             probe(location, &["--help"]).map(|_| format!("{id} CLI available"))
         }
         crate::llm::download::HUB_HELPER => {
@@ -496,6 +496,40 @@ fn runtime_version(text: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
+pub(crate) fn muse_host_supported() -> bool {
+    match prebuilt::current_platform() {
+        Some("darwin-arm64") => {
+            static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *SUPPORTED.get_or_init(|| {
+                probe(
+                    Path::new("/usr/bin/sw_vers"),
+                    &["-productVersion"],
+                    &AtomicBool::new(false),
+                )
+                .ok()
+                .and_then(|version| runtime_version(&version))
+                .is_some_and(|version| version >= (26, 2, 0))
+            })
+        }
+        // Check device visibility without running a program from PATH during discovery.
+        Some("linux-x64") => {
+            Path::new("/dev/nvidiactl").exists()
+                && fs::read_dir("/dev").is_ok_and(|mut entries| {
+                    entries.any(|entry| {
+                        entry.is_ok_and(|entry| {
+                            entry
+                                .file_name()
+                                .to_str()
+                                .and_then(|name| name.strip_prefix("nvidia"))
+                                .is_some_and(|index| index.parse::<u32>().is_ok())
+                        })
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Installs `id` after its declared prerequisites. Language servers require an existing package
 /// manager and use its normal installation directories; the returned path is authoritative.
 pub fn install_with_requirements(
@@ -509,6 +543,7 @@ pub fn install_with_requirements(
     if let Some(path) = super::ready_location(target, env) {
         return Ok(path);
     }
+    super::plan::check_install(target).map_err(anyhow::Error::msg)?;
     for required in target.requires {
         let needed = recipe(required).with_context(|| format!("unknown dependency {required}"))?;
         if locate(needed, env).is_none() {
@@ -831,6 +866,9 @@ pub fn preview_text(id: &str, env: &Env) -> String {
     if is_ready(recipe, env) {
         return format!("{} is already set up.", recipe.title);
     }
+    if let Err(blocked) = super::plan::check_install(recipe) {
+        return blocked.to_string();
+    }
     let mut lines = vec![format!("{}:", recipe.title)];
     if id == "hey-dial" {
         return super::kokoro::keyword_preview(&env.user_dir);
@@ -935,13 +973,7 @@ pub fn install_and_save(
     {
         return Ok(vec![format!("{}: {}", target.title, path.display())]);
     }
-    if let Some(path) = crate::llm::local_format::server_override(id) {
-        bail!(
-            "Configured {} executable {} is unavailable; fix or unset the override before installing",
-            target.title,
-            path.display()
-        );
-    }
+    super::plan::check_install(target).map_err(anyhow::Error::msg)?;
     if id == "mlx-runtime" {
         let mut done = Vec::new();
         let uv_recipe = recipe("uv").expect("registered uv");

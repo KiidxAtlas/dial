@@ -471,3 +471,29 @@ fn live_summary_request_is_the_live_anthropic_wire_prefix_plus_one_instruction()
     );
     assert_ne!(forced["tool_choice"], live_body["tool_choice"]);
 }
+
+#[test]
+fn remote_chat_completions_compaction_strips_all_dial_properties() {
+    let request = Chat {
+        messages: vec![
+            json!({"role":"system","content":"summarize","dial_prompt_band":"stable"}),
+            json!({"role":"user","content":"notes","dial_transient":true,"dial_mode_notice":true,"dial_compaction_context":true}),
+        ],
+        tools: vec![],
+        temperature: 0.0,
+        max_tokens: 64,
+        seed: None,
+    };
+    let body = remote_summary_body("test-model", &request, true);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages[0], json!({"role":"system","content":"summarize"}));
+    assert_eq!(messages[1], json!({"role":"user","content":"notes"}));
+    assert_eq!(body["model"], "test-model");
+    assert_eq!(body["stream"], false);
+    assert_eq!(body["max_tokens"], 64);
+
+    let custom = remote_summary_body("test-model", &request, false);
+    assert_eq!(custom["systemPrompt"], "summarize");
+    assert_eq!(custom["prompt"], "notes");
+    assert_eq!(custom["maxTokens"], 64);
+}

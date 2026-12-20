@@ -25,6 +25,27 @@ fn efficiency_suite_and_fixture_are_valid() {
 }
 
 #[test]
+fn context_matrix_extensions_parse_with_real_fixture_paths() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, count) in [
+        ("features", 14),
+        ("investigate", 14),
+        ("journeys", 11),
+        ("maintenance", 14),
+        ("recovery", 5),
+    ] {
+        let path = root.join(format!("examples/benchmarks/context-{name}.toml"));
+        let text = std::fs::read_to_string(path).unwrap();
+        let suite = BenchmarkSuite::parse_toml(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(suite.cases.len(), count, "{name}");
+        for case in suite.cases {
+            let project = root.join(case.project.unwrap());
+            assert!(project.is_dir(), "{}: {}", case.id, project.display());
+        }
+    }
+}
+
+#[test]
 fn registry_discovery_suite_and_fixture_are_valid() {
     let suite = BenchmarkSuite::parse_toml(include_str!(
         "../../../../examples/benchmarks/registry-discovery.toml"
@@ -517,4 +538,73 @@ fn rejects_escape_paths_and_symlinks_and_detects_baseline_regressions() {
         )
         .regressed
     );
+}
+
+#[test]
+fn percentage_efficiency_gate_and_three_state_verdicts_work() {
+    let base_metrics = RunMetrics {
+        prompt_tokens: 1000,
+        output_tokens: 200,
+        elapsed_ms: 1000,
+        requests: 10,
+        tool_calls: 10,
+        tool_errors: 0,
+        agent_succeeded: true,
+        efficiency: Some(json!({
+            "turns": [{"send": 1, "report": {"projection_bytes": {"system_bytes": 2000}}}]
+        })),
+        ..Default::default()
+    };
+    let make = |passed, metrics: RunMetrics| {
+        score_report(
+            "s",
+            vec![CaseResult {
+                evidence: None,
+                id: "a".into(),
+                passed,
+                checks_passed: usize::from(passed),
+                checks_total: 1,
+                metrics,
+            }],
+        )
+    };
+    let gate = RegressionThresholds::default_efficiency_gate();
+    let baseline = make(true, base_metrics.clone());
+
+    // Identical run -> Pass
+    let ok = compare_baseline_with_thresholds(&baseline, &baseline, gate);
+    assert_eq!(ok.verdict, ComparisonVerdict::Pass);
+    assert!(!ok.regressed && !ok.efficiency_regressed);
+
+    // +30% total tokens -> Regression (efficiency_regressed = true)
+    let bloated_tokens = make(
+        true,
+        RunMetrics {
+            prompt_tokens: 1360,
+            ..base_metrics.clone()
+        },
+    );
+    let token_cmp = compare_baseline_with_thresholds(&bloated_tokens, &baseline, gate);
+    assert_eq!(token_cmp.verdict, ComparisonVerdict::Regression);
+    assert!(token_cmp.regressed && token_cmp.efficiency_regressed);
+
+    // +5% permanent system_bytes -> Regression (limit is 3%)
+    let bloated_prompt = make(
+        true,
+        RunMetrics {
+            efficiency: Some(json!({
+                "turns": [{"send": 1, "report": {"projection_bytes": {"system_bytes": 2100}}}]
+            })),
+            ..base_metrics.clone()
+        },
+    );
+    let prompt_cmp = compare_baseline_with_thresholds(&bloated_prompt, &baseline, gate);
+    assert_eq!(prompt_cmp.verdict, ComparisonVerdict::Regression);
+    assert!(prompt_cmp.efficiency_regressed);
+
+    // No baseline passing case -> Inconclusive (not regressed)
+    let failing_base = make(false, base_metrics);
+    let inc = compare_baseline_with_thresholds(&baseline, &failing_base, gate);
+    assert_eq!(inc.verdict, ComparisonVerdict::Inconclusive);
+    assert!(!inc.regressed);
 }

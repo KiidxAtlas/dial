@@ -46,6 +46,40 @@ pub struct Response {
     pub truncated: bool,
 }
 
+impl Response {
+    pub(super) fn status_error(&self) -> String {
+        let retry = self.retry_after.map_or_else(String::new, |delay| {
+            format!("; Retry-After: {} seconds", delay.as_secs())
+        });
+        format!("HTTP {}{retry} from {}", self.status, self.url)
+    }
+}
+
+// A read uses one dedicated client. Any hop (including discovery) may veto reuse.
+fn reuse_seconds(headers: &ureq::http::HeaderMap) -> u64 {
+    if headers.contains_key("set-cookie") || headers.contains_key("expires") {
+        return 0;
+    }
+    let mut ttl: u64 = 120;
+    for value in headers.get_all("cache-control") {
+        let Ok(value) = value.to_str() else { return 0 };
+        for directive in value.split(',') {
+            let (name, value) = directive.split_once('=').unwrap_or((directive, ""));
+            match name.trim().to_ascii_lowercase().as_str() {
+                "no-store" | "no-cache" | "private" => return 0,
+                "max-age" => ttl = ttl.min(value.trim().trim_matches('"').parse().unwrap_or(0)),
+                _ => {}
+            }
+        }
+    }
+    ttl.saturating_sub(
+        headers
+            .get("age")
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .unwrap_or(0),
+    )
+}
+
 /// One budget shared by all optional HTML discovery, including redirects and network readers.
 struct Discovery {
     deadline: Instant,
@@ -85,6 +119,7 @@ pub struct Client {
     /// Total seconds one request may take, set from `web.timeout_secs` at each tool call.
     timeout_secs: AtomicU64,
     discovery: Option<Arc<Discovery>>,
+    reuse_secs: Arc<AtomicU64>,
 }
 
 impl Client {
@@ -118,7 +153,12 @@ impl Client {
             external_cancel: None,
             timeout_secs: AtomicU64::new(DEFAULT_WEB_TIMEOUT_SECS),
             discovery: None,
+            reuse_secs: Arc::new(AtomicU64::new(120)),
         }
+    }
+
+    pub(super) fn reuse_for(&self) -> Duration {
+        Duration::from_secs(self.reuse_secs.load(Ordering::Acquire))
     }
 
     /// Bound later requests to `secs` seconds in total (`web.timeout_secs`).
@@ -166,6 +206,7 @@ impl Client {
             in_flight: self.in_flight.clone(),
             external_cancel: self.external_cancel.clone(),
             timeout_secs: AtomicU64::new(self.timeout_secs.load(Ordering::Acquire)),
+            reuse_secs: self.reuse_secs.clone(),
             discovery: Some(Arc::new(Discovery {
                 deadline: Instant::now() + timeout,
                 remaining: Mutex::new(DiscoveryRemaining {
@@ -250,6 +291,7 @@ impl Client {
             return Err("discovery deadline exhausted".into());
         }
         let discovery = self.discovery.clone();
+        let reuse_secs = self.reuse_secs.clone();
         let deadline = discovery
             .as_ref()
             .map_or(Instant::now() + timeout, |budget| budget.deadline);
@@ -276,7 +318,7 @@ impl Client {
                 &headers,
                 post,
                 limit,
-                (timeout, discovery.as_deref()),
+                (timeout, discovery.as_deref(), &reuse_secs),
             ));
         });
         loop {
@@ -303,9 +345,9 @@ impl Client {
         headers: &[(&str, &str)],
         mut post: Option<(&str, &[u8])>,
         limit: usize,
-        bounds: (Duration, Option<&Discovery>),
+        bounds: (Duration, Option<&Discovery>, &AtomicU64),
     ) -> Result<Response, String> {
-        let (timeout, discovery) = bounds;
+        let (timeout, discovery, reuse_secs) = bounds;
         let deadline = discovery.map_or(Instant::now() + timeout, |budget| budget.deadline);
         let first = parse_url(url)?;
         let mut current = first.clone();
@@ -357,14 +399,20 @@ impl Client {
             };
             let mut response = sent.map_err(describe)?;
             let status = response.status().as_u16();
-            // An unrecognized delay (including a date) still rules out an immediate retry.
+            reuse_secs.fetch_min(reuse_seconds(response.headers()), Ordering::AcqRel);
             let retry_after = response.headers().get("retry-after").map(|value| {
-                let seconds = value
-                    .to_str()
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(60);
-                Duration::from_secs(seconds)
+                let value = value.to_str().unwrap_or_default().trim();
+                if let Ok(seconds) = value.parse() {
+                    return Duration::from_secs(seconds);
+                }
+                httpdate::parse_http_date(value).map_or(Duration::from_secs(60), |date| {
+                    let remaining = date
+                        .duration_since(std::time::SystemTime::now())
+                        .unwrap_or_default();
+                    Duration::from_secs(
+                        remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0),
+                    )
+                })
             });
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 let location = response

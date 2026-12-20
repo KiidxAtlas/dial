@@ -224,6 +224,25 @@ var dial = (() => {
       }
       return __dial_check__(name, passed, {path:source.path, sha256:source.sha256});
     },
+    async cases(name, predicate, yes, no, source) {
+      if (typeof predicate !== 'function' || ![yes, no].every(xs => Array.isArray(xs) && xs.length)) {
+        throw new TypeError('cases needs a predicate and nonempty yes and no arrays');
+      }
+      const total = yes.length + no.length;
+      const failures = [];
+      let count = 0;
+      for (const [label, examples, expected] of [['yes', [...yes], true], ['no', [...no], false]]) {
+        for (const [index, example] of examples.entries()) {
+          const result = await predicate(example);
+          if (result !== expected) {
+            count++;
+            if (failures.length < 5) failures.push(`${label}[${index}]${typeof result === 'boolean' ? '' : ' not bool'}`);
+          }
+        }
+      }
+      await this.check(count ? `${count} failed: ${failures.join(', ')}` : name, count === 0, source);
+      return total;
+    },
     async contrast(name, path, accepts, nearMiss) {
       if (typeof nearMiss !== 'string' || typeof accepts !== 'function') throw new TypeError('contrast needs a predicate and near-miss text');
       const source = await read(path);

@@ -237,6 +237,42 @@ fn preview_accounts_for_uv_installed_first() {
 }
 
 #[test]
+fn muse_uses_pinned_private_python_and_checks_host_before_uv_bootstrap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let muse = recipe("muse-inference").unwrap();
+    let env = fake_tools(tmp.path(), &["uv"]);
+    let planned = plan_methods(muse, &env).unwrap();
+    assert_eq!(
+        planned.expected,
+        install_dir(&env.user_dir, muse.id).join("bin/muse-inference")
+    );
+    let step = &planned.steps[0];
+    assert_eq!(step.args.last().unwrap(), "muse-inference==0.1.0rc5");
+    assert!(
+        step.args
+            .windows(2)
+            .any(|pair| pair == ["--python", "3.12"])
+    );
+    assert!(step.args.iter().any(|arg| arg == "--managed-python"));
+
+    let fresh = Env {
+        path: vec![],
+        user_dir: env.user_dir,
+    };
+    if super::super::run::muse_host_supported() {
+        assert_eq!(preview_plan(muse, &fresh).unwrap().steps[0].args, step.args);
+    } else {
+        assert!(matches!(
+            preview_plan(muse, &fresh),
+            Err(Blocked::Manual(_))
+        ));
+        assert!(setup_blocker(muse, &fresh).is_some());
+    }
+    let installed = fake_tools(tmp.path(), &[muse.program]);
+    assert_eq!(setup_blocker(muse, &installed), None);
+}
+
+#[test]
 fn fresh_piper_plan_bootstraps_private_uv_and_python() {
     if piper_install_blocker().is_some() {
         return;

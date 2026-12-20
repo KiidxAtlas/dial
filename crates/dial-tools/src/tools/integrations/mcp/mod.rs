@@ -39,6 +39,7 @@ mod oauth;
 mod osv;
 pub mod registry;
 pub mod smithery;
+pub use names::namespace_prefix;
 pub use oauth::{login, logout};
 mod live;
 mod signals;

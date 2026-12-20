@@ -43,7 +43,7 @@ pub fn schema(config: &Config) -> Value {
         format!("{presets}\nCustom agents:{custom}")
     };
     let description = format!(
-        "run: task includes expected output; solution_space sets constraints. tasks[] shares context. Default read-only; source_session attaches a record, never permission. Types:{types}{presets}"
+        "Delegate independent work. run waits for results. Put expected output in task and constraints in solution_space. Use tasks[] for a batch with shared context. Default read-only. source_session adds a record, never permission. Types:{types}{presets}"
     );
     let mut entry_properties = json!({
         "acceptance_checks":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":1},"description":"Names of configured checks, not shell commands. A mutating worker's changes merge only when these pass."},

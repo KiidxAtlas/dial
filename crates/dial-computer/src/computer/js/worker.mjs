@@ -116,11 +116,24 @@ function settleNative(message) {
 
 /** Native session facade: every method forwards to the host's DesktopSession. */
 function createNativeSession() {
+	// Share only simultaneous reads of the same handle. Any intervening native
+	// operation (especially input), or yielding the JS turn, invalidates it.
+	let lastRead;
+	function readHandle(method, key, args) {
+		if (typeof key !== "string") return native(method, args);
+		if (lastRead?.seq === nativeSeq && lastRead.method === method && lastRead.key === key) {
+			return lastRead.pending.then(value => structuredClone(value));
+		}
+		const pending = native(method, args);
+		lastRead = { method, key, seq: nativeSeq, pending };
+		queueMicrotask(() => { if (lastRead?.pending === pending) lastRead = undefined; });
+		return pending;
+	}
 	return {
 		capabilities: () => native("capabilities"),
 		listDisplays: () => native("listDisplays"),
 		listWindows: diagnostics => native("listWindows", { diagnostics }),
-		getWindow: id => native("getWindow", { id }),
+		getWindow: id => readHandle("getWindow", id, { id }),
 		capture: (target, caps) => native("capture", { target, caps }),
 		captureRegion: (target, region, caps) => native("captureRegion", { target, region, caps }),
 		cancel: reason => native("cancel", { reason }),
@@ -147,7 +160,7 @@ function createNativeSession() {
 		axQuery: (target, query) => native("axQuery", { target, query }),
 		axElementAt: (target, x, y) => native("axElementAt", { target, x, y }),
 		axFocused: () => native("axFocused"),
-		axNode: reference => native("axNode", { reference }),
+		axNode: reference => readHandle("axNode", reference, { reference }),
 		axAttributes: reference => native("axAttributes", { reference }),
 		axChildren: reference => native("axChildren", { reference }),
 		axParent: reference => native("axParent", { reference }),
@@ -156,6 +169,7 @@ function createNativeSession() {
 		axFocus: reference => native("axFocus", { reference }),
 		axClick: (reference, opts) => native("axClick", { reference, opts }),
 		verifiedPress: req => native("verifiedPress", req),
+		verifiedActivationClick: req => native("verifiedActivationClick", req),
 		verifiedFill: req => native("verifiedFill", req),
 		verifiedSaveExport: req => native("verifiedSaveExport", req),
 		taskStart: (taskId, goal) => native("taskStart", { taskId, goal }),
@@ -193,10 +207,23 @@ async function nativeCall(signal, call) {
 	}
 }
 
-function requirePointerPoint(method, x, y) {
-	if (!Number.isFinite(x) || !Number.isFinite(y)) {
-		throw new ToolError(`${method}(x, y) needs two finite numbers in the latest full screenshot of this same target. Pass ${method}(point.x, point.y), not ${method}(point); put options after y.`);
+// Accept locate() results without silently dropping a target or embedded options.
+function pointerArgs(method, target, x, y, options) {
+	if (x && typeof x === "object") {
+		const label = method === "scroll" ? "scroll point (pass {dx, dy} separately)" : `${method} point (pass options separately)`;
+		strictObject(x, ["x", "y", "target", "width", "height", "model"], label);
+		if (x.target !== undefined && x.target !== target) throw new ToolError(`${method}: point belongs to another target`);
+		if (options !== undefined || (y !== undefined && (!y || typeof y !== "object" || Array.isArray(y)))) {
+			throw new ToolError(`${method}(point, options?) cannot mix point and numeric coordinates`);
+		}
+		if (y !== undefined && (method === "move" || method === "elementAt")) throw new ToolError(`${method}(point) takes no options`);
+		options = y;
+		({ x, y } = x);
 	}
+	if (!Number.isFinite(x) || !Number.isFinite(y)) {
+		throw new ToolError(`${method} needs two finite numbers (x, y) or {x, y} in the latest full screenshot of this same target.`);
+	}
+	return [x, y, options];
 }
 
 function pointerOptions(options) {
@@ -247,12 +274,53 @@ function strictObject(value, allowed, label) {
 	}
 }
 
-function matchesFilter(window, filter) {
-	if (!filter) return true;
-	const app = filter.app?.toLocaleLowerCase();
-	const title = filter.title?.toLocaleLowerCase();
+// Keep owner metadata, not live handles, titles or permission state. A worker
+// restart or eviction invalidates the token; never fall back to a sibling.
+const windowBindings = new Map();
+function bindWindow({ id, pid, app }, sessionId) {
+	const key = JSON.stringify([sessionId, id]);
+	const prior = windowBindings.get(key);
+	windowBindings.delete(key);
+	if (!Number.isInteger(pid) || pid <= 0) return null;
+	const token = prior?.pid === pid && prior.app === app ? prior.token : randomUUID();
+	windowBindings.set(key, { id, pid, app, sessionId, token });
+	if (windowBindings.size > 1024) windowBindings.delete(windowBindings.keys().next().value);
+	return token;
+}
+
+function windowFailure(code, message, details = {}) {
+	return Object.assign(new ToolError(message), {
+		code,
+		recovery: { scope: windowScope(), hint: "Refresh windows(); verify the intended window before retrying. Do not assume it closed.", ...details },
+	});
+}
+
+function windowFilter(selector, sessionId) {
+	if (selector == null) return {};
+	const { id, pid, app, title, focused } = selector;
+	if (Object.hasOwn(selector, "binding")) {
+		const owner = Array.from(windowBindings.values()).find(entry => entry.token === selector.binding);
+		if (!owner || owner.sessionId !== sessionId || Object.keys(selector).length !== 1) {
+			throw windowFailure("stale_binding", "Unknown or invalid window binding; use {binding} alone from a fresh window in this session. Refresh windows() before retrying.");
+		}
+		return { id: owner.id, pid: owner.pid, exactApp: owner.app };
+	}
+	strictObject(selector, ["id", "pid", "app", "title", "focused"], "Window filter");
+	if ((id !== undefined && !(typeof id === "string" && id.length) && !Number.isSafeInteger(id)) ||
+		(pid !== undefined && (!Number.isInteger(pid) || pid <= 0 || pid > 0xffffffff)) ||
+		(app !== undefined && typeof app !== "string") || (title !== undefined && typeof title !== "string") ||
+		(focused !== undefined && typeof focused !== "boolean")) {
+		throw new ToolError("Window filter expects {id?: string or integer, pid?: positive integer, app?: string, title?: string, focused?: boolean} or {binding}.");
+	}
+	return { id, pid, app: app?.toLocaleLowerCase(), title: title?.toLocaleLowerCase(), focused };
+}
+
+function matchesFilter(window, { id, pid, app, title, focused, exactApp }) {
 	return (
-		(filter.id === undefined || window.id === String(filter.id)) &&
+		(id === undefined || window.id === String(id)) &&
+		(pid === undefined || window.pid === pid) &&
+		(exactApp === undefined || window.app === exactApp) &&
+		(focused === undefined || window.focused === focused) &&
 		(!app || window.app.toLocaleLowerCase().includes(app)) &&
 		(!title || window.title.toLocaleLowerCase().includes(title))
 	);
@@ -273,15 +341,18 @@ async function listWindowSnapshot(session, signal, runtimeIdentity) {
 }
 
 /** Explains what a window listing can see, so an absent window is not mistaken for a closed one. */
+function windowScope() {
+	return process.platform === "darwin"
+		? "on-screen shareable windows only; hidden, minimized or other-Space windows may be absent"
+		: "top-level windows the native backend reports; hidden or minimized windows may be absent";
+}
+
 function describeWindowSnapshot(snapshot) {
-	const scope =
-		process.platform === "darwin"
-			? "on-screen shareable windows only; hidden, minimized or other-Space windows may be absent"
-			: "top-level windows the native backend reports; hidden or minimized windows may be absent";
+	const scope = windowScope();
 	const completeness = snapshot.truncated
 		? `truncated at ${snapshot.limit} windows; explicit window(id) lookup bypasses this listing cap`
 		: "not truncated";
-	return `(window snapshot #${snapshot.seq} at ${snapshot.at} from worker ${snapshot.worker} listed ${snapshot.windows.length} window(s); ${completeness}; runtime: ${snapshot.runtime}, ${process.version}; scope: ${scope}. windows() and window(filter) share this source; window(id) uses targeted native lookup with the same safety filters; compare snapshot sequence, worker identity and runtime build when investigating changes.)`;
+	return `(window snapshot #${snapshot.seq} at ${snapshot.at} from worker ${snapshot.worker} listed ${snapshot.windows.length} window(s); ${completeness}; runtime: ${snapshot.runtime}, ${process.version}; scope: ${scope}. windows() and window(filter) share this source; window(id) and window({id}) use targeted native lookup with the same safety filters; compare snapshot sequence, worker identity and runtime build when investigating changes.)`;
 }
 
 /** Points scripts that use the Eval-only `computer` global at the run-scope `desktop` facade. */
@@ -1349,12 +1420,16 @@ class ComputerRuntime {
 // Desktop object model exposed to scripts
 // ---------------------------------------------------------------------------
 
+function captureCaps(context, options) {
+	const { captureMaxWidth, captureMaxHeight } = context.snapshot;
+	return options?.preview === true
+		? { maxWidth: Math.min(1280, captureMaxWidth), maxHeight: Math.min(896, captureMaxHeight) }
+		: { maxWidth: captureMaxWidth, maxHeight: captureMaxHeight };
+}
+
 async function captureScreenshot(session, getContext, target, options, region, window) {
 	const context = getContext();
-	const caps = {
-		maxWidth: context.snapshot.captureMaxWidth,
-		maxHeight: context.snapshot.captureMaxHeight,
-	};
+	const caps = captureCaps(context, options);
 	const frame = await nativeCall(context.signal, () =>
 		region === undefined ? session.capture(target, caps) : session.captureRegion(target, region, caps),
 	);
@@ -1362,12 +1437,14 @@ async function captureScreenshot(session, getContext, target, options, region, w
 }
 
 async function emitScreenshot(context, frame, options, window) {
-	const bytes = frameBytes(frame.data);
-	const destination = path.join(os.tmpdir(), `dial-computer-${randomUUID()}.png`);
-	await fsp.writeFile(destination, bytes);
+	// Native frames already carry base64. Keep display-only previews in memory;
+	// silent captures (including locate) and ordinary screenshots still need a path.
+	const preview = options?.preview === true && !options.silent;
+	const destination = preview ? undefined : path.join(os.tmpdir(), `dial-computer-${randomUUID()}.png`);
+	if (destination) await fsp.writeFile(destination, frameBytes(frame.data));
 	throwIfAborted(context.signal);
 	const result = {
-		path: destination,
+		...(destination ? { path: destination } : {}),
 		target: frame.target,
 		width: frame.width,
 		height: frame.height,
@@ -1376,7 +1453,7 @@ async function emitScreenshot(context, frame, options, window) {
 		...(frame.region ? { region: frame.region } : {}),
 	};
 	const scaled = frame.width !== frame.sourceWidth || frame.height !== frame.sourceHeight;
-	context.screenshots.push({
+	if (destination) context.screenshots.push({
 		...result,
 		sourceWidth: frame.sourceWidth,
 		sourceHeight: frame.sourceHeight,
@@ -1387,15 +1464,21 @@ async function emitScreenshot(context, frame, options, window) {
 		const label = window && window.id === frame.target && window.id !== "desktop" && !window.id.startsWith("display:")
 			? `${frame.target} (app=${JSON.stringify(window.app)}, title=${JSON.stringify(window.title)})`
 			: frame.target;
+		const data = typeof frame.data === "string" ? frame.data : frameBytes(frame.data).toString("base64");
+		const previous = context.lastPreview;
+		const key = preview ? JSON.stringify(result) : undefined;
+		context.lastPreview = preview ? { key, data } : undefined;
+		const unchanged = preview && previous?.key === key && previous.data === data;
+		const suffix = destination ? ` → ${destination}` : unchanged ? " (unchanged preview)" : " (preview)";
 		context.output.push({
 			type: "text",
 			text: frame.region
-				? `zoom ${label} ${dimensions}; region=${JSON.stringify(frame.region)}; ${coordinates}; use the base full screenshot coordinates for input, not zoom pixels → ${destination}`
-				: `screenshot ${label} ${dimensions}; ${coordinates} → ${destination}`,
+				? `zoom ${label} ${dimensions}; region=${JSON.stringify(frame.region)}; ${coordinates}; use the base full screenshot coordinates for input, not zoom pixels${suffix}`
+				: `screenshot ${label} ${dimensions}; ${coordinates}${suffix}`,
 		});
-		context.output.push({
+		if (!unchanged) context.output.push({
 			type: "image",
-			data: bytes.toString("base64"),
+			data,
 			mimeType: "image/png",
 			detail: "original",
 		});
@@ -1424,6 +1507,87 @@ async function locateTarget(session, getContext, target, description) {
 	return result;
 }
 
+function desktopHelp(topic) {
+	const signatures = {
+		window: ["desktop.windows({app?, title?, id?, pid?, focused?})", "desktop.window(id | filter | {binding})", "desktop.apps.list({query?, runningOnly?})", "desktop.apps.open(idOrName, options?)"],
+		browser: ["desktop.browser.capabilities()", "desktop.browser.tabs({app, windowId?, titleContains?, urlContains?}) → {tabs, issues}", "(await desktop.ref(tab.ref)).activate(options?)"],
+		ax: ["win.ax({format: 'json', all?, maxDepth?, maxNodes?})", "win.axQuery(query) → nodes", "win.find({role?, title?, value?, limit?}) → elements", "(await desktop.ref(ref)).activate({expect: {elementValueEquals, timeoutMs?}})", "el.actions()", "el.value()", "el.attributes()"],
+		pointer: ["target.screenshot(options?)", "target.click(x, y, options?) or target.click({x, y}, options?)", "doubleClick, move, holdMouse and desktop.elementAt also accept points", "target.scroll(point, {dx?, dy?})", "target.drag([[x,y], {x,y}, …], options?)"],
+	};
+	if (topic === undefined) return signatures;
+	if (typeof topic !== "string" || !Object.hasOwn(signatures, topic)) throw new ToolError(`help topics: ${Object.keys(signatures).join(", ")}`);
+	return signatures[topic];
+}
+
+function browserCapabilities(caps) {
+	const accessibility = caps.ax === true && !["denied", "unavailable"].includes(caps.axPermission);
+	return {
+		accessibility,
+		tabs: accessibility ? "accessible tab strips only" : "unavailable",
+		urlFilter: "only when exposed by tab accessibility attributes",
+		javascriptExecution: false, domAccess: false,
+	};
+}
+
+// Tab roles also occur inside arbitrary pages. Only accept tab groups outside
+// document subtrees, never a page's own ARIA controls or an orphaned node.
+function browserTabNodes(nodes) {
+	const chrome = new Map();
+	const tabs = [];
+	for (const node of nodes) {
+		const parent = chrome.get(node.parentRef);
+		if ((!parent && node.depth !== 0) || /^(webarea|document|documentweb|documentframe|textarea)$/i.test(node.role)
+			|| /^(AXWebArea|Document|document web|document frame)$/i.test(node.nativeRole)) continue;
+		chrome.set(node.ref, node);
+		if (parent?.role === "tabgroup" && (node.role === "tab" || node.role === "radio")) tabs.push(node);
+	}
+	return tabs;
+}
+
+async function browserTabs(session, context, options) {
+	strictObject(options, ["app", "windowId", "titleContains", "urlContains"], "browser.tabs");
+	const { app, windowId, titleContains, urlContains } = options;
+	if (windowId !== undefined && !(typeof windowId === "string" && windowId.trim()) && !Number.isSafeInteger(windowId)) {
+		throw new ToolError("browser.tabs windowId must be a nonempty string or integer");
+	}
+	if (typeof app !== "string" || !app.trim() || [titleContains, urlContains].some(s => s !== undefined && (typeof s !== "string" || !s.trim()))) {
+		throw new ToolError("browser.tabs requires an exact app name and nonempty strings for any filters");
+	}
+	const { signal, snapshot } = context;
+	const listing = await listWindowSnapshot(session, signal, snapshot.runtimeIdentity);
+	const windows = listing.windows.filter(w => w.app.toLowerCase() === app.toLowerCase() && (windowId === undefined || String(windowId) === w.id));
+	const issues = [];
+	const tabs = [];
+	if (!windows.length) issues.push({ code: "no_visible_window", scope: windowScope() });
+	if (listing.truncated || windows.length > 8) issues.push({ code: "window_list_incomplete" });
+	for (const win of windows.slice(0, 8)) {
+		const issue = code => issues.push({ windowId: win.id, code });
+		try {
+			const tree = await nativeCall(signal, () => session.axSnapshot(win.id, { format: "json", all: true, maxNodes: 2000 }));
+			if (tree.truncated || tree.skipped) issue("partial_tree");
+			const candidates = browserTabNodes(tree.nodes ?? []);
+			if (!candidates.length) issue("no_accessible_tab_strip");
+			let missingUrl = false;
+			for (const node of candidates) {
+				if (titleContains && !node.title?.toLowerCase().includes(titleContains.toLowerCase())) continue;
+				if (urlContains) {
+					const attrs = Object.fromEntries(await nativeCall(signal, () => session.axAttributes(node.ref)));
+					const url = attrs.AXURL || attrs.url || attrs.uri;
+					if (typeof url !== "string" || !/^https?:\/\//i.test(url)) { missingUrl = true; continue; }
+					if (!url.includes(urlContains)) continue;
+				}
+				tabs.push({ windowId: win.id, ref: node.ref, title: node.title, enabled: node.enabled, selected: node.selected, value: node.value });
+			}
+			if (missingUrl) issue("url_unavailable");
+		} catch (error) {
+			if (error instanceof ToolAbortError || signal.aborted) throw error;
+			if (!(error instanceof ToolError)) throw error;
+			issue("accessibility_unavailable");
+		}
+	}
+	return { tabs, issues };
+}
+
 class El {
 	#session;
 	#getContext;
@@ -1439,6 +1603,7 @@ class El {
 		this.enabled = node.enabled;
 		this.focused = node.focused;
 		this.childCount = node.childCount;
+		this.selected = node.selected;
 	}
 
 	async value() {
@@ -1473,6 +1638,43 @@ class El {
 		const context = this.#getContext();
 		guardRun(context, "perform");
 		await nativeCall(context.signal, () => this.#session.axPerform(this.ref, action));
+	}
+
+	async activate(options = {}) {
+		const context = this.#getContext();
+		guardRun(context, "activate");
+		const plan = structuredClone(options);
+		strictObject(plan, ["expect", "fallback"], "activate options");
+		if (plan.fallback !== undefined && (plan.fallback !== "click" || !plan.expect)) throw new ToolError("activate fallback must be 'click' with an observable expect condition");
+		if (!Object.hasOwn(plan, "expect")) {
+			await this.press();
+			return { outcome: "dispatched", inputSent: true };
+		}
+		const { expect } = plan;
+		strictObject(expect, ["windowTitleContains", "elementQuery", "elementValueEquals", "elementFocused", "selected", "timeoutMs"], "activate expectation");
+		if (expect.elementQuery !== undefined) validateElementQuery(expect.elementQuery);
+		if (expect.windowTitleContains !== undefined && (typeof expect.windowTitleContains !== "string" || !expect.windowTitleContains.trim())) {
+			throw new ToolError("windowTitleContains requires a non-empty title");
+		}
+		if (expect.elementValueEquals !== undefined && typeof expect.elementValueEquals !== "string") throw new ToolError("elementValueEquals requires a string");
+		if (expect.selected !== undefined && typeof expect.selected !== "boolean") throw new ToolError("selected requires a boolean");
+		if (expect.elementFocused !== undefined && typeof expect.elementFocused !== "boolean") throw new ToolError("elementFocused requires a boolean");
+		if (expect.timeoutMs !== undefined && (!Number.isInteger(expect.timeoutMs) || expect.timeoutMs < 50 || expect.timeoutMs > 60000)) {
+			throw new ToolError("timeoutMs must be an integer from 50 to 60000");
+		}
+		if (!Object.entries(expect).some(([key, value]) => key !== "timeoutMs" && value !== undefined)) throw new ToolError("activate requires an observable expectation");
+		const elementRef = this.ref;
+		const node = await nativeCall(context.signal, () => this.#session.axNode(elementRef));
+		if (!node.windowId) throw new ToolError("Verified activation needs an element from a window's ax() or find(). Nothing was sent.");
+		if (expect.selected !== undefined && !expect.elementQuery && typeof node.selected !== "boolean") {
+			throw new ToolError("This control does not expose selected state. Inspect value() or use a window title or elementQuery expectation. Nothing was sent.");
+		}
+		const req = { target: node.windowId, elementRef, expect };
+		if (node.nativeRole?.startsWith("AX") && node.actions?.length && !node.actions.includes("AXPress")) {
+			if (plan.fallback !== "click") throw new ToolError("AXPress unavailable. AXShowMenu is not activation. Inspect the target and explicitly opt into fallback:'click' with expect only for a visible control. Nothing was sent.");
+			return await nativeCall(context.signal, () => this.#session.verifiedActivationClick(req));
+		}
+		return await nativeCall(context.signal, () => this.#session.verifiedPress(req));
 	}
 
 	async press() {
@@ -1524,11 +1726,32 @@ function elementList(elements) {
 	return elements;
 }
 
-function validateSequenceQuery(query) {
-	strictObject(query, ["role", "title", "value"], "sequence elementQuery");
+// These are hints from untrusted accessibility content, never a trigger for
+// recovery input. Do not treat a Reload toolbar button or a tab title as a crash.
+function axPageState(nodes) {
+	const evidence = new Set();
+	let status = "unknown";
+	for (const node of nodes) {
+		if (!/^(heading|statictext|text|document|webarea|alert|paragraph|label)$/i.test(node.role)) continue;
+		for (const field of [node.title, node.description, node.value]) {
+			if (typeof field !== "string") continue;
+			const text = field.trim().replaceAll("’", "'");
+			if (/^(aw, snap!|gah[.!]? your tab just crashed[.!]?|this (?:tab|page) has crashed[.!]?|sad tab|error code: (?:status_access_violation|result_code_hung|sigsegv|out of memory))$/i.test(text)) {
+				status = "crashed";
+			} else if (/^(this site can't be reached|this page (?:isn't working|can't be displayed)|problem loading page|server not found|(?:dns_probe|err)_[A-Z_]+)$/i.test(text)) {
+				if (status === "unknown") status = "error";
+			} else continue;
+			if (evidence.size < 4) evidence.add(text.slice(0, 120));
+		}
+	}
+	return { status, evidence: [...evidence] };
+}
+
+function validateElementQuery(query) {
+	strictObject(query, ["role", "title", "value"], "elementQuery");
 	const filters = Object.values(query);
 	if (!filters.length || filters.some(value => typeof value !== "string" || !value.trim())) {
-		throw new ToolError("act.sequence requires non-empty element filters");
+		throw new ToolError("elementQuery requires non-empty element filters");
 	}
 }
 
@@ -1542,13 +1765,13 @@ function validateSequence(steps) {
 	for (const step of plan) {
 		const fill = step?.action === "fill";
 		strictObject(step, ["action", "elementQuery", fill ? "value" : "expect"], "sequence step");
-		validateSequenceQuery(step.elementQuery);
+		validateElementQuery(step.elementQuery);
 		if (fill) {
 			if (typeof step.value !== "string") throw new ToolError("sequence fill requires a string value");
 		} else {
 			if (step.action !== "press") throw new ToolError("sequence supports only fill and press");
 			strictObject(step.expect, ["elementQuery", "elementValueEquals"], "sequence press expectation");
-			validateSequenceQuery(step.expect.elementQuery);
+			validateElementQuery(step.expect.elementQuery);
 			if (step.expect.elementValueEquals !== undefined && typeof step.expect.elementValueEquals !== "string") {
 				throw new ToolError("sequence elementValueEquals must be a string");
 			}
@@ -1592,40 +1815,49 @@ class Win {
 	async click(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "click");
-		requirePointerPoint("click", x, y);
+		[x, y, options] = pointerArgs("click", this.id, x, y, options);
 		await nativeCall(context.signal, () => this.#session.click(this.id, x, y, pointerOptions(options)));
 	}
 
 	async doubleClick(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "doubleClick");
-		requirePointerPoint("doubleClick", x, y);
+		[x, y, options] = pointerArgs("doubleClick", this.id, x, y, options);
 		await nativeCall(context.signal, () => this.#session.click(this.id, x, y, pointerOptions({ ...options, count: 2 })));
 	}
 
 	async move(x, y) {
 		const context = this.#getContext();
 		guardRun(context, "move");
-		requirePointerPoint("move", x, y);
+		[x, y] = pointerArgs("move", this.id, x, y);
 		await nativeCall(context.signal, () => this.#session.moveMouse(this.id, x, y, pointerOptions()));
 	}
 
 	async drag(points, options) {
 		const context = this.#getContext();
 		guardRun(context, "drag");
+		if (!Array.isArray(points) || points.length < 2) throw new ToolError("drag requires an array of at least two points");
 		await nativeCall(context.signal, () =>
 			this.#session.drag(
 				this.id,
-				points.map(([x, y]) => ({ x, y })),
+				points.map(point => {
+					if (Array.isArray(point) && (point.length !== 2 || !point.every(Number.isFinite))) {
+						throw new ToolError("drag tuples must be [x,y] pairs of two finite numbers");
+					}
+					const [x, y] = Array.isArray(point)
+						? pointerArgs("drag", this.id, point[0], point[1])
+						: pointerArgs("drag", this.id, point);
+					return { x, y };
+				}),
 				pointerOptions(options),
 			),
 		);
 	}
 
-	async scroll(x, y, options = {}) {
+	async scroll(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "scroll");
-		requirePointerPoint("scroll", x, y);
+		[x, y, options = {}] = pointerArgs("scroll", this.id, x, y, options);
 		await nativeCall(context.signal, () =>
 			this.#session.scroll(this.id, x, y, options.dx ?? 0, options.dy ?? 0, pointerOptions(options)),
 		);
@@ -1654,7 +1886,7 @@ class Win {
 	async holdMouse(x, y, options) {
 		const context = this.#getContext();
 		guardRun(context, "holdMouse");
-		requirePointerPoint("holdMouse", x, y);
+		[x, y, options] = pointerArgs("holdMouse", this.id, x, y, options);
 		validateHold(options);
 		if (options.keys !== undefined) validateKeys(options.keys, "keys");
 		await nativeCall(context.signal, () => this.#session.holdMouse(this.id, x, y, options));
@@ -1662,13 +1894,18 @@ class Win {
 
 	async observe(options) {
 		const context = this.#getContext();
+		if (options?.preferAx !== undefined) {
+			// A second hit proves ambiguity. Never pick the first or click through it.
+			const query = structuredClone(options.preferAx);
+			validateElementQuery(query);
+			const matches = await this.find({ ...query, limit: 2 });
+			if (matches.length) return { target: this.id, matches: [...matches], ambiguous: matches.length > 1 };
+			return this.screenshot({ preview: true, silent: options.silent });
+		}
 		const result = await nativeCall(context.signal, () =>
 			this.#session.observe(
 				this.id,
-				{
-					maxWidth: context.snapshot.captureMaxWidth,
-					maxHeight: context.snapshot.captureMaxHeight,
-				},
+				captureCaps(context, options),
 				options && { all: options.all, maxDepth: options.maxDepth },
 			),
 		);
@@ -1699,7 +1936,7 @@ class Win {
 		};
 	}
 
-	async #sequence(steps) {
+	async #sequence(steps, background = false) {
 		const context = this.#getContext();
 		guardRun(context, "act.sequence");
 		const plan = validateSequence(steps);
@@ -1707,22 +1944,25 @@ class Win {
 		const results = [];
 		for (const { action, ...options } of plan) {
 			const stop = reason => [...results, { action, reason, outcome: "not_applied", inputSent: false }];
-			if (!target.focused || !Number.isInteger(target.pid) || target.pid <= 0) {
-				return stop("Expected a focused window with a known process ID");
+			if ((!background && !target.focused) || !Number.isInteger(target.pid) || target.pid <= 0) {
+				return stop("Expected a known process ID and, for interactive sequences, a focused window");
 			}
 			const live = await nativeCall(context.signal, () => this.#session.getWindow(target.id));
-			if (!live?.focused || ["id", "app", "pid", "title", "x", "y", "width", "height"].some(key => live[key] !== target[key])) {
+			if (!live || ["focused", "id", "app", "pid", "title", "x", "y", "width", "height"].some(key => live[key] !== target[key])) {
 				return stop("Window identity, focus or bounds changed");
 			}
-			const control = await nativeCall(context.signal, () => this.#session.controlState());
-			if (control?.active !== true) return stop("Active task control required");
+			if (!background) {
+				const control = await nativeCall(context.signal, () => this.#session.controlState());
+				if (control?.active !== true) return stop("Active task control required");
+			}
 			const win = new Win(this.#session, this.#getContext, live);
 			const precondition = {
-				windowId: target.id, expectedPid: target.pid, requireFocused: true,
+				windowId: target.id, expectedPid: target.pid, requireFocused: target.focused,
 				expectedBounds: { ...win.bounds, tolerancePx: 0 },
 				expectedAppContains: target.app, expectedTitleContains: target.title, requireElementEnabled: true,
 			};
-			const result = await win.act[action]({ ...options, precondition });
+			// Only validated AX queries reach this point. No key/menu or coordinate fallback.
+			const result = await win.act[action]({ ...options, precondition, takeover: false });
 			results.push(result);
 			if (result.outcome !== "verified") break;
 		}
@@ -1732,6 +1972,7 @@ class Win {
 	get act() {
 		return {
 			sequence: steps => this.#sequence(steps),
+			background: steps => this.#sequence(steps, true),
 			press: async options => {
 				const context = this.#getContext();
 				guardRun(context, "act.press");
@@ -1773,7 +2014,17 @@ class Win {
 
 	async ax(options) {
 		const { signal } = this.#getContext();
-		return (await nativeCall(signal, () => this.#session.axSnapshot(this.id, options))).text;
+		const format = options?.format ?? "text";
+		if (!["text", "json"].includes(format)) throw new ToolError("ax format must be text or json");
+		const snapshot = await nativeCall(signal, () => this.#session.axSnapshot(this.id, options));
+		if (format === "text") return snapshot.text;
+		return { ...snapshot, pageState: axPageState(snapshot.nodes) };
+	}
+
+	async axQuery(query = {}) {
+		strictObject(query, ["role", "title", "value", "limit"], "axQuery");
+		const { signal } = this.#getContext();
+		return await nativeCall(signal, () => this.#session.axQuery(this.id, query));
 	}
 
 	async find(query) {
@@ -1799,7 +2050,7 @@ class Win {
 			const { signal } = this.#getContext();
 			return new El(this.#session, this.#getContext, await nativeCall(signal, () => this.#session.axNode(ref)));
 		})();
-		for (const method of ["press", "click", "doubleClick", "focus", "setValue", "fill", "type", "select", "reveal", "scroll", "screenshot", "value", "text", "bounds"]) {
+		for (const method of ["press", "activate", "click", "doubleClick", "focus", "setValue", "fill", "type", "select", "reveal", "scroll", "screenshot", "value", "text", "bounds"]) {
 			promise[method] = (...args) => promise.then(el => el[method](...args));
 		}
 		return promise;
@@ -2057,7 +2308,9 @@ class ComputerWorkerCore {
 		}
 		try {
 			const session = await this.#ensureSession(message.session);
-			this.#transport.send({ type: "capabilities", id: message.id, ok: true, capabilities: await session.capabilities() });
+			const caps = await session.capabilities();
+			const capabilities = { ...caps, browser: browserCapabilities(caps), help: "call help() for window, browser, ax and pointer signatures" };
+			this.#transport.send({ type: "capabilities", id: message.id, ok: true, capabilities });
 		} catch (error) {
 			this.#transport.send({
 				type: "capabilities",
@@ -2118,7 +2371,9 @@ class ComputerWorkerCore {
 
 	#createDesktopScope(session) {
 		const getContext = this.#currentRunContext;
-		const makeWin = window => new Win(session, getContext, window);
+		const makeWin = window => Object.assign(new Win(session, getContext, window), {
+			binding: bindWindow(window, getContext().snapshot.sessionId),
+		});
 		const el = node => new El(session, getContext, node);
 		const desktopTarget = new Win(session, getContext, {
 			id: "desktop",
@@ -2131,6 +2386,11 @@ class ComputerWorkerCore {
 			focused: false,
 		});
 		return withCaptureAlias({
+			help: desktopHelp,
+			browser: {
+				capabilities: async () => browserCapabilities(await nativeCall(getContext().signal, () => session.capabilities())),
+				tabs: options => browserTabs(session, getContext(), options),
+			},
 			capabilities: async () => {
 				const { signal } = getContext();
 				return await nativeCall(signal, () => session.capabilities());
@@ -2207,29 +2467,39 @@ class ComputerWorkerCore {
 					return await nativeCall(signal, () => session.controlState());
 				},
 			},
-			windows: async filter => {
+			windows: async selector => {
 				const { signal, snapshot } = getContext();
+				const filter = windowFilter(selector, snapshot.sessionId);
 				const listing = await listWindowSnapshot(session, signal, snapshot.runtimeIdentity);
 				// Preserve the listing's flat geometry alongside the usual window helpers.
 				return listing.windows.filter(window => matchesFilter(window, filter)).map(window => Object.assign(makeWin(window), window));
 			},
 			window: async selector => {
 				const context = getContext();
-				if (typeof selector === "string" || typeof selector === "number") {
-					const window = await nativeCall(context.signal, () => session.getWindow(String(selector)));
+				const filter = windowFilter(typeof selector === "string" || typeof selector === "number" ? { id: selector } : selector, context.snapshot.sessionId);
+				if (filter.id !== undefined) {
+					const id = String(filter.id);
+					let window;
+					try {
+						window = await nativeCall(context.signal, () => session.getWindow(id));
+					} catch (error) {
+						if (!(error instanceof ToolError)) throw error;
+						throw windowFailure("window_unavailable", error.message, { id });
+					}
+					if (!matchesFilter(window, filter)) {
+						throw windowFailure("window_mismatch", `Window ${id} no longer matches the requested identity or filters. Refresh windows(); no sibling was substituted.`, { id });
+					}
 					return makeWin(window);
 				}
 				const snapshot = await listWindowSnapshot(session, context.signal, context.snapshot.runtimeIdentity);
-				const windows = snapshot.windows;
-				const matches = windows.filter(window => matchesFilter(window, selector));
-				if (matches.length === 0) {
-					throw new ToolError(`no window matches ${JSON.stringify(selector)} ${describeWindowSnapshot(snapshot)}`);
-				}
-				if (matches.length > 1) {
-					const candidates = matches.map(window => `${window.id} ${window.app} ${JSON.stringify(window.title)}`).join("\n");
-					throw new ToolError(
-						`multiple windows match ${JSON.stringify(selector)}:\n${candidates}\n${describeWindowSnapshot(snapshot)}`,
-					);
+				const matches = snapshot.windows.filter(window => matchesFilter(window, filter));
+				if (matches.length !== 1 || snapshot.truncated) {
+					const candidates = matches.map(({ id, app, pid, title, focused }) => ({ id, app, pid, title, focused }));
+					const lines = candidates.map(window => `${window.id} ${window.app} ${JSON.stringify(window.title)} (pid ${window.pid ?? "unknown"})`).join("\n");
+					const reason = matches.length === 0 ? "no window matches" : matches.length > 1 ? "multiple windows match" : "cannot verify uniqueness for";
+					throw windowFailure(snapshot.truncated ? "window_listing_truncated" : matches.length ? "ambiguous_window" : "window_not_found",
+						`${reason} ${JSON.stringify(selector)}${lines ? `:\n${lines}\n` : " "}${describeWindowSnapshot(snapshot)}`,
+						{ candidates, truncated: snapshot.truncated, limit: snapshot.limit, listed: snapshot.windows.length });
 				}
 				return makeWin(matches[0]);
 			},
@@ -2252,6 +2522,7 @@ class ComputerWorkerCore {
 			holdMouse: desktopTarget.holdMouse.bind(desktopTarget),
 			elementAt: async (x, y) => {
 				const { signal } = getContext();
+				[x, y] = pointerArgs("elementAt", "desktop", x, y);
 				const node = await nativeCall(signal, () => session.axElementAt("desktop", x, y));
 				return node ? el(node) : null;
 			},

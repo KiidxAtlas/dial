@@ -398,6 +398,7 @@ enum ReadCoverage {
     Lines(LineCoverage),
     RawPartial(RawCoverage),
     Partial(&'static str),
+    Web(Value),
     #[default]
     Unknown,
 }
@@ -414,6 +415,7 @@ struct RawCoverage {
 impl ReadCoverage {
     fn receipt(&self) -> Value {
         match self {
+            Self::Web(receipt) => receipt.clone(),
             Self::Lines(lines) => serde_json::json!(lines),
             Self::RawPartial(raw) => serde_json::json!(raw),
             Self::Partial(reason) => serde_json::json!({"status":"partial", "reason":reason}),
@@ -542,7 +544,9 @@ fn read_target(
 ) -> Result<String, String> {
     let input = req_str(args, "path")?;
     if crate::tools::net::web::read::is_url(input) {
-        return crate::tools::net::web::read::read(ws, args, cancel);
+        let (text, receipt) = crate::tools::net::web::read::read(ws, args, cancel, budget)?;
+        *coverage = ReadCoverage::Web(receipt);
+        return Ok(text);
     }
     if let Some(resolver) = crate::tools::integrations::host_uri::scheme_of(input)
         .and_then(|scheme| ws.host_uris().filter(|resolver| resolver.serves(&scheme)))
@@ -725,6 +729,9 @@ fn read_target(
         && let Ok(resolved) = ws.resolve_read(path_text)
         && fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir())
     {
+        if path_text != input && crate::llm::images::raster_selector(input).is_some() {
+            return Err("image must be a regular file, not a directory".into());
+        }
         let explicit_offset = offset.map(|o| o.min(usize::MAX as u64) as usize);
         let explicit_limit = if present(args, "limit") {
             Some(limit)
@@ -749,7 +756,7 @@ fn read_target(
             return Err("image must be a regular file no larger than 64 MiB".into());
         }
         return Ok(format!(
-            "Image: {path_text} ({} bytes; attached to the next model request when vision is available)",
+            "Image: {input} ({} bytes; attached to the next model request when vision is available)",
             meta.len()
         ));
     }
@@ -972,15 +979,24 @@ fn read_paths_outcomes(
     } else {
         1
     };
-    let demands = super::workers::with_workers(
+    let mut demands = super::workers::with_workers(
         workers,
         |target| target_demand(ws, args, target),
         |prepare| prepare(&targets),
     );
+    let mut duplicates = vec![None; targets.len()];
+    for (i, path) in targets.iter().enumerate() {
+        if crate::tools::net::web::is_url(path)
+            && let Some(first) = targets[..i].iter().position(|other| other == path)
+        {
+            duplicates[i] = Some(first);
+            demands[i] = 64;
+        }
+    }
     let shares = fair_shares(&demands, rows);
     let mut reserved_after: usize = shares.iter().sum();
     let mut out = String::new();
-    let mut outcomes = Vec::with_capacity(targets.len());
+    let mut outcomes: Vec<TargetOutcome> = Vec::with_capacity(targets.len());
     let mut single = args.clone();
     single
         .as_object_mut()
@@ -989,6 +1005,24 @@ fn read_paths_outcomes(
     for (index, path) in targets.iter().enumerate() {
         reserved_after -= shares[index];
         let remaining = rows.saturating_sub(out.len());
+        if let Some(first) = duplicates[index]
+            && remaining >= 64
+        {
+            let previous = &outcomes[first];
+            let mut receipt = previous.coverage.receipt();
+            receipt["duplicate_of"] = serde_json::json!(first + 1);
+            out.push_str(&format!(
+                "[URL {} repeats target {}]{SECTION_GAP}",
+                index + 1,
+                first + 1
+            ));
+            outcomes.push(TargetOutcome::new(
+                path,
+                previous.status,
+                ReadCoverage::Web(receipt),
+            ));
+            continue;
+        }
         if remaining < READ_FOOTER_RESERVE {
             // No room left for a row: name the rest so the next call can read them.
             let rest = &targets[index..];
@@ -1009,9 +1043,14 @@ fn read_paths_outcomes(
         // What the budget holds beyond the later plans, never below the floor, and always leaving
         // room for the section gap that follows this target.
         let max_room = remaining.saturating_sub(SECTION_GAP.len());
+        let floor = if crate::tools::net::web::is_url(path) {
+            READ_FOOTER_RESERVE
+        } else {
+            PATH_ROOM_FLOOR
+        };
         let room = remaining
             .saturating_sub(reserved_after)
-            .max(PATH_ROOM_FLOOR.min(max_room))
+            .max(floor)
             .min(max_room);
         single["path"] = Value::String(path.to_string());
         let (status, coverage) = match read_one(ws, &single, cancel, room) {
@@ -1025,7 +1064,14 @@ fn read_paths_outcomes(
             }
             Err(error) => {
                 out.push_str(&error_line(path, &error));
-                (TargetStatus::Failed, ReadCoverage::Unknown)
+                let receipt = if crate::tools::net::web::is_url(path) {
+                    ReadCoverage::Web(
+                        serde_json::json!({"status":"failed", "error": &error[..error.floor_char_boundary(error.len().min(ERROR_LINE_CAP))]}),
+                    )
+                } else {
+                    ReadCoverage::Unknown
+                };
+                (TargetStatus::Failed, receipt)
             }
         };
         outcomes.push(TargetOutcome::new(path, status, coverage));
@@ -1039,6 +1085,9 @@ fn read_paths_outcomes(
 /// floor for its header and footer. Only metadata is read here. A target that cannot be resolved
 /// is planned at the floor alone and then reports its own error.
 fn target_demand(ws: &Workspace, args: &Value, input: &str) -> usize {
+    if crate::tools::net::web::is_url(input) {
+        return MAX_READ_PATHS_BYTES;
+    }
     let Ok((path, selector)) = select::split_target(ws, input) else {
         return PATH_ROOM_FLOOR;
     };
@@ -1199,7 +1248,7 @@ pub(in crate::tools) fn read_paths_output(
             "read": read,
             "failed": failed,
             "omitted": omitted,
-            "complete": failed + omitted == 0,
+            "complete": failed + omitted == 0 && !outcomes.iter().any(|target| matches!(&target.coverage, ReadCoverage::Web(data) if data["status"] == "partial")),
         })),
         text,
         is_error: read == 0,

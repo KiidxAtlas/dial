@@ -228,8 +228,11 @@ fn streamed_text_is_restored_across_chunk_boundaries() {
 #[test]
 fn disabled_config_builds_no_masker_and_touches_no_key() {
     let dir = tempfile::tempdir().unwrap();
-    let config = Config::default();
-    assert!(!config.enabled);
+    assert!(Config::default().enabled, "masking is on by default");
+    let config = Config {
+        enabled: false,
+        ..Config::default()
+    };
     assert!(Masker::from_config(&config, dir.path()).unwrap().is_none());
     assert!(!key_path(dir.path()).exists());
 }

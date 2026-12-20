@@ -6,6 +6,8 @@ fn removes_only_bookkeeping_and_preserves_evidence_text() {
     let original = json!({"role":"tool","content":"answer [artifact://proof]","tool_call_id":"1",
         "dial_evidence":{"artifact":"artifact://proof"},"dial_recall":"notes",
         "dial_transient":true,"unknown":"reject me","dial_turn_draft":{"original":"typed"},
+        "dial_mode_notice":true,"dial_client_context":true,"dial_identity_context":true,
+        "dial_sent_note":"user|dial_mode_notice=true",
         "dial_type":{"id":"board"},"dial_structured_text":true,
         "dial_checkpoint":{"session":"session-id","turn":3},
         "dial_identity_name":"Atlas",
@@ -18,6 +20,10 @@ fn removes_only_bookkeeping_and_preserves_evidence_text() {
     let projected = canonical(&original);
     assert!(projected.get("dial_evidence").is_none());
     assert!(projected.get("dial_transient").is_none());
+    assert!(projected.get("dial_mode_notice").is_none());
+    assert!(projected.get("dial_client_context").is_none());
+    assert!(projected.get("dial_identity_context").is_none());
+    assert!(projected.get("dial_sent_note").is_none());
     assert!(projected.get("dial_recall").is_none());
     assert!(projected.get("dial_turn_draft").is_none());
     assert!(projected.get("dial_type").is_none());
@@ -38,6 +44,70 @@ fn removes_only_bookkeeping_and_preserves_evidence_text() {
         original["dial_provider_content"]
     );
     assert!(original.get("dial_evidence").is_some());
+}
+
+#[test]
+fn strip_wire_bookkeeping_removes_every_dial_property_on_chat_completions_wire() {
+    let user_notice = json!({
+        "role": "user",
+        "content": "<dial-notice kind=\"session_mode\">Plan mode is on</dial-notice>",
+        "dial_transient": true,
+        "dial_mode_notice": true,
+        "dial_client_context": true,
+        "dial_identity_context": true,
+        "dial_portable_rules": true,
+        "dial_reminder": "reasoning",
+        "dial_research_cue": true,
+        "dial_future_marker": {"nested": 1},
+        "dial_provider_content": [{"type": "text", "text": "opaque"}],
+        "dial_images": [{"url": "artifact://img"}],
+        "unknown": "keep for schema validation"
+    });
+    let mut stripped = user_notice.clone();
+    strip_wire_bookkeeping(&mut stripped);
+    assert_eq!(
+        stripped,
+        json!({
+            "role": "user",
+            "content": "<dial-notice kind=\"session_mode\">Plan mode is on</dial-notice>",
+            "unknown": "keep for schema validation"
+        })
+    );
+
+    let req = crate::llm::Chat {
+        messages: vec![
+            json!({"role": "system", "content": "policy", "dial_prompt_band": "stable"}),
+            json!({
+                "role": "user",
+                "content": "hi",
+                "dial_transient": true,
+                "dial_mode_notice": true,
+                "dial_client_context": true,
+                "dial_portable_rules": true,
+                "dial_future_marker": true
+            }),
+        ],
+        tools: vec![],
+        temperature: 0.0,
+        max_tokens: 64,
+        seed: None,
+    };
+    let original = req.messages.clone();
+    let body = crate::llm::request_body("llama-3.3-70b-versatile", &req, 5, false).unwrap();
+    let wire_messages = body["messages"].as_array().unwrap();
+    assert_eq!(
+        wire_messages[0],
+        json!({"role": "system", "content": "policy"})
+    );
+    assert_eq!(wire_messages[1], json!({"role": "user", "content": "hi"}));
+    assert!(wire_messages.iter().all(|message| {
+        message
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with("dial_"))
+    }));
+    assert_eq!(req.messages, original);
 }
 
 #[test]

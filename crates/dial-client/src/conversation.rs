@@ -68,6 +68,8 @@ pub struct ToolEntry {
     pub summary: String,
     /// Arguments as streamed (`tool_arguments`) or recorded in history (JSON text).
     pub arguments: String,
+    /// Latest engine-rendered draft while arguments stream, never evidence of a change.
+    pub edit_preview: Option<String>,
     /// Live output streamed while the call runs (`tool_output`).
     pub output: String,
     /// Latest live status of the running call (`tool_progress`); each event replaces the last.
@@ -620,10 +622,38 @@ impl Conversation {
                 tool.arguments.push_str(text("delta"));
                 true
             }
+            "edit_preview" => {
+                // A preview follows tool_arguments. Never create rows from late frames or
+                // attach a draft to an executing call.
+                let id = text("id");
+                if !self.turn_running
+                    || self.batch_closed
+                    || id.is_empty()
+                    || event
+                        .request_id()
+                        .zip(self.turn_request)
+                        .is_some_and(|(a, b)| a != b)
+                {
+                    return false;
+                }
+                let Some(&index) = self.tool_rows.get(id) else {
+                    return false;
+                };
+                if !self.speculative_tools.contains(&index)
+                    || self.tool_at(index).batch != self.batch
+                {
+                    return false;
+                }
+                let preview = text("text");
+                self.tool_at(index).edit_preview =
+                    (!preview.is_empty()).then(|| preview.to_owned());
+                true
+            }
             "tool_call" => {
                 let index = self.tool_row(text("call_id"));
                 self.speculative_tools.retain(|&draft| draft != index);
                 let tool = self.tool_at(index);
+                tool.edit_preview = None;
                 text("name").clone_into(&mut tool.name);
                 text("summary").clone_into(&mut tool.summary);
                 true
@@ -849,6 +879,7 @@ impl Conversation {
         let tool = self.tool_at(index);
         tool.result = Some(outcome);
         tool.progress = None;
+        tool.edit_preview = None;
         self.running_tools.retain(|&running| running != index);
         self.speculative_tools.retain(|&draft| draft != index);
     }
@@ -949,6 +980,11 @@ impl Conversation {
     /// after their response's boundary event, so a boundary closes the batch only once it
     /// holds a call; the next call row then starts a new batch.
     fn end_batch(&mut self) {
+        for &index in &self.speculative_tools {
+            if let Entry::Tool(tool) = &mut self.entries[index] {
+                tool.edit_preview = None;
+            }
+        }
         if self.batch_used {
             self.batch_closed = true;
             self.batch_used = false;
@@ -1221,6 +1257,25 @@ fn tool_outcome(
     text: String,
     facts: dial_protocol::transcript::ToolFacts<'_>,
 ) -> ToolOutcome {
+    let mut data = body
+        .get("data")
+        .filter(|data| !data.is_null())
+        .or_else(|| body.get("dial_verify").filter(|data| data.is_object()))
+        .or_else(|| {
+            body["dial_evidence"]
+                .get("outcome")
+                .filter(|data| data.is_object())
+        })
+        .cloned();
+    if let Some(counts) = body.get("dial_line_counts").filter(|v| v.is_array())
+        && let Some(fields) = data
+            .get_or_insert_with(|| Value::Object(Default::default()))
+            .as_object_mut()
+    {
+        fields
+            .entry("line_counts")
+            .or_insert_with(|| counts.clone());
+    }
     ToolOutcome {
         text,
         outcome_known: facts.is_error.is_some(),
@@ -1239,16 +1294,7 @@ fn tool_outcome(
             .or_else(|| body["dial_execution"].get("process"))
             .filter(|process| process.is_object())
             .cloned(),
-        data: body
-            .get("data")
-            .filter(|data| !data.is_null())
-            .or_else(|| body.get("dial_verify").filter(|data| data.is_object()))
-            .or_else(|| {
-                body["dial_evidence"]
-                    .get("outcome")
-                    .filter(|data| data.is_object())
-            })
-            .cloned(),
+        data,
     }
 }
 

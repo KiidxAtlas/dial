@@ -102,6 +102,14 @@ pub(super) fn pack(agent: &Agent<'_>, params: &Value) -> Result<Value> {
     pack_live(layout, &lease, params)
 }
 
+/// Atomically rewrite the active session's JSONL journal to drop abandoned branches and
+/// superseded pre-compaction records. Normal writes remain strictly append-only.
+pub(super) fn repack(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
+    let _: serde::de::IgnoredAny = request(params)?;
+    let report = agent.session_mut().repack().map_err(owner_error)?;
+    Ok(serde_json::to_value(report)?)
+}
+
 /// Pack the exact attached journal without entering the turn's actor mailbox.
 pub(super) fn pack_live(
     layout: &Layout,
@@ -311,9 +319,19 @@ pub(super) fn schedule_list(layout: &Layout, params: &Value) -> Result<Value> {
     let _: EmptyRequest = request(params)?;
     let store = Store::new(layout)?;
     let runs = store.last_runs()?;
-    let entries: Vec<Value> = store.load()?.into_iter().map(|entry| {
-        json!({"last_run":runs.get(&entry.id),"access":entry.access_description(),"entry":entry})
-    }).collect();
+    let now = crate::schedule::now();
+    let entries: Vec<Value> = store
+        .load()?
+        .into_iter()
+        .map(|entry| {
+            let last_run = runs.get(&entry.id).copied();
+            // An unavailable log must not prevent managing the saved schedule.
+            let (ids, latest) = Store::run_sessions(layout, &entry.id).unwrap_or_default();
+            json!({"last_run":last_run,"next_run":crate::schedule::next_run(&entry, last_run, now),
+            "session_ids":ids,"last_session_id":latest,
+            "access":entry.access_description(),"entry":entry})
+        })
+        .collect();
     Ok(json!({"schedules":entries}))
 }
 
@@ -346,10 +364,22 @@ struct AddScheduleRequest {
     every: Option<String>,
     #[serde(default)]
     watch: Vec<String>,
+    /// Times of day (`08:00`, `8am`), in the computer's local time zone.
+    #[serde(default)]
+    at: Vec<String>,
+    /// Weekdays for `at` (`mon`..`sun`, `weekdays`, `weekends`); empty means every day.
+    #[serde(default)]
+    days: Vec<String>,
     #[serde(default)]
     allow: Vec<String>,
     #[serde(default)]
     approve_all: bool,
+    /// Save it switched off; it never runs until saved again without `paused`.
+    #[serde(default)]
+    paused: bool,
+    /// Replace the schedule with this `id` (edit, pause or resume) instead of adding one.
+    #[serde(default)]
+    replace: bool,
     #[serde(default)]
     confirm: bool,
 }
@@ -358,7 +388,10 @@ struct AddScheduleRequest {
 pub(super) fn schedule_add(layout: &Layout, params: &Value) -> Result<Value> {
     let params: AddScheduleRequest = request(params)?;
     consent(params.confirm)?;
-    let entry = Entry::new(
+    if params.replace && params.id.is_none() {
+        return Err(invalid("replace needs the id of a saved schedule"));
+    }
+    let mut entry = Entry::new(
         params.id,
         params.prompt,
         params.every.as_deref(),
@@ -366,11 +399,23 @@ pub(super) fn schedule_add(layout: &Layout, params: &Value) -> Result<Value> {
         params.allow,
         params.approve_all,
     )
+    .and_then(|entry| entry.with_times(&params.at, &params.days))
     .map_err(invalid)?;
-    // Store::add assigns an omitted id and validates under its update lock.
+    entry.paused = params.paused;
     let access = entry.access_description();
-    let id = Store::new(layout)?.add(entry).map_err(invalid)?;
-    Ok(json!({"id":id,"saved":true,"access":access,"requires_runner":true}))
+    let store = Store::new(layout)?;
+    let id = if params.replace {
+        if !store.load()?.iter().any(|saved| saved.id == entry.id) {
+            return Err(coded(ErrorCode::NotFound, "schedule id not found"));
+        }
+        let id = entry.id.clone();
+        store.replace(entry).map_err(invalid)?;
+        id
+    } else {
+        // Store::add assigns an omitted id and validates under its update lock.
+        store.add(entry).map_err(invalid)?
+    };
+    Ok(json!({"id":id,"saved":true,"access":access,"paused":params.paused,"requires_runner":true}))
 }
 
 #[derive(Deserialize)]

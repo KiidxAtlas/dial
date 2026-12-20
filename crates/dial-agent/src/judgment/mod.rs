@@ -3,6 +3,7 @@
 //! to the main model. Local Omni and hosted TypeSafe use typed choice APIs instead of chat.
 
 pub mod cache;
+pub mod probe;
 mod readiness;
 pub mod resources;
 pub mod typesafe;
@@ -41,12 +42,13 @@ pub struct Question<'a> {
 }
 
 /// A decided choice. `cached` answers cost nothing; `cost_usd` is the provider price of the model calls
-/// made, when the backend can price them.
+/// made, when the backend can price them. `facts` names the probes the decision consulted.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Judgment {
     pub choice: String,
     pub cached: bool,
     pub cost_usd: Option<f64>,
+    pub facts: Vec<String>,
 }
 
 /// Raw model reply with its provider price, when known.
@@ -59,6 +61,22 @@ pub struct Answer {
 /// `retry` is set when the previous reply was not a listed choice.
 pub trait Backend {
     fn answer(&mut self, question: &Question<'_>, retry: bool) -> Result<Answer>;
+
+    /// Whether this backend can ask for a probe before choosing. Typed choice services cannot;
+    /// they receive every offered fact with the context instead.
+    fn probes(&self) -> bool {
+        false
+    }
+
+    /// Answer with read-only probes on offer; the reply is a choice or one offered probe name.
+    fn answer_probing(
+        &mut self,
+        _question: &Question<'_>,
+        _retry: bool,
+        _offer: &probe::Offer<'_>,
+    ) -> Result<Answer> {
+        bail!("this judgment backend cannot request probes")
+    }
 }
 
 fn validate(question: &Question<'_>) -> Result<()> {
@@ -124,7 +142,7 @@ pub fn key_for(model: &str, question: &Question<'_>) -> String {
     crate::hex(&hasher.finalize())
 }
 
-fn user_prompt(question: &Question<'_>, retry: bool) -> String {
+fn payload(question: &Question<'_>, retry: bool) -> Value {
     let mut payload = json!({
         "question": question.question,
         "choices": question.choices,
@@ -140,7 +158,11 @@ fn user_prompt(question: &Question<'_>, retry: bool) -> String {
         payload["previous_reply"] =
             json!("not one of the choices; reply with only the JSON object");
     }
-    payload.to_string()
+    payload
+}
+
+fn user_prompt(question: &Question<'_>, retry: bool) -> String {
+    payload(question, retry).to_string()
 }
 
 /// Each choice with what it means; a choice without criteria means its own name.
@@ -174,6 +196,7 @@ pub fn judge(
             choice,
             cached: true,
             cost_usd: None,
+            facts: Vec::new(),
         });
     }
     let mut cost_usd: Option<f64> = None;
@@ -192,6 +215,7 @@ pub fn judge(
                     choice,
                     cached: false,
                     cost_usd,
+                    facts: Vec::new(),
                 });
             }
             Err(error) => last_error = error.to_string(),
@@ -381,6 +405,49 @@ pub(crate) fn advice(
     )
 }
 
+/// Like [`advice`], but the decision model may request any of `probes` (and the precedent of
+/// earlier outcomes for this question) before choosing. See [`probe`].
+pub(crate) fn advice_probed(
+    config: &Config,
+    question: &Question<'_>,
+    probes: &[probe::Probe<'_>],
+    usage: &crate::llm::usage::Scope,
+    cancel: Arc<AtomicBool>,
+) -> Result<Judgment> {
+    with_judge(
+        config,
+        &config.user_dir,
+        RULE_TTL_SECS,
+        Some(usage),
+        cancel,
+        |cache, backend, model| {
+            probe::judge_probed(cache, backend, model, question, probes, now_secs())
+        },
+    )
+}
+
+/// Record whether the step after `choice` went well, so later decisions on the same question can
+/// consult the precedent. Stored next to the judgment cache under `user_dir`.
+pub fn record_outcome(
+    user_dir: &std::path::Path,
+    question: &Question<'_>,
+    choice: &str,
+    helped: bool,
+) -> Result<()> {
+    ensure!(
+        question.choices.contains(&choice),
+        "outcome choice {choice:?} is not one of the choices"
+    );
+    let path = cache::default_path(user_dir)
+        .ok_or_else(|| anyhow!("no user directory for decision outcomes"))?;
+    cache::Cache::open(&path, RULE_TTL_SECS, CACHE_MAX_ROWS)?.record_outcome(
+        &probe::question_id(question),
+        choice,
+        helped,
+        now_secs(),
+    )
+}
+
 /// Never decide on a shared prefix of longer tasks, including legacy truncated cache entries.
 pub(crate) fn eligible_context(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().nth(MAX_CONTEXT_CHARS - 1).is_none()
@@ -438,8 +505,8 @@ pub struct ProviderBackend<'a> {
     pub cancel: Arc<AtomicBool>,
 }
 
-impl Backend for ProviderBackend<'_> {
-    fn answer(&mut self, question: &Question<'_>, retry: bool) -> Result<Answer> {
+impl ProviderBackend<'_> {
+    fn chat(&mut self, system: &str, user: String) -> Result<Answer> {
         // This also gates the retry after an invalid choice, before backend startup.
         ensure!(
             !self.cancel.load(std::sync::atomic::Ordering::SeqCst),
@@ -447,8 +514,8 @@ impl Backend for ProviderBackend<'_> {
         );
         let request = Chat {
             messages: vec![
-                json!({"role": "system", "content": SYSTEM}),
-                json!({"role": "user", "content": user_prompt(question, retry)}),
+                json!({"role": "system", "content": system}),
+                json!({"role": "user", "content": user}),
             ],
             tools: Vec::new(),
             temperature: 0.0,
@@ -488,6 +555,25 @@ impl Backend for ProviderBackend<'_> {
             text: result?.text,
             cost_usd,
         })
+    }
+}
+
+impl Backend for ProviderBackend<'_> {
+    fn answer(&mut self, question: &Question<'_>, retry: bool) -> Result<Answer> {
+        self.chat(SYSTEM, user_prompt(question, retry))
+    }
+
+    fn probes(&self) -> bool {
+        true
+    }
+
+    fn answer_probing(
+        &mut self,
+        question: &Question<'_>,
+        retry: bool,
+        offer: &probe::Offer<'_>,
+    ) -> Result<Answer> {
+        self.chat(probe::SYSTEM, probe::user_prompt(question, retry, offer))
     }
 }
 

@@ -15,6 +15,17 @@ pub(in crate::agent) struct ContextMeter {
     breakdown: Option<ContextBreakdown>,
 }
 
+/// Reuse the context budget estimates; no extra tokenization or billing inference.
+/// Fixed includes system, tool schemas and all other non-history (tail) messages.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(in crate::agent) struct TokenEstimates {
+    pub estimated_fixed_tokens: u64,
+    pub estimated_system_tokens: u64,
+    pub estimated_tool_schema_tokens: u64,
+    pub estimated_request_tail_tokens: u64,
+    pub estimated_history_tokens: u64,
+}
+
 /// Disjoint provider-neutral wire byte estimates, not tokenizer counts or billed usage.
 #[derive(Default, serde::Serialize)]
 pub(in crate::agent) struct RequestOverhead {
@@ -26,11 +37,21 @@ pub(in crate::agent) struct RequestOverhead {
     #[serde(skip)]
     pub economy_system_bytes: usize,
     #[serde(skip)]
+    pub system_by_band: std::collections::BTreeMap<crate::llm::prompt::Band, usize>,
+    #[serde(skip)]
     pub history_bytes: usize,
     #[serde(skip)]
     pub request_tail_bytes: usize,
     #[serde(skip)]
     pub breakdown: ContextBreakdown,
+    #[serde(skip)]
+    pub estimates: TokenEstimates,
+    #[serde(skip)]
+    pub draft_projection: evidence::DraftProjection,
+    #[serde(skip)]
+    pub guidance_priority: Option<&'static str>,
+    #[serde(skip)]
+    pub artifact_guidance: Option<&'static str>,
 }
 
 impl RequestOverhead {
@@ -60,6 +81,16 @@ pub(in crate::agent) fn overhead(
     );
     let mut out = RequestOverhead {
         tool_schema_bytes: accounting.tool_bytes.iter().sum(),
+        estimates: TokenEstimates {
+            estimated_fixed_tokens: accounting.fixed_tokens,
+            estimated_system_tokens: accounting.system_tokens,
+            estimated_tool_schema_tokens: accounting.tool_schema_tokens,
+            estimated_request_tail_tokens: accounting
+                .fixed_tokens
+                .saturating_sub(accounting.system_tokens)
+                .saturating_sub(accounting.tool_schema_tokens),
+            estimated_history_tokens: accounting.tokens.saturating_sub(accounting.fixed_tokens),
+        },
         ..Default::default()
     };
     out.breakdown.add_tool_bytes(&accounting.tool_bytes);
@@ -68,6 +99,9 @@ pub(in crate::agent) fn overhead(
         out.breakdown.add_message(message, parts);
         if matches!(message["role"].as_str(), Some("system" | "developer")) {
             out.economy_system_bytes += bytes;
+            *out.system_by_band
+                .entry(crate::llm::prompt::band(message))
+                .or_default() += bytes;
         } else if message["dial_transient"] == true {
             out.request_tail_bytes += bytes;
         } else {

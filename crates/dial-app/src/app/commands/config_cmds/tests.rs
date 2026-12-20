@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn preset_names_follow_omp_rule() {
+fn preset_names_allow_hyphens_and_underscores_but_not_leading_digits() {
     assert!(valid_name("fast-1_x"));
     assert!(!valid_name("1abc"));
     assert!(!valid_name("a.b"));

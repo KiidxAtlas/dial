@@ -100,6 +100,53 @@ fn custom_guarded_resolver_is_preserved_and_silent_body_can_be_cancelled() {
 }
 
 #[test]
+fn stop_does_not_wait_for_blocked_dns() {
+    use std::sync::mpsc;
+
+    #[derive(Debug)]
+    struct BlockedDns {
+        started: mpsc::Sender<()>,
+        release: parking_lot::Mutex<mpsc::Receiver<()>>,
+    }
+    impl Resolver for BlockedDns {
+        fn resolve(
+            &self,
+            _: &ureq::http::Uri,
+            _: &ureq::config::Config,
+            _: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            self.started.send(()).unwrap();
+            let _ = self.release.lock().recv_timeout(Duration::from_secs(5));
+            Err(ureq::Error::HostNotFound)
+        }
+    }
+    let (started, ready) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let agent = agent_with_resolver(
+        ureq::Agent::config_builder().proxy(None).build(),
+        interrupt.clone(),
+        BlockedDns {
+            started,
+            release: parking_lot::Mutex::new(wait),
+        },
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let error = agent.get("https://model.invalid").call().unwrap_err();
+            done.send(error).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        interrupt.store(true, Ordering::SeqCst);
+        let stopped = result.recv_timeout(Duration::from_secs(1));
+        release.send(()).unwrap();
+        let error = stopped.expect("Stop should return before DNS finishes");
+        assert!(error.to_string().contains("interrupted"), "{error}");
+    });
+}
+
+#[test]
 fn pre_cancelled_requests_do_not_invoke_custom_dns() {
     let calls = Arc::new(AtomicUsize::new(0));
     let agent = agent_with_resolver(
@@ -147,6 +194,115 @@ fn remote_default_bounds_first_event_and_silence_unless_local_or_opted_out() {
             .is_none()
     );
     assert!(Patience::for_stream(0, false).first_event.is_none());
+}
+
+#[test]
+fn reasoning_phase_extends_silence_until_answer_and_never_before_acceptance() {
+    std::thread::spawn(|| {
+        let (clock, _progress) = TestClock::new();
+        clock.clone().install();
+        Patience::with_test_reasoning_limit(Duration::from_secs(5));
+        let second = Duration::from_secs(1);
+        let patience = Patience::new(Some(2 * second), second);
+        // Before the server accepted the request only the first-event limit applies.
+        assert_eq!(patience.remaining(), Some(2 * second));
+        patience.answering();
+        assert_eq!(patience.remaining(), Some(2 * second));
+        // Acceptance into a reasoning phase is progress bounded by the reasoning patience.
+        clock.advance(second);
+        patience.reasoning();
+        assert_eq!(patience.remaining(), Some(5 * second));
+        clock.advance(4 * second);
+        assert_eq!(patience.remaining(), Some(second));
+        // Answer content restores the ordinary idle limit, measured from the last progress.
+        patience.answering();
+        assert_eq!(patience.remaining(), Some(Duration::ZERO));
+        patience.mark_event();
+        assert_eq!(patience.remaining(), Some(second));
+        // A reasoning patience below the idle limit never shortens it; an opted-out idle limit stays off.
+        Patience::with_test_reasoning_limit(Duration::from_millis(10));
+        let short = Patience::new(None, second);
+        short.reasoning();
+        assert_eq!(short.remaining(), Some(second));
+        let unlimited = Patience::new(None, Duration::ZERO);
+        unlimited.reasoning();
+        assert_eq!(unlimited.remaining(), None);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        Patience::new(None, Duration::from_secs(1)).reasoning,
+        REASONING_PATIENCE
+    );
+}
+
+#[test]
+fn a_reasoning_request_waits_for_its_first_event_with_reasoning_patience() {
+    std::thread::spawn(|| {
+        let (clock, _progress) = TestClock::new();
+        clock.clone().install();
+        let second = Duration::from_secs(1);
+        Patience::with_test_reasoning_limit(5 * second);
+        let cases = [
+            (
+                "plain request keeps the first-event limit",
+                Some(2 * second),
+                false,
+                Some(2 * second),
+            ),
+            (
+                "reasoning request waits for reasoning patience",
+                Some(2 * second),
+                true,
+                Some(5 * second),
+            ),
+            (
+                "a longer configured limit is never shortened",
+                Some(9 * second),
+                true,
+                Some(9 * second),
+            ),
+            ("an unlimited first event stays unlimited", None, true, None),
+        ];
+        for (label, first_event, requested, expected) in cases {
+            let patience = Patience::new(first_event, second).expecting_reasoning(requested);
+            assert_eq!(patience.first_event, expected, "{label}");
+            assert_eq!(patience.remaining(), expected, "{label}");
+            if let Some(limit) = expected {
+                clock.advance(limit - second);
+                assert_eq!(patience.remaining(), Some(second), "{label}");
+                clock.advance(second);
+                assert_eq!(patience.remaining(), Some(Duration::ZERO), "{label}");
+            }
+        }
+        // After the first event a reasoning request follows the idle limit unless the server
+        // shows a reasoning phase.
+        let patience = Patience::new(Some(2 * second), second).expecting_reasoning(true);
+        patience.mark_event();
+        assert_eq!(patience.remaining(), Some(second));
+    })
+    .join()
+    .unwrap();
+    // Production: a remote reasoning request waits for REASONING_PATIENCE, a plain one keeps 60 s.
+    let idle = crate::config::types::DEFAULT_REMOTE_IDLE_TIMEOUT_SECS;
+    assert_eq!(
+        Patience::for_stream(idle, false)
+            .expecting_reasoning(true)
+            .first_event,
+        Some(REASONING_PATIENCE)
+    );
+    assert_eq!(
+        Patience::for_stream(idle, false)
+            .expecting_reasoning(false)
+            .first_event,
+        Some(Duration::from_secs(idle))
+    );
+    assert_eq!(
+        Patience::for_stream(idle, true)
+            .expecting_reasoning(true)
+            .first_event,
+        None
+    );
 }
 
 #[test]

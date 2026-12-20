@@ -48,6 +48,14 @@ static void Failure(NSString *code, NSString *message) {
 	Header(@{ @"kind": @"error", @"code": code, @"error": message ?: @"Native capture failed" });
 }
 
+// Single-display replay only. Keep the native dimensions for display geometry,
+// but ask the compositor for the final size rather than a full Retina surface.
+static CGSize ReplaySize(size_t width, size_t height, uint32_t maxEdge) {
+	if (!maxEdge || MAX(width, height) <= maxEdge) return CGSizeMake(width, height);
+	double ratio = (double)maxEdge / MAX(width, height);
+	return CGSizeMake(MAX(1, round(width * ratio)), MAX(1, round(height * ratio)));
+}
+
 static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteger index,
 	uint64_t maxPixels, dispatch_block_t done) API_AVAILABLE(macos(14.0));
 
@@ -86,8 +94,10 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 		done(); return;
 	}
 	SCStreamConfiguration *configuration = [SCStreamConfiguration new];
-	configuration.width = (size_t)width;
-	configuration.height = (size_t)height;
+	uint32_t maxEdge = [request[@"maxEdge"] unsignedIntValue];
+	CGSize target = ReplaySize((size_t)width, (size_t)height, maxEdge);
+	configuration.width = (size_t)target.width;
+	configuration.height = (size_t)target.height;
 	configuration.pixelFormat = kCVPixelFormatType_32BGRA;
 	configuration.colorSpaceName = kCGColorSpaceSRGB;
 	configuration.showsCursor = NO;
@@ -106,13 +116,12 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 				Failure(@"CaptureFailed", @"Native screenshot buffer exceeds the safety limit");
 				done(); return;
 			}
-			size_t nativeWidth = pixelWidth, nativeHeight = pixelHeight;
-			uint32_t maxEdge = [request[@"maxEdge"] unsignedIntValue];
-			if (maxEdge && MAX(pixelWidth, pixelHeight) > maxEdge) {
-				double ratio = (double)maxEdge / MAX(pixelWidth, pixelHeight);
-				pixelWidth = MAX(1, (size_t)round(pixelWidth * ratio));
-				pixelHeight = MAX(1, (size_t)round(pixelHeight * ratio));
-			}
+			// Keep a bounded fallback for providers that ignore the requested size.
+			size_t nativeWidth = maxEdge ? (size_t)width : pixelWidth;
+			size_t nativeHeight = maxEdge ? (size_t)height : pixelHeight;
+			CGSize output = ReplaySize(pixelWidth, pixelHeight, maxEdge);
+			pixelWidth = (size_t)output.width;
+			pixelHeight = (size_t)output.height;
 			size_t stride = pixelWidth * 4, length = stride * pixelHeight;
 			NSMutableData *pixels = [NSMutableData dataWithLength:length];
 			CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

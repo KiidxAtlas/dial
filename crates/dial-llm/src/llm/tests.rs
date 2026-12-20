@@ -589,3 +589,221 @@ fn http_policy_preserves_explicit_redirect_proxy_and_deadline_choices() {
     assert_eq!(streaming.config().timeouts().global, None);
     assert_eq!(streaming.config().max_redirects(), 0);
 }
+
+#[test]
+fn reasoning_details_replay_only_to_the_route_that_produced_them() {
+    let url = "https://openrouter.ai/api/v1/chat/completions";
+    let model = "anthropic/claude-x";
+    let details = vec![json!({"type": "reasoning.encrypted", "index": 0, "data": "opaque"})];
+    // The non-streamed parser merges the message's blocks; dispatch then scopes them.
+    let mut reply = parse_reply(
+        json!({"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": "hi", "reasoning_details": details
+        }}]})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    scope_reasoning_details(&mut reply, url, model);
+    assert_eq!(
+        reply.reasoning_details.route,
+        "openrouter.ai/anthropic/claude-x"
+    );
+    let mut req = request(vec![], None);
+    req.messages.push(assistant_message(&reply));
+    // (url, model, routed, replayed)
+    for (url, model, routed, replayed) in [
+        (url, model, true, true),
+        (url, "openai/gpt-x", true, false),
+        (
+            "https://other.example/v1/chat/completions",
+            model,
+            true,
+            false,
+        ),
+        (url, model, false, false),
+    ] {
+        let route = routed.then_some((url, policy::ChatWire::default()));
+        let body = wire_body(model, &req, false, route).unwrap();
+        let sent = &body["messages"][1];
+        assert!(sent.get("dial_reasoning_details").is_none(), "{sent}");
+        assert_eq!(
+            sent.get("reasoning_details"),
+            replayed.then_some(&Value::Array(details.clone())),
+            "{url} {model} routed={routed}"
+        );
+    }
+}
+
+#[test]
+fn chat_wire_rules_shape_stream_usage_tool_ids_and_reasoning_history() {
+    let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "read", "arguments": "{}"}});
+    let mut req = request(vec![], None);
+    req.messages.extend([
+        json!({"role": "assistant", "content": "", "reasoning_content": "why",
+            "tool_calls": [call("call_abc-123_long"), call("AbC123xyz")]}),
+        json!({"role": "tool", "tool_call_id": "call_abc-123_long", "content": "a"}),
+        json!({"role": "tool", "tool_call_id": "AbC123xyz", "content": "b"}),
+    ]);
+    let build = |url| profiled_chat_body(url, "m", &req, 5, true, None).unwrap().0;
+
+    let mistral = build("https://api.mistral.ai/v1/chat/completions");
+    let messages = &mistral["messages"];
+    let rewritten = messages[1]["tool_calls"][0]["id"].as_str().unwrap();
+    assert_eq!(rewritten.len(), 9);
+    assert!(
+        rewritten.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "{rewritten}"
+    );
+    assert_eq!(
+        messages[2]["tool_call_id"], rewritten,
+        "call and result still match"
+    );
+    // An id already in Mistral's form is kept, and the rewrite is stable across requests.
+    assert_eq!(messages[1]["tool_calls"][1]["id"], "AbC123xyz");
+    assert_eq!(messages[3]["tool_call_id"], "AbC123xyz");
+    assert_eq!(build("https://api.mistral.ai/v1/chat/completions"), mistral);
+    assert!(messages[1].get("reasoning_content").is_none());
+    assert_eq!(mistral["stream_options"], json!({"include_usage": true}));
+
+    let cerebras = build("https://api.cerebras.ai/v1/chat/completions");
+    assert!(cerebras.get("stream_options").is_none());
+
+    let openai = build("https://api.openai.com/v1/chat/completions");
+    assert_eq!(openai["stream_options"], json!({"include_usage": true}));
+    assert_eq!(
+        openai["messages"],
+        json!(req.messages),
+        "other hosts keep ids and reasoning"
+    );
+}
+
+#[test]
+fn chat_wire_rules_name_the_model_and_output_limit_as_each_host_documents() {
+    let req = request(vec![], None);
+    let limit = json!(req.max_tokens);
+    // (url, catalog model, wire model, output-limit field)
+    for (url, model, wire_model, field) in [
+        (
+            "https://api.fireworks.ai/inference/v1/chat/completions",
+            "kimi-k2.6",
+            "accounts/fireworks/models/kimi-k2p6",
+            "max_tokens",
+        ),
+        (
+            "https://api.fireworks.ai/inference/v1/chat/completions",
+            "glm-5.2-fast",
+            "accounts/fireworks/routers/glm-5p2-fast",
+            "max_tokens",
+        ),
+        (
+            "https://api.fireworks.ai/inference/v1/chat/completions",
+            "accounts/fireworks/models/kimi-k2p6",
+            "accounts/fireworks/models/kimi-k2p6",
+            "max_tokens",
+        ),
+        (
+            "https://api.cline.bot/api/v1/chat/completions",
+            "kimi-k3",
+            "cline-pass/kimi-k3",
+            "max_tokens",
+        ),
+        (
+            "https://api.cline.bot/api/v1/chat/completions",
+            "cline-free/solar-mini4",
+            "cline-free/solar-mini4",
+            "max_tokens",
+        ),
+        (
+            "https://zenmux.ai/api/v1/chat/completions",
+            "openai/gpt-5",
+            "openai/gpt-5",
+            "max_completion_tokens",
+        ),
+        (
+            "https://api.groq.com/openai/v1/chat/completions",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-120b",
+            "max_tokens",
+        ),
+    ] {
+        let body = profiled_chat_body(url, model, &req, 5, true, None)
+            .unwrap()
+            .0;
+        assert_eq!(body["model"], wire_model, "{url} {model}");
+        assert_eq!(body[field], limit, "{url} {model}");
+        let other = if field == "max_tokens" {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        assert!(body.get(other).is_none(), "{url} {model}: {body}");
+    }
+}
+
+#[test]
+fn chat_reasoning_requests_are_recognized_in_every_thinking_spelling() {
+    let mut reasoning_api = profiles::ModelProfile::minimal("endpoint", "gpt-x");
+    reasoning_api.capabilities.reasoning = profiles::ReasoningApi::OpenaiEffort;
+    for (label, body, profile, expected) in [
+        ("plain", json!({}), None, false),
+        (
+            "openai effort",
+            json!({"reasoning_effort":"high"}),
+            None,
+            true,
+        ),
+        (
+            "openai off",
+            json!({"reasoning_effort":"none"}),
+            None,
+            false,
+        ),
+        (
+            "openrouter effort",
+            json!({"reasoning":{"effort":"low"}}),
+            None,
+            true,
+        ),
+        (
+            "openrouter off",
+            json!({"reasoning":{"enabled":false}}),
+            Some(&reasoning_api),
+            false,
+        ),
+        ("zai on", json!({"thinking":{"type":"enabled"}}), None, true),
+        (
+            "zai off",
+            json!({"thinking":{"type":"disabled"}}),
+            Some(&reasoning_api),
+            false,
+        ),
+        ("qwen on", json!({"enable_thinking":true}), None, true),
+        (
+            "qwen off",
+            json!({"enable_thinking":false}),
+            Some(&reasoning_api),
+            false,
+        ),
+        (
+            "template on",
+            json!({"chat_template_kwargs":{"enable_thinking":true}}),
+            None,
+            true,
+        ),
+        (
+            "venice off",
+            json!({"reasoning_effort":"high","venice_parameters":{"disable_thinking":true}}),
+            None,
+            false,
+        ),
+        (
+            "reasoning model default effort",
+            json!({}),
+            Some(&reasoning_api),
+            true,
+        ),
+    ] {
+        assert_eq!(requests_reasoning(&body, profile), expected, "{label}");
+    }
+}

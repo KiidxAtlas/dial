@@ -51,6 +51,7 @@ fn errors_name_the_recovery() {
     assert_eq!(
         failures.data.unwrap()["records"],
         json!({
+            "counts": {"tool_errors":0,"blocked_or_aborted":0,"command_or_check_failures":0,"turn_outcomes":0},
             "sessions": [], "failures_total": 0, "failures": []
         })
     );

@@ -326,14 +326,27 @@ fn self_confirming_values_are_expected_numbers_only_this_run_printed() {
         self_confirming_values("test $(wc -l < out) -eq 1203", &printed, ""),
         Some(vec!["1203".to_owned()])
     );
-    // Options, ports and paths are inputs, not expectations.
+    // Options, ports, paths and call keyword arguments are inputs, not expectations.
     for check in [
         "python3 train.py --epochs=55 && pytest -q",
+        "python3 -c 'from datetime import timedelta; assert len(x) >= 1 and timedelta(days=55)'",
+        "python3 -c 'check(limit=1203, offset=55)'",
         "curl -sf localhost:1203/health",
         "cargo test",
     ] {
         assert_eq!(self_confirming_values(check, &printed, ""), None, "{check}");
     }
+    // A kwarg on the left does not hide a real comparison literal on the right.
+    assert_eq!(
+        self_confirming_values("python3 -c 'assert f(days=55)==1203'", &printed, ""),
+        Some(vec!["1203".to_owned()])
+    );
+    // The completion reminder tells the model to pass check:true so a follow-up check binds.
+    assert!(
+        super::self_confirming_reason(&["370".to_owned()]).contains("check:true"),
+        "{}",
+        super::self_confirming_reason(&["370".to_owned()])
+    );
 }
 
 #[test]
@@ -606,9 +619,28 @@ fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
     std::fs::write(&readme, "# Title\n").unwrap();
     agent.step_checks.mutations = 1;
     assert_eq!(agent.implicit_shell_check("test -s other.txt"), None);
+    for command in [
+        "python3 -c 'import sys; sys.exit(0 if open(\"README.md\").read().strip() == \"# Title\" else 1)'",
+        "node -e 'process.exit(require(\"fs\").readFileSync(\"README.md\", \"utf8\").trim() === \"# Title\" ? 0 : 1)'",
+        "grep --quiet '^# Title$' README.md",
+    ] {
+        assert_eq!(
+            agent.implicit_shell_check(command),
+            Some(vec!["README.md".into()]),
+            "{command}"
+        );
+        assert!(super::masked_check_reason(&format!("{command} || true")).is_some());
+        assert_eq!(
+            agent.implicit_shell_check(&command.replace("README.md", "other.md")),
+            None
+        );
+    }
     assert!(agent.implicit_shell_check("pytest -q").is_some());
     assert!(agent.unattended_verification_gap().is_some());
-    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    agent.step_checks.inspection = Some((
+        agent.step_checks.revision(),
+        crate::agent::verify::checks::Inspection::SavedOutput,
+    ));
     assert!(agent.unattended_verification_gap().is_none());
     // Code beside the prose still needs a check.
     let code = agent.workspace.root().join("main.py");
@@ -619,6 +651,37 @@ fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
     agent.config = &off;
     assert!(agent.unattended_verification_gap().is_none());
     assert!(agent.artifact_check_reminder().is_none());
+}
+
+#[test]
+fn implicit_assertions_distinguish_executable_checks_from_diagnostics() {
+    for command in [
+        "python3 -c 'import sys; sys.exit(0 if open(\"out\").read() == \"ok\" else 1)'",
+        "python - <<'PY'\nimport sys\nsys.exit(int(n != 4))\nPY",
+        "node -e 'process.exit(rows.length === 4 ? 0 : 1)'",
+        "node -e 'require(\"node:assert/strict\").deepStrictEqual(rows, expected)'",
+        "grep --quiet '^ok$' out",
+        "jq -e '.count == 4' out.json",
+    ] {
+        assert!(super::asserts_on_mismatch(command), "{command}");
+    }
+    for command in [
+        "node -e 'process.exit(true ? 0 : 1)'",
+        "python -c 'try: assert False\nexcept AssertionError: pass'",
+        "grep --quiet --help",
+        "python3 -c 'print(\"assert n == 4\")'",
+        "python3 -c 'print(n) # raise SystemExit(1)'",
+        "python - <<'PY'\nprint('assert n == 4')\nPY",
+        "node -e 'console.log(\"throw new Error()\")'",
+        "node -e 'console.assert(rows.length === 4)'",
+        "node -e 'process.exit(rows.length === 4 ? 0 : 0)'",
+        "python3 -c 'import sys; sys.exit(0 if n == 4 else 0)'",
+        "node -e 'function unused() { throw Error() }'",
+        "jq '.count == 4' out.json",
+        "echo 'grep --quiet ok out'",
+    ] {
+        assert!(!super::asserts_on_mismatch(command), "{command}");
+    }
 }
 
 #[test]
@@ -788,13 +851,19 @@ fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
     let mut agent = hermetic_agent(&config, root.path());
     write_after_missing_helper(&mut agent, "python3 test_regex.py", "value");
     // Examined before the final edit: stale, so the gap stays incomplete after the reminder.
-    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    agent.step_checks.inspection = Some((
+        agent.step_checks.revision(),
+        crate::agent::verify::checks::Inspection::SavedOutput,
+    ));
     agent.step_checks.mutations += 1;
     assert!(matches!(decide(&mut agent), Decision::Continue(_)));
     assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
     assert!(agent.step_checks.accepted_evidence_gap.is_none());
     // Examined on the final state: accepted, and the gap is disclosed rather than hidden.
-    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    agent.step_checks.inspection = Some((
+        agent.step_checks.revision(),
+        crate::agent::verify::checks::Inspection::SavedOutput,
+    ));
     assert!(matches!(
         decide(&mut agent),
         Decision::Accept(TurnOutcome::Completed)
@@ -1295,6 +1364,43 @@ fn hermetic_automatic_check_honors_denial_without_starting_a_process() {
     });
     agent.always.last().unwrap().validate().unwrap();
     assert_automatic_check_denied(&mut agent, "denied");
+}
+
+#[test]
+fn automatic_receipts_separate_skipped_checks_from_failed_runs() {
+    use crate::agent::verify::verification::FocusedCheck;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.experimental.verification_receipts = true;
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.plan_mode = true;
+    agent
+        .session
+        .set_control_state(json!({"reliability":{}}))
+        .unwrap();
+    let check = FocusedCheck {
+        name: "restricted".into(),
+        command: "touch must-not-exist".into(),
+        timeout_secs: 5,
+    };
+    for (index, status) in ["permission_denied", "cancelled"].into_iter().enumerate() {
+        agent.interrupt.store(index == 1, Ordering::SeqCst);
+        let run = agent.run_checks(std::slice::from_ref(&check), &mut NullUi);
+        assert!(run.actionable.is_empty());
+        assert!(!run.failures.is_empty());
+        let state = &agent.session.control_state()["reliability"];
+        assert_eq!(state["automatic_skipped_checks"], index + 1);
+        assert_eq!(state["automatic_failing_checks"], 0);
+        for row in [
+            &state["verification_results"][0],
+            &state["verification_receipts"][index]["checks"][0],
+        ] {
+            assert_eq!(row["status"], status);
+            assert_eq!(row["ran"], false);
+        }
+        assert!(!root.path().join("must-not-exist").exists());
+    }
 }
 
 #[test]
@@ -3014,6 +3120,7 @@ fn unread_input_with_zero_checks_samples_only_bounded_visible_text() {
         .unread_input_gap()
         .expect("unread named input should fire even with zero checks");
     assert!(unread.contains("Sample raw records"), "{unread}");
+    assert!(unread.contains("check:true") && unread.contains("Reading alone is not a check"));
     assert!(
         unread.ends_with("#-#-# #:#:# [word] word word word word.\nword,word\n#,#"),
         "{unread}"
@@ -3039,6 +3146,28 @@ fn unread_input_with_zero_checks_samples_only_bounded_visible_text() {
         .visited_paths
         .insert("logs/2025-08-12_app.log".to_owned());
     assert!(agent.unread_input_gap().is_none());
+}
+
+#[test]
+fn artifact_decision_waits_for_the_named_data_output() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    agent.checkpoints = None;
+    let request = "Use scratch.db for intermediate rows.\nSave totals.csv from ./records.";
+    std::fs::create_dir(root.path().join("records")).unwrap();
+    agent
+        .journal_steering(json!({"role":"user", "content":request}), request)
+        .unwrap();
+    agent.step_checks.uncheckpointed_shell_commands = 1;
+    std::fs::write(root.path().join("scratch.db"), "work").unwrap();
+    assert!(agent.artifact_decision(request).is_none());
+    std::fs::write(root.path().join("totals.csv"), "42").unwrap();
+    let (id, note) = agent.artifact_decision(request).unwrap();
+    assert_eq!(id, "check_pending");
+    assert!(note.contains("line 2") && note.contains("source"), "{note}");
 }
 
 #[test]

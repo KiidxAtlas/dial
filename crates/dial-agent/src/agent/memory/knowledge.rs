@@ -432,8 +432,8 @@ impl<'a> Agent<'a> {
             .clone()
             .context("codebase memory is disabled")?;
         let role_config = self.auth_config.architecture_config();
-        let separate =
-            Some(role_config.selection()).filter(|selection| *selection != self.config.selection());
+        let separate = Some(role_config.selection())
+            .filter(|selection| *selection != self.auth_config.selection());
         let context_window = if separate.is_some() {
             role_config.context_window
         } else {

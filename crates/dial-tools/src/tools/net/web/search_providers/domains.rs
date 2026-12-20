@@ -90,6 +90,7 @@ fn parse_list(field: &str, entries: &[String]) -> Result<Vec<Site>, String> {
 pub struct DomainFilter {
     include: Vec<Site>,
     exclude: Vec<Site>,
+    targeted: bool,
 }
 
 /// The filter that constrains nothing, for callers that need a `'static` one (tests).
@@ -97,6 +98,7 @@ pub struct DomainFilter {
 pub static UNFILTERED: DomainFilter = DomainFilter {
     include: Vec::new(),
     exclude: Vec::new(),
+    targeted: false,
 };
 
 impl DomainFilter {
@@ -105,7 +107,31 @@ impl DomainFilter {
         Ok(Self {
             include: parse_list("domains", include)?,
             exclude: parse_list("exclude_domains", exclude)?,
+            targeted: false,
         })
+    }
+
+    /// Explicit site searches never relax either list, even on a provider without site: support.
+    pub fn targets(&self) -> Vec<(String, Self)> {
+        let mut targets = Vec::new();
+        for site in &self.include {
+            let name = site.display();
+            if !targets.iter().any(|(prior, _)| prior == &name) {
+                targets.push((
+                    name,
+                    Self {
+                        include: vec![site.clone()],
+                        exclude: self.exclude.clone(),
+                        targeted: true,
+                    },
+                ));
+            }
+        }
+        targets
+    }
+
+    pub(super) fn targeted(&self) -> bool {
+        self.targeted
     }
 
     /// The include hosts a provider may filter natively. `None` when the list is empty or any entry
@@ -130,10 +156,18 @@ impl DomainFilter {
             .collect()
     }
 
-    /// Applies both lists to `results`. A list that would remove every result is not applied and is
-    /// reported in the returned note instead, so the search still answers.
+    /// Ordinary searches report and skip filters that would remove every result.
     pub fn apply(&self, results: Vec<SearchResult>) -> (Vec<SearchResult>, Option<String>) {
         let mut results = results;
+        if self.targeted {
+            let mut seen = std::collections::HashSet::new();
+            results.retain(|result| {
+                self.include.iter().any(|site| site.matches(&result.url))
+                    && !self.exclude.iter().any(|site| site.matches(&result.url))
+                    && seen.insert(super::dedup_key(&result.url))
+            });
+            return (results, None);
+        }
         let mut notes = Vec::new();
         if !self.include.is_empty() {
             let kept = results

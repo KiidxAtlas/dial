@@ -272,7 +272,9 @@ fn initial_and_searched_curated_rows_share_credential_labels() {
     let github = rows.iter().find(|row| row.id == "github").unwrap();
     assert_eq!(github.tags[1], "API key/token required");
     let notion = rows.iter().find(|row| row.id == "notion").unwrap();
-    assert_eq!(notion.tags[1], "API key/token required");
+    assert_eq!(notion.tags[1..], ["OAuth sign-in"]);
+    assert!(notion.details[0].starts_with("connects to: https://"));
+    assert!(!notion.details.iter().any(|d| d.starts_with("installs to")));
     assert!(is_secret_key("OPENAPI_MCP_HEADERS"));
     let memory = rows.iter().find(|row| row.id == "memory").unwrap();
     assert_eq!(memory.tags[1], "no key declared");

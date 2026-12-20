@@ -74,7 +74,7 @@ fn confirmation_names_the_confirming_command_and_scope() {
 }
 
 #[test]
-fn outcome_text_follows_omp_wording() {
+fn reset_outcome_text_reports_status_and_reason() {
     let outcome = |applied, code: &str, reason: Option<&str>| ResetOutcome {
         applied,
         code: code.to_owned(),

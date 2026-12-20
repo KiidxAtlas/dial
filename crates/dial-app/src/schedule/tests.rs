@@ -6,9 +6,12 @@ fn entry(every: Option<u64>, watch: &[&str]) -> Entry {
         prompt: "p".into(),
         every_secs: every,
         watch: watch.iter().map(|w| (*w).into()).collect(),
+        at: vec![],
+        days: vec![],
         allow: vec![],
         approval: "readonly".into(),
         created: 1000,
+        paused: false,
     }
 }
 
@@ -21,6 +24,47 @@ fn scheduled_runs_never_take_the_yolo_mode() {
     assert!(scheduled.validate().is_ok());
     scheduled.approval = "yolo".into();
     assert!(scheduled.validate().is_err());
+}
+
+#[test]
+fn paused_entries_are_never_due_and_have_no_next_run() {
+    let mut scheduler = Scheduler::default();
+    let mut interval = entry(Some(3600), &[]);
+    assert!(matches!(
+        scheduler.due(&interval, 1000 + 3600, || None),
+        Some(Reason::Interval)
+    ));
+    assert_eq!(next_run(&interval, None, 2000), Some(1000 + 3600));
+    interval.paused = true;
+    assert!(scheduler.due(&interval, 1000 + 3600, || None).is_none());
+    assert_eq!(next_run(&interval, None, 2000), None);
+    assert!(describe(&interval, None).contains("[paused; read-only"));
+}
+
+#[test]
+fn replace_edits_in_place_and_refuses_unknown_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store {
+        dir: dir.path().into(),
+    };
+    store.add(entry(Some(3600), &[])).unwrap();
+    let mut edited = entry(Some(7200), &[]);
+    edited.prompt = "edited".into();
+    edited.paused = true;
+    store.replace(edited.clone()).unwrap();
+    assert_eq!(store.load().unwrap(), [edited.clone()]);
+    // The paused flag survives the TOML round trip and stays out of active entries' files.
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .contains("paused = true")
+    );
+    edited.id = "missing".into();
+    assert!(store.replace(edited).is_err());
+    let mut invalid = entry(None, &[]);
+    invalid.prompt = "no trigger".into();
+    assert!(store.replace(invalid).is_err());
+    assert_eq!(store.load().unwrap().len(), 1);
 }
 
 #[test]
@@ -296,7 +340,7 @@ fn legacy_fingerprint_state_survives_initial_definition_load_and_migrates() {
     );
     store.save_state(&restored).unwrap();
     assert!(
-        matches!(store.load_runtime().unwrap().baselines.get(&e.id), Some(SavedBaseline::Bound { definition, .. }) if definition == &e)
+        matches!(store.load_runtime().unwrap().baselines.get(&e.id), Some(SavedBaseline::Bound { definition, .. }) if **definition == e)
     );
 }
 

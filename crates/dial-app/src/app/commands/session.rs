@@ -601,8 +601,7 @@ pub(in crate::app) fn tree(shell: &mut Shell, agent: &mut Agent<'_>) -> Result<S
     let Some(id) = shell.pick_tree_node(agent.session())? else {
         return Ok(Step::Done);
     };
-    agent.cancel_background_compaction();
-    match agent.session_mut().navigate_to(&id) {
+    match agent.navigate_tree(&id) {
         Ok(nav) if !nav.moved => {
             shell.note("Tree", "Already there; the conversation is unchanged.")
         }

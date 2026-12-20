@@ -43,10 +43,7 @@ pub mod voice;
 pub mod weights;
 pub mod working_modes;
 
-use crate::config::{
-    paths::Layout,
-    settings_store::{locked, write_private},
-};
+use crate::config::paths::Layout;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
@@ -466,24 +463,22 @@ fn drop_removed_providers(table: &mut toml::Table) -> bool {
     changed | prune(table, &profiles)
 }
 
-/// A semantic embedding override set on one side only, across the global and project layers:
-/// `(the set key, its value)`. The pre-role Settings picker wrote `embedding_model` alone.
-fn lone_embedding_override(layers: &[toml::Table; 2]) -> Option<(&'static str, String)> {
-    let value = |key: &str| {
-        layers.iter().rev().find_map(|layer| {
+/// The pre-role Settings picker wrote `embedding_model` alone. Return only the orphan
+/// key: a saved base URL may contain credentials and must not appear in notices.
+fn lone_embedding_override(layers: &[toml::Table; 2]) -> Option<&'static str> {
+    let present = |key: &str| {
+        layers.iter().any(|layer| {
             layer
-                .get("memory")?
-                .get("semantic")?
-                .get(key)?
-                .as_str()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
+                .get("memory")
+                .and_then(|memory| memory.get("semantic"))
+                .and_then(|semantic| semantic.get(key))
+                .and_then(toml::Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
         })
     };
-    match (value("embedding_base_url"), value("embedding_model")) {
-        (None, Some(model)) => Some(("embedding_model", model)),
-        (Some(url), None) => Some(("embedding_base_url", url)),
+    match (present("embedding_base_url"), present("embedding_model")) {
+        (false, true) => Some("embedding_model"),
+        (true, false) => Some("embedding_base_url"),
         _ => None,
     }
 }
@@ -729,7 +724,8 @@ impl Config {
     pub fn load(layout: &Layout, overlay: Option<toml::Table>) -> Result<Self> {
         layout.ensure_project_outside_storage()?;
         let mut layers: [toml::Table; 2] = Default::default();
-        let mut migrations = Vec::new();
+        let mut originals = [None, None];
+        let mut migrations = [false; 2];
         for (index, path) in layout.config_files().into_iter().enumerate() {
             let Some(bytes) = crate::platform::atomic::read_private(&path)
                 .with_context(|| format!("cannot read configuration {}", path.display()))?
@@ -740,65 +736,36 @@ impl Config {
                 .with_context(|| format!("configuration is not UTF-8: {}", path.display()))?;
             let mut part: toml::Table = toml::from_str(text)
                 .with_context(|| format!("invalid configuration {}", path.display()))?;
-            if migrate_memory_tool_table(&mut part)
+            originals[index] = Some(bytes);
+            migrations[index] = migrate_memory_tool_table(&mut part)
                 | migrate_edit_configuration(&mut part)
                 | migrate_model_role_table(&mut part)
                 | migrate_removed_settings(&mut part)
-                | migrate_merged_integrations(&mut part)
-            {
-                migrations.push(path);
-            }
+                | migrate_merged_integrations(&mut part);
             layers[index] = part;
         }
         // A half embedding override never worked and no longer validates; drop it with a notice so
         // saved settings from the old Settings picker still load.
-        let mut half_override = Vec::new();
-        if let Some((key, value)) = lone_embedding_override(&layers) {
-            for (index, path) in layout.config_files().into_iter().enumerate() {
-                if drop_semantic_key(&mut layers[index], key) {
-                    if !migrations.contains(&path) {
-                        migrations.push(path.clone());
-                    }
-                    half_override.push((path, key));
-                }
+        let half_override = lone_embedding_override(&layers);
+        if let Some(key) = half_override {
+            for (layer, changed) in layers.iter_mut().zip(&mut migrations) {
+                *changed |= drop_semantic_key(layer, key);
             }
+        }
+        let config =
+            Self::from_layers(layout, &layers[0], &layers[1], &overlay.unwrap_or_default())?;
+        if migrations.contains(&true)
+            && settings_store::publish_migrations(layout, &originals, &layers, migrations)?
+            && let Some(key) = half_override
+        {
             eprintln!(
-                "memory.semantic.{key} = {value:?} was set without its partner ({}), so it was never used; removed it. Assign the embedding role (Alt+M) or run /setup embeddings.",
+                "memory.semantic.{key} was set without its partner ({}), so it was never used; removed it. Assign the embedding role (Alt+M) or run /setup embeddings.",
                 if key == "embedding_model" {
                     "embedding_base_url"
                 } else {
                     "embedding_model"
                 }
             );
-        }
-        let config =
-            Self::from_layers(layout, &layers[0], &layers[1], &overlay.unwrap_or_default())?;
-        // Migrate persisted sources only after the complete layered configuration validates.
-        // Re-read under the same lock used by the settings editor to preserve concurrent edits.
-        for path in migrations {
-            let _lock = locked(&path)?;
-            let Some(bytes) = crate::platform::atomic::read_private(&path)? else {
-                continue;
-            };
-            let mut current: toml::Table = toml::from_str(std::str::from_utf8(&bytes)?)
-                .with_context(|| format!("invalid configuration {}", path.display()))?;
-            let half = half_override
-                .iter()
-                .find(|(dropped, _)| *dropped == path)
-                .map(|(_, key)| *key);
-            if migrate_memory_tool_table(&mut current)
-                | migrate_edit_configuration(&mut current)
-                | migrate_model_role_table(&mut current)
-                | migrate_removed_settings(&mut current)
-                | migrate_merged_integrations(&mut current)
-                | half.is_some_and(|key| drop_semantic_key(&mut current, key))
-            {
-                write_private(&path, toml::to_string_pretty(&current)?.as_bytes())?;
-                eprintln!(
-                    "Migrated configuration {} to the current settings format.",
-                    path.display()
-                );
-            }
         }
         Ok(config)
     }
@@ -1322,9 +1289,8 @@ impl Config {
                 .map(|endpoint| {
                     self.providers
                         .iter()
-                        .find(|(_, p)| {
-                            p.base_url.trim_end_matches('/')
-                                == endpoint.base_url.trim_end_matches('/')
+                        .find(|(id, p)| {
+                            spec_serves(id, p, &endpoint.base_url, &crate::llm::azure::env_var)
                         })
                         .map(|(id, _)| id.clone())
                         .unwrap_or_else(|| "endpoint".into())
@@ -1383,9 +1349,17 @@ impl Config {
         self.providers
             .get(provider)
             .filter(|p| !p.uses_default_ollama_url(provider))
-            .map(|p| Cow::Borrowed(p.base_url.as_str()))
+            .map(|p| spec_base_url(provider, p, &crate::llm::azure::env_var))
             .or_else(|| match provider {
                 "chatgpt" => Some(Cow::Borrowed(crate::llm::chatgpt::BASE_URL)),
+                // A bare Azure selection takes its endpoint from the Azure OpenAI SDK variables.
+                "azure" => crate::llm::azure::fallback_base_url(
+                    crate::llm::model_config::ApiProtocol::builtin(provider),
+                    "",
+                    &crate::llm::azure::env_var,
+                )
+                .and_then(Result::ok)
+                .map(Cow::Owned),
                 _ => crate::llm::catalog::local_server_endpoint(provider).map(Cow::Owned),
             })
             .or_else(|| {
@@ -1413,17 +1387,15 @@ impl Config {
             .headers
             .as_deref()
             .or_else(|| {
-                let spec = self
+                let serves = |id: &str, spec: &crate::llm::model_config::ProviderSpec| {
+                    spec_serves(id, spec, &endpoint.base_url, &crate::llm::azure::env_var)
+                };
+                let (id, spec) = self
                     .provider
                     .as_ref()
-                    .and_then(|id| self.providers.get(id))
-                    .or_else(|| {
-                        self.providers.values().find(|spec| {
-                            spec.base_url.trim_end_matches('/')
-                                == endpoint.base_url.trim_end_matches('/')
-                        })
-                    })?;
-                (spec.base_url.trim_end_matches('/') == endpoint.base_url.trim_end_matches('/'))
+                    .and_then(|id| self.providers.get_key_value(id))
+                    .or_else(|| self.providers.iter().find(|(id, spec)| serves(id, spec)))?;
+                serves(id, spec)
                     .then_some(spec.headers.as_deref())
                     .flatten()
             })
@@ -1440,7 +1412,12 @@ impl Config {
                 headers: selection.headers.clone().or_else(|| {
                     spec.filter(|p| {
                         selection.base_url.is_none()
-                            || p.base_url.trim_end_matches('/') == url.trim_end_matches('/')
+                            || spec_serves(
+                                &selection.provider,
+                                p,
+                                &url,
+                                &crate::llm::azure::env_var,
+                            )
                     })
                     .and_then(|p| p.headers.clone())
                 }),
@@ -1451,7 +1428,12 @@ impl Config {
                     .or_else(|| {
                         spec.filter(|p| {
                             selection.base_url.is_none()
-                                || p.base_url.trim_end_matches('/') == url.trim_end_matches('/')
+                                || spec_serves(
+                                    &selection.provider,
+                                    p,
+                                    &url,
+                                    &crate::llm::azure::env_var,
+                                )
                         })
                         .and_then(|p| p.api_key_env.clone())
                     })
@@ -2081,6 +2063,34 @@ impl Config {
     pub fn requires_compute_lock(&self) -> bool {
         self.compute_locks && self.uses_local_compute()
     }
+}
+
+/// A provider's base URL. An Azure Responses provider without one resolves it from
+/// `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_RESOURCE_NAME`; an unresolved one stays empty, and
+/// validation then names those variables.
+pub(crate) fn spec_base_url<'a>(
+    provider: &str,
+    spec: &'a crate::llm::model_config::ProviderSpec,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> std::borrow::Cow<'a, str> {
+    let protocol = spec
+        .protocol
+        .unwrap_or_else(|| crate::llm::model_config::ApiProtocol::builtin(provider));
+    match crate::llm::azure::fallback_base_url(protocol, &spec.base_url, env) {
+        Some(Ok(url)) => std::borrow::Cow::Owned(url),
+        _ => std::borrow::Cow::Borrowed(spec.base_url.as_str()),
+    }
+}
+
+/// Whether `spec` is the provider behind an endpoint at `url`, comparing its resolved base (so an
+/// Azure spec without a base URL matches its environment-supplied endpoint).
+pub(crate) fn spec_serves(
+    provider: &str,
+    spec: &crate::llm::model_config::ProviderSpec,
+    url: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    spec_base_url(provider, spec, env).trim_end_matches('/') == url.trim_end_matches('/')
 }
 
 #[cfg(test)]

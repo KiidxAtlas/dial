@@ -227,15 +227,26 @@ pub(in crate::tools) fn fetch_read(
     context: &ToolContext<'_>,
     args: &Value,
     cancel: &std::sync::atomic::AtomicBool,
+    budget: usize,
 ) -> ToolOutput {
-    let Some((_, own)) = crate::tools::surface::facade::member_call("read", args) else {
-        return ToolOutput::err(
-            "fetch requires one http(s) path and cannot be combined with read selectors or formats",
-        );
+    let mut fetch = args.clone();
+    if let Some(fields) = fetch.as_object_mut() {
+        for key in ["offset", "limit", "fresh"] {
+            fields.remove(key);
+        }
+    }
+    if crate::tools::surface::facade::member_call("read", &fetch).is_none() {
+        return ToolOutput::err("fetch requires one http(s) path without local formats");
+    }
+    if let Err(denied) = require_network(context.config, "read") {
+        return *denied;
+    }
+    let budget = match crate::tools::fs::files::read_budget(args, budget) {
+        Ok(budget) => budget,
+        Err(error) => return ToolOutput::err(error),
     };
-    let tool = WebFetch {
-        client: Arc::new(Client::new()),
-    };
+    let client = Client::new();
+    client.set_timeout_secs(context.config.web.timeout_secs);
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return ToolOutput::err("web fetch was cancelled");
     }
@@ -243,7 +254,7 @@ pub(in crate::tools) fn fetch_read(
     // borrowed cancellation flag for the whole pipeline, not just the first request.
     std::thread::scope(|scope| {
         let (done, wait) = std::sync::mpsc::channel::<()>();
-        let client = &tool.client;
+        let client = &client;
         scope.spawn(move || {
             loop {
                 match wait.recv_timeout(std::time::Duration::from_millis(20)) {
@@ -257,7 +268,21 @@ pub(in crate::tools) fn fetch_read(
                 }
             }
         });
-        let output = tool.call(context, &own);
+        let output = match read::window(
+            client,
+            context.workspace,
+            args,
+            cancel,
+            budget,
+            Some(&context.config.web),
+        ) {
+            Ok((text, coverage)) => {
+                let mut output = ToolOutput::ok(text);
+                output.data = Some(json!({"read_coverage":coverage}));
+                output
+            }
+            Err(message) => ToolOutput::err(format!("web_fetch failed: {message}")),
+        };
         let _ = done.send(());
         output
     })
@@ -274,6 +299,7 @@ struct SearchArgs<'a> {
     recency: Option<search_providers::Recency>,
     filter: search_providers::DomainFilter,
     fetch_top: usize,
+    targets: Vec<(String, search_providers::DomainFilter)>,
 }
 
 impl<'a> SearchArgs<'a> {
@@ -312,12 +338,31 @@ impl<'a> SearchArgs<'a> {
             &string_list(args, "domains")?,
             &string_list(args, "exclude_domains")?,
         )?;
+        let targets = if opt_bool(args, "per_domain")? {
+            let targets = filter.targets();
+            if !(1..=4).contains(&targets.len()) || limit < targets.len() {
+                return Err(
+                    "per_domain needs 1–4 distinct domains and limit >= their count".into(),
+                );
+            }
+            for (site, _) in &targets {
+                if format!("site:{site} {query}").chars().count() > MAX_QUERY_CHARS {
+                    return Err(format!(
+                        "query including site: is longer than {MAX_QUERY_CHARS} characters"
+                    ));
+                }
+            }
+            targets
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             query,
             limit,
             recency,
             filter,
             fetch_top,
+            targets,
         })
     }
 }
@@ -328,13 +373,20 @@ fn search_error(kind: &str, message: String) -> ToolOutput {
     output
 }
 
+struct SearchReply {
+    via: Option<&'static str>,
+    results: Vec<search::SearchResult>,
+    answer: Option<String>,
+    note: Option<String>,
+}
+
 impl WebSearch {
     fn search(
         &self,
         config: &Config,
         args: &Value,
         input: SearchArgs<'_>,
-    ) -> Result<(String, Vec<search::SearchResult>), String> {
+    ) -> Result<SearchReply, String> {
         let SearchArgs {
             query,
             limit,
@@ -375,24 +427,18 @@ impl WebSearch {
         };
         let (mut results, domain_note) = filter.apply(results);
         results.truncate(limit);
-        let text = untrusted(
-            &format!("a web search for {query:?}"),
-            &format_results(
-                query,
-                &results,
-                None,
-                None,
-                join_notes([
-                    recency.map(|_| {
-                        "the recency filter is not applied to a custom web.search_url endpoint"
-                            .to_owned()
-                    }),
-                    domain_note,
-                ])
-                .as_deref(),
-            ),
-        );
-        Ok((text, results))
+        Ok(SearchReply {
+            via: None,
+            results,
+            answer: None,
+            note: join_notes([
+                recency.map(|_| {
+                    "the recency filter is not applied to a custom web.search_url endpoint"
+                        .to_owned()
+                }),
+                domain_note,
+            ]),
+        })
     }
 
     /// The built-in providers: `web.search_provider`, or the per-call `provider` argument.
@@ -404,7 +450,7 @@ impl WebSearch {
         limit: usize,
         recency: Option<search_providers::Recency>,
         filter: &search_providers::DomainFilter,
-    ) -> Result<(String, Vec<search::SearchResult>), String> {
+    ) -> Result<SearchReply, String> {
         let setting = args
             .get("provider")
             .and_then(Value::as_str)
@@ -437,17 +483,81 @@ impl WebSearch {
             recency.and_then(|recency| found.provider.recency_note(recency)),
             found.domain_note,
         ]);
-        let text = untrusted(
-            &format!("a web search for {query:?}"),
-            &format_results(
-                query,
-                &found.results,
-                Some(found.provider.name()),
-                found.answer.as_deref(),
-                note.as_deref(),
-            ),
-        );
-        Ok((text, found.results))
+        Ok(SearchReply {
+            via: Some(found.provider.name()),
+            results: found.results,
+            answer: found.answer,
+            note,
+        })
+    }
+
+    fn search_targets(
+        &self,
+        config: &Config,
+        args: &Value,
+        input: SearchArgs<'_>,
+    ) -> Result<SearchReply, String> {
+        let mut statuses = Vec::new();
+        let mut groups = Vec::new();
+        for (site, filter) in input.targets {
+            if self.client.is_interrupted() {
+                return Err("search cancelled".into());
+            }
+            let query = format!("site:{site} {}", input.query);
+            let request = SearchArgs {
+                query: &query,
+                filter,
+                targets: Vec::new(),
+                ..input
+            };
+            match self.search(config, args, request) {
+                Ok(reply) => {
+                    let via = reply.via.unwrap_or("custom");
+                    let mut status = format!("{site} via {via}: {} matches", reply.results.len());
+                    if let Some(note) = reply.note {
+                        status.push_str(&format!(" ({note})"));
+                    }
+                    statuses.push(status);
+                    groups.push(reply.results.into_iter());
+                }
+                Err(error) => statuses.push(format!(
+                    "{site}: failed ({})",
+                    content::truncate_chars(error, 500)
+                )),
+            }
+        }
+        if self.client.is_interrupted() {
+            return Err("search cancelled".into());
+        }
+        if groups.is_empty() {
+            return Err(statuses.join("; "));
+        }
+
+        // Give every source a turn before taking a second result, skipping overlapping URLs.
+        let mut results = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while results.len() < input.limit {
+            let previous = results.len();
+            for group in &mut groups {
+                if let Some(result) =
+                    group.find(|r| seen.insert(search_providers::dedup_key(&r.url)))
+                {
+                    results.push(result);
+                    if results.len() == input.limit {
+                        break;
+                    }
+                }
+            }
+            if results.len() == previous {
+                break;
+            }
+        }
+        Ok(SearchReply {
+            via: None,
+            results,
+            answer: None,
+            note: Some(statuses.join("; ")),
+        })
     }
 
     /// Reuse the ordinary fetch owner; never infer URLs from a grounded answer's prose.
@@ -598,6 +708,7 @@ Fetched bodies are bounded to 6000 characters per page; combined output is bound
             "provider": {"type": "string", "enum": providers, "description": "Search backend. auto (default) tries configured providers in order and falls back on failure; a named one is used alone. duckduckgo needs no key. Ignored when web.search_url is set."},
             "recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Restrict results to a recent window. Jina and a custom web.search_url ignore it and SearXNG treats week as month; the results then say so."},
             "domains": {"type": "array", "items": {"type": "string"}, "description": "Only return results from these sites. Each entry is a host such as example.com, which also matches its subdomains, or a host with a path such as example.com/docs. At most 20 entries."},
+            "per_domain": {"type": "boolean", "description": "Run a separate strict site: search per domain (1–4), returning interleaved unique links under one limit. May multiply provider costs."},
             "exclude_domains": {"type": "array", "items": {"type": "string"}, "description": "Drop results from these sites, in the same form as domains. At most 20 entries."},
         }),
         &["query"],
@@ -632,6 +743,7 @@ impl Tool for WebSearch {
                     properties.remove("domains");
                     properties.remove("exclude_domains");
                     properties.remove("fetch_top");
+                    properties.remove("per_domain");
                 }
                 crate::tools::surface::contracts::identities(&[schema], &registry).get("web_search")
                     == Some(recorded)
@@ -649,11 +761,27 @@ impl Tool for WebSearch {
             Err(message) => return search_error("invalid_invocation", message),
         };
         let fetch_top = input.fetch_top;
+        let query = input.query;
         let _operation = self.client.begin_operation();
         self.client.set_timeout_secs(ctx.config.web.timeout_secs);
-        match self.search(ctx.config, args, input) {
-            Ok((text, results)) => {
-                ToolOutput::ok(self.fetch_results(ctx, text, &results, fetch_top))
+        let reply = if input.targets.is_empty() {
+            self.search(ctx.config, args, input)
+        } else {
+            self.search_targets(ctx.config, args, input)
+        };
+        match reply {
+            Ok(reply) => {
+                let text = untrusted(
+                    &format!("a web search for {query:?}"),
+                    &format_results(
+                        query,
+                        &reply.results,
+                        reply.via,
+                        reply.answer.as_deref(),
+                        reply.note.as_deref(),
+                    ),
+                );
+                ToolOutput::ok(self.fetch_results(ctx, text, &reply.results, fetch_top))
             }
             Err(message) if self.client.is_interrupted() => search_error("cancelled", message),
             Err(message) => search_error("provider_unavailable", message),

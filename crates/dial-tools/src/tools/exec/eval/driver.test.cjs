@@ -137,6 +137,30 @@ for (const python of [false, true]) {
     assert.match(frames.find(frame => frame.id === 2).result.error, /whole-file/);
   });
 
+  test(`cases reuse examples, reject non-booleans and bind saved inputs (${python ? 'Python' : 'Node'})`, () => {
+    const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
+    const source = {path:'prefix.txt', sha256:'a'.repeat(64)};
+    const load = python ? "src = dial.read('prefix.txt')\nyes, no = ['ab'], ['abc','x']"
+      : "var src = await dial.read('prefix.txt'), yes = ['ab'], no = ['abc','x']";
+    const cases = (py, js, negatives = 'no') => python
+      ? `dial.cases('exact', lambda s: ${py}, yes, ${negatives}, src)`
+      : `await dial.cases('exact', async s => ${js}, yes, ${negatives}, src)`;
+    const frames = run([cell(0, install), cell(1, load), reply(1, 1, {...source, encoding:'text', content:'ab', bytes:2}),
+      cell(2, cases('True', 'true', '[]')),
+      cell(3, cases('1', '1')), reply(2, 3, null, 'check failed', true),
+      cell(4, cases("s.startswith(src['content'])", 's.startsWith(src.content)')), reply(3, 4, null, 'check failed', true),
+      cell(5, cases("s == src['content']", 's === src.content')), reply(4, 5, null)], python);
+    const checks = frames.filter(f => f.callback === 'check');
+    assert.deepEqual(checks.map(c => c.passed), [false, false, true]);
+    assert.match(checks[0].name, /3 failed: yes\[0\] not bool/);
+    assert.equal(checks[1].name, '1 failed: no[0]');
+    assert.deepEqual(checks[2].source, source);
+    const results = frames.filter(f => f.result).map(f => f.result);
+    assert.match(results[2].error, /nonempty/);
+    assert.ok(results[3].error && results[4].error);
+    assert.equal(results[5].value, '3');
+  });
+
   test(`contrast rejects plausible wrong answers and weak predicates (${python ? 'Python' : 'Node'})`, () => {
     const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
     const source = {path:'allocation.json', sha256:'a'.repeat(64)};

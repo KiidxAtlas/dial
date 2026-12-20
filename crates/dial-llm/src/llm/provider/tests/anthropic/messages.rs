@@ -15,6 +15,69 @@ fn anthropic_url_uses_messages_path_and_endpoint_safety() {
 }
 
 #[test]
+fn gateway_key_and_sign_in_routes_reach_documented_messages_urls_with_gateway_auth() {
+    let mut extra = serde_json::Map::new();
+    extra.insert("accountId".into(), json!("acc"));
+    extra.insert("gatewayId".into(), json!("gw"));
+    let cloudflare_grant = llm::oauth::Credentials {
+        access: "cf-token".into(),
+        expires_at_ms: u64::MAX,
+        extra,
+        ..Default::default()
+    };
+    let snowflake_grant = llm::oauth::Credentials {
+        access: "sf-token".into(),
+        expires_at_ms: u64::MAX,
+        enterprise_url: Some("https://myorg-acct.snowflakecomputing.com".into()),
+        ..Default::default()
+    };
+    let settings = llm::catalog::EndpointSettings {
+        snowflake_account: Some("myorg-acct"),
+        cloudflare_account_id: Some("acc"),
+        cloudflare_gateway_id: Some("gw"),
+    };
+    for (id, grant, expected_url, auth_header) in [
+        (
+            "cloudflare-ai-gateway",
+            cloudflare_grant,
+            "https://gateway.ai.cloudflare.com/v1/acc/gw/anthropic/v1/messages",
+            "cf-aig-authorization",
+        ),
+        (
+            "snowflake",
+            snowflake_grant,
+            "https://myorg-acct.snowflakecomputing.com/api/v2/cortex/v1/messages",
+            "Authorization",
+        ),
+    ] {
+        let key_base = llm::catalog::fill_endpoint_template(
+            id,
+            llm::catalog::provider_endpoint(id).unwrap().0,
+            settings,
+        );
+        let grant_base = (llm::oauth::flow(id).unwrap().access)(&grant)
+            .unwrap()
+            .base_url
+            .unwrap();
+        for (route, base) in [("key", key_base), ("sign-in", grant_base)] {
+            let url = anthropic_url(&base, false).unwrap();
+            assert_eq!(url, expected_url, "{id} {route}");
+            let headers = llm::anthropic::auth_headers(&url, "tok").unwrap();
+            let values = |name: &str| {
+                headers
+                    .iter()
+                    .filter(|(header, _)| header.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.as_str())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(values(auth_header), ["Bearer tok"], "{id} {route}");
+            assert!(values("x-api-key").is_empty(), "{id} {route}");
+            assert_eq!(values("anthropic-version"), ["2023-06-01"], "{id} {route}");
+        }
+    }
+}
+
+#[test]
 fn anthropic_request_maps_system_tools_and_tool_results() {
     let request = Chat {
         messages: vec![
@@ -367,6 +430,14 @@ fn anthropic_chat_uses_key_header_and_messages_wire_format() {
     assert_eq!(
         header(&seen, "anthropic-version").as_deref(),
         Some("2023-06-01")
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&seen)
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().starts_with("anthropic-version:"))
+            .count(),
+        1,
+        "anthropic-version must be sent once"
     );
     let body = fake::body(&seen);
     assert_eq!(body["model"], "claude-test");

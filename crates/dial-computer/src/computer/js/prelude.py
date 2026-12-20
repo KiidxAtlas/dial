@@ -57,7 +57,7 @@ def _make_computer():
         return {"method": method, "args": _arguments(args, kwargs)}
 
     class _Element:
-        __slots__ = ("childCount", "description", "enabled", "focused", "nativeRole", "ref", "role", "title")
+        __slots__ = ("childCount", "description", "enabled", "focused", "selected", "nativeRole", "ref", "role", "title")
 
         def __init__(self, snapshot):
             for field in self.__slots__:
@@ -83,6 +83,9 @@ def _make_computer():
 
         async def actions(self, *args, **kwargs):
             return await self._method("actions", args, kwargs)
+
+        async def activate(self, *args, **kwargs):
+            return await self._method("activate", args, kwargs)
 
         async def perform(self, *args, **kwargs):
             return await self._method("perform", args, kwargs)
@@ -127,6 +130,9 @@ def _make_computer():
         async def fill(self, options=None, **kwargs):
             return await self._method("fill", (options,), kwargs)
 
+        async def background(self, steps):
+            return await self._method("background", (steps,), {})
+
         async def saveExport(self, options=None, **kwargs):
             return await self._method("saveExport", (options,), kwargs)
 
@@ -158,6 +164,15 @@ def _make_computer():
 
         async def open(self, id_or_name_or_path, options=None, **kwargs):
             return await self._method("open", (id_or_name_or_path, options), kwargs)
+
+    class _Browser(_Namespace):
+        async def capabilities(self):
+            return await self._method("capabilities", (), {})
+
+        async def tabs(self, options=None, **kwargs):
+            if options is not None and kwargs:
+                raise TypeError("pass browser.tabs options as a dictionary or keywords, not both")
+            return await self._method("tabs", (options,), kwargs)
 
     class _Control(_Namespace):
         async def acquire(self, options=None, **kwargs):
@@ -207,7 +222,9 @@ def _make_computer():
         async def holdKeys(self, keys, options=None, **kwargs):
             return await self._method("holdKeys", (keys, options), kwargs)
 
-        async def holdMouse(self, x, y, options=None, **kwargs):
+        async def holdMouse(self, x, y=None, options=None, **kwargs):
+            if isinstance(x, dict) and y is None:
+                return await self._method("holdMouse", (x, options), kwargs)
             return await self._method("holdMouse", (x, y, options), kwargs)
 
     class _Display(_InputTarget):
@@ -220,10 +237,10 @@ def _make_computer():
             return await _call([_step("display", (self.id,), {}), _step(method, args, kwargs)])
 
     class _Window(_InputTarget):
-        __slots__ = ("act", "app", "bounds", "focused", "id", "menu", "pid", "title")
+        __slots__ = ("act", "app", "binding", "bounds", "focused", "id", "menu", "pid", "title")
 
         def __init__(self, snapshot):
-            for field in ("id", "app", "title", "pid", "bounds", "focused"):
+            for field in ("id", "binding", "app", "title", "pid", "bounds", "focused"):
                 setattr(self, field, snapshot.get(field))
             self.menu = _Menu(self, "menu")
             self.act = _Act(self, "act")
@@ -238,13 +255,17 @@ def _make_computer():
             return f"<computer.Window id={self.id!r} app={self.app!r}>"
 
         async def _method(self, method, args, kwargs):
-            return await _call([_step("window", (self.id,), {}), _step(method, args, kwargs)])
+            selector = {"binding": self.binding} if self.binding else self.id
+            return await _call([_step("window", (selector,), {}), _step(method, args, kwargs)])
 
         async def raise_(self, *args, **kwargs):
             return await self._method("raise", args, kwargs)
 
         async def ax(self, *args, **kwargs):
             return await self._method("ax", args, kwargs)
+
+        async def axQuery(self, *args, **kwargs):
+            return await self._method("axQuery", args, kwargs)
 
         async def find(self, *args, **kwargs):
             return [_Element(snapshot) for snapshot in await self._method("find", args, kwargs)]
@@ -273,13 +294,17 @@ def _make_computer():
             return await _call([_step("clipboard.write", (text,), {})])
 
     class _Computer(_InputTarget):
-        __slots__ = ("apps", "clipboard", "control", "task")
+        __slots__ = ("apps", "browser", "clipboard", "control", "task")
 
         def __init__(self):
             self.clipboard = _Clipboard()
             self.apps = _Apps(self, "apps")
+            self.browser = _Browser(self, "browser")
             self.control = _Control(self, "control")
             self.task = _Task(self, "task")
+
+        async def help(self, topic=None):
+            return await self._method("help", (topic,), {})
 
         async def display(self, selector):
             return _Display(await self._method("display", (selector,), {}))
@@ -297,7 +322,10 @@ def _make_computer():
             return [_ListedWindow(w) for w in await self._method("windows", args, kwargs)]
 
         async def window(self, *args, **kwargs):
-            """Resolve one window by id ("74" or 74) or by `app`/`title` filter keywords."""
+            """Resolve one window by ID, binding, or app/title/pid/focused filters."""
+            # _arguments omits None keywords; never drop the identity guard.
+            if "binding" in kwargs and kwargs["binding"] is None:
+                raise ValueError("Window binding unavailable; refresh windows() and verify the intended window.")
             snapshot = await self._method("window", args, kwargs)
             return _Window(snapshot) if isinstance(snapshot, dict) else None
 
@@ -305,7 +333,7 @@ def _make_computer():
             snapshot = await self._method("focusedWindow", (), {})
             return _Window(snapshot) if isinstance(snapshot, dict) else None
 
-        async def elementAt(self, x, y):
+        async def elementAt(self, x, y=None):
             snapshot = await self._method("elementAt", (x, y), {})
             return _Element(snapshot) if isinstance(snapshot, dict) else None
 

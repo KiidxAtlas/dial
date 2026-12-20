@@ -461,7 +461,7 @@ fn parse_repair_that_reverts_the_request_is_not_already_applied() {
     let repair = |_: &EditRepairRequest| Ok(original.to_owned());
     let execution = Execution {
         repair: Some(&repair),
-        refuse_syntax_errors: true,
+        syntax: crate::tools::edit::syntax::SyntaxGate::Block,
         ..Default::default()
     };
     let args = json!({"path":"a.rs", "old_string":"fn main() {}", "new_string":"fn main( {"});

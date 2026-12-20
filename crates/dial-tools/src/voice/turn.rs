@@ -97,6 +97,43 @@ impl<'a> Detector<'a> {
     }
 }
 
+/// A second, stricter test for local live speech after an extended pause.
+/// A model hold needs a sentence boundary, not just the absence of a veto.
+pub(super) fn finished_sentence(text: &str) -> bool {
+    let text = text.trim_end_matches(['"', '”', '’', ')']);
+    if !text.ends_with(['.', '?', '!', '。', '？', '！']) || text.ends_with("..") {
+        return false;
+    }
+    let body = text
+        .trim_end_matches(['.', '?', '!', '。', '？', '！'])
+        .trim_end();
+    let Some(last) = body.split_whitespace().next_back() else {
+        return false;
+    };
+    last.chars().any(char::is_alphanumeric)
+        && conversational_veto(body, Decision::Complete) == Decision::Complete
+        && !matches!(
+            last.to_ascii_lowercase().as_str(),
+            "and"
+                | "or"
+                | "but"
+                | "because"
+                | "so"
+                | "if"
+                | "then"
+                | "to"
+                | "with"
+                | "for"
+                | "of"
+                | "the"
+                | "a"
+                | "an"
+                | "like"
+                | "er"
+                | "hmm"
+        )
+}
+
 /// A recognizer can punctuate a hesitation as a complete sentence. Only veto
 /// explicit continuation cues: a hold waits for new speech, not a timer.
 fn conversational_veto(text: &str, verdict: Decision) -> Decision {

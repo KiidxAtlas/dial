@@ -9,6 +9,7 @@ pub(in crate::agent) mod cost_warn;
 mod finalize;
 mod policy;
 pub(in crate::agent) mod progress;
+pub use progress::{ContinuationPolicy, PauseCause, continuation_policy};
 mod progress_machine;
 mod round;
 mod settle;
@@ -157,10 +158,21 @@ pub(in crate::agent) struct TurnState<'a> {
     capability_search: crate::agent::behavior::capability_search::CapabilitySearch,
     // Completion acceptance.
     completion_candidate: Option<String>,
+    /// Re-evaluate the batch's saved-output evidence before the next model decision.
+    artifact_decision_due: bool,
+    /// Single-file receipt held for one verification round, not evidence of a pass.
+    deferred_receipt: Option<DeferredReceipt>,
+    /// One retry for a mode acknowledgment instead of a result, even across tool rounds.
+    mode_ack_retried: bool,
     // Background enrichment and steering.
     enrichment: crate::agent::run::enrichment::Enrichment,
     enrichment_epoch: u64,
     steering_pending: bool,
+}
+
+struct DeferredReceipt {
+    artifact: crate::agent::verify::inputs::Snapshot,
+    shell_runs: usize,
 }
 
 impl TurnState<'_> {
@@ -482,6 +494,9 @@ impl Agent<'_> {
             capability_gaps: Default::default(),
             capability_search: Default::default(),
             completion_candidate: None,
+            artifact_decision_due: false,
+            deferred_receipt: None,
+            mode_ack_retried: false,
             enrichment: Default::default(),
             enrichment_epoch: 0,
             steering_pending: false,

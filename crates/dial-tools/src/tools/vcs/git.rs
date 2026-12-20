@@ -31,7 +31,11 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 const HOOKS_SKIPPED: &str =
     "[repository hooks and commit signing were skipped because git.bypass_hooks = true]";
 
-const DESCRIPTION: &str = "Structured Git/jj and GitHub operations. Read actions need no approval; mutations need approval. Pass `cwd` to target a sub-repository in a multi-repo workspace. commit uses staged changes unless all=true; branch_create also switches branches; push never forces. In .jj repositories status/diff/log/commit use jj unless vcs=git; jj has no staging. GitHub actions require gh. Hooks and signing apply unless git.bypass_hooks is configured. Truncated output links to complete retained text via read; status may show counts/samples. Use reflog to investigate lost work. Other operations use `shell` action=run under normal approval.";
+const DESCRIPTION: &str = "Inspect or change Git/jj repositories. Reads need no approval; writes do. Use cwd for a sub-repo. \
+Git commits staged changes unless all=true. branch_create switches branches. Push never forces. \
+In .jj repos status/diff/log/commit use jj unless vcs=git; jj has no staging. GitHub requires gh. \
+Hooks and signing apply unless git.bypass_hooks is set. Status may sample files; use read for linked full output. \
+Use reflog for lost work. For other operations use shell under normal approval.";
 
 #[derive(Default)]
 pub struct Git {
@@ -795,6 +799,12 @@ pub fn default_worktree_branch() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     format!("wt-{secs}")
+}
+
+/// Check HEAD and the checkout policy before allocating a sibling. The mutation
+/// itself checks again, including configuration specific to the destination.
+pub fn check_worktree_source(root: &Path) -> Result<(), String> {
+    worktree_git(root, &["rev-parse", "--verify", "HEAD^{commit}"], false).map(drop)
 }
 
 /// Create a worktree from HEAD without copying or cleaning source edits or running hooks.

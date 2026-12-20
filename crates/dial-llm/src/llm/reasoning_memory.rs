@@ -1,9 +1,10 @@
-//! Remembers endpoints that rejected the reasoning-effort parameter.
+//! Remembers endpoints that rejected the reasoning parameters.
 //!
 //! Some OpenAI-compatible servers answer HTTP 400 when a request carries `reasoning_effort` (or
-//! `reasoning.effort`) for a model that does not take it. The request is retried once without the
-//! parameter and the endpoint+model is remembered for the life of the process, so later requests
-//! omit it up front instead of failing first.
+//! `reasoning.effort`, or a host thinking switch such as `enable_thinking`) for a model that does
+//! not take it. The request is retried once without the parameters and the endpoint+model is
+//! remembered for the life of the process, so later requests omit them up front instead of
+//! failing first.
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -45,7 +46,10 @@ fn names_reasoning_parameter(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     text.contains("reasoning_effort")
         || text.contains("reasoning.effort")
-        || (text.contains("unsupported parameter") && text.contains("reasoning"))
+        || text.contains("enable_thinking")
+        || text.contains("disable_thinking")
+        || (text.contains("unsupported parameter")
+            && (text.contains("reasoning") || text.contains("thinking")))
 }
 
 /// The profile with every reasoning request parameter removed.

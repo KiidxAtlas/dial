@@ -77,6 +77,43 @@ interface ComputerAxOptions {
 	/** Include nodes that are normally pruned as non-interactive. */
 	all?: boolean;
 	maxDepth?: number;
+	maxNodes?: number;
+}
+
+interface ComputerAxNode {
+	ref: string;
+	role: string;
+	nativeRole: string;
+	title: string | null;
+	description: string | null;
+	value: string | null;
+	actions: string[] | null;
+	enabled: boolean;
+	focused: boolean;
+	selected: boolean | null;
+	x: number | null;
+	y: number | null;
+	width: number | null;
+	height: number | null;
+	childCount: number;
+}
+
+interface ComputerAxSnapshot {
+	text: string;
+	nodeCount: number;
+	truncated: boolean;
+	skipped: number;
+	nodes: Array<ComputerAxNode & { depth: number; parentRef: string | null }>;
+	pageState: { status: "unknown" | "crashed" | "error"; evidence: string[] };
+}
+
+interface ComputerActivationExpectation {
+	windowTitleContains?: string;
+	elementQuery?: Omit<ComputerAxQuery, "limit">;
+	elementValueEquals?: string;
+	elementFocused?: boolean;
+	selected?: boolean;
+	timeoutMs?: number;
 }
 
 /** Accessibility query matched against role, title, and value. */
@@ -90,6 +127,8 @@ interface ComputerAxQuery {
 /** Window filter: exact `id` (a number means the same id as its string), or case-insensitive substrings of the owning app name and title. */
 interface ComputerWindowFilter {
 	id?: string | number;
+	pid?: number;
+	focused?: boolean;
 	app?: string;
 	title?: string;
 }
@@ -147,6 +186,16 @@ interface ComputerScreenshotResult {
 	region?: CaptureRegion;
 }
 
+type ComputerPoint = { x: number; y: number; target?: string } | ComputerLocateResult;
+type ComputerHelpTopic = "window" | "browser" | "ax" | "pointer";
+interface ComputerBrowserCapabilities {
+	accessibility: boolean;
+	tabs: string;
+	urlFilter: string;
+	javascriptExecution: false;
+	domAccess: false;
+}
+
 /** Point from `locate`, in pixels of the silent full screenshot it captured (now the input frame). */
 interface ComputerLocateResult {
 	x: number;
@@ -161,6 +210,8 @@ interface ComputerLocateResult {
 
 /** Native desktop backend and permission state. */
 interface ComputerCapabilities {
+	browser?: ComputerBrowserCapabilities;
+	help?: string;
 	/** Active native backend identifier. */
 	backend: string;
 	/** Linux display-server kind when applicable. */
@@ -196,6 +247,7 @@ interface ComputerElement {
 	readonly enabled: boolean;
 	readonly focused: boolean;
 	readonly childCount: number;
+	readonly selected: boolean | null;
 	value(): Promise<string | undefined>;
 	setValue(value: string): Promise<void>;
 	/** Bounds in global desktop coordinates, or null when the element has none. */
@@ -205,6 +257,8 @@ interface ComputerElement {
 	perform(action: string): Promise<void>;
 	/** Perform the element's native press action; needs no screenshot. */
 	press(): Promise<void>;
+	activate(): Promise<{ outcome: "dispatched"; inputSent: true }>;
+	activate(options: { expect: ComputerActivationExpectation; fallback?: "click" }): Promise<ComputerVerifiedActionResult>;
 	/** Click the element's center with native input. */
 	click(options?: ComputerInputOptions): Promise<void>;
 	focus(): Promise<void>;
@@ -220,10 +274,14 @@ interface ComputerInputTarget {
 	/** Ask the `grounding` model where a described element is; captures a silent full screenshot (the new input frame) and never clicks. */
 	locate(description: string): Promise<ComputerLocateResult>;
 	click(x: number, y: number, options?: ComputerClickOptions): Promise<void>;
+	click(point: ComputerPoint, options?: ComputerClickOptions): Promise<void>;
 	doubleClick(x: number, y: number, options?: Omit<ComputerClickOptions, "count">): Promise<void>;
+	doubleClick(point: ComputerPoint, options?: Omit<ComputerClickOptions, "count">): Promise<void>;
 	move(x: number, y: number): Promise<void>;
-	drag(points: Array<[number, number]>, options?: ComputerDragOptions): Promise<void>;
+	move(point: ComputerPoint): Promise<void>;
+	drag(points: Array<[number, number] | ComputerPoint>, options?: ComputerDragOptions): Promise<void>;
 	scroll(x: number, y: number, options?: ComputerScrollOptions): Promise<void>;
+	scroll(point: ComputerPoint, options?: ComputerScrollOptions): Promise<void>;
 	type(text: string, options?: ComputerInputOptions): Promise<void>;
 	/** Key chord such as `"cmd+shift+p"` or `["cmd", "shift", "p"]`. */
 	press(chord: string | string[], options?: ComputerInputOptions): Promise<void>;
@@ -231,6 +289,7 @@ interface ComputerInputTarget {
 	holdKeys(keys: string[], options: ComputerHoldOptions): Promise<void>;
 	/** Hold a mouse button at full-screenshot coordinates, then release it and any keys. */
 	holdMouse(x: number, y: number, options: ComputerHoldMouseOptions): Promise<void>;
+	holdMouse(point: ComputerPoint, options: ComputerHoldMouseOptions): Promise<void>;
 }
 
 /** Live display selector with an independent full-screenshot coordinate frame. */
@@ -241,6 +300,7 @@ interface ComputerDisplayTarget extends ComputerInputTarget {
 /** Window handle resolved by `window`/`focusedWindow`; identity fields are a snapshot taken at resolution. */
 interface ComputerWindow extends ComputerInputTarget {
 	readonly id: string;
+	readonly binding: string | null;
 	readonly app: string;
 	readonly title: string;
 	readonly pid?: number;
@@ -268,13 +328,24 @@ interface ComputerWindow extends ComputerInputTarget {
 		saveExport(options: Record<string, unknown>): Promise<ComputerVerifiedActionResult>;
 	};
 	/** Formatted accessibility tree as one string, one node per line with `[ref=eN]` tags. */
-	ax(options?: ComputerAxOptions): Promise<string>;
+	ax(options?: ComputerAxOptions & { format?: "text" }): Promise<string>;
+	ax(options: ComputerAxOptions & { format: "json" }): Promise<ComputerAxSnapshot>;
+	axQuery(query?: ComputerAxQuery): Promise<ComputerAxNode[]>;
 	find(query: ComputerAxQuery): Promise<ComputerElement[]>;
 	ref(ref: string): Promise<ComputerElement>;
 }
 
 /** Desktop helpers shared by the direct `computer` facade and the `desktop` object inside `computer.run`. */
 interface ComputerDesktop extends ComputerInputTarget {
+	help(): Record<ComputerHelpTopic, string[]> | Promise<Record<ComputerHelpTopic, string[]>>;
+	help(topic: ComputerHelpTopic): string[] | Promise<string[]>;
+	readonly browser: {
+		capabilities(): Promise<ComputerBrowserCapabilities>;
+		tabs(options: { app: string; windowId?: string | number; titleContains?: string; urlContains?: string }): Promise<{
+			tabs: Array<Pick<ComputerAxNode, "ref" | "title" | "enabled" | "selected" | "value"> & { windowId: string }>;
+			issues: Array<{ code: string; windowId?: string; scope?: string }>;
+		}>;
+	};
 	displays(): Promise<ComputerDisplay[]>;
 	/** Select a display ID, "active", or "all" without changing configuration or resetting the worker. */
 	display(selector: string): Promise<ComputerDisplayTarget>;
@@ -295,10 +366,11 @@ interface ComputerDesktop extends ComputerInputTarget {
 	/** Fresh listing of handles with snapshot geometry. macOS lists at most 48 on-screen, shareable windows. */
 	windows(filter?: ComputerWindowFilter): Promise<(ComputerWindow & ComputerWindowInfo)[]>;
 	/** Filters resolve from a fresh bounded enumeration; explicit IDs use targeted native lookup, bypassing the macOS listing cap but preserving on-screen/shareability and permission checks. Candidates may disappear before the next call. */
-	window(selector: string | number | ComputerWindowFilter): Promise<ComputerWindow>;
+	window(selector: string | number | ComputerWindowFilter | { binding: string }): Promise<ComputerWindow>;
 	focusedWindow(): Promise<ComputerWindow | null>;
 	/** Element under a global desktop coordinate. */
 	elementAt(x: number, y: number): Promise<ComputerElement | null>;
+	elementAt(point: ComputerPoint): Promise<ComputerElement | null>;
 	focusedElement(): Promise<ComputerElement | null>;
 	ref(ref: string): Promise<ComputerElement>;
 	readonly clipboard: {

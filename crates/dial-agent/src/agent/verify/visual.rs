@@ -1,5 +1,9 @@
 //! Bounded prompts for useful visual evidence; pixels are observations, not proof of correctness.
-use std::{collections::HashSet, path::Path};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 pub type Revision = super::evidence::Revision;
 
@@ -78,6 +82,10 @@ pub struct Review {
     image_pixels: Option<Revision>,
     pending_rendered: Vec<(Revision, Option<String>)>,
     pending_image: Option<Revision>,
+    // Type storage is independent of workspace revisions. A new write to the same Type
+    // discards even a capture awaiting delivery; unrelated Types keep their own evidence.
+    types_changed: bool,
+    unchecked_types: BTreeMap<String, Option<(String, String)>>,
 }
 
 impl Review {
@@ -86,6 +94,76 @@ impl Review {
             required: useful(prompt, in_type),
             ..Self::default()
         }
+    }
+
+    pub fn type_result(&mut self, call: &crate::llm::ToolCall, text: &str, images: &Value) {
+        let Some(tool) = call.name.strip_prefix("mcp__dial_desktop__types_") else {
+            return;
+        };
+        let args = &call.arguments;
+        // Prefer Desktop's stable receipt across renames. Older servers only have the
+        // request selector; never guess equivalence between two different names.
+        let id = text
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("[Dial Type ID: ")?.strip_suffix(']'))
+            .filter(|id| !id.is_empty())
+            .or_else(|| args["type"].as_str())
+            .or_else(|| args["blueprint"]["name"].as_str())
+            .or_else(|| args["name"].as_str())
+            .unwrap_or_default();
+        match tool {
+            "screenshot" => {
+                if !id.is_empty()
+                    && let Some(pending) = self.unchecked_types.get_mut(id)
+                    && let Some(hash) = images[0]["sha256"].as_str()
+                {
+                    *pending = Some((call.id.clone(), hash.to_owned()));
+                }
+            }
+            "state" if args.get("state").is_none() => {}
+            "create" | "update" | "edit" | "add_item" | "update_item" | "remove_item" | "state" => {
+                self.types_changed = true;
+                self.unchecked_types.insert(id.to_owned(), None);
+            }
+            _ => {}
+        }
+    }
+
+    /// A successful request can still have omitted an image through compaction or fallback.
+    pub fn delivered_types(&mut self, messages: &[Value]) {
+        self.unchecked_types.retain(|_, pending| {
+            let Some((call, hash)) = pending.as_ref() else {
+                return true;
+            };
+            !messages.iter().rev().any(|message| {
+                message["tool_call_id"].as_str() == Some(call.as_str())
+                    && message["dial_images"].as_array().is_some_and(|images| {
+                        images.iter().any(|image| {
+                            image["sha256"].as_str() == Some(hash.as_str())
+                                && crate::llm::images::verified_pixels(image).is_ok()
+                        })
+                    })
+            })
+        });
+    }
+
+    pub fn needs_type_review(&self) -> bool {
+        !self.unchecked_types.is_empty()
+    }
+
+    pub fn type_gap(&self) -> Option<String> {
+        self.needs_type_review().then(|| {
+            let ids = self.unchecked_types.keys().take(8)
+                .filter(|id| !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                .map(String::as_str)
+                .collect::<Vec<_>>().join(", ");
+            let targets = if ids.is_empty() { String::new() } else { format!(" ({ids})") };
+            format!("Visual inspection missing after the latest save for {} Type(s){targets}. \
+                Load mcp__dial_desktop__types_screenshot and inspect each updated Type before finishing; \
+                use mcp__dial_desktop__types_open if needed, not computer use. \
+                If pixels are unavailable, report the blocker.", self.unchecked_types.len())
+        })
     }
 
     pub fn require_rendered(&mut self) {
@@ -174,17 +252,18 @@ impl Review {
     }
 
     fn missing(&self, revision: Revision) -> bool {
-        self.required
-            && if self.render_required {
-                !self.rendered_observed(revision)
-            } else {
-                self.image_pixels != Some(revision)
-            }
+        self.needs_type_review()
+            || self.required
+                && if self.render_required {
+                    !self.rendered_observed(revision)
+                } else {
+                    self.image_pixels != Some(revision)
+                }
     }
 
     /// Evidence is delivered pixels for the latest effect revision, not a correctness verdict.
     pub fn status(&self, revision: Revision) -> &'static str {
-        if !self.required {
+        if !self.required && !self.types_changed {
             "not_required"
         } else if self.missing(revision) {
             "missing"

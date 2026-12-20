@@ -40,6 +40,7 @@ pub(in crate::agent) struct ActiveRoute {
     /// Last observed main request in this engine session; not a readiness guarantee.
     last_request: Option<Value>,
     turn_requests: MainRequestCounts,
+    turn_results: MainRequestResults,
 }
 
 /// Counts at the primary inference boundary, after request hooks. Attempts, not proof of delivery.
@@ -52,9 +53,39 @@ struct MainRequestCounts {
     tool_schemas: usize,
 }
 
+/// Only observed outcomes, not attempts interrupted before a result was available.
+#[derive(Default, serde::Serialize)]
+struct MainRequestResults {
+    succeeded: u64,
+    unsuccessful: u64,
+    last_success: Option<String>,
+}
+
+impl MainRequestResults {
+    fn observe(&mut self, succeeded: bool, provider: &str, model: &str) {
+        if !succeeded {
+            self.unsuccessful += 1;
+            return;
+        }
+        self.succeeded += 1;
+        // Never journal an endpoint, account, or free-form route description here.
+        let safe = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._:/".contains(&b))
+                && !s.contains("//")
+        };
+        self.last_success = (safe(provider) && safe(model)).then(|| {
+            crate::storage::redact::redact_text(&format!("{provider}/{model}")).into_owned()
+        });
+    }
+}
+
 impl ActiveRoute {
     pub(in crate::agent) fn begin_turn(&mut self) {
         self.turn_requests = MainRequestCounts::default();
+        self.turn_results = MainRequestResults::default();
     }
 
     pub(in crate::agent) fn note_attempt(&mut self, backend: &Backend, request: &Chat) {
@@ -74,7 +105,8 @@ impl ActiveRoute {
     }
 
     pub(in crate::agent) fn turn_receipt(&self, journaled: bool) -> Value {
-        json!({"attempts":self.turn_requests,"transcript":if journaled { "on_disk" } else { "in_memory" }})
+        json!({"attempts":self.turn_requests,"results":self.turn_results,
+            "transcript":if journaled { "on_disk" } else { "in_memory" }})
     }
 
     /// Forgets the route. Used when the primary itself is replaced (model switch, session change).
@@ -112,6 +144,9 @@ impl Agent<'_> {
 
     pub(in crate::agent) fn observe_main_request(&mut self, succeeded: bool) {
         let selection = self.auth_config.selection();
+        self.route
+            .turn_results
+            .observe(succeeded, &selection.provider, &selection.model_name());
         self.route.last_request = Some(json!({
             "provider": selection.provider, "model": selection.model, "succeeded": succeeded
         }));

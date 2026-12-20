@@ -96,6 +96,9 @@ impl App {
         if let Some(store) = &self.store {
             crate::learn::improve::apply_pinned_model(&mut serving, store)?;
         }
+        if let Some(endpoint) = &serving.endpoint {
+            crate::llm::prewarm_origin(&endpoint.base_url);
+        }
         let backend = match crate::agent::make_session_backend(&serving, &session) {
             Ok(backend) => backend,
             // Setup was skipped: run the shell without a model until one is picked.

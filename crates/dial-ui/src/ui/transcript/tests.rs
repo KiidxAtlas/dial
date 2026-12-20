@@ -1918,6 +1918,30 @@ fn streamed_arguments_show_observationally_then_merge_into_the_started_call() {
 }
 
 #[test]
+fn edit_preview_replaces_partial_json_until_cleared_or_started() {
+    let env = Env::new();
+    let mut t = Transcript::new();
+    t.tool_arguments_delta("c", "edit", r#"{"input":"abc"#);
+    t.edit_preview("c", "-old\n+draft");
+    t.tool_arguments_delta("c", "edit", "def");
+    let rows = text_of(&t.all_rows(64, &env.ctx()));
+    assert!(
+        rows.contains("not applied") && rows.contains("+draft"),
+        "{rows}"
+    );
+    t.edit_preview("c", "");
+    let rows = text_of(&t.all_rows(64, &env.ctx()));
+    assert!(
+        rows.contains("abcdef") && !rows.contains("+draft"),
+        "{rows}"
+    );
+    t.tool_start("c", "edit", "a.txt", "{}");
+    t.edit_preview("c", "+late");
+    assert!(!text_of(&t.all_rows(64, &env.ctx())).contains("+late"));
+    assert_eq!(t.blocks.len(), 1);
+}
+
+#[test]
 fn completed_streamed_arguments_read_as_the_call_not_raw_json() {
     let env = Env::new();
     let mut t = Transcript::new();

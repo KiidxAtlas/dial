@@ -551,12 +551,14 @@ pub struct ArchiveSessionDetail {
     pub failures: Vec<ArchiveFailure>,
     /// Every failure found in the transcript, including those beyond `limit`.
     pub failures_total: usize,
+    pub counts: FailureCounts,
 }
 
 #[derive(Debug, Serialize)]
 pub struct RecentFailures {
     pub sessions: Vec<FailureSession>,
     pub failures_total: usize,
+    pub counts: FailureCounts,
     pub failures: Vec<ProjectFailure>,
 }
 
@@ -564,6 +566,35 @@ pub struct RecentFailures {
 pub struct FailureSession {
     pub id: String,
     pub failures_total: usize,
+    pub counts: FailureCounts,
+}
+
+/// Mutually exclusive transcript outcomes, counted before the display limit.
+#[derive(Debug, Default, Clone, Copy, Serialize)]
+pub struct FailureCounts {
+    pub tool_errors: usize,
+    pub blocked_or_aborted: usize,
+    pub command_or_check_failures: usize,
+    pub turn_outcomes: usize,
+}
+
+impl FailureCounts {
+    fn total(self) -> usize {
+        self.tool_errors
+            + self.blocked_or_aborted
+            + self.command_or_check_failures
+            + self.turn_outcomes
+    }
+
+    fn summary(self) -> String {
+        format!(
+            "{}, {} blocked/aborted, {}, {}",
+            count(self.tool_errors, "tool error"),
+            self.blocked_or_aborted,
+            count(self.command_or_check_failures, "command/check failure"),
+            count(self.turn_outcomes, "turn outcome")
+        )
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -737,7 +768,7 @@ fn may_hold_failure(line: &[u8]) -> bool {
 fn scan_failures(
     reader: impl BufRead,
     limit: usize,
-) -> std::io::Result<(Vec<ArchiveFailure>, usize)> {
+) -> std::io::Result<(Vec<ArchiveFailure>, FailureCounts)> {
     scan_failures_with_arguments(reader, limit, true)
 }
 
@@ -745,12 +776,11 @@ fn scan_failures_with_arguments(
     reader: impl BufRead,
     limit: usize,
     include_arguments: bool,
-) -> std::io::Result<(Vec<ArchiveFailure>, usize)> {
+) -> std::io::Result<(Vec<ArchiveFailure>, FailureCounts)> {
     let mut calls: HashMap<String, (String, Option<String>)> = HashMap::new();
     let mut found = std::collections::VecDeque::with_capacity(limit);
-    let mut total = 0;
+    let mut counts = FailureCounts::default();
     let mut push = |failure: ArchiveFailure| {
-        total += 1;
         if found.len() == limit {
             found.pop_front();
         }
@@ -788,6 +818,18 @@ fn scan_failures_with_arguments(
                         .as_str()
                         .and_then(|id| calls.remove(id));
                     if message["is_error"] == true {
+                        match (
+                            message["dial_execution_status"].as_str(),
+                            message["dial_evidence"]["error_class"].as_str(),
+                        ) {
+                            (Some("blocked" | "skipped" | "aborted"), _) => {
+                                counts.blocked_or_aborted += 1
+                            }
+                            (_, Some("check_failed" | "nonzero_exit")) => {
+                                counts.command_or_check_failures += 1
+                            }
+                            _ => counts.tool_errors += 1,
+                        }
                         let (name, arguments) = call.unwrap_or_else(|| ("tool".to_owned(), None));
                         push(ArchiveFailure {
                             at,
@@ -814,6 +856,7 @@ fn scan_failures_with_arguments(
                     (Some(error), None) => error.to_owned(),
                     (None, _) => String::new(),
                 };
+                counts.turn_outcomes += 1;
                 push(ArchiveFailure {
                     at,
                     kind: "turn",
@@ -825,11 +868,12 @@ fn scan_failures_with_arguments(
             _ => {}
         }
     }
-    Ok((found.into(), total))
+    Ok((found.into(), counts))
 }
 
 /// The "Failures" section of a session view.
-fn failure_lines(failures: &[ArchiveFailure], total: usize) -> Vec<String> {
+fn failure_lines(failures: &[ArchiveFailure], counts: FailureCounts) -> Vec<String> {
+    let total = counts.total();
     if failures.is_empty() {
         return vec!["No failed tool calls or failed turns recorded.".into()];
     }
@@ -851,6 +895,7 @@ fn failure_lines(failures: &[ArchiveFailure], total: usize) -> Vec<String> {
         }
         lines.push(line);
     }
+    lines.push(counts.summary());
     lines
 }
 
@@ -1218,16 +1263,22 @@ impl Archive {
         let mut records = RecentFailures {
             sessions: Vec::new(),
             failures_total: 0,
+            counts: FailureCounts::default(),
             failures: Vec::new(),
         };
         for session in self.recent_sessions(project, SESSION_LIMIT) {
-            let (failures, total) = File::open(&session.file)
+            let (failures, counts) = File::open(&session.file)
                 .and_then(|file| scan_failures_with_arguments(BufReader::new(file), limit, false))
                 .with_context(|| format!("reading failures for session {}", session.id))?;
-            records.failures_total += total;
+            records.counts.tool_errors += counts.tool_errors;
+            records.counts.blocked_or_aborted += counts.blocked_or_aborted;
+            records.counts.command_or_check_failures += counts.command_or_check_failures;
+            records.counts.turn_outcomes += counts.turn_outcomes;
+            records.failures_total = records.counts.total();
             records.sessions.push(FailureSession {
                 id: session.id.clone(),
-                failures_total: total,
+                failures_total: counts.total(),
+                counts,
             });
             records
                 .failures
@@ -1246,11 +1297,12 @@ impl Archive {
             records.failures_total,
             records.sessions.len(),
         )];
+        lines.push(records.counts.summary());
         for session in &records.sessions {
             lines.push(format!(
                 "Session {}: {}",
                 session.id,
-                count(session.failures_total, "failure")
+                session.counts.summary()
             ));
         }
         for row in &records.failures {
@@ -1493,7 +1545,7 @@ impl Archive {
                 ));
             }
         }
-        let (failures, failures_total) = File::open(&file)
+        let (failures, counts) = File::open(&file)
             .and_then(|handle| scan_failures(BufReader::new(handle), limit))
             .with_context(|| {
                 format!(
@@ -1502,7 +1554,7 @@ impl Archive {
                 )
             })?;
         lines.push(String::new());
-        lines.extend(failure_lines(&failures, failures_total));
+        lines.extend(failure_lines(&failures, counts));
         let parent = session.parent.clone();
         Ok(View {
             text: lines.join("\n"),
@@ -1512,7 +1564,8 @@ impl Archive {
                 recaps,
                 prompts,
                 failures,
-                failures_total,
+                failures_total: counts.total(),
+                counts,
             },
         })
     }

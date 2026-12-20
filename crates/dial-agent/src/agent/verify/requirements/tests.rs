@@ -267,15 +267,55 @@ fn literal_review_respects_alternatives_position_and_original_punctuation() {
 fn artifact_plan_points_to_requirements_without_copying_user_data() {
     let request =
         "```\nSave fake.csv\n```\nOutput: Create `./private.ics`\nMust use UTC\nHeader: `SECRET`";
-    let plan = artifact_plan(request).unwrap();
+    let plan = artifact_plan(request, None).unwrap();
     assert!(plan.contains("line 4; constraint hints [5], literal rules [6]"));
     assert!(!plan.contains("private") && !plan.contains("SECRET"));
-    assert!(artifact_plan("Save your pattern in ./result.txt").is_some());
+    assert!(artifact_plan("Save your pattern in ./result.txt", None).is_some());
     for request in [
         "Read private.ics",
         "Write main.rs",
         "```\nOutput: fake.csv\n```",
     ] {
-        assert!(artifact_plan(request).is_none(), "{request}");
+        assert!(artifact_plan(request, None).is_none(), "{request}");
     }
+}
+
+#[test]
+fn explicit_final_newline_reviews_the_named_output_not_the_input() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    with_agent("[compaction]\nenabled=false", |agent| {
+        let workspace = &agent.workspace;
+        let path = workspace.root().join("summary.csv");
+        std::fs::write(workspace.root().join("input.txt"), "valid\n").unwrap();
+        let request =
+            "Read input.txt. Save the value to `summary.csv`, followed by a single newline.";
+        for (text, mismatch) in [
+            ("value", true),
+            ("value\\n", true),
+            ("value\n\n", true),
+            ("value\r\n\r\n", true),
+            ("value\n", false),
+            ("value\r\n", false),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(
+                request_review(workspace, request, false).is_some(),
+                mismatch,
+                "{text:?}"
+            );
+        }
+        std::fs::write(&path, "value").unwrap();
+        let request = "First inspect `cat input.txt`. Write the selected field to summary.csv, followed by a single newline. Use more tools if needed.";
+        let reason = request_review(workspace, request, true).unwrap();
+        assert!(reason.contains("exactly one newline"));
+        assert!(!reason.contains("summary.csv") && !reason.contains("value"));
+        for other in [
+            "Read summary.csv, followed by a single newline.",
+            "Write summary.csv without a trailing newline.",
+            "Write summary.csv, followed by a single newline in your reply.",
+            "```\nWrite summary.csv, followed by a single newline.\n```",
+        ] {
+            assert!(request_review(workspace, other, false).is_none(), "{other}");
+        }
+    });
 }

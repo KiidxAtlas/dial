@@ -428,8 +428,18 @@ pub(in crate::agent) fn read_only_inspection_batch(command: &str) -> bool {
 
 /// Effect tracking only: one pipeline stage that reads or filters text and writes no file. Plain
 /// inspections, history reads, the common line filters, and `find` whose `-exec` payloads are
-/// themselves read-only. Redirection and expansion never parse here, so they always count.
+/// themselves read-only. Only a trailing literal stderr discard is exempt on Unix.
 fn read_only_stage(stage: &str) -> bool {
+    // Keep redirects out of the approval grammar. The remaining stage must still parse
+    // as a complete inspection, so other redirects, expansions and writes fail closed.
+    #[cfg(unix)]
+    let stage = stage
+        .trim_end()
+        .strip_suffix("/dev/null")
+        .and_then(|prefix| prefix.trim_end_matches([' ', '\t']).strip_suffix("2>"))
+        .and_then(|prefix| prefix.strip_suffix([' ', '\t']))
+        .filter(|command| !command.ends_with('\\'))
+        .unwrap_or(stage);
     if safe_bash(stage) || history_inspection(stage) {
         return true;
     }
@@ -947,6 +957,20 @@ impl PermissionRule {
         text
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(prefix) = self
+            .tool
+            .strip_prefix("mcp__")
+            .and_then(|s| s.strip_suffix('*'))
+        {
+            ensure!(
+                self.effect == Effect::Deny
+                    && !prefix.is_empty()
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+                "MCP prefix rules require deny and a non-empty tool name prefix"
+            );
+        }
         ensure!(!self.tool.is_empty(), "permission tool must not be empty");
         ensure!(
             self.tool != "bash" || !self.command_prefix.is_empty(),
@@ -974,6 +998,15 @@ impl PermissionRule {
     }
 
     pub(in crate::agent) fn matches(&self, call: &ToolCall, root: &Path) -> bool {
+        // A connector restriction follows the allocated tool namespace, including tools
+        // discovered after the rule was added. Never generalize an allow or ask rule.
+        if self.effect == Effect::Deny
+            && self.tool.starts_with("mcp__")
+            && let Some(prefix) = self.tool.strip_suffix('*')
+            && call.name.starts_with(prefix)
+        {
+            return true;
+        }
         // A consolidated call is judged as the member it reaches: rules saved for the member keep
         // applying, and an allow rule for the successor never widens to its members. Deny rules for
         // the successor still cover every member.

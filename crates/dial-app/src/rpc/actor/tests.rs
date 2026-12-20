@@ -82,6 +82,35 @@ pub(in crate::rpc) fn typed_ui_events() -> Vec<Value> {
         .collect()
 }
 
+#[test]
+fn session_tree_comparison_preserves_live_plan_until_answer_navigation() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            let agent = &mut runtime.agent;
+            let session = agent.session_mut();
+            let prompt = session
+                .append(json!({"role":"user","content":"first"}))
+                .unwrap();
+            let answer = session
+                .append(json!({"role":"assistant","content":"done"}))
+                .unwrap();
+            session
+                .append(json!({"role":"user","content":"second"}))
+                .unwrap();
+            agent.restore_plan_carry((Some("second plan".into()), None));
+            let result =
+                crate::rpc::tree::tree(agent, &json!({"compare_entry_id":prompt})).unwrap();
+            assert_eq!(result["comparison"]["answer"]["entry_id"], answer);
+            assert_eq!(agent.plan_carry().0.as_deref(), Some("second plan"));
+            let moved = crate::rpc::tree::navigate(agent, &json!({"entry_id":answer})).unwrap();
+            assert_eq!(moved["moved"], true);
+            assert!(moved["prefill"].is_null());
+            assert_eq!(agent.plan_carry(), (None, None));
+        },
+    );
+}
+
 pub(super) fn with_runtime(
     configure: impl FnOnce(&mut Config),
     f: impl FnOnce(&mut ActorRuntime<'_>),
@@ -670,6 +699,138 @@ fn fork_before_checks_scope_and_releases_only_the_new_writer() {
 }
 
 #[test]
+fn fork_worktree_copies_the_conversation_but_only_committed_files() {
+    use crate::tools::vcs::git;
+    use std::fs;
+    with_runtime(
+        |config| config.worktree.clean_source = true,
+        |runtime| {
+            runtime.acp = false;
+            let root = runtime.layout.project_root.clone();
+            fs::write(root.join("tracked"), "base").unwrap();
+            git::initialize_private_snapshot(&root).unwrap();
+            // Isolate this fixture from global conversion drivers (e.g. Git LFS).
+            // The real checkout refuses configured drivers, even for plain files.
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            for pair in git::filters_off_args(&root, &cancel)
+                .unwrap()
+                .chunks_exact(2)
+            {
+                let (key, value) = pair[1].split_once('=').unwrap();
+                git::run_checked(&root, &["config", "--local", key, value], true).unwrap();
+            }
+            #[cfg(unix)]
+            {
+                let hooks = root.join(".git/hooks");
+                fs::create_dir_all(&hooks).unwrap();
+                let hook = hooks.join("post-checkout");
+                fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
+                crate::platform::fs::set_mode(&hook, 0o755).unwrap();
+            }
+            fs::write(root.join("tracked"), "dirty").unwrap();
+            fs::write(root.join("local"), "untracked").unwrap();
+            let source = runtime.agent.session().id().to_owned();
+            runtime
+                .agent
+                .session_mut()
+                .append(json!({"role":"user","content":"try another way"}))
+                .unwrap();
+            let request = json!({"method":"fork_worktree","params":{
+                "workspace_root":root,"session_id":source,"confirm":true,
+            }});
+            for (key, value, code) in [
+                ("confirm", json!(false), ErrorCode::Refused),
+                ("workspace_root", json!("/other"), ErrorCode::Conflict),
+                ("session_id", json!("stale"), ErrorCode::Conflict),
+            ] {
+                let mut invalid = request.clone();
+                invalid["params"][key] = value;
+                let error = runtime.handle_request(&invalid).unwrap_err();
+                assert_eq!(error.downcast_ref::<RequestError>().unwrap().code, code);
+            }
+            let extra = tempfile::tempdir().unwrap();
+            runtime
+                .agent
+                .session_mut()
+                .set_additional_dirs(&[extra.path().to_owned()])
+                .unwrap();
+            let error = runtime.handle_request(&request).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<RequestError>().unwrap().code,
+                ErrorCode::Refused
+            );
+            runtime
+                .agent
+                .session_mut()
+                .set_additional_dirs(&[])
+                .unwrap();
+            let driver = "filter.fixture.smudge";
+            git::run_checked(&root, &["config", "--local", driver, "cat"], true).unwrap();
+            let error = runtime.handle_request(&request).unwrap_err();
+            assert!(error.to_string().contains("conversion filters"), "{error}");
+            assert!(!error.to_string().contains("worktree fork incomplete"));
+            git::run_checked(&root, &["config", "--local", driver, ""], true).unwrap();
+            assert!(!root.join(".git/worktrees").exists());
+            let reply = runtime.handle_request(&request).unwrap();
+            let path = std::path::Path::new(reply["workspace_root"].as_str().unwrap());
+            let layout = Layout::with_user_dir(path, runtime.layout.user_dir.clone()).unwrap();
+            let file = Session::list_by_activity(&layout, 1)
+                .unwrap()
+                .pop()
+                .unwrap();
+            let copy = Session::open_exact(&layout, &file.path).unwrap();
+            assert_eq!(copy.id(), reply["session_id"]);
+            assert_ne!(copy.id(), source);
+            assert_eq!(
+                copy.client_messages(),
+                runtime.agent.session().client_messages()
+            );
+            assert_eq!(runtime.agent.session().id(), source);
+            assert_eq!(fs::read_to_string(path.join("tracked")).unwrap(), "base");
+            assert!(!path.join("local").exists());
+            assert!(!path.join("hook-ran").exists());
+            assert!(copy.additional_dirs().is_empty());
+            assert_eq!(fs::read_to_string(root.join("tracked")).unwrap(), "dirty");
+            assert_eq!(fs::read_to_string(root.join("local")).unwrap(), "untracked");
+            git::worktree_remove_clean(&root, path).unwrap();
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_worktree_obeys_branch_veto_before_registration() {
+    with_runtime(
+        |config| {
+            config.hooks.push(crate::config::types::HookConfig {
+                event: "session_before_branch".into(),
+                matcher: None,
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "printf '{\"decision\":\"block\",\"reason\":\"stay here\"}'".into(),
+                ],
+                timeout_secs: 5,
+                fail_closed: None,
+            });
+        },
+        |runtime| {
+            runtime.acp = false;
+            let root = runtime.layout.project_root.clone();
+            crate::tools::vcs::git::initialize_private_snapshot(&root).unwrap();
+            let source = runtime.agent.session().id().to_owned();
+            let error = runtime
+                .handle_request(&json!({"method":"fork_worktree","params":{
+                    "workspace_root":root,"session_id":source,"confirm":true,
+                }}))
+                .unwrap_err();
+            assert!(error.to_string().contains("stay here"), "{error:#}");
+            assert!(!root.join(".git/worktrees").exists());
+        },
+    );
+}
+
+#[test]
 fn branching_waits_for_compute_before_changing_the_conversation() {
     with_runtime(
         |config| {
@@ -1082,6 +1243,8 @@ fn permission_rules_list_add_and_remove_through_the_session_owner() {
 fn permission_rule_requests_refuse_invalid_rules_without_changing_them() {
     let cases = [
         json!({"effect":"ask","tool":"read"}),
+        json!({"effect":"allow","tool":"mcp__work__*"}),
+        json!({"effect":"deny","tool":"mcp__*"}),
         json!({"effect":"allow","tool":""}),
         json!({"effect":"allow","tool":"read worker"}),
         json!({"effect":"allow","tool":"bash"}),

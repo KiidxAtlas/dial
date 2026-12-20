@@ -385,7 +385,9 @@ fn failure_history_separates_recovery_outcomes_without_trusting_prose() {
         serde_json::json!({"type":"message", "message":message}).to_string()
     }).join("\n");
     let (rows, total) = scan_failures(lines.as_bytes(), 10).unwrap();
-    assert_eq!(total, 6);
+    assert_eq!(total.total(), 6);
+    assert_eq!(total.blocked_or_aborted, 2);
+    assert_eq!(total.command_or_check_failures, 1);
     let text = failure_lines(&rows, total).join("\n");
     for class in [
         "blocked",
@@ -428,7 +430,7 @@ fn session_failures_pair_errors_with_their_calls_and_strip_notices() {
     .map(|v| v.to_string())
     .join("\n");
     let (all, total) = scan_failures(lines.as_bytes(), 10).unwrap();
-    assert_eq!(total, 3);
+    assert_eq!(total.total(), 3);
     assert_eq!(
         all[0],
         ArchiveFailure {
@@ -445,7 +447,8 @@ fn session_failures_pair_errors_with_their_calls_and_strip_notices() {
 
     // Only the newest `limit` are kept, oldest first, with the total still counted.
     let (newest, total) = scan_failures(lines.as_bytes(), 1).unwrap();
-    assert_eq!((newest.len(), total), (1, 3));
+    assert_eq!((newest.len(), total.total()), (1, 3));
+    assert_eq!(total.turn_outcomes, 1);
     assert_eq!(newest[0].text, "refused");
     let text = failure_lines(&newest, total).join("\n");
     assert!(
@@ -454,7 +457,7 @@ fn session_failures_pair_errors_with_their_calls_and_strip_notices() {
         )
     );
     assert_eq!(
-        failure_lines(&[], 0),
+        failure_lines(&[], FailureCounts::default()),
         ["No failed tool calls or failed turns recorded."]
     );
 }
@@ -493,11 +496,37 @@ fn project_failures_are_scoped_sorted_and_omit_arguments() {
     assert_eq!(view.records.failures[0].failure.name, "read");
     assert!(view.records.failures[0].failure.arguments.is_none());
     assert!(view.text.starts_with("Failures: showing 1 of 2"));
+    assert!(view.text.contains("2 tool errors"));
+    assert!(view.text.contains("0 turn outcomes"));
     assert!(
         !serde_json::to_string(&view)
             .unwrap()
             .contains("not for the report")
     );
+
+    let turn = serde_json::json!({"type":"runtime","node":{"kind":"completion","result":{"data":{"error":"provider limit","evidence":{"execution_outcome":"failed"}}}}});
+    let mut blocked = failed(14);
+    blocked["message"]["dial_execution_status"] = "blocked".into();
+    let mut check = failed(15);
+    check["message"]["dial_evidence"] = serde_json::json!({"error_class":"check_failed"});
+    write_session(
+        &directory,
+        "20260102T000000000Z",
+        "mixed",
+        root.path().to_str().unwrap(),
+        &[call, turn, blocked, check],
+    );
+    let view = archive.failures(Some(root.path()), 1).unwrap();
+    let records = serde_json::to_value(&view.records).unwrap();
+    assert_eq!(records["failures_total"], 5);
+    assert_eq!(
+        records["counts"],
+        serde_json::json!({
+            "tool_errors": 2, "blocked_or_aborted": 1, "command_or_check_failures": 1, "turn_outcomes": 1
+        })
+    );
+    assert_eq!(view.records.failures.len(), 1);
+    assert_eq!(view.records.failures[0].session, "mixed");
 }
 
 #[test]
@@ -508,6 +537,6 @@ fn failure_scan_accepts_json_spacing_and_does_not_reuse_settled_calls() {
         "{\"type\":\"message\",\"message\":{\"role\":\"tool\",\"tool_call_id\":\"a\", \"is_error\" : true}}\n",
     );
     let (rows, total) = scan_failures(lines.as_bytes(), 2).unwrap();
-    assert_eq!(total, 1);
+    assert_eq!(total.total(), 1);
     assert_eq!(rows[0].name, "tool");
 }

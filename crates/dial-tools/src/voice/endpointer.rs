@@ -179,6 +179,8 @@ pub struct Endpointer {
     recent_voice: bool,
     voice_run_ms: u32,
     noise_floor: f32,
+    /// Low, stationary energy rejected by the native speech detector.
+    room_run: Option<(f32, u32)>,
     silence_ms: u32,
     /// Longest pause the speaker has already continued through in this turn.
     internal_pause_ms: u32,
@@ -224,6 +226,7 @@ impl Endpointer {
             barge_rms_sum: 0.0,
             calibration: (cfg.calibrate_ms > 0).then(Vec::new),
             noise_floor: cfg.min_threshold,
+            room_run: None,
             silence_ms: 0,
             internal_pause_ms: 0,
             defer: false,
@@ -304,9 +307,10 @@ impl Endpointer {
         } else {
             0.004
         };
+        let energy = super::wav::rms(&self.leftover);
         !self.leftover.is_empty()
-            && super::wav::rms(&self.leftover)
-                > minimum.max(self.noise_floor * self.cfg.energy_ratio)
+            && energy > minimum.max(self.noise_floor * self.cfg.energy_ratio)
+            && !self.stationary_room(energy)
             && (self.leftover.len() < self.frame_samples / 4 || speech_like(&self.leftover))
     }
 
@@ -430,6 +434,11 @@ impl Endpointer {
         events
     }
 
+    fn stationary_room(&self, energy: f32) -> bool {
+        self.room_run
+            .is_some_and(|(base, ms)| ms >= 450 && (energy - base).abs() <= base * 0.1)
+    }
+
     fn process_frame(&mut self, frame: &[f32], events: &mut Vec<EndpointerEvent>) {
         if let Some(held) = &mut self.calibration {
             held.push(frame.to_vec());
@@ -439,8 +448,7 @@ impl Endpointer {
             return;
         }
         let energy = super::wav::rms(frame);
-        // Only gate onset. Once speech starts, a quiet continuation must
-        // invalidate a pending result immediately, before neural votes accrue.
+        // A soft continuation must invalidate a pending result before neural votes accrue.
         #[cfg(feature = "voice")]
         let speech_evidence = self.speech_gate.as_mut().map(|gate| gate.push(frame));
         #[cfg(not(feature = "voice"))]
@@ -460,13 +468,34 @@ impl Endpointer {
             minimum.max(self.noise_floor * self.cfg.energy_ratio)
         };
         let speech_like = speech_like(frame);
-        let voiced =
-            speech_like && energy > threshold && (self.in_speech || speech_evidence != Some(false));
+        // After onset the energy gate alone can mistake a new steady hum for
+        // endless speech. Don't raise the floor across a quiet restart: require
+        // sustained negative votes and a narrow band around a fixed reference.
+        self.room_run = if self.confirmed
+            && self.defer
+            && speech_evidence == Some(false)
+            && speech_like
+            && energy > threshold
+            && energy <= self.cfg.min_threshold * 2.0
+        {
+            let (base, ms) = self
+                .room_run
+                .filter(|(base, _)| (energy - base).abs() <= base * 0.1)
+                .unwrap_or((energy, 0));
+            Some((base, ms + self.cfg.frame_ms))
+        } else {
+            None
+        };
+        let stationary = self.stationary_room(energy);
+        let voiced = speech_like
+            && energy > threshold
+            && !stationary
+            && (self.in_speech || speech_evidence != Some(false));
         if voiced {
             self.revision += 1;
         }
         // Broadband noise neither counts as speech nor raises the threshold for speech.
-        if speech_like && !voiced {
+        if speech_like && !voiced && !stationary {
             // Startup speech can pin the room estimate too high. Recover in
             // a typical pause without learning elevated noise any faster.
             let weight = if self.live && energy < self.noise_floor {
@@ -611,6 +640,7 @@ impl Endpointer {
         }
         self.in_speech = false;
         self.confirmed = false;
+        self.room_run = None;
         self.recent_voice = false;
         self.voice_run_ms = 0;
         self.segment.clear();
@@ -632,6 +662,7 @@ impl Endpointer {
     fn reset(&mut self) {
         self.in_speech = false;
         self.confirmed = false;
+        self.room_run = None;
         self.recent_voice = false;
         self.voice_run_ms = 0;
         self.segment.clear();

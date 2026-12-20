@@ -9,6 +9,18 @@ fn step(method: &str, args: Vec<Value>) -> ComputerCallStep {
 }
 
 #[test]
+fn browser_inspection_cannot_chain_input() {
+    for method in ["help", "browser.tabs", "browser.capabilities"] {
+        let inspect = step(method, vec![]);
+        assert_eq!(
+            is_read_only_computer_call(std::slice::from_ref(&inspect)),
+            Ok(true)
+        );
+        assert!(validate_chain(&[inspect, step("activate", vec![])]).is_err());
+    }
+}
+
+#[test]
 fn computer_call_read_only_classification() {
     assert_eq!(
         is_read_only_computer_call(&[step("screenshot", vec![])]),

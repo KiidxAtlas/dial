@@ -1131,6 +1131,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
     (
         TO,
         &[
+            "Computer use",
             "Sandbox",
             "Shell",
             "Editing",

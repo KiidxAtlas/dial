@@ -82,7 +82,12 @@ fn server_search_honors_overrides_and_rejects_workspace_binaries() {
     };
     let empty = Path::new("");
     check(empty, &installed);
-    check(empty, &executable(&managed));
+    let managed_bin = executable(&managed);
+    check(empty, &installed);
+    assert_eq!(
+        server_in("llama-cpp", "llama-server", temp.path(), &[]),
+        Some(managed_bin)
+    );
     check(&installed, &installed);
     check(&temp.path().join("missing"), empty);
 }

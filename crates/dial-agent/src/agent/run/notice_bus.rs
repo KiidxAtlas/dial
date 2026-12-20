@@ -120,6 +120,11 @@ impl NoticeBus {
         guidance::assemble(messages, notes_start, &mut self.emissions)
     }
 
+    /// Priority selected for the last assembled request; never expose advisory text.
+    pub(in crate::agent) fn guidance_priority(&self) -> Option<&'static str> {
+        self.emissions.selected_priority
+    }
+
     /// Convenience wrapper around [`Self::flush_with`] for static extra notes.
     #[cfg(test)]
     pub(in crate::agent) fn flush_to_request(

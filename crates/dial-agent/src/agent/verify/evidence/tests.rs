@@ -24,7 +24,11 @@ fn every_effect_kind_invalidates_earlier_credit_and_each_check_must_be_current()
     }
     ledger.observe("test a", "a2", CheckStatus::Passed, [2, 0, 0], true);
     assert_eq!(ledger.passing_behavioral([2, 0, 0]), 0);
-    assert_eq!(ledger.snapshot([2, 0, 0])["stale_checks"], 1);
+    let snapshot = ledger.snapshot([2, 0, 0]);
+    assert_eq!(snapshot["stale_checks"], 1);
+    assert_eq!(snapshot["latest"]["test a"]["current"], true);
+    assert_eq!(snapshot["latest"]["test b"]["current"], false);
+    assert_eq!(snapshot["latest"]["test b"]["status"], "passed");
     ledger.observe("test b", "b2", CheckStatus::Passed, [2, 0, 0], true);
     assert_eq!(ledger.passing_behavioral([2, 0, 0]), 2);
 }

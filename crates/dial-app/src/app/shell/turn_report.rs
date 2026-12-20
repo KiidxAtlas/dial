@@ -91,6 +91,22 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
             "memory"
         };
         outcome.handoff.push(format!("Main model attempts: {} local/LAN, {} remote · {} messages ({} tool results), {} tool schemas · transcript: {journal}", count("local_or_lan"), count("remote"), count("messages"), count("tool_results"), count("tool_schemas")));
+        let results = &summary["main_request_receipt"]["results"];
+        if let (Some(ok), Some(failed)) = (
+            results["succeeded"].as_u64(),
+            results["unsuccessful"].as_u64(),
+        ) && (ok > 0 || failed > 0)
+        {
+            let mut line =
+                format!("Observed main requests: {ok} successful, {failed} unsuccessful");
+            if ok > 0
+                && let Some(model) = results["last_success"].as_str()
+            {
+                line.push_str(" · last success: ");
+                line.push_str(&label(model));
+            }
+            outcome.handoff.push(line);
+        }
     }
     if outcome.changed_files == 0
         && !stopped

@@ -242,7 +242,11 @@ impl Agent<'_> {
             && self.step_checks.visual.status(self.step_checks.revision()) == "missing"
             && !self
                 .activate_gap_capabilities(
-                    crate::agent::run::tool_exposure::CapabilityGap::MissingVisualEvidence,
+                    if self.step_checks.visual.needs_type_review() {
+                        crate::agent::run::tool_exposure::CapabilityGap::MissingTypePreview
+                    } else {
+                        crate::agent::run::tool_exposure::CapabilityGap::MissingVisualEvidence
+                    },
                     &mut turn.capability_gaps,
                 )?
                 .is_empty()

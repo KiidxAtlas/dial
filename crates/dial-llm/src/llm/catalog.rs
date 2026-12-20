@@ -3,10 +3,11 @@
 //! not an OS keychain. They are URL-scoped and written only on explicit user action.
 
 mod bundled;
+pub(crate) use bundled::providers_for_url;
 pub use bundled::{
     BuiltinProvider, ModelFact, ThinkingMode, builtin_provider, bundled_model, bundled_models,
     documented_thinking_levels, key_providers, known_context_window, model_capabilities,
-    model_protocol, provider_endpoint,
+    model_protocol, provider_endpoint, retired_provider,
 };
 
 mod cache;
@@ -190,6 +191,12 @@ const LOCAL_SERVERS: &[(&str, &str, &str, &str)] = &[
         "XINFERENCE_BASE_URL",
         "http://127.0.0.1:9997/v1",
     ),
+    (
+        "muse-inference",
+        "Muse Inference",
+        "MUSE_INFERENCE_BASE_URL",
+        "http://127.0.0.1:8000/v1",
+    ),
 ];
 /// Use the same URL for discovery, model setup, and inference. Ollama accepts a bare host:port.
 fn ollama_host_url(host: &str) -> String {
@@ -271,6 +278,8 @@ pub fn running_local_servers(timeout: Duration) -> Vec<&'static str> {
     std::thread::scope(|scope| {
         let probes: Vec<_> = LOCAL_SERVERS
             .iter()
+            // Port 8000 is shared by many development servers. Only identify Muse by its list.
+            .filter(|&&(id, ..)| id != "muse-inference")
             .map(|&(id, label, variable, default)| {
                 scope.spawn(move || {
                     accepts_connections(&local_server_url(id, variable, default), timeout)
@@ -405,10 +414,12 @@ pub fn discover(
             },
         );
     }
+    let saved = saved_credential_urls(&layout.user_dir);
+    let env_set = |key: &str| std::env::var_os(key).is_some_and(|value| !value.is_empty());
     let (bundled_probes, not_set_up) = bundled_endpoints(
         |id| endpoints.contains_key(id) || configured.contains_key(id),
-        &saved_credential_urls(&layout.user_dir),
-        |key| std::env::var_os(key).is_some_and(|value| !value.is_empty()),
+        &saved,
+        env_set,
     );
     endpoints.extend(bundled_probes);
     for (id, spec) in configured {
@@ -489,7 +500,7 @@ pub fn discover(
             discovery.providers.push(chatgpt);
             discovery.models.extend(models);
         }
-        for (status, models) in oauth_catalog(&layout.user_dir, &endpoints) {
+        for (status, models) in oauth_catalog(&layout.user_dir, &endpoints, &saved, env_set) {
             discovery.providers.push(status);
             discovery.models.extend(models);
         }

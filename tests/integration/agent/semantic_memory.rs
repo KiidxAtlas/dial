@@ -61,6 +61,7 @@ fn semantic_memory_retains_a_turn_and_recalls_it_in_a_later_request() {
     let mut e = env(&server.url, "auto");
     e.config.memory.backend = dial::config::memory_backend::MemoryBackendId::Semantic;
     e.config.memory.backend_explicit = true;
+    e.config.memory.semantic.auto_retain = true;
     e.config.model_roles.insert(
         "memory".into(),
         dial::llm::model_config::ModelSelection {

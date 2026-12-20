@@ -12,7 +12,7 @@ use crate::config::types::McpServerConfig;
 use crate::storage::skills::packages;
 use crate::storage::skills::packages::registry::Entry as SkillEntry;
 use crate::tools::integrations::mcp::catalog::{
-    self, CURATED, Candidate, CheckFailure, Endpoints, Install, Source,
+    self, CURATED, Candidate, CheckFailure, Endpoints, Install, Launch, Source,
 };
 use crate::tools::integrations::mcp::{foreign, smithery};
 use crate::ui::overlay::extensions::ExtensionsOverlay;
@@ -274,18 +274,23 @@ fn mcp_rows(config: &Config) -> Vec<Row> {
     for item in CURATED.iter().filter(|c| !config.mcp.contains_key(c.id)) {
         let candidate = catalog::curated_candidate(item, &config.user_dir, &config.project_root);
         let (requirements, credential_details) = credential_metadata(&candidate);
-        let mut details = vec![
-            format!("runs: {} {}", item.runtime, item.args.join(" ")),
-            format!("needs: {} on PATH", item.runtime),
-        ];
+        let mut details = match item.launch {
+            Launch::Stdio { runtime, args } => vec![
+                format!("runs: {runtime} {}", args.join(" ")),
+                format!("needs: {runtime} on PATH"),
+            ],
+            Launch::Remote { url } => vec![format!("connects to: {url}")],
+        };
         if item.project == catalog::ProjectRoot::WorkingDir {
             details.push("runs in: the project root of each session (cwd = \".\")".to_owned());
         }
         details.extend(credential_details);
-        details.push(format!(
-            "installs to: {}",
-            mcp_cache_dir(&config.user_dir).display()
-        ));
+        if matches!(item.launch, Launch::Stdio { .. }) {
+            details.push(format!(
+                "installs to: {}",
+                mcp_cache_dir(&config.user_dir).display()
+            ));
+        }
         details.push(format!("tools: {}", item.tools));
         rows.push(Row {
             id: item.id.into(),
@@ -906,6 +911,9 @@ fn sign_in_saved(
     progress: &SharedProgress,
 ) -> Result<Outcome> {
     say(progress, "the server asks for an OAuth sign-in");
+    if let Ok(mut shown) = progress.lock() {
+        shown.sign_in = Some(local.to_owned());
+    }
     Ok(Outcome {
         ok: true,
         message: sign_in_message(local),
@@ -1115,6 +1123,15 @@ fn credential_metadata(candidate: &Candidate) -> (Vec<String>, Vec<String>) {
         .inputs
         .iter()
         .any(|input| !input.required && input.secret);
+    // Curated hosted servers all use OAuth with dynamic client registration (see `Launch::Remote`).
+    if candidate.origin() == Source::Curated
+        && candidate.inputs.is_empty()
+        && matches!(&candidate.install, Install::Server(server) if server.url.is_some())
+    {
+        tags.push("OAuth sign-in".into());
+        details.push("Sign-in: OAuth in your browser, no API key. Dial registers itself with the service and keeps the grant on this device.".into());
+        return (tags, details);
+    }
     if candidate.origin() == Source::Smithery {
         tags.push("Smithery key required".into());
         tags.push("server auth unknown".into());

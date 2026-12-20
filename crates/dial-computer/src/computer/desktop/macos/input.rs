@@ -42,7 +42,7 @@ impl MacInput {
     ) -> CoreResult<()> {
         let source = event_source(self.source_state)?;
         match target {
-            Target::Desktop | Target::Display(_) => global_pointer(&source, event),
+            Target::Desktop | Target::Display(_) => global_pointer(&source, event, true),
             Target::Window(id) => {
                 let window = capture.window(id)?;
                 let (pid, wid) = window_identity(&window)?;
@@ -743,11 +743,14 @@ fn click_group_id() -> i64 {
 }
 
 fn background_type(source: &CGEventSource, pid: libc::pid_t, text: &str) -> CoreResult<()> {
-    type_text(source, text, |event| skylight::post_keyboard(pid, event))
+    type_text(source, text, |event| skylight::post_keyboard(pid, event))?;
+    // Both background focus wrappers can pass through without settling.
+    control::wait(KEY_GAP)
 }
 
 fn global_type(source: &CGEventSource, text: &str) -> CoreResult<()> {
-    type_text(source, text, post_global)
+    type_text(source, text, post_global)?;
+    control::wait(KEY_GAP)
 }
 
 fn post_takeover_key(pid: libc::pid_t, wid: u32, event: &CGEvent) -> CoreResult<()> {
@@ -810,15 +813,23 @@ fn graphemes_str(text: &str) -> Vec<&str> {
     clusters
 }
 
+/// Pace transitions, leaving the final release to the caller's settle wait
+/// (`with_foreground` already waits 40 ms before handing back focus).
 fn type_text(
     source: &CGEventSource,
     text: &str,
     mut post: impl FnMut(&CGEvent) -> CoreResult<()>,
 ) -> CoreResult<()> {
+    let mut first = true;
     for value in graphemes_str(text) {
         let mut characters = value.chars().peekable();
         while characters.peek().is_some() {
-            control::check()?;
+            if first {
+                control::check()?;
+                first = false;
+            } else {
+                control::wait(KEY_GAP)?;
+            }
             // Quartz keyboard events carry at most 20 UTF-16 units. Keep
             // ordinary graphemes intact and never split a surrogate pair.
             let mut units = [0u16; 20];
@@ -847,10 +858,9 @@ fn type_text(
             let result = post(&press).and_then(|()| control::wait(KEY_GAP));
             let cleanup = control::cleanup(|| post(&release));
             skylight::after_cleanup(result, cleanup)?;
-            control::wait(KEY_GAP)?;
         }
     }
-    Ok(())
+    control::check()
 }
 
 /// Wait before the first foreground keystroke: a surface that was just
@@ -942,13 +952,15 @@ fn post_bare_keys(transitions: &[(u16, bool)]) -> CoreResult<()> {
     };
     let mut held = [false; 128];
     let result = (|| -> CoreResult<()> {
-        for &(code, down) in transitions {
-            control::check()?;
+        // The final transition is covered by with_foreground's settle wait.
+        for (index, &(code, down)) in transitions.iter().enumerate() {
+            if index > 0 {
+                control::wait(KEY_GAP)?;
+            }
             post(code, down)?;
             held[usize::from(code)] = down;
-            control::wait(KEY_GAP)?;
         }
-        Ok(())
+        control::check()
     })();
     let cleanup = control::cleanup(|| {
         let mut result = Ok(());
@@ -1186,17 +1198,18 @@ fn foreground_pointer(
                             skylight::require_front_window(pid, wid)
                         })
                     }
-                    event => global_pointer(source, event),
+                    // with_foreground already settles for 40 ms, unless we
+                    // must let a click land before re-raising an occluder here.
+                    event => global_pointer(source, event, occluder.is_some()),
                 });
             // Capture before raising, so even a failed raise/re-hit-test retains
             // the restoration token. Never reorder over a user-selected app.
+            let Some(occluder) = occluder else {
+                return result;
+            };
             let cleanup =
                 if control::user_activity() == activity && skylight::is_front_window(pid, wid) {
-                    control::cleanup(|| {
-                        occluder.map_or(Ok(()), |occluder: Occluder| {
-                            ax::raise_window_id(occluder.pid, occluder.window)
-                        })
-                    })
+                    control::cleanup(|| ax::raise_window_id(occluder.pid, occluder.window))
                 } else {
                     Ok(())
                 };
@@ -1417,7 +1430,11 @@ const fn modifier_held(modifiers: Modifiers, key: KeyName) -> bool {
     }
 }
 
-fn global_pointer(source: &CGEventSource, event: PointerEvent) -> CoreResult<()> {
+fn global_pointer(
+    source: &CGEventSource,
+    event: PointerEvent,
+    settle_click: bool,
+) -> CoreResult<()> {
     match event {
         PointerEvent::Click {
             x,
@@ -1474,7 +1491,11 @@ fn global_pointer(source: &CGEventSource, event: PointerEvent) -> CoreResult<()>
                 }
                 Ok(())
             });
-            result.and_then(|()| control::wait(POINTER_SETTLE))
+            result?;
+            if settle_click {
+                control::wait(POINTER_SETTLE)?;
+            }
+            Ok(())
         }
         PointerEvent::Move { x, y } => post_global_mouse(
             source,

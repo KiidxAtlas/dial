@@ -1,6 +1,6 @@
 //! `sys://screen`: the screen replay buffer, like a game recorder's instant replay.
 //!
-//! While `replay.enabled` is on, a recorder owned by the desktop layer pushes `replay.fps` frames a
+//! While recording, the desktop layer pushes up to `replay.fps` frames a
 //! second into [`buffer`]. Frames live in memory only, as JPEG, and are dropped when they are older
 //! than the configured history or when recording stops. A frame identical to the one before shares
 //! its bytes, and history older than [`DENSE`] is thinned to about one frame a second, so a high
@@ -22,7 +22,7 @@
 use super::super::media::sheet;
 use crate::runtime::tool_output::ToolOutput;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{RgbImage, RgbaImage, imageops::FilterType};
+use image::{RgbImage, RgbaImage, buffer::ConvertBuffer, imageops::FilterType};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::VecDeque;
@@ -107,7 +107,7 @@ impl Frame {
         if w == 0 || h == 0 {
             return Err("empty screen capture".into());
         }
-        let rgb = image::DynamicImage::ImageRgba8(image.clone()).to_rgb8();
+        let rgb: RgbImage = image.convert();
         let rgb = if w.max(h) > MAX_EDGE {
             let scale = f64::from(MAX_EDGE) / f64::from(w.max(h));
             let nw = ((f64::from(w) * scale).round() as u32).max(1);
@@ -135,7 +135,7 @@ impl Frame {
 
     fn rgb(&self) -> Result<RgbImage, String> {
         image::load_from_memory_with_format(&self.jpeg, image::ImageFormat::Jpeg)
-            .map(|image| image.to_rgb8())
+            .map(image::DynamicImage::into_rgb8)
             .map_err(|error| format!("could not decode a replay frame: {error}"))
     }
 
@@ -147,6 +147,9 @@ impl Frame {
     fn difference(&self, other: &Frame) -> u32 {
         if self.thumb.len() != other.thumb.len() || self.thumb.is_empty() {
             return u32::from(u8::MAX);
+        }
+        if Arc::ptr_eq(&self.thumb, &other.thumb) {
+            return 0;
         }
         let total: u32 = self
             .thumb
@@ -196,6 +199,10 @@ const AUDIO_GAP: Duration = Duration::from_millis(1500);
 #[derive(Default)]
 struct State {
     frames: VecDeque<Frame>,
+    /// Number of leading frames already sampled at the lower history rate.
+    thinned: usize,
+    /// Charge each run of shared JPEGs once, at its first frame.
+    frame_bytes: usize,
     recording: bool,
     seconds: u64,
     /// Capture rate the recorder was asked for, in frames a second (0 until set; read as 1).
@@ -203,6 +210,28 @@ struct State {
     error: Option<String>,
     audio: AudioTrack,
     microphone: AudioTrack,
+}
+
+impl State {
+    fn jpeg_cost(&self, index: usize) -> usize {
+        let Some(frame) = self.frames.get(index) else {
+            return 0;
+        };
+        if index > 0 && Arc::ptr_eq(&self.frames[index - 1].jpeg, &frame.jpeg) {
+            return 0;
+        }
+        frame.jpeg.len()
+    }
+
+    fn remove_frame(&mut self, index: usize) {
+        // Only the removed frame and its successor can change their run membership.
+        self.frame_bytes -= self.jpeg_cost(index) + self.jpeg_cost(index + 1);
+        self.frames.remove(index);
+        self.frame_bytes += self.jpeg_cost(index);
+        if index < self.thinned {
+            self.thinned -= 1;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -319,9 +348,14 @@ impl Buffer {
         state.recording = recording;
         state.seconds = seconds;
         if recording {
+            let cap = sample_count(Duration::from_secs(seconds));
+            state.audio.trim(cap);
+            state.microphone.trim(cap);
             trim(&mut state);
         } else {
-            state.frames.clear();
+            state.frames = VecDeque::new();
+            state.thinned = 0;
+            state.frame_bytes = 0;
             state.error = None;
             state.audio.set_enabled(false);
             state.microphone.set_enabled(false);
@@ -393,12 +427,16 @@ impl Buffer {
             return;
         }
         state.error = None;
-        if let Some(previous) = state.frames.back()
-            && previous.jpeg[..] == frame.jpeg[..]
-        {
-            frame.jpeg = previous.jpeg.clone();
+        if let Some(previous) = state.frames.back() {
+            if !Arc::ptr_eq(&previous.jpeg, &frame.jpeg) && previous.jpeg == frame.jpeg {
+                frame.jpeg = previous.jpeg.clone();
+            }
+            if !Arc::ptr_eq(&previous.thumb, &frame.thumb) && previous.thumb == frame.thumb {
+                frame.thumb = previous.thumb.clone();
+            }
         }
         state.frames.push_back(frame);
+        state.frame_bytes += state.jpeg_cost(state.frames.len() - 1);
         trim(&mut state);
     }
 
@@ -476,9 +514,6 @@ fn span(frames: &VecDeque<Frame>) -> Duration {
 
 fn trim(state: &mut State) {
     let keep = Duration::from_secs(state.seconds);
-    let audio_cap = sample_count(keep);
-    state.audio.trim(audio_cap);
-    state.microphone.trim(audio_cap);
     let Some(newest) = state.frames.back().map(|frame| frame.at) else {
         return;
     };
@@ -487,45 +522,33 @@ fn trim(state: &mut State) {
         .front()
         .is_some_and(|frame| newest.duration_since(frame.at).is_ok_and(|age| age > keep))
     {
-        state.frames.pop_front();
+        state.remove_frame(0);
     }
-    thin(&mut state.frames, newest.checked_sub(DENSE));
+    thin(state, newest.checked_sub(DENSE));
     // A clock step must not let the buffer grow without bound.
     let cap = usize::try_from(state.seconds)
         .unwrap_or(usize::MAX)
         .saturating_mul(10)
         .saturating_add(1);
-    while state.frames.len() > cap {
-        state.frames.pop_front();
-    }
-    let mut bytes = stored_bytes(&state.frames);
-    while bytes > MAX_FRAME_BYTES && state.frames.len() > 1 {
-        if let Some(oldest) = state.frames.pop_front()
-            && state
-                .frames
-                .front()
-                .is_none_or(|next| !Arc::ptr_eq(&next.jpeg, &oldest.jpeg))
-        {
-            bytes -= oldest.jpeg.len();
-        }
+    while state.frames.len() > cap
+        || (state.frame_bytes > MAX_FRAME_BYTES && state.frames.len() > 1)
+    {
+        state.remove_frame(0);
     }
 }
 
 /// Keep frames older than `dense_from` only when they come at least [`THIN_GAP`] after the last
-/// frame kept, or change the sampled focus. Idempotent, so running it on every push only touches
-/// frames that just aged out of the dense window.
-fn thin(frames: &mut VecDeque<Frame>, dense_from: Option<SystemTime>) {
+/// frame kept, or change the sampled focus. Resume at the first still-dense frame each time.
+fn thin(state: &mut State, dense_from: Option<SystemTime>) {
     let Some(dense_from) = dense_from else {
         return;
     };
-    let mut drop = Vec::new();
-    let mut kept: Option<usize> = None;
-    for (index, frame) in frames.iter().enumerate() {
+    while let Some(frame) = state.frames.get(state.thinned) {
         if frame.at >= dense_from {
             break;
         }
-        let close = kept.is_some_and(|kept| {
-            let previous = &frames[kept];
+        let close = state.thinned.checked_sub(1).is_some_and(|index| {
+            let previous = &state.frames[index];
             previous.focus == frame.focus
                 && frame
                     .at
@@ -533,27 +556,11 @@ fn thin(frames: &mut VecDeque<Frame>, dense_from: Option<SystemTime>) {
                     .is_ok_and(|gap| gap < THIN_GAP)
         });
         if close {
-            drop.push(index);
+            state.remove_frame(state.thinned);
         } else {
-            kept = Some(index);
+            state.thinned += 1;
         }
     }
-    for index in drop.into_iter().rev() {
-        frames.remove(index);
-    }
-}
-
-/// JPEG bytes held, counting bytes shared by consecutive identical frames once.
-fn stored_bytes(frames: &VecDeque<Frame>) -> usize {
-    let mut previous: Option<&Arc<[u8]>> = None;
-    let mut total = 0;
-    for frame in frames {
-        if previous.is_none_or(|previous| !Arc::ptr_eq(previous, &frame.jpeg)) {
-            total += frame.jpeg.len();
-        }
-        previous = Some(&frame.jpeg);
-    }
-    total
 }
 
 /// The last `seconds` of replay audio as a 16-bit WAV, with its length in seconds.

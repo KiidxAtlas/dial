@@ -16,10 +16,13 @@ fn sibling_engines_share_live_sources_and_take_over() {
         let buffer = screen::buffer();
         buffer.set_recording(true, 30);
         buffer.set_audio(true);
+        buffer.set_microphone(true);
+        let stt = SttConfig::default();
+        let sources = [Source::Screen, Source::Audio, Source::Microphone(&stt)];
         let stop = AtomicBool::new(false);
         if role == "paused" {
             assert!(capture_paused());
-            for source in [Source::Screen, Source::Audio] {
+            for source in sources {
                 run(source, &stop, |_, _| panic!("started while paused"));
             }
             assert!(!root.join("replay").exists());
@@ -27,7 +30,7 @@ fn sibling_engines_share_live_sources_and_take_over() {
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         thread::scope(|scope| {
-            for source in [Source::Screen, Source::Audio] {
+            for source in sources {
                 let stop = &stop;
                 let root = &root;
                 scope.spawn(move || {
@@ -36,6 +39,7 @@ fn sibling_engines_share_live_sources_and_take_over() {
                         let name = match source {
                             Source::Screen => "frame",
                             Source::Audio => "pcm",
+                            Source::Microphone(_) => "mic",
                         };
                         File::create(
                             root.join(format!("{}-{name}", if owner { "owner" } else { "next" })),
@@ -48,6 +52,7 @@ fn sibling_engines_share_live_sources_and_take_over() {
                                         .unwrap(),
                                 ),
                                 Source::Audio => Event::Audio(vec![500; 1600]),
+                                Source::Microphone(_) => Event::Audio(vec![700; 1600]),
                             });
                             thread::sleep(TICK);
                         }
@@ -59,9 +64,13 @@ fn sibling_engines_share_live_sources_and_take_over() {
                     break;
                 }
                 let status = buffer.status();
-                if !owner && status.frames > 0 && status.audio_secs > 0 {
+                if !owner
+                    && status.frames > 0
+                    && status.audio_secs > 0
+                    && status.microphone_secs > 0
+                {
                     File::create(root.join("release")).unwrap();
-                    if root.join("next-frame").exists() && root.join("next-pcm").exists() {
+                    if ready(&root, "next") {
                         break;
                     }
                 }
@@ -73,6 +82,7 @@ fn sibling_engines_share_live_sources_and_take_over() {
         buffer.set_recording(false, 30);
         assert_eq!(buffer.status().frames, 0);
         assert_eq!(buffer.status().audio_secs, 0);
+        assert_eq!(buffer.status().microphone_secs, 0);
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -89,7 +99,7 @@ fn sibling_engines_share_live_sources_and_take_over() {
     std::fs::remove_file(dir.path().join("paused")).unwrap();
     let mut first = spawn("owner");
     for _ in 0..40 {
-        if dir.path().join("owner-frame").exists() && dir.path().join("owner-pcm").exists() {
+        if ready(dir.path(), "owner") {
             break;
         }
         thread::sleep(TICK);
@@ -98,5 +108,28 @@ fn sibling_engines_share_live_sources_and_take_over() {
     let a = first.wait().unwrap();
     let b = second.wait().unwrap();
     assert!(a.success() && b.success());
-    assert!(dir.path().join("next-frame").exists() && dir.path().join("next-pcm").exists());
+    assert!(ready(dir.path(), "next"));
+}
+
+fn ready(root: &Path, role: &str) -> bool {
+    ["frame", "pcm", "mic"]
+        .iter()
+        .all(|name| root.join(format!("{role}-{name}")).exists())
+}
+
+#[test]
+fn microphone_sharing_requires_compatible_capture() {
+    let mut stt = SttConfig::default();
+    let endpoint = Source::Microphone(&stt).endpoint();
+    stt.language = "fr".into();
+    assert_eq!(Source::Microphone(&stt).endpoint(), endpoint);
+    stt.capture = crate::config::voice::CaptureChoice::Native;
+    assert_ne!(Source::Microphone(&stt).endpoint(), endpoint);
+    stt.input_device = "private device".into();
+    let device = Source::Microphone(&stt).endpoint().unwrap();
+    assert!(!device.contains(&stt.input_device));
+    stt.input_device.clear();
+    assert_ne!(Source::Microphone(&stt).endpoint().unwrap(), device);
+    stt.capture_command.push("./local".into());
+    assert!(Source::Microphone(&stt).endpoint().is_none());
 }

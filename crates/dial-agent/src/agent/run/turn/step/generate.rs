@@ -406,6 +406,16 @@ impl Agent<'_> {
             })
         } else {
             let wrap_up_thinking = Arc::clone(&self.wrap_up_thinking);
+            let previews = (!self.plan_mode
+                && !self.turn_no_tools
+                && !self.has_scoped_selection()
+                && self.approval() != Approval::Readonly
+                && turn.names.iter().any(|n| n == "edit"))
+            .then(|| crate::agent::ui::chat::edit_preview::Policy {
+                workspace: self.workspace.clone(),
+                approval: self.approval(),
+                rules: self.always.clone(),
+            });
             chat_with_ui_streaming(
                 backend,
                 turn.adapter.as_deref(),
@@ -451,6 +461,7 @@ impl Agent<'_> {
                     },
                 },
                 crate::agent::ChatMonitors {
+                    previews: previews.as_ref(),
                     review: Some(&mut review),
                     rules: Some(&mut rule_monitor),
                     stream: streamed.as_mut().map(|stream| {
@@ -566,6 +577,7 @@ impl Agent<'_> {
                             },
                         },
                         crate::agent::ChatMonitors {
+                            previews: None,
                             rules: None,
                             stream: None,
                             review: None,

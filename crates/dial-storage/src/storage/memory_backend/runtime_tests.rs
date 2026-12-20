@@ -24,6 +24,8 @@ fn semantic_runtime_configured(
         ..MemoryConfig::default()
     };
     config.semantic.embedding = crate::config::memory_backend::EmbeddingMode::Off;
+    // Auto-retain is opt-in; these tests exercise it.
+    config.semantic.auto_retain = true;
     configure(&mut config);
     let scope = bank_scope(&layout, &config);
     let authority = authority("session-a");

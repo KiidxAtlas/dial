@@ -90,7 +90,7 @@ impl Tool for Find {
     fn schema(&self) -> Value {
         tool_schema(
             "find",
-            "Locate code by behavior (default), exact text, path words, or code_context (compact ranked snippets, lexical only, max limit 12). Rows show matching source. Complete numbered excerpts count as reads and can support edits; path results are names only. Use `search` action=text for known identifiers.",
+            "Find code by behavior (default), exact text or path words. Use code_context for compact lexical snippets (max 12). Complete numbered rows count as reads for edits; paths alone do not. For known identifiers use action=text.",
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},
@@ -516,6 +516,8 @@ struct LexicalMatch {
     header: Vec<usize>,
     filename: Vec<usize>,
     bonus: usize,
+    peak_line_hits: usize,
+    alias_hit: bool,
 }
 
 impl PartialEq for Ranked {
@@ -655,7 +657,7 @@ fn matched_lines(
     postings: &[&Vec<usize>],
     start: usize,
     end: usize,
-) -> String {
+) -> (String, usize) {
     let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
     for lines in postings {
         let first = lines.partition_point(|line| *line < start);
@@ -665,18 +667,20 @@ fn matched_lines(
     }
     let mut best: Vec<(usize, usize)> = counts.into_iter().collect();
     best.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let peak_line_hits = best.first().map_or(0, |&(_, hits)| hits);
     let mut chosen: Vec<usize> = best.into_iter().take(3).map(|(line, _)| line).collect();
     if chosen.is_empty() {
         // Phrase or keyword evidence without a term posting: show the span's first lines.
         chosen = (start..=end.min(start + 2)).collect();
     }
     chosen.sort_unstable();
-    chosen
+    let snippet = chosen
         .into_iter()
         .filter(|line| *line >= 1 && *line <= source.lines())
         .map(|line| numbered(line, source.body(line, line)))
         .collect::<Vec<_>>()
-        .join(" | ")
+        .join(" | ");
+    (snippet, peak_line_hits)
 }
 fn query_and_limit(args: &Value) -> Result<(&str, u64), String> {
     let query = req_str(args, "query")?;
@@ -711,6 +715,30 @@ fn path_find(ws: &Workspace, args: &Value) -> Result<String, String> {
     Ok(out)
 }
 
+// A conservative vocabulary for breaking lexical ties, not query expansion. Only
+// suggest a counterpart when the query names one side, never both.
+fn behavior_aliases(terms: &BTreeSet<String>) -> Vec<(String, String)> {
+    [
+        ("save", "persist"),
+        ("delete", "remove"),
+        ("cache", "memoize"),
+        ("directory", "folder"),
+        ("cancel", "abort"),
+        ("deserialize", "decode"),
+        ("serialize", "encode"),
+    ]
+    .into_iter()
+    .filter_map(|(a, b)| {
+        let (a, b) = (stem(a), stem(b));
+        match (terms.contains(&a), terms.contains(&b)) {
+            (true, false) => Some((a, b)),
+            (false, true) => Some((b, a)),
+            _ => None,
+        }
+    })
+    .collect()
+}
+
 fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, String> {
     let (query, limit) = query_and_limit(args)?;
     let exact = match opt_str(args, "mode")?.unwrap_or("behavior") {
@@ -738,6 +766,11 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
     if !semantic && !exact && terms.is_empty() && phrases.is_empty() && keywords.is_empty() {
         return Err("behavior query contains no searchable terms".into());
     }
+    let aliases = if lexical && terms.len() > 1 && phrases.is_empty() && keywords.is_empty() {
+        behavior_aliases(&terms)
+    } else {
+        Vec::new()
+    };
     let start = ws.resolve_read(opt_str(args, "path")?.unwrap_or("."))?;
     if !start.exists() {
         return Err("search scope does not exist".into());
@@ -1049,6 +1082,12 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                         .iter()
                         .filter_map(|term| source.postings.get(term))
                         .collect();
+                    let alias_postings: Vec<_> = aliases
+                        .iter()
+                        .filter_map(|(term, alias)| {
+                            Some((source.postings.get(term), source.postings.get(alias)?))
+                        })
+                        .collect();
                     let path_score = terms.intersection(&source.path_terms).count() * 3;
                     let filename_terms = if lexical {
                         path.file_stem()
@@ -1146,7 +1185,8 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                                 revision: &revision,
                             },
                             || {
-                                let snippet = matched_lines(&source, &postings, start, end);
+                                let (snippet, peak_line_hits) =
+                                    matched_lines(&source, &postings, start, end);
                                 let context = if semantic {
                                     body.chars().take(2400).collect()
                                 } else {
@@ -1171,6 +1211,13 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                                         terms: matched,
                                         header,
                                         filename: filename.clone(),
+                                        peak_line_hits,
+                                        alias_hit: alias_postings.iter().any(|(term, alias)| {
+                                            intersects(alias, start, end)
+                                                && !term.is_some_and(|lines| {
+                                                    intersects(lines, start, end)
+                                                })
+                                        }),
                                         bonus: literal_hits * 15
                                             + phrases.len() * 20
                                             + usize::from(kind != "lexical-window") * 2,
@@ -1243,6 +1290,23 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
             }
         }
         ranked.sort_unstable();
+        // For identical direct coverage and corpus-weighted score, prefer terms
+        // occurring together over incidental matches scattered across a span.
+        // Reuse snippet counts; keep aliases secondary and constrained queries intact.
+        if terms.len() > 1 && phrases.is_empty() && keywords.is_empty() {
+            for tied in ranked.chunk_by_mut(|a, b| {
+                a.evidence.score == b.evidence.score
+                    && matches!((&a.lexical, &b.lexical), (Some(x), Some(y)) if x.terms == y.terms)
+            }) {
+                tied.sort_by_key(|hit| {
+                    std::cmp::Reverse(
+                        hit.lexical
+                            .as_ref()
+                            .map(|m| (m.peak_line_hits, m.alias_hit)),
+                    )
+                });
+            }
+        }
         // Do not override explicitly requested phrases or keyword evidence.
         if phrases.is_empty() && keywords.is_empty() {
             preview_terms = terms.into_iter().zip(weights).collect();

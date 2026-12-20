@@ -292,6 +292,7 @@ fn node(
             description: None,
             enabled,
             focused: false,
+            selected: None,
             bounds: None,
             actions: vec!["press".into()],
             child_count: 0,
@@ -526,6 +527,37 @@ fn verified_press_returns_verified_on_confirmed_change_and_unknown_on_timeout() 
 }
 
 #[test]
+fn verification_wait_backs_off_only_by_default_and_respects_remaining_time() {
+    let ms = Duration::from_millis;
+    for (interval, expected) in [
+        (None, [10, 20, 40, 80, 100, 100]),
+        (Some(25), [25; 6]),
+        (Some(0), [10; 6]),
+        (Some(u64::MAX), [1_000; 6]),
+    ] {
+        let mut wait = VerificationWait::new(ms(10_000), interval);
+        let mut now = wait.deadline - ms(10_000);
+        for delay in expected {
+            assert_eq!(wait.next_delay(now), Some(ms(delay)), "{interval:?}");
+            now += ms(delay);
+        }
+        assert_eq!(wait.next_delay(wait.deadline - ms(3)), Some(ms(3)));
+        assert_eq!(wait.next_delay(wait.deadline), None);
+    }
+}
+
+#[test]
+fn verification_wait_stops_on_cancel_even_if_a_new_generation_is_available() {
+    let (session, _) = make_session_with_button(sample_window("w1", 0, 0, true), vec![]);
+    let admitted = session.admit();
+    let mut wait = VerificationWait::new(Duration::from_secs(3), None);
+    session.cancel();
+    assert!(session.check_admission().is_ok());
+    let err = wait.retry(&admitted, || "timeout".into()).unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+}
+
+#[test]
 fn verified_fill_reads_back_live_value() {
     let _guard = DesktopSession::test_input_lock();
     let win = sample_window("w1", 100, 100, true);
@@ -642,4 +674,41 @@ fn verified_save_export_skips_duplicate_when_verified_pdf_already_exists() {
     assert_eq!(res.outcome, ActionOutcome::Verified);
     assert!(!res.input_sent, "must not trigger duplicate export");
     assert!(state.lock().unwrap().menu_selected.is_empty());
+}
+
+#[test]
+fn verified_press_checks_exact_ref_once_even_when_sibling_has_expected_value() {
+    let _guard = DesktopSession::test_input_lock();
+    let win = sample_window("w1", 0, 0, true);
+    let mut tab = node(2, "w1", Some(1), "tab", "Example", true);
+    tab.props.value = Some("1".into());
+    tab.props.selected = Some(true);
+    let duplicate = node(3, "w1", Some(1), "tab", "Example", true);
+    let (session, state) = make_session_with_button(win, vec![tab, duplicate]);
+    let nodes = session
+        .ax_query(
+            "w1".into(),
+            AxQuery {
+                role: Some("tab".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for (index, outcome) in [ActionOutcome::Verified, ActionOutcome::Unknown]
+        .into_iter()
+        .enumerate()
+    {
+        let req: VerifiedPressRequest = serde_json::from_value(json!({
+            "target":"w1", "elementRef":nodes[index].ref_,
+            "expect":{"elementValueEquals":"1", "selected":true, "timeoutMs":50}
+        }))
+        .unwrap();
+        let result = verified_press(&session, &req);
+        assert_eq!(result.outcome, outcome, "{result:?}");
+        assert!(result.input_sent);
+    }
+    assert_eq!(
+        state.lock().unwrap().performed,
+        vec![(2, "press".to_string()), (3, "press".to_string())]
+    );
 }

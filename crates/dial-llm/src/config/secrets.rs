@@ -30,7 +30,7 @@ impl std::fmt::Debug for Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             env: true,
             values: Vec::new(),
         }

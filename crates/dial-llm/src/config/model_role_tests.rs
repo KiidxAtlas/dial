@@ -808,3 +808,56 @@ fn migrated_local_vision_override_does_not_inherit_the_global_endpoint() {
         );
     }
 }
+
+#[test]
+fn azure_provider_without_base_url_resolves_and_validates_from_the_environment() {
+    use crate::llm::model_config::{ApiProtocol, ProviderSpec};
+    let with_env = |name: &str| {
+        (name == "AZURE_OPENAI_BASE_URL").then(|| "https://env.openai.azure.com/openai/v1".into())
+    };
+    let without_env = |_: &str| None;
+    let azure = ProviderSpec::default();
+    let custom_azure = ProviderSpec {
+        protocol: Some(ApiProtocol::AzureResponses),
+        ..ProviderSpec::default()
+    };
+    let configured = ProviderSpec {
+        base_url: "https://set.openai.azure.com".into(),
+        ..ProviderSpec::default()
+    };
+    let other = ProviderSpec {
+        protocol: Some(ApiProtocol::Responses),
+        ..ProviderSpec::default()
+    };
+    let env_url = "https://env.openai.azure.com/openai/v1";
+    for (label, id, spec, expected) in [
+        ("built-in azure id", "azure", &azure, env_url),
+        ("custom id, azure protocol", "corp", &custom_azure, env_url),
+        (
+            "configured base wins",
+            "azure",
+            &configured,
+            "https://set.openai.azure.com",
+        ),
+        ("other protocol keeps empty", "corp", &other, ""),
+    ] {
+        assert_eq!(spec_base_url(id, spec, &with_env), expected, "{label}");
+        assert_eq!(
+            validate::validate_provider_endpoint(id, spec, &with_env).is_ok(),
+            !expected.is_empty(),
+            "{label}"
+        );
+        // Legacy `[endpoint]` header/provider lookup matches the resolved base, not the empty one.
+        assert_eq!(
+            spec_serves(id, spec, &format!("{env_url}/"), &with_env),
+            expected == env_url,
+            "{label}"
+        );
+    }
+    assert_eq!(spec_base_url("azure", &azure, &without_env), "");
+    assert!(!spec_serves("azure", &azure, env_url, &without_env));
+    let refused = validate::validate_provider_endpoint("azure", &azure, &without_env)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("AZURE_OPENAI_BASE_URL"), "{refused}");
+}

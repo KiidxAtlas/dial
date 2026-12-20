@@ -198,6 +198,8 @@ pub struct DesktopPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxNode {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
     #[serde(rename = "ref")]
     pub ref_: String,
     pub role: String,
@@ -207,6 +209,7 @@ pub struct AxNode {
     pub description: Option<String>,
     pub enabled: bool,
     pub focused: bool,
+    pub selected: Option<bool>,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
@@ -217,7 +220,20 @@ pub struct AxNode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AxTreeRow {
+    #[serde(flatten)]
+    pub node: AxNode,
+    pub depth: usize,
+    pub parent_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AxSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<AxTreeRow>>,
+    #[serde(default)]
+    pub skipped: u32,
     pub text: String,
     pub node_count: u32,
     pub truncated: bool,
@@ -226,6 +242,7 @@ pub struct AxSnapshot {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxSnapshotOptions {
+    pub format: Option<String>,
     pub max_depth: Option<u32>,
     pub max_nodes: Option<u32>,
     pub all: Option<bool>,

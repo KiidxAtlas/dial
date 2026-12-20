@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 mod arguments;
 mod duplicates;
-pub(in crate::agent) use arguments::project_arguments;
+pub(in crate::agent) use arguments::{DraftProjection, project_arguments};
 /// Provider-neutral wire estimate, never billed usage. Include structured text, tool calls,
 /// native replay and images just as request sizing does; metadata is not model context.
 pub(in crate::agent) fn estimate(message: &Value) -> usize {
@@ -18,9 +18,10 @@ pub struct Supersession {
     replaced: HashSet<String>,
     pruned: HashSet<String>,
     resolved: HashMap<String, String>,
-    arguments: HashMap<String, Value>,
+    arguments: HashMap<String, arguments::ProjectedArgument>,
     argument_boundary: u64,
     seen_results: HashSet<String>,
+    short_advice: HashMap<String, String>,
     duplicates: HashMap<String, duplicates::Projection>,
 }
 
@@ -301,8 +302,44 @@ fn successful(message: &Value) -> bool {
             .is_none_or(|status| status == "ok")
 }
 
+fn observation_arguments(call: &Value) -> Option<Value> {
+    match &call["function"]["arguments"] {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        value @ Value::Object(_) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+pub(super) fn artifact_reads(arguments: &Value) -> impl Iterator<Item = &str> {
+    arguments["path"]
+        .as_str()
+        .into_iter()
+        .chain(
+            arguments["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .filter_map(|path| {
+            let key = path.strip_prefix("artifact://")?;
+            // Strip a range selector but keep the scheme.
+            Some(
+                key.find(':')
+                    .map_or(path, |end| &path[.."artifact://".len() + end]),
+            )
+        })
+}
+
 /// LSP shares a tool name for queries and mutations; never classify by name alone.
 fn observation_calls(messages: &[Value]) -> HashMap<String, Value> {
+    observation_calls_with_recovery(messages, |_, _| {})
+}
+
+fn observation_calls_with_recovery<'a>(
+    messages: &'a [Value],
+    mut recovery: impl FnMut(&'a str, &str),
+) -> HashMap<String, Value> {
     let mut calls = HashMap::new();
     for call in messages
         .iter()
@@ -315,12 +352,7 @@ fn observation_calls(messages: &[Value]) -> HashMap<String, Value> {
         if !OBSERVATIONS.contains(&name) {
             continue;
         }
-        let arguments = match &call["function"]["arguments"] {
-            Value::String(text) => serde_json::from_str::<Value>(text).ok(),
-            value @ Value::Object(_) => Some(value.clone()),
-            _ => None,
-        };
-        let Some(arguments) = arguments.filter(Value::is_object) else {
+        let Some(arguments) = observation_arguments(call).filter(Value::is_object) else {
             continue;
         };
         if name == "lsp"
@@ -347,20 +379,15 @@ fn observation_calls(messages: &[Value]) -> HashMap<String, Value> {
         }
         // An artifact:// read is the retrieval of already-archived evidence; pruning it would only point back
         // at the archive the model just asked to see.
-        if name == "read"
-            && arguments["path"]
-                .as_str()
-                .into_iter()
-                .chain(
-                    arguments["paths"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str),
-                )
-                .any(|path| path.starts_with("artifact://"))
-        {
-            continue;
+        if name == "read" {
+            let mut retrieves = false;
+            for path in artifact_reads(&arguments) {
+                retrieves = true;
+                recovery(id, path);
+            }
+            if retrieves {
+                continue;
+            }
         }
         calls.insert(id.to_owned(), json!([name, arguments]));
     }
@@ -543,12 +570,144 @@ fn pruned_form(message: &Value, calls: &HashMap<String, Value>) -> Option<Value>
     Some(pruned)
 }
 
+// Each distinct term votes once. Keep both ends of long requests, since the
+// concrete question often follows pasted context. Never score raw byte lengths
+// as word lengths: short identifiers and non-Latin terms are common.
+#[derive(Default)]
+struct LineQuery(HashMap<String, u64>);
+
+fn query_words(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| {
+        (2..=64).contains(&word.chars().take(65).count()) && word.chars().any(char::is_alphabetic)
+    })
+}
+
+impl LineQuery {
+    fn new(request: &str) -> Self {
+        let mut terms = HashMap::new();
+        let mut words = query_words(request);
+        for _ in 0..u64::BITS / 2 {
+            for word in [words.next(), words.next_back()].into_iter().flatten() {
+                let bit = 1u64 << terms.len();
+                terms.entry(word.to_lowercase()).or_insert(bit);
+            }
+        }
+        Self(terms)
+    }
+
+    fn hits(&self, body: &str) -> u32 {
+        query_words(&body.to_lowercase())
+            .filter_map(|word| self.0.get(word))
+            .fold(0u64, |mask, bit| mask | bit)
+            .count_ones()
+    }
+
+    fn score(&self, body: &str) -> Option<(u32, std::cmp::Reverse<usize>)> {
+        if self.0.len() < 2 || body.len() > 4096 {
+            return None;
+        }
+        let hits = self.hits(body);
+        (hits >= 2).then_some((hits, std::cmp::Reverse(body.len())))
+    }
+}
+
+/// Shadow only: propose one contiguous observation with its neighbours, not
+/// disconnected matching lines. Never trade a diagnostic for a lexical hit.
+/// The caller records only whether a candidate existed, not its contents.
+pub(in crate::agent) fn shadow_preview<'a>(
+    request: &str,
+    text: &'a str,
+    limit: usize,
+) -> Option<&'a str> {
+    shadow_preview_plan(request, text, limit).map(|(group, _)| group)
+}
+
+/// Keep the proposed end budget alongside the group so offline replays measure
+/// the same trade as the shadow counter. Neither changes the model's preview.
+fn shadow_preview_plan<'a>(request: &str, text: &'a str, limit: usize) -> Option<(&'a str, usize)> {
+    use crate::tools::code::diagnostics;
+    // Bound extra work independently of artifact size and model window.
+    if limit < 1024 || text.len() <= limit || text.len() > 256 * 1024 || request.is_empty() {
+        return None;
+    }
+    let query = LineQuery::new(request);
+    if query.0.len() < 2 {
+        return None;
+    }
+    // clip_evidence can pull diagnostics from outside clip_middle's omitted
+    // region. Abstain even for diagnostics crossing either clipping boundary.
+    if text.lines().any(diagnostics::is_diagnostic) {
+        return None;
+    }
+    let ends = |budget: usize| {
+        let head = crate::agent::safety::guard::middle_clip_prefix_len(text, budget);
+        let tail = text.ceil_char_boundary(text.len() - (budget - budget / 3));
+        (head, tail)
+    };
+    let (head, tail) = ends(limit);
+    let middle = &text[head..tail];
+    // Only complete rows. Reserve at most one eighth of the existing model's
+    // preview for the group, leaving both ends and the omission notices room.
+    let (_, middle) = middle.split_once('\n')?;
+    let (middle, _) = middle.rsplit_once('\n')?;
+    let budget = (limit / 8).min(2048);
+    let mut best = None;
+    let mut rows = middle.split_inclusive('\n').peekable();
+    let mut offset = 0;
+    let mut previous = 0;
+    while let Some(row) = rows.next() {
+        let end = offset + row.len();
+        let group = &middle[previous..end + rows.peek().map_or(0, |next| next.len())];
+        if group.len() <= budget
+            && let Some(score) = query.score(row)
+            && best.is_none_or(|(prior, _)| score > prior)
+        {
+            best = Some((score, group));
+        }
+        previous = offset;
+        offset = end;
+    }
+    let (score, group) = best?;
+    // Paying for a group by trimming the ends can evict a better match. A
+    // partial boundary row counts too: err on the side of keeping the preview.
+    if text[..head]
+        .lines()
+        .chain(text[tail..].lines())
+        .any(|line| {
+            query
+                .score(line)
+                .is_some_and(|visible| visible.0 >= score.0)
+        })
+    {
+        return None;
+    }
+    // Try saving an additional eighth only if both trimmed edges carry no
+    // request terms. Otherwise pay just for the group and separators, or
+    // abstain. Protect even a single identifier on a partially removed row.
+    let expendable = |start: usize, end: usize| {
+        let left = text[..start].rfind('\n').map_or(0, |pos| pos + 1);
+        let right = text[end..].find('\n').map_or(text.len(), |pos| end + pos);
+        text[left..right]
+            .lines()
+            .all(|row| row.len() <= 4096 && query.hits(row) == 0)
+    };
+    let remaining = limit - group.len() - 32;
+    [remaining - limit / 8, remaining]
+        .into_iter()
+        .find(|&budget| {
+            let (new_head, new_tail) = ends(budget);
+            expendable(new_head, head) && expendable(tail, new_tail)
+        })
+        .map(|budget| (group, budget))
+}
+
 /// Compact bounded location summary for the compaction summarizer so folding a large `read`,
 /// `grep`, `find` or `glob` preserves exact file paths and line ranges instead of blinding
 /// post-compaction turns. Returns `None` for unstructured text (keeping `prune_pointer` exact).
-fn summarize_locations(tool: &str, text: &str) -> Option<String> {
+fn summarize_locations(tool: &str, text: &str, query: &LineQuery) -> Option<String> {
     const MAX_ITEMS: usize = 8;
     const MAX_BYTES: usize = 240;
+    let mut best = None;
     let mut items: Vec<String> = Vec::new();
     let mut overflow = 0usize;
     match tool {
@@ -640,6 +799,18 @@ fn summarize_locations(tool: &str, text: &str) -> Option<String> {
                     .and_then(|rest| rest.split_once('('))
                     .and_then(|(_, inner)| inner.strip_suffix(')'))
                     .unwrap_or(raw);
+                // Only exact match rows with a positive source line, never context rows.
+                if clean.len() <= MAX_BYTES
+                    && !clean.contains(char::is_control)
+                    && let Some((number, body)) = line[raw.len()..]
+                        .strip_prefix(':')
+                        .and_then(|s| s.split_once(':'))
+                    && let Ok(number) = number.parse::<std::num::NonZeroU32>()
+                    && let Some(score) = query.score(body)
+                    && best.is_none_or(|(prior, _, _)| score > prior)
+                {
+                    best = Some((score, clean, number));
+                }
                 if let Some(&pos) = index.get(clean) {
                     counts[pos].1 += 1;
                 } else if counts.len() < MAX_ITEMS {
@@ -693,10 +864,21 @@ fn summarize_locations(tool: &str, text: &str) -> Option<String> {
     if overflow > 0 {
         out.push_str(&format!(" (+{overflow} more)"));
     }
+    // Spend unused space only. A hint must never evict a location or replace the archive.
+    if let Some((_, path, number)) = best {
+        let hint = format!("; query match: {path}:{number}");
+        if out.len() + hint.len() <= MAX_BYTES {
+            out.push_str(&hint);
+        }
+    }
     Some(out)
 }
 
-fn summarizer_pruned_form(message: &Value, calls: &HashMap<String, Value>) -> Option<Value> {
+fn summarizer_pruned_form(
+    message: &Value,
+    calls: &HashMap<String, Value>,
+    query: &LineQuery,
+) -> Option<Value> {
     if message["role"] != "tool" || !successful(message) {
         return None;
     }
@@ -704,7 +886,7 @@ fn summarizer_pruned_form(message: &Value, calls: &HashMap<String, Value>) -> Op
     let tool = calls.get(&result_id(message))?[0].as_str()?;
     let text = message["content"].as_str().unwrap_or("");
     let bytes = text.len();
-    let pointer = match summarize_locations(tool, text) {
+    let pointer = match summarize_locations(tool, text, query) {
         Some(locations) => format!(
             "[Older {tool} result omitted to save context ({bytes} bytes). Locations: {locations}. Full output: {artifact}; retrieve with read]"
         ),
@@ -725,13 +907,17 @@ fn summarizer_pruned_form(message: &Value, calls: &HashMap<String, Value>) -> Op
 /// without an artifact are kept.
 pub(in crate::agent) fn summarizer_view(messages: &[Value]) -> Vec<Value> {
     let calls = observation_calls(messages);
+    let mut query = LineQuery::default();
     messages
         .iter()
         .map(|message| {
+            if message["role"] == "user" {
+                query = LineQuery::new(message["content"].as_str().unwrap_or_default());
+            }
             if estimate(message) < PRUNE_MIN_TOKENS {
                 return message.clone();
             }
-            summarizer_pruned_form(message, &calls)
+            summarizer_pruned_form(message, &calls, &query)
                 .filter(|pruned| estimate(pruned) < estimate(message))
                 .unwrap_or_else(|| message.clone())
         })

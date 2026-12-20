@@ -632,6 +632,15 @@ fn assembled_delegation_requests_deduplicate_background_without_losing_contracts
         let job = &mut request.jobs[0];
         job.preloaded = "Explicit skill body: retain exact parser conventions.".into();
         let messages = initial_messages(env, job, &names);
+        use crate::agent::prompts::system::{CODE_COMMENTS, COMMENT_REVIEW};
+        for text in messages.iter().filter_map(|m| m["content"].as_str()) {
+            assert!(!text.contains(COMMENT_REVIEW));
+        }
+        assert!(messages.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains(CODE_COMMENTS))
+        }));
         let tools = schemas(env, &names).unwrap();
         let capture = json!({"messages":messages,"tools":tools});
         let text = capture.to_string();
@@ -843,6 +852,17 @@ fn scripted_worker_with_config(
     resume: Vec<Value>,
     configure: impl FnOnce(&mut Config),
 ) -> (Outcome, Vec<Value>, usize, Vec<String>) {
+    scripted_worker_with_history(enabled, scripts, max_steps, resume, configure, |_| {})
+}
+
+fn scripted_worker_with_history(
+    enabled: &[&str],
+    scripts: Vec<llm::fake::Script>,
+    max_steps: u32,
+    resume: Vec<Value>,
+    configure: impl FnOnce(&mut Config),
+    inspect: impl FnOnce(&[Value]),
+) -> (Outcome, Vec<Value>, usize, Vec<String>) {
     use std::sync::atomic::AtomicUsize;
     struct Counted(Arc<AtomicUsize>);
     impl Tool for Counted {
@@ -961,6 +981,7 @@ fn scripted_worker_with_config(
         &mut crate::agent::safety::rules::State::default(),
         &children,
     );
+    inspect(&children.journal.borrow().session.messages());
     let requests = server
         .requests()
         .iter()
@@ -1157,16 +1178,13 @@ fn cancelled_child_exits_while_workspace_serial_lock_is_still_held() {
 }
 
 #[test]
-fn research_cue_preserves_worker_tools_and_the_observation_cap() {
+fn research_cue_preserves_worker_tools_without_stopping_observation_runs() {
     const ANSWER: &str =
         "The numbered source evidence was read; runtime behavior was not verified.";
     use crate::runtime::Phase;
-    // Worker terminal summaries still take precedence over the research cap.
-    for (read_rounds, max_steps, expected) in [
-        (24, 0, Phase::Completed),
-        (27, 0, Phase::Incomplete),
-        (27, 28, Phase::Completed),
-    ] {
+    // Observation pacing is advisory-only: workers keep tools and complete past 27 rounds,
+    // while max_steps still enforces the reserved terminal summary step.
+    for (read_rounds, max_steps) in [(24, 0), (28, 0), (27, 28)] {
         let mut scripts: Vec<_> = (0..read_rounds)
             .map(|index| {
                 scripted_reply(
@@ -1179,17 +1197,17 @@ fn research_cue_preserves_worker_tools_and_the_observation_cap() {
         if lookup_runs {
             scripts.push(scripted_reply("", Some(("fixture_lookup", json!({})))));
         }
-        if expected == Phase::Completed {
-            scripts.push(scripted_reply(ANSWER, None));
-        }
+        scripts.push(scripted_reply(ANSWER, None));
         let (outcome, requests, calls, started) = scripted_worker(scripts, max_steps, vec![]);
-        assert_eq!(outcome.status.phase, expected, "{}", outcome.status.text);
+        assert_eq!(
+            outcome.status.phase,
+            Phase::Completed,
+            "{}",
+            outcome.status.text
+        );
         assert_eq!(calls, usize::from(lookup_runs));
         assert_eq!(started.len(), read_rounds + calls);
-        assert_eq!(
-            requests.len(),
-            started.len() + usize::from(expected == Phase::Completed)
-        );
+        assert_eq!(requests.len(), started.len() + 1);
         let cued: Vec<_> = requests
             .iter()
             .enumerate()
@@ -1504,7 +1522,8 @@ fn a_worker_native_write_refusal_skips_dependent_actions_but_allows_diagnostics_
             None,
         ),
     ];
-    let (outcome, requests, _, started) = scripted_worker_with_config(
+    let mut history = Vec::new();
+    let (outcome, requests, _, started) = scripted_worker_with_history(
         &["write", "read", "bash", "verify"],
         scripts,
         0,
@@ -1512,6 +1531,7 @@ fn a_worker_native_write_refusal_skips_dependent_actions_but_allows_diagnostics_
         |config| {
             config.edit.enforce_seen_lines = true;
         },
+        |messages| history.extend_from_slice(messages),
     );
     assert_eq!(
         outcome.status.phase,
@@ -1554,14 +1574,16 @@ fn a_worker_native_write_refusal_skips_dependent_actions_but_allows_diagnostics_
         "native unseen overwrite must fail: {results:?}"
     );
     for index in [1, 2, 3] {
-        assert_eq!(
-            results[index]["dial_recovery"]["status"], "skipped",
-            "{results:?}"
-        );
-        assert_eq!(
-            results[index]["dial_recovery"]["effects"], "none",
-            "{results:?}"
-        );
+        // Recovery metadata belongs in the child journal, never in provider messages.
+        let wire = results[index];
+        assert!(wire.get("dial_recovery").is_none());
+        assert!(wire["content"].as_str().unwrap().contains("not executed"));
+        let stored = history
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == wire["tool_call_id"])
+            .expect("skipped tool call must have a journal entry");
+        assert_eq!(stored["dial_recovery"]["status"], "skipped", "{stored:?}");
+        assert_eq!(stored["dial_recovery"]["effects"], "none", "{stored:?}");
     }
     for (index, expected) in [(4, "source evidence 0"), (5, "source evidence 1")] {
         assert_eq!(results[index]["is_error"], false, "{results:?}");
@@ -2004,7 +2026,7 @@ fn child_reasoning_strategy_is_inherited_on_initial_and_resumed_requests_without
         json!({"role":"assistant","content":"Prior observation: parser has an unchecked boundary."}),
     ];
     for resume in [false, true] {
-        let build = |strategy| {
+        let build = |strategy, role: &str| {
             let mut parent = Config::default();
             parent.experimental.reasoning_strategy = strategy;
             let config = parent.for_role("small");
@@ -2024,7 +2046,7 @@ fn child_reasoning_strategy_is_inherited_on_initial_and_resumed_requests_without
             };
             let mut parsed = subagents::parse(
                 &json!({
-                    "agent":"reviewer", "task":"Inspect parser without changing public APIs.",
+                    "agent":role, "task":"Inspect parser without changing public APIs.",
                     "solution_space":"Only parser module", "output_schema":{"type":"object"}
                 }),
                 &config,
@@ -2036,7 +2058,14 @@ fn child_reasoning_strategy_is_inherited_on_initial_and_resumed_requests_without
             }
             initial_messages(env, &parsed.jobs[0], &names)
         };
-        let baseline = build(ReasoningStrategy::Default);
+        use crate::agent::prompts::system::{CODE_COMMENTS, COMMENT_REVIEW};
+        let baseline = build(ReasoningStrategy::Default, "reviewer");
+        let scout = build(ReasoningStrategy::Default, "scout");
+        for (messages, review) in [(&baseline, true), (&scout, false)] {
+            let system = messages[2]["content"].as_str().unwrap();
+            assert!(!system.contains(CODE_COMMENTS));
+            assert_eq!(system.contains(COMMENT_REVIEW), review);
+        }
         for strategy in [
             ReasoningStrategy::GptGoalDirected,
             ReasoningStrategy::ClaudeGrounded,
@@ -2044,7 +2073,7 @@ fn child_reasoning_strategy_is_inherited_on_initial_and_resumed_requests_without
             ReasoningStrategy::DeepseekCrossCheck,
             ReasoningStrategy::VerificationFirst,
         ] {
-            let selected = build(strategy);
+            let selected = build(strategy, "reviewer");
             let guidance = crate::agent::prompts::reasoning::guidance(strategy).unwrap();
             assert_eq!(
                 &selected[..2],

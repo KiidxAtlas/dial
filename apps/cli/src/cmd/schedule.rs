@@ -12,6 +12,8 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
             prompt,
             every,
             watch,
+            at,
+            days,
             allow,
             id,
         } => {
@@ -22,7 +24,8 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
                 watch.clone(),
                 allow.clone(),
                 approve_all(cli)?,
-            )?;
+            )?
+            .with_times(at, days)?;
             println!("added schedule {}", store.add(entry)?);
         }
         ScheduleCommand::List => {

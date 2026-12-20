@@ -49,14 +49,17 @@ fn serve(mut stream: TcpStream, answers: &[Answer], requests: &AtomicUsize) {
         if !head.ends_with(b"\r\n\r\n") {
             continue;
         }
+        let is_head = head.starts_with(b"HEAD ");
         head.clear();
         let index = requests.fetch_add(1, Ordering::SeqCst);
         match answers.get(index).copied().unwrap_or(Answer::Ok) {
             Answer::Ok => {
-                if stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                    .is_err()
-                {
+                let reply = if is_head {
+                    &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"[..]
+                } else {
+                    &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"[..]
+                };
+                if stream.write_all(reply).is_err() {
                     return;
                 }
             }
@@ -204,4 +207,36 @@ fn loopback_hosts_are_not_shared_by_default() {
         assert_eq!(get(&agent, &server.url), "ok");
     }
     assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn prewarm_target_filters_to_remote_https_origins() {
+    assert_eq!(
+        super::prewarm_target("https://api.anthropic.com/v1"),
+        Some("https://api.anthropic.com".to_owned())
+    );
+    assert_eq!(
+        super::prewarm_target("https://example.com:8443/v1/messages"),
+        Some("https://example.com:8443".to_owned())
+    );
+    assert_eq!(super::prewarm_target("http://api.anthropic.com/v1"), None);
+    assert_eq!(super::prewarm_target("https://127.0.0.1:8080/v1"), None);
+    assert_eq!(super::prewarm_target("https://localhost:11434/v1"), None);
+    assert_eq!(super::prewarm_target("not a url"), None);
+}
+
+#[test]
+fn prewarm_connection_is_reused_by_the_next_agent() {
+    share_loopback();
+    let server = keep_alive_server(vec![]);
+    let warmer = agent(config(), Arc::new(AtomicBool::new(false)));
+    super::prewarm_with_agent(&warmer, &server.url);
+    drop(warmer);
+    let next = agent(config(), Arc::new(AtomicBool::new(false)));
+    assert_eq!(get(&next, &server.url), "ok");
+    assert_eq!(
+        server.connections.load(Ordering::SeqCst),
+        1,
+        "next request must reuse the prewarmed connection"
+    );
 }

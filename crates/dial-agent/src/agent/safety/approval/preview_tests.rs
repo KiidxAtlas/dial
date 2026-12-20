@@ -316,6 +316,25 @@ fn find_exec_payloads_are_judged_as_their_own_commands() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn discarded_stderr_preserves_inspection_only_for_literal_null_sink() {
+    for quiet in ["head -5 a b 2>/dev/null | cat", "cat data 2> /dev/null"] {
+        assert!(!opaque_shell_effect(quiet), "{quiet}");
+        assert!(!safe_bash(quiet), "effect tracking must not grant approval");
+    }
+    for effect in [
+        "head -5 a b 2>errors | cat",
+        "head -5 a b 2>/dev/null.log | cat",
+        "head a >out 2>/dev/null",
+        "head a 2>/dev/null | tee out",
+        "rm a 2>/dev/null",
+        "head $(touch out) 2>/dev/null",
+    ] {
+        assert!(opaque_shell_effect(effect), "{effect}");
+    }
+}
+
 #[test]
 fn read_only_pipelines_are_not_counted_as_effects_outside_undo() {
     for quiet in [

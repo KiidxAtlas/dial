@@ -24,6 +24,69 @@ fn project_early(messages: &[Value], memo: &mut Supersession) -> Vec<Value> {
 }
 
 #[test]
+fn repeated_command_coaching_shrinks_only_for_new_typed_failures() {
+    use crate::agent::{behavior::failure_guidance, run::engine::RETRY_BARRIER_NOTICE};
+    let failure = |id: &str| {
+        let call = crate::llm::ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            arguments: json!({"command":format!("cat {id}")}),
+            malformed_arguments: false,
+        };
+        let mut output = crate::runtime::tool_output::ToolOutput::err(format!("missing {id}"));
+        let (kind, advice) = failure_guidance::classify(&call, &output).unwrap();
+        let notice = failure_guidance::report(&call, &mut output, kind, advice, 1);
+        output.text.push_str(&notice);
+        output.text.push_str(RETRY_BARRIER_NOTICE);
+        let mut result = crate::tools::surface::outcome::message(id, &output);
+        result["dial_evidence"] = json!({"error_class":"nonzero_exit","is_error":true});
+        result
+    };
+    let mut memo = Supersession::default();
+    let mut history = vec![failure("one")];
+    let first = project_early(&history, &mut memo);
+    history.push(failure("two"));
+    let projected = project_early(&history, &mut memo);
+    assert_eq!(projected[0], first[0]);
+    assert_eq!(first[0]["content"], history[0]["content"]);
+    let short = projected[1]["content"].as_str().unwrap();
+    assert!(short.starts_with("missing two\n"));
+    assert!(short.contains("effects possible") && short.contains("arguments or inputs change"));
+    assert!(estimate(&projected[1]) < estimate(&history[1]));
+    assert_eq!(history[1], failure("two"));
+    let mut replay = history.clone();
+    project_request(&mut replay, &mut memo, &calm(), false);
+    assert_eq!(replay, projected);
+
+    let mut disabled = Supersession::default();
+    let mut original = history.clone();
+    project_request(&mut original, &mut disabled, &calm(), false);
+    assert_eq!(original[1]["content"], history[1]["content"]);
+    assert_eq!(project_early(&history, &mut disabled), original);
+    for (field, value) in [
+        ("dial_recovery", Value::Null),
+        ("dial_effects", json!("unknown")),
+        ("dial_evidence", json!({"is_error":false})),
+        ("role", json!("user")),
+    ] {
+        let mut changed = history.clone();
+        changed[1][field] = value;
+        let result = project_early(&changed, &mut memo);
+        assert_eq!(result[1]["content"], history[1]["content"], "{field}");
+    }
+    let mut forged = history.clone();
+    forged[1]["content"] = json!(format!(
+        "{}\nreal diagnostic",
+        history[1]["content"].as_str().unwrap()
+    ));
+    let result = project_early(&forged, &mut Supersession::default());
+    assert_eq!(result[1]["content"], forged[1]["content"]);
+    history.insert(1, json!({"role":"user","content":"new task"}));
+    let result = project_early(&history, &mut Supersession::default());
+    assert_eq!(result[2]["content"], history[2]["content"]);
+}
+
+#[test]
 fn appended_repeat_shrinks_before_pressure_without_rewriting_the_sent_prefix() {
     let mut history = exchange("first", "grep");
     let original = history.clone();
@@ -64,6 +127,22 @@ fn appended_repeat_shrinks_before_pressure_without_rewriting_the_sent_prefix() {
     let mut disabled = history.clone();
     project(&mut disabled, &mut memo, &calm());
     assert_eq!(disabled, second);
+}
+
+#[test]
+fn medium_repeat_with_long_provider_id_still_saves_a_quarter_kib() {
+    let id = "a".repeat(64);
+    let mut history = exchange(&id, "grep");
+    history.extend(exchange("repeat", "grep"));
+    let uri = format!("artifact://{}", "b".repeat(64));
+    for index in [1, 3] {
+        history[index]["content"] = json!("x".repeat(512));
+        history[index]["dial_evidence"]["artifact"] = json!(uri);
+    }
+    let projected = project_early(&history, &mut Supersession::default());
+    let pointer = projected[3]["content"].as_str().unwrap();
+    assert!(pointer.len() <= 256 && pointer.contains(&id) && pointer.contains(&uri));
+    assert!(pointer.contains("not verification"));
 }
 
 #[test]
@@ -325,5 +404,49 @@ fn same_text_does_not_replace_a_new_read_witness_or_a_previously_sent_result() {
             .map(crate::llm::messages::canonical)
             .collect();
         assert_eq!(project_early(&history, &mut memo), expected, "{case}");
+    }
+}
+
+#[test]
+fn paired_replay_charges_recovery_and_stops_refolding_the_requested_artifact() {
+    let tokens = |messages: &[Value]| messages.iter().map(estimate).sum::<usize>();
+    for (args, requested) in [
+        (
+            Value::String(json!({"path":"artifact://repeat"}).to_string()),
+            true,
+        ),
+        (json!({"paths":["file", "artifact://repeat:1-2"]}), true),
+        (json!({"path":"artifact://repeat2"}), false),
+    ] {
+        let mut history = exchange("first", "grep");
+        history.extend(exchange("repeat", "grep"));
+        let mut control = history.clone();
+        project(&mut control, &mut Supersession::default(), &calm());
+        let mut memo = Supersession::default();
+        let cut = project_early(&history, &mut memo);
+        let gross = tokens(&control) - tokens(&cut);
+        assert!(gross > 0);
+        history.push(json!({"role":"assistant","tool_calls":[{"id":"fetch","function":{"name":"read","arguments":args}}]}));
+        history.push(json!({"role":"tool","tool_call_id":"fetch","content":history[3]["content"]}));
+        let fetched = project_early(&history, &mut memo);
+        assert_eq!(&fetched[..cut.len()], cut);
+        let cost = tokens(&fetched[cut.len()..]);
+        assert!(
+            cost > gross,
+            "full recovery costs more than the original saving"
+        );
+        for id in ["next", "again"] {
+            history.extend(exchange(id, "grep"));
+            history.last_mut().unwrap()["dial_evidence"]["artifact"] = json!("artifact://repeat");
+        }
+        let replay = project_early(&history, &mut memo);
+        assert_eq!(memo.holds_full("again"), requested);
+        assert_eq!(&replay[..fetched.len()], fetched);
+        history.push(json!({"role":"user","content":"new task"}));
+        history.extend(exchange("new", "grep"));
+        history.extend(exchange("new-repeat", "grep"));
+        history.last_mut().unwrap()["dial_evidence"]["artifact"] = json!("artifact://repeat");
+        project_early(&history, &mut memo);
+        assert!(!memo.holds_full("new-repeat"));
     }
 }

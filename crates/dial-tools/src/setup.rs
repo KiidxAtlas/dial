@@ -21,6 +21,42 @@ const WEIGHTS: &str = include_str!("../../../runtimes/python/dial_weights.py");
 const PYPROJECT: &str = include_str!("../../../runtimes/python/pyproject.toml");
 const UV_LOCK: &[u8] = include_bytes!("../../../runtimes/python/uv.lock");
 
+/// Preview or run the official Glimmer pull. Runtime installation is a separate approval.
+pub fn muse_glimmer(confirmed: bool) -> Result<String> {
+    use crate::llm::local_format::{muse_models, muse_server};
+    use std::process::{Command, Stdio};
+
+    let program = muse_server().context("Install Muse Inference before downloading Glimmer")?;
+    let cache = crate::config::paths::hf_cache().context("No Hugging Face cache directory")?;
+    if muse_models(&cache).next().is_some() {
+        return Ok("Muse Glimmer 1.5 is already set up.".into());
+    }
+    ensure!(
+        deps::run::muse_host_supported(),
+        "Use an external Muse Inference server on this system"
+    );
+    if !confirmed {
+        return Ok(format!(
+            "Method: {} pull glimmer_1_5\nDownload 16–18 GB from meta-models/Muse-Glimmer-1.5-30B-ExecuTorch into {}. This also changes the Muse CLI's default model. Requires Apple Silicon (macOS 26.2+) or Linux with NVIDIA CUDA.\nConfirm with dial doctor --fix muse-glimmer --yes",
+            program.display(),
+            cache.display()
+        ));
+    }
+    let status = Command::new(program)
+        .args(["pull", "glimmer_1_5"])
+        .env("HF_HUB_CACHE", &cache)
+        .env_remove("MUSE_INFERENCE_CATALOG")
+        .stdin(Stdio::null())
+        .status()
+        .context("Starting Muse Glimmer download")?;
+    ensure!(status.success(), "Muse Glimmer download failed ({status})");
+    ensure!(
+        muse_models(&cache).next().is_some(),
+        "Muse did not download a supported Glimmer 1.5 text export. Check the runtime version (0.1.0rc5) or connect to an external Muse server."
+    );
+    Ok("Muse Glimmer 1.5 is ready to select.".into())
+}
+
 fn write_runtime_manifest(dir: &std::path::Path) -> Result<()> {
     settings_store::write_private(&dir.join("pyproject.toml"), PYPROJECT.as_bytes())?;
     settings_store::write_private(&dir.join("uv.lock"), UV_LOCK)

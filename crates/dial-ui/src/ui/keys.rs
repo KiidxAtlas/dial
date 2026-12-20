@@ -450,7 +450,9 @@ impl Action {
             Action::Newline => &["Shift+Enter", "Ctrl+J"],
             Action::Complete => &["Tab", "Right"],
             Action::Dismiss => &["Esc"],
-            Action::Interrupt => &["Ctrl+C"],
+            // Esc stops a running turn only after local layers (menus, choosers, search, queue
+            // edits, suggestions, prompts and panels) have had it; idle, it stays inert.
+            Action::Interrupt => &["Ctrl+C", "Esc"],
             Action::ClearDraft => &["Ctrl+C"],
             Action::Exit => &["Ctrl+D"],
             Action::HistorySearch => &["Ctrl+R"],

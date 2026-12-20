@@ -236,7 +236,7 @@ fn action_requires_request_id_and_strips_tool_prefix() {
     let event = json!({"action": {
         "name": "runMCPTool",
         "requestID": "r1",
-        "args": {"toolName": "mcp__omp__read", "args": {"path": "a.txt"}}
+        "args": {"toolName": "mcp__dial__read", "args": {"path": "a.txt"}}
     }});
     let action = wire::action_of(&event).expect("valid").expect("is action");
     assert_eq!(action.request_id, "r1");
@@ -384,7 +384,7 @@ fn websocket_streams_text_and_round_trips_tool_result() {
             json!({"action": {
                 "name": "runMCPTool",
                 "requestID": "r1",
-                "args": {"toolName": "mcp__omp__read", "args": {"path": "a"}}
+                "args": {"toolName": "mcp__dial__read", "args": {"path": "a"}}
             }}),
         ] {
             ws.send(Message::Text(event.to_string().into()))
@@ -450,7 +450,7 @@ fn approval_with_pending_action_surfaces_as_tool_call() {
         "action": {
             "name": "runMCPTool",
             "requestID": "r7",
-            "args": {"toolName": "mcp__omp__write", "args": {"path": "a"}}
+            "args": {"toolName": "mcp__dial__write", "args": {"path": "a"}}
         }
     })]]);
     let interrupt = Arc::new(AtomicBool::new(false));

@@ -2,7 +2,7 @@
 use crate::{llm::ToolCall, tools::Workspace};
 use serde_json::{Value, json};
 
-pub(in crate::agent) const GUIDANCE: &str = "File references: use issued @fN handles in structured path arguments and edit headers (for example @f7:120-160 or [@f7#TAG]). Discovery labels @f7(path) identify the file; pass only @f7, not the parenthesized label. Dial expands them before ordinary validation, approval and confinement; users see the actual path. Full paths still work for new files. Never invent handles or interpolate them into shell commands, source text, patterns or prose. Unknown handles require a fresh lookup.";
+pub(in crate::agent) const GUIDANCE: &str = "File handles: pass issued @fN (not @fN(path)) in path args and edit headers (e.g. @f7:120-160, [@f7#TAG]). Full paths work. Never invent or use in shell, source or prose; re-lookup if unknown.";
 
 /// Only fields with native filesystem semantics participate. Arbitrary plugin arguments, source
 /// text, shell scripts and search patterns must never be rewritten.

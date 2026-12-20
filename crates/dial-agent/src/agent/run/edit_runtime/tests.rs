@@ -72,7 +72,14 @@ fn insertion_deletion_repeated_lines_and_eof_round_trip_exactly() {
 fn budget_limits_disclosed_span_not_file_size() {
     let common = "// unrelated\n".repeat(MAX_REGION_BYTES / 10);
     let req = request(&format!("{common}a"), &format!("{common}b"));
-    let repair = repair_request(&req, 32).unwrap();
+    let repair = repair_request(&req, u32::MAX).unwrap();
+    assert_eq!(repair.chat.max_tokens, MAX_REPAIR_TOKENS);
+    assert!(repair_request(&request("x", &"a\n".repeat(65)), 32).is_err());
+    let oversized = format!(
+        r#"{{"replacement":"b"}}{}"#,
+        " ".repeat(MAX_REGION_BYTES * 2)
+    );
+    assert!(repair.complete(&oversized).is_err());
     let large = "x".repeat(MAX_REGION_BYTES + 1);
     assert!(
         repair
@@ -141,6 +148,7 @@ fn reconstructed_candidate_still_goes_through_edit_validation() {
         ),
         ("fn old() {}\n", before, true),
         ("fn new( {\n", before, true),
+        ("fn different() {}\n", before, true),
     ] {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("a.rs");
@@ -187,7 +195,13 @@ fn native_edit_with_and_without_local_repair() {
             "calc.py",
             "def add(a,b): return abs(a-b) # )",
             "def add(a,b): return abs(a+b # )",
-            Some("def add(a,b): return abs(a+b) # )"),
+            None,
+        ),
+        (
+            "comment.py",
+            "v = abs(old) # )",
+            "v = abs(new # )",
+            Some("v = abs(new) # )"),
         ),
         (
             "values.js",
@@ -201,6 +215,22 @@ fn native_edit_with_and_without_local_repair() {
             "values = {'a': 5",
             Some("values = {'a': 5}"),
         ),
+        ("nested.py", "v = f([1])", "v = f([2]", Some("v = f([2])")),
+        ("bracket.py", "v = f(1)", "v = f(2]", Some("v = f(2)")),
+        ("comma.py", "v = f(1, 2)", "v = f(3 2)", Some("v = f(3, 2)")),
+        (
+            "colon.py",
+            "if ready: run()",
+            "if done run()",
+            Some("if done: run()"),
+        ),
+        (
+            "let.rs",
+            "fn f() { let v = 1; }",
+            "fn f() { let v = 2 }",
+            Some("fn f() { let v = 2; }"),
+        ),
+        ("grouping.py", "v = abs(1) * 2", "v = abs(3 * 2", None),
         ("ambiguous.py", "v = f(a - b)", "v = f(a + b * c", None),
         ("revert.rs", "fn f() { g(1); }", "fn f() { g(1; }", None),
         ("new_group.py", "v = a - b", "v = (a + b", None),
@@ -214,7 +244,11 @@ fn native_edit_with_and_without_local_repair() {
             let ws = Workspace::new(root.path()).unwrap();
             let mut settings = ws.edit_settings().clone();
             settings.mode = crate::config::types::EditMode::Replace;
-            settings.auto_repair.enabled = enabled;
+            assert!(settings.auto_repair.enabled);
+            assert!(!settings.auto_repair.coach);
+            if !enabled {
+                settings.auto_repair.enabled = false;
+            }
             let ws = ws
                 .with_edit_settings(settings)
                 .with_syntax_guard(true)
@@ -246,7 +280,7 @@ fn native_edit_with_and_without_local_repair() {
                     "diff must show committed bytes: {}",
                     out.text
                 );
-                assert!(!out.text.contains("Auto-repair"), "{}", out.text);
+                assert!(out.text.contains("Auto-repair (local)"), "{}", out.text);
             } else if let Some(correct) = repaired {
                 // Ordinary retry, supplied with the correct edit rather than a simulated model.
                 let retry = execute(

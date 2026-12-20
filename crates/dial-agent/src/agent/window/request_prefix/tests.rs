@@ -151,6 +151,7 @@ fn prefix_measurements_partition_bytes_without_retaining_content() {
     request.messages[2]["content"] = json!("corrected question");
     let corrected = tracker.observe("model", &request);
     assert_eq!(corrected.invalidation, Invalidation::HistoryChanged);
+    assert_eq!(corrected.displaced_message, Some("user"));
     assert_eq!(corrected.stable_message_count, 2);
     assert_eq!(
         corrected.stable_message_bytes + corrected.changed_message_bytes,
@@ -159,6 +160,7 @@ fn prefix_measurements_partition_bytes_without_retaining_content() {
     request.messages[1]["content"] = json!("corrected private policy");
     let policy = tracker.observe("model", &request);
     assert_eq!(policy.invalidation, Invalidation::SystemChanged);
+    assert_eq!(policy.displaced_message, None);
     assert_eq!(policy.stable_message_count, 0);
     assert_eq!(policy.stable_message_bytes, 0);
     let report = serde_json::to_string(&policy).unwrap();
@@ -174,6 +176,7 @@ fn empty_and_shortened_requests_have_bounded_prefix_measurements() {
     request.messages.pop();
     let shorter = tracker.observe("model", &request);
     assert_eq!(shorter.invalidation, Invalidation::HistoryChanged);
+    assert_eq!(shorter.displaced_message, Some("user"));
     assert_eq!(shorter.stable_message_count, 1);
     assert_eq!(shorter.changed_message_bytes, 0);
     request.messages.clear();
@@ -228,4 +231,28 @@ fn request_prefix_preparation_benchmark() {
         samples[15].as_micros(),
         samples[29].as_micros()
     );
+}
+
+#[test]
+fn displacement_counts_the_previous_note_not_its_replacement() {
+    let mut tracker = Tracker::default();
+    let mut request = chat();
+    for (key, expected) in [
+        ("dial_mode_notice", "mode_notice"),
+        ("dial_task_context", "task_context"),
+        ("dial_guidance", "guidance"),
+        ("private-marker", "other_transient"),
+    ] {
+        request.messages[1] =
+            json!({"role":"user","content":"private", "dial_transient":true, (key):true});
+        tracker.observe("model", &request);
+        request.messages[1] = json!({"role":"assistant","content":"next"});
+        let observation = tracker.observe("model", &request);
+        assert_eq!(observation.displaced_message, Some(expected));
+        assert!(
+            !serde_json::to_string(&observation)
+                .unwrap()
+                .contains("private")
+        );
+    }
 }

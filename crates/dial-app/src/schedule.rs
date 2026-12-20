@@ -68,11 +68,20 @@ pub struct Entry {
     /// Run when files matching these globs (project-relative; no `/` matches at any depth) change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch: Vec<String>,
+    /// Run at these local times of day (`HH:MM`, 24-hour).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<String>,
+    /// Limit `at` to these weekdays (`mon`..`sun`); empty means every day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<String>,
     /// Tools pre-approved for the run (`--allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
     /// `readonly` or `auto` (everything approved).
     pub approval: String,
+    /// Saved but switched off: never due until resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     pub created: u64,
 }
 
@@ -84,6 +93,9 @@ struct File {
 }
 
 pub use crate::runtime::clock::unix_secs as now;
+
+mod clock;
+pub use clock::{CATCH_UP_SECS, parse_days, parse_times};
 
 /// `30s`, `5m`, `2h`, `1d`; a bare number is seconds.
 pub fn parse_duration(text: &str) -> Result<u64> {
@@ -135,10 +147,20 @@ impl Entry {
             prompt,
             every_secs: every.map(parse_duration).transpose()?,
             watch,
+            at: Vec::new(),
+            days: Vec::new(),
             allow: tools,
             approval: if approve_all { "auto" } else { "readonly" }.into(),
             created: now(),
+            paused: false,
         })
+    }
+
+    /// Add clock-time triggers from user spellings (`8am`, `weekdays`), normalized for saving.
+    pub fn with_times(mut self, at: &[String], days: &[String]) -> Result<Self> {
+        self.at = parse_times(at)?;
+        self.days = parse_days(days)?;
+        Ok(self)
     }
 
     pub fn access_description(&self) -> String {
@@ -167,9 +189,10 @@ impl Entry {
             "prompt must be 1..{MAX_PROMPT} bytes"
         );
         ensure!(
-            self.every_secs.is_some() || !self.watch.is_empty(),
-            "a schedule needs --every or --watch"
+            self.every_secs.is_some() || !self.watch.is_empty() || !self.at.is_empty(),
+            "a schedule needs --every, --at or --watch"
         );
+        clock::validate(&self.at, &self.days)?;
         if let Some(every) = self.every_secs {
             ensure!(
                 every >= MIN_INTERVAL_SECS,
@@ -462,8 +485,48 @@ impl Store {
     /// A bounded, printable view of the current retained log, including removed schedules.
     /// The path is derived from the project store only; never follow a log-directory or file link.
     pub(crate) fn log_tail(layout: &Layout, id: &str) -> Result<Option<(String, bool)>> {
-        use crate::platform::fs::{link_count, open_beneath, owned_by_current_user};
         const TAIL_BYTES: u64 = 32 * 1024;
+        Self::read_log_tail(layout, id, TAIL_BYTES)
+    }
+
+    /// Only the JSON result directly after a run header identifies a chat. Never search
+    /// answer text or arbitrary diagnostic lines for session ids.
+    pub(crate) fn run_sessions(layout: &Layout, id: &str) -> Result<(Vec<String>, Option<String>)> {
+        #[derive(Deserialize)]
+        struct Output {
+            r#type: String,
+            session_id: String,
+        }
+        let mut ids = Vec::new();
+        let mut latest = None;
+        if let Some((text, _)) = Self::read_log_tail(layout, id, MAX_LOG_BYTES)? {
+            let mut lines = text.lines().peekable();
+            while let Some(line) = lines.next() {
+                let Some(header) = line.strip_prefix("--- ") else {
+                    continue;
+                };
+                let mut fields = header.split_whitespace();
+                if fields.next().and_then(|s| s.parse::<u64>().ok()).is_none()
+                    || !matches!(fields.next(), Some("exit" | "signal" | "unknown" | "start"))
+                {
+                    continue;
+                }
+                latest = None;
+                if let Some(result) = lines.peek()
+                    && let Ok(output) = serde_json::from_str::<Output>(result)
+                    && output.r#type == "result"
+                    && !output.session_id.is_empty()
+                {
+                    latest = Some(output.session_id.clone());
+                    ids.push(output.session_id);
+                }
+            }
+        }
+        Ok((ids, latest))
+    }
+
+    fn read_log_tail(layout: &Layout, id: &str, limit: u64) -> Result<Option<(String, bool)>> {
+        use crate::platform::fs::{link_count, open_beneath, owned_by_current_user};
         ensure!(Entry::valid_id(id), "invalid schedule id");
         let path = Self::new(layout)?.log_path(id);
         let relative = path
@@ -479,10 +542,10 @@ impl Store {
             meta.is_file() && owned_by_current_user(&file)? && link_count(&file)? == 1,
             "schedule log is not an ordinary owned file"
         );
-        let start = meta.len().saturating_sub(TAIL_BYTES);
+        let start = meta.len().saturating_sub(limit);
         file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
-        file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
+        file.take(limit).read_to_end(&mut bytes)?;
         let text = String::from_utf8_lossy(&bytes)
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -644,6 +707,21 @@ impl Store {
         })
     }
 
+    /// Replace the definition with the same id. Its run history and log are kept; slots and
+    /// intervals count from the new definition's creation, so an edit or resume never replays
+    /// runs missed while it was paused.
+    pub fn replace(&self, entry: Entry) -> Result<()> {
+        self.update(|entries| {
+            entry.validate()?;
+            let slot = entries
+                .iter_mut()
+                .find(|e| e.id == entry.id)
+                .with_context(|| format!("no schedule {:?}", entry.id))?;
+            *slot = entry;
+            Ok(())
+        })
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         self.update(|entries| {
             let before = entries.len();
@@ -709,7 +787,7 @@ impl Store {
                     followup,
                     review,
                 } => {
-                    scheduler.definitions.insert(id.clone(), definition);
+                    scheduler.definitions.insert(id.clone(), *definition);
                     Watch {
                         baseline: Some(fingerprint),
                         pending: pending.map(|saved| (saved.fingerprint, saved.since)),
@@ -759,7 +837,7 @@ impl Store {
                         id.clone(),
                         SavedBaseline::Bound {
                             fingerprint: watch.baseline?,
-                            definition: scheduler.definitions.get(id)?.clone(),
+                            definition: Box::new(scheduler.definitions.get(id)?.clone()),
                             pending: watch
                                 .pending
                                 .map(|(fingerprint, since)| SavedPending { fingerprint, since }),
@@ -783,22 +861,48 @@ pub fn describe(entry: &Entry, last_run: Option<u64>) -> String {
     if !entry.watch.is_empty() {
         triggers.push(format!("on change of {}", entry.watch.join(", ")));
     }
+    if !entry.at.is_empty() {
+        triggers.push(clock::describe(&entry.at, &entry.days));
+    }
     let access = entry.access_description();
     let last = last_run.map_or("never run".to_owned(), |t| {
         format!("last run {}s ago", now().saturating_sub(t))
     });
+    let paused = if entry.paused { "paused; " } else { "" };
     format!(
-        "{}  {}  [{access}; {last}]\n    {}",
+        "{}  {}  [{paused}{access}; {last}]\n    {}",
         entry.id,
         triggers.join(" and "),
         entry.prompt.lines().next().unwrap_or("")
     )
 }
 
+/// When `entry` next runs (Unix seconds) by its interval or clock times, as `Scheduler::due`
+/// decides. A clock time missed within the catch-up window is reported as due (in the past).
+/// Watch-only entries have no time.
+pub fn next_run(entry: &Entry, last_run: Option<u64>, now: u64) -> Option<u64> {
+    if entry.paused {
+        return None;
+    }
+    let since = since(entry, last_run);
+    let interval = entry.every_secs.map(|every| since.saturating_add(every));
+    let tz = jiff::tz::TimeZone::system();
+    let clock = clock::due_slot(&entry.at, &entry.days, since, now, &tz)
+        .or_else(|| clock::next_slot(&entry.at, &entry.days, now, &tz));
+    interval.into_iter().chain(clock).min()
+}
+
+/// Runs count from the later of creation and the last run.
+fn since(entry: &Entry, last_run: Option<u64>) -> u64 {
+    last_run.unwrap_or(entry.created).max(entry.created)
+}
+
 /// Why an entry fired.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reason {
     Interval,
+    /// A clock time (`at`) arrived.
+    Clock,
     Changed,
 }
 
@@ -809,7 +913,7 @@ enum SavedBaseline {
     Legacy([u8; 32]),
     Bound {
         fingerprint: [u8; 32],
-        definition: Entry,
+        definition: Box<Entry>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<SavedPending>,
         #[serde(default, skip_serializing_if = "is_false")]
@@ -892,6 +996,9 @@ impl Scheduler {
         now: u64,
         fingerprint: impl FnOnce() -> Option<[u8; 32]>,
     ) -> Option<Reason> {
+        if entry.paused {
+            return None;
+        }
         if self
             .start_retries
             .get(&entry.id)
@@ -907,16 +1014,22 @@ impl Scheduler {
         {
             return None;
         }
-        if let Some(every) = entry.every_secs {
-            let since = self
-                .last_run
-                .get(&entry.id)
-                .copied()
-                .unwrap_or(entry.created)
-                .max(entry.created);
-            if now >= since.saturating_add(every) {
-                return Some(Reason::Interval);
-            }
+        let since = since(entry, self.last_run.get(&entry.id).copied());
+        if let Some(every) = entry.every_secs
+            && now >= since.saturating_add(every)
+        {
+            return Some(Reason::Interval);
+        }
+        if clock::due_slot(
+            &entry.at,
+            &entry.days,
+            since,
+            now,
+            &jiff::tz::TimeZone::system(),
+        )
+        .is_some()
+        {
+            return Some(Reason::Clock);
         }
         if entry.watch.is_empty() {
             return None;

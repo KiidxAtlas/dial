@@ -43,7 +43,7 @@ pub fn render(
     }
     let page = client.get(url, accept, None)?;
     if !(200..300).contains(&page.status) {
-        return Err(format!("HTTP {} from {}", page.status, page.url));
+        return Err(page.status_error());
     }
     let media = page
         .media_type

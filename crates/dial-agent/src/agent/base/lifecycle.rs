@@ -751,7 +751,13 @@ impl<'a> Agent<'a> {
                             runtimes.push_str(&tools::fs::system::session_inventory().compact());
                         }
                     }
-                    if !self.hermetic && self.config.replay.enabled && self.tool_eligible("read") {
+                    if self.config.computer_background_only && self.tool_eligible("computer") {
+                        runtimes.push_str("- Computer use is background only. Use action=call for inspection, accessibility press/setValue or window act.press/act.fill/act.background with element targets. No scripts, keyboard, pointer, focus, takeover, clipboard, app launches or guest fallback. Stop if unsupported; never bypass via another tool.\n");
+                    }
+                    if !self.hermetic
+                        && crate::computer::replay::enabled(self.config)
+                        && self.tool_eligible("read")
+                    {
                         runtimes.push_str(
                             "- Screen replay is on: use `read` `sys://screen/last/<secs>` for recent screen activity or captured audio. Match speech with sampled window focus and frames, then use `sys://screen/around/<anchor>` for the lead-up and replies or `sys://screen/at/<anchor>` for frame detail (`sys://screen/ocr/<anchor>` for visible text). Distinguish what the replay shows from inferred references. Never identify a person from an audio source, anonymous speaker label, or visible name alone; only attribute speech with corroborating evidence such as a contemporaneous, unambiguous active-speaker indicator.\n",
                         );
@@ -770,12 +776,32 @@ impl<'a> Agent<'a> {
                     }
                     let eval_in_policy = policy_tools.iter().any(|tool| tool == "eval");
                     if !self.hermetic && self.tool_eligible("eval") {
-                        runtimes.push_str(&tools::exec::eval::runtime_guidance(
-                            self.workspace.root(),
-                            self.config,
-                        ));
+                        // Deferred eval can have Python even when the shell doesn't. Keep launcher
+                        // facts, not cell instructions, in the unattended core prefix.
+                        if self.modes.launch.unattended && !eval_in_policy {
+                            let languages = tools::exec::eval::installed_languages(
+                                self.workspace.root(),
+                                self.config,
+                            );
+                            let status = |lang| {
+                                if languages.contains(&lang) {
+                                    "resolved"
+                                } else {
+                                    "not found"
+                                }
+                            };
+                            runtimes.push_str(&format!(
+                                "- Eval launchers: Python {} (py); JavaScript {} (js). Shell PATH may differ. For small data transforms, write, reread and check in one cell. Version and containment checked at execution. Loading installs nothing; ask before installing dependencies.\n",
+                                status("py"), status("js")
+                            ));
+                        } else {
+                            runtimes.push_str(&tools::exec::eval::runtime_guidance(
+                                self.workspace.root(),
+                                self.config,
+                            ));
+                        }
                         if eval_in_policy && self.config.eval.portable_helpers {
-                            runtimes.push_str("- Counterexample search in eval: `dial.search(prop,{gen})` / `dial.compare(f,reference,{gen})` shrink seeded dial.gen cases. `dial.contrast(name,path,accepts,nearMissText)` checks a predicate accepts saved text but rejects a plausible wrong result.\n");
+                            runtimes.push_str("- Counterexample search in eval: reuse `dial.cases(name, boolPredicate, yesList, noList[, readReceipt])` for examples and near misses (await in JS). `dial.search(prop, gen)` / `dial.compare(f, ref, gen)` shrink dial.gen cases (JS: `{gen}`). `dial.contrast(name,path,accepts,nearMissText)` checks saved text against a near miss.\n");
                         }
                     }
                     runtimes
@@ -915,9 +941,6 @@ impl<'a> Agent<'a> {
             }
             Approval::Auto | Approval::Yolo => {}
         }
-        if self.modes.launch.unattended {
-            lines.push("Unattended: no human approvals or answers; report results or blockers, not a mode acknowledgment.".to_owned());
-        }
         if let Some(instruction) = self.external_thinking_instruction() {
             lines.push(instruction.to_owned());
         }
@@ -1004,10 +1027,10 @@ impl<'a> Agent<'a> {
     /// runs ignore the local-route default.
     pub(in crate::agent) fn edit_mode(&self) -> crate::config::types::EditMode {
         if self.hermetic {
-            return self.config.base_edit_mode(&self.version.harness);
+            return self.auth_config.base_edit_mode(&self.version.harness);
         }
         self.escalated_edit_mode()
-            .unwrap_or_else(|| self.config.resolved_edit_mode(&self.version.harness))
+            .unwrap_or_else(|| self.auth_config.resolved_edit_mode(&self.version.harness))
     }
 
     /// Pick up a version the improvement loop admitted since this session started (between turns only,

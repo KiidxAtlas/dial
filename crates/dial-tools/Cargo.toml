@@ -26,6 +26,7 @@ fancy-regex.workspace = true
 flate2.workspace = true
 futures-util = { workspace = true, optional = true }
 globset.workspace = true
+httpdate.workspace = true
 httparse.workspace = true
 safetensors.workspace = true
 half.workspace = true

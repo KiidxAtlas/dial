@@ -9,6 +9,7 @@ fn discarded_reply_restores_notes_and_retracts_advisory_emission() {
     let mut first = vec![json!({"role":"user","content":"task"})];
     let dropped = bus.flush_to_request(&mut first, 1, []);
     assert!(dropped.is_empty());
+    assert_eq!(bus.guidance_priority(), Some("loop"));
     assert!(
         first[1]["content"]
             .as_str()
@@ -38,6 +39,8 @@ fn discarded_reply_restores_notes_and_retracts_advisory_emission() {
     let confirmed = bus.settle_delivered(|_| 1).unwrap();
     assert_eq!(confirmed.len(), 2);
     assert!(bus.pending().is_empty());
+    bus.flush_to_request(&mut Vec::new(), 0, []);
+    assert_eq!(bus.guidance_priority(), None);
 }
 
 #[test]
@@ -53,4 +56,6 @@ fn steering_reset_keeps_safety_boundaries_and_clears_lower_advice() {
             .unwrap()
             .contains("safety boundary")
     );
+    bus.flush_to_request(&mut Vec::new(), 0, []);
+    assert_eq!(bus.guidance_priority(), Some("safety"));
 }

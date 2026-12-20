@@ -777,6 +777,7 @@ fn standby_keeps_listening_until_an_in_time_request_is_routed() {
             &out,
             ListenEvent::Preview {
                 id,
+                token: None,
                 text: text.into(),
             },
         );
@@ -1023,6 +1024,7 @@ fn detector_shows_listening_while_the_wake_request_is_still_spoken() {
         &out,
         ListenEvent::Preview {
             id: 1,
+            token: None,
             text: "Hey Dial, what time".into(),
         },
     );
