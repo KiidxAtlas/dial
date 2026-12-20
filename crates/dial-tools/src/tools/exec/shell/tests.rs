@@ -1431,11 +1431,9 @@ fn streaming_output_precedes_result_and_has_bounded_chunks() {
     )
     .unwrap();
     assert!(!output.is_error, "{}", output.text);
-    let mut events = events.into_inner();
-    assert!(events.join("").contains("early\n"));
-    events.push("RESULT".into());
-    assert!(events.first().unwrap().contains("early"));
-    assert_eq!(events.last().unwrap(), "RESULT");
+    // Pipe reads may split a single printf across callbacks. The callback above
+    // checks that every chunk arrives before the command creates `finished`.
+    assert_eq!(events.into_inner().concat(), "early\n");
     assert!(dir.path().join("finished").exists());
 }
 
