@@ -798,15 +798,29 @@ impl RepeatGuard {
             && crate::agent::workflow::todo::requested_op(&call.arguments) == Some("done")
         {
             return format!(
-                "[Escalation: `todo done` for the same target has failed {count} times this turn. Rewording the completion claim is not recovery. Deliver the report, satisfy the reported check, or block the step with a concrete reason. The turn continues.]"
+                "[Escalation: `todo done` for the same target has failed {count} times this turn.]\n[Rewording the completion claim is not recovery. Deliver the report, satisfy the reported check, or block the step with a concrete reason. The turn continues.]"
             );
         }
         format!(
-            "[Escalation: `{}` with the same arguments has failed {count} times this turn, and the feedback so far has not changed the call. Identical retries are withheld, not run. Choose a different tool or different arguments that the error text supports, or report the blocker in your answer. The turn continues.]",
+            "[Escalation: `{}` with the same arguments has failed {count} times this turn.]\n[Identical retries are withheld, not run. Choose a different tool or different arguments that the error text supports, or report the blocker in your answer. The turn continues.]",
             call.name
         )
     }
 }
+
+/// Call escalations put the observed count on its own line. Keep that fact with the
+/// result even when another advisory wins; only the coaching belongs in the request tail.
+pub(in crate::agent) fn record_escalation(result: &mut String, advice: String) -> String {
+    if advice.starts_with("[Escalation: ")
+        && let Some((count, coaching)) = advice.split_once('\n')
+    {
+        result.push_str("\n\n");
+        result.push_str(count);
+        return coaching.to_owned();
+    }
+    advice
+}
+
 /// Steps a turn may spend. A step is a model call that did work; when a reply is unusable (cut off, unreadable
 /// call, a tool call written as plain text) the retry is refunded, up to `free` times, so a few bad generations do
 /// not eat the budget meant for real work. Evaluation runs get no refunds: their budget is what they measure.
@@ -950,7 +964,7 @@ impl StallGuard {
             ))
         } else if count > STREAK_WARN && count % STREAK_WARN == 0 {
             Stall::Warn(format!(
-                "[Escalation: `{name}` failed {count} times in a row. {} Inspect the exact target before one corrected call, or take a different supported step.]",
+                "[Escalation: `{name}` failed {count} times in a row.]\n[{} Inspect the exact target before one corrected call, or take a different supported step.]",
                 crate::agent::prompts::recovery::prior_result(Some(&call.id)),
             ))
         } else {

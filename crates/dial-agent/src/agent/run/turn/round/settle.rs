@@ -1001,6 +1001,7 @@ impl Agent<'_> {
         }
         if let Some(advice) = repeat_advice {
             ui.diagnostic(&format!("Recovery checkpoint: `{}` failed; correct its arguments or choose a different concrete action.", call.name));
+            let advice = crate::agent::safety::guard::record_escalation(&mut output.text, advice);
             turn.notices
                 .push_advisory(crate::agent::run::guidance::Priority::Repetition, advice);
         }
@@ -1090,6 +1091,8 @@ impl Agent<'_> {
                             advice.as_str(),
                         ));
                     }
+                    let advice =
+                        crate::agent::safety::guard::record_escalation(&mut output.text, advice);
                     turn.notices
                         .push_advisory(crate::agent::run::guidance::Priority::Failure, advice);
                 }

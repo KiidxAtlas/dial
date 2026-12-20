@@ -54,6 +54,18 @@ impl Agent<'_> {
             .find(|prior| prior.command == check.command && prior.name != check.name)
             .cloned()
         {
+            // A new label must not rerun a current pass: an opaque helper may mutate files.
+            if self
+                .step_checks
+                .evidence
+                .current_status(&prior.command, self.step_checks.revision())
+                == "passed"
+            {
+                return ToolOutput::err(format!(
+                    "already registered as {}; name it in targets to rerun it",
+                    prior.name
+                ));
+            }
             // Reuse and rerun the existing canonical check rather than returning an unrun error
             // that leaves a prior failure stale after an edit.
             reused_from = Some(check.name);
