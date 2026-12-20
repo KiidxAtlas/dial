@@ -2,7 +2,7 @@
 // The Files panel: the project as a lazily loaded tree beside a viewer for one file. A file can
 // be mentioned in the prompt so the agent reads it. Git-ignored entries are hidden unless asked for,
 // and changed files carry their Git status letter.
-import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { ask } from "../../confirmation";
 import { files as fileActions, showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { useFileTreeSearch } from "../../fileTreeSearch";
@@ -10,6 +10,7 @@ import { openMenu, ui, type MenuItem } from "../../ui";
 import { copyText } from "../../sessionActions";
 import { addToPrompt, canGoBackFromFile, goBackFromFile, mention, projectPref, setProjectPref, showDiff, showFile, showPanel, workspaceDrafts } from "../../workspace";
 import { paneError, paneErrorText, type PaneError } from "../../paneErrors";
+import { renamedPath } from "../../workspaceDrafts";
 import { joinPath } from "../../paths";
 import { gitMarkers, type GitFileStatus, type GrepMatch } from "../../workspaceGit";
 import { workspaceGitApi, type GitDirEntry } from "../../workspaceGitApi";
@@ -19,6 +20,11 @@ import Icon from "../Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; active: boolean }>();
 let deferredRefresh = false;
+let recoveryWarned = false;
+workspaceDrafts.enableRecovery(() => {
+  if (!recoveryWarned) showToast("Editor draft recovery unavailable. Save your edits before quitting.");
+  recoveryWarned = true;
+});
 
 /** Loaded folders' entries, by relative path (`""` is the root). */
 const children = reactive(new Map<string, GitDirEntry[]>());
@@ -30,6 +36,20 @@ const { filter, query, paths, status, refreshSearch } = useFileTreeSearch(worksp
 const file = ref<FileView | null>(null);
 const fileError = ref<PaneError | null>(null);
 const editing = ref(false);
+const conflict = computed(() => {
+  const view = file.value;
+  if (!ui.filePath || (!view && !fileError.value)) return;
+  const saved = workspaceDrafts.get(props.snap.workspace.root, ui.filePath);
+  if (saved && (!view || view.truncated || view.text === null || saved.baseSha256 !== view.sha256 || saved.baseText === null)) return saved;
+});
+
+async function discardConflict() {
+  const saved = conflict.value;
+  if (!saved || !await ask(`Discard unsaved changes to ${saved.path}?`, {
+    title: "Unsaved changes", kind: "warning", okLabel: "Discard",
+  })) return;
+  if (conflict.value === saved) workspaceDrafts.clear(saved.root, saved.path);
+}
 const saving = computed(() => !!file.value && workspaceDrafts.isSaving(props.snap.workspace.root, file.value.path));
 const dirty = computed(() => editing.value && !!file.value && workspaceDrafts.isDirty(props.snap.workspace.root, file.value.path));
 const draft = computed({
@@ -43,7 +63,7 @@ const draft = computed({
     workspaceDrafts.update(props.snap.workspace.root, view.path, text, view.text, view.sha256);
   },
 });
-const canEdit = computed(() => !!file.value && file.value.text !== null && !file.value.truncated);
+const canEdit = computed(() => !conflict.value && !!file.value && file.value.text !== null && !file.value.truncated);
 const reader = computed(() => !!ui.fileLines || canGoBackFromFile());
 const IGNORED_KEY = "dial.files.showIgnored";
 const WIDTH_KEY = "dial.files.treeWidth";
@@ -183,14 +203,18 @@ async function openFile(path: string) {
   }
   fileError.value = null;
   try {
+    await workspaceDrafts.restore(root, path);
+    if (!current()) return;
     if (workspaceDrafts.isSaving(root, path)) {
       await workspaceDrafts.pendingSave(root, path);
       if (!current()) return;
     }
     const result = await workspaceFiles.read(path, root);
     if (current() && !(editing.value && file.value?.path === path)) {
+      if (result.path !== path) throw new Error("File identity changed. Reopen the file from the tree.");
+      workspaceDrafts.reconcile(root, result);
       file.value = result;
-      editing.value = result.text !== null && workspaceDrafts.has(root, path);
+      editing.value = canEdit.value && workspaceDrafts.has(root, path);
     }
   } catch (error) {
     if (!current()) return;
@@ -203,6 +227,7 @@ async function openFile(path: string) {
 const editor = ref<HTMLTextAreaElement | null>(null);
 async function startEdit(offset: number) {
   if (!canEdit.value) return;
+  ui.fileLines = null;
   editing.value = true;
   await nextTick();
   editor.value?.focus();
@@ -217,13 +242,27 @@ async function cancelEdit() {
   editing.value = false;
 }
 
-function closeFile() {
+const tree = ref<HTMLElement>();
+const closeButton = ref<HTMLButtonElement>();
+watch(file, async view => {
+  const source = document.activeElement;
+  if (!view || !tree.value?.contains(source)) return;
+  await nextTick();
+  if (props.active && !tree.value?.offsetWidth && (document.activeElement === source || document.activeElement === document.body)) {
+    closeButton.value?.focus({ preventScroll: true });
+  }
+});
+
+async function closeFile() {
+  const source = tree.value?.querySelector<HTMLButtonElement>('[aria-current="true"]');
   editing.value = false;
   ui.filePath = null;
+  await nextTick();
+  if (props.active && source?.isConnected) source.focus({ preventScroll: true });
 }
 
 async function saveEdit() {
-  if (!file.value || !editing.value || saving.value) return;
+  if (!file.value || !editing.value || conflict.value || saving.value) return;
   const path = file.value.path, root = props.snap.workspace.root;
   try {
     const updated = await workspaceDrafts.save(root, path, snapshot =>
@@ -293,11 +332,14 @@ async function createWorkspaceFile(rawPath: string) {
   const root = props.snap.workspace.root;
   try {
     const created = await workspaceGitApi.createFile(path, "", root);
+    await workspaceDrafts.restore(root, created.path);
     if (root !== props.snap.workspace.root) return;
     await refresh();
+    if (root !== props.snap.workspace.root) return;
+    workspaceDrafts.reconcile(root, created);
     ui.filePath = created.path;
     file.value = created;
-    editing.value = true;
+    editing.value = canEdit.value;
     showToast(`Created ${created.path}`);
   } catch (error) {
     showToast(paneErrorText(error));
@@ -309,10 +351,19 @@ async function renameEntry(from: string, rawTo: string) {
   if (!to || to === from) return;
   const root = props.snap.workspace.root;
   try {
-    const next = await workspaceGitApi.renameFile(from, to, root);
+    await workspaceDrafts.prepareRename(root, from, to);
     if (root !== props.snap.workspace.root) return;
+    const next = await workspaceGitApi.renameFile(from, to, root);
     workspaceDrafts.rename(root, from, next);
-    if (ui.filePath === from) ui.filePath = next;
+    if (root !== props.snap.workspace.root) return;
+    if (ui.filePath) ui.filePath = renamedPath(ui.filePath, from, next);
+    for (const path of [...expanded]) {
+      const moved = renamedPath(path, from, next);
+      if (moved === path) continue;
+      expanded.delete(path);
+      expanded.add(moved);
+    }
+    saveExpanded();
     await refresh();
     showToast(`Renamed to ${next}`);
   } catch (error) {
@@ -331,8 +382,8 @@ async function deleteEntry(entryPath: string, isDir: boolean) {
   if (!confirmed || root !== props.snap.workspace.root) return;
   try {
     await workspaceGitApi.deleteFile(entryPath, root);
-    if (root !== props.snap.workspace.root) return;
     workspaceDrafts.clear(root, entryPath);
+    if (root !== props.snap.workspace.root) return;
     if (ui.filePath === entryPath) {
       editing.value = false;
       file.value = null;
@@ -432,11 +483,9 @@ watch(
     loading.clear();
     fileRequest++;
     fileError.value = null;
-    ui.fileLines = null;
     restoreExpanded();
     file.value = null;
     editing.value = false;
-    ui.filePath = null;
     if (!props.active) { deferredRefresh = true; return; }
     loadTree();
     void loadStatus();
@@ -465,7 +514,9 @@ watch(() => props.snap.changes, (changes, previous) => {
   if (affected.length) { refreshSearch(); void loadStatus(); }
   for (const dir of folders) void load(dir);
 });
-watch(() => ui.filePath, (path) => {
+watch([() => props.snap.workspace.root, () => ui.filePath], ([, path]) => {
+  flushDrafts();
+  if (!props.active) { deferredRefresh = true; return; }
   if (path) void openFile(path);
 });
 function refreshTree() {
@@ -476,6 +527,7 @@ function refreshTree() {
   if (ui.filePath && !editing.value) void openFile(ui.filePath);
 }
 watch(() => props.active, active => {
+  if (!active) flushDrafts();
   if (active && deferredRefresh) refreshTree();
 });
 watch(workspaceChange, ({ root }) => {
@@ -484,7 +536,18 @@ watch(workspaceChange, ({ root }) => {
   else deferredRefresh = true;
 });
 
+function flushDrafts() { void workspaceDrafts.flush(); }
+function visibilityChanged() {
+  if (document.visibilityState === "hidden") flushDrafts();
+}
+onUnmounted(() => {
+  window.removeEventListener("pagehide", flushDrafts);
+  document.removeEventListener("visibilitychange", visibilityChanged);
+  flushDrafts();
+});
 onMounted(() => {
+  window.addEventListener("pagehide", flushDrafts);
+  document.addEventListener("visibilitychange", visibilityChanged);
   restoreExpanded();
   if (!props.active) { deferredRefresh = true; return; }
   loadTree();
@@ -496,9 +559,9 @@ onMounted(() => {
 
 <template>
   <div class="files">
-    <div v-show="!reader" class="tree" :class="{ solo: !ui.filePath }" :style="ui.filePath ? { width: `${treeWidth}px` } : undefined">
+    <div v-show="!reader" ref="tree" class="tree" :class="{ solo: !ui.filePath }" :style="ui.filePath ? { width: `${treeWidth}px` } : undefined">
       <div class="tree-head">
-        <input v-model="filter" type="search" class="filter" :aria-label="contentMode ? 'Search inside project files' : 'Search project files'" :placeholder="contentMode ? 'Search inside files' : 'Search project files'" spellcheck="false" />
+        <input v-model="filter" type="search" class="filter" :aria-label="contentMode ? 'Search inside project files' : 'Search project files'" :placeholder="contentMode ? 'Find text' : 'Find files'" spellcheck="false" />
         <!-- Says what is searched, like the sidebar's Titles / Messages switch. -->
         <button class="icon-btn contents" :class="{ on: contentMode }" :aria-pressed="contentMode" :title="contentMode ? 'Searching file contents; click to search file names' : 'Searching file names; click to search file contents'" @click="toggleContent">
           {{ contentMode ? "Contents" : "Names" }}
@@ -575,12 +638,18 @@ onMounted(() => {
         <button class="btn btn-secondary" @click="showPanel('files')">Browse files</button>
         <span class="mono truncate" :title="ui.filePath ?? ''">{{ ui.filePath }}</span>
         <span v-if="ui.fileLines" class="faint">{{ ui.fileLines.end === ui.fileLines.start ? `line ${ui.fileLines.start}` : `lines ${ui.fileLines.start}–${ui.fileLines.end}` }}</span>
-        <template v-if="editing">
+        <button v-if="editing && ui.fileLines" class="btn btn-secondary" @click="ui.fileLines = null">{{ dirty ? 'Resume draft' : 'Resume editing' }}</button>
+        <template v-else-if="editing">
           <button class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Cancel</button>
           <button class="btn" :disabled="!dirty || saving" @click="saveEdit">{{ saving ? "Saving…" : "Save" }}</button>
         </template>
         <button v-if="ui.filePath && ui.fileLines && file && !editing" class="btn btn-secondary" @click="openInEditor(ui.filePath, ui.fileLines.start)">Open line in VS Code</button>
         <button v-if="ui.filePath && file" class="icon-btn" title="Open in default app" aria-label="Open in default app" @click="openInEditor(ui.filePath)"><Icon name="external" :size="14" /></button>
+      </div>
+      <div v-if="conflict" class="recovery">
+        <span role="status">File changed or unavailable. Copy your unsaved draft before discarding it.</span>
+        <textarea readonly class="mono" :aria-label="`Unsaved draft for ${conflict.path}`" :value="conflict.text" spellcheck="false" />
+        <button class="btn btn-secondary" @click="discardConflict">Discard draft…</button>
       </div>
       <template v-if="file">
         <div v-if="!reader" class="viewer-head">
@@ -602,7 +671,7 @@ onMounted(() => {
           <button class="icon-btn" title="Show in file manager" aria-label="Show in file manager" @click="fileActions.reveal(absolute(file.path))">
             <Icon name="folder" :size="14" />
           </button>
-          <button class="icon-btn" title="Close the file" aria-label="Close the file" @click="closeFile()">
+          <button ref="closeButton" class="icon-btn" title="Close the file" aria-label="Close the file" @click="closeFile()">
             <Icon name="cross" :size="14" />
           </button>
         </div>
@@ -611,19 +680,22 @@ onMounted(() => {
           <span>It cannot be shown as text.</span>
           <button class="btn btn-secondary" @click="openInEditor(file.path)">Open in its app</button>
         </div>
-        <div v-else-if="editing" class="code editing">
+        <!-- Citations refer to saved lines, not potentially shifted draft offsets.
+             Keep the current editor mounted so Back restores its caret and scroll. -->
+        <div v-else-if="editing" v-show="!ui.fileLines" class="code editing">
           <textarea
             ref="editor"
             v-model="draft"
             class="editor mono"
             :aria-label="`Edit ${file.path}`"
             spellcheck="false"
+            @blur="flushDrafts"
             @keydown="onEditorKeydown"
           />
         </div>
-        <div v-else class="code">
+        <div v-if="file.text !== null && (!editing || ui.fileLines)" class="code">
           <CodeBlock :caption="lang(file.path) || 'text'" :text="file.text" :lang="lang(file.path)" :max-height="100000" :lines="ui.fileLines"
-            :edit-label="canEdit ? `Click to edit ${file.path}` : undefined" @edit="startEdit" />
+            :edit-label="canEdit && !editing ? `Click to edit ${file.path}` : undefined" @edit="startEdit" />
           <div v-if="file.truncated" class="faint pad">Only the first 512 KB are shown.</div>
         </div>
       </template>
@@ -639,6 +711,7 @@ onMounted(() => {
 
 <style scoped>
 .files {
+  container-type: inline-size;
   display: flex;
   height: 100%;
   min-height: 0;
@@ -725,7 +798,8 @@ onMounted(() => {
 .viewer.reader { padding: 0; border: 0; }
 .reader-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); padding-bottom: var(--space-sm); font-size: var(--text-sm); }
 .tree {
-  max-width: 70%;
+  container-type: inline-size;
+  max-width: calc(100% - 270px);
   min-width: 140px;
   flex: none;
   display: flex;
@@ -755,6 +829,11 @@ onMounted(() => {
   font: inherit;
   font-size: var(--text-sm);
   outline: none;
+}
+@container (max-width: 255px) {
+  .filter { flex-basis: 100%; }
+  .tree-head .icon-btn { width: 24px; }
+  .tree-head .contents { width: auto; margin-right: auto; padding: 0 var(--space-xxs); }
 }
 .filter:focus {
   border-color: var(--focus-border);
@@ -811,6 +890,7 @@ onMounted(() => {
   color: var(--text-faint);
 }
 .viewer {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -818,6 +898,9 @@ onMounted(() => {
   min-height: 0;
   padding-left: var(--space-sm-md);
 }
+.recovery { display: grid; gap: var(--space-xs); overflow: auto; padding-bottom: var(--space-sm); font-size: var(--text-sm); }
+.recovery textarea { min-width: 0; height: 7em; color: var(--text); background: var(--surface); }
+.recovery button { justify-self: start; }
 .viewer-head {
   display: flex;
   align-items: center;
@@ -828,6 +911,16 @@ onMounted(() => {
 .viewer-head .mono {
   flex: 1;
   min-width: 0;
+}
+@container (max-width: 425px) {
+  /* Retain the tree and its filter in place while the file takes the available width. */
+  .tree:has(~ .viewer .viewer-head), .splitter:has(~ .viewer .viewer-head) { display: none; }
+  .files .viewer { padding-left: 0; }
+}
+@container (max-width: 380px) {
+  .viewer-head { flex-wrap: wrap; }
+  .viewer-head .faint { width: 50px; text-align: right; }
+  .viewer-head .mono { flex-basis: calc(100% - 56px); }
 }
 .code {
   flex: 1;

@@ -26,3 +26,60 @@ test('Back from a citation restores its panel, file selection and activating lin
   snapshot.value = { ...snapshot.value, sessionId: 'different' };
   assert.equal(canGoBackFromFile(), false);
 });
+
+test('workspace resume isolates projects and chats, keeping only relative files and display choices', async t => {
+  const values = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  } });
+  t.after(() => original ? Object.defineProperty(globalThis, 'localStorage', original) : delete globalThis.localStorage);
+  const vite = await bridgeServer(t);
+  const { showFile, workspace } = await vite.ssrLoadModule('/src/workspace.ts');
+  const { ui } = await vite.ssrLoadModule('/src/ui.ts');
+  const { snapshot } = await vite.ssrLoadModule('/src/bridge.ts');
+  const open = (root, sessionId) => {
+    snapshot.value = { workspace: { root }, sessionId, connection: { state: 'live', model: 'test', engineVersion: null }, sessions: [] };
+  };
+  open('/a', 'one');
+  const lines = { start: 4, end: 7 };
+  showFile('src/main.rs', lines);
+  ui.dockedPanel = 'workers';
+  workspace.pendingUrl = 'https://invalid.example/private';
+  open('/a', 'two');
+  assert.equal(workspace.pendingUrl, null);
+  assert.equal(ui.filePath, null);
+  showFile('../outside');
+  open('/b', 'one');
+  assert.equal(ui.filePath, null);
+  Object.assign(ui, { inspectorOpen: false, inspectorTab: 'activity', dockedPanel: null });
+  open('/a', 'one');
+  assert.deepEqual([ui.filePath, ui.fileLines, ui.inspectorOpen, ui.inspectorTab, ui.dockedPanel], ['src/main.rs', lines, true, 'files', 'workers']);
+  open('/a', 'two');
+  assert.equal(ui.filePath, null);
+  assert.doesNotMatch([...values.values()].join(''), /outside|invalid\.example/);
+  await nextTick();
+});
+
+test('historical previews are offered but never opened during resume, even with auto-open enabled', async t => {
+  const vite = await bridgeServer(t);
+  const { trackPreviews, workspace } = await vite.ssrLoadModule('/src/workspace.ts');
+  workspace.autoOpenPreviews = true;
+  const server = port => ({ kind: 'tool', output: { text: `Local: http://localhost:${port}/` } });
+  const snap = { workspace: { root: '/a' }, sessionId: 'one', historyLoading: true, entries: [] };
+  trackPreviews(snap);
+  snap.historyLoading = false;
+  snap.entries.push(server(8100));
+  trackPreviews(snap);
+  assert.deepEqual(workspace.previews, ['http://localhost:8100/']);
+  assert.equal(workspace.pendingUrl, null);
+  snap.workspace.root = '/b';
+  snap.entries.push(server(8101));
+  trackPreviews(snap);
+  assert.equal(workspace.pendingUrl, null);
+  snap.entries.push(server(8102));
+  trackPreviews(snap);
+  assert.equal(workspace.pendingUrl, 'http://localhost:8102/');
+});

@@ -3,10 +3,11 @@
 // The webview follows the stage's box and hides while the panel is off screen or an overlay
 // (menu, palette, settings) would sit under it, since a native view always draws on top.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { browserApi, openExternal, showToast } from "../../bridge";
+import { browserApi, openExternal, showToast, snapshot } from "../../bridge";
 import { appearance } from "../../appearance";
 import { openMenu, type MenuItem } from "../../ui";
-import { addToPrompt, workspace } from "../../workspace";
+import { ask } from "../../confirmation";
+import { addToPrompt, projectPref, setProjectPref, workspace } from "../../workspace";
 import { browserCovered as covered } from "../../browserCoverage";
 import { paneErrorText } from "../../paneErrors";
 import type { Bounds, BrowserState, PageInfo } from "../../types";
@@ -14,6 +15,10 @@ import {
   SEARCH_ENGINES,
   VIEWPORTS,
   browserOptionsApi,
+  captureTabs,
+  readSavedTabs,
+  TAB_LIMIT,
+  type SavedTabs,
   isSearchTemplate,
   loadSearch,
   loadViewport,
@@ -45,6 +50,75 @@ const viewport = ref<ViewportId>(loadViewport());
 const history = ref<HistoryEntry[]>([]);
 const devtools = ref(false);
 
+// Native tabs are shared across chats. Save only a reviewed list, never an automatic
+// snapshot of the last browser event (which could belong to a different chat or agent).
+const tabPref = "browserTabs.v1";
+const scope = computed(() => {
+  const { workspace, sessionId } = snapshot.value ?? {};
+  return workspace?.root && sessionId ? JSON.stringify([workspace.root, sessionId]) : null;
+});
+const saved = ref<SavedTabs | null>(null);
+let review = new AbortController();
+watch(scope, key => {
+  history.value = [];
+  saved.value = key ? readSavedTabs(projectPref(tabPref, key)) : null;
+}, { immediate: true, flush: "sync" });
+watch([scope, () => props.active], () => {
+  review.abort();
+  review = new AbortController();
+}, { flush: "sync" });
+
+function describe(tabs: SavedTabs) {
+  return tabs.urls.map((url, i) => `${i === tabs.selected ? "Selected: " : ""}${url}`).join("\n");
+}
+
+async function saveTabs(tabs: SavedTabs | null, signal: AbortSignal) {
+  const key = scope.value;
+  if (signal.aborted || !key || !props.active) return;
+  const ok = tabs
+    ? await ask(`Store these addresses on this device for this chat${saved.value ? ", replacing the previous set" : ""}? Check paths for private information. Only these addresses will be saved.\n\n${describe(tabs)}`,
+        { title: "Save browser tabs?", okLabel: "Save tabs" }, signal)
+    : await ask("Remove this chat’s saved addresses from this device? Open pages won’t close.",
+        { title: "Forget saved tabs?", okLabel: "Forget tabs", kind: "warning" }, signal);
+  if (!ok || signal.aborted) return;
+  setProjectPref(tabPref, key, tabs);
+  saved.value = readSavedTabs(projectPref(tabPref, key));
+  if (JSON.stringify(saved.value) !== JSON.stringify(tabs)) showToast("Could not update saved tabs on this device");
+}
+
+async function reopenTabs() {
+  const tabs = saved.value;
+  const { signal } = review;
+  if (!tabs || !props.active || busy.value) return;
+  if (!await ask(`Load these addresses again in the shared browser? Pages may use your signed-in accounts.\n\n${describe(tabs)}`,
+      { title: "Reopen saved tabs?", okLabel: "Load pages" }, signal) || signal.aborted || busy.value) return;
+  busy.value = true;
+  try {
+    const current = await browserApi.state();
+    const reuse = current.tabs.length === 1 && current.url === "about:blank";
+    if (current.tabs.length + tabs.urls.length - Number(reuse) > TAB_LIMIT) {
+      showToast(`Close some tabs first. The browser holds up to ${TAB_LIMIT} tabs.`);
+      return;
+    }
+    let selected = 0;
+    for (const [i, url] of tabs.urls.entries()) {
+      if (signal.aborted || covered.value || workspace.pendingUrl) return;
+      const tab = i === 0 && reuse ? current : await browserApi.tab("new");
+      if (signal.aborted || tab.url !== "about:blank" || covered.value || workspace.pendingUrl) return;
+      const loaded = await browserApi.load(url, tab.activeTab);
+      if (signal.aborted || loaded.activeTab !== tab.activeTab) return;
+      accept(loaded);
+      if (i === tabs.selected) selected = tab.activeTab;
+    }
+    if (selected !== state.value.activeTab) accept(await browserApi.tab("select", selected));
+  } catch (error) {
+    showToast(paneErrorText(error));
+  } finally {
+    busy.value = false;
+    if (!signal.aborted) placeSoon();
+  }
+}
+
 const preset = computed(() => VIEWPORTS.find((v) => v.id === viewport.value) ?? VIEWPORTS[0]);
 const viewStyle = computed(() =>
   preset.value.width
@@ -74,8 +148,10 @@ async function open(url: string) {
   const box = bounds();
   if (!box) return;
   busy.value = true;
+  const request = ++placement;
   try {
     accept(await browserApi.show(box, url));
+    if (request === placement) placementError.value = "";
     editing.value = false;
   } catch (error) {
     showToast(paneErrorText(error));
@@ -104,20 +180,32 @@ async function changeTab(action: 'new' | 'select' | 'close', id?: number) {
   }
 }
 
+const placementError = ref("");
+let placement = 0;
+
 /** Put the webview where the stage is, or hide it. */
 async function place() {
+  // A previous resize or tab switch can finish after the current one.
+  const request = ++placement;
+  const box = bounds();
+  const visibleBox = visible.value ? box : null;
   try {
-    const box = bounds();
     // Keep the request queued until the panel has a real stage (including during its transition).
     if (props.active && !covered.value && box && workspace.pendingUrl) {
       const url = workspace.pendingUrl;
       workspace.pendingUrl = null;
       address.value = url;
       await open(url);
-    } else if (visible.value && box) await browserApi.show(box);
-    else await browserApi.hide();
+    } else if (visibleBox) {
+      await browserApi.show(visibleBox);
+      if (request === placement) placementError.value = "";
+    } else {
+      placementError.value = "";
+      await browserApi.hide();
+    }
   } catch (error) {
-    console.warn("browser placement failed", error);
+    if (!visibleBox) console.warn("browser placement failed", error);
+    else if (request === placement) placementError.value = paneErrorText(error);
   }
 }
 
@@ -247,8 +335,15 @@ function inspector() {
 function more(event: MouseEvent) {
   const anchor = event.currentTarget as HTMLElement;
   const mark = (on: boolean) => (on ? "✓" : undefined);
+  const tabs = captureTabs(state.value);
+  const { signal } = review;
   const items: MenuItem[] = [
     { label: "Recent pages…", icon: "list", run: () => showHistory(event, anchor) },
+    { label: "Save open tabs for this chat…", disabled: busy.value || !scope.value || !tabs, run: () => void saveTabs(tabs, signal) },
+    ...(saved.value ? [
+      { label: "Reopen saved tabs…", disabled: busy.value, run: () => { if (!signal.aborted) void reopenTabs(); } },
+      { label: "Forget saved tabs…", disabled: busy.value, run: () => void saveTabs(null, signal) },
+    ] : []),
     { label: "Open in the system browser", icon: "external", disabled: blank.value, run: () => void openExternal(state.value.url) },
     ...(devtools.value ? [{ label: "Inspect (Web Inspector)", icon: "terminal", disabled: blank.value, run: inspector } as MenuItem] : []),
     { label: "Open file…", icon: "file", run: () => void openFile() },
@@ -349,6 +444,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  review.abort();
   observer?.disconnect();
   window.removeEventListener("resize", placeSoon);
   window.removeEventListener("keydown", onKey);
@@ -407,7 +503,7 @@ onBeforeUnmount(() => {
     </form>
     <div v-if="workspace.agentActivity" class="agent" role="status">
       <Icon name="sparkle" :size="12" />
-      <span class="truncate">Dial: {{ workspace.agentActivity }}</span>
+      <span :title="workspace.agentActivity">Dial: {{ workspace.agentActivity }}</span>
     </div>
     <div v-if="state.title && !blank" class="page-title truncate" :title="state.title">{{ state.title }}</div>
 
@@ -415,8 +511,11 @@ onBeforeUnmount(() => {
       <div ref="view" class="view" :style="viewStyle">
         <div v-if="blank" class="start">
           <Icon name="globe" :size="28" />
-          <strong>Browse without leaving Dial</strong>
-          <span>Open your app's dev server or any page, then hand it to Dial with the send button.</span>
+          <strong>Preview a page</strong>
+          <span>Enter an address or search above. Use the send button to share the page with Dial.</span>
+          <button v-if="saved" type="button" class="preview" :disabled="busy" @click="reopenTabs">
+            Reopen saved tabs ({{ saved.urls.length }})…
+          </button>
           <button type="button" class="preview open-file" @click="openFile">
             <Icon name="file" :size="13" />
             <span>Open a local HTML file…</span>
@@ -430,13 +529,18 @@ onBeforeUnmount(() => {
           </div>
           <label class="auto">
             <input v-model="workspace.autoOpenPreviews" type="checkbox" />
-            Open dev servers Dial starts here automatically
+            Automatically open dev servers Dial starts
           </label>
         </div>
         <div v-else-if="covered && active" class="covered">
           <Icon name="globe" :size="20" />
           <span>Page hidden while the menu is open</span>
           <span v-if="state.title" class="truncate covered-title">{{ state.title }}</span>
+        </div>
+        <div v-else-if="placementError && active" class="start">
+          <strong>Couldn’t show this page</strong>
+          <span role="alert">{{ placementError }}</span>
+          <button type="button" class="preview" @click="place">Try again</button>
         </div>
       </div>
       <span v-if="preset.width > 0 && !blank" class="frame-label">{{ preset.label }}</span>
@@ -446,6 +550,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .browser {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -478,6 +583,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   color: var(--text-faint);
   overflow: hidden;
+}
+@container (max-width: 340px) {
+  .bar { display: grid; grid-template-columns: repeat(3, auto) 1fr auto auto; row-gap: var(--space-xs); }
+  .bar .address { grid-row: 2; grid-column: 1 / -1; margin: 0; }
+  .bar .address + button { grid-column: 5; }
+  .browser .start { padding: var(--space-md); }
 }
 .address:focus-within {
   border-color: var(--focus-border);
@@ -517,9 +628,12 @@ onBeforeUnmount(() => {
   padding: 0 var(--space-xs) var(--space-xs-sm);
 }
 .agent {
+  overflow-wrap: anywhere;
+  max-height: 25%;
+  overflow: auto;
   flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-xs-sm);
   margin: 0 var(--space-xs) var(--space-xs-sm);
   padding: var(--space-xs) var(--space-sm);
@@ -560,15 +674,15 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
   pointer-events: none;
 }
-.open-file {
-  margin-top: var(--space-lg);
-}
+.start > * { flex: none; }
+.open-file { margin-top: var(--space-sm); }
 .start {
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
+  overflow: auto;
   gap: var(--space-xs-sm);
   padding: var(--space-xl);
   text-align: center;
@@ -619,6 +733,7 @@ onBeforeUnmount(() => {
   margin-top: var(--space-lg);
   font-size: var(--text-sm);
 }
+.start [role="alert"] { overflow-wrap: anywhere; max-width: 100%; }
 .covered {
   height: 100%;
   display: flex;

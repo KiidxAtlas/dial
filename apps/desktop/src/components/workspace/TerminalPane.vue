@@ -5,7 +5,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { ask } from "../../confirmation";
 import { showToast, type TerminalTask } from "../../bridge";
 import PtyView from "./PtyView.vue";
-import { addToPrompt } from "../../workspace";
+import { addToPrompt, restoredTerminal } from "../../workspace";
 import { terminalRequest } from "../../commandRunner";
 import type { OpenSnapshot, ToolEntry } from "../../types";
 import { rowOutcome } from "../../toolFolds";
@@ -15,9 +15,9 @@ const props = defineProps<{ snap: OpenSnapshot; active: boolean; /** Shown below
 const emit = defineEmits<{ dock: [] }>();
 
 type TaskSlot = TerminalTask["kind"];
-const mode = ref<"shell" | TaskSlot | "agent">("shell");
+const mode = ref<"shell" | TaskSlot | "agent">(restoredTerminal ? "agent" : "shell");
 /** Open shells, in tab order. `key` remounts a shell's view (a restart); `id` names the tab. */
-const shells = ref<{ id: number; key: number; ended: boolean }[]>([{ id: 1, key: 0, ended: false }]);
+const shells = ref<{ id: number; key: number; ended: boolean; persistent?: boolean }[]>([{ id: 1, key: 0, ended: false }]);
 const currentShell = ref(1);
 const shellViews = new Map<number, InstanceType<typeof PtyView>>();
 const shellVisited = ref(false);
@@ -27,9 +27,14 @@ const slotLabel = { slash: "Command", scheduler: "Scheduler", attach: "Attached 
 let nextKey = 0;
 let nextShell = 1;
 const feed = ref<HTMLElement | null>(null);
+const tabs = ref<HTMLElement>();
+watch([() => props.active, mode, currentShell], ([active]) => {
+  if (active) tabs.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}, { flush: 'post' });
 const isMac = navigator.platform.includes("Mac");
 
 function shellLabel(index: number) {
+  if (shells.value[index].persistent) return "Persistent";
   return shells.value.length > 1 ? `Shell ${index + 1}` : "Shell";
 }
 function showShell(id: number) {
@@ -38,8 +43,19 @@ function showShell(id: number) {
 }
 /** Open another shell beside the others; nothing running is touched. */
 function newShell() {
+  if (!shellVisited.value) return showShell(currentShell.value);
   const id = ++nextShell;
   shells.value.push({ id, key: ++nextKey, ended: false });
+  showShell(id);
+}
+const persistent = computed(() => shells.value.find(s => s.persistent));
+const supportsPersistence = /Mac|Linux/.test(navigator.platform);
+function persistentShell() {
+  if (persistent.value) return showShell(persistent.value.id);
+  const id = ++nextShell;
+  // A restored terminal showing command history has not launched any shells yet.
+  if (!shellVisited.value) shells.value = [];
+  shells.value.push({ id, key: ++nextKey, ended: false, persistent: true });
   showShell(id);
 }
 function restartShell(id: number) {
@@ -50,12 +66,21 @@ async function closeShell(id: number) {
   const index = shells.value.findIndex((s) => s.id === id);
   if (index < 0) return;
   const label = shellLabel(index);
+  const key = shells.value[index].key;
   if (!shells.value[index].ended && !(await ask(`Close ${label}? Anything running in it is stopped.`, { title: `Close ${label.toLowerCase()}`, kind: "warning", okLabel: "Close shell" }))) return;
   const now = shells.value.findIndex((s) => s.id === id);
-  if (now < 0) return;
+  if (now < 0 || shells.value[now].key !== key) return;
+  const wasPersistent = shells.value[now].persistent;
+  if (wasPersistent) shellViews.get(id)?.stop();
   shells.value.splice(now, 1);
   shellViews.delete(id);
-  if (!shells.value.length) shells.value.push({ id: ++nextShell, key: ++nextKey, ended: false });
+  if (!shells.value.length) {
+    if (wasPersistent) {
+      mode.value = "agent";
+      shellVisited.value = false;
+    }
+    shells.value.push({ id: ++nextShell, key: ++nextKey, ended: false });
+  }
   if (currentShell.value === id) currentShell.value = shells.value[Math.min(now, shells.value.length - 1)].id;
 }
 
@@ -140,7 +165,7 @@ watch(
 <template>
   <div class="terminal">
     <div class="head">
-      <div class="seg" role="tablist" aria-label="Terminals">
+      <div ref="tabs" class="seg" role="tablist" aria-label="Terminals">
         <div
           v-for="(shell, i) in shells"
           :key="shell.id"
@@ -151,13 +176,13 @@ watch(
           <button
             role="tab"
             :aria-selected="mode === 'shell' && currentShell === shell.id"
-            :title="shells.length > 1 ? `${shellLabel(i)} (Delete closes it)` : undefined"
+            :title="shell.persistent || shells.length > 1 ? `${shellLabel(i)} (Delete closes it)` : undefined"
             @click="showShell(shell.id)"
             @auxclick.middle.prevent="closeShell(shell.id)"
-            @keydown.delete.prevent="shells.length > 1 && closeShell(shell.id)"
+            @keydown.delete.prevent="(shell.persistent || shells.length > 1) && closeShell(shell.id)"
           >{{ shellLabel(i) }}</button>
           <button
-            v-if="shells.length > 1"
+            v-if="shell.persistent || shells.length > 1"
             class="close"
             :aria-label="`Close ${shellLabel(i)}`"
             :title="`Close ${shellLabel(i)}`"
@@ -168,7 +193,7 @@ watch(
           <button v-if="tasks[slot]" role="tab" :aria-selected="mode === slot" :class="{ on: mode === slot }" @click="mode = slot">{{ slotLabel[slot] }}</button>
         </template>
         <button role="tab" :aria-selected="mode === 'agent'" :class="{ on: mode === 'agent' }" title="Commands Dial ran, with their output" @click="mode = 'agent'">
-          Dial<span class="long">'s commands</span> <span v-if="commands.length" class="count">{{ commands.length }}</span>
+          Dial’s commands <span v-if="commands.length" class="count">{{ commands.length }}</span>
         </button>
       </div>
       <div class="spacer" />
@@ -180,6 +205,9 @@ watch(
           <Icon name="send" :size="14" />
         </button>
       </template>
+      <button v-if="supportsPersistence && !persistent" class="btn persistent" aria-label="Persistent shell"
+        title="Start or reconnect to this project's persistent shell. It stays running after quitting Dial until you close the shell or type exit."
+        @click="persistentShell"><Icon name="pin" :size="14" /><span>Persistent shell</span></button>
       <button class="icon-btn" title="New shell (keeps the others running)" aria-label="New shell" @click="newShell">
         <Icon name="plus" :size="14" />
       </button>
@@ -204,6 +232,7 @@ watch(
         :key="'shell' + shell.key"
         :ref="(view) => { if (view) shellViews.set(shell.id, view as InstanceType<typeof PtyView>); }"
         :root="snap.workspace.root"
+        :persistent="shell.persistent"
         :active="active && mode === 'shell' && currentShell === shell.id"
         @restart="restartShell(shell.id)"
         @ended="shell.ended = true"
@@ -222,7 +251,7 @@ watch(
         <div class="cmd-head">
           <span class="command-status" role="status" :data-state="tool.state">{{ commandStatus(tool) }}</span>
           <span class="mono truncate prompt" :title="tool.target">$ {{ tool.target }}</span>
-          <button class="icon-btn" title="Type it at your shell's prompt (doesn't press Enter)" aria-label="Run in my shell" @click="runInShell(tool)">
+          <button class="icon-btn" title="Type it at your shell's prompt (doesn't press Enter)" aria-label="Insert command into my shell" @click="runInShell(tool)">
             <Icon name="terminal" :size="13" />
           </button>
           <button class="icon-btn" title="Copy command" aria-label="Copy command" @click="copyCommand(tool)">
@@ -241,6 +270,7 @@ watch(
 
 <style scoped>
 .terminal {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -278,8 +308,12 @@ watch(
   flex: none;
   white-space: nowrap;
 }
-@container (max-width: 300px) {
-  .seg .long { display: none; }
+@container (max-width: 500px) {
+  .persistent span { display: none; }
+}
+@container (max-width: 390px) {
+  .head { flex-wrap: wrap; }
+  .head .seg { flex-basis: 100%; }
 }
 .seg button {
   padding: 3px 10px;

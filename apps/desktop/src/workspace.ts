@@ -4,12 +4,13 @@
 import { nextTick, reactive, shallowRef, watch } from "vue";
 import type { Entry, OpenSnapshot } from "./types";
 import type { Review } from "./turnReview";
-import { focusComposer, ui, type InspectorTab, type LineRange } from "./ui";
+import { currentLayout, focusComposer, parseLayout, ui, type InspectorTab, type Layout, type LineRange } from "./ui";
+import { isProjectRelativePath } from './paths';
 import { appRevealRequest, appRunnerApi } from "./appRunner";
 import { listen } from "@tauri-apps/api/event";
 import { browserApi, showToast, snapshot } from "./bridge";
 import { draftFor } from "./drafts";
-import { CONVERSATION_MIN, MIN_WIDTH, clampSidebarWidth, defaultSidebarWidth, maxInspectorWidth, maxSidebarWidth, sidebarFits } from "./layoutRoom";
+import { SIDEBAR_DOCK_MIN, MIN_WIDTH, clampSidebarWidth, defaultSidebarWidth, maxInspectorWidth, maxSidebarWidth, sidebarFits } from "./layoutRoom";
 import { DraftStore } from "./workspaceDrafts";
 import { workspacePreference } from "./workspacePrefs";
 
@@ -40,7 +41,7 @@ export const workspace = reactive({
 
 /** Whether the Browser panel is on screen. */
 export function browserShown(): boolean {
-  return ui.inspectorOpen && !ui.settingsOpen && ui.inspectorTab === "browser";
+  return ui.inspectorOpen && !ui.settingsOpen && (ui.inspectorTab === "browser" || ui.dockedPanel === "browser");
 }
 watch(browserShown, (shown) => { if (shown) workspace.agentBrowserUnseen = false; });
 
@@ -86,12 +87,12 @@ export function setProjectPref(name: string, root: string, value: unknown) {
   }
 }
 
-/** Whether the inspector shows a panel that wants the wide width (a docked terminal shows under all of them). */
+/** Either visible panel can need the wide inspector. */
 export function isWide(): boolean {
   return (
     WIDE.includes(ui.inspectorTab) ||
-    ui.terminalDocked ||
-    (ui.inspectorTab === "files" && (!!ui.filePath || !!ui.fileLines)) ||
+    (ui.dockedPanel !== null && WIDE.includes(ui.dockedPanel)) ||
+    ((ui.inspectorTab === "files" || ui.dockedPanel === "files") && (!!ui.filePath || !!ui.fileLines)) ||
     (ui.inspectorTab === "changes" && !!ui.diffPath)
   );
 }
@@ -101,17 +102,21 @@ export const viewport = reactive({ width: typeof window === "undefined" ? 1200 :
 if (typeof window !== "undefined") window.addEventListener("resize", () => (viewport.width = window.innerWidth));
 
 // Keep the saved layout when a small window temporarily needs the whole column.
-const compactSidebar = shallowRef(false);
-watch([() => viewport.width < CONVERSATION_MIN, () => ui.sidebarOpen, () => ui.inspectorOpen,
-  () => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], () => {
+export const compactSidebar = shallowRef(false);
+export function dismissSidebarDrawer() {
   compactSidebar.value = false;
+}
+watch([() => viewport.width < SIDEBAR_DOCK_MIN, () => ui.sidebarOpen, () => ui.inspectorOpen,
+  () => ui.typeOpen, () => ui.settingsOpen, () => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], () => {
+  dismissSidebarDrawer();
 }, { flush: 'sync' });
 
 /** Whether the sidebar shows: the user's choice, except that it steps aside while the inspector
  *  is open in a window too narrow for both beside the conversation (the choice is kept). A wide
  *  panel needs more room than a list, so the sidebar steps aside for it sooner. */
 export function sidebarShown(): boolean {
-  return ui.sidebarOpen && (viewport.width >= CONVERSATION_MIN || compactSidebar.value)
+  if (viewport.width < SIDEBAR_DOCK_MIN) return compactSidebar.value;
+  return ui.sidebarOpen
     && sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide());
 }
 
@@ -123,13 +128,16 @@ export function inspectorFloats(): boolean {
 
 /** Show the sidebar; in a window too narrow for it and the inspector, the inspector closes. */
 export function showSidebar() {
-  ui.sidebarOpen = true;
+  // A shortcut can arrive after a resize but before the browser's resize event.
+  if (typeof window !== 'undefined') viewport.width = window.innerWidth;
   if (!sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide())) ui.inspectorOpen = false;
-  compactSidebar.value = viewport.width < CONVERSATION_MIN;
+  if (viewport.width < SIDEBAR_DOCK_MIN) compactSidebar.value = true;
+  else ui.sidebarOpen = true;
 }
 
 export function toggleSidebar() {
-  if (sidebarShown()) ui.sidebarOpen = false;
+  if (compactSidebar.value) dismissSidebarDrawer();
+  else if (sidebarShown()) ui.sidebarOpen = false;
   else showSidebar();
 }
 
@@ -225,7 +233,42 @@ interface FileOrigin {
 }
 const fileTrail = shallowRef<FileOrigin[]>([]);
 export const canGoBackFromFile = () => fileTrail.value.length > 0;
-watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], () => { fileTrail.value = []; }, { flush: "sync" });
+
+// Persist only display choices. Never replay commands, navigation, editor text or a diff
+// without its original comparison source. Use the same bounded store as the Files panel.
+type SessionView = { layout: Layout; path: string | null; lines: LineRange | null };
+function sessionView(): SessionView {
+  const path = ui.filePath;
+  const relative = path && isProjectRelativePath(path);
+  return { layout: currentLayout(), path: relative ? path : null, lines: relative ? ui.fileLines : null };
+}
+let activeView: string | null = null;
+/** A terminal first mounted by a restored layout should show history, not start a shell. */
+export let restoredTerminal = false;
+function saveView() {
+  if (activeView) setProjectPref('sessionView.v1', activeView, sessionView());
+}
+watch(sessionView, saveView);
+watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], ([root, id], [oldRoot, oldId]) => {
+  saveView(); // Include changes made in the same event as the switch.
+  activeView = root && id ? JSON.stringify([root, id]) : null;
+  fileTrail.value = [];
+  workspace.pendingUrl = null;
+  const saved = activeView ? projectPref<SessionView>('sessionView.v1', activeView) : null;
+  if (saved?.layout && typeof saved.layout === 'object') {
+    Object.assign(ui, parseLayout(JSON.stringify(saved.layout)), { inspectorParked: false });
+  }
+  restoredTerminal = ui.inspectorOpen && (ui.inspectorTab === 'terminal' || ui.dockedPanel === 'terminal');
+  // A newly started conversation acquires its id after the first send.
+  if (!saved && oldRoot === root && !oldId) return;
+  ui.filePath = null;
+  ui.fileLines = null;
+  if (typeof saved?.path !== 'string' || !isProjectRelativePath(saved.path)) return;
+  ui.filePath = saved.path;
+  const range = saved.lines;
+  if (ui.filePath && range && Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end) &&
+      range.start > 0 && range.end >= range.start) ui.fileLines = { start: range.start, end: range.end };
+}, { flush: 'sync', immediate: true });
 
 export function showFile(path: string, lines: LineRange | null = null, source?: HTMLElement) {
   const trail = fileTrail.value;
@@ -378,6 +421,8 @@ export function previewUrls(entries: Entry[]): string[] {
 }
 
 let seenSession: string | null | undefined;
+let seenRoot: string | undefined;
+let loadingHistory = false;
 const seen = new Set<string>();
 
 /** Follow the session on screen: list its previews, and open a newly started one. */
@@ -385,7 +430,10 @@ export function trackPreviews(snap: OpenSnapshot) {
   const urls = previewUrls(snap.entries);
   // The same list keeps its array, so the Browser panel is not redrawn for every snapshot.
   if (urls.length !== workspace.previews.length || urls.some((url, i) => url !== workspace.previews[i])) workspace.previews = urls;
-  if (snap.sessionId !== seenSession) {
+  const initial = snap.historyLoading || loadingHistory || snap.workspace?.root !== seenRoot || snap.sessionId !== seenSession;
+  loadingHistory = snap.historyLoading;
+  seenRoot = snap.workspace?.root;
+  if (initial) {
     // Opening a session shows its history; only servers started from now on open by themselves.
     seenSession = snap.sessionId;
     seen.clear();

@@ -220,7 +220,8 @@ function dismissLater(id: number) {
 export function showToast(message: string, options: { action?: ToastAction; ms?: number } = {}): number {
   const shown = !options.action && toasts.value.find((t) => t.message === message && !t.action);
   if (shown) {
-    dismissLater(shown.id);
+    // No timer means the reader has paused dismissal by hovering or focusing.
+    if (timers.has(shown.id)) dismissLater(shown.id);
     return shown.id;
   }
   const id = ++lastToast;
@@ -438,7 +439,7 @@ export async function purgeSessions(root: string, sessions: Deletable[]) {
   }
 }
 
-function activeFileSelection(): string | null {
+function activeFileSelection(panel: 'files' | 'changes'): string | null {
   const MAX_BYTES = 2048;
   const bound = (raw: string): string | null => {
     const text = raw.trim();
@@ -448,20 +449,21 @@ function activeFileSelection(): string | null {
     while (end > 0 && new TextEncoder().encode(text.slice(0, end)).length > MAX_BYTES) end -= 16;
     return text.slice(0, Math.max(0, end)).trim() || null;
   };
-  const editor = document.querySelector<HTMLTextAreaElement>('.files textarea.editor');
+  // A docked editor can retain a selection while reviewing a different file's diff.
+  const editor = panel === 'files' && document.querySelector<HTMLTextAreaElement>('.files textarea.editor');
   if (editor && editor.selectionEnd > editor.selectionStart) {
     return bound(editor.value.slice(editor.selectionStart, editor.selectionEnd));
   }
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) return null;
   const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
-  if (!anchor?.closest('.files, .diff')) return null;
+  if (!anchor?.closest(panel === 'files' ? '.files' : '.diff')) return null;
   return bound(sel.toString());
 }
 
 function currentUiFocus() {
   const panel = ui.inspectorOpen && !ui.settingsOpen ? ui.inspectorTab : null;
-  const selection = panel === 'files' || panel === 'changes' ? activeFileSelection() : null;
+  const selection = panel === 'files' || panel === 'changes' ? activeFileSelection(panel) : null;
   const activeFile = panel === 'changes' && ui.diffPath
     ? { path: ui.diffPath, dirty: true, ...(selection ? { selection } : {}) }
     : panel === 'files' && ui.filePath
@@ -1174,7 +1176,7 @@ export const browserApi = {
   /** Show it at `bounds`, creating it on first use; opens `url` when given. */
   show: (bounds: Bounds, url?: string) => invoke<BrowserState>("browser_show", { bounds, url: url ?? null }),
   /** Open `url` in the active tab without showing the browser (it loads out of sight). */
-  load: (url: string) => invoke<BrowserState>("browser_load", { url }),
+  load: (url: string, blankTab?: number) => invoke<BrowserState>("browser_load", { url, blankTab }),
   tab: (action: 'new' | 'select' | 'close', id?: number) => invoke<BrowserState>('browser_tab', { action, id }),
   bounds: (bounds: Bounds) => invoke<void>("browser_bounds", { bounds }),
   hide: () => invoke<void>("browser_hide"),
@@ -1234,11 +1236,11 @@ export const sessionToolsApi = {
 };
 
 export const terminalApi = {
-  open: (workspaceRoot: string, cols: number, rows: number, task: TerminalTask | undefined, onEvent: (event: TerminalEvent) => void) =>
-    invoke<number>("terminal_open", { workspaceRoot, cols, rows, task, output: new Channel<TerminalEvent>(onEvent) }),
+  open: (workspaceRoot: string, cols: number, rows: number, task: TerminalTask | undefined, onEvent: (event: TerminalEvent) => void, persistent = false) =>
+    invoke<number>("terminal_open", { workspaceRoot, cols, rows, task, persistent, output: new Channel<TerminalEvent>(onEvent) }),
   write: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
   resize: (id: number, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
-  close: (id: number) => invoke<void>("terminal_close", { id }),
+  close: (id: number, detach = false) => invoke<void>("terminal_close", { id, detach }),
 };
 
 /**

@@ -706,10 +706,9 @@ code { font-family: var(--font-mono, monospace); }
 .settings { display: grid; gap: var(--space-xs-sm); } .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); }
 .asks { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); } .asks button { font-size: 12px; padding: 4px 9px; }
 
-/* Sticks under the pane's top edge on the panel's own colour; scrolls sideways when the panel is narrow. */
-.tabs { display: flex; gap: var(--space-xxs); border-bottom: 1px solid var(--border); position: sticky; top: -4px; background: var(--sidebar); z-index: 1; padding-top: var(--space-xs); overflow-x: auto; scrollbar-width: none; flex: none; }
-.tabs::-webkit-scrollbar { display: none; }
-.tabs button { flex: none; border: 0; border-radius: 6px 6px 0 0; background: transparent; color: var(--text-muted); padding: 7px 9px; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+/* Keep every tool visible without sideways scrolling in a narrow panel. */
+.tabs { display: flex; flex-wrap: wrap; gap: var(--space-xxs); border-bottom: 1px solid var(--border); position: sticky; top: -4px; background: var(--sidebar); z-index: 1; padding-top: var(--space-xs); flex: none; }
+.tabs button { flex: 1 1 6em; border: 0; border-radius: 6px 6px 0 0; background: transparent; color: var(--text-muted); padding: 7px 9px; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs button:hover { color: var(--text); } .tabs button.on { color: var(--text-strong); border-bottom-color: var(--accent); }
 .tabs .dot { width: 6px; height: 6px; box-shadow: none; }
 .pane { display: grid; gap: var(--space-sm); min-width: 0; align-content: start; }

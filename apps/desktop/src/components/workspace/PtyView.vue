@@ -17,7 +17,7 @@ import { terminalExcerpt, terminalInput } from "../../terminalSession";
 import type { TerminalEvent } from "../../types";
 import Icon from "../Icon.vue";
 
-const props = defineProps<{ active: boolean; root: string; task?: TerminalTask }>();
+const props = defineProps<{ active: boolean; root: string; task?: TerminalTask; persistent?: boolean }>();
 const emit = defineEmits<{ ended: []; restart: [] }>();
 const host = ref<HTMLElement | null>(null);
 // The PTY exit event has no exit code. Finished does not imply success.
@@ -26,6 +26,13 @@ let term: Terminal | null = null;
 let fit: FitAddon;
 let search: SearchAddon;
 let disposed = false;
+let stopping = false;
+function stop() {
+  stopping = true;
+}
+function release(id: number) {
+  void terminalApi.close(id, props.persistent && !stopping).catch(e => showToast(paneErrorText(e)));
+}
 const input = terminalInput(
   (id, data) => void terminalApi.write(id, data).catch(e => showToast(paneErrorText(e))),
   () => showToast("Too much input while starting the terminal. Startup input discarded; retry when ready."),
@@ -107,8 +114,8 @@ onMounted(async () => {
     }
   };
   try {
-    const opened = await terminalApi.open(props.root, term.cols, term.rows, props.task, receive);
-    if (disposed) return void terminalApi.close(opened).catch(() => {});
+    const opened = await terminalApi.open(props.root, term.cols, term.rows, props.task, receive, props.persistent);
+    if (disposed) return release(opened);
     input.open(opened);
     if (!input.ended) phase.value = "Running";
     resize();
@@ -147,7 +154,7 @@ watch(() => terminalPrefs.scrollback, (lines) => { if (term) term.options.scroll
 onBeforeUnmount(() => {
   disposed = true;
   observer?.disconnect();
-  if (input.id !== null) void terminalApi.close(input.id).catch(() => {});
+  if (input.id !== null) release(input.id);
   input.end();
   term?.dispose();
   term = null;
@@ -172,13 +179,14 @@ function paste(text: string): boolean {
   return true;
 }
 
-defineExpose({ shareShell, openFind, paste });
+defineExpose({ shareShell, openFind, paste, stop });
 </script>
 <template>
   <div class="pty">
     <div ref="host" class="xterm-host" />
     <div class="process-status" role="status" :data-phase="phase">
-      {{ task ? 'Process' : 'Shell' }}: {{ phase }}
+      {{ task ? 'Process' : persistent ? 'Persistent shell' : 'Shell' }}: {{ phase }}
+      <span v-if="persistent && phase === 'Running'"> · Stays running after quitting Dial</span>
       <span v-if="!task && input.ended"> · Press Enter to restart</span>
     </div>
     <div v-if="finding" class="find" role="search">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Review a file against Git or a turn checkpoint. Outside Git, the default is the file
 // as it was before Dial first edited it in this chat, compared with the file now.
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ask } from "../../confirmation";
 import { checkpointPreview, diffHunks, type DiffHunk } from "../../diff";
 import { showToast, workspaceChange, workspaceFiles } from "../../bridge";
@@ -287,10 +287,12 @@ watch(hunks, (next) => {
   selectedHunk.value = Math.min(selectedHunk.value, Math.max(0, next.length - 1));
 });
 
-function moveHunk(step: -1 | 1) {
+async function moveHunk(step: -1 | 1) {
   const count = hunks.value.length;
   if (count < 2) return;
   selectedHunk.value = (selectedHunk.value + step + count) % count;
+  // Apply aria-current before scrolling so WebKit lays out the target at its real height.
+  await nextTick();
   diffLines.value?.children[selectedHunk.value]?.scrollIntoView({ block: "start", inline: "nearest" });
 }
 
@@ -494,6 +496,7 @@ function more(event: MouseEvent) {
 
 <style scoped>
 .diff {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -510,6 +513,12 @@ function more(event: MouseEvent) {
   display: flex;
   flex: 1;
   min-width: 0;
+}
+/* Keep the path readable before making room for the navigation toolbar. */
+@container (max-width: 410px) {
+  .head { flex-wrap: wrap; }
+  .file-path { flex-basis: calc(100% - 40px); }
+  .file-nav { margin-right: auto; }
 }
 .directory { color: var(--text-muted); min-width: 0; }
 .filename { flex: none; max-width: 100%; font-weight: 500; }
@@ -562,7 +571,7 @@ function more(event: MouseEvent) {
   user-select: text;
   -webkit-user-select: text;
 }
-.lines > section:not(:first-child) {
+.lines > section:not(:first-child, [aria-current]) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 200px;
 }
