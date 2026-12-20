@@ -181,6 +181,7 @@ export const RPC_METHODS = {
   "submission_status": { capability: "workflows", effect: "read_only" },
   "archive": { capability: "workflows", effect: "read_only" },
   "pack_session": { capability: "workflows", effect: "mutating" },
+  "repack_session": { capability: "workflows", effect: "mutating" },
   "branch_session": { capability: "workflows", effect: "mutating" },
   "label_session": { capability: "workflows", effect: "mutating" },
   "session_tree": { capability: "workflows", effect: "read_only" },
