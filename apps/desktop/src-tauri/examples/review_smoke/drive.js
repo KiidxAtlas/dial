@@ -69,8 +69,8 @@
     await click('.recorded button', 'Restore this file to before the turn');
     const dialog = await wait('restore confirmation', () => {
       const panel = document.querySelector('dialog[aria-labelledby="confirmation-title"][open]');
-      return panel?.querySelector('#confirmation-title')?.textContent === 'Restore checkpointed file'
-        && panel.querySelector('#confirmation-message')?.textContent === `Restore ${file} to its state before this turn? Only this file will change.`
+      return panel?.querySelector('#confirmation-title')?.textContent === 'Restore checkpointed files'
+        && panel.querySelector('#confirmation-message')?.textContent === `Restore ${file} to its state before turn 2? Only this file will change.`
         && panel;
     });
     const confirm = await wait('Restore file', () => [...dialog.querySelectorAll('footer button')]
