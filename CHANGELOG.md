@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-22
+
 - Background jobs: builds that share a Cargo target directory, and plain package installs that share a `node_modules`, now take turns within a session and its local workers instead of competing. A queued job can be stopped before it starts. Earlier results never skip or approve a later command. [Background jobs](docs/background-services.md#shared-build-directories)
 - Background jobs: with several jobs running, the agent can wait without naming one and returns when any of them needs attention. Waits on a command that moved to the background by itself no longer time out every 60 seconds in interactive sessions, and starting a job now points out plan steps that can proceed meanwhile.
 - Background jobs: waits, the job list and Desktop's Activity panel show the build or test phase, elapsed time and, after three successful runs in a session, the typical duration. The RPC `jobs` rows add `elapsed_secs`, `activity` and `typical_secs`.
@@ -4070,7 +4072,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.12...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.13...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -4139,3 +4141,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.10]: https://github.com/KiidxAtlas/dial/tree/v0.4.10
 [0.4.11]: https://github.com/KiidxAtlas/dial/tree/v0.4.11
 [0.4.12]: https://github.com/KiidxAtlas/dial/tree/v0.4.12
+[0.4.13]: https://github.com/KiidxAtlas/dial/tree/v0.4.13
